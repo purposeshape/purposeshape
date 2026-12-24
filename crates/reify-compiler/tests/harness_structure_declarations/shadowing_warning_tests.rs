@@ -5,7 +5,7 @@
 //! name as a name visible from an enclosing parent scope.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source, compile_source_with_stdlib, warnings_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, warnings_only};
 
 /// Basic lambda-shadows-entity-param case: a lambda parameter `x` declared
 /// inside a structure that already declares `param x` MUST emit exactly one
@@ -20,7 +20,7 @@ structure S {
     let f = |x| x * 2
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -80,7 +80,7 @@ structure S {
     constraint forall x in [1, 2, 3]: x > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -151,7 +151,7 @@ structure S {
     let f = |y| (|x| x + y)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -219,7 +219,7 @@ structure S {
     let g = |x| x * 2
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -250,7 +250,7 @@ structure S {
     let f = |y| y * x
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -293,7 +293,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -329,7 +329,7 @@ trait TraitA { param mass : Mass }
 trait TraitB { param mass : Mass }
 structure def S : TraitA + TraitB { param mass : Mass = 1kg }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -361,7 +361,7 @@ structure def S : TraitA + TraitB { param mass : Mass = 1kg }
 /// — NOT at the structure's `let sqrt` (which would indicate the import
 /// erroneously entered a parent scope).
 ///
-/// Compiles WITHOUT `compile_source_with_stdlib` because the parse-only path
+/// Compiles WITHOUT `bootstrap_compile_source_with_stdlib` because the parse-only path
 /// is sufficient: an unresolved import still produces a `Declaration::Import`
 /// AST node, which the lint must explicitly skip per spec §8.11. Any
 /// import-resolution diagnostics produced are unrelated to the Shadowing
@@ -375,7 +375,7 @@ structure def S {
     let f = |sqrt| sqrt + 1.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -431,7 +431,7 @@ structure def S {
 #[test]
 fn lambda_in_fn_body_shadows_fn_param() {
     let source = r#"fn area(w: Length, h: Length) -> Length { let f = |w| w * h ; f(w) }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -505,7 +505,7 @@ fn lambda_in_constraint_def_predicate_shadows_param() {
     (|wall| wall > 0.0)(wall)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -578,7 +578,7 @@ trait T {
     let f = |mass| mass * 2.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -660,7 +660,7 @@ field def temp : Point3 -> Vector3 {
     source = analytical { |p| |p| p }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -717,7 +717,7 @@ purpose mfg(subject : Structure) {
     constraint subject.mass > 0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -794,7 +794,7 @@ structure S {
     let f = |x| x * 2
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -859,7 +859,7 @@ structure S {
     let f = |x| x * 2
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (1) Exactly one Shadowing warning.
     let shadow_warnings: Vec<_> = module
@@ -910,7 +910,7 @@ structure S {
 #[test]
 fn fn_body_let_shadows_fn_param() {
     let source = r#"fn f(x: Length) -> Length { let x = 2.0 ; x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -998,7 +998,7 @@ purpose mfg(subject : Structure) {
     constraint subject > 0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -1092,7 +1092,7 @@ purpose mfg(subject : Structure) {
 fn fn_and_purpose_body_arm_emit_analogous_shadow_warnings() {
     // ── fn arm ──────────────────────────────────────────────────────────────
     let fn_source = r#"fn f(x: Length) -> Length { let x = 2.0 ; x }"#;
-    let fn_module = compile_source(fn_source);
+    let fn_module = bootstrap_compile_source(fn_source);
     let fn_shadow_warnings: Vec<_> = fn_module
         .diagnostics
         .iter()
@@ -1160,7 +1160,7 @@ purpose mfg(subject : Structure) {
     constraint subject > 0
 }
 "#;
-    let purpose_module = compile_source_with_stdlib(purpose_source);
+    let purpose_module = bootstrap_compile_source_with_stdlib(purpose_source);
     let purpose_shadow_warnings: Vec<_> = purpose_module
         .diagnostics
         .iter()
@@ -1282,7 +1282,7 @@ purpose mfg(subject : Structure) {
     constraint subject > 0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     // Exactly one Shadowing warning for the body `let subject`.
     let shadow_warnings: Vec<_> = module
@@ -1348,7 +1348,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -1414,7 +1414,7 @@ structure S {
     constraint forall x in [1, 2, 3]: x > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -1467,7 +1467,7 @@ structure S {
     forall v in [1, 2, 3]: connect v.inlet -> housing.air_channel
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -1565,7 +1565,7 @@ structure S {
     let f = |head| head * 2
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -1647,7 +1647,7 @@ structure S {
     forall v in [1, 2, 3]: constraint v > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -1728,7 +1728,7 @@ trait Shadowy {
     fn compute(self, factor : Real) -> Real { |factor| factor * 2.0 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let shadow_warnings: Vec<_> = warnings
         .iter()
@@ -1861,7 +1861,7 @@ structure S {
     sub m : Motor { let f = |x| x * 2 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warning = single_shadow_warning(&module, "x");
     assert_shadow_label_sites(source, warning, ("param x", 0), ("|x|", 0));
 }
@@ -1883,7 +1883,7 @@ structure def Manifold {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let warning = single_shadow_warning(&module, "x");
     assert_shadow_label_sites(source, warning, ("param x", 0), ("x in", 0));
 }
@@ -1900,7 +1900,7 @@ structure S {
     sub m : Motor { let x = 2 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warning = single_shadow_warning(&module, "x");
     assert_shadow_label_sites(source, warning, ("param x", 0), ("let x", 0));
 }
@@ -1918,7 +1918,7 @@ purpose my_purpose(subject : Structure) {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let warning = single_shadow_warning(&module, "x");
     assert_shadow_label_sites(source, warning, ("param x", 0), ("|x|", 0));
 }
@@ -1936,7 +1936,7 @@ purpose my_purpose(subject : Structure) {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let shadow_warnings: Vec<_> = warnings_only(&module)
         .into_iter()
         .filter(|d| d.code == Some(DiagnosticCode::Shadowing))
@@ -1962,7 +1962,7 @@ structure S {
     let f = |head| head
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warning = single_shadow_warning(&module, "head");
     assert_shadow_label_sites(source, warning, ("sub head", 0), ("|head|", 0));
 }
@@ -1978,7 +1978,7 @@ structure S {
     port p : MechPort { param q : Real = 2 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warning = single_shadow_warning(&module, "q");
     let port_body = source.find("port p").expect("source must contain `port p`");
     assert_shadow_label_sites(source, warning, ("param q", 0), ("param q", port_body));
@@ -1999,7 +1999,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warning = single_shadow_warning(&module, "x");
     assert_shadow_label_sites(source, warning, ("param x", 0), ("let x", 0));
 }
@@ -2022,7 +2022,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warning = single_shadow_warning(&module, "x");
     assert_shadow_label_sites(source, warning, ("param x", 0), ("let x", 0));
 }

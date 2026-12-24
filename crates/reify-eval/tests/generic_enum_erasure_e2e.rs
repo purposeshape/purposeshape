@@ -32,12 +32,12 @@
 use reify_core::{DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::Value;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 // ── helper ───────────────────────────────────────────────────────────────────
 
 fn eval_source(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let checker = MockConstraintChecker::new();
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     engine.eval(&compiled)
@@ -212,7 +212,7 @@ enum Tree<T> {
 }
 "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -335,7 +335,7 @@ fn assert_err_override_took_effect(result: &reify_eval::EvalResult) {
 /// admitted a `Value::Enum` only into a bare `Type::Enum` cell.
 #[test]
 fn edit_param_err_override_of_applied_result_param_is_accepted() {
-    let compiled = parse_and_compile(RESULT_PARAM_SOURCE);
+    let compiled = bootstrap_parse_and_compile(RESULT_PARAM_SOURCE);
     assert_r_cell_is_applied_result(&compiled);
 
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
@@ -355,7 +355,7 @@ fn edit_param_err_override_of_applied_result_param_is_accepted() {
 /// and the `Ok` default survives (`Demo.bore` = 0.005, not 0.006).
 #[test]
 fn cold_eval_honours_err_override_of_applied_result_param() {
-    let compiled = parse_and_compile(RESULT_PARAM_SOURCE);
+    let compiled = bootstrap_parse_and_compile(RESULT_PARAM_SOURCE);
     assert_r_cell_is_applied_result(&compiled);
 
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
@@ -376,7 +376,7 @@ fn cold_eval_honours_err_override_of_applied_result_param() {
 /// runtime payload check would reject here, and has to flip this test to do so.
 #[test]
 fn edit_param_override_payload_is_not_checked_against_applied_type_args_c5() {
-    let compiled = parse_and_compile(RESULT_PARAM_SOURCE);
+    let compiled = bootstrap_parse_and_compile(RESULT_PARAM_SOURCE);
     assert_r_cell_is_applied_result(&compiled);
 
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);

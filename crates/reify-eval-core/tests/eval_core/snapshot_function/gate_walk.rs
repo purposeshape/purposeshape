@@ -1,7 +1,9 @@
 //! What the gate's walks share, and nothing else: `GateWalk`, a walk with
 //! the counts it must reach and the rules it must see fail, and the first
 //! snapshot, the first request and the moves and demands both gate files
-//! (`gate`, `gate_runs`) build their walks from.
+//! (`gate`, `gate_runs`) build their walks from; and the two macros that
+//! expand each gate file's one list of walks into its `WALKS` and into its
+//! gate tests.
 
 use std::collections::BTreeSet;
 
@@ -24,14 +26,64 @@ pub(crate) struct GateWalk {
     lengthened: bool,
 }
 
-/// Every gate walk's merging, and so every wider walk's: none. The
-/// fingerprint lands with merging switched off in every walk, so that what
-/// a walk covers does not yet rest on it; the soundness harness
-/// (`merging`) holds the merges a walk would make all the same.
-pub(crate) const GATE_MERGING: Merging = Merging::Never;
+/// Every gate walk's merging, and so every wider walk's: each merges the
+/// sessions that reach a state it met before, unless its alphabet offers a
+/// trim, which the fingerprint promises nothing of: such a walk names
+/// `Merging::Never` itself (`Walk::refuse_merging_a_trim`;
+/// .claude/skills/eval-core-snapshot-function/SKILL.md, "The limit").
+pub(crate) const GATE_MERGING: Merging = Merging::States;
 
 /// The counts every walk reaches.
 const EVERY_WALK: [Count; 3] = [Count::Sessions, Count::Moves, Count::AnswersCompared];
+
+/// The counts every walk of the gate files reaches beside those, and so
+/// requires (`GateWalk::of_the_gate`): two requests for one path, the
+/// second opened before the first was answered and after; an end that
+/// mattered; a quiet turn; an exact session; an answer's reads compared;
+/// a last final result given.
+const EVERY_GATE_WALK: [Count; 7] = [
+    Count::OnePathSecondBeforeFirstAnswered,
+    Count::OnePathSecondAfterFirstAnswered,
+    Count::EndThatMattered,
+    Count::QuietTurn,
+    Count::ExactSession,
+    Count::ReadsCompared,
+    Count::LastFinalGiven,
+];
+
+/// A gate file's list of its walks, `WALKS`, each walk by its function's
+/// name, made from the one list of that file's list macro (`gate::gate_walks`,
+/// `gate_runs::gate_runs_walks`): each entry a gate test's name and the
+/// function that builds the walk it walks. `merging::every_gate_walk` builds
+/// from `WALKS` what merging's soundness check and its policy test hold, and
+/// `gate_walk_tests` makes the gate tests from the same list: so a walk a
+/// gate test walks is one they hold.
+macro_rules! gate_walk_list {
+    ($($test:ident => $walk:ident;)*) => {
+        /// The walk of each of this file's gate tests, by the name of the
+        /// function that builds it.
+        pub(crate) const WALKS: &[(
+            &str,
+            fn() -> $crate::snapshot_function::gate_walk::GateWalk,
+        )] = &[$((stringify!($walk), $walk)),*];
+    };
+}
+pub(crate) use gate_walk_list;
+
+/// The gate test of each entry of a gate file's list macro, made in that
+/// file's tests file (`gate_tests`, `gate_runs_tests`): each walks the walk
+/// its entry names (`GateWalk::walked`).
+macro_rules! gate_walk_tests {
+    ($($test:ident => $walk:ident;)*) => {
+        $(
+            #[test]
+            fn $test() {
+                $walk().walked();
+            }
+        )*
+    };
+}
+pub(crate) use gate_walk_tests;
 
 impl GateWalk {
     /// `walk`, which must reach the counts every walk reaches and `required`.
@@ -48,6 +100,16 @@ impl GateWalk {
             failing: Vec::new(),
             lengthened: false,
         }
+    }
+
+    /// `walk`, a walk of a gate file, which must reach the counts every
+    /// walk reaches, those every gate walk reaches, and `required`.
+    ///
+    /// # Panics
+    ///
+    /// As `new`.
+    pub(crate) fn of_the_gate(walk: Walk, required: &[Count]) -> Self {
+        Self::new(walk, &[&EVERY_GATE_WALK[..], required].concat())
     }
 
     /// The same walk, which must also see each of `rules` fail.
@@ -85,13 +147,14 @@ impl GateWalk {
 
     /// The parts of the walk whose first move after the setup opens a
     /// request for the demand under `label`, one per budget, each judging
-    /// the runs as far as the walk. `tested` is the labels of the demands
-    /// the caller has a test for, one test splitting the walk by each: so a
-    /// demand added to the family reds every split test rather than leaving
-    /// the sessions it opens unwalked. Each part is held only to the counts
-    /// every walk reaches, and to no failing rule: it drops the walk's
-    /// required counts and failing rules. That loses nothing only for a walk
-    /// made longer, whose gate twin is held to them; why:
+    /// the runs as far as the walk. `tested` is the caller's list of the
+    /// demands the walk's first move opens, the caller splitting the walk by
+    /// each it has a test for: so a demand added to the family reds every
+    /// split test rather than leaving the sessions it opens unwalked
+    /// unnoticed. Each part is held only to the counts every walk reaches,
+    /// and to no failing rule: it drops the walk's required counts and
+    /// failing rules. That loses nothing only for a walk made longer, whose
+    /// gate twin is held to them; why:
     /// .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it".
     ///
     /// # Panics
@@ -99,8 +162,8 @@ impl GateWalk {
     /// Unless `one_longer` made the walk; it judges the runs of a session
     /// that makes a move; every move offered first is an open; the demands
     /// those moves open are those under `tested`; and `tested` holds
-    /// `label`. Only then do the caller's tests, by the demand opened first,
-    /// cover the walk but its session of no move, and lose nothing.
+    /// `label`. Only then can the caller's tests, by the demand opened
+    /// first, cover the walk but its session of no move, and lose nothing.
     pub(crate) fn opening(self, label: &str, tested: &[&str]) -> Vec<GateWalk> {
         let named = self.label();
         assert!(
@@ -125,9 +188,9 @@ impl GateWalk {
     }
 
     /// Panics unless the demands the moves offered first open are those
-    /// under `tested`, the labels of the demands the caller has a test for,
-    /// whatever their order or repeats; or, through `first_opens`, if a move
-    /// offered first is not an open.
+    /// under `tested`, the caller's list of them, whatever their order or
+    /// repeats; or, through `first_opens`, if a move offered first is not
+    /// an open.
     pub(crate) fn assert_opens_first(&self, tested: &[&str]) {
         let opened = self.demands_opened_first();
         let listed: BTreeSet<&str> = tested.iter().copied().collect();

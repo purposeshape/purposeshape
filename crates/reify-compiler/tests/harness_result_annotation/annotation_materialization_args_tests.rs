@@ -13,7 +13,7 @@
 
 use reify_compiler::{MaterializationAnnotationArg, MaterializationArgType};
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 const SMOKE_SOURCE: &str = include_str!("../fixtures/eval_annotation_smoke.ri");
 
@@ -26,7 +26,7 @@ const SMOKE_SOURCE: &str = include_str!("../fixtures/eval_annotation_smoke.ri");
 #[test]
 fn compile_materialization_args_smoke() {
     // Compile with stdlib (required for standard Real type resolution).
-    let module = parse_and_compile_with_stdlib(SMOKE_SOURCE);
+    let module = bootstrap_parse_and_compile_with_stdlib(SMOKE_SOURCE);
 
     // No Error-severity diagnostics on smoke source.
     assert!(
@@ -78,4 +78,53 @@ fn compile_materialization_args_smoke() {
         "2.0 * 1.5 should evaluate to Real(3.0), got: {:?}",
         result
     );
+}
+
+/// Cell F-12 (PRD cross-module-lexical-scoping C-I9): the engine's function
+/// table now lists every function of the program's modules, so the slice the
+/// `@test_eval` compile receives can hold two same-signature functions of
+/// different modules. The compile reduces the slice to the first function per
+/// name and parameter types before it resolves by bare name, so
+/// `@test_eval(helper(3.0))` calls the first `helper(Real)` (the module's own,
+/// listed first, as the table lists today's entries first) instead of being
+/// poisoned as an ambiguous call.
+#[test]
+fn a_test_eval_call_resolves_to_the_first_of_two_same_signature_functions() {
+    let module = bootstrap_parse_and_compile_with_stdlib(
+        "fn helper(x : Real) -> Real { x + 1.0 }\n\
+         @test_eval(helper(3.0)) structure def Foo {\n    param dummy : Real = 0\n}\n",
+    );
+    assert!(
+        errors_only(&module).is_empty(),
+        "unexpected compile errors: {:?}",
+        errors_only(&module)
+    );
+    let own = module
+        .functions
+        .iter()
+        .find(|f| f.name == "helper")
+        .expect("the module declares `helper`")
+        .clone();
+    let mut elsewhere = own.clone();
+    elsewhere.module = reify_core::ModulePath::single("liba");
+    assert_ne!(own.fn_ref(), elsewhere.fn_ref(), "premise: two callees");
+    let functions = vec![own.clone(), elsewhere];
+
+    let foo = module
+        .templates
+        .iter()
+        .find(|t| t.name == "Foo")
+        .expect("Foo template not found in compiled module");
+    let margs =
+        reify_compiler::compile_materialization_annotation_args(foo, &module.enum_defs, &functions);
+
+    assert_eq!(margs.len(), 1, "one materialization arg from @test_eval");
+    match &margs[0].expr.kind {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee, .. } => assert_eq!(
+            callee,
+            &own.fn_ref(),
+            "the call's callee is the first `helper(Real)` of the slice"
+        ),
+        other => panic!("`helper(3.0)` must compile to a call of `helper`, not {other:?}"),
+    }
 }

@@ -1,6 +1,9 @@
 //! Shared scaffolding for the two task #5467 (PRD2 α) end-to-end modules —
-//! `let_tracing_transitive_e2e` and `instance_path_underdetermined_e2e` — and
-//! for task #5469's (PRD2 γ) `discrete_default_on_e2e`.
+//! `let_tracing_transitive_e2e` and `instance_path_underdetermined_e2e` — for
+//! task #5469's (PRD2 γ) `discrete_default_on_e2e`, and for #6554's
+//! `discrete_strict_auto_non_unique_e2e`, which uses [`compile_without_errors`]
+//! and [`production_registry_engine`] to drive both cold `eval` and warm
+//! `eval_cached`.
 //!
 //! # Why this exists (review suggestion 5)
 //!
@@ -23,12 +26,37 @@
 use reify_core::{Severity, ValueCellId};
 use reify_eval::{Engine, EvalResult};
 use reify_test_support::{
-    MockConstraintChecker, collect_errors, compile_source_with_stdlib, panic_message_of,
+    MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib, panic_message_of,
 };
 
 /// Workspace root — where the modules that read a PRD fixture from disk resolve
 /// its repo-relative path.
 pub use reify_test_support::workspace_root::workspace_root;
+
+/// Compile `src` with the stdlib, asserting it produced no compile errors.
+///
+/// The `what` label names the source in the failure message.
+pub fn compile_without_errors(src: &str, what: &str) -> reify_compiler::CompiledModule {
+    let compiled = bootstrap_compile_source_with_stdlib(src);
+    let errors = collect_errors(&compiled.diagnostics);
+    assert!(
+        errors.is_empty(),
+        "the {what} source must compile without errors; got {errors:#?}",
+    );
+    compiled
+}
+
+/// A fresh engine whose solver is the REAL `SolverRegistry::production()` —
+/// what a `SolverPosture::Solve` engine wires. See
+/// [`eval_through_production_registry`] for why it must never be a bare
+/// `DimensionalSolver`.
+pub fn production_registry_engine() -> Engine {
+    Engine::new(
+        reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH),
+        Box::new(MockConstraintChecker::new()),
+        None,
+    )
+}
 
 /// Compile + eval `src` through the REAL `SolverRegistry::production()` (what a
 /// `SolverPosture::Solve` engine wires), and assert the eval produced zero
@@ -47,15 +75,8 @@ pub use reify_test_support::workspace_root::workspace_root;
 /// solve surfaces as a `constraints could not be satisfied` error, and a
 /// caller's value assertions must not be able to pass while the solve failed.
 pub fn eval_through_production_registry(src: &str, what: &str) -> EvalResult {
-    let compiled = compile_source_with_stdlib(src);
-    let errors = collect_errors(&compiled.diagnostics);
-    assert!(
-        errors.is_empty(),
-        "the {what} source must compile without errors; got {errors:#?}",
-    );
-
-    let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None);
-    let result = engine.eval(&compiled);
+    let compiled = compile_without_errors(src, what);
+    let result = production_registry_engine().eval(&compiled);
 
     let eval_errors: Vec<_> = result
         .diagnostics
@@ -142,7 +163,7 @@ pub fn underdetermined(result: &EvalResult) -> Vec<&reify_core::Diagnostic> {
 /// defect from an auto the solver never pinned.
 #[test]
 fn scalar_si_panics_name_the_cell_and_separate_absent_from_unresolved() {
-    let result = reify_test_support::eval_source(
+    let result = reify_test_support::bootstrap_eval_source(
         r#"
 structure Probe {
     param bore : Length = 10mm

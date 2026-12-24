@@ -671,7 +671,7 @@ fn occt_engine() -> reify_eval::Engine {
 
 /// Compiles `source`; `None` when OCCT is unavailable, so the oracle skips.
 fn compile_for_occt(source: &str) -> Option<reify_compiler::CompiledModule> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     if !reify_kernel_occt::OCCT_AVAILABLE {
         eprintln!("skipping zone_profile OCCT oracle: OCCT not available");
         return None;

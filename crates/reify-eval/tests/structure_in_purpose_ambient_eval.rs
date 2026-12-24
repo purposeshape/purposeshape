@@ -27,7 +27,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_parse_and_compile_with_stdlib};
 
 /// A fully-valid `Material(...)` constructor for steel (7850 kg/m³).
 const STEEL_CTOR: &str =
@@ -76,7 +76,7 @@ fn src() -> String {
 /// aluminum injected → rho == 2700 → PASSES.
 #[test]
 fn purpose_nested_structure_resolves_purpose_level_aluminum() {
-    let compiled = parse_and_compile_with_stdlib(&src());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&src());
 
     // Build with MockGeometryKernel — kernel-independent (density is a
     // scalar field lookup on the injected Material, no geometry query).

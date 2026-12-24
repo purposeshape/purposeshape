@@ -15,11 +15,11 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::{compile_first_template, compile_source};
+use reify_test_support::{bootstrap_compile_first_template, bootstrap_compile_source};
 
 /// Helper: compile and destructure into templates + diagnostics.
 fn compile_all(source: &str) -> (Vec<TopologyTemplate>, Vec<Diagnostic>) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     (compiled.templates, compiled.diagnostics)
 }
 
@@ -35,7 +35,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // Task 410 item 1: assert compilation produces no errors.
     let errors: Vec<_> = diagnostics
@@ -380,7 +380,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // Sub inside where{} block is rejected with a diagnostic — sub_components is still empty.
     assert!(
@@ -660,7 +660,7 @@ structure S {
 }
 "#;
 
-    let (template, _) = compile_first_template(source);
+    let (template, _) = bootstrap_compile_first_template(source);
 
     assert!(
         template.is_recursive,
@@ -818,7 +818,7 @@ structure S {
     sub child = S(n: n - 1) where n > 0
 }
 "#;
-    let (template, _) = compile_first_template(source_valid);
+    let (template, _) = bootstrap_compile_first_template(source_valid);
     let child = template
         .sub_components
         .iter()
@@ -831,7 +831,7 @@ structure S {
     );
 
     // (b) Broken guard: should produce GuardState::Broken.
-    // compile_first_template uses partial-recovery semantics: it returns the template
+    // bootstrap_compile_first_template uses partial-recovery semantics: it returns the template
     // even when guard compilation emits Severity::Error diagnostics. The sub is still
     // present in sub_components with GuardState::Broken, and the compile error is already
     // recorded in diagnostics (verified below).
@@ -841,7 +841,7 @@ structure S {
     sub child = S(n: n - 1) where unknown_var > 0
 }
 "#;
-    let (template, diags) = compile_first_template(source_broken);
+    let (template, diags) = bootstrap_compile_first_template(source_broken);
     let child = template
         .sub_components
         .iter()
@@ -866,7 +866,7 @@ structure S {
     sub child = S(n: n - 1)
 }
 "#;
-    let (template, _) = compile_first_template(source_no_guard);
+    let (template, _) = bootstrap_compile_first_template(source_no_guard);
     let child = template
         .sub_components
         .iter()

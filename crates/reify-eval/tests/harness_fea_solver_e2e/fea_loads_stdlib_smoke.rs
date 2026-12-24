@@ -14,7 +14,7 @@ use reify_core::{DimensionVector, ValueCellId};
 use reify_core::ty::SelectorKind;
 use reify_ir::value::LeafQuery;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::{assert_selector_leaf, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{assert_selector_leaf, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// `PersistentMap<String, Value>::get` is keyed by `&String`; this lets the
 /// scenarios index `StructureInstance.fields` with a string literal.
@@ -50,7 +50,7 @@ structure def TractionLoadFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -95,7 +95,7 @@ structure def TractionLoadFixture2 {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -141,7 +141,7 @@ structure def BodyForceFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -186,7 +186,7 @@ structure def BodyForceFixture2 {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -231,7 +231,7 @@ structure def PointLoadFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

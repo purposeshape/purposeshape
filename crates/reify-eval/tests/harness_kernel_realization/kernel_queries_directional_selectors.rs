@@ -44,7 +44,7 @@ use reify_core::ty::SelectorKind;
 use reify_eval::Engine;
 use reify_ir::ExportFormat;
 use reify_ir::value::LeafQuery;
-use reify_test_support::{assert_selector_leaf, errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{assert_selector_leaf, errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 fn fixture_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("kernel_queries/directional_selectors.ri")
@@ -60,7 +60,7 @@ fn directional_selectors_compile_and_return_geometry_handles() {
 
     let source = std::fs::read_to_string(fixture_path())
         .expect("examples/kernel_queries/directional_selectors.ri should exist (task 3618)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "directional_selectors.ri should compile with no error diagnostics, got:\n{:#?}",

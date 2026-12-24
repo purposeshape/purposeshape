@@ -20,7 +20,7 @@
 
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::compute_targets::register_compute_fns;
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 use crate::numeric_cell::as_f64;
 
@@ -74,7 +74,7 @@ impl ShiftRun {
 }
 
 fn run(shift: &str) -> ShiftRun {
-    let compiled = parse_and_compile_with_stdlib(&source(shift));
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source(shift));
     assert!(
         errors_only(&compiled).is_empty(),
         "shift_frequency: {shift}: the probe must compile with no error-severity \

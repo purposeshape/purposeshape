@@ -22,7 +22,7 @@
 
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Source: a `Kinematic` structure that exercises every new builtin.
 ///
@@ -209,8 +209,8 @@ fn assert_vec3_dim(actual: &Value, expected: DimensionVector, label: &str) {
 /// have their expected Value variant and analytic component values.
 #[test]
 fn kinematic_stdlib_smoke_e2e() {
-    // Compile (errors panic via parse_and_compile_with_stdlib's internal assert).
-    let compiled = parse_and_compile_with_stdlib(SMOKE_SOURCE);
+    // Compile (errors panic via bootstrap_parse_and_compile_with_stdlib's internal assert).
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SMOKE_SOURCE);
 
     // Eval and capture results.
     let mut engine = make_simple_engine();

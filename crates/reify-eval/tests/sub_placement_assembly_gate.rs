@@ -19,7 +19,7 @@
 //! established by `sub_placement_surfacing.rs` (T5/T7).
 
 use reify_core::Severity;
-use reify_test_support::{compile_source_with_stdlib, make_engine_with_mock_kernel, mesh_aabb};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_engine_with_mock_kernel, mesh_aabb};
 
 /// Absolute path to the committed example under the workspace `examples/` dir.
 fn example_src() -> std::path::PathBuf {
@@ -89,7 +89,7 @@ fn composed_path(template: &reify_compiler::TopologyTemplate, prefix: &str, name
 fn example_compiles_clean() {
     let source = std::fs::read_to_string(example_src())
         .expect("examples/sub_placement_assembly.ri must exist (create it in step-2)");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -124,7 +124,7 @@ fn example_compiles_clean() {
 fn visible_chain_surfaces_at_composed_paths() {
     let source = std::fs::read_to_string(example_src())
         .expect("examples/sub_placement_assembly.ri must exist (create it in step-2)");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let arm = compiled
         .templates
@@ -233,7 +233,7 @@ fn visible_chain_surfaces_at_composed_paths() {
 fn product_bodies_surface_at_composed_world_aabb() {
     let source = std::fs::read_to_string(example_src())
         .expect("examples/sub_placement_assembly.ri must exist");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -345,7 +345,7 @@ fn product_bodies_surface_at_composed_world_aabb() {
 fn assembly_has_four_surfaces_with_aux_hidden() {
     let source = std::fs::read_to_string(example_src())
         .expect("examples/sub_placement_assembly.ri must exist");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let arm = compiled
         .templates
@@ -469,7 +469,7 @@ fn assembly_has_four_surfaces_with_aux_hidden() {
 fn aux_fixture_surfaces_at_composed_world_aabb() {
     let source = std::fs::read_to_string(example_src())
         .expect("examples/sub_placement_assembly.ri must exist");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -569,7 +569,7 @@ fn aux_fixture_surfaces_at_composed_world_aabb() {
 fn placed_distances_match_composed_world_gaps() {
     let source = std::fs::read_to_string(example_src())
         .expect("examples/sub_placement_assembly.ri must exist");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics

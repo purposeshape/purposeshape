@@ -8,7 +8,7 @@
 use reify_compiler::{CompiledGeometryOp, GeomRef, TransformKind};
 use reify_core::Severity;
 use reify_ir::{CompiledExprKind, Value};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// Compile `Outer` whose `placed` realization translates `self.inner.body`.
 /// Assert (a) no Error diagnostics and (b) the lowered translate op targets
@@ -25,7 +25,7 @@ pub structure Outer {
     sub inner = Inner()
     let placed = translate(self.inner.body, 10mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No Error diagnostics.
     let errors: Vec<_> = compiled
@@ -88,7 +88,7 @@ pub structure Outer {
     sub inner = Inner()
     let body = self.inner.body
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No Error diagnostics.
     let errors: Vec<_> = compiled

@@ -3,7 +3,7 @@
 //! `docs/prds/v0_6/direction-typing.md` B23 / C7, task σ #9636).
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// The user-visible fix hint, hard-coded on purpose: this file is the DRIFT
 /// PIN, so reading `DIRECTION_MIGRATION_HINT` here would make it a tautology.
@@ -15,7 +15,7 @@ fn frame_at_source(body: &str) -> String {
 
 #[test]
 fn vector_axes_are_two_arg_type_mismatches_naming_direction() {
-    let module = compile_source_with_stdlib(&frame_at_source(
+    let module = bootstrap_compile_source_with_stdlib(&frame_at_source(
         "let f = frame_at(o, vec3(1, 0, 0), vec3(0, 0, 1))",
     ));
     let errors = errors_only(&module);
@@ -50,7 +50,7 @@ fn vector_axes_are_two_arg_type_mismatches_naming_direction() {
 
 #[test]
 fn one_vector_axis_is_reported_alone() {
-    let module = compile_source_with_stdlib(&frame_at_source(
+    let module = bootstrap_compile_source_with_stdlib(&frame_at_source(
         "let f = frame_at(o, self.x, vec3(0, 0, 1))",
     ));
     let errors = errors_only(&module);
@@ -85,7 +85,7 @@ fn direction_typed_axes_check_clean() {
         "let f = frame_at(o, plane_xy(0mm).normal, self.z)".to_string(),
         format!("{declarations}let f = frame_at(o, dx, dz)"),
     ] {
-        let module = compile_source_with_stdlib(&frame_at_source(&body));
+        let module = bootstrap_compile_source_with_stdlib(&frame_at_source(&body));
         let errors = errors_only(&module);
         assert!(
             errors.is_empty(),

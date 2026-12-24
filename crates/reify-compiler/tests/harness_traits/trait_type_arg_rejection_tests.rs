@@ -32,7 +32,7 @@
 //! `Prismatic` scaffold for the structure-with-args guard.
 
 use reify_core::{Severity, Type, diagnostics::DiagnosticCode};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─── Shared fixture source ───────────────────────────────────────────────────
 //
@@ -89,7 +89,7 @@ fn holder_with_spec_like_foo_source() -> String {
 #[test]
 fn trait_with_args_emits_type_arg_on_trait() {
     let source = holder_with_spec_like_foo_source();
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -143,7 +143,7 @@ fn trait_with_args_emits_type_arg_on_trait() {
 #[test]
 fn trait_with_args_poisons_cell_to_error() {
     let source = holder_with_spec_like_foo_source();
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let template = module
         .templates
@@ -179,7 +179,7 @@ fn trait_with_multiple_type_args_counts_all_in_message() {
         "{}\nstructure def Holder {{ param m : SpecLike<Foo, Bar> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -237,7 +237,7 @@ fn trait_with_unresolvable_type_arg_emits_only_type_arg_on_trait() {
         "{}\nstructure def Holder {{ param m : SpecLike<DoesNotExist> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait: Vec<_> = module
         .diagnostics
@@ -317,7 +317,7 @@ fn bare_trait_object_unchanged_when_no_type_args() {
         "{}\nstructure def Holder {{ param m : SpecLike }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait_errors: Vec<_> = module
         .diagnostics
@@ -361,7 +361,7 @@ fn structure_with_args_applied_path_unchanged() {
         "{}\nstructure def Holder {{ param c : Coupling<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait_errors: Vec<_> = module
         .diagnostics
@@ -421,7 +421,7 @@ fn name_shared_by_structure_and_trait_prefers_structure_applied_path() {
         "{}\ntrait Dual {{ param density : Real = 1.0 }}\nstructure def Dual<P: HasMotion> {{ param p : P }}\nstructure def Holder {{ param d : Dual<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait_errors: Vec<_> = module
         .diagnostics

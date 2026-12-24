@@ -22,7 +22,7 @@ use reify_eval::Engine;
 use reify_eval::cache::NodeId;
 use reify_eval::journal::EventKind;
 use reify_ir::{Freshness, Value};
-use reify_test_support::{mm, parse_and_compile_with_stdlib};
+use reify_test_support::{mm, bootstrap_parse_and_compile_with_stdlib};
 
 // ── tests ─────────────────────────────────────────────────────────────────────
 
@@ -41,7 +41,7 @@ structure S {
     let kept = unwrap_or(o_some, 6mm)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(src);
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     let result = engine.eval(&compiled);
 
@@ -97,7 +97,7 @@ structure S {
     let consumer = unwrap_or(upstream, 6mm)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(src);
 
     let upstream_id = ValueCellId::new("S", "upstream");
     let consumer_id = ValueCellId::new("S", "consumer");

@@ -1,6 +1,8 @@
 //! What the core counts, for tests to assert on in place of time.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::kind_id::KindId;
 
@@ -18,6 +20,7 @@ pub struct Counters {
     tolerance_reruns: u64,
     tolerance_reruns_not_judged: u64,
     results_trimmed: u64,
+    bookkeeping: Bookkeeping,
 }
 
 impl Counters {
@@ -29,8 +32,8 @@ impl Counters {
     /// The display runs of `kind` (contract 2.4, "display runs per kind";
     /// contract 9): how many bodies of it were run for display, to show a
     /// reader of a partial intermediate, and how many of those ran to their
-    /// end. A display run is never a body run (as Leo ruled choice 6,
-    /// esc-10574-4): it is work a fresh evaluation that saw no partial
+    /// end. A display run is never a body run (contract 2.4, the counter
+    /// of display runs; 9): it is work a fresh evaluation that saw no partial
     /// would not do, so `body_runs` never counts it.
     pub fn display_runs(&self, kind: KindId) -> DisplayRuns {
         self.display_runs.get(&kind).copied().unwrap_or_default()
@@ -128,6 +131,26 @@ impl Counters {
         self.results_trimmed
     }
 
+    /// How many steps the core has taken in its own bookkeeping between
+    /// bodies that no other counter counts: each wait followed and each
+    /// node visited to keep track of which work in progress is still
+    /// awaited and to withdraw work that is not; and each entry or recorded
+    /// read examined to decide what a confirmation does next, beyond those
+    /// that index entries touched already counts.
+    pub fn bookkeeping_steps(&self) -> u64 {
+        self.bookkeeping.steps()
+    }
+
+    /// The tally `bookkeeping_steps` reads, for a reader that takes such
+    /// steps to count them where it reads.
+    pub(crate) fn bookkeeping(&self) -> Bookkeeping {
+        self.bookkeeping.clone()
+    }
+
+    pub(crate) fn count_bookkeeping_steps(&self, count: u64) {
+        self.bookkeeping.count(count);
+    }
+
     pub(crate) fn count_body_run(&mut self, kind: KindId) {
         *self.body_runs.entry(kind).or_default() += 1;
     }
@@ -182,6 +205,28 @@ impl Counters {
 
     pub(crate) fn count_results_trimmed(&mut self, count: u64) {
         self.results_trimmed += count;
+    }
+}
+
+/// The one tally of `Counters::bookkeeping_steps`. Each reader of the
+/// core's bookkeeping holds a clone of it and counts each step where it
+/// takes it, so no caller has to remember to count what it asked for. It
+/// is shared through an atomic, so a core stays `Send`. The steps taken in
+/// telling a note of progress (`progress::tell`) or a partial result
+/// (`display::publish`) that a resource's thread sent are counted too, and
+/// land in whichever of `turn`, `wait` or `drain` takes the report in, so
+/// which call counts them turns on the thread's timing (contract 2.4).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Bookkeeping(Arc<AtomicU64>);
+
+impl Bookkeeping {
+    /// Counts `steps` bookkeeping steps.
+    pub fn count(&self, steps: u64) {
+        self.0.fetch_add(steps, Ordering::Relaxed);
+    }
+
+    fn steps(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
     }
 }
 

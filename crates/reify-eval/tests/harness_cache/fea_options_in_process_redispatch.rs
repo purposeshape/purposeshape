@@ -14,7 +14,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 static CANTILEVER_SRC: &str = include_str!("../../../../examples/fea_cantilever_smoke.ri");
 
@@ -94,7 +94,7 @@ fn channel_bits(engine: &reify_eval::Engine, channel: &str) -> Vec<u64> {
 /// Apply `source` as an edit. `edit_source` dirties the result cell; the
 /// solve re-dispatches on the `eval` that follows.
 fn edit(engine: &mut reify_eval::Engine, source: &str) {
-    let module = parse_and_compile_with_stdlib(source);
+    let module = bootstrap_parse_and_compile_with_stdlib(source);
     engine
         .edit_source(&module)
         .expect("edit_source must apply after an eval");
@@ -104,7 +104,7 @@ fn edit(engine: &mut reify_eval::Engine, source: &str) {
 #[test]
 fn deterministic_switch_is_never_served_a_warm_started_result() {
     let mut engine = fea_engine();
-    engine.eval(&parse_and_compile_with_stdlib(&cantilever(1000.0, false)));
+    engine.eval(&bootstrap_parse_and_compile_with_stdlib(&cantilever(1000.0, false)));
     assert!(!warm_started(&engine), "the first solve is cold");
 
     edit(&mut engine, &cantilever(1010.0, false));
@@ -121,7 +121,7 @@ fn deterministic_switch_is_never_served_a_warm_started_result() {
     );
 
     let mut fresh = fea_engine();
-    fresh.eval(&parse_and_compile_with_stdlib(&final_source));
+    fresh.eval(&bootstrap_parse_and_compile_with_stdlib(&final_source));
     for channel in ["displacement", "stress"] {
         assert_eq!(
             channel_bits(&engine, channel),

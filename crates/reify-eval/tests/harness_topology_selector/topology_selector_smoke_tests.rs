@@ -27,7 +27,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{ModulePath, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 fn block_inertia_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("topology_selectors/block_inertia.ri")
@@ -45,7 +45,7 @@ fn all_topology_selectors_wiring_path() -> std::path::PathBuf {
 fn all_topology_selectors_wiring_compiles_with_stdlib() {
     let source = std::fs::read_to_string(all_topology_selectors_wiring_path())
         .expect("examples/topology_selectors/all_topology_selectors_wiring.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/topology_selectors/all_topology_selectors_wiring.ri should compile with \
@@ -65,7 +65,7 @@ fn all_topology_selectors_wiring_compiles_with_stdlib() {
 fn block_inertia_compiles_with_stdlib_no_errors() {
     let source = std::fs::read_to_string(block_inertia_path())
         .expect("examples/topology_selectors/block_inertia.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/topology_selectors/block_inertia.ri should compile with no error-severity \
@@ -98,7 +98,7 @@ fn block_inertia_evals_moment_of_inertia_to_tensor() {
 
     let source = std::fs::read_to_string(block_inertia_path())
         .expect("examples/topology_selectors/block_inertia.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "compile errors: {:#?}",
@@ -188,7 +188,7 @@ fn block_inertia_ri_parses_cleanly() {
 fn fillet_top_edges_compiles_with_stdlib_no_errors() {
     let source = std::fs::read_to_string(fillet_top_edges_path())
         .expect("examples/topology_selectors/fillet_top_edges.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/topology_selectors/fillet_top_edges.ri should compile with no error-severity \

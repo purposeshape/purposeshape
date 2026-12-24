@@ -1,4 +1,4 @@
-// Tensegrity T-prism example — PRD v0_6/tensegrity-structures.md, T0a/T1b.
+// Tensegrity T-prism example — PRD v0_6/tensegrity-structures.md, T0a/T1b/T2.
 //
 // A free-standing 3-strut / 9-cable tensegrity triangular prism (T-prism) with:
 //   - 6 nodes: top equilateral triangle (z=1m) + bottom triangle (z=0m, 30° twist)
@@ -10,13 +10,18 @@
 // with no fixed anchors. Struts carry compression (q < 0), cables carry
 // tension (q > 0). Group assignment: struts→0, horizontals→1, verticals→2.
 //
+// T2 prestress stability: prestress_stability checks the form-found net under
+// its solved force densities and reports it prestress-stable.
+//
 // Running:
 //
 //     reify eval examples/tensegrity_t_prism.ri
 //
 // prints the Tensegrity instance, the form-found FormFindResult
-// (recovered nodes, member forces, force densities, converged flag),
-// and 12 tagged TensegrityWire values (3 struts then 9 cables).
+// (recovered nodes, member forces, force densities, converged flag), the
+// StabilityResult of the form-found net (one self-stress state, one internal
+// mechanism, prestress-stable), and 12 tagged TensegrityWire values (3 struts
+// then 9 cables).
 //
 // Node layout (top view, z axis up):
 //
@@ -45,6 +50,15 @@ structure def TPrism {
     // bottom nodes at azimuth 30°/150°/270° (z=0m). Struts are the long
     // crossing diagonals (0→4, 1→5, 2→3); 9 cables form the top+bottom
     // triangle perimeters and the three vertical edges.
+    let struts = [[0, 4], [1, 5], [2, 3]]
+    let cables = [
+        // top triangle perimeter
+        [0, 1], [1, 2], [2, 0],
+        // bottom triangle perimeter
+        [3, 4], [4, 5], [5, 3],
+        // vertical edges
+        [0, 3], [1, 4], [2, 5]
+    ]
     let prism = Tensegrity(
         nodes: [
             point3(1m, 0m, 1m),           // node 0: top A
@@ -54,15 +68,8 @@ structure def TPrism {
             point3(-0.866m, 0.5m, 0m),    // node 4: bottom B'
             point3(0m, -1m, 0m)           // node 5: bottom C'
         ],
-        struts: [[0, 4], [1, 5], [2, 3]],
-        cables: [
-            // top triangle perimeter
-            [0, 1], [1, 2], [2, 0],
-            // bottom triangle perimeter
-            [3, 4], [4, 5], [5, 3],
-            // vertical edges
-            [0, 3], [1, 4], [2, 5]
-        ]
+        struts: struts,
+        cables: cables
     )
 
     // ── Free-standing form-find (T1b) ───────────────────────────────────────
@@ -87,6 +94,18 @@ structure def TPrism {
     // ── Solved geometry ──────────────────────────────────────────────────────
     let solved = form.nodes
     let forces = form.member_forces
+
+    // ── Prestress stability (T2) ─────────────────────────────────────────────
+    //
+    // Rebuild the net on the solved nodes and analyse it under the solved
+    // force densities. The T-prism has one self-stress state and one internal
+    // mechanism, the twist of the top triangle against the bottom one, and the
+    // prestress stiffens that mechanism: the form-found prism is stable.
+    let form_found = Tensegrity(nodes: form.nodes, struts: struts, cables: cables)
+    let solved_q = form.force_densities
+    let stability = prestress_stability(form_found, solved_q)
+    constraint stability.stable
+    constraint stability.self_stress_states == 1
 
     // ── Wireframe view ──────────────────────────────────────────────────────
     //

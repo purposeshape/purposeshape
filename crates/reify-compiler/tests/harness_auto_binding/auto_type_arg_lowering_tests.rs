@@ -2,14 +2,14 @@
 //! type-argument call-site (task 3558, B1).
 //!
 //! These tests drive real `.ri` source containing `Bearing<auto: Seal>()`
-//! through `parse_and_compile_with_stdlib` / `compile_source_with_stdlib` and
+//! through `bootstrap_parse_and_compile_with_stdlib` / `bootstrap_compile_source_with_stdlib` and
 //! assert on the resulting `CompiledModule.auto_type_substitution` and
 //! diagnostics. Before the call-site wiring lands, `auto:` type-args fall into
 //! the "unexpected dimensional expression in type argument" else-arm and the
 //! substitution stays empty.
 
 use reify_core::*;
-use reify_test_support::{compile_source_with_stdlib, parse_and_compile_with_stdlib};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, bootstrap_parse_and_compile_with_stdlib};
 
 /// True when `code` belongs to the `auto:` type-param resolution diagnostic
 /// family. Used by the negative-case tests to assert the new phase stays silent
@@ -41,7 +41,7 @@ fn bearing_auto_seal_single_candidate_populates_substitution() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     assert_eq!(
         compiled.auto_type_substitution.as_slice(),
@@ -76,7 +76,7 @@ fn auto_type_arg_no_candidate_emits_diagnostic() {
     "#;
 
     // Error-tolerant helper: we EXPECT an error diagnostic here.
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<&Diagnostic> = compiled
         .diagnostics
@@ -115,7 +115,7 @@ fn strict_auto_type_arg_ambiguous_emits_error_diagnostic() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<&Diagnostic> = compiled
         .diagnostics
@@ -156,7 +156,7 @@ fn free_auto_type_arg_ambiguous_selects_lex_first_with_warning() {
     "#;
 
     // No Error-severity diagnostics expected (free mode warns, never errors).
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let nonunique: Vec<&Diagnostic> = compiled
         .diagnostics
@@ -196,7 +196,7 @@ fn multi_param_auto_type_args_resolve_in_declared_order() {
         structure def Assembly { sub c = Coupling<auto: Seal, auto: Cooled>() }
     "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     assert_eq!(
         compiled.auto_type_substitution.as_slice(),
@@ -225,7 +225,7 @@ fn multi_param_auto_type_args_resolve_in_declared_order() {
 /// stability (an empty Vec hashes deterministically).
 #[test]
 fn empty_module_has_default_substitution() {
-    let compiled = parse_and_compile_with_stdlib("");
+    let compiled = bootstrap_parse_and_compile_with_stdlib("");
 
     assert!(
         compiled.auto_type_substitution.as_slice().is_empty(),
@@ -256,7 +256,7 @@ fn module_without_auto_type_arg_has_default_substitution() {
         structure def Assembly { sub b = Bearing<ORingSeal>() }
     "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     assert!(
         compiled.auto_type_substitution.as_slice().is_empty(),
@@ -303,7 +303,7 @@ fn multi_subs_with_colliding_param_names_first_wins() {
         }
     "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // No errors — both resolutions are unambiguous.
     let error_count = compiled
@@ -378,7 +378,7 @@ fn user_type_param_with_reserved_auto_prefix_is_rejected() {
         structure def Foo<__auto_Seal: Seal> { param x : Real = 1.0 }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Find any error whose message mentions the reserved prefix.
     let prefix_errors: Vec<&Diagnostic> = compiled

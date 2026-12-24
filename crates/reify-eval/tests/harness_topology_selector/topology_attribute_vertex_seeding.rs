@@ -14,7 +14,7 @@
 //! 3. Stability invariant: the `(x,y,z) → local_index` map is identical
 //!    across two builds with different thicknesses on the same engine
 //!    instance, pinning `pack_sign_bits` determinism.
-//! 4. Sanity: each entry has the expected `feature_id`, `user_label == None`,
+//! 4. Sanity: each entry has the expected `feature_id` and
 //!    `mod_history.is_empty()`.
 //!
 //! Gated on `OCCT_AVAILABLE` (same convention as sibling tests).
@@ -80,7 +80,7 @@ fn assert_no_geometry_errors(build_result: &reify_eval::BuildResult) {
 ///     sign combos, each with the local_index from `pack_sign_bits`.
 /// (c) Stability: re-building `box(12mm,12mm,12mm)` on the same engine
 ///     instance yields an identical `(x,y,z) → local_index` map.
-/// (d) Sanity: feature_id, user_label, mod_history.
+/// (d) Sanity: feature_id, mod_history.
 #[test]
 fn extract_vertices_and_attribute_seeding_box() {
     if !OCCT_AVAILABLE {
@@ -154,7 +154,7 @@ fn extract_vertices_and_attribute_seeding_box() {
         "CornerVertex entries must cover all 8 sign-combo corners"
     );
 
-    // (d) Sanity: feature_id, user_label, mod_history for all CornerVertex entries.
+    // (d) Sanity: feature_id, mod_history for all CornerVertex entries.
     for (_, attr) in engine.topology_attribute_table().iter() {
         if !matches!(attr.role, Role::CornerVertex { .. }) {
             continue;
@@ -162,10 +162,6 @@ fn extract_vertices_and_attribute_seeding_box() {
         assert_eq!(
             attr.feature_id, expected_feature_id,
             "CornerVertex entry must carry the realization's feature_id"
-        );
-        assert!(
-            attr.user_label.is_none(),
-            "CornerVertex entry must have no user_label"
         );
         assert!(
             attr.mod_history.is_empty(),

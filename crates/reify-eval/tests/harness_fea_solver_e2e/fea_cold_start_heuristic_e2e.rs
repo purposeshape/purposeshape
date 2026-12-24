@@ -51,7 +51,7 @@ const ELASTIC_RESULT: &str = "ElasticResult";
 fn declared_elastic_result_fields() -> &'static [String] {
     static DECLARED: OnceLock<Vec<String>> = OnceLock::new();
     DECLARED.get_or_init(|| {
-        let engine = reify_test_support::make_engine();
+        let engine = reify_test_support::bootstrap_make_engine();
         let registry = engine.structure_registry();
         let meta = registry
             .id_for(ELASTIC_RESULT)

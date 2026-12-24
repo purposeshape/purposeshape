@@ -30,7 +30,7 @@
 //!   ball:        coincident(Point,Point)(0,3) → Σ=(0,3) → residual(3,0) ✓
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// The error-severity `JointDofMismatch` diagnostics emitted while compiling
 /// `module` — the β joint-DOF self-check signal (mirrors β's `joint_dof_errors`
@@ -58,7 +58,7 @@ fn standard_joint_library_compiles_clean() {
     let path = reify_test_support::test_package::manifest_dir().join("stdlib/joints.ri");
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read stdlib/joints.ri at `{}`: {e}", path.display()));
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<&Diagnostic> = module
         .diagnostics
@@ -110,7 +110,7 @@ fn standard_joint_library_compiles_clean() {
 /// joints.ri and absent from the β control.
 #[test]
 fn revolute_joint_definition_is_self_check_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint revolute(a: Axis, b: Axis, p: Point3<Length>, stop: Plane) \
          with angle: Angle in 0deg..120deg = { concentric(a, b)  on(p, stop) }",
     );
@@ -127,7 +127,7 @@ fn revolute_joint_definition_is_self_check_clean() {
 /// (perpendicular lifts Axis→Direction via .dir; ΔDOF=(1,0) unconditional)
 #[test]
 fn prismatic_joint_definition_is_self_check_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint prismatic(a: Axis, b: Axis, key_a: Axis, key_b: Axis) \
          with travel: Length in 0mm..50mm = { concentric(a, b)  perpendicular(key_a, key_b) }",
     );
@@ -147,7 +147,7 @@ fn prismatic_joint_definition_is_self_check_clean() {
 /// `in 0mm..50mm` range bounds present in the shipped joints.ri.
 #[test]
 fn cylindrical_joint_definition_is_self_check_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint cylindrical(a: Axis, b: Axis) \
          with { angle: Angle in 0deg..360deg, travel: Length in 0mm..50mm } = concentric(a, b)",
     );
@@ -163,7 +163,7 @@ fn cylindrical_joint_definition_is_self_check_clean() {
 /// = { x:Length, y:Length, spin:Angle } = (1,2) ✓
 #[test]
 fn planar_joint_definition_is_self_check_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint planar(face_a: Plane, face_b: Plane) \
          with { x: Length, y: Length, spin: Angle } = flush(face_a, face_b)",
     );
@@ -190,7 +190,7 @@ fn planar_joint_definition_is_self_check_clean() {
 /// reachable once `dof_kind_of` has classified `Type::Orientation(3)`.
 #[test]
 fn spherical_joint_definition_is_self_check_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint spherical(c: Point3<Length>, d: Point3<Length>) \
          with orientation: Orientation = coincident(c, d)",
     );
@@ -217,7 +217,7 @@ fn spherical_joint_definition_is_self_check_clean() {
 /// from it.
 #[test]
 fn ball_joint_definition_is_self_check_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint ball(c: Point3<Length>, d: Point3<Length>) \
          with orientation: Orientation = coincident(c, d)",
     );
@@ -277,7 +277,7 @@ fn assert_single_dof_mismatch(
     declared_phrase: &str,
     residual_phrase: &str,
 ) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = joint_dof_errors(&module);
     assert_eq!(
         errs.len(),
@@ -464,7 +464,7 @@ fn relate_errors(module: &reify_compiler::CompiledModule) -> Vec<&Diagnostic> {
 /// core-δ rejects it at relate-block enforcement time.
 #[test]
 fn couple_in_relate_block_draws_relate_expects_relation() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    param a : Axis\n    param b : Axis\n    \
          relate { couple(a, b) }\n}",
     );
@@ -483,7 +483,7 @@ fn couple_in_relate_block_draws_relate_expects_relation() {
 /// `Type::StructureRef("Coupling")`.
 #[test]
 fn gear_in_relate_block_draws_relate_expects_relation() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    param a : Axis\n    param b : Axis\n    \
          relate { gear(a, b) }\n}",
     );
@@ -516,7 +516,7 @@ fn gear_in_relate_block_draws_relate_expects_relation() {
 /// masking the regression in the B8 tests above.
 #[test]
 fn couple_constructor_outside_relate_is_healthy() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    let j = prismatic(dir(1, 0, 0), 0mm .. 10mm)\n    \
          let c = couple(j, 2.0)\n}",
     );
@@ -537,7 +537,7 @@ fn couple_constructor_outside_relate_is_healthy() {
 /// This confirms that the B8 rejection is coupling-specific, not a blanket error.
 #[test]
 fn concentric_in_relate_block_is_accepted() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    param a : Axis\n    param b : Axis\n    \
          relate { concentric(a, b) }\n}",
     );

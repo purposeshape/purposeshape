@@ -23,7 +23,7 @@
 //! after every intermediate refactor step. It is the explicit behavior-preservation
 //! contract for task 2035.
 
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 #[test]
 fn compile_builder_covers_all_phases_end_to_end() {
@@ -74,7 +74,7 @@ purpose check(subject : Structure) {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // If the test fails below, dump diagnostics to help triage the syntax.
     // Parse errors (the only diagnostics surfaced from step 1) are warnings.

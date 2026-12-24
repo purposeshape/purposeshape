@@ -13,6 +13,7 @@ mod common;
 
 use reify_ir::{ElementOrderTag, VolumeMeshing};
 use reify_kernel_gmsh::GmshKernel;
+use reify_test_support::validated;
 
 /// Full seam cycle for every real (non-sphere — see `common::fixtures`'s doc
 /// comment) fixture: produce (OCCT tessellate) → check_mesh_contract(0.0) Ok → consume
@@ -29,7 +30,7 @@ fn occt_fixtures_mesh_to_volume_and_revalidate_through_gmsh() {
 
         let gmsh = GmshKernel::new();
         let vm = gmsh
-            .mesh_surface_to_volume(&mesh, ElementOrderTag::P1)
+            .mesh_surface_to_volume(&validated(mesh), ElementOrderTag::P1)
             .unwrap_or_else(|e| {
                 panic!(
                     "[{name}] VolumeMeshing::mesh_surface_to_volume must accept a validated \

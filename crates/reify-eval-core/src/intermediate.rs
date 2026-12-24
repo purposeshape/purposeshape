@@ -7,7 +7,7 @@
 //! when that origin stops showing its run's partial: "A partial is shown at
 //! its run's node while the run lives, and at a lookup joined to the run
 //! while it is joined; what was shown of it, there and to their readers,
-//! is forgotten when that ends" (as ruled, esc-10574-4).
+//! is forgotten when that ends" (contract 9).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -127,7 +127,7 @@ impl Intermediates {
 
 /// The content of `value`, shown at a node of `kind`, by its type and the
 /// content the kind hashes it by; undescribable where the kind does not
-/// hash it by value.
+/// hash it by value, and where its `content` panics on it (contract 9).
 pub(crate) fn shown_content(
     kind: &dyn ErasedKind,
     value: &Erased,
@@ -135,6 +135,9 @@ pub(crate) fn shown_content(
     if !kind.is_out(value) {
         return Err(Undescribable);
     }
-    let leaf = kind.content(value).ok_or(Undescribable)?;
+    let leaf = kind
+        .content(value)
+        .map_err(|_| Undescribable)?
+        .ok_or(Undescribable)?;
     Ok(tagged_content(value, leaf))
 }

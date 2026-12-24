@@ -130,7 +130,7 @@ pub(super) fn synthesise_floor_constraints(
 ///
 /// Returns `None` when every term is met, when the tail is empty, or when a term does
 /// not evaluate numerically — all cases where the caller simply omits the detail
-/// clause rather than reporting a number it cannot stand behind (task #5618 step-10).
+/// clause rather than reporting a number it cannot stand behind (#5618).
 ///
 /// Non-`Ge` entries are skipped defensively; `synthesise_floor_constraints` emits only
 /// `Ge`, so this is a guard against a future shape change, not a live path.

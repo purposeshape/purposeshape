@@ -13,8 +13,7 @@ use reify_core::{
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind,
-    ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH,
-    TAG_USER_FUNCTION_CALL, UnOp, Value,
+    ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH, UnOp, Value,
 };
 
 use crate::annotations::{deprecation_message, emit_deprecation_warning};
@@ -59,9 +58,10 @@ use crate::member_access::{
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
-    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
-    is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
-    modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
+    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result,
+    integer_literal_exponent, is_comparison_op, is_equatable_kind, is_gradual_operand,
+    is_orderable_scalar, is_syntactic_zero_literal, modulo_operands_are_int,
+    mul_div_result_or_placeholder, resolve_binop, resolve_unop, scalar_param_pow_result,
 };
 use crate::orientation_signatures::{
     is_orientation_decomposer_fn, is_orientation_typed_fn, orientation_decomposer_result_type,
@@ -73,8 +73,8 @@ use crate::overload_resolution::{
 };
 use crate::poison::{
     keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal, make_poison_type,
-    poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dimension_overflow,
-    propagate_poison,
+    poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dim_param_compound,
+    poison_dim_param_compound_pow, poison_dimension_overflow, propagate_poison,
 };
 use crate::relation_signatures;
 use crate::reserved_names::{
@@ -115,22 +115,24 @@ pub(crate) fn is_declared_param(cell: &ValueCellDecl) -> bool {
 /// sibling's compiled type:
 /// - a concrete `Type::Scalar{D}` with non-dimensionless D gives the
 ///   dimensioned literal `Scalar{0.0, D}`;
-/// - a `Type::TypeParam` (a generic purpose subject's member such as
-///   `subject.width`, or a generic param), whose kind is known only at run
-///   time, gives `sibling * zero` (task 10398): whatever zero `eval_mul`
-///   produces for the sibling's runtime value.  For a Scalar, Int or Real that
-///   is a zero of the sibling's own kind and dimension.  For an aggregate
-///   (Vector, Point, Tensor, Direction, Complex) it is a zero aggregate, so
-///   `v + 0` on a Vector is `v`, and `p - 0` on a Point is `p - origin`, a
-///   Vector; a comparison against one still has no verdict.  For any other
+/// - a sibling whose type or dimension is known only at run time gives
+///   `sibling * zero` (task 10398): whatever zero `eval_mul` produces for the
+///   sibling's runtime value.  That is a `Type::TypeParam` (a generic purpose
+///   subject's member such as `subject.width`, or a generic param), or a
+///   `Type::ScalarParam`, a dimension-generic fn's `x : Scalar<Q>`, whose Q is
+///   bound per call site and erased before evaluation (spec §3.9.1), so its
+///   zero is `Scalar<D>(0)` in the argument's dimension D.  For a Scalar, Int
+///   or Real the product is a zero of the sibling's own kind and dimension.
+///   For an aggregate (Vector, Point, Tensor, Direction, Complex) it is a
+///   zero aggregate, so `v + 0` on a Vector is `v`, and `p - 0` on a Point is
+///   `p - origin`, a Vector; a comparison against one still has no verdict.  For any other
 ///   value (a String, Bool, Enum or structure instance, say) it is Undef, so
 ///   the refusal is attributed to the `*`.  The sibling subtree is evaluated
 ///   twice (evaluation is pure);
 /// - any other type leaves the zero unchanged.
 ///
 /// A dimensionless zero is never itself an adoptable sibling, so at most one
-/// operand is rewritten.  `Type::ScalarParam` siblings are deliberately not
-/// covered (owned by #7837).  The value layer is untouched: both forms are
+/// operand is rewritten.  The value layer is untouched: both forms are
 /// compile-time rewrites.
 ///
 /// Placed here (not `operator_typing`) because it constructs `CompiledExpr` /
@@ -175,7 +177,7 @@ fn zero_adopting_sibling(zero: CompiledExpr, sibling: &CompiledExpr) -> Compiled
             },
             Type::Scalar { dimension },
         ),
-        Type::TypeParam(_) => CompiledExpr::binop(
+        Type::TypeParam(_) | Type::ScalarParam(_) => CompiledExpr::binop(
             reify_ir::BinOp::Mul,
             sibling.clone(),
             zero,
@@ -631,33 +633,68 @@ pub(crate) fn instance_assoc_fn_symbol(conformer: &str, trait_name: &str, method
     format!("{conformer}::{trait_name}::{method}")
 }
 
-/// Build a `CompiledExpr` for a `UserFunctionCall` node.
+/// The callee key of an instance call `obj.(Trait::method)(…)` whose receiver's
+/// structure is `conformer` and whose dispatch candidate declares the non-self
+/// `candidate_params`.
 ///
-/// Centralises the `TAG_USER_FUNCTION_CALL` ContentHash fold so both the
-/// `OverloadResolution::Resolved` arm and the default-padding branch produce
-/// identical construction logic.  Deprecation-warning emission stays at each
-/// call site: the annotation source differs between the two branches and the
-/// helper has no business taking a diagnostics sink.
+/// When the scope's template registry holds the conformer with a compiled assoc
+/// fn for `(trait, method)` of those params, the key is that function's
+/// `fn_ref()` renamed to `symbol`: module and params (with `self`) are then
+/// exactly those of the function the post-entity registration pass pushes
+/// (`phase_register_instance_assoc_fns`, a clone of that same function). Else it
+/// is `(compiling module, symbol)` with `[StructureRef(conformer)] ++ params`:
+/// right for a local conformer the registry does not hold yet, and a recorded
+/// miss at evaluation for a receiver two imports away until #11485. `None`
+/// when neither the registry nor the scope's `compiling_module` names one.
+fn instance_call_key(
+    scope: &CompilationScope<'_>,
+    conformer: &str,
+    trait_name: &str,
+    method: &str,
+    symbol: &str,
+    candidate_params: &[Type],
+) -> Option<reify_ir::FnRef> {
+    let registered = scope
+        .template_registry
+        .and_then(|registry| registry.get(conformer))
+        .and_then(|template| {
+            template.assoc_fns.iter().find(|af| {
+                af.trait_name == trait_name
+                    && af.fn_name == method
+                    && af.function.params.len() == candidate_params.len() + 1
+                    && af.function.params[1..]
+                        .iter()
+                        .zip(candidate_params)
+                        .all(|((_, ty), want)| ty == want)
+            })
+        });
+    if let Some(af) = registered {
+        let mut key = af.function.fn_ref();
+        key.def.name = symbol.to_string();
+        return Some(key);
+    }
+    let module = scope.compiling_module?;
+    let params = std::iter::once(Type::StructureRef(conformer.to_string()))
+        .chain(candidate_params.iter().cloned())
+        .collect();
+    Some(reify_ir::FnRef::new(
+        reify_core::DefRef::new(module.clone(), symbol),
+        params,
+    ))
+}
+
+/// Build a `CompiledExpr` for a `UserFunctionCall` node whose callee is the
+/// function the compiler matched: a thin call of the one constructor (and the
+/// one hash fold), `CompiledExpr::user_function_call`, with `callee.fn_ref()`.
+/// Deprecation-warning emission stays at each call site: the annotation source
+/// differs between the branches and the helper has no business taking a
+/// diagnostics sink.
 fn build_user_function_call_expr(
-    name: &str,
+    callee: &CompiledFunction,
     args: Vec<CompiledExpr>,
     return_type: Type,
 ) -> CompiledExpr {
-    let content_hash = {
-        let mut h = ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(ContentHash::of_str(name));
-        for arg in &args {
-            h = h.combine(arg.content_hash);
-        }
-        h
-    };
-    CompiledExpr {
-        kind: CompiledExprKind::UserFunctionCall {
-            function_name: name.to_string(),
-            args,
-        },
-        result_type: return_type,
-        content_hash,
-    }
+    CompiledExpr::user_function_call(callee.fn_ref(), args, return_type)
 }
 
 /// [`instantiate_return_type`] for a `CompiledFunction` callee.
@@ -1269,24 +1306,7 @@ fn compile_expr_guarded_with_expected_inner(
                         && !dimension.is_dimensionless()
                     {
                             // Extract a signed integer literal from the right AST node.
-                            let int_exp: Option<i32> = match &right.kind {
-                                reify_ast::ExprKind::NumberLiteral {
-                                    value,
-                                    is_real: false,
-                                } => Some(*value as i32),
-                                reify_ast::ExprKind::UnOp { op: unary_op, operand }
-                                    if unary_op.as_str() == "-" =>
-                                {
-                                    match &operand.kind {
-                                        reify_ast::ExprKind::NumberLiteral {
-                                            value,
-                                            is_real: false,
-                                        } => Some(-(*value as i32)),
-                                        _ => None,
-                                    }
-                                }
-                                _ => None,
-                            };
+                            let int_exp: Option<i32> = integer_literal_exponent(right);
                             if let Some(n) = int_exp {
                                 // Guard: exponent must fit in i8 for DimensionVector::pow(i8).
                                 // Mirrors units.rs:680-681 (`i8::try_from` pattern).
@@ -1345,6 +1365,24 @@ fn compile_expr_guarded_with_expected_inner(
                                     )),
                                 );
                             }
+                    }
+
+                    // `Scalar<Q> ^ n`: rule in `operator_typing::scalar_param_pow_result`.
+                    if bin_op == BinOp::Pow
+                        && let Type::ScalarParam(param) = &compiled_left.result_type
+                        && !compiled_right.result_type.is_error()
+                    {
+                        let exponent = integer_literal_exponent(right);
+                        result_type = match scalar_param_pow_result(param, exponent) {
+                            Some(ty) => ty,
+                            None => poison_dim_param_compound_pow(
+                                diagnostics,
+                                &compiled_left.result_type,
+                                exponent,
+                                &compiled_right.result_type,
+                                expr.span,
+                            ),
+                        };
                     }
 
                     // Int-only guard for modulo (task-3916 / spec §5.1 / E_MODULO_REQUIRES_INT).
@@ -1563,25 +1601,41 @@ fn compile_expr_guarded_with_expected_inner(
                     // (`Err(DimensionOverflow)`) is poisoned with its own code,
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
-                    if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
-                        && !is_gradual_operand(&compiled_left.result_type)
-                        && !is_gradual_operand(&compiled_right.result_type)
-                    {
-                        result_type = poison_arith_operand_kind(
-                            diagnostics,
-                            op,
-                            &compiled_left.result_type,
-                            &compiled_right.result_type,
-                            expr.span,
-                        );
-                    } else if let Some(Err(MulDivRefusal::DimensionOverflow)) = &mul_div_inferred {
-                        result_type = poison_dimension_overflow(
-                            diagnostics,
-                            op,
-                            &compiled_left.result_type,
-                            &compiled_right.result_type,
-                            expr.span,
-                        );
+                    //
+                    // Compound refusal: see `infer_mul_div_result`; not gradual-skipped.
+                    let (left_ty, right_ty) =
+                        (&compiled_left.result_type, &compiled_right.result_type);
+                    match &mul_div_inferred {
+                        Some(Err(MulDivRefusal::OperandKinds))
+                            if !is_gradual_operand(left_ty) && !is_gradual_operand(right_ty) =>
+                        {
+                            result_type = poison_arith_operand_kind(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::DimensionOverflow)) => {
+                            result_type = poison_dimension_overflow(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::CompoundDimensionParam)) => {
+                            result_type = poison_dim_param_compound(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::OperandKinds) | Ok(_)) | None => {}
                     }
 
                     CompiledExpr::binop(bin_op, compiled_left, compiled_right, result_type)
@@ -2622,7 +2676,7 @@ fn compile_expr_guarded_with_expected_inner(
                             Ok(result_type) => result_type,
                             Err(diagnostic) => return make_poison_literal(diagnostics, diagnostic),
                         };
-                    build_user_function_call_expr(name, compiled_args, result_type)
+                    build_user_function_call_expr(matched_fn, compiled_args, result_type)
                 }
                 OverloadResolution::Ambiguous(candidates) => {
                     // Multiple user fns match — ambiguous call
@@ -2671,7 +2725,7 @@ fn compile_expr_guarded_with_expected_inner(
                         };
                         let mut padded_args = compiled_args;
                         padded_args.extend(default_exprs);
-                        return build_user_function_call_expr(name, padded_args, result_type);
+                        return build_user_function_call_expr(padded_fn, padded_args, result_type);
                     }
                     // NoMatch-arm secondary resolution (task 4118 γ, coercion
                     // site #1: param-binding). A `Selector(k)` argument coerces
@@ -2700,7 +2754,7 @@ fn compile_expr_guarded_with_expected_inner(
                                 coerce::coerce_selector_arg(arg, param_ty)
                             })
                             .collect();
-                        return build_user_function_call_expr(name, coerced_args, result_type);
+                        return build_user_function_call_expr(matched_fn, coerced_args, result_type);
                     }
                     // task 5494: the call would pad, but the callee's defaults
                     // are not compiled yet — say so, by name.
@@ -5822,7 +5876,7 @@ fn compile_expr_guarded_with_expected_inner(
                 .trait_assoc_fn_overloads
                 .get(trait_name.as_str())
                 .and_then(|m| m.get(method.as_str()));
-            let return_type = match overloads {
+            let (return_type, candidate_params) = match overloads {
                 None => {
                     // Trait or method absent from scope — E_TRAIT_METHOD_UNKNOWN.
                     // Refine the message using scope.trait_members (mirrors the
@@ -5918,7 +5972,7 @@ fn compile_expr_guarded_with_expected_inner(
                                 &arg_types,
                                 expr.span,
                             ) {
-                                Ok(ty) => ty,
+                                Ok(ty) => (ty, candidate.sig().params.clone()),
                                 Err(diagnostic) => {
                                     return make_poison_literal(diagnostics, diagnostic);
                                 }
@@ -6041,12 +6095,30 @@ fn compile_expr_guarded_with_expected_inner(
             // (6) Lower to a UserFunctionCall of the per-conformer symbol, with
             //     the compiled object prepended as the bound `self` argument. The
             //     symbol is the sole source of truth shared with the registration
-            //     pass; eval resolves it via find_matching_compiled_function
-            //     (exact self-type match).
+            //     pass. The callee key is the registered function's (C-I7).
+            let Some(callee) = instance_call_key(
+                scope,
+                &conformer,
+                trait_name,
+                method,
+                &symbol,
+                &candidate_params,
+            ) else {
+                return make_poison_literal(
+                    diagnostics,
+                    Diagnostic::error(format!(
+                        "internal compiler error: cannot name the module of '{}' for the \
+                         instance call of '{}::{}' on '{}'",
+                        symbol, trait_name, method, conformer
+                    ))
+                    .with_code(DiagnosticCode::UnboundCallee)
+                    .with_label(DiagnosticLabel::new(expr.span, "callee module unknown")),
+                );
+            };
             let mut call_args = Vec::with_capacity(compiled_args.len() + 1);
             call_args.push(compiled_object);
             call_args.extend(compiled_args);
-            build_user_function_call_expr(&symbol, call_args, return_type)
+            CompiledExpr::user_function_call(callee, call_args, return_type)
         }
         // ── task η 3945: trait-static fn dispatch ────────────────────────────────
         // `Trait::fn(args)` — a no-self, no-receiver call that resolves directly
@@ -6114,7 +6186,7 @@ fn compile_expr_guarded_with_expected_inner(
                         Ok(result_type) => result_type,
                         Err(diagnostic) => return make_poison_literal(diagnostics, diagnostic),
                     };
-                    build_user_function_call_expr(&symbol, compiled_args, result_type)
+                    build_user_function_call_expr(matched_fn, compiled_args, result_type)
                 }
                 OverloadResolution::Ambiguous(candidates) => {
                     let candidate_sigs: Vec<String> =

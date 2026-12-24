@@ -14,7 +14,7 @@
 use reify_core::{ConstraintNodeId, Diagnostic, Severity};
 use reify_ir::{ConstraintDiagnostics, ConstraintResult, Satisfaction};
 use reify_test_support::{
-    BrokenCountOptimizedImpl, MockOptimizedImpl, make_simple_engine, parse_and_compile,
+    BrokenCountOptimizedImpl, MockOptimizedImpl, make_simple_engine, bootstrap_parse_and_compile,
 };
 
 /// Assert that `diagnostics` contains an `Error`-severity diagnostic describing
@@ -65,7 +65,7 @@ structure def S {
     constraint Coincident(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let mock = MockOptimizedImpl::new().with_default(Satisfaction::Violated);
     // Grab the call-tracking handle BEFORE the mock is moved into the box so
@@ -131,7 +131,7 @@ structure def S {
     constraint Coincident(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let mock = MockOptimizedImpl::new().with_default(Satisfaction::Violated);
     let calls = mock.calls_handle();
@@ -188,7 +188,7 @@ structure def Mixed {
     constraint PlainEq(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let mock = MockOptimizedImpl::new().with_default(Satisfaction::Violated);
     let calls = mock.calls_handle();
@@ -275,7 +275,7 @@ structure def S {
     constraint Coincident(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     // Empty registry — no register_optimized_impl calls.
     let mut engine = make_simple_engine();
 
@@ -315,7 +315,7 @@ structure def S {
     constraint Coincident(a: x, b: y)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
 
     let check_result = engine.check(&compiled);
@@ -374,7 +374,7 @@ structure def Multi {
     constraint PlainEq(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     // Empty registry — no register_optimized_impl calls.
     let mut engine = make_simple_engine();
 
@@ -458,7 +458,7 @@ structure def S {
     constraint Coincident(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let mock = BrokenCountOptimizedImpl::new(vec![]); // wrong count: 0 results for 1 constraint
     let calls = mock.calls_handle();
@@ -532,7 +532,7 @@ structure def Mixed {
     constraint PlainEq(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Broken impl for target_a: returns empty Vec (0 results for 1 constraint)
     let broken = BrokenCountOptimizedImpl::new(vec![]);
@@ -659,7 +659,7 @@ structure def S {
     constraint Coincident(a: x, b: x)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Two dummy results for one constraint — wrong count in the other direction
     let dummy_id = ConstraintNodeId::new("dummy", 0);
@@ -737,7 +737,7 @@ structure def S {
     constraint Coincident(a: x, b: y)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let mock = BrokenCountOptimizedImpl::new(vec![]); // wrong count: 0 results for 1 constraint
     let calls = mock.calls_handle();
@@ -804,7 +804,7 @@ structure def S {
     constraint Coincident(a: x, b: y)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // 1 result for 2 constraints — triggers the count-mismatch fallback
     let dummy_id = ConstraintNodeId::new("dummy", 0);

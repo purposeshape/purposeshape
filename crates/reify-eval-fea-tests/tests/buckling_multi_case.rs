@@ -32,7 +32,7 @@ use reify_core::{Severity, ValueCellId};
 use reify_eval::graph::CancellationHandle;
 use reify_eval::{ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{OpaqueState, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Fixture source ─────────────────────────────────────────────────────────────
 //
@@ -108,7 +108,7 @@ pub(crate) fn extract_first_mode_eigenvalue(case_val: &Value) -> Option<f64> {
 ///     ComputeNode with `"solver::buckling_multi_case"` would be created.
 #[test]
 fn two_case_buckling_solve_returns_populated_result() {
-    let compiled = parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -287,7 +287,7 @@ fn buckling_multi_case_second_eval_reuses_compute_result() {
     // Reset for test isolation.
     BMC_DISPATCH_COUNT.store(0, Ordering::SeqCst);
 
-    let compiled = parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
 
     let mut engine = make_simple_engine();
     // Register only the counting wrapper for "solver::buckling_multi_case".
@@ -353,7 +353,7 @@ fn buckling_multi_case_second_eval_reuses_compute_result() {
 fn buckling_multi_case_smoke_integration() {
     const SMOKE_SRC: &str = include_str!("../../../examples/buckling_multi_case_smoke.ri");
 
-    let compiled = parse_and_compile_with_stdlib(SMOKE_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SMOKE_SRC);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

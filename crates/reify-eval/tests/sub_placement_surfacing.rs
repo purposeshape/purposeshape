@@ -10,7 +10,7 @@
 //! - **Placement / golden-AABB** tests (added in later steps) use the real OCCT
 //!   kernel, gated on `reify_kernel_occt::OCCT_AVAILABLE`.
 //!
-//! All sources are compiled via `compile_source_with_stdlib` so that
+//! All sources are compiled via `bootstrap_compile_source_with_stdlib` so that
 //! `SubComponentDecl.pose` / `SubComponentDecl.is_aux` and `ValueCellDecl.is_aux`
 //! are populated by the real T1/T2 lowering path (`TopologyTemplateBuilder` does
 //! not model `at` / `aux`).
@@ -18,7 +18,7 @@
 use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryOp, Value};
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, compile_source_with_stdlib,
+    MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib,
     make_engine_with_mock_kernel, mesh_aabb, scalar_si,
 };
 
@@ -92,7 +92,7 @@ fn aux_let_body_surfaces_hidden_plain_let_visible() {
     let body = box(20mm, 20mm, 20mm)
     aux let blank = cylinder(8mm, 40mm)
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -172,7 +172,7 @@ fn containment_child_surfaces_once_at_composed_path() {
 structure Assembly {
     sub c : Child
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -226,6 +226,82 @@ structure Assembly {
     );
 }
 
+/// Task 5390 (Mock): every surfaced realization names the evaluation-module
+/// template that declares it (`MeshSurface.template`), at every containment
+/// depth. A composed descendant path such as `Assembly.m.c#realization[i]`
+/// reports the DECLARING template (`Child`), not the root's — so a consumer
+/// (the `reify eval --report json` body census) never has to parse the
+/// instance path back into template steps.
+#[test]
+fn every_surface_names_the_template_of_its_realization() {
+    let source = r#"structure Child {
+    let body = box(5mm, 5mm, 5mm)
+}
+structure Mid {
+    sub c : Child
+    let body = box(10mm, 10mm, 10mm)
+}
+structure Assembly {
+    sub m : Mid
+    sub n : Mid
+    let body = box(20mm, 20mm, 20mm)
+}"#;
+    let compiled = bootstrap_compile_source_with_stdlib(source);
+    let compile_errors: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        compile_errors.is_empty(),
+        "unexpected compile errors: {:?}",
+        compile_errors
+    );
+
+    let template = |name: &str| {
+        compiled
+            .templates
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("{name} template not found"))
+    };
+    let (assembly, mid, child) = (template("Assembly"), template("Mid"), template("Child"));
+
+    let mut engine = make_engine_with_mock_kernel();
+    let result = engine.tessellate_realizations(&compiled);
+    let tess_errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        tess_errors.is_empty(),
+        "unexpected tessellation errors: {:?}",
+        tess_errors
+    );
+
+    let mut actual: Vec<(String, String)> = result
+        .meshes
+        .iter()
+        .map(|s| (s.entity_path.clone(), s.template.clone()))
+        .collect();
+    actual.sort();
+
+    let mut expected: Vec<(String, String)> = vec![
+        (root_realization_path(assembly, "body"), "Assembly".to_string()),
+        (composed_path(mid, "Assembly.m", "body"), "Mid".to_string()),
+        (composed_path(mid, "Assembly.n", "body"), "Mid".to_string()),
+        (composed_path(child, "Assembly.m.c", "body"), "Child".to_string()),
+        (composed_path(child, "Assembly.n.c", "body"), "Child".to_string()),
+    ];
+    expected.sort();
+
+    assert_eq!(
+        actual, expected,
+        "each surface must name the template declaring its realization"
+    );
+}
+
 /// step-5 case 1 (Mock): an `aux sub` hides its ENTIRE contained subtree — the
 /// descendant surface under the aux sub has `default_visible == false`,
 /// inherited from the sub even though the child's own `let body` is NOT aux.
@@ -242,7 +318,7 @@ fn aux_sub_hides_entire_contained_subtree() {
 structure Assembly {
     aux sub c : Child
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -297,7 +373,7 @@ fn contained_child_aux_let_hidden_sibling_visible() {
 structure Assembly {
     sub c : Child
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -380,7 +456,7 @@ structure ControlAsm {
 structure PlacedAsm {
     sub c : Child at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -501,7 +577,7 @@ structure Assembly {
     sub part : Part at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
     aux sub jig : Jig at transform3(orient_identity(), vec3(0mm, 50mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -656,7 +732,7 @@ structure AsmA {
 structure AsmB {
     sub c : Child at transform3(orient_identity(), vec3(0mm, 20mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -741,7 +817,7 @@ fn self_recursive_structure_surfaces_via_fallback_and_terminates() {
     let body = box(20mm, 20mm, 20mm)
     sub child : Node
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let mut engine = make_engine_with_mock_kernel();
     let result = engine.tessellate_realizations(&compiled);
@@ -807,7 +883,7 @@ structure B {
     let bbody = box(10mm, 10mm, 10mm)
     sub a : A
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let mut engine = make_engine_with_mock_kernel();
     let result = engine.tessellate_realizations(&compiled);
@@ -882,7 +958,7 @@ structure Assembly {
     sub b : Child at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))
     aux sub marker : AuxPart at transform3(orient_identity(), vec3(0mm, 100mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -942,7 +1018,7 @@ fn single_body_export_regression_one_solid() {
     let source = r#"structure Bracket {
     let body = box(30mm, 20mm, 10mm)
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -999,7 +1075,7 @@ fn boolean_operand_lets_are_not_exported_as_separate_solids() {
     let b = box(5mm, 5mm, 5mm)
     let r = union(a, b)
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1076,7 +1152,7 @@ structure Assembly {
     sub a : Child at transform3(orient_identity(), vec3(10mm, 0mm, 0mm))
     sub b : Child at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1122,7 +1198,7 @@ structure ControlAsm {
     sub a : Child at transform3(orient_identity(), vec3(0mm, 0mm, 0mm))
     sub b : Child at transform3(orient_identity(), vec3(0mm, 0mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1183,7 +1259,7 @@ fn intra_template_two_independent_lets_exports_only_final_body() {
     let a = box(10mm, 10mm, 10mm)
     let b = box(5mm, 5mm, 5mm)
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1257,7 +1333,7 @@ fn at_placed_constructor_override_surfaces_re_realized_geometry() {
 structure HolderAt {
     sub b = Bar(len: 600mm) at transform3(orient_identity(), vec3(100mm, 0mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1368,7 +1444,7 @@ structure HolderOverride {
 structure HolderAt {
     sub b = Bar(len: 600mm) at transform3(orient_identity(), vec3(100mm, 0mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1470,7 +1546,7 @@ fn non_override_contained_sub_still_surfaces_once_from_shared_handle() {
 structure Asm {
     sub c : Child
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1580,7 +1656,7 @@ structure Assembly {
     sub a : Child at transform3(orient_identity(), vec3(10mm, 0mm, 0mm))
     sub b : Child at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

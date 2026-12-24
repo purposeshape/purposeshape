@@ -19,7 +19,7 @@
 use reify_constraints::DimensionalSolver;
 use reify_core::{ValueCellId, VersionId};
 use reify_ir::Value;
-use reify_test_support::{make_engine, parse_and_compile};
+use reify_test_support::{bootstrap_make_engine, bootstrap_parse_and_compile};
 
 /// Source shared across all three warm tests:
 ///   param x  : Length = 10mm
@@ -53,8 +53,8 @@ const SRC_V2: &str = r#"
 /// GREEN after step-2: cell_eval_ctx threads `.with_determinacy(snapshot_values)`.
 #[test]
 fn eval_cached_resolves_determinacy_predicate() {
-    let module = parse_and_compile(SRC_V1);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(SRC_V1);
+    let mut engine = bootstrap_make_engine();
 
     let result = engine.eval_cached(&module, VersionId(1));
 
@@ -89,8 +89,8 @@ fn eval_cached_resolves_determinacy_predicate() {
 /// GREEN after step-4: cell_eval_ctx threads `.with_determinacy(new_snapshot.values)`.
 #[test]
 fn edit_param_resolves_determinacy_predicate() {
-    let module = parse_and_compile(SRC_V1);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(SRC_V1);
+    let mut engine = bootstrap_make_engine();
 
     // Cold eval — r should be Bool(true) from the cold path.
     engine.eval(&module);
@@ -127,9 +127,9 @@ fn edit_param_resolves_determinacy_predicate() {
 /// GREEN after step-6: cell_eval_ctx threads `.with_determinacy(new_snapshot.values)`.
 #[test]
 fn edit_source_resolves_determinacy_predicate() {
-    let module_v1 = parse_and_compile(SRC_V1);
-    let module_v2 = parse_and_compile(SRC_V2);
-    let mut engine = make_engine();
+    let module_v1 = bootstrap_parse_and_compile(SRC_V1);
+    let module_v2 = bootstrap_parse_and_compile(SRC_V2);
+    let mut engine = bootstrap_make_engine();
 
     // Cold eval on v1.
     engine.eval(&module_v1);
@@ -169,7 +169,7 @@ fn edit_source_resolves_determinacy_predicate() {
 /// Regression guard for the eval_cached Param-default-closure site in engine_eval.rs.
 #[test]
 fn eval_cached_param_default_resolves_determinacy_predicate() {
-    let module = parse_and_compile(
+    let module = bootstrap_parse_and_compile(
         r#"
         structure S {
             param x : Length = 10mm
@@ -177,7 +177,7 @@ fn eval_cached_param_default_resolves_determinacy_predicate() {
         }
         "#,
     );
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
 
     let result = engine.eval_cached(&module, VersionId(1));
 
@@ -262,8 +262,8 @@ fn solver_engine() -> reify_eval::Engine {
 /// `edit_param` and cold both resolved to `Bool(true)` / 9mm.
 #[test]
 fn solver_wave2_resolves_determinacy_predicate_on_both_edit_surfaces() {
-    let pre = parse_and_compile(SOLVER_WAVE2_BASE3_SRC);
-    let post = parse_and_compile(SOLVER_WAVE2_BASE7_SRC);
+    let pre = bootstrap_parse_and_compile(SOLVER_WAVE2_BASE3_SRC);
+    let post = bootstrap_parse_and_compile(SOLVER_WAVE2_BASE7_SRC);
 
     let base_id = ValueCellId::new("S", "base");
     let x_id = ValueCellId::new("S", "x");

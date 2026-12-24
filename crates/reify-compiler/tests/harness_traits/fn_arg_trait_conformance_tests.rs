@@ -7,10 +7,10 @@
 //! `check_fn_arg_conformance` for every `UserFunctionCall` whose params carry a
 //! trait object.
 //!
-//! ## Why `compile_source` rather than `compile_source_with_stdlib`
+//! ## Why `bootstrap_compile_source` rather than `bootstrap_compile_source_with_stdlib`
 //!
 //! The source is self-contained (defines its own trait, structures, function, and
-//! entity) so there is no need for the stdlib prelude.  Using `compile_source`
+//! entity) so there is no need for the stdlib prelude.  Using `bootstrap_compile_source`
 //! keeps the test fast and the dependency minimal.
 //!
 //! ## Why entity body, not free-function body
@@ -23,7 +23,7 @@
 //! acquires its `StructureRef` type.
 
 use reify_core::DiagnosticCode;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// Common source preamble: trait, two structures, one fn.
 fn preamble() -> &'static str {
@@ -60,7 +60,7 @@ structure Test {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -104,7 +104,7 @@ structure T2 {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -144,7 +144,7 @@ structure T3 {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -175,7 +175,7 @@ structure TOk {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -198,7 +198,7 @@ structure TOk {{
 /// non-conforming call is missed.
 ///
 /// This test is deterministically RED on the step-8 implementation because:
-/// - `merge_prelude_functions` preserves declaration order, so
+/// - `build_resolution_functions` preserves declaration order, so
 ///   `resolution_functions == [couple(DrivingJoint), couple(Real), ...]`.
 /// - A name-keyed `HashMap` collapses both to the LAST-inserted `couple(Real)`.
 /// - `Real` is not trait-carrying → conformance check is skipped → error missed
@@ -229,7 +229,7 @@ structure TOk {
     let ok = couple(RevoluteJoint())
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -284,7 +284,7 @@ structure TOk {
     let ok = couple(RevoluteJoint())
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -325,7 +325,7 @@ structure Test {
     let r = couple(2.0)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let ambiguous_errors: Vec<_> = module
         .diagnostics
@@ -375,7 +375,7 @@ structure Test {
     let r = couple(2.0)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -421,7 +421,7 @@ structure Test {
     let r = couple_opt(n)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -464,7 +464,7 @@ structure Test {
     let r = couple_opt(n)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -517,7 +517,7 @@ structure TObj {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -581,7 +581,7 @@ structure TReal {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -621,7 +621,7 @@ structure TGuard {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -651,7 +651,7 @@ structure TObjOk {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -681,7 +681,7 @@ structure TGuardOk {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -743,7 +743,7 @@ structure def Holder : Sized {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -788,7 +788,7 @@ structure def Spinner : DrivingSized {{
 "#,
         preamble()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics

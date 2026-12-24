@@ -11,7 +11,7 @@
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_test_support::{
-    compile_source_with_stdlib, diags_with_code, errors_only, get_let_expr_in, warnings_only,
+    bootstrap_compile_source_with_stdlib, diags_with_code, errors_only, get_let_expr_in, warnings_only,
 };
 
 /// Every diagnostic of `module` as `[severity] message (code)`, for failure
@@ -26,7 +26,7 @@ fn all_diagnostics(module: &CompiledModule) -> Vec<String> {
 
 #[test]
 fn world_call_types_as_the_world_structure() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure def W {
             let w = world()
@@ -47,7 +47,7 @@ fn world_call_types_as_the_world_structure() {
 /// axis.
 #[test]
 fn task_repro_compiles_with_no_warning() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure def Slide {
             let j = prismatic(dir(1, 0, 0), 0mm .. 1000mm)
@@ -75,7 +75,7 @@ fn task_repro_compiles_with_no_warning() {
 /// fn-arg conformance would reject this call with `TypeNotConformingToTrait`.
 #[test]
 fn world_is_accepted_where_a_joint_is_required() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         import std.kinematic
 
@@ -107,7 +107,7 @@ fn world_is_accepted_where_a_joint_is_required() {
 /// `DrivingJoint`, and binding it is rejected at compile time.
 #[test]
 fn binding_world_as_a_driven_joint_is_rejected_at_compile_time() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         import std.kinematic
 

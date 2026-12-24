@@ -9,7 +9,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{ModulePath, Severity};
 use reify_ir::Satisfaction;
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 /// Absolute path to the example file.
 fn example_path() -> std::path::PathBuf {
@@ -36,7 +36,7 @@ fn field_calculus_compiles() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m11_field_calculus.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Should have at least 1 template (FieldCalculusDemo)
     assert!(
@@ -64,7 +64,7 @@ fn field_calculus_all_constraints_satisfied() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m11_field_calculus.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);

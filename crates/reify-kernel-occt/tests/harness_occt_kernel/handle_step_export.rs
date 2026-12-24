@@ -355,7 +355,8 @@ fn assert_plane_angle_units_are_si_radians(audit: &PlaneAngleAudit, write_path: 
 /// Why the universal quantifier rather than `content.contains(".RADIAN.")`:
 /// STEP scopes units *per representation_context*, and OCCT uses that
 /// freedom for every compound. Measured on this branch against the linked
-/// system OCCT 7.8, the two-cone union below emits **three**
+/// system OCCT 7.8 (these tests re-validated on 7.9.3 by #8269), the
+/// two-cone union below emits **three**
 /// `GLOBAL_UNIT_ASSIGNED_CONTEXT` entities, each carrying its **own**
 /// `PLANE_ANGLE_UNIT` (`CONICAL_SURFACE` count 2). A substring grep is
 /// therefore satisfied by any one of N contexts and stays green through a
@@ -465,7 +466,7 @@ fn export_step_declares_si_radians_in_every_unit_context() {
 ///
 /// The DECLARATION-vs-PAYLOAD half is what proves the trim parameter space
 /// really is radians. Measured on this branch against the linked system
-/// OCCT 7.8, the fixture emits
+/// OCCT 7.8 (re-validated on 7.9.3 by #8269), the fixture emits
 /// `TRIMMED_CURVE('',#17,(#22,PARAMETER_VALUE(0.)),(#23,PARAMETER_VALUE(1.)),.T.,.PARAMETER.)`
 /// — the trim bounds are the arc's `start_angle`/`end_angle` verbatim, and
 /// `.PARAMETER.` says the parameter (not the redundant cartesian point) is
@@ -591,7 +592,8 @@ fn export_step_declares_si_radians_for_wireframe_curve_parameters() {
 ///
 /// Asserts the declared STEP schema reaches the OCCT writer and is
 /// observable in the written FILE_SCHEMA. The assertions use the actual
-/// OCCT EXPRESS schema identifiers (verified against linked OCCT 7.9.3):
+/// OCCT EXPRESS schema identifiers (verified against the linked OCCT, 7.8.1,
+/// and re-validated on 7.9.3 by #8269):
 /// AP203 → `CONFIG_CONTROL_DESIGN`, AP214 → `AUTOMOTIVE_DESIGN`,
 /// AP242 → a name containing `AP242`. The literal token "AP203" is never
 /// written by OCCT, so we assert the EXPRESS schema name instead.
@@ -657,7 +659,7 @@ fn export_with_options_selects_step_schema() {
         "AP203 and AP214 exports must differ in their FILE_SCHEMA"
     );
 
-    // (d) AP242 → schema name contains "AP242". OCCT 7.9.3 supports
+    // (d) AP242 → schema name contains "AP242". The linked OCCT supports
     // AP242DIS, so the happy path succeeds with no fallback warning.
     let mut buf_242 = Vec::new();
     let w_242 = handle
@@ -678,7 +680,7 @@ fn export_with_options_selects_step_schema() {
     );
     assert!(
         w_242.is_empty(),
-        "OCCT 7.9.3 supports AP242DIS — AP242 happy path raises no warning"
+        "the linked OCCT supports AP242DIS — AP242 happy path raises no warning"
     );
 }
 

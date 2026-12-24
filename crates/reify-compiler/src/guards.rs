@@ -939,7 +939,7 @@ mod guarded_param_default_tests {
     use crate::types::CompiledModule;
 
     /// Parse + compile `source` using this crate's own (in-build) `compile`,
-    /// never `reify_test_support::compile_source`: that helper links against
+    /// never `reify_test_support::bootstrap_compile_source`: that helper links against
     /// reify-compiler through `reify-test-support`'s own dependency edge, a
     /// *different* compilation of this crate than the one these unit tests run
     /// inside of (this crate is also a dev-dependency of itself, feature

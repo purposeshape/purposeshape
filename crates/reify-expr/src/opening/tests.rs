@@ -12,7 +12,7 @@ use reify_ir::{
 };
 
 use crate::{
-    CellRead, EvalContext, Evaluated, MadeAt, MakeRequest, OpenRequest, PendingReader,
+    CallRequest, CellRead, EvalContext, Evaluated, MadeAt, MakeRequest, OpenRequest, PendingReader,
     UncalledFunction, eval_expr_or_pending,
 };
 
@@ -169,6 +169,10 @@ impl PendingReader for StubReader {
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
         panic!("every function this file calls is in its table: {function} ({why:?})")
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("no expression of this file calls a built-in given a shape: {request:?}")
     }
 }
 

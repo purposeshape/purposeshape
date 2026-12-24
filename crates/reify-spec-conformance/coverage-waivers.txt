@@ -1,0 +1,26 @@
+# Coverage waivers of the Ring-1 language-spec conformance suite
+# (docs/prds/v0_6/spec-conformance-suite.md): anchored paragraphs of
+# docs/reify-language-spec.md that no corpus fixture is expected to cite,
+# each with the reason.
+#
+# Row grammar (one parser: crates/reify-spec-conformance/src/coverage.rs,
+# Waivers::parse):
+#
+#   sc-xxxxxx :: <reason>
+#
+#   sc-xxxxxx  a live spec anchor that no fixture cites
+#   reason     mandatory: why the paragraph is not conformance-testable here
+#
+# Rows are sorted by id, each id once. `#` comment lines and blank lines are
+# ignored anywhere. A waiver of an anchor that is not live, or of one a fixture
+# cites, is a problem (PSPEC kind `coverage-waiver-invalid`).
+#
+# Coverage is report-only (PSPEC `uncovered-anchor` is Low) until the psi
+# wave, #6789, makes it a gate.
+
+sc-1a4c93 :: informative: it states that the undef-cause tracer is tooling with no effect on undef value identity, content hash or the propagation rules, so there is nothing for a language fixture to observe
+sc-66993d :: the tracer's tooling surfaces (the CLI note lines, the GUI and LSP hover) and their framing: a product-contract (Ring 2) behaviour of drivers, not a language clause
+sc-6f3e1d :: the tracer's AwaitingRealization cause, its classification and its rendering: tracer tooling (Ring 2), not a value or diagnostic a language fixture observes
+sc-a88f22 :: rationale for strict arithmetic: informative, with no behaviour of its own; the rule it explains is sc-da4bd2's, which the generated arithmetic fixtures cover
+sc-b6ef4d :: the undef-cause tracer, its cause set and the expected/unexpected classification, and the CLI gating it reports: tooling over evaluation and the driver contract (Ring 2); the propagation it walks is sc-dc50ac's
+sc-d40fab :: rationale for Kleene logic beside strict arithmetic: informative, with no behaviour of its own; the rules it explains are sc-4b453f's and sc-da4bd2's

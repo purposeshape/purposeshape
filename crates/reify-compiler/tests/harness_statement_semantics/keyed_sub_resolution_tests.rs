@@ -9,7 +9,7 @@
 
 use reify_core::{Severity, Type};
 use reify_ir::{CompiledExprKind, MemberKey, Value};
-use reify_test_support::{assert_has_diagnostic, compile_source, get_let_expr_in};
+use reify_test_support::{assert_has_diagnostic, bootstrap_compile_source, get_let_expr_in};
 
 /// The compiled `SubComponentDecl` for a keyed sub must carry per-key param
 /// overrides on `keyed_member_overrides`: `"intake" => { area = 5mm }` lowers to
@@ -29,7 +29,7 @@ structure def Manifold {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let manifold = module
         .templates
         .iter()
@@ -86,7 +86,7 @@ structure def Manifold {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let manifold = module
         .templates
         .iter()
@@ -131,7 +131,7 @@ structure def Manifold {
     let a = vents["intake"].area
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr_in(&module, "Manifold", "a");
     match &expr.kind {
         CompiledExprKind::ValueRef(id) => {
@@ -170,7 +170,7 @@ structure def Manifold {
     let m = vents["intake"]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr_in(&module, "Manifold", "m");
     match &expr.kind {
         CompiledExprKind::ValueRef(id) => {
@@ -213,7 +213,7 @@ structure def Manifold {
     let b = vents["ghost"].area
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -254,7 +254,7 @@ structure def S {
     param x : Keyed<Vent>
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -276,7 +276,7 @@ structure def S {
     let y : Keyed<Vent> = auto
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -299,7 +299,7 @@ structure def Manifold {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         !module
             .diagnostics
@@ -335,7 +335,7 @@ structure def Manifold {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -374,7 +374,7 @@ structure def Manifold {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -425,7 +425,7 @@ structure def Manifold {
     let a = vents[which].area
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -455,7 +455,7 @@ structure def Manifold {
     let m = vents[which]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -492,7 +492,7 @@ structure def Manifold {
     let a = vents["intake"].nonexistent_member
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,

@@ -6,13 +6,13 @@
 //! question: whether OCCT 7.8's `det<0` `BRepBuilderAPI_GTransform` output is
 //! consistently oriented.
 //!
-//! **2. OCCT version this module reasons from.** System OCCT **7.8.1**
-//! (`OCC_VERSION_COMPLETE` in `/usr/include/opencascade/Standard_Version.hxx`;
-//! `libTKBRep.so.7.8.1`). Per this repo's native-deps invariant, reify links
-//! system 7.8 DIRECTLY — the `/opt/reify-deps` 7.9 tree is a gmsh-transitive
-//! dependency only — so 7.8 is the correct reference. There is no OCCT
-//! version pin anywhere in this workspace, so a future distro upgrade can
-//! move this behaviour; that is precisely what makes this module a
+//! **2. OCCT version this module reasons from.** Measured on system OCCT
+//! **7.8.1** (`OCC_VERSION_COMPLETE` in `/usr/include/opencascade/Standard_Version.hxx`;
+//! `libTKBRep.so.7.8.1`), which reify linked directly until #8269. Since #8269
+//! reify links the deps tree's OCCT 7.9.3 (`/opt/reify-deps`), and this module
+//! re-validated on it unchanged. The OCCT version is pinned only by
+//! environment.yml / the lock and the preflight's accepted SONAMEs, so a
+//! deliberate bump can move this behaviour; that is precisely what makes this module a
 //! regression guard rather than a one-time answer.
 //!
 //! **3. The answer.** `det<0` output IS consistently oriented, on BOTH

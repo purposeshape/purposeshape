@@ -391,8 +391,8 @@ pub fn emit_rpath_for_bins(dep: NativeDep) -> bool {
 /// args to the linker in `build.rs` emission order, scoped or not, and `ld`
 /// concatenates `-rpath` occurrences in that order. So such a package must
 /// emit its bin-scoped directives ([`emit_tbb_pin_for_bins`], then
-/// [`emit_rpath_for_bins`]) before any unscoped one, or the unscoped dir
-/// lands earlier in the bin's RUNPATH.
+/// [`emit_system_lib_dir_for_bins`], then [`emit_rpath_for_bins`]) before any
+/// unscoped one, or the unscoped dir lands earlier in the bin's RUNPATH.
 pub fn emit_rpath_for_tests(dep: NativeDep) -> bool {
     let row = dep.row();
     println!("cargo:rerun-if-env-changed={}", row.lib_env);
@@ -421,17 +421,19 @@ fn tbb_pin_lib() -> PathBuf {
 /// `libtbb.so.12` a binary loads; whether the native deps themselves are
 /// present is [`require`]'s verdict.
 ///
-/// Mechanism A″ (task #5192): a workspace binary's own RUNPATH can never
-/// redirect the *transitive* NEEDED `libtbb.so.12` pulled in by system
-/// `libTKernel.so` (OCCT) — DT_RUNPATH is non-transitive. Giving the binary
-/// its OWN direct NEEDED — resolved via this tbb-only pin dir, which the
-/// loader consults for the binary's own direct deps — lets it load the
-/// deps `libtbb.so.12.18` (which has symbols the system `libtbb.so.12`
-/// lacks) *before* the transitive `libTKernel` edge in the loader's BFS, so
-/// every later `libtbb.so.12` soname need binds the same already-loaded
-/// copy.
+/// Mechanism A″ (task #5192) gives the binary its OWN direct NEEDED
+/// `libtbb.so.12`, resolved via this tbb-only pin dir, so the loader loads
+/// the deps `libtbb.so.12.18` (which has symbols the system `libtbb.so.12`
+/// lacks) first, and every later `libtbb.so.12` soname need binds that
+/// already-loaded copy. It was written for system OCCT 7.8's transitive
+/// `libTKernel` -> `libtbb` edge, which a binary's non-transitive DT_RUNPATH
+/// could not redirect. Since #8269 no OCCT toolkit NEEDs libtbb; the pin's
+/// live reason is an inherited `LD_LIBRARY_PATH`, which outranks every
+/// RUNPATH. The measurement: `docs/notes/occt-dual-load.md`, section
+/// "printer.ri and the tbb pin".
 ///
-/// Call this BEFORE [`emit_rpath_for_bins`] in the binary package's
+/// Call this BEFORE [`emit_system_lib_dir_for_bins`] and
+/// [`emit_rpath_for_bins`] in the binary package's
 /// `build.rs` so the tbb-pin `-rpath` is emitted first and lands first in
 /// DT_RUNPATH (`ld` concatenates `-rpath` occurrences in command-line
 /// order).
@@ -477,15 +479,45 @@ fn emit_tbb_pin(link_arg: &str) -> bool {
     true
 }
 
+/// The system multiarch library dir. The canonical build is scoped to
+/// `x86_64-unknown-linux-gnu`, so this is its one spelling.
+const SYSTEM_LIB_DIR: &str = "/usr/lib/x86_64-linux-gnu";
+
+/// Emit `cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/x86_64-linux-gnu` so
+/// the calling package's bins search the system multiarch dir BEFORE the
+/// conda deps prefix.
+///
+/// THE RULE: a bin's RUNPATH must reach the system multiarch dir before
+/// `/opt/reify-deps/lib`. RUNPATH is searched per directory, not per soname,
+/// so the first dir holding a soname supplies it, and the deps prefix is a
+/// conda prefix that ships its own copies of system sonames (libstdc++,
+/// libgcc_s, and the glib/cairo/dbus family `reify-gui`'s GTK/WebKit stack
+/// NEEDs). Before #8269 OCCT's lib dir was the system dir, which provided
+/// this ordering by accident; since #8269 OCCT's lib dir IS the deps prefix,
+/// so the ordering is stated here. The deps-owned sonames (`libTK*.so.7.9`,
+/// `libgmsh.so.4.15`, `libopenvdb.so.13.0`) have no copy in the system dir,
+/// so they still resolve from the deps prefix; `libtbb.so.12` is taken
+/// earlier still, by [`emit_tbb_pin_for_bins`]'s pin dir.
+///
+/// Call it AFTER [`emit_tbb_pin_for_bins`] and BEFORE the
+/// [`emit_rpath_for_bins`] calls, which yields RUNPATH
+/// `[tbb-pin, /usr/lib/x86_64-linux-gnu, /opt/reify-deps/lib, …]` (`ld`
+/// concatenates `-rpath` occurrences in command-line order). Pinned by the
+/// `*_binds_system_sonames_outside_the_deps_prefix` rpath_smoke tests of
+/// reify-cli and reify-gui.
+pub fn emit_system_lib_dir_for_bins() {
+    println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{SYSTEM_LIB_DIR}");
+}
+
 /// Read the SONAME suffix encoded into the canonical symlink for `lib_name`
 /// at `lib_dir`. Used by `reify-kernel-occt/build.rs` to pin OCCT linkage to
 /// the exact filename that exists at the resolved `lib_dir` (e.g.
-/// `:libTKernel.so.7.8`) — defending against conda-forge's
-/// `/opt/reify-deps/lib` (which ships OCCT 7.9 as a transitive dep of gmsh)
-/// shadowing system OCCT 7.8.
+/// `:libTKernel.so.7.9.3` in the conda `/opt/reify-deps/lib` the occt row
+/// leads with), so no other `-L` dir of the link can supply OCCT.
 ///
-/// Returns the trailing version segment (everything after `lib<name>.so.`),
-/// e.g. `"7.8"` on a system where `libTKernel.so → libTKernel.so.7.8`. Returns
+/// Returns the trailing version segment (everything after `lib<name>.so.`):
+/// `"7.9.3"` in the conda one-hop layout `libTKernel.so → libTKernel.so.7.9.3`,
+/// `"7.8"` in a Debian two-hop layout `libTKernel.so → libTKernel.so.7.8`. Returns
 /// `None` if the symlink is missing, unreadable, or has no version suffix —
 /// callers fall back to a hard-coded default.
 pub fn read_soname_version(lib_dir: &Path, lib_name: &str) -> Option<String> {
@@ -494,6 +526,94 @@ pub fn read_soname_version(lib_dir: &Path, lib_name: &str) -> Option<String> {
     let target_name = target.file_name()?.to_str()?;
     let prefix = format!("lib{lib_name}.so.");
     target_name.strip_prefix(&prefix).map(|s| s.to_string())
+}
+
+/// Why [`occt_compiled_version`] could not vouch for the OCCT headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OcctHeaderVersionError {
+    /// `Standard_Version.hxx` is absent or unreadable.
+    HeaderUnreadable { path: PathBuf },
+    /// The header holds no `#define OCC_VERSION_COMPLETE "<v>"` line.
+    MacroMissing { path: PathBuf },
+    /// The header's version and the linked SONAME differ at major.minor.
+    SonameDisagrees {
+        header_path: PathBuf,
+        header_version: String,
+        linked_soname: String,
+    },
+}
+
+impl std::fmt::Display for OcctHeaderVersionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HeaderUnreadable { path } => {
+                write!(
+                    f,
+                    "OCCT version header {} is missing or unreadable",
+                    path.display()
+                )
+            }
+            Self::MacroMissing { path } => write!(
+                f,
+                "OCCT version header {} defines no OCC_VERSION_COMPLETE",
+                path.display()
+            ),
+            Self::SonameDisagrees {
+                header_path,
+                header_version,
+                linked_soname,
+            } => write!(
+                f,
+                "OCCT headers and library disagree at major.minor: {} says {header_version}, \
+                 but the linked SONAME is {linked_soname}",
+                header_path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OcctHeaderVersionError {}
+
+/// The OCC_VERSION_COMPLETE of `<include_dir>/Standard_Version.hxx`, checked
+/// against `linked_soname` at major.minor. `reify-kernel-occt/build.rs` stamps
+/// the kernel with it: the wrapper's compile-time version must be the linked
+/// library's at major.minor, or the runtime binding check means nothing.
+pub fn occt_compiled_version(
+    include_dir: &Path,
+    linked_soname: &str,
+) -> Result<String, OcctHeaderVersionError> {
+    let path = include_dir.join("Standard_Version.hxx");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| OcctHeaderVersionError::HeaderUnreadable { path: path.clone() })?;
+    let version = text
+        .lines()
+        .find_map(occt_version_complete_define)
+        .ok_or_else(|| OcctHeaderVersionError::MacroMissing { path: path.clone() })?;
+    if major_minor(&version) != major_minor(linked_soname) {
+        return Err(OcctHeaderVersionError::SonameDisagrees {
+            header_path: path,
+            header_version: version,
+            linked_soname: linked_soname.to_string(),
+        });
+    }
+    Ok(version)
+}
+
+/// `"<v>"` from a `#define OCC_VERSION_COMPLETE "<v>"` line, any whitespace
+/// run between the tokens.
+fn occt_version_complete_define(line: &str) -> Option<String> {
+    let mut tokens = line.split_whitespace();
+    if tokens.next()? != "#define" || tokens.next()? != "OCC_VERSION_COMPLETE" {
+        return None;
+    }
+    let quoted = tokens.next()?;
+    let version = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    Some(version.to_string())
+}
+
+/// The first two dot segments, check-manifold-deps.sh's `occt_majmin`.
+fn major_minor(version: &str) -> Vec<&str> {
+    version.split('.').take(2).collect()
 }
 
 #[cfg(test)]
@@ -535,6 +655,99 @@ mod tests {
         // We extract the trailing segment verbatim (`"7.9.3"`); a `:lib...` link
         // directive built from this value matches the exact file on disk.
         assert_eq!(read_soname_version(tmp, "TKernel"), Some("7.9.3".to_string()));
+    }
+
+    /// Write `Standard_Version.hxx` into `dir` with `body` as its whole text.
+    fn write_version_header(dir: &Path, body: &str) -> PathBuf {
+        let header = dir.join("Standard_Version.hxx");
+        fs::write(&header, body).unwrap();
+        header
+    }
+
+    /// The macro block as OCCT 7.8.1 ships it (the real column spacing).
+    fn occt_version_header(complete: &str) -> String {
+        format!(
+            "#ifndef _Standard_Version_HeaderFile\n\
+             #define _Standard_Version_HeaderFile\n\
+             #define OCC_VERSION_MAJOR         7\n\
+             #define OCC_VERSION_STRING        \"7.8\"\n\
+             #define OCC_VERSION_COMPLETE     \"{complete}\"\n\
+             #endif\n"
+        )
+    }
+
+    #[test]
+    fn occt_compiled_version_reads_complete_matching_debian_soname() {
+        let guard = tempdir();
+        write_version_header(guard.path(), &occt_version_header("7.8.1"));
+        assert_eq!(
+            occt_compiled_version(guard.path(), "7.8"),
+            Ok("7.8.1".to_string())
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_accepts_conda_full_soname() {
+        let guard = tempdir();
+        write_version_header(guard.path(), &occt_version_header("7.9.3"));
+        assert_eq!(
+            occt_compiled_version(guard.path(), "7.9.3"),
+            Ok("7.9.3".to_string())
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_ignores_patch_drift() {
+        let guard = tempdir();
+        write_version_header(guard.path(), &occt_version_header("7.8.2"));
+        assert_eq!(
+            occt_compiled_version(guard.path(), "7.8.1"),
+            Ok("7.8.2".to_string())
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_missing_header_names_path() {
+        let guard = tempdir();
+        let header = guard.path().join("Standard_Version.hxx");
+        let err = occt_compiled_version(guard.path(), "7.8").unwrap_err();
+        let shown = err.to_string();
+        assert!(
+            shown.contains(&header.display().to_string()),
+            "error does not name the header path: {shown}"
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_without_macro_names_path_and_macro() {
+        let guard = tempdir();
+        let header =
+            write_version_header(guard.path(), "#define OCC_VERSION_STRING        \"7.8\"\n");
+        let err = occt_compiled_version(guard.path(), "7.8").unwrap_err();
+        let shown = err.to_string();
+        assert!(
+            shown.contains(&header.display().to_string()),
+            "error does not name the header path: {shown}"
+        );
+        assert!(
+            shown.contains("OCC_VERSION_COMPLETE"),
+            "error does not name the macro: {shown}"
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_rejects_major_minor_disagreement() {
+        let guard = tempdir();
+        let header = write_version_header(guard.path(), &occt_version_header("7.9.3"));
+        let err = occt_compiled_version(guard.path(), "7.8").unwrap_err();
+        let shown = err.to_string();
+        for needle in ["7.9.3", "7.8", "major.minor"] {
+            assert!(shown.contains(needle), "error lacks {needle:?}: {shown}");
+        }
+        assert!(
+            shown.contains(&header.display().to_string()),
+            "error does not name the header path: {shown}"
+        );
     }
 
     #[test]

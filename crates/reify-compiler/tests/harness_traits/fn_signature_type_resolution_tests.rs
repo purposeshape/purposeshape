@@ -6,12 +6,12 @@
 //! `structure_names` / `trait_names`, so any custom type in a fn signature
 //! produced a spurious "unresolved type" Error diagnostic.
 //!
-//! All tests use either `compile_source` (no stdlib, for locally-defined
-//! structures) or `compile_source_with_stdlib` (stdlib in scope, for names
+//! All tests use either `bootstrap_compile_source` (no stdlib, for locally-defined
+//! structures) or `bootstrap_compile_source_with_stdlib` (stdlib in scope, for names
 //! like `MaterialSpec`, `ElasticOptions`, `ElasticResult`).
 
 use reify_core::{Severity, Type};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 /// Module-local structure name in a fn parameter resolves to
 /// `Type::StructureRef("MyS")` with zero Error diagnostics.
@@ -25,7 +25,7 @@ fn fn_signature_resolves_local_structure_name() {
         structure def MyS { param x: Length = 1mm }
         fn t(s: MyS) -> Real { 0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -59,7 +59,7 @@ fn fn_signature_resolves_local_structure_name() {
 #[test]
 fn fn_signature_resolves_stdlib_trait_name() {
     let source = r#"fn t(m: MaterialSpec) -> Real { 0 }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -93,7 +93,7 @@ fn fn_signature_resolves_stdlib_trait_name() {
 #[test]
 fn fn_signature_resolves_stdlib_structure_name() {
     let source = r#"fn t(opts: ElasticOptions) -> Real { 0 }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -130,7 +130,7 @@ fn fn_signature_resolves_stdlib_structure_name() {
 #[test]
 fn fn_signature_resolves_stdlib_structure_as_return_type() {
     let source = r#"fn make() -> ElasticResult { 0 }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     // Filter only the errors that are about *signature* type resolution for
     // "ElasticResult" — body errors are tolerated here.
@@ -174,7 +174,7 @@ fn fn_signature_resolves_parametric_list_with_user_structure() {
         structure def MyLoad { param p: Real = 0.0 }
         fn t(loads: List<MyLoad>) -> Real { 0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -209,7 +209,7 @@ fn fn_signature_resolves_parametric_list_with_user_structure() {
 #[test]
 fn fn_signature_resolves_solid_builtin_alias() {
     let source = r#"fn t(body: Solid) -> Real { 0 }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -267,7 +267,7 @@ fn phase_traits_consumes_shared_names_no_regression() {
         }
         fn use_mat(m: MaterialSpec) -> Real { 0 }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -292,7 +292,7 @@ fn phase_traits_consumes_shared_names_no_regression() {
 #[test]
 fn fn_signature_unresolved_type_still_errors() {
     let source = r#"fn t(x: NoSuchType) -> Real { 0 }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let matching_errors: Vec<_> = module
         .diagnostics

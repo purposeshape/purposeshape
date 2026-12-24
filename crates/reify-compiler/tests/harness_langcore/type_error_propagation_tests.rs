@@ -11,7 +11,7 @@ use std::ops::ControlFlow;
 use reify_ast::QuantifierKind;
 use reify_core::{Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledMatchArm, SelectorKind, Value};
-use reify_test_support::{compile_source, get_let_expr};
+use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
 /// The first pre-order node satisfying `pred`, over
 /// `CompiledExpr::try_for_each_child`. Used to search for a `Type::Error`-typed
@@ -44,7 +44,7 @@ structure S {
     let broken = self.unsupported.sum
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr(&module, "broken");
     assert_eq!(
         expr.result_type,
@@ -76,7 +76,7 @@ structure S {
     let broken = self.unsupported[0]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr(&module, "broken");
     assert_eq!(
         expr.result_type,
@@ -107,7 +107,7 @@ structure S {
     let broken = exists x in self.unsupported: x > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr(&module, "broken");
     let CompiledExprKind::Quantifier { predicate, .. } = &expr.kind else {
         panic!(
@@ -184,7 +184,7 @@ fn nested_compound_error_cascades_through_trait_let_annotation() {
 trait T { let x : List<Real> = [self.unsupported] }
 structure S : T {}
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -231,7 +231,7 @@ structure S {
     let broken = self.unsupported + 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -305,7 +305,7 @@ fn find_node_compound_variant_coverage() {
         // UserFunctionCall — error in an argument.
         (
             "UserFunctionCall arg",
-            CompiledExpr::user_function_call("f".to_string(), vec![error_leaf()], Type::Bool),
+            reify_test_support::builders::user_fn_call("f", vec![error_leaf()], Type::Bool),
         ),
         // Lambda — error in the body expression.
         (

@@ -1974,6 +1974,7 @@ mod tests {
     /// `find_matching_compiled_function`'s exact-type rule.
     fn optimized_length_fn(name: &str, target: &str) -> CompiledFunction {
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: name.to_string(),
             doc: None,
             is_pub: false,

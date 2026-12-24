@@ -35,7 +35,7 @@
 
 use reify_core::Severity;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib, scalar_si};
 
 /// Cantilever smoke source (compile-time include for binary/source sync).
 fn cantilever_source() -> &'static str {
@@ -89,7 +89,7 @@ fn persistent_cache_cross_restart_round_trip() {
     engine_a.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_a);
 
-    let compiled_a = parse_and_compile_with_stdlib(source);
+    let compiled_a = bootstrap_parse_and_compile_with_stdlib(source);
     let result_a = engine_a.eval(&compiled_a);
 
     // (A1) No error diagnostics.
@@ -147,7 +147,7 @@ fn persistent_cache_cross_restart_round_trip() {
     engine_b.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_b);
 
-    let compiled_b = parse_and_compile_with_stdlib(source);
+    let compiled_b = bootstrap_parse_and_compile_with_stdlib(source);
     let result_b = engine_b.eval(&compiled_b);
 
     // (B1) No error diagnostics.

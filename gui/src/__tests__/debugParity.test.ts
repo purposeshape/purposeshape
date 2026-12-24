@@ -84,7 +84,7 @@ const dispatchArmNames = extractDispatchArmNames(debugServerSource);
 /**
  * Tools with a named dispatch_tool arm resolved entirely in Rust.
  * None sends its OWN command to query_frontend, so no TS handler is needed:
- *   - health / engine_state / demand_dispatch / mesh_stats /
+ *   - health / engine_state / demand_dispatch / cell_declaration / mesh_stats /
  *       mesh_morph_stats: fully resolved in the Rust dispatch_tool match arm.
  *   - load_fixture: handle_load_fixture resolves a fixture path then reuses
  *       the existing "open_file" frontend command — there is no "load_fixture"
@@ -104,6 +104,10 @@ const PURE_ENGINE_SIDE = [
   // commands::demand_dispatch_json) that is a PURE engine read — it never calls
   // query_frontend, so no TS handler is needed (mirrors engine_state).
   'demand_dispatch',
+  // cell_declaration (task 12441): named Rust arm (handle_cell_declaration →
+  // cell_declaration_on_engine → EngineSession::cell_declaration), a PURE
+  // engine read that never calls query_frontend (mirrors demand_dispatch).
+  'cell_declaration',
   'mesh_stats',
   'mesh_morph_stats',
   'load_fixture',

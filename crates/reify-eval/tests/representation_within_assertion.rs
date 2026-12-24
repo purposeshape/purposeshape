@@ -32,7 +32,7 @@ use reify_eval::graph::ConstraintNodeData;
 use reify_eval::tolerance_combine::extract_output_tolerance_bound;
 use reify_ir::{CompiledExpr, IndeterminateReason, PersistentMap, Satisfaction, TransientReason};
 use reify_test_support::kernel_doubles::AllErrorKernel;
-use reify_test_support::{make_simple_engine, parse_and_compile};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile};
 use std::collections::BTreeMap;
 
 // ── Shared DSL fixture ────────────────────────────────────────────────────────
@@ -56,7 +56,7 @@ use std::collections::BTreeMap;
 ///
 /// Note: `mm` is a built-in length unit available without stdlib; `um`
 /// (micrometer) requires stdlib and is intentionally avoided here so that
-/// `parse_and_compile` (no stdlib) can be used.
+/// `bootstrap_parse_and_compile` (no stdlib) can be used.
 const INTERCEPTION_SOURCE: &str = r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -141,7 +141,7 @@ structure Checker {
 /// `operator undefined for these operand kinds: StructureInstance`.
 #[test]
 fn non_measuring_surface_does_not_reach_language_checker() {
-    let compiled = parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
     // A fresh engine already has an empty `achieved_repr_tol` — deliberately no
     // `set_achieved_repr_tol_for_test` call here.
     let mut engine = make_simple_engine();
@@ -203,7 +203,7 @@ fn non_measuring_surface_does_not_reach_language_checker() {
 /// Indeterminate result.
 #[test]
 fn non_measuring_surface_yields_attributable_indeterminate() {
-    let compiled = parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
     // `Some(..)` ⇒ `default_kernel_name = Some(DEFAULT_KERNEL_NAME)`: a kernel
     // IS registered, exactly as on a `reify build` run. `capture_repr_tol`
     // stays false — nobody asked for a measurement on this surface.
@@ -743,7 +743,7 @@ fn registered_kernel_shape_names_a_remedy_this_binary_can_honour() {
 /// `capture_repr_tol` alone, so this emits the kernel wording.
 #[test]
 fn kernel_present_but_nothing_tessellated_does_not_blame_the_kernel() {
-    let compiled = parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
     // `Some(..)` ⇒ `default_kernel_name = Some(DEFAULT_KERNEL_NAME)`: a kernel
     // IS registered.  The subject declares no realization, so nothing is ever
     // tessellated and the map stays empty for a reason that is NOT the kernel.
@@ -845,7 +845,7 @@ fn attribution_diagnostics(result: &reify_eval::CheckResult) -> Vec<&str> {
 /// subject, which is a different fact needing a different (existing) answer.
 #[test]
 fn measuring_surface_indeterminate_carries_no_attribution_diagnostic() {
-    let compiled = parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
     let mut engine = make_simple_engine();
 
     // Non-empty map (a tessellation ran) that does NOT resolve "MyGeom".
@@ -898,7 +898,7 @@ fn rw_measurement_detail(result: &reify_eval::CheckResult) -> String {
 /// twice, so the CLI's strict detail and stderr cannot disagree.
 #[test]
 fn non_measuring_surface_records_the_attributed_reason() {
-    let compiled = parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
     let mut engine = make_simple_engine();
 
     let result = engine.check(&compiled);
@@ -925,7 +925,7 @@ fn non_measuring_surface_records_the_attributed_reason() {
 /// the kernel or pointing at `reify check` would be false.
 #[test]
 fn measuring_surface_indeterminate_records_a_cause_neutral_reason() {
-    let compiled = parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
     let mut engine = make_simple_engine();
     engine.set_achieved_repr_tol_for_test(BTreeMap::from([(
         "Unrelated#realization[0]".to_string(),
@@ -962,7 +962,7 @@ fn measuring_surface_indeterminate_records_a_cause_neutral_reason() {
 /// on for SURFACE attribution, because this is not a surface problem.
 #[test]
 fn measuring_surface_with_unbound_subject_still_attributes_the_undefined_input() {
-    let compiled = parse_and_compile(INTERCEPTION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTERCEPTION_SOURCE);
     let mut engine = make_simple_engine();
 
     // The same injection `measuring_surface_indeterminate_carries_no_attribution_diagnostic`
@@ -1029,7 +1029,7 @@ fn measuring_surface_with_unbound_subject_still_attributes_the_undefined_input()
 /// the new code too.
 #[test]
 fn measuring_surface_satisfied_is_unchanged() {
-    let compiled = parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_SURFACE_SOURCE);
     let mut engine = make_simple_engine();
 
     // 1e-9 m ≪ 1mm = 1e-3 m bound → Satisfied.
@@ -1073,7 +1073,7 @@ fn measuring_surface_satisfied_is_unchanged() {
 /// observable behaviour and leaves the cost argument to that function's gates.
 #[test]
 fn non_assertion_module_hot_path_is_unchanged() {
-    let compiled = parse_and_compile(NO_ASSERTION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NO_ASSERTION_SOURCE);
     let mut engine = make_simple_engine();
 
     let result = engine.check(&compiled);
@@ -1116,7 +1116,7 @@ fn non_assertion_module_hot_path_is_unchanged() {
 /// [`unbound_subject_keeps_the_undefined_input_attribution`].
 #[test]
 fn non_measuring_mixed_batch_preserves_order_and_attributes_once() {
-    let compiled = parse_and_compile(NON_MEASURING_MIXED_SOURCE);
+    let compiled = bootstrap_parse_and_compile(NON_MEASURING_MIXED_SOURCE);
     // Fresh engine: empty `achieved_repr_tol`, `capture_repr_tol: false` — the
     // `reify build` surface, and deliberately no injection.
     let mut engine = make_simple_engine();
@@ -1215,7 +1215,7 @@ fn non_measuring_mixed_batch_preserves_order_and_attributes_once() {
 /// reviewer reproduced on.
 #[test]
 fn unbound_subject_keeps_the_undefined_input_attribution() {
-    let compiled = parse_and_compile(INTERCEPTION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTERCEPTION_SOURCE);
     let mut engine = make_simple_engine();
 
     let result = engine.check(&compiled);
@@ -1280,7 +1280,7 @@ fn unbound_subject_keeps_the_undefined_input_attribution() {
 /// interception into `dispatch_constraints`.
 #[test]
 fn dispatch_interception_over_bound_yields_violated() {
-    let compiled = parse_and_compile(INTERCEPTION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTERCEPTION_SOURCE);
     let mut engine = make_simple_engine();
 
     // Inject achieved_repr_tol via the test-instrumentation setter.
@@ -1360,7 +1360,7 @@ fn dispatch_interception_over_bound_yields_violated() {
 /// RED until step-6.
 #[test]
 fn dispatch_interception_under_bound_yields_satisfied() {
-    let compiled = parse_and_compile(INTERCEPTION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTERCEPTION_SOURCE);
     let mut engine = make_simple_engine();
 
     // 1e-9 m ≪ 1mm = 1e-3 m bound → Satisfied.
@@ -1406,7 +1406,7 @@ fn dispatch_interception_under_bound_yields_satisfied() {
 /// RED until step-6.
 #[test]
 fn dispatch_interception_no_entry_yields_indeterminate() {
-    let compiled = parse_and_compile(INTERCEPTION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTERCEPTION_SOURCE);
     let mut engine = make_simple_engine();
 
     // Non-empty map (a tessellation ran) with no key matching
@@ -1857,8 +1857,8 @@ fn c2_extract_output_tolerance_bound_still_returns_declared_bound() {
             dimension: DimensionVector::LENGTH,
         },
     );
-    let expr = CompiledExpr::user_function_call(
-        "RepresentationWithin".to_string(),
+    let expr = reify_test_support::builders::user_fn_call(
+        "RepresentationWithin",
         vec![subject_arg, tol_arg],
         Type::Bool,
     );

@@ -9,7 +9,7 @@
 //! wiring.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helper ────────────────────────────────────────────────────────────────────
 
@@ -18,7 +18,7 @@ use reify_test_support::compile_source_with_stdlib;
 /// let-bindings; `b` (a `box(50mm,30mm,10mm)`) is always in scope.
 fn compile_struct_body(body: &str) -> reify_compiler::CompiledModule {
     let source = format!("structure def Test {{\n    let b = box(50mm, 30mm, 10mm)\n{body}\n}}");
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
 }
 
 // ── Case 1: SIGNAL — moment_of_inertia with bare Real density ─────────────────
@@ -603,7 +603,7 @@ fn builtin_slot_and_ctor_conformance_length_hints_are_deliberately_different() {
     };
 
     let ctor = {
-        let compiled = compile_source_with_stdlib(
+        let compiled = bootstrap_compile_source_with_stdlib(
             "module test.eta_hint_divergence\n\
              structure def W { param p : Scalar<Length> }\n\
              structure def Root { let a = W(p: 5) }\n",
@@ -1119,7 +1119,7 @@ const DIM_KINDED_LENGTH_SLOT: &str = include_str!("../fixtures/dim_kinded_length
 ///      test would pass on a fix that merely renamed the diagnostic code.
 #[test]
 fn dim_kinded_generic_param_at_length_slot_compiles_clean() {
-    let compiled = compile_source_with_stdlib(DIM_KINDED_LENGTH_SLOT);
+    let compiled = bootstrap_compile_source_with_stdlib(DIM_KINDED_LENGTH_SLOT);
 
     let mismatches: Vec<_> = compiled
         .diagnostics
@@ -1257,7 +1257,7 @@ fn build_diagnostics(compiled: &reify_compiler::CompiledModule) -> Vec<reify_cor
 /// LENGTH slot with the type this defer is about.
 #[test]
 fn wrong_dimension_through_a_dim_kinded_generic_is_undiagnosed_at_compile() {
-    let compiled = compile_source_with_stdlib(&dim_kinded_wrong_dimension_source());
+    let compiled = bootstrap_compile_source_with_stdlib(&dim_kinded_wrong_dimension_source());
 
     let beam = compiled
         .functions
@@ -1320,7 +1320,7 @@ fn wrong_dimension_through_a_dim_kinded_generic_is_undiagnosed_at_compile() {
 ///      module doc of `builtin_signatures.rs` describes, made observable.
 #[test]
 fn wrong_dimension_written_inline_is_rejected_at_both_layers() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         "module inline_wrong_dimension\n\
          \n\
          structure def InlineWrongDimension {\n\
@@ -1367,7 +1367,7 @@ fn wrong_dimension_written_inline_is_rejected_at_both_layers() {
 /// checked normally.
 #[test]
 fn wrong_dimension_through_a_non_generic_fn_is_rejected_at_the_call_site() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         "module non_generic_wrong_dimension\n\
          \n\
          fn beam(l: Length) -> Solid { extrude(circle(l), l) }\n\
@@ -1635,7 +1635,7 @@ fn arc_bare_angles_are_both_rejected_in_one_pass() {
 /// must guard the `arc` arm with `arg_count == 5`, or this test goes red.
 #[test]
 fn sketch_arc_three_point_form_draws_no_geometry_arc_slot_mismatch() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure def SketchArc {
     sketch profile {

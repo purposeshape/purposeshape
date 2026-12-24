@@ -20,7 +20,7 @@ use reify_eval::relate_solve::{
     RealizedDatums, RelateScope, collect_relate_scope, solve_relate_scope, trace_to_ground,
 };
 use reify_ir::Value;
-use reify_test_support::{compile_source, eval_source};
+use reify_test_support::{bootstrap_compile_source, bootstrap_eval_source};
 
 const EPS: f64 = 1e-12;
 
@@ -53,7 +53,7 @@ fn approx3(actual: [f64; 3], expected: [f64; 3]) {
 /// Compile+eval a one-structure source kernel-free and return the value of cell
 /// `member` in structure `S`.
 fn eval_cell(source: &str, member: &str) -> Value {
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", member);
     result
         .values
@@ -149,14 +149,14 @@ fn self_principal_planes_have_origin_and_axis_normals() {
 // auto sub not connected to the anchor is FLOATING → the B6 `AssemblyGlobalFloat`
 // global-float error, emitted pre-solve in `solve_relate_scope`.
 //
-// Built on REAL compiled scopes (compile_source + collect_relate_scope, kernel-free),
+// Built on REAL compiled scopes (bootstrap_compile_source + collect_relate_scope, kernel-free),
 // so the operand shapes are exactly what `decode_operand` / the self-anchor decoder
 // see at `reify build`. RED: `trace_to_ground` does not exist and `solve_relate_scope`
 // emits no global-float diagnostic yet.
 
 /// Compile `src` kernel-free and collect structure `name`'s relate-solve scope.
 fn scope_of(src: &str, name: &str) -> RelateScope {
-    let compiled = compile_source(src);
+    let compiled = bootstrap_compile_source(src);
     let template = compiled
         .templates
         .iter()

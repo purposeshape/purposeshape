@@ -16,7 +16,8 @@ use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::{ConstraintNodeId, DiagnosticCode, DimensionVector, Type};
 use reify_ir::{
     AutoParam, BinOp, CompiledExpr, ConstraintChecker, ConstraintInput, ConstraintSolver,
-    ObjectiveSense, ObjectiveSet, ResolutionProblem, Satisfaction, SolveResult, Value, ValueMap,
+    NoProgressReason, ObjectiveSense, ObjectiveSet, ResolutionProblem, Satisfaction, SolveResult,
+    Value, ValueMap,
 };
 use reify_test_support::{
     and, binop, cnid, conditional_expr, eq, ge, gt, le, literal, lt, meters, mm, ne, or,
@@ -567,8 +568,8 @@ fn a_nan_seed_row_is_never_reported_satisfied() {
 /// The executor.run() error path, reached through a NaN seed: every simplex
 /// vertex is NaN (`build_simplex`'s clamp keeps a NaN), so the bound penalty
 /// `(val − val.clamp(lo, hi))²` and the cost are NaN, and argmin's NelderMead
-/// errors with "Reached unreachable point". The reason must carry that error
-/// as "solver error: ...".
+/// errors with "Reached unreachable point". The reason must be
+/// `NoProgressReason::ExecutorError`.
 #[test]
 fn executor_error_returns_no_progress_with_reason() {
     let length = Type::length();
@@ -581,8 +582,8 @@ fn executor_error_returns_no_progress_with_reason() {
     ));
     match result {
         SolveResult::NoProgress { reason } => assert!(
-            reason.starts_with("solver error: "),
-            "executor error reason should start with 'solver error: ', got: {reason}"
+            matches!(reason, NoProgressReason::ExecutorError(_)),
+            "a NaN seed must report an executor error, got: {reason:?}"
         ),
         other => panic!("a NaN seed must reach the executor-error path; got {other:?}"),
     }

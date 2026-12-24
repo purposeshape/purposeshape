@@ -13,7 +13,7 @@
 
 use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryOp};
-use reify_test_support::{MockConstraintChecker, MockGeometryKernel, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib};
 
 /// `arbitrary_pattern(box(2mm,2mm,10mm), [transform3(orient_axis_angle(dir(0,1,0),90deg),
 /// vec3(0mm,0mm,0mm))])` (2-arg LIST form) must decode to exactly ONE instance whose rotation
@@ -31,7 +31,7 @@ fn arbitrary_pattern_list_form_happy_path_mock() {
         [transform3(orient_axis_angle(dir(0, 1, 0), 90deg), vec3(0mm, 0mm, 0mm))]
     )
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -144,7 +144,7 @@ fn arbitrary_pattern_triple_form_back_compat_mock() {
         0mm, 20mm, 0mm
     )
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

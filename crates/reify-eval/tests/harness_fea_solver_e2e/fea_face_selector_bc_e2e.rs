@@ -146,7 +146,7 @@ fn boundary_demand_realization_edge_produces_attributed_boundary_on_occt_surface
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../fixtures/fea_bc_box.ri"
     ));
 
@@ -260,7 +260,7 @@ fn non_boundary_demanded_realization_yields_no_boundary() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../fixtures/fea_bc_box.ri"
     ));
 
@@ -412,7 +412,7 @@ fn characterizes_4876_occt_tessellation_unwelded_witness() {
 fn real_occt_box_surface() -> reify_ir::Mesh {
     use reify_core::Severity;
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../fixtures/fea_bc_box.ri"
     ));
 

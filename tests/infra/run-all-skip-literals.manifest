@@ -1,18 +1,20 @@
-# tests/infra/run-all-skip-literals.manifest — literal exemptions for the
-# under-declaration drift-guard over run-all-skip-closures.manifest (task 9780).
-# Read ONLY by tests/infra/skip_closures_guard.py (gate member:
-# tests/infra/test_run_all_skip_closures.sh); run_all.sh never reads it, so
-# an edit here changes no skip decision.
+# tests/infra/run-all-skip-literals.manifest — literal exemptions that narrow
+# a content-skip member's computed closure (tasks 9780, 12224). Read by
+# tests/infra/skip_closures_guard.py (gate member:
+# tests/infra/test_run_all_skip_closures.sh), both for its lint and for the
+# closures run_all.sh's skip engine reads through `--print-closures`, so an
+# exemption here CHANGES SKIP DECISIONS: an exempted token leaves the member's
+# closure, and a change to that path no longer re-runs the member.
 #
 # ---------------------------------------------------------------------------
 # PURPOSE
 #   A mapped member's source can hold repo-looking paths it never reads from
 #   the real checkout: fixture strings it writes into its own hermetic temp
 #   repos (crates/foo/src/lib.rs), and pattern constants it matches against
-#   (a bare `docs`, `crates/*`). The guard requires every DIRECT token to be
-#   covered by the member's closure row, and covering such a token would
-#   force the row to name docs/ or crates/ and skip on almost no merge. A
-#   row here exempts those tokens instead.
+#   (a bare `docs`, `crates/*`). Every DIRECT token is in the member's
+#   computed closure, and keeping such a token would put docs/ or crates/ in
+#   the closure and skip on almost no merge. A row here removes those tokens
+#   from the closure instead.
 #
 # ROW FORMAT
 #   <test_basename> <token-pattern> [<token-pattern> ...]
@@ -25,10 +27,10 @@
 # EVERY ROW IS PRECEDED BY A `#` REASON COMMENT saying why its tokens are
 #   fixture strings or pattern constants.
 #
-# AN EXEMPTION IS EVIDENCE-BACKED: the member's strace audit (openat and
-#   execve) shows no read of the exempted path from the lane. A token that
-#   names a NONEXISTENT path is declared in the closures row instead of
-#   exempted here: over-declaring is sound and costs nothing.
+# AN EXEMPTION MUST BE STRACE-BACKED: the member's trace
+#   (tests/infra/skip_closure_trace.py --all <member>) shows no read of the
+#   exempted path from the lane. A token naming a NONEXISTENT path needs no
+#   exemption: keeping it in the closure is sound and costs nothing.
 #
 # FINDINGS the guard reports against this file:
 #   stale-literal         a pattern matches no current direct token of its
@@ -37,7 +39,7 @@
 #   literal-shadows-code  a pattern matches a direct token that names a
 #                         tracked code file (*.sh, *.py, mode 100755) — a
 #                         real code dependency, which an exemption can never
-#                         hide; the token is still reported uncovered.
+#                         remove; the token stays in the closure.
 
 # test_refresh_warm_base.sh: a doc citation in a comment; its strace audit
 # opens nothing under docs/.

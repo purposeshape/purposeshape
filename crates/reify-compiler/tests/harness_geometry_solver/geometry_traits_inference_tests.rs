@@ -28,7 +28,7 @@ use reify_compiler::{
 };
 use reify_core::{ContentHash, DiagnosticCode, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, ResolvedFunction, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ─── InferredTraits value type — flag math + has() accessor ─────────────────
 
@@ -710,7 +710,7 @@ fn bounded_param_accepting_box_geometry_emits_no_diagnostic() {
             sub x = Foo(g: box(10mm, 10mm, 10mm))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     // Filter to the diagnostics that this test pins: GeometryUnbounded must
@@ -769,7 +769,7 @@ fn intersection_of_bounded_with_anything_remains_bounded_at_call_site() {
             sub x = Foo(g: intersection(box(10mm, 10mm, 10mm), box(5mm, 5mm, 5mm)))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     let geometry_unbounded: Vec<_> = errors
@@ -851,7 +851,7 @@ fn inline_intersection_of_boxes_at_connected_param_emits_diagnostic() {
             sub x = Foo(g: intersection(box(10mm, 10mm, 10mm), box(5mm, 5mm, 5mm)))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     let conformance_errors: Vec<_> = errors
@@ -888,7 +888,7 @@ fn let_bound_intersection_at_connected_param_emits_same_diagnostic_as_inline_for
             sub x = Foo(g: g)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     let conformance_errors: Vec<_> = errors
@@ -921,7 +921,7 @@ fn let_bound_box_at_bounded_param_emits_no_diagnostic() {
             sub x = Foo(g: g)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     let geometry_errors: Vec<_> = errors
@@ -968,7 +968,7 @@ fn chained_let_bound_union_at_connected_param_emits_one_diagnostic() {
             sub x = Foo(g: g)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     let conformance_errors: Vec<_> = errors
@@ -1729,7 +1729,7 @@ fn half_space_at_bounded_param_emits_geometry_unbounded_diagnostic() {
             sub x = Foo(g: half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1)))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics
@@ -1758,7 +1758,7 @@ fn translate_of_half_space_at_bounded_param_emits_geometry_unbounded() {
             sub x = Foo(g: translate(half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1)), 0mm, 0mm, 1mm))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics
@@ -1786,7 +1786,7 @@ fn translate_of_box_at_bounded_param_emits_no_geometry_unbounded() {
             sub x = Foo(g: translate(box(1mm, 1mm, 1mm), 0mm, 0mm, 1mm))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics
@@ -1820,7 +1820,7 @@ fn geometry_unbounded_count_at_bounded_param(geometry: &str) -> usize {
         }}
     "#
     );
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
         .diagnostics
         .iter()
         .filter(|d| d.code == Some(DiagnosticCode::GeometryUnbounded))
@@ -1891,7 +1891,7 @@ fn extrude_infinite_at_bounded_slot_emits_geometry_unbounded() {
             sub x = Foo(g: extrude_infinite(circle(5mm), dir(0, 0, 1)))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let all_diags = errors_only(&compiled);
 
     let geometry_unbounded: Vec<_> = all_diags
@@ -1923,7 +1923,7 @@ fn intersection_of_extrude_infinite_with_box_at_bounded_slot_emits_no_geometry_u
             sub x = Foo(g: intersection(extrude_infinite(circle(5mm), dir(0, 0, 1)), box(20mm, 20mm, 10mm)))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let all_diags = errors_only(&compiled);
 
     let geometry_unbounded: Vec<_> = all_diags
@@ -1962,7 +1962,7 @@ fn union_all_over_a_geometry_list_literal_at_bounded_param_emits_geometry_unboun
             sub x = Foo(g: union_all([box(1mm, 1mm, 1mm), half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1))]))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics
@@ -1993,7 +1993,7 @@ fn union_all_over_an_all_bounded_geometry_list_literal_emits_no_geometry_unbound
             sub x = Foo(g: union_all([box(1mm, 1mm, 1mm), box(2mm, 2mm, 2mm)]))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics
@@ -2022,7 +2022,7 @@ fn union_all_multi_arg_with_half_space_at_bounded_param_emits_geometry_unbounded
             sub x = Foo(g: union_all(box(1mm, 1mm, 1mm), half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1))))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics
@@ -2060,7 +2060,7 @@ fn union_all_over_an_inline_generate_of_half_space_at_bounded_param_emits_geomet
             sub x = Foo(g: union_all(generate(2, |i| half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1)))))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics
@@ -2090,7 +2090,7 @@ fn union_all_over_an_all_bounded_inline_generate_emits_no_geometry_unbounded() {
             sub x = Foo(g: union_all(generate(3, |i| box(1mm, 1mm, 1mm))))
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let geometry_unbounded: Vec<_> = compiled
         .diagnostics

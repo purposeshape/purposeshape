@@ -1,0 +1,18 @@
+tests = "a parent's lift of a child's body, `let lifted = self.leaf.body`, is no body of the parent: it is neither drawn nor exported, and the child's body reaches both sets once, through the child."
+rule = "docs/prds/geometry-on-the-core.md 5.8 (\"A lift is not a body. `let lifted = self.leaf.body` is a bare read of another instance's body, so it is neither drawn nor exported, and a parent's lift no longer coincides with the child's own body. That answers #6593's question on the new engine\")."
+provenance = "geometry-on-the-core leaf ι (#12303), the lift (#6593's question, PRD 5.8 bullet 4)."
+needs = ["instance", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.5 and 5.8. `lifted` is a bare read "of another instance's body (`let g = self.a.body`)", so no body of `Holder` (5.5): `Holder/bodies` is empty, and neither set lists it. `leaf` is a single sub, drawn with its transform, the move by (0, 30, 0) mm printed `transform([1, 0, 0, 0]q, vec(0 m, 0.03 m, 0 m))`. The export set holds no own body, then `leaf`'s set, its body 10 mm a side printed `box(0.01 m, 0.01 m, 0.01 m)`, placed by `leaf`'s `at` as `placed(<at>, <body>)`: the box once, not once more for the lift.'''
+
+[[expect]]
+path = "Holder/bodies"
+bodies = []
+
+[[expect]]
+path = "Holder/display"
+display = [{ sub = "leaf", at = "transform([1, 0, 0, 0]q, vec(0 m, 0.03 m, 0 m))" }]
+
+[[expect]]
+path = "Holder/export-set"
+export_set = ["placed(transform([1, 0, 0, 0]q, vec(0 m, 0.03 m, 0 m)), box(0.01 m, 0.01 m, 0.01 m))"]

@@ -42,7 +42,7 @@ pub(crate) const BUILD_USAGE: &str = concat!(
 );
 
 pub(crate) const EVAL_USAGE: &str = concat!(
-    "Usage: reify eval [--explain-undef] [--verbose] [--cache-dir <path>] ",
+    "Usage: reify eval [--explain-undef] [--verbose] [--cache-dir <path>] [--report json] ",
     cfg_usage_fragment!(),
     " <file>"
 );
@@ -197,6 +197,10 @@ const SUBCOMMANDS: &[SubcommandHelp] = &[
             FlagHelp {
                 synopsis: "--cache-dir <path>",
                 summary: "Use <path> as the persistent cache directory",
+            },
+            FlagHelp {
+                synopsis: "--report json",
+                summary: "Print one design-health JSON document instead of the value cells",
             },
             CFG_FLAG,
         ])],

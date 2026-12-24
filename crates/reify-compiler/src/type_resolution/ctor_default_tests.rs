@@ -2,7 +2,7 @@
 //! docs/prds/v0_6/generic-instantiation-and-call-binding.md §5 D2).
 //!
 //! A local constructor's written defaults reach a use site through
-//! `ctor_type_params`: a default that resolves replaces `convert_type_params`'
+//! `ctor_type_params`: a default that resolves replaces `provisional_type_params`'
 //! lowering, one that does not resolve keeps the lowering silently, and a
 //! constructor padded while one of its own defaults is being resolved takes the
 //! lowering only, so a self-referential default terminates. Each behaviour is

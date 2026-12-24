@@ -18,13 +18,13 @@ use reify_ir::UndefCause;
 use reify_ir::arg_acceptance::{
     Acceptance, ArgSpec, accept_arg, length_spec, mass_spec, pressure_spec,
 };
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib};
 
 // ── Helper: load and compile the γ fixture ────────────────────────────────────
 
 fn op_contract_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_cause_op_contract.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -292,7 +292,7 @@ fn g3_transparency_capture_off_is_byte_identical() {
 /// independent module with no common helper module.
 fn layer1_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_causes_layer1.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -436,7 +436,7 @@ fn a_length_mass_is_diagnosed_and_records_the_dimensioned_arg_cause() {
     use reify_core::{DimensionVector, Severity};
     use reify_ir::Value;
 
-    let module = compile_source_with_stdlib(MASS_DIMENSION_SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(MASS_DIMENSION_SOURCE);
     let errors = collect_errors(&module.diagnostics);
     assert!(
         errors.is_empty(),
@@ -527,7 +527,7 @@ fn a_flexure_dimension_rejection_records_the_dimensioned_arg_cause() {
     use reify_core::Severity;
     use reify_ir::Value;
 
-    let module = compile_source_with_stdlib(FLEXURE_DIMENSION_SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(FLEXURE_DIMENSION_SOURCE);
     let errors = collect_errors(&module.diagnostics);
     assert!(
         errors.is_empty(),
@@ -622,7 +622,7 @@ const PLANE_DIMENSION_SOURCE: &str = "structure def PlaneDim {
 fn a_mass_plane_offset_records_the_dimensioned_arg_cause() {
     use reify_core::Severity;
 
-    let module = compile_source_with_stdlib(PLANE_DIMENSION_SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(PLANE_DIMENSION_SOURCE);
     let errors = collect_errors(&module.diagnostics);
     assert!(
         errors.is_empty(),

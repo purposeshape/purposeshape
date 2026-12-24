@@ -12,7 +12,7 @@
 //! known v0.1 limitations in `detect_mechanism_errors` in `engine_eval.rs`.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// A `.ri` source where solid `"a"` is attached to two separate body() calls —
 /// the canonical duplicate-solid recipe (mirrors `ERRORED_SOURCE` in
@@ -41,7 +41,7 @@ structure def DuplicateSolid {
 /// stable as the wording evolves.
 #[test]
 fn eval_emits_mechanism_duplicate_solid_error_diagnostic() {
-    let compiled = parse_and_compile_with_stdlib(DUPLICATE_SOLID_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(DUPLICATE_SOLID_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -98,7 +98,7 @@ structure def PropagatedDuplicateSolid {
 /// known v0.1 limitation in `detect_mechanism_errors`.
 #[test]
 fn eval_deduplicates_propagated_mechanism_error() {
-    let compiled = parse_and_compile_with_stdlib(PROPAGATED_ERROR_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(PROPAGATED_ERROR_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -158,7 +158,7 @@ structure def TwoIndependentDuplicates {
 /// "b") to ensure the Maps are structurally distinct.
 #[test]
 fn eval_emits_two_diagnostics_for_two_independent_duplicate_solid_mechanisms() {
-    let compiled = parse_and_compile_with_stdlib(TWO_INDEPENDENT_ERRORS_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(TWO_INDEPENDENT_ERRORS_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

@@ -10,13 +10,13 @@
 //! `cargo test -p reify-eval -- cost_aggregation` filter (per this task's
 //! testStrategy) picks them up.
 //!
-//! Uses `parse_and_compile_with_stdlib` + `make_simple_engine` (the
+//! Uses `bootstrap_parse_and_compile_with_stdlib` + `make_simple_engine` (the
 //! pattern from `crates/reify-eval/tests/purpose_activation.rs:560+`)
 //! because the source depends on stdlib-defined `Costed`, `USD`, and `h`.
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the canonical cost-aggregation example fixture.
 /// Mirrors the examples-path pattern from
@@ -41,7 +41,7 @@ structure def MoneySumProbe {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result
@@ -99,7 +99,7 @@ fn cost_aggregation_example_evaluates_total_cost_to_expected_money_value() {
     let source = std::fs::read_to_string(example_path())
         .unwrap_or_else(|e| panic!("failed to read examples/cost_aggregation.ri: {}", e));
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result

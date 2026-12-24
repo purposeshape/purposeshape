@@ -319,7 +319,13 @@ pub enum DiagnosticCode {
     /// or Jacobian entry was NaN or ±∞ where the solve stood, so it could judge
     /// nothing there.
     ConstraintUnsatisfiable,
-    /// Origin: three producers, all carrying the shared "not uniquely determined" phrase:
+    /// Origin: four producers, all carrying the shared "not uniquely determined" phrase:
+    /// - `crates/reify-constraints/src/cpsat/strict_auto.rs` (`StrictWitnesses::non_uniqueness_error`),
+    ///   emitted when an exact CP-SAT enumeration with no objective finds two solutions that
+    ///   disagree on a strict auto (P3 §3.4, interim). Severity::Error, one per CP-SAT
+    ///   component solve. Its message names both solutions' strict projections as
+    ///   `{<id> = <value>, ...}; {<id> = <value>, ...}`, claims no total count, and suggests
+    ///   adding a selecting constraint or declaring the parameters `auto(free)`.
     /// - `crates/reify-constraints/src/solver.rs::verify_uniqueness`, perturbation re-solve
     ///   (`Determinedness::NotDetermined`). Canonical message:
     ///   `"strict auto parameter resolution is not uniquely determined — consider using auto(free) for exploration"`.
@@ -778,13 +784,29 @@ pub enum DiagnosticCode {
     /// (see `docs/prds/geometry-traits.md` §"Scope" point 5).
     TraitUserAsserted,
     /// Emitted as a `Warning` by the `LeafQuery::Named` arm in
-    /// `crates/reify-eval/src/topology_selectors.rs`: persistent-naming-v2
-    /// name→handle resolution is not yet wired up, so a named topology
-    /// selector resolves to the empty selection rather than panicking.
+    /// `crates/reify-eval/src/selector_resolve.rs` when a named topology
+    /// selector resolves to the empty selection: its label is not a role
+    /// keyword, since string names do not select regions; or it is a role
+    /// keyword on an edge, vertex or body selector, since role keywords name
+    /// faces only; or it is a role keyword on a body that records no
+    /// construction history. The role keywords are the rows of the table behind
+    /// `reify_eval::topology_attribute_resolver::role_keyword`; this doc does
+    /// not restate them.
     ///
-    /// Canonical message form:
-    /// `"named topology selectors are not yet resolvable (persistent naming
-    /// v2); selector resolved to empty"`.
+    /// Canonical message forms (`<label>` is the quoted label, `<keywords>`
+    /// the comma-separated role keywords, in that table's order):
+    ///
+    /// ```text
+    /// named selector <label> is not a role keyword (<keywords>); string names
+    /// do not select regions — bind a selector with `let` instead; selector
+    /// resolved to empty
+    ///
+    /// named selector <label>: role keywords name faces only, and no edge,
+    /// vertex or body records a construction role; selector resolved to empty
+    ///
+    /// named selector <label>: the body records no construction history for this
+    /// role keyword; selector resolved to empty
+    /// ```
     ///
     /// The PRD-prose mnemonic for this code is `W_TOPOLOGY_TAG_STALE`
     /// (see `docs/prds/topology-selectors.md` task 6).
@@ -1053,7 +1075,7 @@ pub enum DiagnosticCode {
     ///
     /// Emitted as a `Warning` when the v0.2 attribute resolver encounters a
     /// multi-match where ALL matched candidates share the same parent-key
-    /// (`feature_id`, `role`, `local_index`, `user_label`) and differ only in
+    /// (`feature_id`, `role`, `local_index`) and differ only in
     /// `mod_history` — the signature of a post-split cluster. Resolution outcome:
     /// `AttributeResolution::AmbiguousAfterSplit { children }`.
     ///
@@ -1964,6 +1986,45 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_KIND`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     DimParamKind,
+    /// An arithmetic operator in a dimension-generic fn body needs a compound
+    /// dimension of a dimension parameter (Q², Q·Length, Q⁻¹, Q·P, Q/P), which
+    /// `Scalar<Q>` cannot express.
+    ///
+    /// Origin: `crates/reify-compiler/src/expr.rs`,
+    /// `compile_expr_guarded_with_expected_inner`'s binary-operator arm. The
+    /// Mul/Div operand-kind guard emits it when
+    /// `operator_typing::infer_mul_div_result` returns
+    /// `MulDivRefusal::CompoundDimensionParam`. Examples, over
+    /// `x : Scalar<Q>`: `x * x`, `x * 2mm`, `1 / x`, and `x / y` with
+    /// `y : Scalar<P>`. The same arm's `BinOp::Pow` refinement emits it for a
+    /// `Scalar<Q>` base whose exponent is anything but the integer literal 0
+    /// or 1 (`x ^ 2`, `x ^ -1`, `x ^ 0.5`, `x ^ k`), via
+    /// `operator_typing::scalar_param_pow_result` returning `None`.
+    ///
+    /// Canonical message forms. For `*`/`/`, naming the operator and both
+    /// operand types:
+    ///   `"`<left>` <op> `<right>` needs a compound dimension of a dimension parameter, which is not supported"`
+    /// For `^`, naming the integer-literal exponent (or, for any other
+    /// exponent, its type followed by `(not an integer literal)`) and the
+    /// allowed set:
+    ///   `"`<base>` ^ `<n>` needs a compound dimension of a dimension parameter, which is not supported: only `^ 0` and `^ 1` are typeable on a `<base>` base"`
+    /// Both carry a label `"compound dimension on a dimension parameter"` on
+    /// the operator node (spec §3.9.1; generic-user-functions PRD §11 scopes
+    /// dimension arithmetic on parameters out).
+    ///
+    /// Severity: Error. The result type is poisoned to `Type::Error`
+    /// (anti-cascade), so a chain such as `x * x * x` reports once.
+    ///
+    /// Not gradual-skipped: the rule is `operator_typing::infer_mul_div_result`'s.
+    ///
+    /// Distinct from [`ArithOperandKind`], which means the runtime has no arm
+    /// for the operand kinds (every pairing here is runtime-legal; only the
+    /// static type cannot express its result), and from [`DimParamKind`], a
+    /// kind misuse in a signature.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_COMPOUND`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    DimParamCompound,
     /// A generic function call binds the same type parameter to two different
     /// concrete types across its arguments (call-site type-argument inference
     /// conflict).
@@ -3302,15 +3363,24 @@ pub enum DiagnosticCode {
     /// Emitted as a `Severity::Error` at eval time when a *user-declared*
     /// objective transitively reaches at least one `auto` param, yet ZERO
     /// solver components consumed that objective — the
-    /// `reify_constraints::objective_consumption` fact is `NoComponents`,
-    /// `NoAutoParams`, or `FallbackComponentZero` — and at least one reached
-    /// auto is still unbound after the run. The canonical shape is a purely
-    /// unconstrained optimisation (`param a = auto(free)` +
-    /// `minimize (a-3.0)*(a-3.0)` with no constraints), where the
-    /// decomposition builds zero components and the registry drops the
-    /// objective silently.
+    /// `reify_constraints::objective_consumption` fact is `NoComponents` or
+    /// `FallbackComponentZero` — and at least one reached auto is still unbound
+    /// after the run. The canonical shape is a purely unconstrained
+    /// optimisation (`param a = auto(free)` + `minimize (a-3.0)*(a-3.0)` with
+    /// no constraints), where the decomposition builds zero components and the
+    /// registry drops the objective silently.
+    ///
+    /// The third drop verdict, `NoAutoParams`, is NOT a trigger. The registry
+    /// returns it exactly when `auto_params` is empty, so the gate's reach
+    /// condition (the objective reaches an auto in `auto_params`) can never
+    /// hold. An objective that reaches no auto is the compile half's case
+    /// (`ObjectiveInert`, `E_OBJECTIVE_INERT`), which reports it where it can
+    /// prove inertness.
     ///
     /// Correctly excluded cases:
+    /// - A solve that did not succeed (`Infeasible` / `NoProgress`) reports
+    ///   nothing: the objective was dropped because nothing was solved, and the
+    ///   failing solve already reported its own diagnostic.
     /// - A governing objective whose autos a solving component consumed
     ///   (`Consumed { .. }`) — the healthy case.
     /// - The *vacuous-healthy* case: every objective-reachable auto is
@@ -3534,12 +3604,15 @@ pub enum DiagnosticCode {
     ///
     /// Canonical message form — ONE template with an OPTIONAL count, never two
     /// drifting messages (PRD §5.4 precision limit):
-    /// `"W_ShiftSkippedModes: the shift sigma = <σ> skipped [<N> ]mode(s) below it; the result is a window around sigma, not the bottom of the spectrum"`.
+    /// `"W_ShiftSkippedModes: the shift sigma = <σ> skipped [<N> ]mode(s) nearer zero than the window it returned; the result is a window around sigma, not the bottom of the spectrum"`.
     ///
     /// Emitted as a `Severity::Warning` (PRD-prose mnemonic `W_ShiftSkippedModes`)
     /// when a shifted solve reports `EigenSolverResult.shift_skipped_modes == true`
-    /// — i.e. some eigenvalue of the pencil lies strictly between zero and σ and is
-    /// absent from the returned set.
+    /// — i.e. some eigenvalue of the pencil has `|λ|` below every returned one, so
+    /// the first mode in contract clause C3's `|λ|` order is not in the result
+    /// (contract clause C5, as amended by #7508).  The skipped mode can lie on
+    /// either side of zero, which is why the template says "nearer zero than the
+    /// window" rather than "below σ".
     ///
     /// Advisory, not an error: inspecting a frequency band around σ is a
     /// legitimate use, so a user who never asks "what is the first mode?" is
@@ -3593,7 +3666,7 @@ pub enum DiagnosticCode {
     /// Minted here unemitted by leaf α (#7258).
     ///
     /// Canonical message form:
-    /// `"E_FirstModeNotInShiftedResult: <helper> cannot answer 'what is the first mode?' — the solve used shift sigma = <σ>, which skipped mode(s) below it, so the first mode is not in the result"`.
+    /// `"E_FirstModeNotInShiftedResult: <helper> cannot answer 'what is the first mode?' — the solve used shift sigma = <σ>, which skipped mode(s) nearer zero than the window it returned, so the first mode is not in the result"`.
     ///
     /// Emitted as a `Severity::Error` (PRD-prose mnemonic
     /// `E_FirstModeNotInShiftedResult`) when one of those helpers is handed a
@@ -4838,22 +4911,37 @@ pub enum DiagnosticCode {
     /// (see `docs/prds/v0_6/appearance-substrate.md` §7.3).
     UnknownColorName,
     /// Origin: `crates/reify-eval/src/compute_targets/fdm_slice.rs` — the
-    /// `fdm::slice` ComputeNode trampoline (task η #3789).
+    /// `fdm::slice` ComputeNode trampoline (task η #3789) — and
+    /// `crates/reify-eval/src/compute_targets/as_printed_ladder.rs` — the
+    /// `fdm::as_printed_material` fidelity ladder.
     ///
     /// Emitted as a `Severity::Info` diagnostic when no PrusaSlicer binary is
     /// found on `$PATH`: the `fdm_slice` node degrades honestly to an empty
-    /// `Toolpath` value rather than failing. Per
+    /// `Toolpath` value rather than failing, and the ladder asked for R0
+    /// (`target_fidelity = 1`) tops out at the R-fast rung. Per
     /// `docs/prds/v0_5/fdm-as-printed-fea.md` open Q4 the absence of an optional
-    /// external slicer is *informational, not fatal* — it mirrors
-    /// `as_printed_material` topping out at the R-fast rung when no slicer is
-    /// present, keeping the graph live and the "FDMSlice on a body emits a
-    /// Toolpath" signal honest under absence.
+    /// external slicer is *informational, not fatal*, keeping the graph live
+    /// and the "FDMSlice on a body emits a Toolpath" signal honest under
+    /// absence. A slicer that is found but fails is `W_FDM_SLICE_FAILED`
+    /// instead.
     ///
     /// The PRD-prose mnemonic for this code is `W_FDM_SLICER_UNAVAILABLE`.
     /// Despite the conventional `W_` prefix the severity is deliberately `Info`,
     /// not `Warning` (open Q4): an absent optional external tool is not a defect
     /// in the user's model.
     FdmSlicerUnavailable,
+    /// Origin: `crates/reify-eval/src/compute_targets/as_printed_ladder.rs` —
+    /// the `fdm::as_printed_material` fidelity ladder.
+    ///
+    /// Emitted as a `Severity::Warning` when R0 was selected
+    /// (`target_fidelity = 1`) and a PrusaSlicer binary was found, but the
+    /// slice failed or yielded a toolpath with no usable domain (no bead, or
+    /// bead widths of non-finite total). The ladder still returns a usable
+    /// field at the R-fast rung, so the FEA downstream keeps running; unlike
+    /// an absent slicer, a failing one is an anomaly worth a warning.
+    ///
+    /// The PRD-prose mnemonic for this code is `W_FDM_SLICE_FAILED`.
+    FdmSliceFailed,
     /// Origin: `crates/reify-eval/src/engine_eval.rs::optimality_unproven_finding`,
     /// called from both the main eval objective-solve path (inside
     /// `for template in &module.templates`) and its merged-cluster generalisation for
@@ -5858,6 +5946,22 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     PurposeApplicationNeedsNewEngine,
+    /// Origin: the existing compile, `reify-compiler`, at a statement-form
+    /// `forall` block (`crates/reify-compiler/src/forall_elaborate.rs`).
+    ///
+    /// Emitted when a `forall` block, with a constraint or a connect body,
+    /// ranges over a set, which this engine does not elaborate per element
+    /// yet; an error, not a warning, so a file with such a block cannot pass
+    /// `check` with the block unchecked.
+    ///
+    /// Canonical message: ``"`forall <var>` in `<structure>` ranges over a
+    /// set, and this engine does not evaluate a `forall` block over a set yet,
+    /// so <consequence>"``, where a constraint block adds ``"; write it as
+    /// `constraint forall <var> in <set>: <condition>`, which this engine does
+    /// evaluate"``.
+    ///
+    /// Severity: Error.
+    ForallBlockOverSetNeedsNewEngine,
     /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
@@ -6314,6 +6418,13 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     MeshBudgetExceeded,
+    /// Origin: a user-function call whose callee (module, name and parameter
+    /// types) is not in the evaluated function table, pushed as
+    /// `UndefCause::OpContractFailed` by `reify_expr::making::function_not_called`
+    /// under the old engine's reader (PRD cross-module-lexical-scoping C-I8);
+    /// also the compile Error of a trait-instance call whose callee module the
+    /// compiler cannot name (`reify-compiler/src/expr.rs`, instance-call arm).
+    UnboundCallee,
 }
 
 impl DiagnosticCode {
@@ -6546,6 +6657,7 @@ impl DiagnosticCode {
             "E_ENUM_UNKNOWN_TYPE_PARAM",
         ),
         (DiagnosticCode::DimParamKind, "E_DIM_PARAM_KIND"),
+        (DiagnosticCode::DimParamCompound, "E_DIM_PARAM_COMPOUND"),
         (DiagnosticCode::FnTypeArgConflict, "E_FN_TYPE_ARG_CONFLICT"),
         (DiagnosticCode::FallbackType, "E_FALLBACK_TYPE"),
         (
@@ -6800,6 +6912,7 @@ impl DiagnosticCode {
             DiagnosticCode::FdmSlicerUnavailable,
             "W_FDM_SLICER_UNAVAILABLE",
         ),
+        (DiagnosticCode::FdmSliceFailed, "W_FDM_SLICE_FAILED"),
         (
             DiagnosticCode::SolverOptimalityUnproven,
             "W_SOLVER_OPTIMALITY_UNPROVEN",
@@ -7719,7 +7832,7 @@ mod tests {
 
     // --- TopologyTagStale tests (task 2332 — W_TOPOLOGY_TAG_STALE) ---
     // Pairs with the `LeafQuery::Named` arm in
-    // `crates/reify-eval/src/topology_selectors.rs`.
+    // `crates/reify-eval/src/selector_resolve.rs`.
     // Variant-agnostic Copy/Clone/PartialEq/Eq/Hash/Debug derives are already
     // covered by `diagnostic_code_derives` above; only the variant-specific
     // round-trip and serde wire-format tests are added here.

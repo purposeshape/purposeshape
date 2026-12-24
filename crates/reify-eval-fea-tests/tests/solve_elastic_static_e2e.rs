@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{FieldSourceKind, OpaqueState, SampledGridKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -124,7 +124,7 @@ fn register_compute_fns_installs_solver_elastic_static() {
 #[test]
 fn e2e_cantilever_smoke_lowers_to_compute_node() {
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -200,7 +200,7 @@ fn e2e_cantilever_smoke_lowers_to_compute_node() {
 #[test]
 fn e2e_cantilever_max_von_mises_within_tolerance() {
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -360,7 +360,7 @@ fn e2e_cantilever_second_eval_hits_cache() {
     DISPATCH_COUNT.store(0, Ordering::SeqCst);
 
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     // Register the counting wrapper directly (bypasses register_compute_fns so
@@ -522,7 +522,7 @@ fn e2e_cantilever_gradient_curl_field_contract_and_identities() {
     let source = cantilever_source();
 
     // Two independent evals for determinism check.
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine1 = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine1);
     let eval1 = engine1.eval(&compiled);
@@ -765,7 +765,7 @@ fn e2e_cantilever_gradient_curl_field_contract_and_identities() {
 #[test]
 fn e2e_cantilever_divergence_field_contract() {
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let eval_result = engine.eval(&compiled);
@@ -931,7 +931,7 @@ fn e2e_cantilever_divergence_field_contract() {
 #[test]
 fn tet_trampoline_shell_channels_is_undef() {
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -984,7 +984,7 @@ fn tet_trampoline_shell_channels_is_undef() {
 #[test]
 fn e2e_cantilever_b1_b2_displacement_stress_fields() {
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -1278,7 +1278,7 @@ structure FeaCantileverDeterministic {
 /// ComputeNode lowering, converged solve, and σ_max within ±50% of 6 MPa.
 #[test]
 fn e2e_cantilever_deterministic_option_within_tolerance() {
-    let compiled = parse_and_compile_with_stdlib(CANTILEVER_DETERMINISTIC_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CANTILEVER_DETERMINISTIC_SRC);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -1439,7 +1439,7 @@ structure FeaCantileverDivAccessor {
 /// RED until step-8 adds `param divergence` to `ElasticResult` in solver_elastic.ri.
 #[test]
 fn e2e_cantilever_divergence_ri_accessor() {
-    let compiled = parse_and_compile_with_stdlib(CANTILEVER_DIV_ACCESSOR_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CANTILEVER_DIV_ACCESSOR_SRC);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -1558,7 +1558,7 @@ structure FeaCantileverGradCurlAccessor {
 /// RED until step-6 adds `param gradient` and `param curl` to ElasticResult.
 #[test]
 fn e2e_cantilever_gradient_curl_ri_accessor() {
-    let compiled = parse_and_compile_with_stdlib(CANTILEVER_GRAD_CURL_ACCESSOR_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CANTILEVER_GRAD_CURL_ACCESSOR_SRC);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -1786,7 +1786,7 @@ fn solve_result(
 
 /// `(max_von_mises, iterations)` of `Gamma1PointLoad.result` on `engine`.
 fn gamma1_solve(engine: &mut reify_eval::Engine, label: &str) -> (Value, i64) {
-    let compiled = parse_and_compile_with_stdlib(GAMMA1_POINT_LOAD_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(GAMMA1_POINT_LOAD_SOURCE);
     solve_result(engine, &compiled, "Gamma1PointLoad", label)
 }
 
@@ -1843,7 +1843,7 @@ fn gamma1_force_dimensioned_point_load_solves_and_its_bare_respelling_is_refused
     );
 
     assert_bare_respelling_is_refused(
-        &parse_and_compile_with_stdlib(GAMMA1_POINT_LOAD_SOURCE),
+        &bootstrap_parse_and_compile_with_stdlib(GAMMA1_POINT_LOAD_SOURCE),
         "bare control",
     );
 }
@@ -1858,7 +1858,7 @@ fn gamma1_force_dimensioned_point_load_solves_and_its_bare_respelling_is_refused
 
 #[test]
 fn gamma2_dimensioned_b1_fixture_solves_and_its_bare_respelling_is_refused() {
-    let compiled = parse_and_compile_with_stdlib(include_str!(
+    let compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../../../tests/prd-gate/fixtures/dcr_solver_load_dropped_dimensioned.ri"
     ));
     let structure = "DcrSolverLoadDroppedDimensioned";
@@ -1892,7 +1892,7 @@ fn cantilever_cg_outcome(options: &str) -> (Value, i64) {
         DEFAULT_OPTIONS_CALL,
         &format!("[tip_load], [mount], {options}"),
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let eval = engine.eval(&compiled);

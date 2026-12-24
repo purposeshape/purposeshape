@@ -10,12 +10,12 @@
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::EvalResult;
 use reify_ir::{FieldSourceKind, SampledField, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── harness ──────────────────────────────────────────────────────────────────
 
 fn eval_source(source: &str) -> EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     // The shell route inserts an upstream shell-extract node (shell_solve_e2e.rs).

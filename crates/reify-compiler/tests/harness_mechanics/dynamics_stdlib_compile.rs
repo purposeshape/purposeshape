@@ -11,7 +11,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::{BinOp, CompiledExprKind, Value};
-use reify_test_support::{compile_source_with_stdlib, get_function_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_function_in};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -141,7 +141,7 @@ structure def MassPropsOriginProbe {{
 "#
         )
     };
-    let with_origin = compile_source_with_stdlib(&source(
+    let with_origin = bootstrap_compile_source_with_stdlib(&source(
         ", origin: frame_at(point3(0mm, 0mm, 0mm), dir(1, 0, 0), dir(0, 0, 1))",
     ));
     let unknown_origin: Vec<_> = reify_test_support::errors_only(&with_origin)
@@ -160,7 +160,7 @@ structure def MassPropsOriginProbe {{
         unknown_origin[0].message
     );
 
-    let without_origin = compile_source_with_stdlib(&source(""));
+    let without_origin = bootstrap_compile_source_with_stdlib(&source(""));
     assert!(
         reify_test_support::errors_only(&without_origin).is_empty(),
         "MassProperties(mass, com, inertia) must check clean, got: {:?}",
@@ -578,7 +578,7 @@ structure def Probe {
     let pm = point_mass(2.5kg)
 }
 "#;
-        let compiled = compile_source_with_stdlib(source);
+        let compiled = bootstrap_compile_source_with_stdlib(source);
         let errors: Vec<_> = compiled
             .diagnostics
             .iter()
@@ -618,7 +618,7 @@ structure def Probe {
     let mp = mass_properties(2.5kg, [0m, 0m, 0m], [[0, 0, 0], [0, 0, 0], [0, 0, 0]])
 }
 "#;
-        let compiled = compile_source_with_stdlib(source);
+        let compiled = bootstrap_compile_source_with_stdlib(source);
         let errors: Vec<_> = compiled
             .diagnostics
             .iter()
@@ -678,7 +678,7 @@ structure def Probe {
 /// Collect the `Severity::Error` diagnostic messages from a stdlib-aware
 /// compile of `source`. Shared by the four task-6098 field-read signal tests.
 fn stdlib_compile_error_messages(source: &str) -> Vec<String> {
-    compile_source_with_stdlib(source)
+    bootstrap_compile_source_with_stdlib(source)
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)

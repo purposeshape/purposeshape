@@ -16,7 +16,7 @@
 use reify_core::{DiagnosticCode, ModulePath, Severity};
 use reify_test_support::builders::CompiledModuleBuilder;
 use reify_test_support::{
-    make_engine, manufacturing_purpose, my_design_template, step_input_template,
+    bootstrap_make_engine, manufacturing_purpose, my_design_template, step_input_template,
     step_output_template,
 };
 
@@ -35,7 +35,7 @@ fn engine_imported_tolerance_promise_returns_si_value_after_eval() {
     .template(step_input_template(50e-6))
     .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     assert_eq!(
@@ -72,7 +72,7 @@ fn engine_check_imported_tolerance_promise_emits_warning_when_demand_strictly_ti
     .compiled_purpose(manufacturing_purpose("manufacturing", 1e-6))
     .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
     engine.activate_purpose("manufacturing", "MyDesign");
 
@@ -127,7 +127,7 @@ fn engine_check_imported_tolerance_promise_emits_zero_promise_lint_when_promise_
             .compiled_purpose(manufacturing_purpose("manufacturing", 1e-6))
             .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
     engine.activate_purpose("manufacturing", "MyDesign");
 
@@ -182,7 +182,7 @@ fn engine_check_imported_tolerance_promise_returns_none_when_promise_and_demand_
     .compiled_purpose(manufacturing_purpose("manufacturing", 0.0))
     .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
     engine.activate_purpose("manufacturing", "MyDesign");
 
@@ -237,7 +237,7 @@ fn engine_check_imported_tolerance_promise_emits_insufficient_lint_when_promise_
     .compiled_purpose(manufacturing_purpose("manufacturing", 0.0))
     .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
     engine.activate_purpose("manufacturing", "MyDesign");
 
@@ -298,7 +298,7 @@ fn engine_check_imported_tolerance_promise_returns_none_in_no_op_cases() {
             CompiledModuleBuilder::new(ModulePath::new(vec!["test_no_input_template".to_string()]))
                 .template(my_design_template())
                 .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         assert!(
             engine
@@ -320,7 +320,7 @@ fn engine_check_imported_tolerance_promise_returns_none_in_no_op_cases() {
         .template(step_input_template(50e-6))
         .template(my_design_template())
         .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         // No `activate_purpose` call — demand-side contributes None.
         assert!(
@@ -347,7 +347,7 @@ fn engine_check_imported_tolerance_promise_returns_none_in_no_op_cases() {
         .template(my_design_template())
         .compiled_purpose(manufacturing_purpose("manufacturing", 50e-6))
         .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         engine.activate_purpose("manufacturing", "MyDesign");
         assert!(
@@ -374,7 +374,7 @@ fn engine_check_imported_tolerance_promise_returns_none_in_no_op_cases() {
         .template(my_design_template())
         .compiled_purpose(manufacturing_purpose("manufacturing", 10e-6))
         .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         engine.activate_purpose("manufacturing", "MyDesign");
         assert!(
@@ -410,7 +410,7 @@ fn engine_imported_tolerance_promise_reads_provenance_tolerance_guarantee_not_de
     .compiled_purpose(manufacturing_purpose("manufacturing", 1e-6))
     .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     assert_eq!(
@@ -479,7 +479,7 @@ fn stdlib_step_input_provenance_tolerance_guarantee_matches_io_ri_default() {
              if STEPInput was renamed or moved, update this test accordingly",
         );
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(io_module);
 
     assert_eq!(

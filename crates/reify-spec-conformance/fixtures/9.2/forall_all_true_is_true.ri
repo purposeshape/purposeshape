@@ -1,0 +1,14 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.6: `forall` whose predicate is true for every element is true.
+
+module forall_all_true_is_true
+
+structure def ForallAllTrueIsTrue {
+    let r : Bool = forall x in [1mm, 2mm]: x > 0mm
+}

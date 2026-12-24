@@ -45,6 +45,8 @@ import { defaultLayout } from '../stores/layoutStore';
 import { VIEWPORT_DISPLAY_STORAGE_KEY } from '../stores/viewportDisplayStore';
 import { LAUNCH_ERROR_CODES } from '../stores/launcherStore';
 import {
+  installDebugViewport,
+  installFeaModeStore,
   makeCmdDispatcher,
   makeDebugStores,
   type DebugRequestHandler,
@@ -170,7 +172,7 @@ describe('debug bridge set_camera', () => {
     await initDebugBridge(stores);
     expect(capturedHandler).toBeDefined();
 
-    // No viewport installed — window.__REIFY_DEBUG__.viewport is undefined
+    // No viewport registered on window.__REIFY_DEBUG__.viewports
     await capturedHandler!({ payload: { id: 100, command: 'set_camera', params: { position: [1, 2, 3], target: [0, 0, 0] } } });
 
     const calls = vi.mocked(invoke).mock.calls;
@@ -237,7 +239,7 @@ describe('debug bridge set_camera', () => {
     await initDebugBridge(stores);
     const stub = makeViewportStub();
     // camera.up = {x:0, y:1, z:0}, camera.zoom = 1 (defaults from makeViewportStub)
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene: stub.scene,
       camera: stub.camera as any,
       renderer: stub.renderer as any,
@@ -246,7 +248,7 @@ describe('debug bridge set_camera', () => {
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
       controls: stub.controls as any,
-    };
+    });
 
     const result = await dispatch(capturedHandler!, 350, {
       position: [5, 5, 5],
@@ -270,7 +272,7 @@ describe('debug bridge set_camera', () => {
     const stores = makeStores();
     await initDebugBridge(stores);
     const stub = makeViewportStub();
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene: stub.scene,
       camera: stub.camera as any,
       renderer: stub.renderer as any,
@@ -279,7 +281,7 @@ describe('debug bridge set_camera', () => {
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
       controls: stub.controls as any,
-    };
+    });
 
     const result = await dispatch(capturedHandler!, 300, {
       position: [10, 20, 30],
@@ -306,7 +308,7 @@ describe('debug bridge set_camera', () => {
     await initDebugBridge(stores);
     const stub = makeViewportStub();
     // Install viewport WITHOUT controls
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene: stub.scene,
       camera: stub.camera as any,
       renderer: stub.renderer as any,
@@ -315,7 +317,7 @@ describe('debug bridge set_camera', () => {
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
       controls: undefined,
-    };
+    });
 
     const result = await dispatch(capturedHandler!, 400, {
       position: [1, 2, 3],
@@ -339,7 +341,7 @@ describe('debug bridge set_camera', () => {
   // These pin `applied` as a read-back taken after controls.update().
   describe('applied reports live state, not the request', () => {
     function installViewport(stub: ReturnType<typeof makeViewportStub>, withControls = true) {
-      window.__REIFY_DEBUG__!.viewport = {
+      installDebugViewport({
         scene: stub.scene,
         camera: stub.camera as any,
         renderer: stub.renderer as any,
@@ -348,7 +350,7 @@ describe('debug bridge set_camera', () => {
         fitToView: vi.fn(),
         flyToEntity: vi.fn(),
         controls: withControls ? (stub.controls as any) : undefined,
-      };
+      });
     }
 
     it('reports a distance-clamped position as clamped, not as requested', async () => {
@@ -448,7 +450,7 @@ describe('debug bridge set_camera', () => {
       const stores = makeStores();
       await initDebugBridge(stores);
       stub = makeViewportStub();
-      window.__REIFY_DEBUG__!.viewport = {
+      installDebugViewport({
         scene: stub.scene,
         camera: stub.camera as any,
         renderer: stub.renderer as any,
@@ -457,7 +459,7 @@ describe('debug bridge set_camera', () => {
         fitToView: vi.fn(),
         flyToEntity: vi.fn(),
         controls: stub.controls as any,
-      };
+      });
     });
 
     it('rejects missing position', async () => {
@@ -851,7 +853,7 @@ describe('debug bridge set_test_mode', () => {
     const rendererRender = vi.fn();
 
     // Wire a stub viewport onto the context after init
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene: {} as any,
       camera: {} as any,
       renderer: {
@@ -862,7 +864,7 @@ describe('debug bridge set_test_mode', () => {
       getGhostMeshes: vi.fn().mockReturnValue(new Map()),
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
-    };
+    });
 
     await capturedHandler!({ payload: { id: 12, command: 'set_test_mode', params: { enabled: true } } });
 
@@ -918,7 +920,7 @@ describe('debug bridge screenshot_window', () => {
     const stores = makeStores();
     await initDebugBridge(stores);
     const stub = makeViewportStub();
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene: stub.scene,
       camera: stub.camera,
       renderer: stub.renderer as any,
@@ -926,7 +928,7 @@ describe('debug bridge screenshot_window', () => {
       getGhostMeshes: vi.fn().mockReturnValue(new Map()),
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
-    };
+    });
     return stub;
   }
 
@@ -1316,7 +1318,7 @@ describe('debug bridge pickViewport selection', () => {
         expect(result).toHaveProperty('error');
       });
 
-      it('(d) no viewports and no legacy viewport → viewport not ready', async () => {
+      it('(d) no viewports registered → viewport not ready', async () => {
         const stores = makeStores();
         await initDebugBridge(stores);
         const result = await dispatchCmd(idBase + 3, toolName, baseParams);
@@ -4296,21 +4298,10 @@ describe('debug bridge viewport_state material-state probe', () => {
  * is meaningless unless the harness threads the SAME store the toolbar
  * updates onto the debug context, mirroring the real App wiring.
  *
- * `viewportId` (#5670) selects which wiring is mirrored:
- *  - omitted → no `data-viewport-id` on the toolbar, store registered on the
- *    LEGACY scalar `ctx.feaMode` slot. Cases (a)-(k) of the set_fea_channel
- *    block use this form, so they exercise the same fallback path a pre-#5670
- *    caller would.
- *  - given → the toolbar stamps `data-viewport-id`, and the store lands in
- *    the keyed `ctx.feaModes` map under that id, as App's registry does.
- *    `'design-main'` ALSO populates the scalar `ctx.feaMode` slot, because
- *    App registers both (`registerDebugPanel('feaMode', registry.get(
- *    'design-main'))` beside the keyed record). Mirroring that matters: it is
- *    what makes (p) discriminating — without a populated scalar slot there is
- *    nothing for a keyed lookup to wrongly fall back TO, so the test would
- *    pass on absence rather than on the handler's refusal.
+ * The toolbar stamps `data-viewport-id` (#5670), and the store lands in the
+ * keyed `ctx.feaModes` map under that id, as App's registry does.
  */
-function renderToolbarWithErrorIndicator(viewportId?: string) {
+function renderToolbarWithErrorIndicator(viewportId = 'design-main') {
   const store = createFeaModeStore();
   store.setEnabled(true);
   render(() => (
@@ -4320,16 +4311,7 @@ function renderToolbarWithErrorIndicator(viewportId?: string) {
       viewportId={viewportId}
     />
   ));
-  const ctx = window.__REIFY_DEBUG__!;
-  if (viewportId === undefined) {
-    ctx.feaMode = store;
-  } else {
-    (ctx.feaModes ??= {})[viewportId] = store;
-    // App keeps the legacy scalar slot as a mirror of design-main's entry
-    // (exactly as `viewport` is kept beside `viewports`). Reproduce that, so
-    // the keyed cases run against the real two-slot production context.
-    if (viewportId === 'design-main') ctx.feaMode = store;
-  }
+  installFeaModeStore(store, viewportId);
   return store;
 }
 
@@ -4378,7 +4360,7 @@ describe('debug bridge set_fea_channel', () => {
     expect(store.state.channel).toBe('errorIndicator');
     // Genuine propagation check: the debug-context handle (what the handler
     // actually reads) reflects the change, not just the DOM value it wrote.
-    expect(window.__REIFY_DEBUG__!.feaMode!.state.channel).toBe('errorIndicator');
+    expect(window.__REIFY_DEBUG__!.feaModes!['design-main'].state.channel).toBe('errorIndicator');
   });
 
   it('(b) {channel:"notAChannel"} returns "channel not available" and does not change the select value', async () => {
@@ -4509,9 +4491,10 @@ describe('debug bridge set_fea_channel', () => {
     // *before* dispatching 'change', so the DOM trivially reads back as
     // `channel` whether or not anything downstream ever observed the event).
     //
-    // A fresh, unwired FeaModeStore is registered as ctx.feaMode — exactly as
-    // DualViewport would register a real mounted toolbar's store — so the
-    // handler has a store to read back from. Because nothing here ever calls
+    // The select is stamped as design-main's, and a fresh, unwired
+    // FeaModeStore is registered as feaModes['design-main'] — exactly as App
+    // registers a real mounted toolbar's store — so the handler has a store to
+    // read back from. Because nothing here ever calls
     // store.setChannel, it stays at its default 'vonMises', proving the store
     // guard now catches this exact blind spot instead of silently reporting
     // {ok:true} (the pre-4981 behavior this test used to pin).
@@ -4519,6 +4502,7 @@ describe('debug bridge set_fea_channel', () => {
     await initDebugBridge(stores);
     const select = document.createElement('select');
     select.setAttribute('data-testid', 'fea-mode-channel-select');
+    select.setAttribute('data-viewport-id', 'design-main');
     for (const ch of ['vonMises', 'errorIndicator']) {
       const opt = document.createElement('option');
       opt.value = ch;
@@ -4527,7 +4511,7 @@ describe('debug bridge set_fea_channel', () => {
     select.value = 'vonMises';
     document.body.appendChild(select);
     const unwiredStore = createFeaModeStore();
-    window.__REIFY_DEBUG__!.feaMode = unwiredStore;
+    installFeaModeStore(unwiredStore);
 
     const result = await dispatchCmd(4108, 'set_fea_channel', { channel: 'errorIndicator' });
 
@@ -4540,19 +4524,26 @@ describe('debug bridge set_fea_channel', () => {
     expect(unwiredStore.state.channel).toBe('vonMises');
   });
 
-  it('(k) ctx.feaMode not registered while the select is present returns storeUnavailable instead of a false {ok:true}', async () => {
-    // A rendered fea-mode-channel-select is only produced by FeaModeToolbar,
-    // which only renders where a feaModeStore is wired — and DualViewport
-    // always registers that store on ctx.feaMode. So select-present implies
-    // store-registered; the store being absent here simulates a real wiring
-    // anomaly (or a future FEA-capable pane that failed to register). The
-    // handler must fail loudly rather than silently falling back to the
-    // DOM-only read-back, which would reintroduce the exact blind spot task
-    // 4981 closes.
+  it('(k) an UNSTAMPED select resolves no store and returns storeUnavailable, even while feaModes[design-main] is registered', async () => {
+    // Every mounted toolbar stamps data-viewport-id, so a select without one is
+    // a wiring anomaly. The handler must fail loudly rather than guess a pane:
+    // design-main's store is registered here and is the very store this
+    // toolbar drives, so a handler that fell back to it would read back the
+    // requested channel and report a false {ok:true} about a pane it never
+    // identified.
     const stores = makeStores();
     await initDebugBridge(stores);
-    renderToolbarWithErrorIndicator();
-    delete window.__REIFY_DEBUG__!.feaMode;
+    const store = createFeaModeStore();
+    store.setEnabled(true);
+    render(() => (
+      <FeaModeToolbar
+        store={store}
+        availableChannels={['vonMises', 'displacement_magnitude', 'errorIndicator']}
+      />
+    ));
+    installFeaModeStore(store);
+    const select = document.querySelector('[data-testid="fea-mode-channel-select"]') as HTMLSelectElement;
+    expect(select.hasAttribute('data-viewport-id')).toBe(false);
 
     const result = await dispatchCmd(4110, 'set_fea_channel', { channel: 'errorIndicator' });
 
@@ -4641,19 +4632,17 @@ describe('debug bridge set_fea_channel', () => {
   it('(p) a keyed toolbar whose ctx.feaModes entry was never registered returns storeUnavailable', async () => {
     // The keyed lookup must fail loudly rather than silently falling back to
     // some other pane's store — which is precisely the "silently read the wrong
-    // pane's store" hole keying exists to close. Mirrors (k), one level down:
-    // there the legacy scalar slot is missing, here the keyed entry is.
+    // pane's store" hole keying exists to close. Mirrors (k): there the select
+    // names no pane, here the pane it names has no entry.
     //
-    // The fallback is genuinely AVAILABLE here and must still be refused: the
-    // harness populates ctx.feaMode with design-main's store (as App does), so
-    // a handler that fell back would find a store, see its channel already
-    // equals 'errorIndicator'... or not, and either way would be answering
-    // about the wrong pane. That is what the design-main assertion below pins.
+    // Another pane's store is genuinely available and must still be refused:
+    // design-main stays registered, so a handler that fell back would find a
+    // store and answer about the wrong pane. That is what the design-main
+    // assertion below pins.
     const stores = makeStores();
     await initDebugBridge(stores);
     renderToolbarWithErrorIndicator('design-main');
     const pane1 = renderToolbarWithErrorIndicator('pane-1');
-    expect(window.__REIFY_DEBUG__!.feaMode).toBeDefined();
     delete window.__REIFY_DEBUG__!.feaModes!['pane-1'];
 
     const result = await dispatchCmd(4114, 'set_fea_channel', {
@@ -4671,45 +4660,6 @@ describe('debug bridge set_fea_channel', () => {
     // hole keying exists to close.
     expect(pane1.state.channel).toBe('errorIndicator');
     expect(window.__REIFY_DEBUG__!.feaModes!['design-main'].state.channel).toBe('vonMises');
-  });
-
-  it('(q) a single KEYED toolbar with no viewportId resolves through the keyed map — the production single-pane wiring', async () => {
-    // The combination cases (a)-(k) and (l)-(p) between them miss: exactly one
-    // mounted toolbar that IS stamped, driven by a request that omits
-    // viewportId. That is the DualViewport branch the visual-regression harness
-    // exercises most often, and it takes a path neither group covers —
-    // pickFeaChannelSelect falls through to the document-wide single-match
-    // branch, then the store resolves through ctx.feaModes['design-main']
-    // rather than the scalar slot, because the element it drove carries an id.
-    const stores = makeStores();
-    await initDebugBridge(stores);
-    const designMain = renderToolbarWithErrorIndicator('design-main');
-    expect(document.querySelectorAll('[data-testid="fea-mode-channel-select"]')).toHaveLength(1);
-
-    const result = await dispatchCmd(4115, 'set_fea_channel', { channel: 'errorIndicator' });
-
-    expect(result).toEqual({ ok: true });
-    expect(selectFor('design-main').value).toBe('errorIndicator');
-    expect(designMain.state.channel).toBe('errorIndicator');
-  });
-
-  it('(r) that single-keyed-toolbar path reads the keyed entry, not the legacy scalar slot', async () => {
-    // Same shape as (q), with the scalar slot removed. In production both slots
-    // hold the SAME store for design-main, so (q) alone cannot tell which one
-    // the handler read. Dropping ctx.feaMode makes the two paths observably
-    // different: {ok:true} here can only mean the keyed entry was used, since
-    // the fallback no longer exists. (k) pins the converse — an id-LESS select
-    // with no scalar slot is storeUnavailable — so together they fix the
-    // element's own data-viewport-id as what selects between the two slots.
-    const stores = makeStores();
-    await initDebugBridge(stores);
-    const designMain = renderToolbarWithErrorIndicator('design-main');
-    delete window.__REIFY_DEBUG__!.feaMode;
-
-    const result = await dispatchCmd(4116, 'set_fea_channel', { channel: 'errorIndicator' });
-
-    expect(result).toEqual({ ok: true });
-    expect(designMain.state.channel).toBe('errorIndicator');
   });
 
   // (s), a viewportId carrying selector metacharacters, moved to the

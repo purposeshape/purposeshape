@@ -6,9 +6,8 @@
 //!
 //! The claim of determinism (PRD 5.4, rule 8): no kind of this crate uses
 //! what was there last time, and none opens a view but a solve, which
-//! opens each as a `trial_walk::Trial` (the test solver of decision D8,
-//! compiled for tests only, and a solve of the solve crate), so every other
-//! result follows from its reads alone. A solve's follows from its reads and from
+//! opens each as a `trial_walk::Trial` (a solve of the solve crate), so
+//! every other result follows from its reads alone. A solve's follows from its reads and from
 //! its trials' reads, each through a view it opens once its own reads are
 //! done (O9) and drops before the next opens; the core (#10562) stores its
 //! result with what its trials rested on.
@@ -37,7 +36,9 @@
 //!   children's declarations in one request, then each child's value, read
 //!   as a cell at its ref, in a second, so that read never rests on how the
 //!   core orders the items of one request; with no child to declare, the
-//!   one request;
+//!   one request; and, beside them, each of a batch of call children the
+//!   body declares, read as a [`CallAnswer`] at its ref in the second
+//!   request's stead (first used by geometry leaf γ, #12296);
 //! - `declare`: the body declares a child, and goes on whatever the child
 //!   answers (first used by κ₂, #10651, for a node's list of what it
 //!   made);
@@ -56,13 +57,16 @@
 //!   (first used by #12012);
 //! - `absent`: the body answers that its node is not there, a member whose
 //!   guard is false (first used by θ₁, #10647);
+//! - `changed`: what another body answered, its value, where it has one,
+//!   changed, its claim of determinism kept (first used by the geometry
+//!   member kind, geometry-on-the-core γ #12296);
 //! - `presence_undetermined`: the body answers that whether its node is
 //!   there is undetermined, described (first used by θ₁, #10647).
 //! - `ambiguous_declaration`: the body answers that two or more of its
 //!   name's declarations hold, described (first used by θ₂, #10648).
-//! - `child_value`, for the test solver: the value of a child the body
-//!   declares, none where it is absent; where it failed, the body answers
-//!   that failure;
+//! - `child_value`, in tests only: the value of a child the body declares,
+//!   none where it is absent; where it failed, the body answers that
+//!   failure;
 //! - `suppose`, for a solve's trial alone: the view the body opens
 //!   supposing each of a batch of cells to hold a result, and what a read
 //!   through it gave, read as `read_each` reads, with whether it depended
@@ -92,6 +96,7 @@ use crate::ambiguous_declaration::AmbiguousDeclaration;
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::failure::InstanceFailure;
+use crate::kernel_slot::CallAnswer;
 use crate::presence::PresenceUndetermined;
 use crate::solve_failure::SolveFailure;
 
@@ -173,25 +178,43 @@ pub(crate) struct Declared {
 }
 
 /// What `reads` gave, read as cells, then what the value of each of
-/// `children`, declared, gave.
+/// `children`, declared, gave, read as a cell, and what each of `calls`,
+/// declared, answered, read as a [`CallAnswer`].
 pub(crate) async fn read_and_make(
     cx: &Cx,
     reads: &[Ref],
     children: Vec<Declared>,
-) -> (Vec<Answered>, Vec<Answered>) {
-    if children.is_empty() {
-        return (read_cells(cx, reads).await, Vec::new());
+    calls: Vec<Declared>,
+) -> (Vec<Answered>, Vec<Answered>, Vec<Read<CallAnswer>>) {
+    if children.is_empty() && calls.is_empty() {
+        return (read_cells(cx, reads).await, Vec::new(), Vec::new());
     }
     let mut asked = wanted(reads);
-    let mut values = Vec::with_capacity(children.len());
-    for child in children {
-        asked.push(Wanted::child(child.step, child.declaration));
-        values.push(child.value_at);
-    }
+    let mut declared = |children: Vec<Declared>| {
+        children
+            .into_iter()
+            .map(|child| {
+                asked.push(Wanted::child(child.step, child.declaration));
+                child.value_at
+            })
+            .collect::<Vec<_>>()
+    };
+    let values = declared(children);
+    let answers = declared(calls);
     let mut outcomes = cx.read_all::<CellResult>(&asked).await;
     outcomes.truncate(reads.len());
     let read = outcomes.into_iter().map(answered).collect();
-    (read, read_cells(cx, &values).await)
+    let values = if values.is_empty() {
+        Vec::new()
+    } else {
+        read_cells(cx, &values).await
+    };
+    let answers = if answers.is_empty() {
+        Vec::new()
+    } else {
+        read_each::<CallAnswer>(cx, &answers).await
+    };
+    (read, values, answers)
 }
 
 /// Declares the child at `step` as `declaration` says, a `T`; what it
@@ -236,7 +259,7 @@ fn read_of<T>(outcome: Outcome<T>) -> Read<T> {
     }
 }
 
-#[cfg(any(test, feature = "test-solver"))]
+#[cfg(test)]
 pub(crate) async fn child_value<T: Value, Out: Value>(
     cx: &Cx,
     step: Step,
@@ -275,6 +298,20 @@ impl Supposition<'_> {
     pub(crate) async fn read<T: Value>(&self, at: &Ref) -> (Read<T>, bool) {
         let viewed = self.view.read::<T>(at).await;
         (read_of(viewed.outcome), viewed.depended)
+    }
+
+    /// As [`Supposition::read`], with the core's failure where the read
+    /// failed, so a walk can follow it to where it starts.
+    pub(crate) async fn read_failing<T: Value>(
+        &self,
+        at: &Ref,
+    ) -> (Read<T>, Option<Failure>, bool) {
+        let viewed = self.view.read::<T>(at).await;
+        let failure = match &viewed.outcome {
+            Outcome::Failure(failure) => Some(failure.clone()),
+            Outcome::Value(_) | Outcome::Absent => None,
+        };
+        (read_of(viewed.outcome), failure, viewed.depended)
     }
 }
 
@@ -321,6 +358,21 @@ pub(crate) fn value<T: Value>(value: T) -> Produced<T> {
 
 pub(crate) fn passed_on<T: Value>(value: Arc<T>) -> Produced<T> {
     Produced::Deterministic(Outcome::Value(value))
+}
+
+pub(crate) fn changed<T: Value + Clone>(
+    produced: Produced<T>,
+    change: impl FnOnce(T) -> T,
+) -> Produced<T> {
+    let changed = |outcome: Outcome<T>| match outcome {
+        Outcome::Value(value) => Outcome::of(change(Arc::unwrap_or_clone(value))),
+        other => other,
+    };
+    match produced {
+        Produced::Deterministic(outcome) => Produced::Deterministic(changed(outcome)),
+        Produced::NotDeterministic(outcome) => Produced::NotDeterministic(changed(outcome)),
+        Produced::Outside(failure) => Produced::Outside(failure),
+    }
 }
 
 pub(crate) fn absent<T: Value>() -> Produced<T> {

@@ -15,7 +15,7 @@
 //! fixture read fails (panic) — the missing-example RED signal.
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
-use reify_test_support::{collect_errors, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the example.
 fn example_path() -> std::path::PathBuf {
@@ -44,7 +44,7 @@ fn option_map_or_example_evals_end_to_end() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/option_map_or.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Arrow-type param `f: (T) -> U` must parse + type-check end-to-end:
     // zero Error diagnostics (no ERROR nodes from the (T) -> U annotation).

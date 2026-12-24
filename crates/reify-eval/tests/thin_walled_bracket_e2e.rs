@@ -46,7 +46,7 @@ fn struct_field(val: &Value, key: &str) -> Option<Value> {
 /// analytical Euler–Bernoulli reference σ = 1.5×10⁸ Pa.
 #[test]
 fn thin_walled_bracket_surfaces_shell_stress_with_in_band_max_von_mises() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(bracket_source());
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(bracket_source());
     let mut engine = bracket_engine();
     let eval_result = engine.eval(&compiled);
 

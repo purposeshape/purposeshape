@@ -6,7 +6,7 @@
 //! the failing node's own bindings, as a cause's refs are, so it holds no
 //! path (contract 5.4).
 
-use reify_eval_core::{Hash128, Ref};
+use reify_eval_core::{Failure, Hash128, Ref};
 
 use crate::cause::Class;
 use crate::content::content_of;
@@ -26,5 +26,47 @@ impl PresenceUndetermined {
 
     pub(crate) fn content(&self) -> Hash128 {
         content_of(self)
+    }
+
+    /// The undetermined presence `failure` describes, where it describes
+    /// one; none for every other failure. A walk reads the ref it names to
+    /// follow a structure read's gap (`trial_walk`).
+    pub(crate) fn of(failure: &Failure) -> Option<PresenceUndetermined> {
+        match failure {
+            Failure::Described { description, .. } => {
+                description.read::<PresenceUndetermined>().cloned()
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_eval_core::{Description, Failure, KindId, Ref};
+
+    use super::PresenceUndetermined;
+    use crate::cause::Class;
+
+    /// A described undetermined presence is decoded with its ref and
+    /// class; a blocked-by is none.
+    #[test]
+    fn an_undetermined_presence_is_decoded_from_its_described_failure() {
+        let undetermined = PresenceUndetermined {
+            undefined_at: Ref::binding("declarer"),
+            class: Class::Other,
+        };
+        let failure = Failure::Described {
+            kind: KindId("test.kind"),
+            code: PresenceUndetermined::CODE,
+            description: Description::of(undetermined.clone(), undetermined.content()),
+        };
+        assert_eq!(PresenceUndetermined::of(&failure), Some(undetermined));
+        assert_eq!(
+            PresenceUndetermined::of(&Failure::BlockedBy {
+                at: Ref::binding("declarer"),
+            }),
+            None
+        );
     }
 }

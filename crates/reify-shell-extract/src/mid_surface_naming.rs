@@ -81,7 +81,7 @@ pub struct MidSurfaceAttributes {
 /// One [`TopologyAttribute`] is emitted per
 /// [`crate::segmentation::RegionInfo`], in segmentation-supplied order:
 /// `role = Role::MidSurfaceFace`, `local_index = region.label`,
-/// `user_label = None`, `mod_history = vec![]`. Region label is the
+/// `mod_history = vec![]`. Region label is the
 /// BFS-discovery order assigned by `reify_shell_extract::segmentation`
 /// (deterministic for a given mask).
 ///
@@ -152,7 +152,6 @@ pub fn populate_mid_surface_attributes(
             feature_id: derived_feature_id.clone(),
             role: Role::MidSurfaceFace,
             local_index: region.label,
-            user_label: None,
             mod_history: Vec::new(),
         })
         .collect();
@@ -211,7 +210,6 @@ pub fn populate_mid_surface_attributes(
                 feature_id: derived_feature_id.clone(),
                 role: Role::MidSurfaceEdge,
                 local_index: i as u32,
-                user_label: None,
                 mod_history: Vec::new(),
             },
             region_pair,
@@ -308,7 +306,6 @@ mod tests {
         assert_eq!(attrs_a.edges[0].attribute.feature_id, derived);
         assert_eq!(attrs_a.edges[0].attribute.role, Role::MidSurfaceEdge);
         assert_eq!(attrs_a.edges[0].attribute.local_index, 0);
-        assert!(attrs_a.edges[0].attribute.user_label.is_none());
         assert!(attrs_a.edges[0].attribute.mod_history.is_empty());
 
         // Sub-test B: triangle_labels = [7, 5] — same canonical pair
@@ -600,10 +597,6 @@ mod tests {
             assert_eq!(
                 rec.local_index, segmentation.regions[i].label,
                 "face_records[{i}].local_index must equal region.label"
-            );
-            assert!(
-                rec.user_label.is_none(),
-                "face_records[{i}].user_label must be None"
             );
             assert!(
                 rec.mod_history.is_empty(),

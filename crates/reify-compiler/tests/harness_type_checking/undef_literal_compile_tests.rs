@@ -20,7 +20,7 @@
 
 use reify_core::Type;
 use reify_ir::{BinOp, CompiledExprKind, Value};
-use reify_test_support::{compile_source, get_let_expr};
+use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
 /// `let a = undef` must compile to `Literal(Value::Undef)` with no spurious
 /// diagnostics — no "unresolved name" and no "not yet supported" placeholder.
@@ -34,7 +34,7 @@ structure S {
     let a = undef
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "a");
 
@@ -87,7 +87,7 @@ structure S {
     let a = 5 * undef
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Must not emit "unresolved name" for `undef`.
     let has_unresolved_name = module

@@ -308,7 +308,9 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   task 11502), are heavy members **measured within the tier's 3x false-kill floor** since tasks 11648
   and 11810 split four of the slowest walks. By the two estimates below, from runs on 2026-12-14 and
   2026-12-15, the slowest test not split, `two_cells_one_reading_the_other_walked_with_edits_alone`,
-  is at 508 to 563s, 157 to 212s (22% to 29%) under the floor.
+  is at 508 to 563s, 157 to 212s (22% to 29%) under the floor. Since task 11516 the slowest test not
+  split is `a_solve_beside_a_cell_an_edit_leaves_as_it_was_walked_as_a_chain`, at about 594s by CPU,
+  126s (18%) under it (the paragraph on task 11516, below).
   They are `#[ignore]`d, so of the offline lane's two heavy passes only the
   release one runs them. Task 11502 ran all eighteen in release under nextest in one invocation on the
   main host, twice on 2026-12-10. In the first run, `two_cells_one_reading_the_other_walked_as_requests`
@@ -426,6 +428,49 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   recorded figure can stand in for the before run, as 2026-12-14's did for the re-anchor: the
   edits-alone walk's is 38.7 CPU-seconds (2026-12-15), and the measure-requests walk has none yet.
 
+  **Task 11516 (2026-12-20 to 2026-12-23) cut the gate's CPU, then spent part of the cut on length.**
+  The root `Cargo.toml` gives reify-eval-core its own dev table (`[profile.dev.package.reify-eval-core]`,
+  opt-level 1, debug assertions and overflow checks on; Leo's ruling of esc-11516-3). Measured on
+  2026-12-20, all four builds side by side at loadavg1 169 before and 190 to 211 after, with merging off
+  and the walks at their old lengths, the `snapshot_function::` filter took 865.6 CPU-seconds at opt-level
+  0 and 200.1 at opt-level 1 (157.0 at 2, 150.9 at 3; 1 was chosen by the least filter plus compile CPU).
+  With the table in, every walk but the trim walk merges on the core's state fingerprint, and every gate
+  walk is one move longer. Measured at the task's rebased tip on 2026-12-23, the debug test binary run
+  directly, the filter took 502.6 CPU-seconds and 109s of wall at loadavg1 62 to 50, against B_gate =
+  868.6, the task's baseline (opt-level 0, merging off, walks unlengthened). Each gate walk alone
+  (step-17, 2026-12-21, before the task's rebase onto main 915725e8b48), the largest was
+  `two_cells_one_reading_the_other_walked_as_requests` at 58.3 CPU-seconds, against C_gate = 111.43,
+  the slowest gate walk's CPU before the task (`two_cells_one_reading_the_other_walked_as_a_chain`, now
+  49.7); the 68 tests of `gate` and `gate_runs` took 528.3 together. So no snapshot-function gate walk of
+  the 1800s tier costs more CPU than the slowest did before the task. Its wall under load stays
+  unmeasured, as above.
+
+  The wider walks were fitted to B_wider = 924.66 CPU-seconds, the wider file's release CPU before the
+  task, and to a per-test bound of 66.40 CPU-seconds: the 720s floor re-estimated by CPU from the
+  edits-alone anchor, 720 / 563 x 51.92, its CPU at the shape logged then. Nine wider tests were removed and
+  the budgets walk's part opening `[x]` re-split by budget (task 11516's step-18; the list and the
+  reasons are in the `eval-core-snapshot-function` skill, "Families and walks"). At the rebased tip on
+  2026-12-23, in release, each of the 45 wider tests alone (six at a time, loadavg1 42 to 131):
+  814.7 CPU-seconds in all; the slowest in wall and the most expensive in CPU,
+  `two_cells_one_reading_the_other_walked_as_requests_opening_y` (a part), 183.9s and 63.7; the slowest
+  not split, `a_solve_beside_a_cell_an_edit_leaves_as_it_was_walked_as_a_chain`, 63.3s and 54.8. By CPU
+  from the anchor, these are 563s x 63.7/51.92 = 691s and 563s x 54.8/51.92 = 594s, both under the 720s
+  floor, the first by 4%. As prescribed above, the edits-alone walk, still not split, ran alone at 38.8
+  CPU-seconds against its 38.7 of 2026-12-15: ratio 1.00, so its 508 to 563s stands. The measure-requests
+  walk is removed. The whole file alone took 953.4 CPU-seconds at loadavg1 46 to 67, over B_wider. Run
+  side by side with the file built from the task's tree before that rebase, at loadavg1 near 90, the tip
+  took 1.057 times its CPU (1,056.7 against 999.4), and that tree's own run at loadavg1 25 to 38
+  (808.05 plus 10.90 for the twins, 2026-12-21 and 2026-12-22) scales to about 866. So the tree accounts
+  for about 6% of the growth (it plays 4.2% more sessions), which by that scaling leaves the file near
+  866, under B_wider; the rest of the excess is the host's load. No run of the final tip was made at a
+  low load: after the task's review amendments, which change no walk's length, alphabet or merging, the
+  file alone through `cargo test --release` took 1,085.2 CPU-seconds and 1,097 s of wall time at
+  loadavg1 69 rising to 141 (2026-12-23), every test passing. The two release twins of the soundness test, added by the
+  same task, took 8.5 and 3.2 CPU-seconds alone. So the two slowest tests not split, which the next
+  change that makes a wider test slower re-estimates by CPU as above, are now the solve-beside-a-cell
+  chain (594s; its 54.8 CPU-seconds of 2026-12-23 stand in for the before run) and the edits-alone
+  walk (508 to 563s; 38.8).
+
   The wider trial-truth walks, `trial_truth_wider::*` (the heavy filterset's eleventh atom, task
   11620), are heavy members **measured within the tier's 3x false-kill floor**. They are `#[ignore]`d,
   so of the offline lane's two heavy passes only the release one runs them. Task 11620 ran all
@@ -442,6 +487,17 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   not the lane under `nice -n 19 ionice -c3`. If a wider walk comes near the ceiling, lower the budget
   or narrow the walk; do not raise the ceiling. Per-test times and cases: "Run it" in
   `.claude/skills/eval-core-trial-truth/SKILL.md`.
+
+  The wider walk of the counts pass, `counts_pass`'s `wider::*` (the heavy filterset's twelfth atom,
+  task 11880), is a heavy member **measured far within the tier's 3x false-kill floor**. Its eight
+  tests are `#[ignore]`d, so of the offline lane's two heavy passes only the release one runs them.
+  Task 11880 ran each alone in release on the main host on 2026-12-21, the test binary run directly
+  (through `scripts/canon_run.py exec`, cargo not included), at loadavg1 141 before and 144 after.
+  Each took 0.8 to 2.4 CPU-seconds and at most 9.4s of wall time (`through_an_argument_down_to_a_member`),
+  11.5 CPU-seconds together, against 720s. A test's cost is one fresh host per combination of its
+  designs' values, so it grows with the families and with `Design::widened`; if one comes near the
+  floor, narrow `widened` or split the family, and do not raise the ceiling. Per-test times:
+  "Run it" in `.claude/skills/counts-pass-against-trials/SKILL.md`.
 
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
   `harness_fea_solver_e2e` heavy atoms. Before task 11244 those atoms ran first, because nextest's

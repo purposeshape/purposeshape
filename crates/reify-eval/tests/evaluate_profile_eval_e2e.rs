@@ -36,7 +36,7 @@ use std::sync::OnceLock;
 use reify_compiler::CompiledModule;
 use reify_core::ValueCellId;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Inline source ──────────────────────────────────────────────────────────────
 
@@ -78,7 +78,7 @@ structure def EvaluateProfileE2E {
 /// Parse + compile the snippet under the stdlib prelude, caching the result.
 fn compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(SNIPPET))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(SNIPPET))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -276,9 +276,9 @@ fn evaluate_profile_call_site_is_user_function_call() {
         .expect("EvaluateProfileE2E.q should have a default_expr (let binding)");
 
     match &init_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "evaluate_profile",
+                function_name.name(), "evaluate_profile",
                 "EvaluateProfileE2E.q should call 'evaluate_profile' as a UserFunctionCall"
             );
         }

@@ -269,6 +269,31 @@ ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
 warn()  { printf '\033[1;33m[warn]\033[0m  %s\n' "$*" >&2; }
 err()   { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; }
 
+# _report_clone_failure <cp_rc> <cp_stderr>: one err line per cause cp's own errors name.
+_report_clone_failure() {
+    local rc="$1" text="$2" found=0 n
+    case "$text" in *"Operation not supported"*|*"Invalid cross-device link"*)
+        found=1
+        err "Reflink clone FAILED (cp exit $rc): cause=no-reflink — the filesystem does not support reflinks between base and lane — seeding aborted (S2: no silent full-copy fallback)." ;;
+    esac
+    case "$text" in *"No space left on device"*)
+        found=1
+        err "Reflink clone FAILED (cp exit $rc): cause=no-space — the volume filled during the clone." ;;
+    esac
+    case "$text" in *"File exists"*)
+        found=1
+        n="$(grep -c -F 'File exists' <<<"$text" || true)"
+        err "Reflink clone FAILED (cp exit $rc): cause=concurrent-writer — $n path(s) already existed. The seed emptied <lane>/target before cloning, so another process created paths in it during the clone: the lane has a live consumer while it is being re-seeded, which breaks one-consumer-per-lane (docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.2). Not a filesystem fault." ;;
+    esac
+    if [ "$found" -eq 0 ] && [ -n "$text" ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp's own errors above name the cause."
+    elif [ "$found" -eq 0 ] && [ "$rc" -gt 128 ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp printed no error: it was killed by signal $((rc - 128)) ($(kill -l "$((rc - 128))" 2>/dev/null || echo unknown))."
+    elif [ "$found" -eq 0 ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp printed no error."
+    fi
+}
+
 # _close_inherited_fds (task #6219 amendment) -- closes every file descriptor
 # >= 3 open in the calling shell. Called as the FIRST statement inside every
 # detached background job this script forks (the orphan-trash sweep, the
@@ -1631,9 +1656,15 @@ fi
 
 _CLONE_STARTED_AT="${EPOCHREALTIME/,/.}"
 info "Cloning $BASE_TARGET_DIR → $LANE_TARGET (--reflink=always) ..."
-if ! cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET"; then
-    err "Reflink clone FAILED: cp -a --reflink=always $BASE_TARGET_DIR $LANE_TARGET"
-    err "The filesystem does not support reflinks — seeding aborted (S2: no silent full-copy fallback)."
+clone_rc=0
+# LC_ALL=C: _report_clone_failure matches GNU coreutils' C-locale wording.
+# tee streams cp's errors to stderr as cp writes them (so each log line keeps its
+# own time, and a kill mid-clone keeps them) and to the capture. Not
+# `tee /dev/fd/2`: that open fails when stderr is a socket, as journald's is.
+clone_err="$(LC_ALL=C cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET" 2>&1 >/dev/null \
+    | tee >(cat) >&2; exit "${PIPESTATUS[0]}")" || clone_rc=$?
+if [ "$clone_rc" -ne 0 ]; then
+    _report_clone_failure "$clone_rc" "$clone_err"
     exit "$RC_FAILED"
 fi
 _CLONE_ENDED_AT="${EPOCHREALTIME/,/.}"

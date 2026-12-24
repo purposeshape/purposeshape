@@ -587,7 +587,7 @@ impl Engine {
     /// this engine.
     ///
     /// Maps each `GeometryHandleId` to a `TopologyAttribute` record
-    /// (`feature_id`, `role`, `local_index`, optional `user_label`,
+    /// (`feature_id`, `role`, `local_index`,
     /// `mod_history`). Per the task-2590 plan, the table is always empty
     /// after construction; tasks 5-8 wire per-op auto-population during
     /// `execute_realization_ops`, and task 2 (#2570) wires selector lookup

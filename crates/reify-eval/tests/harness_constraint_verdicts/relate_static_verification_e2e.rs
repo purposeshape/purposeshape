@@ -165,7 +165,7 @@ fn static_solution(
     source: &str,
     scope_name: &str,
 ) -> reify_eval::relate_solve::RelateSolution {
-    let module = reify_test_support::parse_and_compile_with_stdlib(source);
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = occt_engine();
     let solved = reify_eval::relate_solve::solve_scopes(&module, &mut engine);
     solved
@@ -261,7 +261,7 @@ fn violated_fixture_surfaces_the_error_through_engine_build() {
         return;
     }
 
-    let module = reify_test_support::parse_and_compile_with_stdlib(violated_fixture_source());
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(violated_fixture_source());
     let mut engine = occt_engine();
     let result = engine.build(&module, reify_ir::ExportFormat::Step);
 
@@ -337,7 +337,7 @@ fn ok_fixture_is_silent_and_reports_both_relations_verified() {
     );
 
     // And the same silence through the user-observable build surface.
-    let module = reify_test_support::parse_and_compile_with_stdlib(ok_fixture_source());
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(ok_fixture_source());
     let mut engine = occt_engine();
     let result = engine.build(&module, reify_ir::ExportFormat::Step);
     assert!(
@@ -565,7 +565,7 @@ structure Lonely {
 /// Build `source` on a fresh OCCT engine and return the engine, so the caller can
 /// interrogate its per-build state.
 fn build_and_keep_engine(source: &str) -> reify_eval::Engine {
-    let module = reify_test_support::parse_and_compile_with_stdlib(source);
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = occt_engine();
     let _ = engine.build(&module, reify_ir::ExportFormat::Step);
     engine
@@ -658,8 +658,8 @@ fn static_relate_facts_do_not_accumulate_across_builds() {
         return;
     }
 
-    let with_relate = reify_test_support::parse_and_compile_with_stdlib(ok_fixture_source());
-    let without_relate = reify_test_support::parse_and_compile_with_stdlib(RELATE_FREE_SOURCE);
+    let with_relate = reify_test_support::bootstrap_parse_and_compile_with_stdlib(ok_fixture_source());
+    let without_relate = reify_test_support::bootstrap_parse_and_compile_with_stdlib(RELATE_FREE_SOURCE);
     let mut engine = occt_engine();
 
     let _ = engine.build(&with_relate, reify_ir::ExportFormat::Step);
@@ -699,7 +699,7 @@ fn static_relate_facts_survive_a_tessellate_after_the_build() {
         return;
     }
 
-    let module = reify_test_support::parse_and_compile_with_stdlib(ok_fixture_source());
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(ok_fixture_source());
     let mut engine = occt_engine();
     let _ = engine.build(&module, reify_ir::ExportFormat::Step);
 
@@ -798,7 +798,7 @@ fn a_nested_zero_auto_scope_is_verified_once_by_the_outer_pass() {
         return;
     }
 
-    let module = reify_test_support::parse_and_compile_with_stdlib(NESTED_ZERO_AUTO_SOURCE);
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(NESTED_ZERO_AUTO_SOURCE);
     let mut engine = occt_engine();
     let solved = reify_eval::relate_solve::solve_scopes(&module, &mut engine);
 

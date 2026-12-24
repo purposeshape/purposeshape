@@ -110,7 +110,7 @@ fn law_constant(aniso: &Value, key: &str) -> f64 {
 // ── step-1: RED — realization_inputs NON-empty ────────────────────────────────
 //
 // After a real `build(ExportFormat::Step)` the snapshot ComputeNode for
-// "fdm::as_printed_material_r_fast" must carry a NON-empty `realization_inputs`
+// "fdm::as_printed_material" must carry a NON-empty `realization_inputs`
 // vec (contains the body realization id).
 //
 // RED today: body=Undef at the only dispatch → `build_compute_realization_inputs`
@@ -118,7 +118,7 @@ fn law_constant(aniso: &Value, key: &str) -> f64 {
 // `post_process_geometry_handle_cells`.
 
 /// Build the FdmBox through a real OCCT engine and assert the
-/// `as_printed_material_r_fast` ComputeNode has a non-empty `realization_inputs`.
+/// `fdm::as_printed_material` ComputeNode has a non-empty `realization_inputs`.
 #[test]
 fn redispatched_optimized_body_node_has_nonempty_realization_inputs() {
     if !reify_kernel_occt::OCCT_AVAILABLE {
@@ -129,7 +129,7 @@ fn redispatched_optimized_body_node_has_nonempty_realization_inputs() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
 
     let mut engine = make_occt_engine();
     register_compute_fns(&mut engine);
@@ -146,11 +146,11 @@ fn redispatched_optimized_body_node_has_nonempty_realization_inputs() {
         .graph
         .compute_nodes
         .iter()
-        .find(|(_, data)| data.target == "fdm::as_printed_material_r_fast");
+        .find(|(_, data)| data.target == "fdm::as_printed_material");
 
     let (_, node_data) = as_printed_node.unwrap_or_else(|| {
         panic!(
-            "expected a ComputeNode with target==\"fdm::as_printed_material_r_fast\" \
+            "expected a ComputeNode with target==\"fdm::as_printed_material\" \
              in the snapshot graph; present targets: {:?}",
             snapshot
                 .graph
@@ -163,7 +163,7 @@ fn redispatched_optimized_body_node_has_nonempty_realization_inputs() {
 
     assert!(
         !node_data.realization_inputs.is_empty(),
-        "ComputeNode for fdm::as_printed_material_r_fast must have NON-empty \
+        "ComputeNode for fdm::as_printed_material must have NON-empty \
          realization_inputs after post-hydration re-dispatch; got: {:?}",
         node_data.realization_inputs
     );
@@ -192,7 +192,7 @@ fn redispatched_body_field_is_non_degraded_for_box_body() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
 
     let mut engine = make_occt_engine();
     register_compute_fns(&mut engine);
@@ -254,7 +254,7 @@ fn fdm_bracket_example_produces_non_degraded_heterogeneous_material_field() {
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read examples/fdm_bracket.ri: {e}"));
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(&source);
 
     // (a) zero Error-severity diagnostics
     {

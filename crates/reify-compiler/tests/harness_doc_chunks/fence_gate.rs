@@ -769,7 +769,7 @@ fn the_same_phantom_body_under_an_exempt_tag_is_never_compiled() {
 /// A fence with a genuine PARSE error is a NAMED violation, not an
 /// unattributed panic.
 ///
-/// `compile_source_with_stdlib` panics on parse errors, which would abort the
+/// `bootstrap_compile_source_with_stdlib` panics on parse errors, which would abort the
 /// whole gate with a backtrace naming no file and no fence —
 /// defeating the "names file + fence ordinal + diagnostics" contract at exactly
 /// the moment it matters most. The `_allow_parse_errors` variant folds parse
@@ -1213,6 +1213,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
     ("measurement", 1),
     ("purposes", 1),
     ("solving", 3),
+    ("stdlib", 1),
     ("traits", 3),
     ("types", 1),
     ("units", 4),
@@ -1232,7 +1233,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
 /// separately-named test, `total_fence_count_is_exact_not_slack`, so a diff that
 /// legitimately adds a fence gets a message telling it to re-measure rather
 /// than a vacuity warning describing a bug that did not happen.
-const TOTAL_FENCE_COUNT: usize = 104;
+const TOTAL_FENCE_COUNT: usize = 105;
 
 /// The corpus-wide floor on ```` ```reify-invalid ```` fences.
 ///

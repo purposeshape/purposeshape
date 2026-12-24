@@ -11,7 +11,7 @@ use std::fmt;
 use reify_compiler::CompiledModule;
 use reify_core::{DimensionLadder, DimensionVector, NAMED_DIMENSIONS, unit_ladders};
 use reify_ir::{CompiledExprKind, Value, dimension_unit_label};
-use reify_test_support::{compile_source_with_stdlib_allow_parse_errors, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib_allow_parse_errors, errors_only};
 use strum::IntoEnumIterator;
 
 /// Invariant R's relative scale bound (PRD §5 C2). Not exact equality: `1g/cm^3` reads back as
@@ -171,7 +171,7 @@ type ReadBack = Result<(f64, DimensionVector), String>;
 /// is reported without stopping the sweep.
 fn resolve_unit_literal(label: &str) -> ReadBack {
     let source = format!("structure def S {{ let x = 1{label} }}");
-    let module = compile_source_with_stdlib_allow_parse_errors(&source);
+    let module = bootstrap_compile_source_with_stdlib_allow_parse_errors(&source);
     let errors = errors_only(&module);
     if !errors.is_empty() {
         let messages: Vec<&str> = errors.iter().map(|d| d.message.as_str()).collect();

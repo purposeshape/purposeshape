@@ -63,11 +63,11 @@ fn representation_within_call(inner_kind: &str, tol_si: f64) -> CompiledExpr {
             dimension: DimensionVector::LENGTH,
         },
     );
-    CompiledExpr::user_function_call(
-        "RepresentationWithin".to_string(),
-        vec![subject_arg, tol_arg],
-        Type::Bool,
-    )
+    let callee = crate::builders::test_fn_ref(
+        "RepresentationWithin",
+        vec![subject_arg.result_type.clone(), tol_arg.result_type.clone()],
+    );
+    CompiledExpr::user_function_call(callee, vec![subject_arg, tol_arg], Type::Bool)
 }
 
 /// Build an `STEPOutput`-shaped [`TopologyTemplate`] carrying a single
@@ -258,17 +258,14 @@ mod tests {
         );
 
         // Inspect the RepresentationWithin expression.
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &constraint.expr.kind
+        let CompiledExprKind::UserFunctionCall { callee, args } = &constraint.expr.kind
         else {
             panic!(
                 "constraint expr must be a UserFunctionCall, got {:?}",
                 constraint.expr.kind
             );
         };
-        assert_eq!(function_name, "RepresentationWithin");
+        assert_eq!(callee.name(), "RepresentationWithin");
         assert_eq!(args.len(), 2, "RepresentationWithin must have 2 args");
         assert_eq!(
             constraint.expr.result_type,
@@ -464,17 +461,14 @@ mod tests {
             "constraint id must be (subject, 0)"
         );
 
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &constraint.expr.kind
+        let CompiledExprKind::UserFunctionCall { callee, args } = &constraint.expr.kind
         else {
             panic!(
                 "constraint expr must be a UserFunctionCall, got {:?}",
                 constraint.expr.kind
             );
         };
-        assert_eq!(function_name, "RepresentationWithin");
+        assert_eq!(callee.name(), "RepresentationWithin");
         assert_eq!(args.len(), 2);
         assert_eq!(constraint.expr.result_type, Type::Bool);
 
@@ -533,17 +527,14 @@ mod tests {
             "constraint id must be (subject, 0)"
         );
 
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &constraint.expr.kind
+        let CompiledExprKind::UserFunctionCall { callee, args } = &constraint.expr.kind
         else {
             panic!(
                 "constraint expr must be a UserFunctionCall, got {:?}",
                 constraint.expr.kind
             );
         };
-        assert_eq!(function_name, "RepresentationWithin");
+        assert_eq!(callee.name(), "RepresentationWithin");
         assert_eq!(args.len(), 2);
         assert_eq!(constraint.expr.result_type, Type::Bool);
 

@@ -12,11 +12,11 @@
 //! Step 5 tests: §7#6 TypeUndetermined + bound-by-other-arg suppression.
 //! Step 7 tests: §10.2 overload-ambiguity fallback (push-down does NOT engage).
 //!
-//! Uses `reify_test_support::compile_source` (resolves `1mm`/`Length`/`List`
+//! Uses `reify_test_support::bootstrap_compile_source` (resolves `1mm`/`Length`/`List`
 //! with no stdlib) — the established arg-position test pattern.
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source, get_let_expr};
+use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
 // ── step-3 tests: §7#5 positive push-down (List / Set / Map parity) ──────────
 
@@ -38,7 +38,7 @@ use reify_test_support::{compile_source, get_let_expr};
 fn pushdown_list_arg_resolves_empty_literal_to_param_element_type() {
     let source = "fn firstlen(xs: List<Length>) -> Int { xs.count } \
                   structure S { let n = firstlen([]) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No Error diagnostics.
     let errors: Vec<_> = module
@@ -77,9 +77,9 @@ fn pushdown_list_arg_resolves_empty_literal_to_param_element_type() {
 
     // Expression kind is UserFunctionCall.
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "firstlen",
+                function_name.name(), "firstlen",
                 "§7#5 List: expected UserFunctionCall for firstlen, got name={function_name:?}"
             );
         }
@@ -98,7 +98,7 @@ fn pushdown_list_arg_resolves_empty_literal_to_param_element_type() {
 fn pushdown_set_arg_resolves_empty_literal_to_param_element_type() {
     let source = "fn f(s: Set<Length>) -> Int { s.count } \
                   structure S { let n = f(set {}) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -132,9 +132,9 @@ fn pushdown_set_arg_resolves_empty_literal_to_param_element_type() {
     );
 
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "f",
+                function_name.name(), "f",
                 "§7#5 Set: expected UserFunctionCall for f"
             );
         }
@@ -153,7 +153,7 @@ fn pushdown_set_arg_resolves_empty_literal_to_param_element_type() {
 fn pushdown_map_arg_resolves_empty_literal_to_param_key_value_types() {
     let source = "fn g(m: Map<String,Length>) -> Int { m.count } \
                   structure S { let n = g(map {}) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -188,9 +188,9 @@ fn pushdown_map_arg_resolves_empty_literal_to_param_key_value_types() {
     );
 
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "g",
+                function_name.name(), "g",
                 "§7#5 Map: expected UserFunctionCall for g"
             );
         }
@@ -209,7 +209,7 @@ fn pushdown_map_arg_resolves_empty_literal_to_param_key_value_types() {
 fn pushdown_non_regression_nonempty_list_arg_unchanged() {
     let source = "fn firstlen(xs: List<Length>) -> Int { xs.count } \
                   structure S { let n = firstlen([1mm]) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -230,9 +230,9 @@ fn pushdown_non_regression_nonempty_list_arg_unchanged() {
     );
 
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "firstlen",
+                function_name.name(), "firstlen",
                 "expected UserFunctionCall for firstlen"
             );
         }
@@ -257,7 +257,7 @@ fn pushdown_non_regression_nonempty_list_arg_unchanged() {
 fn pushdown_unbound_type_param_emits_type_undetermined_error() {
     let source = "fn ident<T>(xs: List<T>) -> Int { xs.count } \
                   structure S { let n = ident([]) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Exactly ONE Error with TypeUndetermined code.
     let type_undetermined_errors: Vec<_> = module
@@ -298,7 +298,7 @@ fn pushdown_unbound_type_param_emits_type_undetermined_error() {
 fn pushdown_bound_by_other_arg_suppresses_type_undetermined() {
     let source = "fn pair<T>(x: T, xs: List<T>) -> Int { xs.count } \
                   structure S { let n = pair(3mm, []) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No Error diagnostics at all.
     let errors: Vec<_> = module
@@ -343,7 +343,7 @@ fn pushdown_bound_by_other_arg_suppresses_type_undetermined() {
 fn pushdown_unbound_type_param_set_emits_type_undetermined_error() {
     let source = "fn ident<T>(xs: Set<T>) -> Int { xs.count } \
                   structure S { let n = ident(set {}) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let type_undetermined_errors: Vec<_> = module
         .diagnostics
@@ -372,7 +372,7 @@ fn pushdown_unbound_type_param_set_emits_type_undetermined_error() {
 fn pushdown_unbound_type_param_map_emits_type_undetermined_error() {
     let source = "fn ident<V>(m: Map<String,V>) -> Int { m.count } \
                   structure S { let n = ident(map {}) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let type_undetermined_errors: Vec<_> = module
         .diagnostics
@@ -405,7 +405,7 @@ fn pushdown_ambiguous_overloads_fallback_no_type_undetermined() {
     let source = "fn h(xs: List<Length>) -> Int { xs.count } \
                   fn h(xs: List<Force>) -> Int { xs.count } \
                   structure S { let n = h([]) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Must NOT emit TypeUndetermined (that would be wrong — it's not a generic issue).
     let type_undetermined: Vec<_> = module

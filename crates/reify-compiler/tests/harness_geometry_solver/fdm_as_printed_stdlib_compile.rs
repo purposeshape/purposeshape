@@ -1,7 +1,7 @@
 //! Tests for `crates/reify-compiler/stdlib/fdm_as_printed.ri` —
 //! `std.fdm.as_printed` module: the `AsPrintedOptions` options record and the
-//! `@optimized("fdm::as_printed_material_r_fast")` `as_printed_material`
-//! function — the R-fast call surface that produces a heterogeneous
+//! `@optimized("fdm::as_printed_material")` `as_printed_material`
+//! function — the fidelity-ladder call surface that produces a heterogeneous
 //! `Field<Point3<Length>, AnisotropicMaterial>` for an FDM-printed body.
 //!
 //! PRD reference: docs/prds/v0_5/fdm-as-printed-fea.md task δ.
@@ -13,7 +13,7 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Return the `std/fdm/as_printed` CompiledModule from the production stdlib
 /// loader (same embedded + strict (declared-imports) path as production).
@@ -68,8 +68,8 @@ fn as_printed_material_is_optimized_field_producer() {
 
     assert_eq!(
         func.optimized_target,
-        Some("fdm::as_printed_material_r_fast".to_string()),
-        "as_printed_material must dispatch to the R-fast trampoline target"
+        Some("fdm::as_printed_material".to_string()),
+        "as_printed_material must dispatch to the fidelity-ladder target"
     );
 
     // Return type: Field<Point3<Length>, AnisotropicMaterial>. Check
@@ -129,7 +129,7 @@ fn probe(body: Solid) -> Field<Point3<Length>, AnisotropicMaterial> {
     as_printed_material(body, FDMProcess(), AsPrintedOptions(orthotropic: true))
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()

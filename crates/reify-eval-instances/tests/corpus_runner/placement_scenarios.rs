@@ -5,10 +5,13 @@
 //! collection, which a compile refuses.
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, DiagnosticCode, PathName, PathStep};
-use reify_eval_instances::{AnswerFailure, HostAnswer, MemberKinds, Totals};
+use reify_eval_instances::{
+    AnswerFailure, HostAnswer, MemberKinds, SolveFailure, Totals, UnbuiltSolve,
+};
 
 use crate::ordered_answers::{answers, assert_in_both_orders, candidates, mm, summary_totals};
 use crate::scenario_builders::{compiled_with_errors, failed};
+use crate::solving::solve_kinds;
 
 const BEAM: &str = "structure def Beam { param len : Length = 1mm }\n";
 
@@ -51,11 +54,16 @@ fn placement_site(sub: &str) -> AutoSite {
 }
 
 /// `at auto` is an unknown of the declarer at `/auto[name/at]`, present
-/// under the sub's guards: its `problem` lists it, the solve decides it,
-/// and the placement reads the decision. With no solve supplied, the
-/// unknown and the placement reading it are blocked, each counted once, as
-/// is `/solves`, which the summary reads since `Asm` writes an unknown (PRD
-/// solve-on-the-core 5.4).
+/// under the sub's guards: its `problem` lists it, and the placement reads
+/// its decision. The solve crate's reference answers a pose unknown "not
+/// built yet", naming the leaf that builds pose unknowns (leaf φ, #11860),
+/// even with a list given, and the placement reading it is blocked. That
+/// the placement answers its unknown's decided value is held in src, where
+/// a probe decides it: `solve_probe::tests::
+/// a_placement_written_at_auto_answers_its_unknown_s_decision`. With no
+/// solve supplied, the unknown and the placement reading it are blocked,
+/// each counted once, as is `/solves`, which the summary reads since `Asm`
+/// writes an unknown (PRD solve-on-the-core 5.4).
 #[test]
 fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
     let source = format!(
@@ -63,7 +71,7 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
          auto\n}}\n"
     );
     let solving = candidates(&[("Asm/auto[b/at]", &[mm(3.0)])]);
-    let kinds = MemberKinds::built().with_test_solver();
+    let kinds = solve_kinds();
 
     let answered = answers(&source, "Asm", &kinds, Some(&solving), &["Asm/problem"]);
     let HostAnswer::Problem(problem) = &answered[0] else {
@@ -76,14 +84,21 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
         .unwrap_or_else(|| panic!("b's placement is Asm's unknown: {:?}", problem.unknowns));
     assert_eq!(unknown.guards, [vec![PathStep::Guard(0)]]);
 
+    let pose = UnbuiltSolve::PoseUnknowns;
+    assert_eq!(pose.task(), 11860, "leaf φ builds pose unknowns");
     assert_in_both_orders(
         &source,
         "Asm",
         &kinds,
         Some(&solving),
         &[
-            ("Asm/auto[b/at]", HostAnswer::Value(mm(3.0))),
-            ("Asm/at[b]", HostAnswer::Value(mm(3.0))),
+            (
+                "Asm/auto[b/at]",
+                failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
+                    kind: pose,
+                })),
+            ),
+            ("Asm/at[b]", failed(AnswerFailure::Blocked)),
         ],
     );
 

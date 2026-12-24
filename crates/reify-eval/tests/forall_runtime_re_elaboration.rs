@@ -27,13 +27,13 @@ use reify_eval::cache::NodeId;
 use reify_eval::snapshot::Snapshot;
 use reify_ir::{CompiledExprKind, Value};
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 /// Convenience: parse + compile a single-source string via the shared
 /// test-support helper. Mirrors the `compile_source` helper in
 /// `eval_param_overrides.rs`.
 fn compile_source(source: &str) -> CompiledModule {
-    parse_and_compile(source)
+    bootstrap_parse_and_compile(source)
 }
 
 /// Build an Engine with an empty prelude for self-contained forall-runtime tests.
@@ -933,8 +933,8 @@ structure def S {
 fn edit_param_count_known_emits_false_compat_constraints_for_incompatible_deferred_forall_connect()
 {
     // Fully qualified: this module carries a compile error, which the local
-    // `compile_source` (wrapping the panicking `parse_and_compile`) refuses.
-    let module = reify_test_support::compile_source(FORALL_CONNECT_INCOMPATIBLE_FIXTURE_SRC);
+    // `compile_source` (wrapping the panicking `bootstrap_parse_and_compile`) refuses.
+    let module = reify_test_support::bootstrap_compile_source(FORALL_CONNECT_INCOMPATIBLE_FIXTURE_SRC);
     assert!(
         module
             .diagnostics

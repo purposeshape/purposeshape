@@ -23,7 +23,7 @@ use std::ops::Range;
 use reify_core::ValueCellId;
 use reify_ir::Value;
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib_allow_parse_errors, make_engine,
+    collect_errors, bootstrap_compile_source_with_stdlib_allow_parse_errors, bootstrap_make_engine,
 };
 
 /// What a variant must produce.
@@ -186,7 +186,7 @@ fn values_agree(a: &Value, b: &Value) -> bool {
 
 /// Compile `expr` as `T.v` with the stdlib, and evaluate it when clean.
 fn observe(expr: &str) -> Observed {
-    let compiled = compile_source_with_stdlib_allow_parse_errors(&source_of(expr));
+    let compiled = bootstrap_compile_source_with_stdlib_allow_parse_errors(&source_of(expr));
     let errors = collect_errors(&compiled.diagnostics);
     if !errors.is_empty() {
         return Observed::Refused {
@@ -196,7 +196,7 @@ fn observe(expr: &str) -> Observed {
                 .collect(),
         };
     }
-    let result = make_engine().eval(&compiled);
+    let result = bootstrap_make_engine().eval(&compiled);
     Observed::Accepted {
         value: result.values.get(&ValueCellId::new("T", "v")).cloned(),
     }

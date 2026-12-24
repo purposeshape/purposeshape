@@ -20,7 +20,7 @@ from fnmatch import fnmatchcase
 from functools import reduce
 from pathlib import Path
 
-from reify_path_attribution import PathFacts, Tree, attribute
+from reify_path_attribution import SPEC_COUPLED_PATHS, PathFacts, Tree, attribute
 from reify_verify import bashcall, gitcall
 from reify_verify.bashcall import BashCall, DataFile, DataFileUnreadable
 from reify_verify.childproc import CallResult
@@ -30,7 +30,13 @@ from reify_verify.policy import ROLE_TABLE
 
 OCCT_DECLARED_SET = BashCall("scripts/occt-scope-lib.sh", "occt_declared_set")
 GUI_EVENT_CHANNELS = "docs/gui-event-channels.md"
-RENAME_SOURCE = re.compile(r"tests/prd-gate/fixtures/.*\.ri|docs/gui-event-channels\.md")
+# SPEC_COUPLED_PATHS (imported above, defined once beside the seeds) are inert
+# docs that compiled tests read, so an edit runs Rust and the gui.
+# docs/prds/verify-scope-contract.md §3, "Spec-coupled paths".
+RENAME_SOURCE = re.compile(
+    r"tests/prd-gate/fixtures/.*\.ri|docs/gui-event-channels\.md"
+    r"|docs/reify-language-spec\.(?:md|tombstones)"
+)
 TASK_DIR = ".task/"
 FIXTURES_DIR = "tests/prd-gate/fixtures/"
 FIXTURE_GLOB = "tests/prd-gate/fixtures/*.ri"
@@ -437,6 +443,8 @@ def _classify(path: str, facts: ScopeFacts) -> Signals:
     """Verify's policy arms first, then the arms over the path's facts (S22 ruling)."""
     if path == GUI_EVENT_CHANNELS:
         return GUI
+    if path in SPEC_COUPLED_PATHS:
+        return RUST_AND_GUI
     if fnmatchcase(path, FIXTURE_GLOB):
         return _fixture_signals(path, facts)
     path_facts = facts.paths.get(path)

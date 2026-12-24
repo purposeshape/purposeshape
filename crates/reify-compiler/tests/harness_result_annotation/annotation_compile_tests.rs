@@ -2,7 +2,7 @@
 //!
 //! Tests for compiling `@name(args...)` annotations on various declaration types.
 
-use reify_test_support::{compile_source, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, errors_only, warnings_only};
 
 /// Helper: filter warnings whose message contains the given substring.
 fn annotation_warnings<'a>(
@@ -19,7 +19,7 @@ fn annotation_warnings<'a>(
 
 #[test]
 fn annotation_on_structure_propagates() {
-    let module = compile_source("@test structure S { param x : Real }");
+    let module = bootstrap_compile_source("@test structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -43,7 +43,7 @@ fn annotation_on_structure_propagates() {
 #[test]
 fn annotation_with_args_on_function_propagates() {
     let module =
-        compile_source(r#"@deprecated("use new_calc") fn old_calc(x: Real) -> Real { x }"#);
+        bootstrap_compile_source(r#"@deprecated("use new_calc") fn old_calc(x: Real) -> Real { x }"#);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -72,7 +72,7 @@ fn annotation_with_args_on_function_propagates() {
 
 #[test]
 fn annotation_on_trait_propagates() {
-    let module = compile_source("@deprecated trait Measurable { param width : Length }");
+    let module = bootstrap_compile_source("@deprecated trait Measurable { param width : Length }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -93,7 +93,7 @@ fn annotation_on_trait_propagates() {
 #[test]
 fn annotation_on_field_propagates() {
     let module =
-        compile_source("field def temp_field : Point3 -> Real { source = analytical { |p| 0.0 } }");
+        bootstrap_compile_source("field def temp_field : Point3 -> Real { source = analytical { |p| 0.0 } }");
     // Note: @deprecated on field is tested separately; first verify basic field compiles
     assert!(
         errors_only(&module).is_empty(),
@@ -101,7 +101,7 @@ fn annotation_on_field_propagates() {
         errors_only(&module)
     );
 
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "@deprecated field def temp_field : Point3 -> Real { source = analytical { |p| 0.0 } }",
     );
     assert!(
@@ -126,7 +126,7 @@ fn annotation_on_purpose_propagates() {
             constraint 80mm > 0mm
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -150,7 +150,7 @@ fn annotation_on_purpose_propagates() {
 #[test]
 fn known_annotation_valid_context_no_warning() {
     // @test is valid on structure context — no warnings expected
-    let module = compile_source("@test structure S { param x : Real }");
+    let module = bootstrap_compile_source("@test structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -168,7 +168,7 @@ fn known_annotation_valid_context_no_warning() {
 fn known_annotation_invalid_context_produces_warning() {
     // @test is NOT valid on field context — should produce a warning
     let module =
-        compile_source("@test field def f : Point3 -> Real { source = analytical { |p| 0.0 } }");
+        bootstrap_compile_source("@test field def f : Point3 -> Real { source = analytical { |p| 0.0 } }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -189,7 +189,7 @@ fn known_annotation_invalid_context_produces_warning() {
 #[test]
 fn deprecated_valid_on_any_context() {
     // @deprecated should be valid on any declaration context — no warnings
-    let module_fn = compile_source("@deprecated fn f(x: Real) -> Real { x }");
+    let module_fn = bootstrap_compile_source("@deprecated fn f(x: Real) -> Real { x }");
     assert!(errors_only(&module_fn).is_empty());
     let ann_warns_fn = annotation_warnings(&module_fn, "@deprecated");
     assert!(
@@ -198,7 +198,7 @@ fn deprecated_valid_on_any_context() {
         ann_warns_fn
     );
 
-    let module_struct = compile_source("@deprecated structure S { param x : Real }");
+    let module_struct = bootstrap_compile_source("@deprecated structure S { param x : Real }");
     assert!(errors_only(&module_struct).is_empty());
     let ann_warns_struct = annotation_warnings(&module_struct, "@deprecated");
     assert!(
@@ -211,7 +211,7 @@ fn deprecated_valid_on_any_context() {
 #[test]
 fn unknown_annotation_produces_warning() {
     // @foobar is not a known annotation — should produce a warning mentioning 'unknown'
-    let module = compile_source("@foobar structure S { param x : Real }");
+    let module = bootstrap_compile_source("@foobar structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -233,7 +233,7 @@ fn unknown_annotation_produces_warning() {
 
 #[test]
 fn multiple_annotations_all_preserved() {
-    let module = compile_source(r#"@test @deprecated("old") structure S { param x : Real }"#);
+    let module = bootstrap_compile_source(r#"@test @deprecated("old") structure S { param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -259,7 +259,7 @@ fn multiple_annotations_all_preserved() {
 #[test]
 fn annotation_arg_types_lowered() {
     // 1.5 (deliberately not a famous mathematical constant to avoid clippy::approx_constant)
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"@config("name", 42, 1.5, true, mechanical) structure S { param x : Real }"#,
     );
     assert!(
@@ -297,7 +297,7 @@ fn annotation_arg_types_lowered() {
 
 #[test]
 fn annotation_on_occurrence_propagates() {
-    let module = compile_source("@test occurrence Heat { param temp : Real }");
+    let module = bootstrap_compile_source("@test occurrence Heat { param temp : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -329,7 +329,7 @@ fn annotation_on_occurrence_propagates() {
 
 #[test]
 fn shell_non_literal_expr_arg_lowers_to_expr_variant_and_still_warns() {
-    let module = compile_source(include_str!("../fixtures/annotation_expr_arg.ri"));
+    let module = bootstrap_compile_source(include_str!("../fixtures/annotation_expr_arg.ri"));
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",

@@ -93,6 +93,15 @@ pub(crate) enum Decision {
     Defer,
 }
 
+/// What deciding on a dirty entry looked at (`Walk::decide`).
+pub(crate) struct Looked {
+    /// The kept readers looked at, each an index entry touched.
+    pub readers: u64,
+    /// The entries being worked on folded into the frontier, and the
+    /// recorded reads examined, each a bookkeeping step.
+    pub examined: u64,
+}
+
 /// How an entry answered in a new snapshot differs from the one inherited
 /// at its path: in its content, which its node's readers read; in its
 /// declaration, which the readers below it that were passed its bindings
@@ -146,13 +155,15 @@ impl Walk {
     /// that walk, and the new one takes over what it still had to check:
     /// its changed inputs and altered nodes, and, dirty again, each entry
     /// it had dirty, deferred or being worked on that `index` inherited.
+    /// With the walk, how many altered nodes it copied from that walk.
     pub fn start(
         changed_inputs: Arc<BTreeSet<InputKey>>,
         changed_sites: &[Site],
         orphans: &BTreeSet<PathId>,
         outstanding: Option<&Walk>,
         index: &Index,
-    ) -> Self {
+    ) -> (Self, u64) {
+        let copied = outstanding.map_or(0, |source| source.altered.len() as u64);
         let (changed, altered) = match outstanding {
             Some(source) => {
                 let inputs = source.changed.union(&changed_inputs).cloned();
@@ -181,7 +192,7 @@ impl Walk {
         for orphan in orphans {
             walk.dirty(*orphan, index);
         }
-        walk
+        (walk, copied)
     }
 
     /// The entries it has still to bring up to date: those dirty, deferred
@@ -286,37 +297,44 @@ impl Walk {
     /// that is not as it was below the frontier; otherwise it is deferred.
     /// A reader deferred needs nothing, and is passed by. The frontier is
     /// the least key of the entry at `path` and of those being worked on.
-    /// With the decision, how many readers were looked at.
+    /// With the decision, what it looked at.
     pub fn decide(
         &self,
         path: PathId,
         demanded: bool,
         index: &Index,
         paths: &PathTable,
-    ) -> (Decision, u64) {
+    ) -> (Decision, Looked) {
+        let mut looked = Looked {
+            readers: 0,
+            examined: 0,
+        };
         if demanded {
-            return (Decision::Recheck, 0);
+            return (Decision::Recheck, looked);
         }
         let decided = index
             .unconfirmed(path)
             .expect("an entry decided on is inherited and not yet confirmed");
+        looked.examined += self.working.len() as u64;
         let frontier = self
             .working
             .iter()
             .filter_map(|working| index.unconfirmed(*working))
             .fold(decided.order(), |least, entry| least.min(entry.order()));
-        let mut looked = 0;
         let sites = Site::of_node(path);
         let readers = sites.iter().flat_map(|site| index.kept_readers(site));
         for reader in readers {
-            looked += 1;
+            looked.readers += 1;
             if self.deferred.contains(&reader) {
                 continue;
             }
             let Some(entry) = index.unconfirmed(reader) else {
                 continue;
             };
-            if self.as_it_was_before(reader, entry, path, frontier, index, paths) {
+            let (as_it_was, examined) =
+                self.as_it_was_before(reader, entry, path, frontier, index, paths);
+            looked.examined += examined;
+            if as_it_was {
                 let declared_by = entry.declared_child(reader, path, paths).is_some();
                 let decision = match declared_by {
                     true => Decision::RecheckDeclaredBy(reader),
@@ -331,7 +349,8 @@ impl Walk {
     /// Whether everything `entry`, inherited at `reader`, read before it
     /// first read the node at `path`, its declaration or the children its
     /// run declared is, as far as the walk knows, as it was, an entry not
-    /// reached yet only below `frontier`.
+    /// reached yet only below `frontier`. With the answer, how many
+    /// recorded reads it examined.
     fn as_it_was_before(
         &self,
         reader: PathId,
@@ -340,23 +359,27 @@ impl Walk {
         frontier: Order,
         index: &Index,
         paths: &PathTable,
-    ) -> bool {
+    ) -> (bool, u64) {
+        let mut examined = 0;
         for site in read_keys(reader, entry, paths) {
+            examined += 1;
             let node = match site {
-                Site::Read(Read::Input(key)) if self.changed.contains(&key) => return false,
+                Site::Read(Read::Input(key)) if self.changed.contains(&key) => {
+                    return (false, examined);
+                }
                 Site::Read(Read::Input(_)) => continue,
                 Site::Read(Read::Node(node) | Read::Declaration(node)) | Site::Children(node) => {
                     node
                 }
             };
             if node == path {
-                return true;
+                return (true, examined);
             }
             if !self.as_it_was(node, frontier, index) {
-                return false;
+                return (false, examined);
             }
         }
-        false
+        (false, examined)
     }
 
     /// Whether the node at `path` is, as far as the walk knows, as it was

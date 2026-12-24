@@ -11,7 +11,7 @@
 
 use reify_core::Severity;
 use reify_ir::{CompiledExprKind, Satisfaction};
-use reify_test_support::{make_simple_engine, parse_and_compile};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile};
 
 // ── BT4-1: AllParamsDetermined — Satisfied for a fully-determined structure ──
 
@@ -35,7 +35,7 @@ purpose design_review(subject : Structure) {
     constraint AllParamsDetermined(subject)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Fixture must compile cleanly.
     assert_eq!(
@@ -112,7 +112,7 @@ purpose design_review(subject : Structure) {
     constraint AllParamsDetermined(subject)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     assert!(
         compiled
@@ -180,7 +180,7 @@ purpose geometry_review(subject : Structure) {
     constraint AllGeometryDetermined(subject)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Fixture must compile cleanly.
     assert_eq!(
@@ -258,7 +258,7 @@ purpose geometry_review(subject : Structure) {
     constraint AllGeometryDetermined(subject)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     assert!(
         compiled

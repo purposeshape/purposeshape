@@ -38,7 +38,7 @@
 
 use reify_core::{DiagnosticCode, Severity};
 use reify_test_support::{
-    assert_no_error_diagnostics, compile_source, compile_source_with_stdlib, errors_only,
+    assert_no_error_diagnostics, bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only,
 };
 
 // ── §10 row 1: tensor > scalar → CmpOperandKind + fixit ──────────────────────
@@ -60,7 +60,7 @@ structure def Row1 {
     constraint t > 0
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -108,7 +108,7 @@ structure def Row3 {
     constraint 0 > t
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -141,7 +141,7 @@ structure def Row4a {
     constraint x and 5
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -179,7 +179,7 @@ fn row_5_type_param_in_comparison_no_cmp_operand_kind() {
     let src = r#"
 fn compare<T>(x: T) -> Bool { x > 0 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let spurious_kind_errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -208,7 +208,7 @@ structure def Row7a {
     let i = moment_of_inertia(b, 7850.0)
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let arg_type_mismatches: Vec<_> = module
         .diagnostics
         .iter()
@@ -260,7 +260,7 @@ structure def Row10ScalarOverride : Row10Rigid {
     param moi : MomentOfInertia
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let errors = errors_only(&module);
     assert!(
         errors
@@ -299,7 +299,7 @@ structure def Row11TensorOverride : Row11Rigid {
     param moi : Tensor<2,3,MomentOfInertia>
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "§10 row 11: same-type Tensor<2,3,MomentOfInertia> override must compile with \

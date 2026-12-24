@@ -146,6 +146,14 @@ impl crate::Engine {
     ///     body's thinnest bounding-box extent, or implies a grid beyond the
     ///     kernel's dense-grid budget — the kernel rejects it and the `Err`
     ///     degrades here exactly like any other chain failure.
+    ///  6. The mesh-contract front door (`mesh_handoff::admit_mesh`, INV-GEO-1)
+    ///     refuses the tessellation under the engine's posture.
+    ///
+    /// Path 6 is a property of the GEOMETRY, neither the environment nor the
+    /// request, so it is always logged at `warn` (target
+    /// `reify_eval::realize_solid_sdf`), under every resolution,
+    /// [`reify_ir::VoxelResolution::HonestFloor`] included. A waiver the
+    /// posture grants is logged the same way, and the recipe proceeds.
     ///
     /// Paths 1-4 are ENVIRONMENT failures, where an anonymous `None` is the
     /// honest answer. Path 5 is a CALLER failure — the request itself could not
@@ -197,6 +205,14 @@ impl crate::Engine {
         // Clone to release the immutable borrow on `self` before the `get_mut`
         // calls below (mirrors the source-kernel selection pattern in measure_dfm_rules.rs).
         let source = self.default_kernel_name.clone()?;
+        // The front door's source-kernel tag only names the kernel in a
+        // diagnostic. A non-canonical name — the synthetic
+        // `Engine::DEFAULT_KERNEL_NAME` every `with_registered_kernel` engine
+        // (CLI, GUI) files its kernel under — falls back to Occt, the same
+        // policy as engine_build.rs's `kernel_id_for_registry_name`; it must
+        // not short-circuit the recipe.
+        let source_id =
+            reify_core::KernelId::from_registry_name(&source).unwrap_or(reify_core::KernelId::Occt);
 
         // ── 3. OpenVDB presence guard ─────────────────────────────────────────
         // Absence means the kernel is not linked into this binary (D5) or was
@@ -223,6 +239,29 @@ impl crate::Engine {
             resolution,
         )?;
 
+        // Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): admit the tessellation
+        // through the mesh-contract front door under the engine's posture.
+        // NonDegenerate tol 0.0: this consumer had no check before ζ₂.
+        let vm =
+            match crate::mesh_handoff::admit_mesh(mesh, 0.0, self.mesh_contract_mode, source_id) {
+                Ok(vm) => vm,
+                Err(e) => {
+                    tracing::warn!(
+                        target: "reify_eval::realize_solid_sdf",
+                        error = %e,
+                        "the tessellation was refused by the mesh contract"
+                    );
+                    return None;
+                }
+            };
+        if let Some(waived) = crate::mesh_handoff::waiver_error(&vm, source_id) {
+            tracing::warn!(
+                target: "reify_eval::realize_solid_sdf",
+                waiver = %waived,
+                "the tessellation was admitted with a waived mesh-contract violation"
+            );
+        }
+
         // Ingest Mesh→Voxel at the requested resolution.
         //
         // A request-driven resolution is a caller CHOICE, so an `Err` under one
@@ -236,7 +275,7 @@ impl crate::Engine {
         // request from a raw FFI failure and must not claim to.
         let voxel = reify_ir::kernel_calls::ingest_mesh_at_resolution(
             self.geometry_kernels.get_mut(openvdb_name)?.as_mut(),
-            &mesh,
+            &vm,
             resolution,
         )
         .inspect_err(|e| {
@@ -452,7 +491,7 @@ mod tests {
     impl reify_ir::MeshIngest for IngestOkDensifyFailKernel {
         fn ingest_mesh(
             &mut self,
-            _mesh: &reify_ir::Mesh,
+            _mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             Ok(reify_ir::GeometryHandle {
                 id: reify_ir::GeometryHandleId(42),
@@ -462,7 +501,7 @@ mod tests {
 
         fn register_mesh_handle(
             &mut self,
-            _mesh: &reify_ir::Mesh,
+            _mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             Ok(reify_ir::GeometryHandle {
                 id: reify_ir::GeometryHandleId(42),
@@ -683,10 +722,10 @@ mod tests {
     impl reify_ir::Voxelization for RecordingVoxelizerKernel {
         fn ingest_mesh_at_resolution(
             &mut self,
-            mesh: &reify_ir::Mesh,
+            mesh: &reify_ir::geometry::ValidatedMesh,
             resolution: reify_ir::VoxelResolution,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.log.lock().unwrap().push((resolution, mesh.clone()));
+            self.log.lock().unwrap().push((resolution, mesh.mesh().clone()));
             if self.fail_ingest {
                 return Err(reify_ir::GeometryError::OperationFailed(
                     "synthetic ingest failure".into(),
@@ -928,6 +967,99 @@ mod tests {
         );
     }
 
+    /// Source kernel whose `tessellate` returns a finite, index-valid single
+    /// open triangle: only the semantic Closed obligation fails.
+    fn open_triangle_kernel() -> MockGeometryKernel {
+        MockGeometryKernel::new()
+            .with_tessellation_output(reify_test_support::mesh_fixtures::open_triangle_mesh())
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): the recipe admits its
+    /// tessellation through the mesh-contract front door. Under Enforce an open
+    /// surface is refused: `None`, and the voxelizer is never reached.
+    #[test]
+    fn realize_solid_sdf_refuses_an_open_surface_under_enforce() {
+        let log: IngestLog = Default::default();
+        let (mut engine, subject) = engine_with(
+            Box::new(open_triangle_kernel()),
+            Box::new(RecordingVoxelizerKernel {
+                log: log.clone(),
+                fail_ingest: false,
+            }),
+            "gamma-open-surface-enforce",
+        );
+        engine.mesh_contract_mode = reify_ir::geometry::MeshContractMode::Enforce;
+
+        assert!(
+            engine.realize_solid_sdf(subject).is_none(),
+            "a refused surface must degrade to None"
+        );
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "a refused surface must never reach the voxelizer"
+        );
+    }
+
+    /// Under Warn the same open surface is admitted (Closed waived) and reaches
+    /// the voxelizer once.
+    #[test]
+    fn realize_solid_sdf_admits_an_open_surface_under_warn() {
+        let log: IngestLog = Default::default();
+        let (mut engine, subject) = engine_with(
+            Box::new(open_triangle_kernel()),
+            Box::new(RecordingVoxelizerKernel {
+                log: log.clone(),
+                fail_ingest: false,
+            }),
+            "gamma-open-surface-warn",
+        );
+        engine.mesh_contract_mode = reify_ir::geometry::MeshContractMode::Warn;
+
+        // None regardless: the recording voxelizer refuses to densify.
+        let _ = engine.realize_solid_sdf(subject);
+
+        assert_eq!(
+            log.lock().unwrap().len(),
+            1,
+            "Warn must admit the open surface and hand it to the voxelizer once"
+        );
+    }
+
+    /// The CLI and GUI engines (`Engine::with_registered_kernel`) file their
+    /// one source kernel under the synthetic [`Engine::DEFAULT_KERNEL_NAME`],
+    /// not a canonical registry name. The front door's source-kernel tag only
+    /// names the kernel in a diagnostic, so that name must still reach the
+    /// voxelizer (regression: `reify check`'s DFM thickness went Indeterminate).
+    #[test]
+    fn realize_solid_sdf_reaches_the_voxelizer_under_the_synthetic_default_kernel_name() {
+        let log: IngestLog = Default::default();
+        let (mut engine, subject) = engine_with(
+            Box::new(tessellating_box_kernel()),
+            Box::new(RecordingVoxelizerKernel {
+                log: log.clone(),
+                fail_ingest: false,
+            }),
+            "gamma-synthetic-default-kernel-name",
+        );
+        let source = engine
+            .geometry_kernels
+            .remove("occt")
+            .expect("engine_with files the source under \"occt\"");
+        engine
+            .geometry_kernels
+            .insert(Engine::DEFAULT_KERNEL_NAME.to_string(), source);
+        engine.default_kernel_name = Some(Engine::DEFAULT_KERNEL_NAME.to_string());
+
+        let _ = engine.realize_solid_sdf(subject);
+
+        assert_eq!(
+            requests_in(&log),
+            [reify_ir::VoxelResolution::HonestFloor],
+            "a source kernel under the synthetic default name must still be \
+             tessellated and handed to the voxelizer once"
+        );
+    }
+
     /// An over-budget resolution must propagate as `None` — the guard's
     /// rejection is a degradation, not a panic (PRD §4 D5).
     ///
@@ -979,8 +1111,13 @@ mod tests {
     /// and `indices`, so the stamp reaches the voxelizer without changing the
     /// grid it builds.
     fn chord_stamp(chord: f64) -> Option<Vec<f32>> {
-        Some(vec![chord as f32])
+        Some(vec![chord as f32; CUBE_VERTEX_BUFFER_LEN])
     }
+
+    /// Length of `test_fixtures::box_mesh`'s vertex buffer. A normals buffer
+    /// must match it (the mesh contract refuses any other length as
+    /// IndexValid), so the stamp fills one.
+    const CUBE_VERTEX_BUFFER_LEN: usize = 24;
 
     /// Source-slot kernel whose `tessellate` records the tolerance it is asked
     /// for and returns a closed cube stamped with it ([`chord_stamp`]). With

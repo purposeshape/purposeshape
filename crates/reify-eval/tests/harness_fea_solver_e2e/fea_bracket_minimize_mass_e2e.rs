@@ -82,7 +82,7 @@ use crate::fea_design_loop_support::{
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{ConstraintNodeId, ValueCellId};
 use reify_ir::Satisfaction;
-use reify_test_support::{collect_errors, compile_source_with_stdlib, scalar_si};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib, scalar_si};
 
 /// The shipped example under test, resolved at run time so it works in any
 /// worktree.
@@ -116,7 +116,7 @@ fn fea_bracket_minimize_mass_example_converges_to_an_interior_thickness() {
     // Checked here as well as in the compile-surface test so that a compile
     // regression fails FAST and legibly, rather than surfacing at the end of the
     // slow design loop as a confusing unresolved-thickness panic.
-    let compiled = compile_source_with_stdlib(&src);
+    let compiled = bootstrap_compile_source_with_stdlib(&src);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

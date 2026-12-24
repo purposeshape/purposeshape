@@ -14,7 +14,7 @@
 
 use reify_core::{ModulePath, Severity, ValueCellId};
 use reify_ir::{Satisfaction, Value};
-use reify_test_support::{check_source, eval_source, make_simple_engine, parse_and_compile};
+use reify_test_support::{bootstrap_check_source, bootstrap_eval_source, make_simple_engine, bootstrap_parse_and_compile};
 
 /// Absolute path to the integration example file.
 fn example_path() -> std::path::PathBuf {
@@ -90,7 +90,7 @@ structure S {
     constraint RequireDetermined(v: size)
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Exactly one constraint result (one invocation, one predicate)
     assert_eq!(
@@ -131,7 +131,7 @@ structure S {
     constraint RequireDetermined(v: size)
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Exactly one constraint result
     assert_eq!(
@@ -180,7 +180,7 @@ structure S {
     constraint DeterminedInRange(v: v, lo: lo, hi: hi)
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Exactly 3 constraint results (one per predicate in the def)
     assert_eq!(
@@ -256,8 +256,8 @@ structure Widget : Sized {
     constraint Positive(v: size)
 }
 "#;
-    let check_result = check_source(source);
-    let eval_result = eval_source(source);
+    let check_result = bootstrap_check_source(source);
+    let eval_result = bootstrap_eval_source(source);
 
     // Widget should have Positive[0] = Satisfied (structure-level constraint def invocation)
     let entry = check_result
@@ -324,8 +324,8 @@ structure Item : Verifiable {
     param value : Length = 25mm
 }
 "#;
-    let check_result = check_source(source);
-    let eval_result = eval_source(source);
+    let check_result = bootstrap_check_source(source);
+    let eval_result = bootstrap_eval_source(source);
 
     // Item should have the trait-injected determined(value) constraint = Satisfied
     // (inline constraint from trait, no label)
@@ -401,8 +401,8 @@ structure def TermTree {
     constraint determined(next_value)
 }
 "#;
-    let eval_result = eval_source(source);
-    let check_result = check_source(source);
+    let eval_result = bootstrap_eval_source(source);
+    let check_result = bootstrap_check_source(source);
 
     // root.value = 50mm = 0.05 SI (has default)
     let value_id = ValueCellId::new("TermTree", "value");
@@ -489,8 +489,8 @@ structure def RecursiveChain {
     constraint span > 0mm
 }
 "#;
-    let eval_result = eval_source(source);
-    let check_result = check_source(source);
+    let eval_result = bootstrap_eval_source(source);
+    let check_result = bootstrap_check_source(source);
 
     // child.span = 100mm / 2 = 50mm = 0.05 SI
     let child_span_id = ValueCellId::new("RecursiveChain.child", "span");
@@ -570,7 +570,7 @@ fn full_pipeline_all_constraints_satisfied() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_integration.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
     let mut engine = make_simple_engine();
     let result = engine.check(&compiled);
 
@@ -607,7 +607,7 @@ fn full_pipeline_cross_feature_values() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_integration.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
     let mut engine = make_simple_engine();
     let check_result = engine.check(&compiled);
 
@@ -771,8 +771,8 @@ structure Composite : Verifiable + Ranged {
     constraint DeterminedPositive(v: value)
 }
 "#;
-    let eval_result = eval_source(source);
-    let check_result = check_source(source);
+    let eval_result = bootstrap_eval_source(source);
+    let check_result = bootstrap_check_source(source);
 
     // 1. Composite.value = 75mm = 0.075 SI
     let value_id = ValueCellId::new("Composite", "value");

@@ -29,7 +29,7 @@
 
 use reify_core::{DimensionVector, Severity, Type};
 use reify_test_support::{
-    compile_source_with_stdlib, diags_with_code, errors_only, get_let_expr_in, warnings_only,
+    bootstrap_compile_source_with_stdlib, diags_with_code, errors_only, get_let_expr_in, warnings_only,
 };
 
 /// Every `UnresolvedFunction`-coded diagnostic in `module`, in source order.
@@ -81,7 +81,7 @@ const UNKNOWN_CALLEE: &str = r#"
 /// (pinned separately in `zero_arg_unknown_callee_is_not_double_diagnosed`).
 #[test]
 fn unknown_callee_emits_exactly_one_unresolved_function_warning() {
-    let module = compile_source_with_stdlib(UNKNOWN_CALLEE);
+    let module = bootstrap_compile_source_with_stdlib(UNKNOWN_CALLEE);
     let diags = unresolved_function_diags(&module);
     assert_eq!(
         diags.len(),
@@ -102,7 +102,7 @@ fn unknown_callee_emits_exactly_one_unresolved_function_warning() {
 /// only the diagnostic stream changes.
 #[test]
 fn unknown_callee_produces_no_errors() {
-    let module = compile_source_with_stdlib(UNKNOWN_CALLEE);
+    let module = bootstrap_compile_source_with_stdlib(UNKNOWN_CALLEE);
     assert_eq!(
         errors(&module),
         Vec::<&str>::new(),
@@ -118,7 +118,7 @@ fn unknown_callee_produces_no_errors() {
 /// scope breach into #5997/#6014, not a fix.
 #[test]
 fn unknown_callee_result_type_is_unchanged_by_the_warning() {
-    let module = compile_source_with_stdlib(UNKNOWN_CALLEE);
+    let module = bootstrap_compile_source_with_stdlib(UNKNOWN_CALLEE);
     assert_eq!(
         get_let_expr_in(&module, "UnknownCallee", "x").result_type,
         scalar_length(),
@@ -135,7 +135,7 @@ fn unknown_callee_result_type_is_unchanged_by_the_warning() {
 /// empty span that unanchored diagnostics carry.
 #[test]
 fn unresolved_function_diagnostic_is_anchored_and_names_the_callee() {
-    let module = compile_source_with_stdlib(UNKNOWN_CALLEE);
+    let module = bootstrap_compile_source_with_stdlib(UNKNOWN_CALLEE);
     let diags = unresolved_function_diags(&module);
     let diag = diags
         .first()
@@ -174,7 +174,7 @@ fn unresolved_function_diagnostic_is_anchored_and_names_the_callee() {
 /// diagnostics, silently adopting `point3`'s type.
 #[test]
 fn the_original_line_observation_now_warns() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure LineObservation {
             let l = line(point3(1mm, 2mm, 3mm), point3(4mm, 5mm, 6mm))
@@ -214,7 +214,7 @@ fn the_original_line_observation_now_warns() {
 ///   manifested name is the precise failure the manifest exists to prevent.
 #[test]
 fn known_builtins_never_emit_an_unresolved_function_warning() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure KnownCallees {
             let root      = sqrt(4.0)
@@ -265,7 +265,7 @@ fn has_legacy_zero_arg_warning(module: &reify_compiler::CompiledModule) -> bool 
 /// both be true of the same call.
 #[test]
 fn zero_arg_unknown_callee_is_not_double_diagnosed() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure ZeroArgUnknown {
             let x = definitely_not_a_builtin()
@@ -307,7 +307,7 @@ fn zero_arg_unknown_callee_is_not_double_diagnosed() {
 /// Suppressing a warning must not quietly change what the compiler infers.
 #[test]
 fn zero_arg_unknown_callee_result_type_is_unchanged() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure ZeroArgUnknownType {
             let x = definitely_not_a_builtin()
@@ -336,7 +336,7 @@ fn zero_arg_unknown_callee_result_type_is_unchanged() {
 /// silently dropping a true diagnostic for every registered zero-arg builtin.
 #[test]
 fn zero_arg_known_but_unregistered_callee_keeps_only_the_legacy_warning() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure ZeroArgKnown {
             let g = gravity()
@@ -411,7 +411,7 @@ fn mentions(diag: &reify_core::Diagnostic, text: &str) -> bool {
 /// fallback gave it (`Int` — arg0's type, measured pre-step).
 #[test]
 fn mis_shaped_list_helper_call_warns_once_without_changing_typing() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure MisShapedListHelper {
             let x = single(42)
@@ -469,7 +469,7 @@ fn mis_shaped_list_helper_call_warns_once_without_changing_typing() {
 /// `Field`, so `field_op_result_type` (`units.rs`) returns `None`.
 #[test]
 fn mis_shaped_field_op_call_warns_once_without_changing_typing() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure MisShapedFieldOp {
             let x = sample(42, 7)
@@ -519,7 +519,7 @@ fn mis_shaped_field_op_call_warns_once_without_changing_typing() {
 /// on any of them would be a membership bug in the union itself.
 #[test]
 fn mis_shaped_known_builtins_are_never_reported_unresolved() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure MisShapedNotUnresolved {
             let a = single(42)
@@ -549,7 +549,7 @@ fn mis_shaped_known_builtins_are_never_reported_unresolved() {
 /// every correct `sample`/`gradient`/`single` in the corpus.
 #[test]
 fn well_shaped_arg_aware_calls_emit_no_shape_warning() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure WellShaped {
             let f      = fn_field(|p| 2.0 * p)
@@ -599,7 +599,7 @@ fn well_shaped_arg_aware_calls_emit_no_shape_warning() {
 /// now false.
 #[test]
 fn affine_algebra_names_never_reach_the_terminal_fallback() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure AffineShadowed {
             let a = affine_compose(42, 7)
@@ -638,7 +638,7 @@ fn affine_algebra_names_never_reach_the_terminal_fallback() {
 /// mechanical consequence of it. One defect, one line.
 #[test]
 fn zero_arg_mis_shaped_known_builtin_is_not_double_diagnosed() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure ZeroArgMisShaped {
             let x = single()
@@ -705,7 +705,7 @@ fn zero_arg_mis_shaped_known_builtin_is_not_double_diagnosed() {
 /// proof that the trigger is SOURCE ORDER and not a real lookup miss.
 #[test]
 fn fn_body_calling_a_later_declared_sibling_is_not_unresolved() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn a(x: Real) -> Real { b(x) }
         pub fn b(x: Real) -> Real { x }
@@ -730,7 +730,7 @@ fn fn_body_calling_a_later_declared_sibling_is_not_unresolved() {
 /// remove a call to a function they can see two lines below.
 #[test]
 fn mutually_referential_fn_pair_is_not_unresolved() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn even(n: Int) -> Int { odd(n) }
         pub fn odd(n: Int) -> Int { even(n) }
@@ -759,7 +759,7 @@ fn mutually_referential_fn_pair_is_not_unresolved() {
 /// trait-static site.
 #[test]
 fn struct_constructor_in_a_trait_static_fn_body_is_not_unresolved() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure Widget { let w: Length = 1mm }
         trait Maker { fn build() -> Real { let x = Widget(w: 2mm); 1.0 } }
@@ -787,7 +787,7 @@ fn struct_constructor_in_a_trait_static_fn_body_is_not_unresolved() {
 /// the assertion that makes "the trigger is source order" falsifiable.
 #[test]
 fn fn_body_calling_an_earlier_declared_sibling_stays_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn b(x: Real) -> Real { x }
         pub fn a(x: Real) -> Real { b(x) }
@@ -812,7 +812,7 @@ fn fn_body_calling_an_earlier_declared_sibling_stays_clean() {
 /// and fails this one, which is exactly why it is here.
 #[test]
 fn genuinely_undeclared_callee_in_a_fn_body_still_warns() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn a(x: Real) -> Real { definitely_not_a_builtin(x) }
     "#,
@@ -860,7 +860,7 @@ fn struct_constructor_in_a_regular_fn_body_is_never_unresolved_in_either_order()
             reify_core::DiagnosticCode::StructureDeclaredAfterFunction,
         ),
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         assert_eq!(
             unresolved_function_diags(&module).len(),
             0,
@@ -876,7 +876,7 @@ fn struct_constructor_in_a_regular_fn_body_is_never_unresolved_in_either_order()
         // merely un-warned. Structure first, a genuinely wrong field name must
         // still be caught, which only a resolved `StructureInstanceCtor` can do;
         // fn first, the ordering rule is what claims it.
-        let wrong_field = compile_source_with_stdlib(&source.replace("w: 2mm", "nope: 2mm"));
+        let wrong_field = bootstrap_compile_source_with_stdlib(&source.replace("w: 2mm", "nope: 2mm"));
         assert!(
             wrong_field
                 .diagnostics
@@ -901,7 +901,7 @@ fn struct_constructor_in_a_regular_fn_body_is_never_unresolved_in_either_order()
 /// mislead the next reader into "fixing" a route that was always correct.
 #[test]
 fn trait_static_fn_calling_a_forward_declared_fn_stays_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         trait Maker { fn build() -> Real { helper(1.0) } }
         pub fn helper(x: Real) -> Real { x }
@@ -925,7 +925,7 @@ fn trait_static_fn_calling_a_forward_declared_fn_stays_clean() {
 /// pins that the fn-body routes above did not disturb the builtin answer.
 #[test]
 fn builtin_called_from_a_fn_body_stays_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn a(x: Real) -> Real { sqrt(x) }
     "#,
@@ -1004,7 +1004,7 @@ fn forward_referenced_sibling_emits_neither_warning() {
         "#,
         ),
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         assert!(
             unresolved_function_diags(&module).is_empty(),
             "{shape}: no UnresolvedFunction; got {:?}",
@@ -1048,7 +1048,7 @@ fn forward_referenced_sibling_emits_neither_warning() {
 ///     `Scalar<LENGTH>`; the zero-arg fallback defaults to `Real`.
 #[test]
 fn forward_reference_typing_is_byte_identical() {
-    let one_arg = compile_source_with_stdlib(
+    let one_arg = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn a(x: Length) -> Length { b(x) }
         pub fn b(x: Length) -> Real { 1.0 }
@@ -1060,7 +1060,7 @@ fn forward_reference_typing_is_byte_identical() {
         "still typed from arg0, NOT from b's declared `-> Real` return type"
     );
 
-    let zero_arg = compile_source_with_stdlib(
+    let zero_arg = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn a() -> Real { b() }
         pub fn b() -> Length { 1mm }
@@ -1081,7 +1081,7 @@ fn forward_reference_typing_is_byte_identical() {
 /// for a name that really does exist nowhere.
 #[test]
 fn genuinely_undeclared_zero_arg_callee_still_yields_exactly_one_warning() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn a() -> Real { definitely_not_a_builtin() }
     "#,
@@ -1164,7 +1164,7 @@ fn struct_constructor_in_a_trait_instance_assoc_fn_body_is_not_unresolved() {
         "#,
         ),
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         assert_eq!(
             unresolved_function_diags(&module).len(),
             0,
@@ -1185,7 +1185,7 @@ fn struct_constructor_in_a_trait_instance_assoc_fn_body_is_not_unresolved() {
 /// declares, not a blanket suppression for assoc-fn bodies.
 #[test]
 fn genuinely_undeclared_callee_in_an_assoc_fn_body_still_warns() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         trait Maker { fn make_it(self) -> Real = nope_not_a_thing(1.0) }
         structure Host : Maker { let n: Real = 1.0 }
@@ -1241,7 +1241,7 @@ fn assoc_fn_calling_a_declared_fn_stays_clean() {
         "#,
         ),
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         assert_eq!(
             unresolved_function_diags(&module).len(),
             0,
@@ -1273,7 +1273,7 @@ fn assoc_fn_calling_a_declared_fn_stays_clean() {
 /// higher-order body becomes a hard compile failure.
 #[test]
 fn function_typed_parameter_applied_by_bare_name_is_not_unresolved() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn apply_once(f: (Length) -> Real, x: Length) -> Length { f(x) }
     "#,
@@ -1306,7 +1306,7 @@ fn function_typed_parameter_applied_by_bare_name_is_not_unresolved() {
 /// blanket disable for fn bodies that happen to take a function parameter.
 #[test]
 fn undeclared_callee_beside_a_function_typed_parameter_still_warns() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn apply_once(f: (Length) -> Real, x: Length) -> Length { not_a_thing(x) }
     "#,
@@ -1359,7 +1359,7 @@ fn every_reachable_arg_shape_arm_warns_once_with_its_parameter_list() {
     ];
 
     for (callee, call, expected_params) in cases {
-        let module = compile_source_with_stdlib(&format!(
+        let module = bootstrap_compile_source_with_stdlib(&format!(
             r#"
             structure ArgShapeCase {{
                 let x = {call}
@@ -1429,7 +1429,7 @@ fn every_reachable_arg_shape_arm_warns_once_with_its_parameter_list() {
 /// positive table above.
 #[test]
 fn compose_is_claimed_by_its_stdlib_fn_and_never_reaches_the_fallback() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         structure ComposePremise {
             let x = compose(42, 7)

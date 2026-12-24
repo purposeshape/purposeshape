@@ -24,7 +24,7 @@
 //! | 8   | water-default symbol absent from production source               | `crates/reify-eval/tests/ambient_default_material_integration_gate.rs` |
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// A fully-valid `Material(...)` constructor expression (all three required
 /// params provided), usable as an ambient-default value without itself
@@ -59,7 +59,7 @@ purpose Exploration() {{
 }}
 "#
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -97,7 +97,7 @@ structure def Bracket : Physical {{
 }}
 "#
     );
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -169,7 +169,7 @@ purpose Exploration() {{
 }}
 "#
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     // Zero DuplicateAmbientDefault: file-scope steel and purpose-scope aluminum
     // are in different scopes, so DD5's per-scope check never fires.
@@ -207,7 +207,7 @@ purpose Exploration() {{
 #[test]
 fn row_5_duplicate_same_scope_errors() {
     let source = format!("default Material = {STEEL_CTOR}\ndefault Material = {STEEL_CTOR}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let dups: Vec<_> = module
         .diagnostics
@@ -234,7 +234,7 @@ fn row_5_duplicate_same_scope_errors() {
 #[test]
 fn row_6_wrong_value_type_errors_at_decl() {
     let source = "default Material = 5mm";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let mismatches: Vec<_> = module
         .diagnostics

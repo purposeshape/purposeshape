@@ -137,7 +137,7 @@ fn fmt_num(x: f64) -> String {
 /// Outcome of a single [`run_slicer`] invocation.
 #[derive(Debug)]
 pub enum SliceRunOutcome {
-    /// The slicer exited 0 and produced G-code (read from the `-o` output path).
+    /// The slicer exited 0 and produced G-code (read from the `output` path).
     Completed {
         /// The produced G-code source, verbatim.
         gcode: String,
@@ -158,9 +158,12 @@ const RUN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// Spawn `bin` with `args`, waiting to completion while polling `cancel_poll` at
 /// a coarse interval.
 ///
-/// On normal exit: a zero status reads the G-code from the `-o` output path the
-/// `args` carry → [`SliceRunOutcome::Completed`]; a non-zero status or missing
-/// output → [`SliceRunOutcome::Failed`]. A spawn error (e.g.
+/// On normal exit: a zero status reads the G-code from `output` →
+/// [`SliceRunOutcome::Completed`]; a non-zero status or missing output →
+/// [`SliceRunOutcome::Failed`]. `output` must be the same path the caller told
+/// the slicer to write in `args` ([`compose_slicer_args`] does this for
+/// [`slice_body`]); this function never re-derives it from `args`. A spawn
+/// error (e.g.
 /// [`std::io::ErrorKind::NotFound`]) is also `Failed`. `cancel_poll` is
 /// consulted once before spawning: an already-cancelled request returns
 /// [`SliceRunOutcome::Cancelled`] without spawning. When `cancel_poll()`
@@ -174,6 +177,7 @@ const RUN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 pub fn run_slicer(
     bin: &Path,
     args: &[String],
+    output: &Path,
     cancel_poll: &dyn Fn() -> bool,
     grace: Duration,
 ) -> SliceRunOutcome {
@@ -181,7 +185,7 @@ pub fn run_slicer(
         return SliceRunOutcome::Cancelled;
     }
 
-    // stdout/stderr → null: the G-code is read from the `-o` file, and draining
+    // stdout/stderr → null: the G-code is read from the `output` file, and draining
     // pipes inside the poll loop would risk a fill-buffer deadlock on a chatty
     // slicer. Keeping them unpiped sidesteps that entirely.
     let mut child = match Command::new(bin)
@@ -200,7 +204,7 @@ pub fn run_slicer(
 
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return finish_run(status, args),
+            Ok(Some(status)) => return finish_run(status, output),
             Ok(None) => {}
             Err(e) => {
                 // Best-effort reap before surfacing the wait error.
@@ -218,13 +222,17 @@ pub fn run_slicer(
     }
 }
 
-/// Map a finished slicer process's exit status to an outcome.
-fn finish_run(status: ExitStatus, args: &[String]) -> SliceRunOutcome {
+/// Map a finished slicer process's exit status to an outcome, reading the
+/// G-code from `output` on success.
+fn finish_run(status: ExitStatus, output: &Path) -> SliceRunOutcome {
     if status.success() {
-        match read_output_gcode(args) {
-            Some(gcode) => SliceRunOutcome::Completed { gcode },
-            None => SliceRunOutcome::Failed {
-                message: "slicer exited 0 but produced no readable -o output".to_string(),
+        match std::fs::read_to_string(output) {
+            Ok(gcode) => SliceRunOutcome::Completed { gcode },
+            Err(_) => SliceRunOutcome::Failed {
+                message: format!(
+                    "slicer exited 0 but produced no readable output at {}",
+                    output.display()
+                ),
             },
         }
     } else {
@@ -232,23 +240,6 @@ fn finish_run(status: ExitStatus, args: &[String]) -> SliceRunOutcome {
             message: format!("slicer exited with non-zero {status}"),
         }
     }
-}
-
-/// The value following the first `-o` flag in `args`, if any.
-fn output_path_from_args(args: &[String]) -> Option<&str> {
-    let mut prev: Option<&str> = None;
-    for a in args {
-        if prev == Some("-o") {
-            return Some(a);
-        }
-        prev = Some(a);
-    }
-    None
-}
-
-/// Read the G-code the slicer wrote to its `-o` output path.
-fn read_output_gcode(args: &[String]) -> Option<String> {
-    std::fs::read_to_string(output_path_from_args(args)?).ok()
 }
 
 /// Handle a cancellation request observed mid-run: stop `child` with a bounded
@@ -381,7 +372,7 @@ pub fn slice_body(
     let mut args = compose_slicer_args(settings, &out_path);
     args.push(body_source.to_string_lossy().into_owned());
 
-    match run_slicer(bin, &args, cancel_poll, grace) {
+    match run_slicer(bin, &args, &out_path, cancel_poll, grace) {
         SliceRunOutcome::Completed { gcode } => {
             parse_prusaslicer_gcode(&gcode).map_err(SliceError::Parse)
         }

@@ -36,7 +36,7 @@ use reify_core::{DimensionVector, Severity, Type, ValueCellId};
 use reify_eval::graph::CancellationHandle;
 use reify_eval::{ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{FieldSourceKind, OpaqueState, SampledGridKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Fixture source ────────────────────────────────────────────────────────────
 //
@@ -125,7 +125,7 @@ fn grid_count_for_fixture() -> usize {
 ///     so this file fails to **compile** until step-2 creates the module.
 #[test]
 fn two_case_solve_returns_populated_multi_case_result() {
-    let compiled = parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -437,7 +437,7 @@ fn multi_case_second_eval_reuses_compute_result() {
     // Reset for test isolation.
     MC_DISPATCH_COUNT.store(0, Ordering::SeqCst);
 
-    let compiled = parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
 
     let mut engine = make_simple_engine();
     // Register only what TWO_CASE_SOURCE actually exercises:

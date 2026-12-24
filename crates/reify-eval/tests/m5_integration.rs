@@ -9,7 +9,7 @@ use reify_compiler::module_dag::{ModuleResolver, compile_project};
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, Satisfaction};
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::{parse_and_compile, parse_and_compile_with_stdlib};
+use reify_test_support::{bootstrap_parse_and_compile, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Step 1: trait_implementing_structure ─────────────────────────────
 
@@ -27,7 +27,7 @@ fn trait_implementing_structure() {
     let source = std::fs::read_to_string("../../examples/m5_trait_structure.ri")
         .expect("examples/m5_trait_structure.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have one template (Rod)
     assert!(
@@ -168,7 +168,7 @@ structure S {
 }
 "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Eval
     let checker = MockConstraintChecker::new();
@@ -238,7 +238,7 @@ fn connect_occurrence_chain() {
     let source = std::fs::read_to_string("../../examples/m5_connect_chain.ri")
         .expect("examples/m5_connect_chain.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have templates for both Pipe (occurrence) and Pipeline (structure)
     assert!(
@@ -303,7 +303,7 @@ fn guarded_enum_declarations() {
     let source = std::fs::read_to_string("../../examples/m5_guarded_enum.ri")
         .expect("examples/m5_guarded_enum.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have a template for Fitting
     assert!(
@@ -397,7 +397,7 @@ fn user_fn_with_constraint() {
     let source = std::fs::read_to_string("../../examples/m5_user_function.ri")
         .expect("examples/m5_user_function.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have a template for Panel
     assert!(
@@ -483,7 +483,7 @@ fn geometry_cylinder_pattern() {
     let source = std::fs::read_to_string("../../examples/m5_geometry.ri")
         .expect("examples/m5_geometry.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have a Flange template
     let flange = compiled
@@ -576,7 +576,7 @@ structure def Widget : Sizable {
 }
 "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Should have a Widget template
     let widget = compiled
@@ -687,7 +687,7 @@ fn trait_rigid_mass_conformance() {
     let source = std::fs::read_to_string("../../examples/m5_trait_rigid.ri")
         .expect("examples/m5_trait_rigid.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have one template (Bracket)
     assert!(
@@ -843,7 +843,7 @@ fn guarded_enum_multi_branch() {
     let source = std::fs::read_to_string("../../examples/m5_guarded_head_type.ri")
         .expect("examples/m5_guarded_head_type.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have a Bolt template
     assert!(
@@ -952,7 +952,7 @@ fn collection_with_quantifier() {
     let source = std::fs::read_to_string("../../examples/m5_collection_ops.ri")
         .expect("examples/m5_collection_ops.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have an Inventory template
     assert!(
@@ -1051,7 +1051,7 @@ fn occurrence_manufacturing_chain() {
     let source = std::fs::read_to_string("../../examples/m5_occurrence_process.ri")
         .expect("examples/m5_occurrence_process.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have templates for Machining, HeatTreat, and ManufacturingProcess
     assert!(
@@ -1166,7 +1166,7 @@ fn user_fn_safety_factor() {
     let source = std::fs::read_to_string("../../examples/m5_function_safety_factor.ri")
         .expect("examples/m5_function_safety_factor.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have a Beam template
     assert!(
@@ -1257,7 +1257,7 @@ fn geometry_flange_with_pattern() {
         .expect("examples/m5_geometry_flange.ri should exist");
 
     // Use stdlib so Rigid/Physical/Material trait definitions are in scope.
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Should have a BoltFlange template
     let flange = compiled
@@ -1348,7 +1348,7 @@ fn combined_all_features() {
     let source = std::fs::read_to_string("../../examples/m5_combined_all.ri")
         .expect("examples/m5_combined_all.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have a Widget template
     let widget = compiled

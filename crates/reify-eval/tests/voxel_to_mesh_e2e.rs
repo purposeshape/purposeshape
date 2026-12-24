@@ -70,7 +70,7 @@ fn voxel_to_mesh_builds_honest_voxel_operand_and_mesh_terminal() {
     use reify_constraints::SimpleConstraintChecker;
     use reify_core::Severity;
     use reify_ir::{ExportFormat, ReprKind};
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
     if !reify_kernel_occt::OCCT_AVAILABLE {
         eprintln!(
@@ -91,7 +91,7 @@ fn voxel_to_mesh_builds_honest_voxel_operand_and_mesh_terminal() {
          (task 5002 step-2 creates this fixture)",
     );
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Same pairing the fixed `cmd_build` uses: single-pick OCCT default +
     // lazily-acquired OpenVDB (adds ONLY the openvdb adapter, leaves

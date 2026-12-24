@@ -26,14 +26,14 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, manufacturing_purpose, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, manufacturing_purpose, bootstrap_parse_and_compile_with_stdlib};
 
 /// Compile `source` (asserting no error-severity diagnostics), then — if OCCT
 /// is available — build it through a real-OCCT `Engine` and return the
 /// `BuildResult`. Returns `None` when OCCT is unavailable, signalling the caller
 /// to skip the numeric assertions.
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -428,7 +428,7 @@ fn binary_stl_triangle_count(bytes: &[u8]) -> Option<u32> {
 /// `torus(20mm,5mm)` needs hundreds, so the facet count is an unambiguous
 /// discriminator that does not depend on parsing STEP entities.
 fn assert_mixed_exports_the_box(source: &str, label: &str) {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "{label}: fixture should compile clean, got:\n{:#?}",
@@ -688,7 +688,7 @@ fn spec_shape_physical_mass_and_centroid() {
 /// `multi_handle_engine_dispatch::last_dispatch_count_zero_on_cache_hit_second_build`.
 #[test]
 fn mass_and_centroid_survive_realization_cache_hit() {
-    let mut compiled = parse_and_compile_with_stdlib(SPEC_SHAPE_PHYSICAL);
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(SPEC_SHAPE_PHYSICAL);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -1006,7 +1006,7 @@ fn user_geoq_name_beside_inline_query_keeps_its_box_declared_after_query() {
 /// Compile `source`, asserting no error-severity diagnostic, and return it when
 /// OCCT is available; `None` tells the caller to skip its real-OCCT assertions.
 fn compile_clean_for_occt(source: &str, label: &str) -> Option<reify_compiler::CompiledModule> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "{label}: fixture should compile clean, got:\n{:#?}",

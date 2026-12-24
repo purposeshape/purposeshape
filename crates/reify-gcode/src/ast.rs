@@ -20,14 +20,16 @@ pub enum GcodeCommand {
     SetPosition(SetPosition),
     /// Standalone `F<value>` feedrate update on its own line.
     Feedrate(Feedrate),
-    /// M-code that is parsed and preserved in the AST and emits no motion of
-    /// its own (PRD §7.1 "ignored for trajectory": M104/M109 extruder temp,
-    /// M82/M83 extruder absolute/relative mode). M82/M83 select the extrusion
-    /// mode, which consumers that track extruder state read from `code`.
-    /// `params_raw` preserves the post-code remainder of the source line
-    /// verbatim so the round-trip contract holds without revalidating
-    /// parameters we don't otherwise care about.
-    IgnoredMCode(IgnoredMCode),
+    /// M104 (set) / M109 (set and wait) hotend temperature. Emits no motion
+    /// (PRD §7.1 "ignored for trajectory").
+    SetHotendTemperature(SetHotendTemperature),
+    /// M82 (absolute) / M83 (relative) extruder mode: how later `E` words
+    /// read. Emits no motion (PRD §7.1).
+    ExtrusionMode(ExtrusionMode),
+    /// G90 (absolute) / G91 (relative) positioning mode: how later X/Y/Z
+    /// words read. Emits no motion (PRD §7.1). See [`PositioningMode`] for
+    /// why it does not touch the extruder.
+    PositioningMode(PositioningMode),
     /// Klipper-dialect `SET_VELOCITY_LIMIT KEY=VAL ...` directive. Carries
     /// ordered KEY=VALUE pairs as raw strings; semantic interpretation of
     /// the keys/values is the consumer's responsibility (task ο,
@@ -107,14 +109,48 @@ pub struct Feedrate {
     pub value: f64,
 }
 
-/// M-code that emits no motion, retained for round-trip fidelity; M82/M83
-/// additionally select the extrusion mode. `params_raw` is the trimmed
-/// post-code source-line remainder (empty when the M-code has no
-/// parameters).
+/// Parameters for an M104 / M109 hotend-temperature command.
+///
+/// Every word is parsed strictly at the boundary (a finite number after a
+/// letter Marlin defines for these codes), so a malformed `S` is a located
+/// parse error rather than a value a consumer silently drops.
 #[derive(Debug, Clone, PartialEq)]
-pub struct IgnoredMCode {
-    pub code: u16,
-    pub params_raw: String,
+pub struct SetHotendTemperature {
+    /// `true` for M109 (set and wait), `false` for M104 (set only).
+    pub wait: bool,
+    /// The `S` word: the target temperature in °C. `None` for a line without
+    /// one (e.g. a bare `M104`).
+    pub target: Option<f64>,
+    /// Marlin's other words for these codes (`T` tool, `R`, `B`, `F`, `I`),
+    /// in source order, so the AST round-trip keeps them.
+    pub other_words: Vec<(char, f64)>,
+}
+
+/// Extruder mode selected by M82 / M83: how an `E` word reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtrusionMode {
+    /// M82: an `E` word is the absolute extruder position (power-on default).
+    Absolute,
+    /// M83: an `E` word is a per-move extruder delta.
+    Relative,
+}
+
+/// Positioning mode selected by G90 / G91: how X/Y/Z words read.
+///
+/// # Scope: XYZ only
+///
+/// In this workspace's consumers (`reify-fdm`'s toolpath parser and
+/// `reify-stdlib`'s `gcode_import`), G90/G91 select the X/Y/Z mode only, and
+/// the extruder's mode is set by M82/M83 ([`ExtrusionMode`]) alone. Firmware
+/// disagrees here: Marlin 1.x makes `E` relative under G91 whatever M82 says,
+/// while Marlin 2 resets the M82/M83 choice on every G90/G91. Neither
+/// coupling is modelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositioningMode {
+    /// G90: X/Y/Z words are absolute coordinates (power-on default).
+    Absolute,
+    /// G91: X/Y/Z words are per-move deltas.
+    Relative,
 }
 
 /// Payload for Klipper's `SET_VELOCITY_LIMIT KEY=VAL ...` directive

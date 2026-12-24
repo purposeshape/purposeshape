@@ -11,7 +11,7 @@ use reify_core::units::ANGLE_MIGRATION_HINT;
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval::{BuildScheduler, Engine, SolverPosture};
 use reify_ir::{ExportFormat, GeometryOp};
-use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source_with_stdlib};
 
 /// What one lenient compile plus mock-kernel build of a fixture produced.
 struct Built {
@@ -35,7 +35,7 @@ struct Built {
 /// from the process environment, and the pin keeps an inherited `legacy` from
 /// changing what these rows measure.
 fn build(source: &str) -> Built {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let kernel = MockGeometryKernel::new().with_topology_extractor(|_, _| Ok(Vec::new()));
     let ops_ref = kernel.operations_ref();
     let mut engine = Engine::new(

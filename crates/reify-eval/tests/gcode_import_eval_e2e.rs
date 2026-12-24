@@ -20,8 +20,8 @@ use reify_compiler::{CompiledModule, ValueCellKind};
 use reify_core::{DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_ir::{Satisfaction, Value, ValueMap};
 use reify_test_support::{
-    check_source_with_stdlib, collect_errors, compile_source_with_stdlib, make_simple_engine,
-    parse_and_compile_with_stdlib,
+    bootstrap_check_source_with_stdlib, collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ── Path constant ──────────────────────────────────────────────────────────────
@@ -49,7 +49,7 @@ fn smoke_source() -> &'static str {
 /// source/compile result is identical for all three.
 fn smoke_compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(smoke_source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(smoke_source()))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -217,9 +217,9 @@ fn gcode_import_dispatch_ir_contract() {
         .expect("GcodeImportSmoke.imported should have a default_expr (let binding)");
 
     match &init_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "gcode_import",
+                function_name.name(), "gcode_import",
                 "GcodeImportSmoke.imported should call 'gcode_import' as a \
                  UserFunctionCall — if this fails the .ri declaration may have \
                  been removed or the resolver changed to prefer builtins"
@@ -297,7 +297,7 @@ fn imported_segment_is_rejected_at_every_profile_param() {
 }}
 "#
         );
-        let module = compile_source_with_stdlib(&source);
+        let module = bootstrap_compile_source_with_stdlib(&source);
         let errors = collect_errors(&module.diagnostics);
         assert!(
             errors.iter().any(|d| {
@@ -329,7 +329,7 @@ fn imported_segment_is_rejected_at_every_profile_param() {
 #[test]
 fn gcode_import_smoke_segment_count_constraint_is_satisfied() {
     let source = smoke_source();
-    let check_result = check_source_with_stdlib(source);
+    let check_result = bootstrap_check_source_with_stdlib(source);
 
     // Scope to the GcodeImportSmoke structure — its id.entity field is the
     // structure name. This avoids coupling to global constraint state (stdlib or
@@ -505,7 +505,7 @@ const READ_BACK_SOURCE: &str = r#"structure def GcodeWaypointReadBack {
 fn read_back_values() -> &'static ValueMap {
     static V: OnceLock<ValueMap> = OnceLock::new();
     V.get_or_init(|| {
-        let compiled = parse_and_compile_with_stdlib(READ_BACK_SOURCE);
+        let compiled = bootstrap_parse_and_compile_with_stdlib(READ_BACK_SOURCE);
         make_simple_engine().eval(&compiled).values
     })
 }

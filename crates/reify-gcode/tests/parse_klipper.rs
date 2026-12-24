@@ -7,8 +7,8 @@
 //! ο (`gcode_import`).
 
 use reify_gcode::ast::{
-    ArcDirection, ArcMove, GcodeCommand, IgnoredMCode, InputShaper, LinearMove, SetPosition,
-    SetVelocityLimit,
+    ArcDirection, ArcMove, GcodeCommand, InputShaper, LinearMove, SetHotendTemperature,
+    SetPosition, SetVelocityLimit,
 };
 use reify_gcode::error::{ParseError, ParseErrorKind};
 use reify_gcode::parse_klipper;
@@ -77,7 +77,7 @@ fn bare_input_shaper_parses_to_empty_params() {
 
 // Mixed-source-order passthrough: proves that delegation to
 // `marlin::parse_line` works for every non-Klipper command class
-// (LinearMove, ArcMove, SetPosition, IgnoredMCode) and that source
+// (LinearMove, ArcMove, SetPosition, SetHotendTemperature) and that source
 // order is preserved across the parse output.
 #[test]
 fn mixed_marlin_klipper_passthrough_preserves_order() {
@@ -101,9 +101,10 @@ fn mixed_marlin_klipper_passthrough_preserves_order() {
             GcodeCommand::SetVelocityLimit(SetVelocityLimit {
                 params: vec![("VELOCITY".to_string(), "150".to_string())],
             }),
-            GcodeCommand::IgnoredMCode(IgnoredMCode {
-                code: 104,
-                params_raw: "S200".to_string(),
+            GcodeCommand::SetHotendTemperature(SetHotendTemperature {
+                wait: false,
+                target: Some(200.0),
+                other_words: vec![],
             }),
             GcodeCommand::ArcMove(ArcMove {
                 direction: ArcDirection::Cw,

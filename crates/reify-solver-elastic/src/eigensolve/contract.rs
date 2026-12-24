@@ -89,47 +89,27 @@ pub struct EigenSolverResult {
     /// [`converged`](Self::converged) `false`.  Always `0` on the dense path,
     /// which computes the spectrum directly.
     pub residual_check_failures: usize,
-    /// Whether any eigenvalue of the pencil lies STRICTLY between zero and
-    /// [`shift`](Self::shift) AND is absent from the returned set — i.e.
-    /// whether this result is a *window* around σ rather than the bottom of the
-    /// spectrum (contract clause C5).
+    /// Whether some eigenvalue of the pencil has `|λ|` STRICTLY below every
+    /// returned one — i.e. whether the first mode in C3's `|λ|` order is not in
+    /// the result, so the result is a *window* around [`shift`](Self::shift)
+    /// rather than the bottom of the spectrum (contract clause C5, as amended
+    /// by #7508).  The skipped mode can lie on either side of zero.
     ///
     /// Per C5, `false` is only ever reported when it has been ESTABLISHED,
     /// never assumed.  Like [`n_converged`](Self::n_converged) the basis differs
     /// per path: [`solve_eigen_dense`] computes the whole spectrum via QZ and so
-    /// answers EXACTLY — it compares source indices between the full spectrum
-    /// and the selected set — while the **shift-invert path** reads its answer
-    /// off which factorization succeeded, by Sylvester's law of inertia, giving
-    /// a conservative boolean (an exact count would need an inertia-revealing
-    /// LDL^T that faer's sparse LU does not expose).  The two predicates are
-    /// therefore not the same predicate — absence-based versus position-based —
-    /// and the shift-invert path OVER-reports in one configuration, which is the
-    /// direction C5 permits; see [`shift_provenance_from_factorization`] for the
-    /// full statement.  At σ=0 every path reports `false`, and that `false` is
-    /// established rather than assumed: the open interval strictly between 0
-    /// and 0 is empty, so no eigenvalue can lie in it.
-    ///
-    /// # Known gap: an interval rule under an absolute-value order
-    ///
-    /// The predicate is the PRD §6 wording *verbatim* — "between zero and σ" —
-    /// but C3 orders by `|λ|`, so "the first mode" means smallest `|λ|`, and the
-    /// two do not coincide when the pencil is indefinite.  With spectrum
-    /// {−0.1, 0.5, 1.0}, σ=0.6 and `n_modes=1`, C2 selects {0.5}; nothing lies
-    /// in the open interval (0, 0.6) that is absent, so this field is `false` —
-    /// yet the true first mode by `|λ|` is −0.1 and it did NOT come back.
-    /// Consumers that key a refusal on this flag (ε #7262's `critical_load` /
-    /// `safety_factor_buckling` / `first_frequency`) therefore inherit the
-    /// precondition that the pencil has no eigenvalue on the far side of zero
-    /// from σ.  Indefinite pencils are not hypothetical here: `buckling_kernel`
-    /// assembles a `neg_sigma` geometric stiffness for the reversed-load case.
-    ///
-    /// No caller passes σ≠0 today, so the gap is unreachable.  Closing it means
-    /// amending PRD §6 C5 to the predicate that serves the stated purpose —
-    /// "some eigenvalue with `|λ|` strictly less than `min |λ|` over the
-    /// selected set is absent from it", which subsumes the interval rule for
-    /// both signs of σ and is still exact on the dense path — rather than
-    /// diverging from the PRD here.  That amendment must be settled before ε
-    /// (#7262) ships a refusal keyed on this field.
+    /// answers EXACTLY — it compares every `|λ|` against the selection's
+    /// minimum — while the **shift-invert path** reads its answer off which
+    /// factorizations succeeded, by Sylvester's law of inertia: the Cholesky of
+    /// `K − σB`, plus a reflected-bound Cholesky for the far side of zero, read
+    /// only off a [`converged`](Self::converged) result.  That gives a
+    /// conservative boolean (an exact count would need an
+    /// inertia-revealing LDL^T that faer's sparse LU does not expose), which
+    /// OVER-reports in some configurations, the direction C5 permits; see
+    /// [`shift_provenance_from_factorization`] for the full statement.  At σ=0
+    /// every path reports `false`, and that `false` is established rather than
+    /// assumed: at σ=0 C2 selects by `|λ|` itself, so nothing nearer zero can be
+    /// absent.
     ///
     /// [`solve_eigen_dense`]: crate::eigensolve::solve_eigen_dense
     pub shift_skipped_modes: bool,
@@ -251,33 +231,22 @@ pub(super) fn order_by_abs_lambda(pairs: &mut [(f64, usize)]) {
     pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
 }
 
-/// **C5 — Provenance.** Whether some eigenvalue of the pencil lies STRICTLY
-/// between zero and σ and is absent from the selected set.
-///
-/// Discrimination is on the `usize` source index, never on float equality of λ:
-/// a pencil with a repeated eigenvalue would otherwise report one of the two
-/// copies as "skipped" while its twin was returned.
-///
-/// Both signs of σ are covered, so a negative shift on the reversed-load
-/// buckling side is handled by the same rule rather than a second one.  That is
-/// a statement about the sign of **σ**, not about the sign of λ: an eigenvalue
-/// on the far side of zero from σ is outside the interval by construction and
-/// is never reported here, even when it is the smallest by `|λ|` and absent from
-/// the selected set.  See the known-gap section on
-/// [`EigenSolverResult::shift_skipped_modes`] — this function implements the PRD
-/// §6 wording verbatim, and closing the gap is a PRD amendment, not a local fix.
-///
-/// At σ=0 the open interval is empty, so this is unconditionally `false` with no
-/// branch — C1 preserved, and that `false` is ESTABLISHED rather than assumed.
-pub(super) fn any_eigenvalue_skipped_between_zero_and_shift(
+/// **C5 — Provenance.** Whether some eigenvalue in `all_pairs` has `|λ|`
+/// STRICTLY less than the smallest `|λ|` in `selected` — i.e. whether the first
+/// mode in C3's order is absent from the selection (PRD §6 C5, as amended by
+/// #7508).  Such an eigenvalue cannot itself be selected, so "absent" needs no
+/// index comparison, and the strict `<` means the other copy of a repeated
+/// first-mode eigenvalue split off by `n_modes` is not "skipped".  At σ=0, C2
+/// selects by `|λ|` itself, so this is `false` with no branch — C1 preserved,
+/// and that `false` is ESTABLISHED rather than assumed.
+pub(super) fn any_eigenvalue_nearer_zero_than_selection(
     all_pairs: &[(f64, usize)],
     selected: &[(f64, usize)],
-    sigma: f64,
 ) -> bool {
-    all_pairs.iter().any(|&(lam, src_col)| {
-        let between = (0.0 < lam && lam < sigma) || (sigma < lam && lam < 0.0);
-        between && !selected.iter().any(|&(_, sel_col)| sel_col == src_col)
-    })
+    let min_abs = selected
+        .iter()
+        .fold(f64::INFINITY, |min, &(lam, _)| min.min(lam.abs()));
+    all_pairs.iter().any(|&(lam, _)| lam.abs() < min_abs)
 }
 
 /// A DOMAIN failure of the shift-invert path — a fact about the (K, B, σ) the
@@ -337,8 +306,8 @@ pub enum ShiftInvertFailure {
 ///
 /// C5 permits `false` only when ESTABLISHED, never assumed, so any path without
 /// the evidence to establish it reports `true` at σ≠0.  At σ=0 `false` IS
-/// established with no evidence needed: the open interval strictly between 0 and
-/// 0 is empty, so no eigenvalue can lie in it.
+/// established with no evidence needed: at σ=0 C2 selects by `|λ|` itself, so
+/// nothing nearer zero can be absent.
 ///
 /// Exposed (and `pub`) rather than inlined because two crates need the identical
 /// rule for the identical reason — they have NO SPECTRUM AT ALL to reason about.
@@ -348,11 +317,11 @@ pub enum ShiftInvertFailure {
 /// rule twice across a crate boundary is how the two drift.
 ///
 /// It is NOT the answer the sparse shift-invert path gives. That path DOES have
-/// evidence — which of Cholesky / LU factored `K − σB` — and
-/// [`try_solve_eigen_shift_invert`] uses it to establish `false` where this
-/// helper could only assume `true`. The refinement is not expressible as a
-/// function of σ alone, which is why it lives at the dispatch rather than
-/// replacing this helper.
+/// evidence — which of Cholesky / LU factored `K − σB`, plus a reflected-bound
+/// Cholesky — and [`try_solve_eigen_shift_invert`] uses it to establish `false`
+/// where this helper could only assume `true`. The refinement is not
+/// expressible as a function of σ alone, which is why it lives at the dispatch
+/// rather than replacing this helper.
 ///
 /// [`lanczos_shift_invert`]: crate::eigensolve::lanczos_shift_invert
 /// [`try_solve_eigen_shift_invert`]: crate::eigensolve::try_solve_eigen_shift_invert
@@ -363,43 +332,52 @@ pub fn conservative_shift_provenance(sigma: f64) -> bool {
 
 /// **C5 — Provenance, from the Sylvester evidence the §5.1 dispatch produced.**
 ///
-/// Cholesky of a symmetric matrix succeeds iff that matrix is positive definite.
-/// `K − σB` is positive definite iff the pencil has no eigenvalue between zero
-/// and σ — so which factorization won IS the answer, computed for free by a
-/// dispatch that had to run anyway.
-///
-/// For buckling's indefinite `B = −K_g` this correctly means no mode has been
-/// passed in EITHER direction, because definiteness is a two-sided statement;
-/// no second rule for negative σ is needed.
+/// Cholesky of a symmetric matrix succeeds iff that matrix is positive definite,
+/// and, for `K` SPD, `K − σB` is positive definite iff the pencil has no
+/// eigenvalue between zero and σ.  `K`'s SPD-ness is not checked on every σ≠0
+/// arm (see [`try_solve_eigen_shift_invert`]), so the dispatch does not lean on
+/// that per-factorization reading: it reads the PAIR of Cholesky factorizations
+/// at σ and at the reflected bound t, and for a definite pencil both succeed iff
+/// no eigenvalue lies between t and σ, with no assumption on `K`.  The success
+/// at σ is therefore NECESSARY for C5's `false`, not sufficient: under C3's
+/// `|λ|` order the first mode can lie on the far side of zero from σ, which
+/// that factorization does not see.  The dispatch completes the evidence with
+/// `far_side_of_zero_is_covered` in `eigensolve.rs`, asks it only of a
+/// `converged` result (the far-side evidence leans on C2 being complete), and
+/// passes the conjunction here as `nothing_skipped_established`.  Full
+/// argument: PRD §6 C5 amendment (#7508).
 ///
 /// # Precision limit, fixed by the PRD and not negotiable here
 ///
-/// This is a BOOLEAN and can never be a count. An exact count of the modes
-/// below σ needs the INERTIA of `K − σB`, which requires an inertia-revealing
+/// This is a BOOLEAN and can never be a count. An exact count of the skipped
+/// modes needs the INERTIA of `K − σB`, which requires an inertia-revealing
 /// `LDL^T`; faer's sparse LU does not expose one. The dense path counts exactly.
 /// So a consumer formatting a diagnostic must use ONE message template with an
 /// OPTIONAL count, never two templates that drift apart.
 ///
-/// # This predicate is POSITION-based; the dense one is ABSENCE-based
+/// # Factorization evidence can only OVER-report
 ///
-/// [`any_eigenvalue_skipped_between_zero_and_shift`] asks whether an eigenvalue
-/// in the interval is ABSENT from the returned set. This one can only ask
-/// whether an eigenvalue is IN the interval at all — it has no spectrum to check
-/// absence against.
+/// [`any_eigenvalue_nearer_zero_than_selection`] compares the whole spectrum
+/// with the returned set. This path has no spectrum, only factorizations, so it
+/// can fail to establish `false` where the dense path finds it: for `K` SPD the
+/// Cholesky of `K − σB` FAILS whenever some eigenvalue lies between zero and σ,
+/// even one that was RETURNED; the pair at σ and t fails whenever one lies
+/// between t and σ, returned or not, including one tied in `|λ|` with the
+/// returned minimum; and a result that is not `converged` reports `true`
+/// whatever was factored.  There the dense path answers `false` while this one
+/// answers `true`. **Lanczos over-reports, and over-reporting is the direction
+/// C5 permits** — `false` only when established. It is not a defect and must
+/// not be "fixed" by weakening either side.
 ///
-/// Cholesky SUCCESS implies nothing is in the interval, hence nothing in it is
-/// absent, so `false` here is always sound and always established. Cholesky
-/// FAILURE implies only that something is in the interval; it may still have
-/// been RETURNED, and in that configuration the dense path answers `false` while
-/// this one answers `true`. **Lanczos over-reports, and over-reporting is the
-/// direction C5 permits** — `false` only when established. It is not a defect
-/// and must not be "fixed" by weakening either side.
+/// At σ=0 the answer is `false` whatever was factored (`K` itself, there).
 ///
-/// `cholesky_succeeded` is about the matrix the dispatch actually factored —
-/// `K − σB`, which at σ=0 is `K` itself.
+/// [`try_solve_eigen_shift_invert`]: crate::eigensolve::try_solve_eigen_shift_invert
 #[inline]
-pub(super) fn shift_provenance_from_factorization(sigma: f64, cholesky_succeeded: bool) -> bool {
-    // σ=0: established `false` with no evidence needed — the open interval
-    // strictly between 0 and 0 is empty.
-    sigma != 0.0 && !cholesky_succeeded
+pub(super) fn shift_provenance_from_factorization(
+    sigma: f64,
+    nothing_skipped_established: bool,
+) -> bool {
+    // σ=0: established `false` with no evidence needed — C2 then selects by
+    // |λ| itself, so nothing nearer zero can be absent.
+    sigma != 0.0 && !nothing_skipped_established
 }

@@ -17,7 +17,7 @@
 use reify_compiler::{ValueCellKind, Visibility};
 use reify_core::{Diagnostic, Severity, Type, ValueCellId};
 use reify_ir::CompiledExprKind;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 fn errors(module: &reify_compiler::CompiledModule) -> Vec<&Diagnostic> {
     module
@@ -53,7 +53,7 @@ fn top_level_geometry_lets_emit_value_cells_and_realizations() {
     let loc_box = box(width, height, depth)
     let combined = union(loc_box, box(width, height, depth))
 }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors(&module);
     assert!(
         errs.is_empty(),
@@ -156,7 +156,7 @@ fn ctor_lets_excludes_geometry_let_but_keeps_scalar_let() {
 structure Container {
     let inner = Widget(w: 5mm)
 }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors(&module);
     assert!(
         errs.is_empty(),

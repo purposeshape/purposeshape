@@ -499,230 +499,6 @@ fn assert_witness_bits_eq(a: MeshWitness, b: MeshWitness) {
     }
 }
 
-/// [`Mesh::check_mesh_contract_welded`] must return the same verdict as
-/// [`Mesh::check_mesh_contract`] when handed the mesh's own
-/// `weld_positions().1` remap — verifying verdict-equivalence between
-/// the threaded and recompute-internally paths. Note this does NOT by
-/// itself prove the threaded remap is *consumed* rather than silently
-/// ignored-and-recomputed: because the remap passed here is exactly
-/// what the unthreaded path would compute internally, an
-/// implementation that dropped the parameter and always recomputed
-/// would produce byte-identical verdicts and still pass this test.
-/// `per_face_block_tetra_mesh()` is still the most meaningful case:
-/// its raw index buffer is open, and only the welded quotient is
-/// closed, so it exercises a real (non-identity) remap rather than a
-/// no-op one.
-///
-/// RED: fails to compile until `check_mesh_contract_welded` is added to
-/// `Mesh`.
-#[test]
-fn check_mesh_contract_welded_matches_unthreaded() {
-    fn assert_welded_matches_unthreaded(mesh: &Mesh, tol: f64) {
-        let (_, remap) = mesh.weld_remap();
-        let via_welded = mesh.check_mesh_contract_welded(tol, &remap);
-        let via_unthreaded = mesh.check_mesh_contract(tol);
-        assert_verdicts_equivalent(
-            via_welded,
-            via_unthreaded,
-            "check_mesh_contract_welded and check_mesh_contract",
-        );
-    }
-
-    // Already-welded valid tetra — both methods must accept.
-    assert_welded_matches_unthreaded(&welded_tetra_mesh(), 0.0);
-
-    // Unwelded per-face-block tetra: the raw buffer is open; only the
-    // welded quotient is closed. This is the most meaningful case — it
-    // exercises a real (non-identity) remap, though (per the docstring
-    // above) it still can't distinguish "consumed" from "ignored and
-    // recomputed".
-    assert_welded_matches_unthreaded(&per_face_block_tetra_mesh(), 0.0);
-
-    assert_welded_matches_unthreaded(&open_triangle_mesh(), 0.0);
-    assert_welded_matches_unthreaded(&reversed_winding_tetra_mesh(), 0.0);
-}
-
-/// Debug-buildable happy-path smoke test for
-/// [`Mesh::check_mesh_contract_welded`]: threads a genuinely
-/// non-identity [`WeldRemap`] — minted by [`Mesh::weld_remap`] on
-/// `per_face_block_tetra_mesh()`, whose 12 raw per-face-block vertices
-/// collapse to 4 canonical corners — and asserts the call is accepted.
-///
-/// The two tests below (`check_mesh_contract_welded_consumes_threaded_remap`
-/// and `check_mesh_contract_welded_falls_back_on_length_mismatch`) are
-/// `#[cfg(not(debug_assertions))]` because they deliberately feed a
-/// *bogus* remap to observe release-only fallback behavior that a debug
-/// `debug_assert_eq!` would otherwise trip — so neither runs under a
-/// plain `cargo test` / task-role debug verify (see their docs). This
-/// test threads a *correct* remap instead, so it has nothing to elide
-/// and runs in every build profile, giving debug builds at least one
-/// signal that `check_mesh_contract_welded`'s happy-path plumbing —
-/// mint a real `WeldRemap`, thread it through, get `Ok(())` back —
-/// hasn't broken. It cannot, on its own, distinguish "consumed" from
-/// "ignored-and-recomputed" (see `check_mesh_contract_welded_matches_unthreaded`
-/// above and `check_mesh_contract_welded_consumes_threaded_remap` below
-/// for that guarantee).
-#[test]
-fn check_mesh_contract_welded_accepts_correct_non_identity_remap() {
-    let mesh = per_face_block_tetra_mesh();
-    let (_, remap) = mesh.weld_remap();
-
-    // Confirm the remap is genuinely non-identity (welds 12 raw
-    // vertices down to 4 canonical corners) so this smoke test can't
-    // silently degenerate into a vacuous already-welded check.
-    let mut canonical_indices = remap.as_slice().to_vec();
-    canonical_indices.sort_unstable();
-    canonical_indices.dedup();
-    assert_eq!(
-        canonical_indices.len(),
-        4,
-        "per_face_block_tetra_mesh's weld remap must collapse 12 raw \
-             vertices to 4 canonical corners; got {:?}",
-        remap.as_slice()
-    );
-
-    mesh.check_mesh_contract_welded(0.0, &remap).expect(
-        "a correct non-identity weld remap on a valid (if unwelded) mesh \
-             must be accepted",
-    );
-}
-
-/// [`Mesh::check_mesh_contract_welded`] must actually CONSUME the
-/// threaded remap rather than silently ignoring it and recomputing its
-/// own weld. `check_mesh_contract_welded_matches_unthreaded` above
-/// cannot prove this on its own — as its docstring candidly notes,
-/// every remap it passes is exactly what the unthreaded path would
-/// recompute anyway, so an implementation that dropped the parameter
-/// entirely would still pass it.
-///
-/// Here the remap is deliberately WRONG: `per_face_block_tetra_mesh()`
-/// is unwelded (12 vertices, a private corner triple per triangle; only
-/// the welded quotient — 4 canonical corners — is closed), and the
-/// identity remap `[0, 1, .., 11]` falsely claims no two vertices are
-/// shared. If `check_mesh_contract_welded` threads this remap through
-/// (as it must), the Closed obligation sees 4 pairwise-disjoint
-/// triangles sharing no edges at all and must reject with `Closed`
-/// (every one of the 12 directed edges lacks a reverse). If it instead
-/// ignored the parameter and recomputed the TRUE weld internally, it
-/// would collapse to the 4-corner tetrahedron and report `Ok(())`
-/// instead — the verdict already pinned for the *correct* remap by
-/// `check_mesh_contract_welded_matches_unthreaded` above. Asserting
-/// `Err(Closed)` here therefore distinguishes "consumed" from
-/// "ignored-and-recomputed".
-///
-/// Constructs a [`WeldRemap`] directly from a bogus `Vec<u32>` via its
-/// private tuple field — only possible because this test module is a
-/// descendant of `geometry` (Rust's module-privacy rules give
-/// descendants access to a private field), i.e. exactly the kind of
-/// in-crate access [`WeldRemap`]'s sealing is not meant to stop; it is
-/// used here purely to drive this negative test of the
-/// defense-in-depth fallback.
-///
-/// `#[cfg(not(debug_assertions))]`: a same-length-but-wrong-content
-/// remap trips the matching-length arm's `debug_assert_eq!` (inside
-/// `check_mesh_contract_welded`) against a freshly recomputed `weld_positions().1`
-/// — that assert exists precisely to catch this kind of bogus remap in
-/// debug/test builds, so this test observes the release-mode behavior
-/// where the assert is elided (per `check_mesh_contract_welded`'s
-/// documented release-mode contract for a same-length-but-wrong-content
-/// remap).
-///
-/// Release-only here is not a silent coverage gap: a task's own
-/// fast-feedback verify runs `DF_VERIFY_ROLE=task`, which
-/// `scripts/verify.sh` defaults to `profile=debug`, so this test is
-/// legitimately skipped there — but landing on `main` always goes
-/// through `scripts/land.sh` (or the orchestrator merge queue), both of
-/// which stamp `DF_VERIFY_ROLE=merge`; `verify.sh` then defaults
-/// unstamped profile to `both` and force-widens scope to `all` (its
-/// merge-gate contract C2), so this test still runs — and gates the
-/// merge — before this "consumed, not ignored" guarantee ever reaches
-/// `main`.
-#[cfg(not(debug_assertions))]
-#[test]
-fn check_mesh_contract_welded_consumes_threaded_remap() {
-    let mesh = per_face_block_tetra_mesh();
-    let identity_remap: Vec<u32> = (0..(mesh.vertices.len() / 3) as u32).collect();
-
-    let err = mesh
-        .check_mesh_contract_welded(0.0, &WeldRemap(identity_remap))
-        .expect_err(
-            "a bogus identity remap on an unwelded mesh must be reported as \
-                 an open mesh if actually consumed — Ok(()) here would mean the \
-                 true weld was recomputed internally and the parameter ignored",
-        );
-    assert_eq!(
-        err.invariant,
-        MeshInvariant::Closed,
-        "an identity remap over 12 pairwise-disjoint per-face vertices leaves \
-             every edge without a reverse; got {err:?}"
-    );
-    assert_eq!(
-        err.counts.open_edges, 12,
-        "all 4 triangles' 3 edges each lack a reverse under the identity \
-             remap; got {:?}",
-        err.counts
-    );
-    assert_eq!(
-        err.counts.reversed_edges, 0,
-        "an identity remap introduces no duplicate-direction edges, only \
-             missing reverses; got {:?}",
-        err.counts
-    );
-}
-
-/// Release-mode characterization of `check_mesh_contract_welded`'s
-/// defensive length-mismatch fallback: a caller-supplied remap whose
-/// length differs from `self.vertices.len() / 3` must not panic, and
-/// must fall back to the exact verdict an internal reweld
-/// (`check_mesh_contract`) would produce — the release-build guarantee
-/// documented on `check_mesh_contract_welded`.
-///
-/// Exercises both an `Ok` fixture (`per_face_block_tetra_mesh` — closed
-/// only on the welded quotient, so the fallback must actually recompute
-/// the weld rather than e.g. defaulting to `Ok`) and an `Err` fixture
-/// (a single open triangle, `MeshInvariant::Closed`), each with both a
-/// too-short and a too-long bogus remap.
-///
-/// `#[cfg(not(debug_assertions))]`: in debug/test builds the length
-/// `debug_assert_eq!` inside `check_mesh_contract_welded` fires first — loudly, as
-/// intended, to catch this same caller bug during development — before
-/// the fallback branch's own logic ever runs, so the fallback path is
-/// only observable (and only needs to be exercised) in release builds.
-///
-/// Same release-gate coverage note as
-/// `check_mesh_contract_welded_consumes_threaded_remap` above: skipped
-/// under a task's own `DF_VERIFY_ROLE=task` (`profile=debug`)
-/// fast-feedback verify, but exercised — and gating — at
-/// `DF_VERIFY_ROLE=merge` (`scripts/land.sh` / the orchestrator merge
-/// queue), which `scripts/verify.sh` defaults to `profile=both`, before
-/// landing on `main`.
-#[cfg(not(debug_assertions))]
-#[test]
-fn check_mesh_contract_welded_falls_back_on_length_mismatch() {
-    fn assert_fallback_matches(mesh: &Mesh, bogus_remap: &[u32]) {
-        // `WeldRemap`'s field is private (accessible from this
-        // descendant test module, not `pub(crate)`-restricted for
-        // external callers) — see
-        // `check_mesh_contract_welded_consumes_threaded_remap`'s doc
-        // for why constructing one directly here is expected and
-        // doesn't defeat the sealing.
-        assert_verdicts_equivalent(
-            mesh.check_mesh_contract_welded(0.0, &WeldRemap(bogus_remap.to_vec())),
-            mesh.check_mesh_contract(0.0),
-            "check_mesh_contract_welded with a length-mismatched remap \
-                 (release fallback) and check_mesh_contract",
-        );
-    }
-
-    let closed_mesh = per_face_block_tetra_mesh();
-    assert_fallback_matches(&closed_mesh, &[0_u32; 1]); // too short
-    assert_fallback_matches(&closed_mesh, &[0_u32; 100]); // too long
-
-    let open_mesh = open_triangle_mesh();
-    assert_fallback_matches(&open_mesh, &[0_u32; 1]); // too short
-    assert_fallback_matches(&open_mesh, &[0_u32; 100]); // too long
-}
-
 // --- MeshContractMode env-knob parser (task #5105 δ, INV-GEO-1) ---
 
 /// Exhaustive string→mode cases for the pure `from_env_value` parser.
@@ -933,6 +709,34 @@ fn witness_weld_equals_weld_positions() {
         assert_eq!(witness.weldedness(), weldedness, "{label}");
         assert_eq!(witness.tol(), tol, "{label}");
     }
+}
+
+/// Bounds the mint's weld from the OPEN side, as `witness_weld_equals_weld_positions`
+/// bounds it from the closed side: a per-face-block (unwelded) tetra with one
+/// face dropped still welds to a 4-corner quotient, but that quotient is open
+/// where the dropped face closed it. An over-collapsing weld would close it
+/// and mint. Removing a whole face only removes edges, so no winding conflict
+/// appears. (Moved from reify-kernel-manifold's inline tests when Manifold
+/// stopped re-validating its input, kernel-interface ζ₂.)
+#[test]
+fn into_validated_reports_closed_on_the_welded_quotient_of_an_open_unwelded_solid() {
+    let mut mesh = per_face_block_tetra_mesh();
+    mesh.indices.truncate(mesh.indices.len() - 3);
+
+    let (_, violation) = *mesh
+        .into_validated(0.0, MeshContractMode::Enforce)
+        .expect_err("an unwelded tetra missing one face must not mint under Enforce");
+    assert_eq!(violation.invariant, MeshInvariant::Closed);
+    assert!(
+        violation.counts.open_edges > 0,
+        "the dropped face's boundary edges lack a reverse on the welded quotient; got {:?}",
+        violation.counts
+    );
+    assert_eq!(
+        violation.counts.reversed_edges, 0,
+        "removing a whole face introduces no winding conflict; got {:?}",
+        violation.counts
+    );
 }
 
 /// The two contract entry points agree: minting under `Enforce` refuses

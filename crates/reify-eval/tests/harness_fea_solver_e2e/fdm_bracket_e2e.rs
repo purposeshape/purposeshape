@@ -114,7 +114,7 @@ fn as_printed_deflects_more_than_homogeneous() {
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read examples/fdm_bracket.ri: {e}"));
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(&source);
 
     // (a) zero Error-severity diagnostics
     let errors: Vec<_> = compiled
@@ -260,7 +260,7 @@ fn ri_scalar_deflection_values_and_constraint() {
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read examples/fdm_bracket.ri: {e}"));
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Zero Error diagnostics
     let errors: Vec<_> = compiled
@@ -346,7 +346,7 @@ fn fdm_bracket_golden() {
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read examples/fdm_bracket.ri: {e}"));
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(&source);
 
     {
         let errors: Vec<_> = compiled

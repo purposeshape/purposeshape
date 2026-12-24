@@ -26,7 +26,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Inline source: a Rigid conformer that OMITS moment_of_inertia entirely.
 /// After task 4229, the trait auto-derives it from `geometry` + `material.density`.
@@ -54,7 +54,7 @@ structure def AutoMoiPost : Rigid {
 #[test]
 fn rigid_moment_of_inertia_auto_derives_from_geometry() {
     // ─── compile-time assertion (unconditional, OCCT-independent) ──────────────
-    let compiled = parse_and_compile_with_stdlib(AUTO_MOI_POST_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(AUTO_MOI_POST_SRC);
     assert!(
         errors_only(&compiled).is_empty(),
         "task-4229: AutoMoiPost (omitting moment_of_inertia) should compile with no \

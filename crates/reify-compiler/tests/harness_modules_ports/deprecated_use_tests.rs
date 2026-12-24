@@ -4,7 +4,7 @@
 //! is referenced at a use-site (not at its definition site).
 
 use reify_ir::CompiledExprKind;
-use reify_test_support::{compile_source, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, errors_only, warnings_only};
 
 /// Helper: filter warnings whose message contains the given substring.
 fn deprecation_warnings<'a>(
@@ -29,7 +29,7 @@ fn deprecated_structure_used_as_sub_emits_warning() {
             sub b = OldBolt()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -92,7 +92,7 @@ fn deprecated_structure_with_no_message_sub_emits_generic_warning() {
             sub p = OldPart()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -126,7 +126,7 @@ fn deprecated_function_called_emits_warning() {
             let y = old_calc(x)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -161,7 +161,7 @@ fn deprecated_function_called_via_default_padding_emits_warning() {
             let y = old_calc()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -209,11 +209,11 @@ fn deprecated_function_called_via_default_padding_emits_warning() {
         .expect("let 'y' should have a compiled expression");
     match &y_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
             assert_eq!(
-                function_name, "old_calc",
+                function_name.name(), "old_calc",
                 "compiled call should target old_calc"
             );
             assert_eq!(
@@ -275,7 +275,7 @@ fn deprecated_trait_used_as_trait_bound_emits_warning() {
 
         structure S : OldTrait { param w : Real = 1.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -306,7 +306,7 @@ fn deprecated_trait_used_as_refinement_emits_warning() {
 
         trait Derived : Base { param y : Real }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -328,7 +328,7 @@ fn deprecated_trait_used_as_refinement_warning_points_at_refinement() {
     // Same fixture as deprecated_trait_used_as_refinement_emits_warning above.
     let source =
         "@deprecated\ntrait Base { param x : Real }\n\ntrait Derived : Base { param y : Real }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -372,7 +372,7 @@ fn deprecated_structure_used_as_purpose_param_emits_warning() {
             constraint 1 > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -404,7 +404,7 @@ fn deprecated_occurrence_used_as_purpose_param_emits_warning() {
             constraint 1 > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -433,7 +433,7 @@ fn defining_deprecated_entity_without_using_produces_no_use_warning() {
         @deprecated("Old")
         structure OldBolt { param d : Real = 1.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -458,7 +458,7 @@ fn multiple_uses_of_deprecated_structure_produce_multiple_warnings() {
         structure Assembly1 { sub b1 = OldBolt() }
         structure Assembly2 { sub b2 = OldBolt() }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -485,7 +485,7 @@ fn deprecated_no_args_produces_warning_without_trailing_colon() {
             let y = old_fn(x)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -515,7 +515,7 @@ fn deprecated_no_args_produces_warning_without_trailing_colon() {
 fn annotation_compile_tests_no_regression() {
     // Ensure that compiling a @deprecated annotation on a struct without using it
     // does NOT produce a use-site warning (regression guard for annotation_compile_tests).
-    let module = compile_source(r#"@deprecated("old") structure S { param x : Real }"#);
+    let module = bootstrap_compile_source(r#"@deprecated("old") structure S { param x : Real }"#);
     let errors: Vec<_> = errors_only(&module);
     assert!(errors.is_empty(), "errors: {:?}", errors);
 
@@ -533,7 +533,7 @@ fn annotation_compile_tests_no_regression() {
 #[test]
 fn deprecated_fn_and_trait_definition_alone_produce_no_warning() {
     // deprecated fn — no call-site
-    let module = compile_source(r#"@deprecated("old") fn only_fn(x: Real) -> Real { x }"#);
+    let module = bootstrap_compile_source(r#"@deprecated("old") fn only_fn(x: Real) -> Real { x }"#);
     assert!(
         errors_only(&module).is_empty(),
         "fn: errors: {:?}",
@@ -546,7 +546,7 @@ fn deprecated_fn_and_trait_definition_alone_produce_no_warning() {
     );
 
     // deprecated trait — no implementor
-    let module = compile_source(r#"@deprecated("old") trait OnlyTrait { param w : Real }"#);
+    let module = bootstrap_compile_source(r#"@deprecated("old") trait OnlyTrait { param w : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "trait: errors: {:?}",
@@ -571,7 +571,7 @@ fn deprecation_warning_message_format_contract() {
             sub b = OldBolt()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -602,7 +602,7 @@ fn deprecated_trait_multi_refinement_each_warning_points_at_own_identifier() {
     // the old `trait_decl.span` behaviour would pass the single-refinement test
     // but would produce identical (wrong) spans here.
     let source = "@deprecated\ntrait B { param x : Real }\n@deprecated\ntrait C { param y : Real }\ntrait D : B + C { param z : Real }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",

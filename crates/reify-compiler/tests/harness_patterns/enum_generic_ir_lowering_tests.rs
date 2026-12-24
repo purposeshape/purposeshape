@@ -176,19 +176,20 @@ fn inv1_type_param_names_coincide_with_payload_type_param_names() {
 }
 
 /// Bounds and default on a generic enum's type param survive the lowering
-/// path through `convert_type_params` into `EnumDef.type_params`.
+/// path into `EnumDef.type_params`.
 ///
-/// Tests that `convert_type_params` preserves not just the name but also
+/// Tests that the lowering (`lower_type_params`, for a head with a default)
+/// preserves not just the name but also
 /// the declared `bounds` (`Vec<TraitBound>`) and optional `default` (`Type`)
 /// for enums, matching the behaviour already exercised for structures/traits/fns
 /// (INV-1: same converter, same full output).
 ///
 /// Uses `T: Tagged = Int`: the bound name "Tagged" should survive in
 /// `bounds[0].trait_ref.name`; the default `Int` should resolve to
-/// `Type::Int` via `resolve_type_name`.
+/// `Type::Int`.
 ///
-/// GREEN from step-4 (convert_type_params is the shared converter for all
-/// declaration kinds and already handles bounds + Named-type defaults).
+/// GREEN from step-4 (one lowering serves all declaration kinds and handles
+/// bounds + Named-type defaults).
 #[test]
 fn generic_enum_type_param_bounds_and_default_survive_lowering() {
     // A user-defined trait used as a bound, plus a defaulted type param.

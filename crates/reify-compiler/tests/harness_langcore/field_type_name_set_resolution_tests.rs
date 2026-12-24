@@ -12,7 +12,7 @@
 
 use reify_compiler::{CompiledField, CompiledModule};
 use reify_core::{Diagnostic, Severity, Type};
-use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only};
 
 const LOCAL_DECLS: &str = "structure def Zq6501Str { param a : Real = 1.0 }\ntrait Zq6501Tr {}\n";
 const FIELD: &str = "zq6501_f";
@@ -130,7 +130,7 @@ fn assert_declared_names_resolve(compile: fn(&str) -> CompiledModule, decls: &st
 #[test]
 fn local_declared_names_resolve_without_coercion() {
     assert_declared_names_resolve(
-        compile_source,
+        bootstrap_compile_source,
         LOCAL_DECLS,
         &[
             (Position::Domain, "Zq6501Str", Type::StructureRef),
@@ -144,7 +144,7 @@ fn local_declared_names_resolve_without_coercion() {
 #[test]
 fn prelude_declared_names_resolve_without_coercion() {
     assert_declared_names_resolve(
-        compile_source_with_stdlib,
+        bootstrap_compile_source_with_stdlib,
         "",
         &[
             (Position::Domain, "ConstitutiveLaw", Type::TraitObject),
@@ -156,7 +156,7 @@ fn prelude_declared_names_resolve_without_coercion() {
 #[test]
 fn undeclared_name_still_coerces_to_structure_ref_with_warning() {
     // Green before and after the fix: proves the span predicate sees the warning.
-    let (module, span) = compile_field_def(compile_source, "", Position::Domain, "Point3");
+    let (module, span) = compile_field_def(bootstrap_compile_source, "", Position::Domain, "Point3");
     assert_eq!(
         field(&module).domain_type,
         Type::StructureRef("Point3".into())

@@ -14,14 +14,14 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, FeatureId, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Compile `source` (asserting no error-severity diagnostics), then — if OCCT
 /// is available — build it through a real-OCCT `Engine` and return the
 /// `BuildResult`. Returns `None` when OCCT is unavailable, signalling the
 /// caller to skip the numeric assertions.
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -88,7 +88,7 @@ structure def FeatureInline {
 /// task 4830 design decision on the let-bound RED-test choice).
 #[test]
 fn feature_inline_typechecks_as_feature() {
-    let compiled = parse_and_compile_with_stdlib(FEATURE_INLINE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(FEATURE_INLINE_SOURCE);
     assert!(
         errors_only(&compiled).is_empty(),
         "inline feature(box(...)) must typecheck with no error-severity \

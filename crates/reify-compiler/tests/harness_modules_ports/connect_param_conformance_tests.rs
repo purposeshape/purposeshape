@@ -17,7 +17,7 @@ use reify_compiler::CompiledModule;
 use reify_core::diagnostics::DiagnosticCode;
 use reify_core::{Diagnostic, Severity, Type};
 use reify_test_support::{
-    compile_source, compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
+    bootstrap_compile_source, bootstrap_compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
     is_ctor_conformance_code,
 };
 
@@ -116,7 +116,7 @@ fn byte_offset(source: &str, needle: &str) -> u32 {
 #[test]
 fn connector_block_unknown_param_is_ctor_unknown_field() {
     let source = bolt_block_source("grde = 10.9");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let diag = assert_single_error_naming(
         &module,
@@ -141,7 +141,7 @@ fn connector_block_unknown_param_is_ctor_unknown_field() {
 /// a bare field and for an `Option` field given `some(..)`.
 #[test]
 fn connector_block_wrong_dimension_is_arg_type_mismatch() {
-    let bare = compile_source(&bolt_block_source("length = 5kg"));
+    let bare = bootstrap_compile_source(&bolt_block_source("length = 5kg"));
     assert_single_error_naming(
         &bare,
         DiagnosticCode::ArgTypeMismatch,
@@ -149,7 +149,7 @@ fn connector_block_wrong_dimension_is_arg_type_mismatch() {
         "Mass given for a Length field",
     );
 
-    let wrapped = compile_source(&bolt_block_source("limit = some(5kg)"));
+    let wrapped = bootstrap_compile_source(&bolt_block_source("limit = some(5kg)"));
     assert_single_error_naming(
         &wrapped,
         DiagnosticCode::ArgTypeMismatch,
@@ -166,7 +166,7 @@ fn forward_declared_connector_type_is_checked() {
         "{TRAIT_T}{}{BOLT}",
         s_connecting("Bolt", "grde = 10.9, length = 5kg")
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let all = ctor_conformance_diags(&module);
     assert_eq!(
@@ -204,7 +204,7 @@ structure def Rubber { param shore : Real = 60 }
 structure def Mount { param law : Law = undef }
 ";
 
-    let rejected = compile_source(&format!(
+    let rejected = bootstrap_compile_source(&format!(
         "{TRAIT_T}{mount}{}",
         s_connecting("Mount", "law = Rubber()")
     ));
@@ -220,7 +220,7 @@ structure def Mount { param law : Law = undef }
         "the diagnostic must name field 'law': {diag:?}"
     );
 
-    let accepted = compile_source(&format!(
+    let accepted = bootstrap_compile_source(&format!(
         "{TRAIT_T}{mount}{}",
         s_connecting("Mount", "law = Linear()")
     ));
@@ -263,7 +263,7 @@ structure def Clamp {{
 }}
 "
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "expected no errors, got: {errs:#?}");
@@ -295,7 +295,7 @@ structure def Clamp {{
 /// exactly once, and gets no ctor-conformance diagnostic on top.
 #[test]
 fn auto_connector_param_with_unknown_name_keeps_its_own_diagnostic() {
-    let module = compile_source(&bolt_block_source("bogus = auto"));
+    let module = bootstrap_compile_source(&bolt_block_source("bogus = auto"));
 
     let auto_errors: Vec<_> = module
         .diagnostics
@@ -352,7 +352,7 @@ fn forall_connectors(module: &CompiledModule) -> Vec<&reify_compiler::SubCompone
 #[test]
 fn forall_connector_block_reports_each_distinct_diagnostic_once() {
     // (a) An element-independent entry.
-    let unknown = compile_source(&forall_bolt_source("grde = 10.9"));
+    let unknown = bootstrap_compile_source(&forall_bolt_source("grde = 10.9"));
     assert_eq!(
         forall_connectors(&unknown).len(),
         2,
@@ -367,7 +367,7 @@ fn forall_connector_block_reports_each_distinct_diagnostic_once() {
 
     // (b) An element-dependent entry: each element's copy is a different
     // expression with the same rendering.
-    let mismatch = compile_source(&forall_bolt_source("grade = v.mass"));
+    let mismatch = bootstrap_compile_source(&forall_bolt_source("grade = v.mass"));
     let connectors = forall_connectors(&mismatch);
     assert_eq!(
         connectors.len(),
@@ -411,7 +411,7 @@ fn distinct_connect_statements_with_the_same_bad_entry_each_report() {
 }}
 "
     );
-    let plain = compile_source(&plain_source);
+    let plain = bootstrap_compile_source(&plain_source);
     let mismatches = ctor_conformance_diags_with_code(&plain, DiagnosticCode::ArgTypeMismatch);
     let mut label_starts: Vec<u32> = mismatches
         .iter()
@@ -434,7 +434,7 @@ fn distinct_connect_statements_with_the_same_bad_entry_each_report() {
     );
 
     // (b) Two `forall` declarations over the same collection.
-    let forall = compile_source(&format!(
+    let forall = bootstrap_compile_source(&format!(
         "{TRAIT_T}{BOLT}structure def Vent {{
     port inlet : out T {{ param d : Length = 5mm }}
 }}
@@ -466,7 +466,7 @@ structure def S {{
 /// connector-block entries are still checked, once, at capture.
 #[test]
 fn deferred_count_forall_connector_block_is_checked() {
-    let module = compile_source(&format!(
+    let module = bootstrap_compile_source(&format!(
         "{TRAIT_T}{BOLT}structure def Vent {{
     port inlet : out T {{ param d : Length = 5mm }}
 }}
@@ -551,7 +551,7 @@ fn ctor_errors_naming<'m>(module: &'m CompiledModule, arg: &str) -> Vec<&'m Diag
 fn prismatic_connector_block_reproduces_task_8125() {
     // (a) A misspelled compliance field.
     let misspelled =
-        compile_source_with_stdlib(&prismatic_source("radial_stifness = some(100N/m)"));
+        bootstrap_compile_source_with_stdlib(&prismatic_source("radial_stifness = some(100N/m)"));
     let unknown = ctor_errors_naming(&misspelled, "radial_stifness");
     assert_eq!(unknown.len(), 1, "{:#?}", misspelled.diagnostics);
     assert_eq!(
@@ -572,7 +572,7 @@ fn prismatic_connector_block_reproduces_task_8125() {
     );
 
     // (b) A rotational stiffness given for a translational spring rate.
-    let wrong_dim = compile_source_with_stdlib(&prismatic_source("spring_rate = some(1N*m/rad^2)"));
+    let wrong_dim = bootstrap_compile_source_with_stdlib(&prismatic_source("spring_rate = some(1N*m/rad^2)"));
     let mismatch = ctor_errors_naming(&wrong_dim, "spring_rate");
     assert_eq!(mismatch.len(), 1, "{:#?}", wrong_dim.diagnostics);
     assert_eq!(
@@ -583,7 +583,7 @@ fn prismatic_connector_block_reproduces_task_8125() {
     );
 
     // (c) Guard: the correctly spelled, correctly dimensioned fields pass.
-    let well_formed = compile_source_with_stdlib(&prismatic_source(
+    let well_formed = bootstrap_compile_source_with_stdlib(&prismatic_source(
         "radial_stiffness = some(100N/m), tilt_stiffness = some(5000N*m/rad^2)",
     ));
     let errs = errors_only(&well_formed);

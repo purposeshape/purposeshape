@@ -446,7 +446,7 @@ pub(crate) fn assert_bt8_fixture_still_diverges() {
         BT8_CONSTANT_CONSTRAINT_SRC,
         ModulePath::single("test"),
     );
-    // Real-checker call shape matches `reify-cli`'s `parse_and_compile`
+    // Real-checker call shape matches `reify-cli`'s `bootstrap_parse_and_compile`
     // verbatim (`crates/reify-cli/src/main.rs:200`).
     let stub = reify_compiler::compile_with_stdlib(&parsed);
     let real = reify_compiler::compile_with_stdlib_checked(&parsed, &SimpleConstraintChecker);

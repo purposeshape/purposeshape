@@ -19,6 +19,7 @@ use reify_eval::UnrepresentableCell;
 use tower_lsp::lsp_types;
 
 use crate::analysis::Analysis;
+use crate::lsp_diagnostic::{LspDiagnosticCode, lsp_diagnostic};
 
 /// Fingerprint of the last skip reported to the server log.
 ///
@@ -75,25 +76,18 @@ impl SkippedEval {
     /// compiler accepted, and the LSP is reporting its own reduced service
     /// rather than a defect in the source.
     pub(crate) fn diagnostic(&self) -> lsp_types::Diagnostic {
-        lsp_types::Diagnostic {
-            range: lsp_types::Range {
-                start: lsp_types::Position::new(0, 0),
-                end: lsp_types::Position::new(0, 0),
-            },
-            severity: Some(lsp_types::DiagnosticSeverity::WARNING),
-            code: Some(lsp_types::NumberOrString::String(
-                "EvalSkippedUnrepresentableCell".to_string(),
-            )),
-            message: format!(
+        lsp_diagnostic(
+            lsp_types::DiagnosticSeverity::WARNING,
+            Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell),
+            lsp_types::Range::default(),
+            format!(
                 "constraint checking and computed values are unavailable for this \
                  file: {} — that type has no runtime value (typically an unresolved \
                  generic type parameter), so evaluation was skipped rather than fed \
                  a graph it cannot evaluate (task #6851)",
                 self.cell_description()
             ),
-            source: Some("reify".to_string()),
-            ..Default::default()
-        }
+        )
     }
 
     /// The SERVER-LOG half: one line per distinct (document content,

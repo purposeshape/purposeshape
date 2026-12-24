@@ -59,7 +59,7 @@
 //! green `reify check` as evidence that a design has no dimensionless sub-pose.
 
 use reify_core::Severity;
-use reify_test_support::{compile_source_with_stdlib, make_engine_with_mock_kernel};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_engine_with_mock_kernel};
 
 /// The headline repro: one correctly mm-posed sub beside one dimensionless sub.
 const MIXED_POSE_SRC: &str = r#"
@@ -78,7 +78,7 @@ structure Asm {
 /// report, and this task fixes the build-time drop without waiting on the
 /// registry-τ migration that would reject it at compile time.
 fn compile_clean(source: &str) -> reify_compiler::CompiledModule {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

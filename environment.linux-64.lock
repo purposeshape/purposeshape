@@ -1,7 +1,9 @@
 # The exact /opt/reify-deps environment every reify host builds and verifies
 # against: scripts/setup-dev.sh creates the env from this file, not from a fresh
 # solve of environment.yml, so a host set up today links the same gmsh, openvdb,
-# TBB and boost builds as one set up months ago.
+# OCCT, TBB and boost builds as one set up months ago. OCCT is the one
+# reify-kernel-occt links since task #8269; its version here is held equal to
+# environment.yml's occt= by tests/infra/test_occt_deps_preflight.sh.
 #
 # Exported from the workstation's env (solved 2026-05-07) on 2026-12-07.
 # To move to newer builds, deliberately, as with rust-toolchain.toml:

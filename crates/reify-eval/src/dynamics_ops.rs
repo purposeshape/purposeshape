@@ -726,7 +726,7 @@ mod tests {
     fn body_mass_props_declaration_partitions_and_its_core_writes_exactly_the_declared_fields() {
         let decl = super::BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS;
         crate::compute_targets::test_support::assert_declarations_partition(&[decl]);
-        let engine = reify_test_support::make_engine();
+        let engine = reify_test_support::bootstrap_make_engine();
         let mut diags = Vec::new();
         let result = eval_body_mass_props_core(
             &body(Some(1000.0)),

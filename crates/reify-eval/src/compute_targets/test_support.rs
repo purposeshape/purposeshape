@@ -16,7 +16,7 @@ pub(crate) fn assert_declarations_hold(decls: &[FieldDispositionDeclaration]) {
 /// Asserts the populated, degraded and allowlisted sets of each of `decls`
 /// partition the fields its structure declares in the prelude's registry.
 pub(crate) fn assert_declarations_partition(decls: &[FieldDispositionDeclaration]) {
-    let prelude = reify_test_support::make_engine();
+    let prelude = reify_test_support::bootstrap_make_engine();
     for decl in decls {
         assert_eq!(
             disposition_partition(prelude.structure_registry(), decl),
@@ -60,7 +60,7 @@ mod tests {
     /// value cells to `Param`, and this pins them to one truth.
     #[test]
     fn prelude_declared_fields_equal_the_registry_field_layout_for_every_prelude_structure() {
-        let engine = reify_test_support::make_engine();
+        let engine = reify_test_support::bootstrap_make_engine();
         let registry = engine.structure_registry();
         assert!(
             !registry.is_empty(),

@@ -13,7 +13,7 @@ use reify_compiler::{
 };
 use reify_core::{ContentHash, DiagnosticCode, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, ResolvedFunction};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// Sized by the derived variant count, so a new `SweepKind` fails to compile
 /// until it is listed here.
@@ -103,7 +103,7 @@ fn sweep_op(kind: SweepKind, profiles: Vec<GeomRef>) -> CompiledGeometryOp {
 
 /// Number of `code` diagnostics `source` compiles to.
 fn diagnostic_count(source: &str, code: DiagnosticCode) -> usize {
-    compile_source_with_stdlib(source)
+    bootstrap_compile_source_with_stdlib(source)
         .diagnostics
         .iter()
         .filter(|d| d.code == Some(code))
@@ -367,7 +367,7 @@ fn by_name_and_op_array_sweep_inference_agree_per_kind() {
 /// `let_bound_curve_profile_sweep_infers_surface_through_the_sibling_chase`.
 #[test]
 fn let_bound_sweep_of_a_curve_profile_realization_infers_surface() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         "structure def Top {\n\
          let b = sweep(line_segment(0mm, 0mm, 0mm, 20mm, 0mm, 0mm), \
          line_segment(0mm, 0mm, 0mm, 0mm, 0mm, 200mm))\n\
@@ -393,7 +393,7 @@ fn let_bound_sweep_of_a_curve_profile_realization_infers_surface() {
 /// the un-capped shell OCCT builds.
 #[test]
 fn let_bound_curve_profile_sweep_infers_surface_through_the_sibling_chase() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         "structure def Top {\n\
          let p = line_segment(0mm, 0mm, 0mm, 20mm, 0mm, 0mm)\n\
          let b = sweep(p, line_segment(0mm, 0mm, 0mm, 0mm, 0mm, 200mm))\n\
@@ -434,7 +434,7 @@ fn let_bound_profile_of_extrude_infinite_at_bounded_param_is_still_unbounded() {
         1
     );
 
-    let finite_control = compile_source_with_stdlib(&trait_slot_source(
+    let finite_control = bootstrap_compile_source_with_stdlib(&trait_slot_source(
         "Bounded",
         "let c = circle(5mm)\nlet e = extrude(c, 10mm)",
         "e",

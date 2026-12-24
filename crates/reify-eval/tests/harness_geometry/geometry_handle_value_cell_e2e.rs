@@ -13,7 +13,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::identity::RealizationNodeId;
 use reify_core::identity::ValueCellId;
 use reify_ir::{ExportFormat, GeometryHandleId, Value};
-use reify_test_support::{MockGeometryKernel, compile_source};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 /// After `Engine::build`, the value cell `ValueCellId::new("Widget", "body")`
 /// must be `Value::GeometryHandle` with:
@@ -29,7 +29,7 @@ fn solid_param_evaluates_to_geometry_handle() {
     let source = r#"structure def Widget {
     param body : Solid = box(10mm, 20mm, 30mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics

@@ -12,6 +12,7 @@ mod constraint_inst_tests;
 mod display_annotation_tests;
 mod display_style_appearance_tests;
 mod feature_datum_axis_example_tests;
+mod forall_block_over_set_tests;
 mod forall_connect_deferred_check_tests;
 mod forall_statement_lower_tests;
 mod forall_statement_stub_tests;

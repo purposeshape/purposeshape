@@ -17,7 +17,7 @@
 use reify_core::{Severity, ValueCellId};
 use reify_eval::CheckResult;
 use reify_ir::{Satisfaction, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Which loads the beam's solve carries.
 #[derive(Clone, Copy)]
@@ -131,7 +131,7 @@ fn instance_scope_fea_cells_equal_template_solved_values() {
 /// result so a caller can add fixture-specific cross-scope assertions without
 /// re-running the solve.
 fn assert_instance_fea_cells_equal_template(source: &str) -> CheckResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -345,7 +345,7 @@ fn solver_visible_instance_scope_fea_cell_is_not_clobbered() {
 /// numerically — that is a Nelder-Mead `DimensionalSolver` output, and
 /// determinacy plus `Satisfied` is the robust signal.
 fn assert_solver_visible_instance_fea_cell_survives(source: &str) -> CheckResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // Same checker and same compute-fn registration as `make_simple_engine()`;
     // the ONLY difference is the `Solve` posture, without which the `auto`

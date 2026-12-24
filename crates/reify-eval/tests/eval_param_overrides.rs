@@ -12,7 +12,7 @@ use reify_eval::cache::{CachedResult, NodeId};
 use reify_eval::journal::EventKind;
 use reify_ir::{DeterminacyState, Value};
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 /// Build an Engine with an empty prelude for self-contained param-override tests.
 /// Uses `Engine::with_prelude(…, &[])` so the tests do not depend on stdlib state.
@@ -24,7 +24,7 @@ fn fresh_engine() -> Engine {
 /// shared test-support helper.  Exposed at the module level so subsequent
 /// test steps can reuse it without retyping the import chain.
 fn compile_source(source: &str) -> CompiledModule {
-    parse_and_compile(source)
+    bootstrap_parse_and_compile(source)
 }
 
 /// Build a `Value::Scalar` with LENGTH dimension (metres), mirroring the

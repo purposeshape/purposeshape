@@ -12,11 +12,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reify_core::DiagnosticCode;
-use reify_test_support::strict_compile::compile_entry_source;
+use reify_test_support::examples_corpus::tracked_ri_paths;
+use reify_test_support::strict_compile::bootstrap_compile_entry_source;
 use reify_test_support::workspace_root::workspace_root;
 
 use crate::compiles::{STACK_BYTES, panic_message};
-use crate::tracked::{in_corpus, tracked_ri_paths};
+use crate::tracked::in_corpus;
 
 /// The codes only the second output reports.
 const SECOND_OUTPUT_ONLY: [DiagnosticCode; 2] = [
@@ -116,7 +117,7 @@ fn compile_one(root: &Path, path: &str) -> Outcome {
         Err(e) => return Outcome::Failed(format!("cannot read {}: {e}", file.display())),
     };
     let compiled = catch_unwind(AssertUnwindSafe(|| {
-        compile_entry_source(&file, &text).map(|program| {
+        bootstrap_compile_entry_source(&file, &text).map(|program| {
             program
                 .entry()
                 .diagnostics

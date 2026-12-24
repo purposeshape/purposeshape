@@ -19,7 +19,7 @@ use reify_core::Severity;
 use reify_eval::{BuildScheduler, Engine, SolverPosture};
 use reify_ir::{ExportFormat, GeometryKernel, GeometryOp, GeometryQuery, Value};
 use reify_test_support::kernel_doubles::ObservingKernel;
-use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib, errors_only};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source_with_stdlib, errors_only};
 
 const Z_TOLERANCE_M: f64 = 1e-12;
 
@@ -45,7 +45,7 @@ fn volume_recording(
 }
 
 fn build(source: &str, kernel: Box<dyn GeometryKernel>) -> Vec<String> {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),

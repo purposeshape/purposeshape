@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::content::Content;
 use crate::declaration::{Binding, Declaration};
+use crate::failure::Failure;
 use crate::index::{Declared, Entry, Index};
 use crate::input::{Input, InputKey};
 use crate::kinds::Kinds;
@@ -127,7 +128,11 @@ pub(crate) fn recorded(parent: PathId, step: &Step, answer: &Entry) -> Option<De
 /// declared it: the declaration its kind gives for that step; absent where
 /// it gives none, where the node is absent, or where its value is not of
 /// its kind's `Out`, as only a supposed value can be; the node's failure
-/// where it failed (design decision).
+/// where it failed (design decision). Where the kind's `declares` panics,
+/// the failure that names the panic (`Failure::FunctionPanicked`), as a
+/// failure the path is given in the snapshot's index only, just as it is
+/// given its parent's failure (contract 9; Leo's ruling of 2026-12-20,
+/// esc-12076-3).
 pub(crate) fn declaration_of(step: &Step, entry: &Entry, kinds: &Kinds) -> Outcome<Declaration> {
     match (&entry.outcome, &entry.declaration) {
         (Outcome::Failure(failure), _) => Outcome::Failure(failure.clone()),
@@ -138,8 +143,10 @@ pub(crate) fn declaration_of(step: &Step, entry: &Entry, kinds: &Kinds) -> Outco
             if !kind.is_out(&**value) {
                 return Outcome::Absent;
             }
-            kind.declares(&**value, step)
-                .map_or(Outcome::Absent, Outcome::of)
+            match kind.declares(&**value, step) {
+                Ok(declared) => declared.map_or(Outcome::Absent, Outcome::of),
+                Err(panicked) => Outcome::Failure(Failure::from(panicked)),
+            }
         }
         (Outcome::Value(_), None) => {
             unreachable!(

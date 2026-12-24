@@ -7,12 +7,12 @@
 //!   ctor arg acquires a `StructureRef` result_type via the entity-scope template
 //!   registry (required for the conformance walk; see that file's module doc).
 //!
-//! ## Why `compile_source_with_stdlib`
+//! ## Why `bootstrap_compile_source_with_stdlib`
 //!
 //! All fixtures reference stdlib symbols — `Steel_AISI_1045`, `PointLoad`,
 //! `FixedSupport`, `ElasticOptions`, `solve_elastic_static`, `solve_buckling`,
 //! `BucklingOptions` — so a full stdlib prelude is required.
-//! `compile_source_with_stdlib` also transitively calls `load_stdlib()`, which
+//! `bootstrap_compile_source_with_stdlib` also transitively calls `load_stdlib()`, which
 //! panics on any stdlib Error-severity diagnostic; the step-2 relocate therefore
 //! gets a built-in stdlib-compiles safety net for free.
 //!
@@ -51,7 +51,7 @@
 //!     for `material : ConstitutiveLaw`.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// (a) POSITIVE — RED until step-2.
 ///
@@ -81,7 +81,7 @@ structure SmokeDirect {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -141,7 +141,7 @@ structure BucklingPreserve {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -182,7 +182,7 @@ structure NonConforming {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -241,7 +241,7 @@ structure StructRefNonConforming {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics
@@ -314,7 +314,7 @@ structure DirectConformer {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let conformance_errors: Vec<_> = module
         .diagnostics

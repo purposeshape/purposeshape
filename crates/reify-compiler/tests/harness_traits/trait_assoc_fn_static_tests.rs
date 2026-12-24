@@ -15,7 +15,7 @@
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 use reify_test_support::{
-    compile_source, compile_source_named, compile_source_with_prelude, compile_source_with_stdlib,
+    bootstrap_compile_source, bootstrap_compile_source_named, bootstrap_compile_source_with_prelude, bootstrap_compile_source_with_stdlib,
     errors_only, get_function_in, get_let_expr_in, warnings_only,
 };
 
@@ -36,7 +36,7 @@ trait Defaultable {
     fn make_default() -> Real { 1.0 }
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // Must be diagnostic-clean.
     let errors: Vec<_> = compiled
@@ -76,7 +76,7 @@ trait Bad {
     fn make_bad() -> Real { diameter }
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors = errors_only(&compiled);
 
     assert!(
@@ -119,7 +119,7 @@ pub structure def Spacer {
     let gap : Real = Defaultable::make_default()
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -143,9 +143,9 @@ pub structure def Spacer {
         .as_ref()
         .expect("gap cell has no expression");
     match &expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "Defaultable::make_default",
+                function_name.name(), "Defaultable::make_default",
                 "expected 'Defaultable::make_default', got '{function_name}'"
             );
         }
@@ -164,7 +164,7 @@ pub structure def Spacer {
 #[test]
 fn unknown_trait_static_call_emits_unknown_fn_diagnostic() {
     let source = r#"pub structure def A { let s : Real = C::make() }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors = errors_only(&compiled);
 
     assert_eq!(
@@ -206,7 +206,7 @@ pub structure def Spacer {
     let gap : Length = Defaultable::make_default()
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -233,7 +233,7 @@ pub structure def Box {
     let s : Real = Shape::area()
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors = errors_only(&compiled);
 
     assert_eq!(
@@ -272,7 +272,7 @@ pub structure def Box {
     let s : Real = Known::nonexistent()
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors = errors_only(&compiled);
 
     assert_eq!(
@@ -313,7 +313,7 @@ pub structure def Box {
     let s : Real = Factory::make_item()
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // Must compile with no errors.
     let errors = errors_only(&compiled);
@@ -361,7 +361,7 @@ pub structure def Box {
     let s : Real = Factory::make_old()
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // Must compile with no errors.
     let errors = errors_only(&compiled);
@@ -405,7 +405,7 @@ trait LegacyApi {
     fn old_op() -> Real
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // The @deprecated annotation on a fn signature must not produce any errors.
     let errors = errors_only(&compiled);
@@ -447,7 +447,7 @@ structure def Assembly {
     let bad = Mk::only_len(30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     for (member, expected) in [("a", Type::length()), ("b", Type::angle())] {
         let expr = get_let_expr_in(&module, "Assembly", member);
@@ -491,8 +491,8 @@ structure def Assembly {
 
 fn assert_calls_user_fn(expr: &CompiledExpr, expected: &str) {
     match &expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
-            assert_eq!(function_name, expected)
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
+            assert_eq!(function_name.name(), expected)
         }
         other => panic!("expected a UserFunctionCall to `{expected}`, got: {other:?}"),
     }
@@ -502,7 +502,7 @@ fn assert_calls_user_fn(expr: &CompiledExpr, expected: &str) {
 /// and a structure body resolves calls to the trait-static fns.
 #[test]
 fn a_later_trait_static_fn_body_calls_an_earlier_one() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "trait A { fn make() -> Real { 1.0 } }\n\
          trait B { fn read() -> Real { A::make() } }\n\
          structure S { let v = B::read() }\n",
@@ -520,7 +520,7 @@ fn a_later_trait_static_fn_body_calls_an_earlier_one() {
 /// A trait-static fn body does not see a static fn of a later trait.
 #[test]
 fn an_earlier_trait_static_fn_body_cannot_call_a_later_one() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "trait B { fn read() -> Real { A::make() } }\n\
          trait A { fn make() -> Real { 1.0 } }\n",
     );
@@ -543,11 +543,11 @@ fn an_earlier_trait_static_fn_body_cannot_call_a_later_one() {
 /// later static fn bodies and for structure bodies alike.
 #[test]
 fn a_local_trait_static_fn_shadows_the_preludes_same_key_static_fn() {
-    let module = compile_source_with_prelude(
+    let module = bootstrap_compile_source_with_prelude(
         "trait T { fn make() -> String { \"s\" } }\n\
          trait U { fn read() -> String { T::make() } }\n\
          structure S { let v = T::make() }\n",
-        &[compile_source_named(
+        &[bootstrap_compile_source_named(
             "trait T { fn make() -> Real { 1.0 } }\n",
             "p",
         )],
@@ -563,9 +563,9 @@ fn a_local_trait_static_fn_shadows_the_preludes_same_key_static_fn() {
 /// A trait-static fn body resolves a call to a prelude free fn.
 #[test]
 fn a_trait_static_fn_body_binds_a_prelude_fn() {
-    let module = compile_source_with_prelude(
+    let module = bootstrap_compile_source_with_prelude(
         "trait T { fn make() -> Real { twice(1.0) } }\n",
-        &[compile_source_named(
+        &[bootstrap_compile_source_named(
             "fn twice(x : Real) -> Real { x * 2.0 }\n",
             "p",
         )],
@@ -576,5 +576,74 @@ fn a_trait_static_fn_body_binds_a_prelude_fn() {
     assert_calls_user_fn(
         &get_function_in(&module, "T::make").body.result_expr,
         "twice",
+    );
+}
+
+// ── The call node carries the registered static fn's key (PRD
+// cross-module-lexical-scoping C-I4, C-I7; task #11484) ──────────────────────
+
+fn callee_of(expr: &CompiledExpr) -> &reify_ir::FnRef {
+    match &expr.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => callee,
+        other => panic!("expected a UserFunctionCall, got: {other:?}"),
+    }
+}
+
+/// `Trait::m(…)` carries the registered `Trait::m` function's `fn_ref()`, and
+/// that function records the trait's module.
+#[test]
+fn a_trait_static_call_carries_the_registered_fns_fn_ref() {
+    let module = bootstrap_compile_source(
+        "trait Maker { fn make(x : Real) -> Real { x } }\n\
+         structure S { let v = Maker::make(3.0) }\n",
+    );
+    let errors = errors_only(&module);
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let make = get_function_in(&module, "Maker::make");
+    assert_eq!(make.module, module.path);
+    assert_eq!(callee_of(get_let_expr_in(&module, "S", "v")), &make.fn_ref());
+}
+
+/// Cross-module: a static fn of a trait declared in an imported module is
+/// compiled, and recorded, in the trait's module, and the importer's call
+/// names it there.
+#[test]
+fn a_cross_module_trait_static_call_names_the_traits_module() {
+    use reify_compiler::cfg::CfgSet;
+    use reify_compiler::module_dag::ModuleResolver;
+    use reify_compiler::program::compile_program;
+    use reify_core::ModulePath;
+    use reify_ir::Satisfaction;
+    use reify_test_support::mocks::MockConstraintChecker;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("traitmod.ri"),
+        "module traitmod\npub trait Maker {\n    fn make(x : Real) -> Real { x }\n}\n",
+    )
+    .expect("write traitmod.ri");
+    let main_src =
+        "module main\nimport traitmod\nstructure def Entry {\n    let a = Maker::make(3.0)\n}\n";
+    let main_path = dir.path().join("main.ri");
+    std::fs::write(&main_path, main_src).expect("write main.ri");
+    let program = compile_program(
+        &main_path,
+        main_src,
+        &ModuleResolver::new(dir.path()),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    let errors = errors_only(program.entry());
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let traitmod = program
+        .imports
+        .iter()
+        .find(|u| u.import_path == "traitmod")
+        .expect("traitmod import unit");
+    let make = get_function_in(&traitmod.module, "Maker::make");
+    assert_eq!(make.module, ModulePath::single("traitmod"));
+    assert_eq!(
+        callee_of(get_let_expr_in(program.entry(), "Entry", "a")),
+        &make.fn_ref()
     );
 }

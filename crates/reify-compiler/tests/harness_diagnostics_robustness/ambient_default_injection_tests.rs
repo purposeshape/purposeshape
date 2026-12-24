@@ -1,7 +1,7 @@
 //! Compiler-level tests for ambient-default scope resolution + conformance
 //! injection (ambient-default-material task B).
 //!
-//! All signals are pinned at the COMPILE level via `compile_source_with_stdlib`
+//! All signals are pinned at the COMPILE level via `bootstrap_compile_source_with_stdlib`
 //! (diagnostics + injected value cells), mirroring the existing Physical tests.
 //! No numeric mass magnitude is asserted — that belongs to task D's eval gate.
 //!
@@ -12,7 +12,7 @@
 
 use reify_compiler::{CompiledModule, ValueCellDecl};
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, error_codes, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, error_codes, errors_only};
 
 /// A fully-valid `Material(...)` constructor expression (all three required
 /// params provided), usable as an ambient-default value without itself
@@ -32,7 +32,7 @@ const ALUMINUM_CTOR: &str =
 #[test]
 fn duplicate_top_level_default_is_one_dup_error() {
     let source = format!("default Material = {STEEL_CTOR}\ndefault Material = {STEEL_CTOR}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let dups: Vec<_> = module
         .diagnostics
@@ -58,7 +58,7 @@ fn duplicate_top_level_default_is_one_dup_error() {
 #[test]
 fn type_mismatch_default_errors_at_declaration() {
     let source = "default Material = 5mm";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let mismatches: Vec<_> = module
         .diagnostics
@@ -99,7 +99,7 @@ fn type_mismatch_default_errors_at_declaration() {
 #[test]
 fn single_valid_default_has_no_error_and_no_wired_warning() {
     let source = format!("default Material = {STEEL_CTOR}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -143,7 +143,7 @@ structure def Bracket : Physical {{
 }}
 "#
     );
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -190,7 +190,7 @@ structure def Bracket : Physical {
     param geometry : Solid = box(10mm, 20mm, 30mm)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         compiled
@@ -222,7 +222,7 @@ structure def Bracket : Physical {{
 }}
 "#
     );
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -290,7 +290,7 @@ structure def TwoMats : DualMaterial {{
 }}
 "#
     );
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -345,7 +345,7 @@ purpose Exploration() {{
 }}
 "#
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let dups: Vec<_> = module
         .diagnostics
@@ -372,7 +372,7 @@ purpose Exploration() {
     default Material = 5mm
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let mismatches: Vec<_> = module
         .diagnostics
@@ -414,7 +414,7 @@ purpose Exploration() {{
 }}
 "#
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -508,7 +508,7 @@ fn assert_material_is_steel(module: &CompiledModule, template_name: &str) {
 
 #[test]
 fn mismatched_default_fills_consumer_without_cascade() {
-    let module = compile_source_with_stdlib(&format!("default Material = 5mm\n{BRACKET}"));
+    let module = bootstrap_compile_source_with_stdlib(&format!("default Material = 5mm\n{BRACKET}"));
 
     assert_eq!(
         error_codes(&module),
@@ -522,7 +522,7 @@ fn mismatched_default_fills_consumer_without_cascade() {
 
 #[test]
 fn mismatched_default_reports_once_across_consumers() {
-    let module = compile_source_with_stdlib(&format!("default Material = 5mm\n{BRACKET}\n{PLATE}"));
+    let module = bootstrap_compile_source_with_stdlib(&format!("default Material = 5mm\n{BRACKET}\n{PLATE}"));
 
     assert_eq!(
         error_codes(&module),
@@ -536,7 +536,7 @@ fn mismatched_default_reports_once_across_consumers() {
 
 #[test]
 fn error_valued_default_reports_its_error_once() {
-    let module = compile_source_with_stdlib(&format!(
+    let module = bootstrap_compile_source_with_stdlib(&format!(
         "default Material = undefined_ambient_name\n{BRACKET}"
     ));
 
@@ -572,7 +572,7 @@ purpose Exploration() {{
 }}
 "#
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert_eq!(
         error_codes(&module),
@@ -585,7 +585,7 @@ purpose Exploration() {{
 
 #[test]
 fn accepted_default_displaces_earlier_rejected_one() {
-    let module = compile_source_with_stdlib(&format!(
+    let module = bootstrap_compile_source_with_stdlib(&format!(
         "default Material = 5mm\ndefault Material = {STEEL_CTOR}\n{BRACKET}"
     ));
 
@@ -600,7 +600,7 @@ fn accepted_default_displaces_earlier_rejected_one() {
 
 #[test]
 fn rejected_default_never_displaces_earlier_accepted_one() {
-    let module = compile_source_with_stdlib(&format!(
+    let module = bootstrap_compile_source_with_stdlib(&format!(
         "default Material = {STEEL_CTOR}\ndefault Material = 5mm\n{BRACKET}"
     ));
 
@@ -616,7 +616,7 @@ fn rejected_default_never_displaces_earlier_accepted_one() {
 // ─── where a value's non-error diagnostics are reported ─────────────────────
 
 /// How many `UnresolvedFunction` diagnostics name `fn_name`. Filtered by name
-/// because `compile_source_with_stdlib` also carries prelude diagnostics.
+/// because `bootstrap_compile_source_with_stdlib` also carries prelude diagnostics.
 fn unresolved_function_count(module: &CompiledModule, fn_name: &str) -> usize {
     module
         .diagnostics
@@ -631,7 +631,7 @@ fn unresolved_function_count(module: &CompiledModule, fn_name: &str) -> usize {
 /// warning must be reported.
 #[test]
 fn rejected_default_reports_its_value_warning_at_declaration() {
-    let module = compile_source_with_stdlib(&format!(
+    let module = bootstrap_compile_source_with_stdlib(&format!(
         "default Material = nosuch_ambient_fn(1.0)\n{BRACKET}"
     ));
 
@@ -653,7 +653,7 @@ fn rejected_default_reports_its_value_warning_at_declaration() {
 /// declaration site does not report them a second time.
 #[test]
 fn accepted_default_value_warning_is_not_doubled() {
-    let module = compile_source_with_stdlib(&format!(
+    let module = bootstrap_compile_source_with_stdlib(&format!(
         "default Material = Material(name: \"s\", density: nosuch_density_fn(1.0) * 1kg/m^3, \
          youngs_modulus: 200GPa)\n{BRACKET}"
     ));

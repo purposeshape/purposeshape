@@ -120,7 +120,7 @@ fn orders(moved: usize) -> Vec<Vec<usize>> {
 
 /// `members` as written, and with those `order` names first, in its order,
 /// the rest after as written. `cells` are the paths held beside the
-/// constraints and the summary; `tried` is what the test solver tries at
+/// constraints and the summary; `tried` is what the reference tries at
 /// `Asm.n`.
 fn reordered(members: &[&str], order: &[usize], cells: &[&str], tried: Option<&[Value]>) -> Pair {
     let ordered: Vec<&str> = order

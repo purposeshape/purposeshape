@@ -15,7 +15,7 @@
 //! inert). The entry holds only its own declarations; an import's definitions
 //! stay in its unit, and `program_scope` binds them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use reify_core::{
@@ -66,6 +66,21 @@ pub struct CompiledProgram {
     /// followed depth-first by the units it re-exports through `pub import`
     /// edges. Std modules are listed like user ones, with no origin.
     pub imports: Vec<CompiledImportUnit>,
+    /// Every module the program's import DAG compiled, keyed by path: user
+    /// and std modules alike, whether the entry imports them, reaches them
+    /// through a `pub import` chain, or they are reached only through another
+    /// module's private import (PRD cross-module-lexical-scoping C-I9). The
+    /// entry is not among them; it is [`Self::entry`]. Each import unit's
+    /// module is a copy of its entry here. What the entry can see is
+    /// [`Self::imports`], not this.
+    ///
+    /// The two copies must not be changed independently: code that edits an
+    /// import unit's module (reify-eval's `stdlib_trait_identity` harness test
+    /// edits its `trait_defs`) leaves this one as compiled, and the function
+    /// table (`reify_eval::DefEnv::function_table`) reads this one. Holding
+    /// one shared module for both is follow-up work (ticket
+    /// tkt_0RYF9QN54RXJJA3CV4WM1B2983).
+    pub modules: BTreeMap<ModulePath, CompiledModule>,
     /// The source of every user module compiled into the program from a
     /// file, in topological order (dependencies first), the entry last. A
     /// detached entry ([`compile_detached_entry`]) has no file and follows no
@@ -105,12 +120,14 @@ impl CompiledProgram {
     fn new(
         entry: CompiledModule,
         imports: Vec<CompiledImportUnit>,
+        modules: BTreeMap<ModulePath, CompiledModule>,
         sources: Vec<ModuleSource>,
         rehomed: RehomedBlock,
     ) -> Self {
         let program = Self {
             entry,
             imports,
+            modules,
             sources,
             rehomed,
         };
@@ -436,6 +453,9 @@ fn compile_entry(
         });
     }
 
+    // Every module the DAG compiled (C-I9); each import unit holds a copy of
+    // its own.
+    let modules = dag.take_modules();
     let imports: Vec<CompiledImportUnit> = visible
         .into_iter()
         .filter_map(|path| {
@@ -445,7 +465,11 @@ fn compile_entry(
             } else {
                 ImportReach::ReExported
             };
-            dag.remove_module(&path).map(|module| CompiledImportUnit {
+            let module = ModulePath::from_dotted(&path)
+                .ok()
+                .and_then(|key| modules.get(&key))?
+                .clone();
+            Some(CompiledImportUnit {
                 import_path: path,
                 reach,
                 module,
@@ -454,7 +478,7 @@ fn compile_entry(
         })
         .collect();
 
-    let mut program = CompiledProgram::new(entry, imports, sources, rehomed);
+    let mut program = CompiledProgram::new(entry, imports, modules, sources, rehomed);
     let collisions = crate::program_scope::collision_warnings(&program);
     program.entry.diagnostics.extend(collisions);
     let duplicate_fields = program.duplicate_field_errors();
@@ -607,6 +631,87 @@ mod tests {
         )
     }
 
+    /// `main` imports `lib`; `lib` imports `deep` privately (`import deep`,
+    /// not `pub import`) and `std.io`, and declares a private `helper`.
+    fn compile_private_import_chain() -> CompiledProgram {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, source: &str| {
+            std::fs::write(dir.path().join(name), source).expect("write fixture module");
+        };
+        write(
+            "deep.ri",
+            "module deep\n\
+             pub fn deep_fn(x: Real) -> Real { x * 2.0 }\n\
+             fn deep_private(x: Real) -> Real { x }\n",
+        );
+        write(
+            "lib.ri",
+            "module lib\n\
+             import deep\n\
+             import std.io\n\
+             fn helper(x: Real) -> Real { x + 1.0 }\n\
+             pub fn api(x: Real) -> Real { helper(deep_fn(x)) }\n",
+        );
+        let main = "module main\nimport lib\nstructure def Entry {\n    let a = api(1.0)\n}\n";
+        compile_program(
+            &dir.path().join("main.ri"),
+            main,
+            &ModuleResolver::new(dir.path()),
+            &CfgSet::default(),
+            &crate::compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker,
+        )
+    }
+
+    /// C-I9: the program holds every module its import DAG compiled, keyed by
+    /// path: `lib`, `deep` (reached only through `lib`'s private import) and
+    /// the std module `lib` imports. Each value is the module of its key, and
+    /// the entry stays [`CompiledProgram::entry`]. `imports` is unchanged: the
+    /// entry's import tier is `lib` alone, which re-exports nothing.
+    #[test]
+    fn program_modules_hold_every_module_the_import_dag_compiled() {
+        let program = compile_private_import_chain();
+        let errors: Vec<_> = program
+            .entry()
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "premise: the fixture compiles; got {errors:?}"
+        );
+
+        for dotted in ["lib", "deep", "std.io"] {
+            let key = ModulePath::from_dotted(dotted).expect("module path");
+            let module = program
+                .modules
+                .get(&key)
+                .unwrap_or_else(|| panic!("`modules` must hold `{dotted}`"));
+            assert_eq!(
+                module.path, key,
+                "`modules[{dotted}]` is the module `{dotted}`"
+            );
+        }
+        for (key, module) in &program.modules {
+            assert_eq!(&module.path, key, "every value is the module of its key");
+        }
+        assert!(
+            !program.modules.contains_key(&program.entry().path),
+            "the entry is `entry()`, not a `modules` entry"
+        );
+
+        let import_paths: Vec<&str> = program
+            .imports
+            .iter()
+            .map(|unit| unit.import_path.as_str())
+            .collect();
+        assert_eq!(
+            import_paths,
+            vec!["lib"],
+            "`imports` is the entry's import tier, unchanged"
+        );
+    }
+
     fn rehomed_block(start: usize, module_keys: &[&str]) -> RehomedBlock {
         RehomedBlock {
             start,
@@ -649,6 +754,7 @@ mod tests {
         let _ = CompiledProgram::new(
             program.entry,
             Vec::new(),
+            BTreeMap::new(),
             Vec::new(),
             rehomed_block(len + 1, &["a"]),
         );

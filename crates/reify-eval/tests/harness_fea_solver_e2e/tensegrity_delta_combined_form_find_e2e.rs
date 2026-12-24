@@ -35,7 +35,7 @@ use reify_test_support::tensegrity_fixtures::{
     TRIPLEX_CAPS, tall_triplex_tensegrity, triplex_group_ids, triplex_seeds,
 };
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib, make_simple_engine, read_real_or_scalar,
+    collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine, read_real_or_scalar,
 };
 
 // ── helper types ──────────────────────────────────────────────────────────────
@@ -207,7 +207,7 @@ structure def CombinedPrism {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
 
     // Must compile without any Error-severity diagnostics.
     // RED: a 5-arg call to a 4-param function emits an arity Error.
@@ -310,7 +310,7 @@ structure def LineOnlyPrism {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
 
     // Must compile without any Error-severity diagnostics.
     let errors = collect_errors(&compiled.diagnostics);

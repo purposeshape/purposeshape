@@ -22,7 +22,7 @@
 
 use reify_core::{DimensionVector, ModulePath};
 use reify_ir::{BinOp, CompiledExprKind, Value};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// Parse `source`, walk declarations to find the structure named
 /// `structure_name`, locate the first `MemberDecl::ForallConnect`, and invoke
@@ -224,7 +224,7 @@ impl Sides {
 fn assert_unsupported_port_shape_diagnostic(source: &str, structure_name: &str, sides: Sides) {
     use reify_core::Severity;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_task_citation(&module);
 
     // (a) No errors.
@@ -372,7 +372,7 @@ structure S {
     forall v in [1, 2, 3]: constraint v > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -477,7 +477,7 @@ structure S {
     forall v in vents: constraint v.mass < 50kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -567,7 +567,7 @@ structure S {
     forall v in [1, 2, 3]: constraint v > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -646,7 +646,7 @@ structure S {
     forall v in vents: constraint v.mass < 50kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -724,7 +724,7 @@ structure S {
     forall v in vents: constraint v.mass < 50kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -840,7 +840,7 @@ structure S {
     forall v in vents: constraint v.mass < 50kg where v.hot
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_task_citation(&module);
 
     // (a) No errors — info diagnostics must not surface as errors.
@@ -937,7 +937,7 @@ structure S {
     forall v in vents: constraint MinThreshold(value: v.mass)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_task_citation(&module);
 
     // (a) No errors.
@@ -1054,7 +1054,7 @@ structure def S {
     forall v in vents: connect v.inlet -> air_channel
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (a) No errors.
     let errors = errors_only(&module);
@@ -1181,7 +1181,7 @@ structure def S {
 fn captured_connect_endpoints(
     source: &str,
 ) -> (reify_compiler::PortPath, reify_compiler::PortPath) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -1325,7 +1325,7 @@ structure def S {
     forall v in vents: connect v.inlet -> air_channel : BoltSet { grade = 10.9 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_task_citation(&module);
 
     // (a) No errors.
@@ -1467,7 +1467,7 @@ structure def S {
     forall v in vents: chain v.a -> v.b -> v.c
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_task_citation(&module);
 
     // (a) No errors.
@@ -1535,7 +1535,7 @@ structure S {
     forall v in [1, 2, 3]: constraint v > 0 where heavy
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -1651,7 +1651,7 @@ structure S {
     forall v in vents: constraint v.mass < 100kg where v.mass > threshold
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -1800,7 +1800,7 @@ structure S {
     forall v in [1m, 2m, 3m]: constraint MinThreshold(value: v)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -1925,7 +1925,7 @@ structure S {
     forall v in [1, 2, 3]: constraint MinThreshold(value: v)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         !errors.is_empty(),
@@ -1972,7 +1972,7 @@ structure S {
     forall v in []: constraint v > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2022,7 +2022,7 @@ structure def S {
     forall v in vents: connect v.inlet -> air_channel
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2102,7 +2102,7 @@ structure def S {
     forall v in vents: chain v.a -> v.b -> v.c
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2191,7 +2191,7 @@ structure S {
     forall v in 42: constraint v > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Filter for the non-iterable error specifically (the compile pipeline
     // may emit other diagnostics — info or warning — that we don't pin here).
@@ -2283,7 +2283,7 @@ structure def S {
     forall v in vents: chain v.a -> v.b -> v.c
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = errors_only(&module);
     assert!(
@@ -2339,7 +2339,7 @@ structure def S {
     forall v in []: chain v.a -> v.b -> v.c
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No errors at all.
     let errors = errors_only(&module);
@@ -2396,7 +2396,7 @@ structure S {
     forall v in vents: constraint v.mass < 50kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2469,7 +2469,7 @@ structure def S {
     forall v in vents: connect v.inlet -> air_channel
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2507,7 +2507,7 @@ structure S {
     forall v in []: constraint MinThreshold(value: v)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2569,7 +2569,7 @@ structure def S {
     forall v in []: connect v.inlet -> hub
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2618,7 +2618,7 @@ structure S {
     forall v in vents: constraint v.mass < 50kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2800,7 +2800,7 @@ structure def S {
     forall v in vents: connect v.inlet <-> air_channel
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2893,7 +2893,7 @@ structure def S {
     forall v in vents: connect v.inlet -> air_channel
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let direction_errors: Vec<&reify_core::Diagnostic> = module
         .diagnostics
@@ -3006,7 +3006,7 @@ structure def S {
     forall v in [p, q]: connect v -> air_channel
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let messages: Vec<&str> = module
         .diagnostics
@@ -3067,7 +3067,7 @@ structure def S {
     forall v in vents: chain v.a -> v.b
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let direction_errors: Vec<&reify_core::Diagnostic> = module
         .diagnostics
@@ -3152,7 +3152,7 @@ structure def U {
     forall w in ducts: connect w.inlet -> duct_header
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let direction_error_spans: Vec<reify_core::SourceSpan> = module
         .diagnostics
@@ -3211,7 +3211,7 @@ structure def S {
     forall v in vents: chain v -> hub
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     use reify_core::DiagnosticCode;
     let port_errors: Vec<&reify_core::Diagnostic> = module
@@ -3298,7 +3298,7 @@ structure S {
     forall v in [1, 2, 3]: constraint undefined_thing > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved: Vec<&reify_core::Diagnostic> = module
         .diagnostics
@@ -3380,7 +3380,7 @@ structure S {
     forall v in [1, 2, 3]: constraint v > 0 where undefined_flag
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved: Vec<&reify_core::Diagnostic> = module
         .diagnostics
@@ -3465,7 +3465,7 @@ structure V {
     forall x in [1m, 2m, 3m]: constraint Bounded(lo: x)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unknown_def: Vec<&reify_core::Diagnostic> = module
         .diagnostics
@@ -3600,7 +3600,7 @@ structure S {
     forall v in [a, b]: constraint v > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let mut unresolved: Vec<&str> = module
         .diagnostics

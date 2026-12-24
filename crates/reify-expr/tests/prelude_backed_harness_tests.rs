@@ -3,7 +3,7 @@
 //!
 //! WHY THIS FILE EXISTS
 //!
-//! `reify_test_support::compile_source_with_stdlib` returns a `CompiledModule`
+//! `reify_test_support::bootstrap_compile_source_with_stdlib` returns a `CompiledModule`
 //! whose `.functions` is USER-SOURCE-ONLY by construction: the compile pipeline
 //! pushes only this module's own AST fns into `ctx.functions`
 //! (compile_builder/functions_phase.rs:79-92), and routes prelude fns to a
@@ -122,14 +122,12 @@ fn val_5mm() -> Value {
 /// (b) under `prelude_backed_functions(&module)` it yields 5mm, which is
 ///     `through`'s `.ri` body `{ x }` having genuinely run.
 ///
-/// Dispatch works because the broadest tier of `find_matching_compiled_function`
-/// — the wildcard pass, gated on `!f.type_params.is_empty()` — treats any param
-/// carrying a type/dim param as a wildcard, where the exact-equality tier ahead
-/// of it cannot bind anything generic. That is what lets the generic
-/// `through<T>(x: T)` signature bind a concrete `Scalar[m]` argument, and it is
-/// the mechanism this whole harness depends on. (The full tier list and their
-/// ordering live on `find_matching_compiled_function`'s own doc comment; this
-/// harness only depends on the wildcard tier existing.)
+/// Dispatch works because the call node carries the callee the compiler
+/// resolved — `through` of the stdlib module that declares it, with its
+/// declared params `[T]` — and `find_matching_compiled_function` looks that
+/// callee up exactly (PRD cross-module-lexical-scoping C-I8), whatever the
+/// concrete `Scalar[m]` argument's type. That is the mechanism this whole
+/// harness depends on: the callee must be in the table.
 ///
 /// If a future change regresses the guards back to a user-source-only table,
 /// half (b) breaks loudly here rather than silently degrading the 17
@@ -137,7 +135,7 @@ fn val_5mm() -> Value {
 #[test]
 fn prelude_backed_table_executes_stdlib_ri_bodies() {
     let module =
-        reify_test_support::compile_source_with_stdlib("structure S { let v = through(5mm) }");
+        reify_test_support::bootstrap_compile_source_with_stdlib("structure S { let v = through(5mm) }");
     let expr = reify_test_support::get_let_expr(&module, "v");
     let values = ValueMap::new();
 
@@ -194,7 +192,7 @@ struct CensusRow {
 /// so the census measures the SAME call sites the guards evaluate.
 ///
 /// The `source` is what the census tests below actually compile, via
-/// `compile_source_with_stdlib` — so a row that drifts from its guard still
+/// `bootstrap_compile_source_with_stdlib` — so a row that drifts from its guard still
 /// measures a real, self-consistent call site, and `matched_family` stays a
 /// measurement of THAT source. The `guard` name is a provenance pointer for the
 /// reader, not a mechanically enforced invariant.
@@ -302,9 +300,9 @@ const OVERLOAD_MISRESOLVED: &[&str] = &[];
 /// spelled at a call site — and `Applied{name:"Result", ..}` — how result.ri's
 /// signatures spell it — are the SAME family here. Collapsing them is what lets
 /// this test compare a call site's subject against the selected candidate's
-/// `params[0]` at all: they are never `==`, so the exact-equality tier of
-/// `find_matching_compiled_function` can never resolve a Result subject, and
-/// which candidate wins is decided further down the tier list.
+/// `params[0]` at all: they are never `==`. Which candidate wins is the
+/// compiler's overload resolution, recorded in the call node's callee and
+/// looked up exactly by `find_matching_compiled_function` (C-I8).
 fn overload_family(t: &reify_core::Type) -> String {
     use reify_core::Type;
     match t {
@@ -316,14 +314,11 @@ fn overload_family(t: &reify_core::Type) -> String {
     }
 }
 
-/// Destructure a compiled cell expr into the `(function_name, args)` a call site
+/// Destructure a compiled cell expr into the `(callee, args)` a call site
 /// hands to `find_matching_compiled_function`.
-fn as_call(expr: &CompiledExpr) -> (&str, &[CompiledExpr]) {
+fn as_call(expr: &CompiledExpr) -> (&reify_ir::FnRef, &[CompiledExpr]) {
     match &expr.kind {
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => (function_name.as_str(), args.as_slice()),
+        CompiledExprKind::UserFunctionCall { callee, args } => (callee, args.as_slice()),
         other => panic!(
             "census fixture must compile to a UserFunctionCall (that is the node \
              the reify-expr intercepts gate on); got {other:?}"
@@ -346,15 +341,9 @@ fn as_call(expr: &CompiledExpr) -> (&str, &[CompiledExpr]) {
 /// intercepts are live, which is exactly why the claim is split this way rather
 /// than tested by an intercept-removal edit that must never be committed.
 ///
-/// Note this is also the first coverage of pass 2 of
-/// `find_matching_compiled_function`: the matcher's own unit-test file,
-/// crates/reify-expr/tests/find_matching_compiled_function_tests.rs, builds every
-/// fixture with `type_params: vec![]` and so never reaches the wildcard pass.
-///
 /// MEASURED RESULT: all 12 pairs match, including `map_or`/3 and `map_err`/2,
-/// whose lambda argument passes through the wildcard as a
-/// `Function{params, return_type}` param. No pair had to be excluded as a
-/// measured limitation.
+/// whose lambda argument binds a `Function{params, return_type}` param. No
+/// pair had to be excluded as a measured limitation.
 ///
 /// On assertion (a) being trivially satisfiable: none of these fixtures defines
 /// a user `fn`, so `module.functions` is empty and (a) can only hold. That is
@@ -376,9 +365,9 @@ fn stdlib_placeholders_are_live_candidates_under_the_prelude_backed_table() {
         ..
     } in CENSUS
     {
-        let module = reify_test_support::compile_source_with_stdlib(source);
+        let module = reify_test_support::bootstrap_compile_source_with_stdlib(source);
         let expr = reify_test_support::get_let_expr(&module, "v");
-        let (name, args) = as_call(expr);
+        let (callee, args) = as_call(expr);
         let prelude_backed = reify_test_support::prelude_backed_functions(&module);
 
         // Anti-vacuity: the fixture must contribute no user fn, so that (a)'s
@@ -393,7 +382,7 @@ fn stdlib_placeholders_are_live_candidates_under_the_prelude_backed_table() {
         }
 
         // (a) the OLD harness had no competitor at all.
-        if let Some(f) = reify_expr::find_matching_compiled_function(&module.functions, name, args)
+        if let Some(f) = reify_expr::find_matching_compiled_function(&module.functions, callee, args)
         {
             failures.push(format!(
                 "{pair} ({guard}): expected NO candidate under module.functions \
@@ -405,13 +394,13 @@ fn stdlib_placeholders_are_live_candidates_under_the_prelude_backed_table() {
 
         // (b) the placeholder IS a live competing candidate under the new table.
         let Some(matched) =
-            reify_expr::find_matching_compiled_function(&prelude_backed, name, args)
+            reify_expr::find_matching_compiled_function(&prelude_backed, callee, args)
         else {
             // MEASURED-LIMITATION path: report the shapes rather than weakening
             // the assertion into vacuity.
             let candidates: Vec<String> = prelude_backed
                 .iter()
-                .filter(|f| f.name == name && f.params.len() == args.len())
+                .filter(|f| f.name == callee.name() && f.params.len() == args.len())
                 .map(|f| {
                     format!(
                         "{}<{:?}>({:?})",
@@ -506,13 +495,13 @@ fn census_pins_which_overload_the_matcher_selects() {
     let mut observed_misresolved: Vec<&str> = Vec::new();
 
     for row in CENSUS {
-        let module = reify_test_support::compile_source_with_stdlib(row.source);
+        let module = reify_test_support::bootstrap_compile_source_with_stdlib(row.source);
         let expr = reify_test_support::get_let_expr(&module, "v");
-        let (name, args) = as_call(expr);
+        let (callee, args) = as_call(expr);
         let prelude_backed = reify_test_support::prelude_backed_functions(&module);
 
         let Some(matched) =
-            reify_expr::find_matching_compiled_function(&prelude_backed, name, args)
+            reify_expr::find_matching_compiled_function(&prelude_backed, callee, args)
         else {
             // Already reported in full by the census test above; nothing to pin.
             failures.push(format!(

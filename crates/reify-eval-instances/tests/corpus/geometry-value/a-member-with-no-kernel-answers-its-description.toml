@@ -1,0 +1,18 @@
+tests = "on a host whose kernel slot is empty, a geometry member still answers its description, while its `brep` and a geometry query over it answer `no-kind-supplied` naming the kind they lack."
+rule = "docs/prds/geometry-on-the-core.md section 10's scenario G8 (\"a geometry member answers its description; its `brep` and a geometry query answer `no-kind-supplied` naming the kind\"), D26 (a geometry member always answers its description) and 5.5 (the kernel slot)."
+provenance = "geometry-on-the-core leaf γ (#12296), scenario G8."
+needs = ["instance", "geometry-value"]
+answer_basis = '''
+traced from G8 and D26. The runner's host registers no kernel kind, so its kernel slot is empty. `Block.body` is a geometry member and "always answers its description": `box(w, w, w)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.01 m)`. Its `brep` is the kernel child the slot names no kind for: `no-kind-supplied` naming `brep`. `vol` is `volume(body)`, a geometry query a child kind answers, whose kind the slot does not name: `no-kind-supplied` naming the call, `volume`.'''
+
+[[expect]]
+path = "Block.body"
+description = "box(0.01 m, 0.01 m, 0.01 m)"
+
+[[expect]]
+path = "Block.body/brep"
+failure = { code = "no-kind-supplied", kernel = "brep" }
+
+[[expect]]
+path = "Block.vol"
+failure = { code = "no-kind-supplied", kernel = "volume" }

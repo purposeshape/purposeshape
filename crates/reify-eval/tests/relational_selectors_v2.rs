@@ -62,7 +62,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::identity::ValueCellId;
 use reify_eval::Engine;
 use reify_ir::{ExportFormat, GeometryOp, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 fn fixture_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("selectors/relational_selectors_v2.ri")
@@ -84,10 +84,10 @@ fn relational_selectors_v2_compile_and_return_correct_semantics() {
 
     let source = std::fs::read_to_string(fixture_path())
         .expect("examples/selectors/relational_selectors_v2.ri should exist (task #4759 pre-1)");
-    // Use the non-asserting `compile_source_with_stdlib` so the explicit
+    // Use the non-asserting `bootstrap_compile_source_with_stdlib` so the explicit
     // `errors_only` assert below is the active gate (with a descriptive message),
     // not a redundant check behind the helper's internal panic.
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "relational_selectors_v2.ri should compile with no error diagnostics, got:\n{:#?}",
@@ -199,7 +199,7 @@ fn relational_selectors_v2_face_chain_resolves_end_to_end() {
 
     let source = std::fs::read_to_string(fixture_path())
         .expect("examples/selectors/relational_selectors_v2.ri should exist");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "relational_selectors_v2.ri should compile with no error diagnostics, got:\n{:#?}",
@@ -270,7 +270,7 @@ fn relational_selectors_v2_edge_chain_resolves_end_to_end() {
 
     let source = std::fs::read_to_string(fixture_path())
         .expect("examples/selectors/relational_selectors_v2.ri should exist");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "relational_selectors_v2.ri should compile with no error diagnostics, got:\n{:#?}",

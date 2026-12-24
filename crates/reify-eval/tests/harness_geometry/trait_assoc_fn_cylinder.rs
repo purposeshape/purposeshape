@@ -42,7 +42,7 @@
 
 use reify_core::{Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// The shipped PRD §1 example (default-dispatch only — pedagogical, clean-compile).
 fn example_source() -> &'static str {
@@ -85,7 +85,7 @@ structure def UndefAssembly {
 /// produced the right arithmetic — not the floating-point constant itself.
 #[test]
 fn trait_instance_fn_dispatch_end_to_end() {
-    let compiled = parse_and_compile_with_stdlib(example_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(example_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -124,7 +124,7 @@ fn trait_instance_fn_dispatch_end_to_end() {
 /// diagnostic (the dispatch still type-checks; only the value is indeterminate).
 #[test]
 fn trait_instance_fn_undef_diameter_propagates_to_undef() {
-    let compiled = parse_and_compile_with_stdlib(UNDEF_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(UNDEF_SRC);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -165,7 +165,7 @@ fn trait_instance_fn_undef_diameter_propagates_to_undef() {
 ///
 #[test]
 fn trait_instance_fn_override_beats_default() {
-    let compiled = parse_and_compile_with_stdlib(example_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(example_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 

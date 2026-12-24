@@ -42,7 +42,7 @@
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::{BuildResult, Engine};
 use reify_ir::{ExportFormat, GeometryOp};
-use reify_test_support::{MockConstraintChecker, MockGeometryKernel, parse_and_compile};
+use reify_test_support::{MockConstraintChecker, MockGeometryKernel, bootstrap_parse_and_compile};
 
 /// Build `source` against a mock kernel, returning the build diagnostics and
 /// every `GeometryOp` that reached the kernel.
@@ -50,7 +50,7 @@ use reify_test_support::{MockConstraintChecker, MockGeometryKernel, parse_and_co
 /// `operations_ref()` is captured BEFORE the kernel moves into the `Engine` —
 /// the only ordering that lets the emitted ops be inspected afterwards.
 fn build_capturing_ops(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let kernel = MockGeometryKernel::new();
     let ops_ref = kernel.operations_ref();
     let mut engine = Engine::new(

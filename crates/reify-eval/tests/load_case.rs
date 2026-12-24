@@ -24,7 +24,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// `PersistentMap<String, Value>::get` is keyed by `&String`; this lets the
 /// scenarios index `StructureInstance.fields` with a string literal.
@@ -59,7 +59,7 @@ structure def LoadCaseFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -192,7 +192,7 @@ structure def LoadCaseAccess {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -266,7 +266,7 @@ fn load_case_example_evals_clean_and_exercises_signal_cells() {
         reify_test_support::examples_corpus::examples_dir().join("load_case.ri"),
     )
     .expect("read examples/load_case.ri");
-    let compiled = parse_and_compile_with_stdlib(&src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&src);
 
     // Must compile with zero Error-severity diagnostics.
     let errors = collect_errors(&compiled.diagnostics);
@@ -385,7 +385,7 @@ structure def MapVsStructFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

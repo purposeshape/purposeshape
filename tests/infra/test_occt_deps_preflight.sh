@@ -2,7 +2,10 @@
 # tests/infra/test_occt_deps_preflight.sh
 #
 # Guard for the NATIVE-DEP PREFLIGHT arms of scripts/check-manifold-deps.sh —
-# all three of them: OCCT (task #6343), Gmsh and OpenVDB (task #6493).
+# all three of them: OCCT (task #6343), Gmsh and OpenVDB (task #6493). The
+# arm after them, the OCCT closure (task #7440), has its own guard,
+# tests/infra/test_occt_closure_guard.py; this file only keeps every resolved
+# libgmsh walkable for it (see _GMSH_LIB_OK).
 #
 # FILENAME IS DELIBERATELY UNCHANGED despite the widened scope.
 # tests/infra/run-all-classification.manifest and
@@ -56,16 +59,20 @@
 #      recorded — the pin is on MAJOR.MINOR precisely so this non-event cannot
 #      hard-stop every RUN_RUST=1 verify); UNACCEPTED (0.0, never a real
 #      release, so the case survives any future pin bump => non-zero naming the
-#      version and the accepted set); CONDA-SHAPED one-hop (`-> ....7.9.3`, the
-#      live /opt/reify-deps layout => names 7.9.3 VERBATIM, not 7.9);
+#      version and the accepted set); CONDA-SHAPED one-hop (`-> ....<pin>`,
+#      the live /opt/reify-deps layout reify links since #8269, at the process
+#      OCCT pin => ACCEPTED, exit 0, recorded VERBATIM as the full x.y.z);
+#      the OLD SYSTEM OCCT (a Debian two-hop chain at 7.8, which reify linked
+#      before #8269 => non-zero naming 7.8 and the accepted set);
 #      UNDETERMINABLE (sentinel is a REGULAR FILE => non-zero, because require()
 #      still reports the dir resolved, has_occt IS set, and build.rs falls back
 #      to a hard-coded version — linking something nobody verified).
-#   7. CROSS-ARTIFACT PIN: the version scripts/setup-dev.sh's OCCT block
-#      expects from dpkg projects (major.minor) into OCCT_ACCEPTED_SONAMES.
-#      Both sides are projected, so the accepted set stays free to hold a
-#      three-segment SONAME even though setup-dev.sh's `grep -oP '\d+\.\d+'`
-#      can only ever yield major.minor.
+#   7. CROSS-ARTIFACT PIN: one OCCT version, held equal across every artifact
+#      that names it. environment.yml declares exactly one exact `occt=<v>`;
+#      environment.linux-64.lock (what scripts/setup-dev.sh installs) holds
+#      exactly one `/occt-<v>-` package at the same <v>; major.minor(<v>)
+#      projects into OCCT_ACCEPTED_SONAMES the way the guard compares; and <v>
+#      is scripts/occt_closure.py's PROCESS_OCCT (its `pinned` output).
 #   8. GMSH PRESENCE: lib-only missing / include-only missing => non-zero,
 #      output names libgmsh.so or gmshc.h and the offending dir; both present
 #      => exit 0.
@@ -121,8 +128,11 @@
 # case reads the real table.
 #
 # KNOWN, DELIBERATE CAVEAT: check-manifold-deps.sh is ONE script with
-# SEQUENTIAL arms — manifold prebuilt, tbb pin, OCCT, Gmsh, OpenVDB — and the
-# first failure exits, so no arm runs unless every arm ahead of it passed.
+# SEQUENTIAL arms — manifold prebuilt, tbb pin, OCCT, Gmsh, OpenVDB, then the
+# OCCT closure (task #7440) — and the first failure exits, so no arm runs
+# unless every arm ahead of it passed. The closure arm walks the resolved
+# libgmsh, so the exit-0 gmsh fixtures are real cc-built ELFs (cc required);
+# the closure arm's own cases live in tests/infra/test_occt_closure_guard.py.
 # Consequences, in both directions:
 #   - Every Gmsh case supplies healthy OCCT fixtures, and every OpenVDB case
 #     supplies healthy OCCT *and* Gmsh fixtures. Without them a
@@ -155,7 +165,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 
 GUARD="$REPO_ROOT/scripts/check-manifold-deps.sh"
-SETUP_DEV="$REPO_ROOT/scripts/setup-dev.sh"
+ENV_YML="$REPO_ROOT/environment.yml"
+ENV_LOCK="$REPO_ROOT/environment.linux-64.lock"
 READER="$REPO_ROOT/scripts/native_deps_table.py"
 NATIVE_DEPS_TABLE="$REPO_ROOT/crates/reify-build-utils/native-deps.toml"
 
@@ -279,11 +290,20 @@ _mk_patchlink_lib_fixture() {
 # first-level target's suffix is therefore the whole version verbatim. This is
 # also gmsh's live shape at /opt/reify-deps/lib
 # (libgmsh.so -> libgmsh.so.4.15.2). Sentinel defaults to OCCT's libTKernel.so.
+#
+# An OCCT fixture models a COMPLETE conda install, like _mk_lib_fixture's: it
+# also carries each _OCCT_XDE_TOOLKITS member as the real file
+# `lib<TK>.so.<v>`, the verbatim name build.rs links.
 _mk_conda_lib_fixture() {
-    local d="$_TMPDIR/$1" v="$2" sentinel="${3:-libTKernel.so}"
+    local d="$_TMPDIR/$1" v="$2" sentinel="${3:-libTKernel.so}" tk
     mkdir -p "$d"
     : > "$d/$sentinel.$v"
     ln -sfn "$sentinel.$v" "$d/$sentinel"
+    if [ "$sentinel" = libTKernel.so ]; then
+        for tk in "${_OCCT_XDE_TOOLKITS[@]}"; do
+            : > "$d/lib$tk.so.$v"
+        done
+    fi
     printf '%s' "$d"
 }
 
@@ -341,7 +361,22 @@ _mk_empty_fixture() {
 
 # Gmsh's live shape at /opt/reify-deps/lib is ONE hop
 # (libgmsh.so -> libgmsh.so.4.15.2), so the fixture uses that layout.
-_GMSH_LIB_OK="$(_mk_conda_lib_fixture gmsh-lib-ok 4.15.2 libgmsh.so)"
+#
+# The OCCT closure arm (task #7440) walks whatever libgmsh the gmsh row
+# resolves, so every exit-0 gmsh fixture is a REAL ELF (cc-built by
+# tests/infra/occt_closure_fixtures.py, the one builder the closure guard's
+# own test shares) NEEDing one OCCT copy at the walker's pin, read from the
+# walker itself. An empty file would red every positive control for a reason
+# unrelated to the case. A missing cc fails here, never skips.
+_PROCESS_OCCT_PIN="$(python3 -I "$REPO_ROOT/scripts/occt_closure.py" pinned)"
+[ -n "$_PROCESS_OCCT_PIN" ] || {
+    echo "FAIL: scripts/occt_closure.py pinned printed no process OCCT pin" >&2
+    exit 1
+}
+_mk_gmsh_elf_fixture() {
+    python3 -I "$SCRIPT_DIR/occt_closure_fixtures.py" gmsh-lib "$_TMPDIR/$1" "$2" "$_PROCESS_OCCT_PIN"
+}
+_GMSH_LIB_OK="$(_mk_gmsh_elf_fixture gmsh-lib-ok conda)"
 _GMSH_INC_OK="$(_mk_include_fixture gmsh-include-ok gmshc.h)"
 
 # OpenVDB's live shape at /opt/reify-deps/lib is TWO hops
@@ -362,7 +397,7 @@ _DOWNSTREAM_OK=("${_GMSH_OK[@]}" "${_OPENVDB_OK[@]}")
 # --- dep-generic guard invocation ------------------------------------------
 #
 # check-manifold-deps.sh is ONE script with SEQUENTIAL arms — manifold
-# prebuilt, tbb pin, OCCT, Gmsh, OpenVDB — and any arm exiting non-zero means
+# prebuilt, tbb pin, OCCT, Gmsh, OpenVDB, OCCT closure — and any arm exiting non-zero means
 # every arm after it never runs. A `_guard_env_exits_nonzero` assert on a
 # DOWNSTREAM dep would then PASS for entirely the wrong reason (the upstream
 # arm's exit) and test nothing at all — the same vacuity class this whole file
@@ -524,7 +559,7 @@ _majmin_lines() {
 }
 
 # ---------------------------------------------------------------------------
-# Single-side parsers: data only the guard or setup-dev.sh declares.
+# Single-side parsers: data only the guard or the conda env files declare.
 #
 # Each must FAIL LOUDLY (empty result -> a named assert failure) when its
 # anchor is not found, so a renamed anchor cannot pass vacuously.
@@ -558,23 +593,48 @@ _bash_guard_array() {
     _extract_bash_array "$1" < "$GUARD"
 }
 
-# _setup_dev_occt_version — the version scripts/setup-dev.sh's OCCT block
-# expects back from dpkg. Anchored to that section's `# ---------- OCCT`
-# banner and bounded by the next banner, so the parse cannot drift onto an
-# unrelated `installed_ver` comparison elsewhere in the script.
-_setup_dev_occt_version() {
+# _env_yml_occt_versions — the <v> of every `- occt=<v>` dependency line of
+# environment.yml, one per line. Anchored to a YAML list item whose package
+# name is exactly `occt`, so a comment or another package whose name merely
+# contains occt cannot match.
+_env_yml_occt_versions() {
     awk '
-        index($0, "# ---------- OCCT") { insec = 1; next }
-        insec && /^# ---------- / { exit }
-        insec && index($0, "installed_ver") {
-            if (match($0, /"\$installed_ver"[[:space:]]*=[[:space:]]*"[^"]+"/)) {
-                seg = substr($0, RSTART, RLENGTH)
-                n = split(seg, parts, "\"")
-                print parts[4]
-                exit
-            }
+        /^[[:space:]]*-[[:space:]]*occt[[:space:]]*=/ {
+            line = $0
+            sub(/#.*/, "", line)
+            sub(/^[^=]*=[[:space:]]*/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            print line
         }
-    ' "$SETUP_DEV"
+    ' "$ENV_YML"
+}
+
+# _lock_occt_versions — the <v> of every `/occt-<v>-<build>` package URL of
+# environment.linux-64.lock, one per line. The leading `/` anchors the package
+# name, so `libocct-…` or any other package ending in occt cannot match.
+_lock_occt_versions() {
+    awk '
+        /^[[:space:]]*#/ { next }
+        match($0, /\/occt-[0-9][0-9.]*-/) {
+            print substr($0, RSTART + 6, RLENGTH - 7)
+        }
+    ' "$ENV_LOCK"
+}
+
+# _count_lines <newline-separated-lines> — how many non-empty lines.
+_count_lines() {
+    local n=0 _l
+    while IFS= read -r _l; do
+        if [ -n "$_l" ]; then
+            n=$((n + 1))
+        fi
+    done <<<"$1"
+    printf '%s' "$n"
+}
+
+# _is_exact_version <v> — x.y.z, digits only.
+_is_exact_version() {
+    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 }
 
 # Derived once, up here, because every OCCT positive-control fixture has to
@@ -1085,13 +1145,25 @@ assert "guard exits NON-zero for an unaccepted SONAME (0.0)" \
 assert "guard output NAMES OCCT, the resolved version (0.0) and the accepted set" \
     _guard_output_names "$_SON_BAD" "$_SON_INC" "OCCT" "0.0" "$_ACCEPTED_FIRST"
 
-# 10 — conda-shaped one-level symlink, the exact layout at /opt/reify-deps/lib.
-_SON_CONDA="$(_mk_conda_lib_fixture soname-conda 7.9.3)"
-assert "guard exits NON-zero for the conda one-level layout (libTKernel.so -> libTKernel.so.7.9.3)" \
-    _guard_exits_nonzero "$_SON_CONDA" "$_SON_INC"
+# 10 — conda-shaped one-level symlink, the exact layout at /opt/reify-deps/lib,
+# at the process OCCT pin: what reify links since #8269, so it is ACCEPTED.
+_SON_CONDA="$(_mk_conda_lib_fixture soname-conda "$_PROCESS_OCCT_PIN")"
+assert "guard exits 0 for the conda one-level layout at the process OCCT pin (libTKernel.so -> libTKernel.so.$_PROCESS_OCCT_PIN)" \
+    _guard_exits_zero "$_SON_CONDA" "$_SON_INC"
 
-assert "guard output NAMES the verbatim trailing segment 7.9.3 (not 7.9, not 7)" \
-    _guard_output_names "$_SON_CONDA" "$_SON_INC" "7.9.3"
+# The needle carries the trailing " at ", so a major.minor-only record
+# ("OCCT 7.9 at ") cannot satisfy it: the verbatim x.y.z is what build.rs links.
+assert "guard RECORDS the verbatim conda segment ('$_PROCESS_OCCT_PIN', not its major.minor) and the conda lib dir" \
+    _guard_output_names "$_SON_CONDA" "$_SON_INC" "OCCT $_PROCESS_OCCT_PIN at " "$_SON_CONDA"
+
+# 10b — the old system OCCT: the Debian two-hop chain at 7.8 that reify linked
+# before #8269 (FreeCAD PPA). One OCCT in process means it is now refused.
+_SON_SYSTEM78="$(_mk_lib_fixture soname-system-78 7.8)"
+assert "guard exits NON-zero for the old system OCCT (Debian two-hop chain at 7.8)" \
+    _guard_exits_nonzero "$_SON_SYSTEM78" "$_SON_INC"
+
+assert "guard output NAMES the refused version (7.8) and the accepted set ('$_ACCEPTED_FIRST')" \
+    _guard_output_names "$_SON_SYSTEM78" "$_SON_INC" "7.8" "$_ACCEPTED_FIRST"
 
 # 11 — undeterminable: sentinel present but not a symlink. require() resolves the
 # dir, has_occt IS set, and build.rs silently substitutes a hard-coded version.
@@ -1103,45 +1175,50 @@ assert "guard output says the SONAME could not be determined and names the path"
     _guard_output_names "$_SON_PLAIN" "$_SON_INC" "could not determine" "$_SON_PLAIN/libTKernel.so"
 
 # ---------------------------------------------------------------------------
-# 7. CROSS-ARTIFACT PIN — setup-dev.sh's dpkg expectation vs. the accepted set.
+# 7. CROSS-ARTIFACT PIN — one OCCT version across every artifact naming it.
 #
-# setup-dev.sh installs OCCT out of band and is not part of the verify plan, so
-# nothing else forces the two to agree. If they drift, setup-dev.sh provisions
-# a version the gate will then reject.
+# environment.linux-64.lock is what scripts/setup-dev.sh installs into
+# /opt/reify-deps; environment.yml is what a deliberate re-solve starts from;
+# OCCT_ACCEPTED_SONAMES is what this guard admits; PROCESS_OCCT is the one OCCT
+# scripts/occt_closure.py lets into the process. None of the four reads another,
+# so nothing else forces them to agree: drift means setup-dev.sh provisions an
+# OCCT the gate rejects, or a re-solve quietly moves the kernel's OCCT.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- 7: cross-artifact pin — setup-dev.sh's OCCT version is in the accepted set ---"
+echo "--- 7: cross-artifact pin — environment.yml, the lock, the accepted set and PROCESS_OCCT agree ---"
 
-_SETUP_DEV_VER="$(_setup_dev_occt_version)"
+assert "environment.yml exists" \
+    test -f "$ENV_YML"
+assert "environment.linux-64.lock exists" \
+    test -f "$ENV_LOCK"
 
-assert "scripts/setup-dev.sh exists" \
-    test -f "$SETUP_DEV"
+_YML_OCCT="$(_env_yml_occt_versions)"
+_YML_OCCT_N="$(_count_lines "$_YML_OCCT")"
+_LOCK_OCCT="$(_lock_occt_versions)"
+_LOCK_OCCT_N="$(_count_lines "$_LOCK_OCCT")"
 
-assert "setup-dev.sh's OCCT block yields a version (anchor '# ---------- OCCT' + installed_ver found)" \
-    test -n "$_SETUP_DEV_VER"
+# (a) exactly one exact occt=<v> dependency line.
+assert "environment.yml declares exactly one 'occt=<v>' dependency (found $_YML_OCCT_N: '${_YML_OCCT//$'\n'/ }')" \
+    test "$_YML_OCCT_N" -eq 1
+assert "environment.yml's occt pin ('$_YML_OCCT') is exact (x.y.z)" \
+    _is_exact_version "$_YML_OCCT"
 
-# Compared the way the GUARD compares: both sides projected to major.minor.
-# setup-dev.sh's dpkg parse is `grep -oP '\d+\.\d+'`, so its value can only
-# ever be major.minor — matching it against a raw accepted set would forbid the
-# set from ever holding a three-segment SONAME (the conda-shaped `7.9.3` the
-# guard itself demonstrates) without editing setup-dev.sh to a string its regex
-# cannot produce.
+# (b) exactly one /occt-<v>- package in the lock, at the same <v>.
+assert "environment.linux-64.lock holds exactly one '/occt-<v>-' package (found $_LOCK_OCCT_N: '${_LOCK_OCCT//$'\n'/ }')" \
+    test "$_LOCK_OCCT_N" -eq 1
+assert "environment.linux-64.lock's occt ('$_LOCK_OCCT') equals environment.yml's ('$_YML_OCCT')" \
+    test "$_LOCK_OCCT" = "$_YML_OCCT"
+
+# (c) compared the way the GUARD compares: both sides projected to major.minor,
+# so the accepted set stays free to hold a major.minor while the env pins x.y.z.
 _ACCEPTED_MAJMIN="$(printf '%s\n' "$_ACCEPTED_SONAMES" | _majmin_lines)"
-_SETUP_DEV_MAJMIN="$(printf '%s\n' "$_SETUP_DEV_VER" | _majmin_lines)"
+_YML_OCCT_MAJMIN="$(printf '%s\n' "$_YML_OCCT" | _majmin_lines)"
+assert "environment.yml's occt ('$_YML_OCCT', major.minor '$_YML_OCCT_MAJMIN') projects into OCCT_ACCEPTED_SONAMES ('${_ACCEPTED_MAJMIN//$'\n'/ }')" \
+    _lines_contain_exact "$_ACCEPTED_MAJMIN" "$_YML_OCCT_MAJMIN"
 
-if ! _lines_contain_exact "$_ACCEPTED_MAJMIN" "$_SETUP_DEV_MAJMIN"; then
-    echo "  OCCT version drift: setup-dev.sh provisions '$_SETUP_DEV_VER' (major.minor"
-    echo "  $_SETUP_DEV_MAJMIN), accepted set projects to:"
-    printf '%s\n' "$_ACCEPTED_MAJMIN" | sed 's/^/    /'
-fi
-# Deliberately left as a pipeline: unlike the diagnostic above, this one runs
-# in a FRESH `bash -c` child, which starts with default shell options — VERIFIED
-# `pipefail off` there, and shell options are not inherited across a `bash -c`.
-# With pipefail off the pipeline reports grep's status, so a SIGPIPE'd printf
-# cannot turn a match into a miss. Routing it through _lines_contain_exact is
-# not possible anyway: that is a shell function, not reachable from the child.
-assert "setup-dev.sh's OCCT version ('$_SETUP_DEV_VER') projects (major.minor) into OCCT_ACCEPTED_SONAMES" \
-    bash -c 'printf "%s\n" "$1" | grep -qxF -- "$2"' _ "$_ACCEPTED_MAJMIN" "$_SETUP_DEV_MAJMIN"
+# (d) the closure walker's pin is the same exact version.
+assert "environment.yml's occt ('$_YML_OCCT') equals scripts/occt_closure.py's PROCESS_OCCT ('$_PROCESS_OCCT_PIN')" \
+    test "$_YML_OCCT" = "$_PROCESS_OCCT_PIN"
 
 # ---------------------------------------------------------------------------
 # 8. GMSH PRESENCE — the fast first failure, one dep over (task #6493).
@@ -1289,7 +1366,8 @@ assert "guard RECORDS the resolved OpenVDB version and both resolved dirs on the
 #
 # Both cases still supply healthy fixtures for every OTHER arm: an exit-0
 # assert is only meaningful if the arms ahead of AND behind this one also pass.
-_GMSH_LIB_PLAIN="$(_mk_plainfile_lib_fixture gmsh-lib-plainfile libgmsh.so)"
+# A regular-file libgmsh.so that is a real ELF, so the closure arm walks it.
+_GMSH_LIB_PLAIN="$(_mk_gmsh_elf_fixture gmsh-lib-plainfile plain)"
 _OPENVDB_LIB_PLAIN="$(_mk_plainfile_lib_fixture openvdb-lib-plainfile libopenvdb.so)"
 
 assert "guard exits 0 when libgmsh.so is a REGULAR FILE — an unreadable Gmsh SONAME is NOT fatal" \

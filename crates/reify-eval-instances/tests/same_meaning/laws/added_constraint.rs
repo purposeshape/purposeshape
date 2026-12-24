@@ -31,7 +31,8 @@
 //! below; `t` where no candidate fits, holding at one candidate or at
 //! none. Written as the owner's first member and as its last. The owner:
 //! the root, and a sub given nothing. Exactly one value or none fits, so
-//! the test solver and a solver that tries every candidate decide alike.
+//! the reference, which tries every candidate, decides that value or finds
+//! none.
 
 use reify_ir::Value;
 

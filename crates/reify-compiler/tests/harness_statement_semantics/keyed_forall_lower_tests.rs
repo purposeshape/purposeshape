@@ -10,7 +10,7 @@
 //!   cargo test -p reify-compiler --test harness_statement_semantics -- keyed_forall_lower_tests::
 
 use reify_ir::{BinOp, CompiledExprKind};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// Source fixture: a `Keyed<Vent>` sub with two author-assigned keys and a
 /// value-binder forall constraint over them.
@@ -47,7 +47,7 @@ structure def Manifold {
 /// `BinOp::Lt → BinOp::Gt`.
 #[test]
 fn forall_constraint_over_keyed_sub_emits_per_member_constraints() {
-    let module = compile_source(KEYED_FORALL_SRC);
+    let module = bootstrap_compile_source(KEYED_FORALL_SRC);
 
     // Clean compile — no errors.
     let errors = errors_only(&module);

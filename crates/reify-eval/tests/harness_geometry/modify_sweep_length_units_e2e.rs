@@ -44,13 +44,13 @@
 //! NO LONGER TRUE, AND UPDATED BY THE TASK THAT INVALIDATED IT (task 5750,
 //! units-length η). This file used to record that the modify and sweep
 //! magnitudes had no compile-layer LENGTH slot, so the STRICT
-//! `parse_and_compile` worked for BARE sources here. η landed those slots, so
+//! `bootstrap_parse_and_compile` worked for BARE sources here. η landed those slots, so
 //! the strict helper now PANICS on every bare fixture below before eval ever
 //! runs.
 //!
 //! What replaces it is NOT a loosening.
-//! `reify_test_support::compile_expecting_only_arg_type_mismatch` swaps in the
-//! lenient `compile_source` and then re-asserts both halves the strict helper
+//! `reify_test_support::bootstrap_compile_expecting_only_arg_type_mismatch` swaps in the
+//! lenient `bootstrap_compile_source` and then re-asserts both halves the strict helper
 //! used to give: that the compile-layer `ArgTypeMismatch` really IS emitted,
 //! and that it is the ONLY Error-severity compile diagnostic — which is what
 //! keeps every "no op reached the kernel" assertion below from passing
@@ -67,28 +67,28 @@
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::GeometryOp;
 use reify_test_support::{
-    build_against_mock_kernel, compile_expecting_only_arg_type_mismatch, parse_and_compile,
+    build_against_mock_kernel, bootstrap_compile_expecting_only_arg_type_mismatch, bootstrap_parse_and_compile,
 };
 
 /// Build `source` against a mock kernel, returning the build diagnostics and
 /// every `GeometryOp` that reached the kernel.
 #[track_caller]
 fn build_capturing_ops(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    build_against_mock_kernel(parse_and_compile(source))
+    build_against_mock_kernel(bootstrap_parse_and_compile(source))
 }
 
 /// Compile a BARE modify/sweep-magnitude `source`.
 ///
 /// Task η gave every modify and sweep magnitude a compile-layer LENGTH slot, so
 /// the bare sources in this file no longer compile clean and the strict
-/// `parse_and_compile` — which hard-asserts zero Error diagnostics — would panic
+/// `bootstrap_parse_and_compile` — which hard-asserts zero Error diagnostics — would panic
 /// before eval ever ran. Uses the shared
-/// `reify_test_support::compile_expecting_only_arg_type_mismatch`, which swaps
-/// in the lenient `compile_source` and re-asserts both halves of what the
+/// `reify_test_support::bootstrap_compile_expecting_only_arg_type_mismatch`, which swaps
+/// in the lenient `bootstrap_compile_source` and re-asserts both halves of what the
 /// strict helper used to guarantee.
 #[track_caller]
 fn compile_bare_magnitude(source: &str) -> reify_compiler::CompiledModule {
-    compile_expecting_only_arg_type_mismatch(source, "modify/sweep magnitude")
+    bootstrap_compile_expecting_only_arg_type_mismatch(source, "modify/sweep magnitude")
 }
 
 /// The BARE-source counterpart of [`build_capturing_ops`] (task 5750),
@@ -184,7 +184,7 @@ fn bare_fillet_radius_drops_the_op_with_a_coded_error() {
 }
 
 /// The control that keeps the row above from passing vacuously: the SAME fillet
-/// with a DIMENSIONED radius compiles under the STRICT `parse_and_compile` and
+/// with a DIMENSIONED radius compiles under the STRICT `bootstrap_parse_and_compile` and
 /// builds with ZERO Error diagnostics and exactly ONE `Fillet` op, whose SI
 /// radius is unchanged by the gate (0.001 metres).
 ///

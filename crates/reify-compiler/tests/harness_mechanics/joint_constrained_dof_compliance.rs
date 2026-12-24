@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use reify_compiler::{CompiledModule, ValueCellDecl, ValueCellKind, stdlib_loader};
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity, Type};
 use reify_ir::CompiledExprKind;
-use reify_test_support::{collect_errors, compile_source_with_stdlib};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib};
 
 // ─── the partition ────────────────────────────────────────────────────────────
 
@@ -215,7 +215,7 @@ fn compile_probe(calls: &[String]) -> CompiledModule {
         .enumerate()
         .map(|(i, call)| format!("    let j{i} = {call}\n"))
         .collect();
-    compile_source_with_stdlib(&format!("structure def Probe {{\n{lets}}}\n"))
+    bootstrap_compile_source_with_stdlib(&format!("structure def Probe {{\n{lets}}}\n"))
 }
 
 fn errors_with_code(module: &CompiledModule, code: DiagnosticCode) -> Vec<&Diagnostic> {

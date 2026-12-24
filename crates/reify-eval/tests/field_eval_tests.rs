@@ -12,8 +12,8 @@ use reify_ir::{
     SampledGridKind, Value, ValueMap,
 };
 use reify_test_support::{
-    collect_errors, eval_source, make_engine, make_simple_engine, parse_and_compile,
-    parse_and_compile_with_stdlib,
+    collect_errors, bootstrap_eval_source, bootstrap_make_engine, make_simple_engine, bootstrap_parse_and_compile,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Extract eigenvalues from a `Value::List` of three `Value::Real` items.
@@ -61,7 +61,7 @@ fn extract_eigenvalues_panics_on_too_many_items() {
 #[test]
 fn eval_analytical_field_at_point() {
     let result =
-        eval_source("field def temp : Point3 -> Length { source = analytical { |p| 1.0m } }");
+        bootstrap_eval_source("field def temp : Point3 -> Length { source = analytical { |p| 1.0m } }");
 
     // The field should be stored in the values map
     let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, "temp");
@@ -106,7 +106,7 @@ fn eval_sample_field_point() {
     // Define a field and a structure that uses sample() to query it at a point.
     // The analytical field is `|p| p` (identity), so sample(field, 42) should return 42.
     // Uses Real -> Real so the body type (Real) matches the declared codomain (Real).
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 field def identity_field : Real -> Real { source = analytical { |p| p } }
 
@@ -153,8 +153,8 @@ fn eval_field_snapshot_consistency() {
     // This ensures incremental re-evaluation via edit_param/warm-starting
     // can see field values.
     let source = "field def temp : Point3 -> Length { source = analytical { |p| 1.0m } }";
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     let _result = engine.eval(&compiled);
 
     // The field should be in the snapshot values
@@ -233,8 +233,8 @@ structure def S {
     let val = sample(scaled, k)
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
 
     // Cold-start eval: k = 2.0, val = sample(scaled, 2.0) = base(2.0) * 30 = 60.0.
     let initial = engine.eval(&compiled);
@@ -296,8 +296,8 @@ structure def S {
     let val_b = sample(composed_b, k)
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     let _initial = engine.eval(&compiled);
 
     let composed_a_id = ValueCellId::new(FIELD_ENTITY_PREFIX, "composed_a");
@@ -406,7 +406,7 @@ structure def S {
     let val_at_ten = sample(composed_f, 10.0)
 }
 "#;
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
 
     let val_at_zero = result
         .values
@@ -1173,7 +1173,7 @@ fn eval_sample_von_mises_spatially_varying_field() {
 #[test]
 fn eval_sampled_field_elaborates_to_sampled_field_value() {
     let source = r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) spacing = 1.0m interpolation = "Linear" data = [0.0, 1.0, 2.0] } }"#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1271,7 +1271,7 @@ structure S {
     let val = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1313,7 +1313,7 @@ structure S {
     let val = sample(f, point2(0.5m, 0.5m))
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1355,7 +1355,7 @@ structure S {
     let val = sample(f, point3(0.5m, 0.5m, 0.5m))
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1394,7 +1394,7 @@ structure S {
     let val = sample(f, 1.0m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1447,7 +1447,7 @@ structure S {
     let oob_c = sample(f, 2.0m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1516,7 +1516,7 @@ structure S {
     let val = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1573,7 +1573,7 @@ structure S {
     let val = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1642,7 +1642,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1699,7 +1699,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1755,7 +1755,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1823,7 +1823,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     // Must run to completion: any `assert!` panic in interp would surface
     // here as a panic message and fail the test (no `#[should_panic]`).
@@ -1884,7 +1884,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1939,7 +1939,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -2000,7 +2000,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -2069,7 +2069,7 @@ structure S {
     let v = sample(f, 0.5m)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -2164,7 +2164,7 @@ structure S {
     let xmin = argmin(temperature)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

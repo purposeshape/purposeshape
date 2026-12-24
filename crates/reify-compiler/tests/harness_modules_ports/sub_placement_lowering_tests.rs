@@ -5,7 +5,7 @@
 //! `SubComponentDecl.is_aux` in the compiled IR.
 //!
 //! All tests use the `parse->compile->inspect` pattern against
-//! `reify_test_support::compile_source_with_stdlib` — stdlib builtins
+//! `reify_test_support::bootstrap_compile_source_with_stdlib` — stdlib builtins
 //! (transform3/orient_identity/vec3) must be resolvable by the compiler.
 
 // ── Step 1: SubComponentDecl.pose / is_aux ───────────────────────────────────
@@ -20,7 +20,7 @@ structure Parent {
     param w: Length = 80mm
     aux sub jig : Child at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
 }"#;
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     // No error-severity diagnostics expected.
     let errors: Vec<_> = compiled
@@ -63,7 +63,7 @@ structure Parent {
     param w: Length = 80mm
     sub plate : Child
 }"#;
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     let parent = compiled
         .templates
@@ -92,7 +92,7 @@ fn aux_let_sets_is_aux() {
     let source = r#"structure S {
     aux let blank = 5mm
 }"#;
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -130,7 +130,7 @@ fn aux_and_pub_are_independent() {
     pub let c = 1mm
     let d = 1mm
 }"#;
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -211,7 +211,7 @@ structure Parent {
     param n: Int = 3
     sub bolts : List<Child> at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
 }"#;
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -274,7 +274,7 @@ structure Parent {
     sub plate : Child at transform3(orient_identity(), vec3(10mm, 0mm, 0mm))
     aux sub jig : Child at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
 }"#;
-    let compiled = reify_test_support::compile_source_with_stdlib_allow_parse_errors(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -479,11 +479,11 @@ fn indexed_sub_is_rejected_with_interim_diagnostic_and_elaborates_to_one_instanc
 structure Rig {
     sub legs[k in 0..3] = Leg()
 }"#;
-    // The plain `compile_source_with_stdlib` panics on any parse error, and α
+    // The plain `bootstrap_compile_source_with_stdlib` panics on any parse error, and α
     // rejects at parse time. The `_allow_parse_errors` helper IS the production
     // single-module path and reports each parse error once, so the count below
     // is what a real caller sees.
-    let compiled = reify_test_support::compile_source_with_stdlib_allow_parse_errors(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors(source);
 
     // Filter on the `#5482` cite, not on `Severity::Error` alone — an unrelated
     // future compile error on this snippet must not fail a test whose message

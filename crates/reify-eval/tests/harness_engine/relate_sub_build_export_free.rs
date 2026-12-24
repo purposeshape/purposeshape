@@ -42,7 +42,7 @@ fn bolt_plate_module() -> CompiledModule {
         .join("geometric_relations/bolt_plate.ri");
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("read §1 example {}: {e}", path.display()));
-    reify_test_support::parse_and_compile_with_stdlib(&source)
+    reify_test_support::bootstrap_parse_and_compile_with_stdlib(&source)
 }
 
 /// One engine surface under test: its name for messages, and how to drive it.

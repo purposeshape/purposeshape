@@ -4,6 +4,8 @@ use reify_core::diagnostics::{DiagnosticCode, SourceSpan};
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 
+use crate::solve_failure::SolveFailure;
+
 /// The determinacy state of a value cell in the evaluation graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeterminacyState {
@@ -57,14 +59,11 @@ pub enum UndefCause {
     /// constraint solve explicitly failed (`SolveResult::Infeasible` or
     /// `SolveResult::NoProgress`).
     ///
-    /// `detail` is a coarse honest string sourced from the actual
-    /// `SolveResult` (§8.3 — no fabricated detail):
-    /// - `"infeasible"` for `SolveResult::Infeasible`
-    /// - `"no progress: <reason>"` for `SolveResult::NoProgress`
-    SolveFailed {
-        /// Coarse description of the solve failure (never fabricated).
-        detail: String,
-    },
+    /// Carries the typed [`SolveFailure`] taken from the actual `SolveResult`
+    /// (§8.3 — no fabricated detail): `Infeasible`, or `NoProgress` with the
+    /// solver's own [`crate::NoProgressReason`]. Its rendering lives in
+    /// `SolveFailure`'s `Display` (`crate::solve_failure`).
+    SolveFailed(SolveFailure),
     /// The cell's default expression evaluated successfully (all inputs were
     /// determined) but the op returned `Undef` — typically a type/contract
     /// violation in a built-in or user-defined op.

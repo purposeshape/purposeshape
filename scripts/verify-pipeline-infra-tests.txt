@@ -273,6 +273,15 @@ scripts/drop-canon-invocation-files.py    tests/infra/test_seed_timing_record.sh
 scripts/verify-ledger.py    tests/infra/test_seed_timing_record.sh
 scripts/relocate-depinfo-paths.py    tests/infra/test_seed_timing_record.sh
 scripts/cargo_depinfo.py    tests/infra/test_seed_timing_record.sh
+# Task 11078: a failed reflink clone in seed-warm-lane.sh names the cause cp
+# reported (cause=<token>), pinned by a .py suite behind a thin .sh wrapper. It
+# runs the REAL seed through the shared seed harness, seed_warm_lane_harness.py,
+# which imports refresh_warm_base_harness.py, so an edit to either can break this
+# suite's import and selects it.
+scripts/seed-warm-lane.sh    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/test_seed_clone_failure_cause.py    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_clone_failure_cause.sh
 # Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
 # race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
 # also selects every suite that imports it.
@@ -489,12 +498,25 @@ tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_ord
 # its flaky ledger and content-skip state through it, and its own .py suite and
 # the main-checkout resolver it sources select its wrapper.
 tests/infra/run-all-ledger-paths-lib.sh    tests/infra/test_run_all*.sh
-# Task 9780: the content-skip closures manifest, its guard-only literal exemptions,
-# the guard and its suite select the closure-completeness guard's wrapper.
-tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_closures.sh
-tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_skip_closures.sh
-tests/infra/skip_closures_guard.py    tests/infra/test_run_all_skip_closures.sh
+# Tasks 9780, 12224: the content-skip closures manifest, its literal exemptions
+# and the guard that computes every closure from them change skip decisions, so
+# each selects both the guard's wrapper and the engine's suite; the guard's own
+# suite selects its wrapper.
+tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_*skip*.sh
+tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_*skip*.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_run_all_*skip*.sh
 tests/infra/test_run_all_skip_closures.py    tests/infra/test_run_all_skip_closures.sh
+# Task 12224: the content-skip trace audit tool and its suite select its wrapper,
+# and so does the guard the tool imports its closures and git helper from. The
+# test-fixture helpers both suites build their fixture repos with (and the
+# hermetic env the tool runs a member in) select both wrappers.
+tests/infra/skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/test_skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/tree_under_test.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/tree_under_test.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_skip_closure_trace.sh
 tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classification.sh
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
@@ -575,6 +597,14 @@ scripts/cpu-admit.sh                 tests/infra/test_verify_*.sh
 # above.
 scripts/cpu-admit.sh                 tests/infra/test_cpu_admit.sh
 tests/infra/run_all.sh               tests/infra/test_run_all*.sh
+# Task 8696: the shared preamble of test_run_all.sh and its satellites.
+tests/infra/run_all_test_preamble_lib.sh    tests/infra/test_run_all*.sh
+# Task 8689: the libs run_all.sh sources (its h14 partition); every
+# test_run_all*.sh member drives the runner, and each lib's own unit test
+# matches the glob too.
+tests/infra/run_all_output_lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run_all_flaky_ledger_lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run_all_content_skip_lib.sh    tests/infra/test_run_all*.sh
 scripts/land.sh                      tests/infra/test_land_*.sh
 hooks/pre-merge-commit               tests/infra/test_hooks_call_verify.sh
 hooks/pre-commit                     tests/infra/test_hooks_call_verify.sh
@@ -751,8 +781,9 @@ scripts/verify-pipeline-paths.txt    tests/infra/test_verify_pipeline_guard.sh
 #   - scripts/native_deps_table.py          (the stdlib reader the guard evals)
 #   - crates/reify-build-utils/src/lib.rs   (decodes the same table for the
 #     build's has_<dep> verdict)
-#   - scripts/setup-dev.sh                  (its dpkg OCCT expectation must be
-#     a member of OCCT_ACCEPTED_SONAMES)
+#   - environment.yml, environment.linux-64.lock (task 8269: section 7 pins
+#     their occt version to OCCT_ACCEPTED_SONAMES and to PROCESS_OCCT in
+#     scripts/occt_closure.py; setup-dev.sh installs the lock)
 # check-manifold-deps.sh needs no scripts/verify-pipeline-paths.txt row: it is
 # an emitted gate script, so the guard's planner clause already derives it as
 # load-bearing from verify.py --print-gates. These rows are the cheap per-task fail-fast
@@ -763,7 +794,18 @@ scripts/check-manifold-deps.sh          tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/src/lib.rs     tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_occt_deps_preflight.sh
 scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
-scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
+environment.yml                         tests/infra/test_occt_deps_preflight.sh
+environment.linux-64.lock               tests/infra/test_occt_deps_preflight.sh
+# Task 7440: the OCCT closure arm of check-manifold-deps.sh and its walker.
+# scripts/occt_closure.py is read by both members (test_occt_deps_preflight.sh
+# derives its gmsh fixtures' pin from it); the shared ELF fixture builder feeds
+# both; the .py row is the wrapper pair shape of flake_density_report above.
+scripts/occt_closure.py                 tests/infra/test_occt_closure_guard.sh
+scripts/occt_closure.py                 tests/infra/test_occt_deps_preflight.sh
+scripts/check-manifold-deps.sh          tests/infra/test_occt_closure_guard.sh
+tests/infra/test_occt_closure_guard.py  tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_deps_preflight.sh
 # Task 8654: the runtime loader-path helper. Its class outputs are pinned in the
 # ld-scope member; its launcher consumer (lib_gui_launch.sh) in run_gui_scripts.
 # Task 11727: canon_interactive copies the helper into its GUI tree and asserts
@@ -788,7 +830,8 @@ crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_pa
 # scripts/verify-pipeline-paths.txt (`verify-pipeline-guard.sh
 # requires-full-gate scripts/setup-dev.sh` -> exit 1), so such a diff does not
 # force the full --scope all gate either. Multiple rows per artifact are the
-# established pattern — setup-dev.sh already carries the OCCT row above.
+# established pattern — check-manifold-deps.sh and occt_closure.py already carry
+# two rows each above.
 # The suite is `pool`-classified and hermetic (mktemp git fixtures, a recording
 # systemctl shim, sandboxed HOME; ~4s measured 2026-09-03 with Parts A-C, up
 # from ~2s when only Parts A-B existed), so it is safe to run inline in the
@@ -815,7 +858,7 @@ scripts/lib_git_env_scrub.sh            tests/infra/test_host_global_unit_pinnin
 #   row 2  test_host_global_unit_pinning.sh Part C sed-EXTRACTS install_boot_unit()
 #          out of that same file, so an edit to the script changes the artifact
 #          under test there too — the one-artifact-multiple-rows pattern
-#          setup-dev.sh already uses for its OCCT and pinning rows. This is the
+#          setup-dev.sh already uses for its pinning row. This is the
 #          row that carries the migration's actual CONTRACT: Part C is the only
 #          coverage in the repo that runs the resolver with REIFY_MAIN_CHECKOUT
 #          UNSET, and so the only thing that reds on a silent revert.
@@ -859,20 +902,34 @@ scripts/setup-agent-cache-redirect.sh   tests/infra/test_host_global_unit_pinnin
 # tombstone, a hand-typed anchor, an anchor stranded before a blank line) is
 # exactly the diff that can break the substrate.
 #
-# SCOPE of what these rows buy TODAY: rules 1-4, 6 and 7 (format, uniqueness,
+# SCOPE of what these rows buy: rules 1-4, 6 and 7 (format, uniqueness,
 # live/tombstone disjointness, tombstone grammar + sortedness, placement, and
 # no swallowed anchors) in full, plus rule 5 (deletion => same-diff tombstone)
 # only for an UNCOMMITTED working-tree deletion. The lint's default base is
 # HEAD, and by the time a task/merge verify runs, the branch's commits are
 # already in HEAD -- so base == current and the deletion comparison is a file
-# against itself. Rule 5 becomes effective at branch scope when leaf theta
-# (#6766) wires the merge-gate invocation and passes `--base <merge-base>`
-# explicitly; that wiring is theta's deliverable, not a defect in these rows.
+# against itself. Rule 5 is effective at branch scope through the conformance
+# wrapper below, which runs the lint with an explicit `--base` (the merge base
+# with main, or HEAD under a MERGE_HEAD); that wiring was #6909's.
 docs/reify-language-spec.md          tests/infra/test_spec_anchor_lint.sh
 docs/reify-language-spec.tombstones  tests/infra/test_spec_anchor_lint.sh
 docs/notes/spec-anchor-contract.md   tests/infra/test_spec_anchor_lint.sh
 scripts/spec-anchor-lint.sh          tests/infra/test_spec_anchor_lint.sh
 tests/infra/test_spec_anchor_lint.sh tests/infra/test_spec_anchor_lint.sh
+
+# Task 6909 (spec-conformance leaf theta): the conformance wrapper, whose
+# .py runs the anchor lint with an explicit `--base`, `reify-audit --pattern
+# PSPEC` over the real tree, PSPEC seeded fire on mini repos, and probe (c)
+# over the heavy filter. The spec and its tombstones are row keys for the same
+# reason as above (rule 5 at branch scope is exactly a spec-only diff), and the
+# coverage waivers because PSPEC's coverage lane reads them. Same
+# one-artifact-multiple-rows pattern: the spec and the tombstones also key
+# test_spec_anchor_lint.sh above.
+docs/reify-language-spec.md                          tests/infra/test_spec_conformance_suite.sh
+docs/reify-language-spec.tombstones                  tests/infra/test_spec_conformance_suite.sh
+crates/reify-spec-conformance/coverage-waivers.txt   tests/infra/test_spec_conformance_suite.sh
+tests/infra/test_spec_conformance_suite.sh           tests/infra/test_spec_conformance_suite.sh
+tests/infra/test_spec_conformance_suite.py           tests/infra/test_spec_conformance_suite.sh
 
 # Task 6427: tests/infra/govtest_slice_reaper_lib.sh (the private per-run
 # systemd-slice lifecycle lib, task 6386) had NO row here, so a task-scope
@@ -908,7 +965,7 @@ scripts/git-rerere-guard.sh    tests/infra/test_git_rerere_guard.sh
 # commenting out the invocation, which is exactly how the guard becomes dead code
 # — never selects the suite that would catch it. Multiple rows per artifact are
 # the established pattern (scripts/warm-lane-audit.sh appears twice above, and
-# scripts/setup-dev.sh already has an OCCT row).
+# scripts/setup-dev.sh already has a host-global-unit-pinning row).
 scripts/setup-dev.sh           tests/infra/test_git_rerere_guard.sh
 
 # Task 7044 (Gap 2, follow-up from task 6920): test_jcodemunch_index_units.sh's
@@ -1080,7 +1137,7 @@ scripts/setup-main-gate-worktree-config.sh    tests/infra/test_main_gate_worktre
 # Without this row a task-scope verify that edits only setup-dev.sh —
 # dropping or commenting out the call site — never selects the suite that
 # would catch it. Mirrors the scripts/setup-dev.sh -> test_git_rerere_guard.sh
-# row above (same wiring-assert shape); setup-dev.sh already carries OCCT,
+# row above (same wiring-assert shape); setup-dev.sh already carries
 # host-global-unit-pinning, git-rerere-guard and jcodemunch-index-units rows.
 scripts/setup-dev.sh                          tests/infra/test_main_gate_worktree_config.sh
 
@@ -1241,6 +1298,13 @@ tests/infra/run_all_fixture.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/test_run_all_ledger_paths.py    tests/infra/test_run_all_ledger_paths.sh
+tests/infra/test_run_all_test_preamble_lib.py    tests/infra/test_run_all_test_preamble_lib.sh
+tests/infra/test_run_all_output_lib.py    tests/infra/test_run_all_output_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_output_lib.sh
+tests/infra/test_run_all_flaky_ledger_lib.py    tests/infra/test_run_all_flaky_ledger_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_flaky_ledger_lib.sh
+tests/infra/test_run_all_content_skip_lib.py    tests/infra/test_run_all_content_skip_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_content_skip_lib.sh
 scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh
@@ -1301,6 +1365,10 @@ scripts/reify_verify/selection.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/selection.py    tests/infra/test_verify_policy.sh
 gui/src/__tests__/reifyGrammarCorpus.expected-clean.json    tests/infra/test_verify_scope_record.sh
 scripts/occt-touching-crates.txt    tests/infra/test_verify_scope_record.sh
+# Task 6909: the spec-coupling scenarios stage this note as the prose doc that
+# stays docs-only beside the spec, so a docs-lane rename or delete of it must
+# still run the member (test_narrow_merge_gate_policy.py's docs-read check B).
+docs/notes/conformance-scope-boundary-draft.md    tests/infra/test_verify_scope_record.sh
 tests/infra/harness-layout-lib.sh    tests/infra/test_verify_narrowing_selection.sh
 scripts/verify-pipeline-infra-tests.txt    tests/infra/test_verify_narrowing_selection.sh
 

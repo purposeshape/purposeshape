@@ -15,7 +15,7 @@
 //! formula (tag byte, combine order, missing field) will surface here.
 
 use reify_ir::{CompiledExpr, CompiledExprKind};
-use reify_test_support::{compile_source, get_let_expr};
+use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
 // ── UserFunctionCall ─────────────────────────────────────────────────────────
 
@@ -35,11 +35,11 @@ structure S {
     let v = f(5)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let compiled = get_let_expr(&module, "v");
 
     let CompiledExprKind::UserFunctionCall {
-        function_name,
+        callee: function_name,
         args,
     } = &compiled.kind
     else {
@@ -80,11 +80,11 @@ structure S {
     let v = f(3, 5)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let compiled = get_let_expr(&module, "v");
 
     let CompiledExprKind::UserFunctionCall {
-        function_name,
+        callee: function_name,
         args,
     } = &compiled.kind
     else {
@@ -126,7 +126,7 @@ structure S {
     let v = match c { Red => 1, Blue => 2 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let compiled = get_let_expr(&module, "v");
 
     let CompiledExprKind::Match { discriminant, arms } = &compiled.kind else {
@@ -165,7 +165,7 @@ structure S {
     let v = match c { Red | Blue => 1, _ => 2 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let compiled = get_let_expr(&module, "v");
 
     let CompiledExprKind::Match { discriminant, arms } = &compiled.kind else {

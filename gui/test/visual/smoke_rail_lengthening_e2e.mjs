@@ -329,18 +329,25 @@ async function setParameter(cellId, value) {
 }
 
 /**
- * The B2 reading: the on-disk literals, plus the save that must not change them.
+ * The B2 reading: each expected cell's `cell_declaration`, plus the save that
+ * must not change the file.
  *
- * `reify_save_file` is issued BETWEEN the two source reads because B2's second
- * half is that the save is a NO-OP — the engine's buffer already matches disk,
- * so writing it must leave the bytes alone.
+ * The declarations are read BEFORE `reify_save_file`, and the save sits BETWEEN
+ * the two disk reads: a byte-identical save proves the buffer the literals came
+ * from equals disk (PRD ai-native-editing.md §7.1 B2). Payloads are passed raw,
+ * like `saveFile`, because the gate classifies an in-band error as an outage.
  */
 async function readSourceCanonical(subject, expected) {
   const source = readSubjectSource(subject);
+  const declarations = {};
+  for (const cell of Object.keys(expected)) {
+    declarations[cell] = await rpc('cell_declaration', { cell_id: cell });
+    console.log(`  cell_declaration(${cell}) -> ${JSON.stringify(declarations[cell])}`);
+  }
   const saveFile = await rpc('reify_save_file', { file_path: subject });
   console.log(`  reify_save_file -> ${JSON.stringify(saveFile)}`);
   const sourceAfterSave = readSubjectSource(subject);
-  return { source, expected, saveFile, sourceAfterSave };
+  return { source, expected, declarations, saveFile, sourceAfterSave };
 }
 
 /**

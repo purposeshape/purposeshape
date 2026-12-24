@@ -30,7 +30,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::Value;
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib};
 
 /// Path to the shipped NEGATIVE example, resolved relative to this crate's
 /// manifest directory.
@@ -52,7 +52,7 @@ fn multi_aspect_objective_mixed_negative_emits_e_objective_mixed_dimension() {
         )
     });
 
-    let compiled = compile_source_with_stdlib(&src);
+    let compiled = bootstrap_compile_source_with_stdlib(&src);
 
     let diag = compiled
         .diagnostics
@@ -115,7 +115,7 @@ fn multi_aspect_objective_positive_resolves_and_is_dimension_coherent() {
     });
 
     // ── compile ────────────────────────────────────────────────────────────
-    let compiled = compile_source_with_stdlib(&src);
+    let compiled = bootstrap_compile_source_with_stdlib(&src);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

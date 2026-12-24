@@ -7,7 +7,7 @@
 
 use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
-use reify_test_support::{MockConstraintChecker, MockGeometryKernel, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib};
 
 /// Parse the x-component from a JSON centroid value produced by `GeometryQuery::Centroid`.
 ///
@@ -58,7 +58,7 @@ fn apply_transform_happy_path_mock() {
         transform3(orient_axis_angle(dir(0, 0, 1), 90deg), vec3(5mm, 0mm, 0mm))
     )
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -166,7 +166,7 @@ fn apply_transform_malformed_arg_mock() {
     let source = r#"structure S {
     let g = apply_transform(box(10mm, 10mm, 10mm), 5.0)
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let checker = MockConstraintChecker::new();
     let kernel = MockGeometryKernel::new();
@@ -249,7 +249,7 @@ fn apply_transform_occt_acceptance() {
         transform3(orient_axis_angle(dir(0, 0, 1), 90deg), vec3(5mm, 0mm, 0mm))
     )
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -383,7 +383,7 @@ fn apply_transform_occt_strict_dispatch() {
         transform3(orient_axis_angle(dir(0, 0, 1), 90deg), vec3(5mm, 0mm, 0mm))
     )
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

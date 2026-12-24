@@ -1,7 +1,7 @@
 //! Integration tests for `reify_doc_build::build_doc_model`.
 //!
 //! Each test compiles a small `.ri` source string via
-//! `reify_test_support::compile_source_with_stdlib`, then calls
+//! `reify_test_support::bootstrap_compile_source_with_stdlib`, then calls
 //! `reify_doc_build::build_doc_model(&compiled, source)` and asserts the
 //! structure of the returned `DocModel`.
 
@@ -18,7 +18,7 @@ use reify_doc::model::{
 use reify_doc_build::{build_doc_model, build_stdlib_doc_model};
 use reify_ir::{CompiledExpr, Value};
 use reify_test_support::{
-    CompiledModuleBuilder, TopologyTemplateBuilder, compile_source_with_stdlib,
+    CompiledModuleBuilder, TopologyTemplateBuilder, bootstrap_compile_source_with_stdlib,
 };
 
 // ---------------------------------------------------------------------------
@@ -39,7 +39,7 @@ fn find_item<'m>(module: &'m reify_doc::model::ModuleDoc, name: &str) -> &'m rei
 
 /// Compile `source` against the stdlib, failing the test on any Error diagnostic.
 fn compile_clean(source: &str) -> CompiledModule {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -96,7 +96,7 @@ fn template_body<'m>(item: &'m reify_doc::model::ItemDoc) -> TemplateBody<'m> {
 #[test]
 fn structure_with_params_and_constraints() {
     let source = WIDGET_SOURCE;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let model: DocModel = build_doc_model(&compiled, source);
 
     // There should be exactly one ModuleDoc.
@@ -355,7 +355,7 @@ structure OldWidget {
     constraint size > 0mm
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -467,7 +467,7 @@ structure Labeled {
     constraint Positive(val: width)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -540,7 +540,7 @@ constraint def non_negative {
     val >= 0.0
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let model: DocModel = build_doc_model(&compiled, source);
 
     assert_eq!(model.modules.len(), 1, "expected one module");
@@ -684,7 +684,7 @@ purpose with_maximize(subject: Structure) {
     maximize 1.0
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -751,7 +751,7 @@ trait HasLength {
     param length: Length
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -853,7 +853,7 @@ fn parametric_type_alias_renders_type_params_in_markdown_heading() {
 pub type Vel<Q: Dimension> = Q / Time
 type MyLength = Length
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -929,7 +929,7 @@ fn parametric_type_alias_renders_escaped_type_params_in_html_heading() {
 pub type Vel<Q: Dimension> = Q / Time
 type MyLength = Length
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -994,7 +994,7 @@ fn generic_function_renders_type_params_in_signature() {
 pub fn pick<T>(a: T, b: T) -> T { a }
 fn scale(x: Real) -> Real { x }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1060,7 +1060,7 @@ fn generic_trait_renders_type_params_in_headings() {
 pub trait Holder<T: Rigid> { param count : Int }
 pub trait Plain { param value : Real }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let diag_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1139,7 +1139,7 @@ pub type F = Fit
 pub type Fits = List<Fit>
 pub type MyLength = Length
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let model: DocModel = build_doc_model(&compiled, source);
     let module = &model.modules[0];
 

@@ -54,6 +54,11 @@ test_reify_audit_pdoccover.sh intra-run-serial
 # test_reify_audit_plinecite.sh (task #8822): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_plinecite.sh intra-run-serial
+# test_spec_conformance_suite.sh (task #6909): same reason — its .py provisions
+# reify-audit through reify_audit_guard rebuild-budget-safe, which may fork
+# cargo build and mutate the lane-shared CoW target/. The row lands in the same
+# diff as the member's wiring (esc-4914-162).
+test_spec_conformance_suite.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
 # /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it
@@ -201,6 +206,7 @@ test_no_new_wallclock_upper_bounds.sh pool
 test_no_prebuilt_reify_bin_spawn.sh pool
 test_no_shared_tmp_python_helpers.sh pool
 test_npm_ci_hardening.sh pool
+test_occt_closure_guard.sh pool
 test_occt_deps_preflight.sh pool
 test_occt_flock_gate_bounds.sh pool
 test_occt_flock_gate.sh pool
@@ -263,6 +269,7 @@ test_reify_bin_freshness.sh pool
 test_reify_overlap_deploy_smoke.sh pool
 test_reify_overlap_detector.sh pool
 test_release_alpha.sh pool
+test_release_build_omits_test_eval.sh pool
 test_release_mode_in_test_command.sh pool
 test_release_scoped_scope.sh pool
 test_relocate_worktrees_to_warm_lane.sh pool
@@ -273,13 +280,27 @@ test_run_all_classification.sh pool
 test_run_all.sh pool
 test_run_all_clock_marker_sanitize.sh pool
 test_run_all_content_skip.sh pool
+test_run_all_content_skip_lib.sh pool
+# pool: temp fixtures with private pool locks and a per-test FLAKY ledger in the fixture's temp dir; no real CPU burn, no cgroups.
+test_run_all_flaky.sh pool
+test_run_all_flaky_ledger_lib.sh pool
+# pool: temp fixtures with a private REIFY_LANE_X_FLOCK_LOCK and private pool locks; no real CPU burn, no cgroups.
+test_run_all_host_infra.sh pool
 test_run_all_ledger_paths.sh pool
+# pool: SIGTERM reaches only the suite's own fixture run_all.sh processes; private pool locks, no real CPU burn, no cgroups.
+test_run_all_markers.sh pool
 test_run_all_member_lifetime.sh pool
 test_run_all_member_tmpdir.sh pool
+test_run_all_output_lib.sh pool
 test_run_all_phase_log.sh pool
+# pool: temp fixtures with private pool locks, PSI disabled or read from a fake file; no real CPU burn, no cgroups.
+test_run_all_pool.sh pool
 test_run_all_pool_lock_host_global.sh pool
 test_run_all_skip_closures.sh pool
 test_run_all_spawn_order.sh pool
+# pool: temp fixtures run serially (subset branch, unclassified members) or under private pool locks; no real CPU burn, no cgroups.
+test_run_all_subset.sh pool
+test_run_all_test_preamble_lib.sh pool
 test_run_all_tiering.sh pool
 test_run_all_timing.sh pool
 test_run_gui_scripts.sh pool
@@ -288,6 +309,7 @@ test_rust_construct_ratchet.sh pool
 test_rust_production_view_lib.sh pool
 test_sandbox_cache_writability_seam.sh pool
 test_scope_boundary.sh pool
+test_seed_clone_failure_cause.sh pool
 test_seed_depinfo_relocation.sh pool
 test_seed_timing_record.sh pool
 test_seed_warm_base_initial.sh pool
@@ -298,6 +320,7 @@ test_setup_dev_no_ldconfig.sh pool
 test_setup_worktree_debug_port.sh pool
 test_sidecar_typecheck_test_path.sh pool
 test_skill_coverage_records.sh pool
+test_skip_closure_trace.sh pool
 test_slot_event_log.sh pool
 test_slot_holder_handshake_lib.sh pool
 test_slot_timeout_marker.sh pool

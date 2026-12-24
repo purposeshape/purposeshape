@@ -16,20 +16,20 @@
 //! one, so a bare origin component is caught at EVAL
 //! (`DiagnosticCode::DimensionedArgRejected`, tasks 5214 / 5350 / 5745) and the
 //! op is DROPPED, so nothing reaches the kernel. Every row here therefore
-//! compiles clean on the strict `parse_and_compile`. Why that exclusion is
+//! compiles clean on the strict `bootstrap_parse_and_compile`. Why that exclusion is
 //! structural rather than a gap is stated once, on the `circular_pattern` arm
 //! of `builtin_arg_slots` in `crates/reify-compiler/src/builtin_signatures.rs`.
 
 use reify_core::Severity;
 use reify_ir::GeometryOp;
-use reify_test_support::{build_against_mock_kernel, parse_and_compile};
+use reify_test_support::{build_against_mock_kernel, bootstrap_parse_and_compile};
 
 // ── step-5: mirror consumer tests ─────────────────────────────────────────────
 
 /// (a) Value form: mirror(box, plane_xy(0mm)) builds with zero Error diagnostics
 /// and emits exactly one Mirror op with plane_origin ≈ [0,0,0] and plane_normal ≈ [0,0,1].
 ///
-/// RED today: parse_and_compile panics — 2-arg mirror fails compile ("expects 7 arguments").
+/// RED today: bootstrap_parse_and_compile panics — 2-arg mirror fails compile ("expects 7 arguments").
 /// GREEN after step-6.
 #[test]
 fn mirror_value_form_plane_xy_builds_and_emits_correct_mirror_op() {
@@ -40,7 +40,7 @@ fn mirror_value_form_plane_xy_builds_and_emits_correct_mirror_op() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
     let error_diags: Vec<_> = diagnostics
@@ -116,7 +116,7 @@ fn mirror_point_direction_form_emits_correct_plane() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
     let error_diags: Vec<_> = diagnostics
@@ -160,7 +160,7 @@ fn mirror_point_direction_form_emits_correct_plane() {
 /// (c) Wrong-variant rejection (H signal): mirror(box, axis_z(...)) must produce an
 /// Error diagnostic because axis_z yields Value::Axis not Value::Plane.  No Mirror op.
 ///
-/// RED today: parse_and_compile panics — 2-arg mirror fails compile ("expects 7 arguments").
+/// RED today: bootstrap_parse_and_compile panics — 2-arg mirror fails compile ("expects 7 arguments").
 /// GREEN after step-6: 2-arg compiles (value form); eval rejects Axis → Error diagnostic.
 #[test]
 fn mirror_wrong_variant_axis_rejected_with_error_diagnostic() {
@@ -171,7 +171,7 @@ fn mirror_wrong_variant_axis_rejected_with_error_diagnostic() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
     let error_diags: Vec<_> = diagnostics
@@ -201,7 +201,7 @@ fn mirror_wrong_variant_axis_rejected_with_error_diagnostic() {
 /// with zero Error diagnostics and emits exactly one CircularPattern with
 /// axis_dir ≈ [0,0,1] (within 1e-9) and count == 6.
 ///
-/// RED at step-7: parse_and_compile panicked — the 4-arg circular_pattern
+/// RED at step-7: bootstrap_parse_and_compile panicked — the 4-arg circular_pattern
 /// failed compile. GREEN after step-8.
 #[test]
 fn circular_pattern_value_form_axis_z_emits_correct_op() {
@@ -212,7 +212,7 @@ fn circular_pattern_value_form_axis_z_emits_correct_op() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
     let error_diags: Vec<_> = diagnostics
@@ -283,7 +283,7 @@ fn circular_pattern_value_form_axis_z_emits_correct_op() {
 /// produce an Error diagnostic because plane_xy yields Value::Plane, not Value::Axis.
 /// No CircularPattern op should be emitted.
 ///
-/// RED at step-7: parse_and_compile panicked — the 4-arg circular_pattern
+/// RED at step-7: bootstrap_parse_and_compile panicked — the 4-arg circular_pattern
 /// failed compile. GREEN after step-8: 4-arg compiles; eval rejects Plane →
 /// Error diagnostic.
 #[test]
@@ -295,7 +295,7 @@ fn circular_pattern_wrong_variant_plane_rejected_with_error_diagnostic() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
     let error_diags: Vec<_> = diagnostics
@@ -348,7 +348,7 @@ fn build_value_form(
     source: &str,
     want: fn(&GeometryOp) -> bool,
 ) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    build_value_form_compiled(parse_and_compile(source), want)
+    build_value_form_compiled(bootstrap_parse_and_compile(source), want)
 }
 
 /// The kernel half of [`build_value_form`], shared with its bare counterpart.

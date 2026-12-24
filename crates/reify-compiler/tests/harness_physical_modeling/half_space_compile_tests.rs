@@ -4,7 +4,7 @@
 
 use reify_compiler::{CompiledGeometryOp, GEOMETRY_FUNCTION_NAMES, PrimitiveKind};
 use reify_test_support::{
-    compile_source_with_stdlib, compile_source_with_stdlib as compile, errors_only,
+    bootstrap_compile_source_with_stdlib, bootstrap_compile_source_with_stdlib as compile, errors_only,
 };
 
 /// `half_space` must appear in `GEOMETRY_FUNCTION_NAMES` (which backs
@@ -28,7 +28,7 @@ structure S {
     let hs = half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1))
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected compile errors: {:?}",

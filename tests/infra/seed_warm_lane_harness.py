@@ -5,7 +5,8 @@ scripts/seed-warm-base-initial.sh) against a throwaway fixture store:
 test_seed_depinfo_relocation.py (task 10167),
 test_tree_sitter_stale_run_eviction.py SeededLaneEnsure (task 10168),
 test_seed_warm_lane_canon_stamp.py and test_canon_launch_sites.py (task 10230),
-test_drop_canon_invocation_files.py SeedStep (task 10442).
+test_drop_canon_invocation_files.py SeedStep (task 10442),
+test_seed_clone_failure_cause.py (task 11078).
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the members import it via the sys.path idiom.

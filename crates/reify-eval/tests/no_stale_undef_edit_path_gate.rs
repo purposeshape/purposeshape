@@ -28,7 +28,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_eval::Engine;
 use reify_ir::Value;
-use reify_test_support::{MockGeometryKernel, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockGeometryKernel, collect_errors, bootstrap_compile_source_with_stdlib};
 
 /// The ε edit-path premise fixture: param-augmented sibling of the α/δ
 /// premise fixture `geometry_let_selector_consumer.ri`. See its header for
@@ -49,7 +49,7 @@ fn read_edit_fixture() -> String {
 #[test]
 fn edit_param_let_backed_selector_consumer_reresolves_and_invariant_green() {
     let source = read_edit_fixture();
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -199,7 +199,7 @@ const EDIT_FIXTURE_SOURCE_MODIFIED: &str = r#"structure def GeometryLetSelectorC
 #[test]
 fn edit_source_geometry_let_selector_chain_invariant_green() {
     let source = read_edit_fixture();
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -241,7 +241,7 @@ fn edit_source_geometry_let_selector_chain_invariant_green() {
         ),
     };
 
-    let modified_compiled = compile_source_with_stdlib(EDIT_FIXTURE_SOURCE_MODIFIED);
+    let modified_compiled = bootstrap_compile_source_with_stdlib(EDIT_FIXTURE_SOURCE_MODIFIED);
     let modified_errors = collect_errors(&modified_compiled.diagnostics);
     assert!(
         modified_errors.is_empty(),

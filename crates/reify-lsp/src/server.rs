@@ -179,13 +179,18 @@ impl ServerState {
         self.last_published_diagnostics.get(uri)
     }
 
-    /// The workspace as a cross-file request sees it now: the roots plus the
-    /// open buffers. `None` without workspace roots, so the open buffers are
-    /// not copied for a request that falls back to single-file.
+    /// The workspace as a cross-file request sees it now: the roots, the open
+    /// buffers and the session cfg. `None` without workspace roots, so the
+    /// open buffers are not copied for a request that falls back to
+    /// single-file.
     fn workspace_snapshot(&self) -> Option<WorkspaceSnapshot> {
-        self.workspace
-            .clone()
-            .map(|roots| WorkspaceSnapshot::new(roots, self.documents.snapshot_as_path_map()))
+        self.workspace.clone().map(|roots| {
+            WorkspaceSnapshot::new(
+                roots,
+                self.documents.snapshot_as_path_map(),
+                self.documents.session_cfg().clone(),
+            )
+        })
     }
 }
 

@@ -37,8 +37,8 @@
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::Engine;
 use reify_ir::ExportFormat;
-use reify_test_support::examples_corpus::discover_ri_files;
-use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib};
+use reify_test_support::examples_corpus::tracked_ri_files;
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source_with_stdlib};
 
 /// The `examples/` subtree whose contribution is asserted separately, so a reorg that
 /// moved it out from under the walk cannot silently shrink the corpus to zero of it.
@@ -181,7 +181,7 @@ enum FileOutcome {
 /// function, which is what makes the seed's red a statement about the sweep rather than
 /// about a parallel implementation of it.
 fn sweep_source(rel: &str, source: &str) -> FileOutcome {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     if let Some(unrelated) = compiled
         .diagnostics
@@ -262,12 +262,14 @@ fn realize(rel: &str, compiled: &reify_compiler::CompiledModule) -> SweepOutcome
     }
 }
 
-/// The `examples/` tree, and the workspace root its members are reported relative to.
+/// The tracked `.ri` files of the `examples/` tree (git's index, so an untracked
+/// scratch file is never swept), and the workspace root its members are reported
+/// relative to.
 fn examples_corpus() -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
     let root = reify_test_support::workspace_root::workspace_root();
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
 
-    let files = discover_ri_files(&root.join("examples"));
+    let files = tracked_ri_files(&root.join("examples"));
     (root, files)
 }
 

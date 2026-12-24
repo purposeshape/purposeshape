@@ -182,7 +182,7 @@ structure FEACantileverTest {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -215,7 +215,7 @@ structure FEAPressureTest {
     )
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -248,7 +248,7 @@ structure FEABadLoads {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let conformance_errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -284,7 +284,7 @@ structure FEAMultiCaseTest {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -359,7 +359,7 @@ structure DirectPassRegression {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module2 = reify_test_support::compile_source_with_stdlib(good_src);
+    let module2 = reify_test_support::bootstrap_compile_source_with_stdlib(good_src);
     let errors2: Vec<_> = module2
         .diagnostics
         .iter()
@@ -505,7 +505,7 @@ structure FEABodyCantilever {
     )
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -555,7 +555,7 @@ structure StressPredicateProbe {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
 
     // (a) No DimensionMismatch Error — the ticket's reported symptom.
     let dim_mismatches: Vec<_> = module
@@ -632,7 +632,7 @@ fn in_body_structure(ctor: &str) -> String {
 /// The Error-severity diagnostics of compiling `ctor` inside
 /// [`in_body_structure`] with the stdlib.
 fn selector_field_errors(ctor: &str) -> Vec<reify_core::Diagnostic> {
-    reify_test_support::compile_source_with_stdlib(&in_body_structure(ctor))
+    reify_test_support::bootstrap_compile_source_with_stdlib(&in_body_structure(ctor))
         .diagnostics
         .into_iter()
         .filter(|d| d.severity == Severity::Error)
@@ -755,7 +755,7 @@ structure FEAPointSupportTest {
     )
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -787,7 +787,7 @@ structure ModalPointSupportTest {
     )
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()

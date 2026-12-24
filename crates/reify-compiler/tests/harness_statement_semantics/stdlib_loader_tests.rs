@@ -723,6 +723,7 @@ fn prelude_function_merging_path() {
     // Build a synthetic prelude module containing a single function: double(x: Real) -> Real
     let params = vec![("x".to_string(), Type::dimensionless_scalar())];
     let double_fn = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "double".to_string(),
         doc: None,
         is_pub: true,
@@ -791,9 +792,9 @@ structure def S {
     // Prelude (user-defined) functions compile to UserFunctionCall, not FunctionCall.
     // FunctionCall is reserved for built-in stdlib functions resolved at compile time.
     match &default_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "double",
+                function_name.name(), "double",
                 "expected resolved call to 'double'"
             );
         }

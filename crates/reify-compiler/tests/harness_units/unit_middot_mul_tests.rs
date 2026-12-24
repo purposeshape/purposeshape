@@ -35,7 +35,7 @@
 
 use crate::common::{assert_eq_rel, expect_scalar, stdlib_let_si_value};
 use reify_core::Severity;
-use reify_test_support::compile_source_with_stdlib_allow_parse_errors;
+use reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors;
 
 /// The fixture's three bindings: (member name, the `*`-spelled twin of the RHS
 /// committed on that `let` line).
@@ -75,8 +75,8 @@ const FIXTURE_BINDINGS: [(&str, &str); 3] = [
 ///
 /// Returns the compiled module.  Asserts nothing about the COMPILE on its own, so
 /// each numbered assertion below reports its own failure — which is why this
-/// routes through `compile_source_with_stdlib_allow_parse_errors` rather than
-/// plain `compile_source_with_stdlib`.  The plain helper parses via
+/// routes through `bootstrap_compile_source_with_stdlib_allow_parse_errors` rather than
+/// plain `bootstrap_compile_source_with_stdlib`.  The plain helper parses via
 /// `parse_with_stdlib_or_panic` (`crates/reify-test-support/src/compile.rs`),
 /// which `assert!(parsed.errors.is_empty())` — so a `·` PARSE regression would
 /// panic INSIDE this function with `parse errors: [...]` and test (i)'s
@@ -98,7 +98,7 @@ fn compile_fixture() -> reify_compiler::CompiledModule {
             line.matches('·').count()
         );
     }
-    compile_source_with_stdlib_allow_parse_errors(&src)
+    bootstrap_compile_source_with_stdlib_allow_parse_errors(&src)
 }
 
 /// The fixture's `let <member> = …` line, located STRUCTURALLY (first word `let`,

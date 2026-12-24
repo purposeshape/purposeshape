@@ -36,7 +36,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{ContentHash, DiagnosticCode, FIELD_ENTITY_PREFIX, Severity, ValueCellId};
 use reify_ir::{FieldSourceKind, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── Shared fixture helpers ────────────────────────────────────────────────────
 
@@ -117,7 +117,7 @@ field def prov_test : Point3 -> Length {{
     );
 
     // Compile.
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),
@@ -214,7 +214,7 @@ field def smoke_sdf : Point3 -> Length {{
         path = path_str.replace('\\', "\\\\").replace('"', "\\\"")
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),
@@ -340,7 +340,7 @@ field def malformed : Point3 -> Length {{
         path = path_str.replace('\\', "\\\\").replace('"', "\\\"")
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),
@@ -429,7 +429,7 @@ field def wrong_grid : Point3 -> Length {{
         path = path_str.replace('\\', "\\\\").replace('"', "\\\"")
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),

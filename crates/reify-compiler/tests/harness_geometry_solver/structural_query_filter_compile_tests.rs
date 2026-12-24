@@ -11,7 +11,7 @@
 //!       out-of-scope) emits a diagnostic and does not panic.
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─── (a) Known-trait filter compiles clean + types to List<StructureRef> ───
 
@@ -36,7 +36,7 @@ fn filter_known_trait_compiles_clean_and_types_list_of_entity_ref() {
         }
     "#;
 
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) Zero Error diagnostics.
     let errors: Vec<_> = compiled
@@ -99,7 +99,7 @@ fn filter_unknown_trait_emits_unresolved_trait_diagnostic() {
     "#;
 
     // Must not panic.
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // At least one Error diagnostic.
     let errors: Vec<_> = compiled
@@ -154,7 +154,7 @@ fn filter_value_binding_as_2nd_arg_emits_value_predicate_diagnostic() {
     "#;
 
     // Must not panic.
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -197,7 +197,7 @@ fn filter_lambda_arg_emits_unsupported_diagnostic() {
     "#;
 
     // Must not panic.
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // At least one Error diagnostic.
     let errors: Vec<_> = compiled

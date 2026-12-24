@@ -9,7 +9,7 @@
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_eval::ComputeFn;
 use reify_ir::Value;
-use reify_test_support::{assert_dimensioned, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{assert_dimensioned, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── step-9: RED — trampoline registration + seam pin ──────────────────────────
 //
@@ -193,7 +193,7 @@ fn e2e_cantilever_step_response_decay_matches_modal_damping() {
     use std::f64::consts::PI;
 
     let source = include_str!("../../../examples/modal/transient_step_response.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

@@ -8,6 +8,7 @@ import type { ViewportState } from '../../stores/viewportStore';
 import { createFeaModeStore } from '../../stores/feaModeStore';
 // Static import of the subject: see docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
 import { DualViewport } from '../../viewport/DualViewport';
+import { installFeaModeStore } from '../debugBridgeTestHelpers';
 
 // ── Mock capture state ───────────────────────────────────────────────────────
 // Held in vi.hoisted so the maps are initialised before the hoisted vi.mock
@@ -1157,12 +1158,11 @@ describe('DualViewport feaModeStore wiring (δ / task 4885, re-pointed by #5670)
 //
 // Task 4981 had DualViewport register its component-local FeaModeStore onto
 // window.__REIFY_DEBUG__.feaMode. #5670 moves that ownership to App, which
-// registers the whole keyed registry (`feaModes`) plus the legacy `feaMode`
-// mirror from a single writer.
+// registers the whole keyed registry (`feaModes`) from a single writer.
 //
 // This describe is the *inverse* of the 4981 one: DualViewport must now
 // register nothing. A lingering registration here would be a second writer to
-// slots App already owns — and because Solid runs a child's onMount before its
+// a slot App already owns — and because Solid runs a child's onMount before its
 // parent's, DualViewport's would land FIRST and then App's would overwrite it,
 // or on unmount DualViewport's identity-guarded cleanup would evict a slot it
 // no longer owns. Either way the single-writer invariant the unified registry
@@ -1174,7 +1174,7 @@ describe('DualViewport feaMode debug-context registration (owned by App since #5
     delete (window as any).__REIFY_DEBUG__;
   });
 
-  it('touches neither __REIFY_DEBUG__.feaMode nor .feaModes on mount or unmount', () => {
+  it('touches no __REIFY_DEBUG__.feaModes entry on mount or unmount', () => {
     // Minimal stub — registerDebugPanel only checks for the global's presence,
     // so if DualViewport still called it, the slot would be populated here.
     (window as any).__REIFY_DEBUG__ = { stores: {} as any, testMode: () => false };
@@ -1199,20 +1199,17 @@ describe('DualViewport feaMode debug-context registration (owned by App since #5
 
     // Even handed a store, DualViewport must not publish it — publishing is
     // App's job, and App does it for BOTH branches from one registry.
-    expect((window as any).__REIFY_DEBUG__.feaMode).toBeUndefined();
     expect((window as any).__REIFY_DEBUG__.feaModes).toBeUndefined();
 
-    // Pre-populate both slots as App would, then unmount: DualViewport must
+    // Pre-populate the keyed slot as App would, then unmount: DualViewport must
     // evict nothing. registerDebugPanel's cleanup is identity-guarded, so a
     // surviving DualViewport registration would only be caught here if it had
     // registered the same instance — which is exactly the scenario App creates
     // by passing its registry's design-main store down.
-    (window as any).__REIFY_DEBUG__.feaMode = injected;
-    (window as any).__REIFY_DEBUG__.feaModes = { 'design-main': injected };
+    installFeaModeStore(injected);
 
     unmount();
 
-    expect((window as any).__REIFY_DEBUG__.feaMode).toBe(injected);
     expect((window as any).__REIFY_DEBUG__.feaModes).toEqual({ 'design-main': injected });
   });
 });

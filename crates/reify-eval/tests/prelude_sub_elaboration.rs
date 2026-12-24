@@ -33,7 +33,7 @@ structure def D {
 /// `format` from the prelude template's default (`OutputFormat.STL`).
 #[test]
 fn stdlib_occurrence_sub_elaborates_via_prelude_fallback() {
-    let compiled = parse_and_compile_with_stdlib(SINGLE_STL_OUTPUT);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SINGLE_STL_OUTPUT);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
     let result = engine.eval(&compiled);
 
@@ -99,7 +99,7 @@ fn stdlib_occurrence_sub_elaborates_via_prelude_fallback() {
 /// unknown structure" error on the cached path.
 #[test]
 fn eval_cached_no_unknown_structure_error_for_stdlib_occurrence_sub() {
-    let compiled = parse_and_compile_with_stdlib(SINGLE_STL_OUTPUT);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SINGLE_STL_OUTPUT);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
     let result = engine.eval_cached(&compiled, VersionId(1));
 
@@ -170,7 +170,7 @@ fn assert_one_coded_unknown_structure_error(diagnostics: &[reify_core::Diagnosti
 /// `JointForceValue` trait filter over `self.descendants`.
 #[test]
 fn a_stdlib_typed_descendant_passes_a_trait_filter() {
-    let compiled = parse_and_compile_with_stdlib(
+    let compiled = bootstrap_parse_and_compile_with_stdlib(
         "structure def P {\n    sub z = ZeroForce()\n    \
          let n = filter(self.descendants, JointForceValue).count\n}",
     );

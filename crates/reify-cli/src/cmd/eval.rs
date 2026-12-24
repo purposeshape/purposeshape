@@ -1,12 +1,18 @@
 //! `reify eval <file>`: evaluates the design and prints every top-level value cell.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use reify_core::Severity;
+use reify_compiler::program::CompiledProgram;
+use reify_core::{Diagnostic, ValueCellId};
+use reify_eval::LoadedProgram;
 
 use crate::args::split_cfg_args_or_usage;
+use crate::body_census::{BodyCensus, template_modules};
 use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::format_undef_cause;
+use crate::design_report::{DesignReport, DiagnosticCounts, UndefCell, surfacing_errors};
 use crate::geometry_routing::{FrontEnd, geometry_routed_front_end};
 use crate::help::EVAL_USAGE;
 use crate::{configured_eval_engine, parse_and_prepare_program};
@@ -15,6 +21,9 @@ use crate::{configured_eval_engine, parse_and_prepare_program};
 /// imports resolved as under `reify check`, with repeated `--cfg` selecting
 /// them), evaluate, and print every top-level value cell as
 /// `entity.member = value`.
+///
+/// `--report json` prints the design-health manifest instead of the value
+/// cells; its schema and limits are in `docs/design-health-report.md`.
 ///
 /// This is the SIR-α user-observable signal (task 3540): structure
 /// constructors evaluate to inspectable `Value::StructureInstance` values
@@ -29,9 +38,9 @@ use crate::{configured_eval_engine, parse_and_prepare_program};
 /// ## Geometry modules
 ///
 /// [`geometry_routed_front_end`] picks the engine and the evaluation, and its
-/// doc gives the reasons: a module with geometry is realized on a kernel-backed
-/// engine, so geometry-query value cells (e.g. `mass`, `centroid`) resolve
-/// (task 4145). No product export is run — `reify eval` is a value-cell
+/// doc gives the reasons: a module with geometry or relations is realized on a
+/// kernel-backed engine, so geometry-query value cells (e.g. `mass`, `centroid`)
+/// resolve (task 4145) and `relate` blocks are solved. No product export is run — `reify eval` is a value-cell
 /// inspector, not an exporter. That the realization resolves every cell
 /// `build()` did is pinned by
 /// `cli_gdt_integration_gate::b5_oracle_inside_oracles_agree`, which asserts
@@ -54,87 +63,168 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let args = rest.as_slice();
-    // Parse args: walk the list to extract --explain-undef, --verbose,
-    // --cache-dir <path>, and the file path.
-    // Reject unknown flags so they are never silently misread as the file path.
-    let mut explain_undef = false;
-    let mut verbose = false;
-    let mut cache_dir_override: Option<std::path::PathBuf> = None;
-    let mut file_path: Option<&str> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--explain-undef" => {
-                explain_undef = true;
-                i += 1;
-            }
-            "--verbose" => {
-                verbose = true;
-                i += 1;
-            }
-            "--cache-dir" => {
-                i += 1;
-                if i >= args.len() {
-                    eprintln!("Error: --cache-dir requires a path argument");
-                    eprintln!("{EVAL_USAGE}");
-                    return ExitCode::FAILURE;
-                }
-                cache_dir_override = Some(std::path::PathBuf::from(&args[i]));
-                i += 1;
-            }
-            flag if flag.starts_with("--") => {
-                eprintln!("Error: unknown flag for `eval`: {}", flag);
-                eprintln!("{EVAL_USAGE}");
-                return ExitCode::FAILURE;
-            }
-            path => {
-                if file_path.is_some() {
-                    eprintln!("Error: unexpected extra positional argument: {}", path);
-                    return ExitCode::FAILURE;
-                }
-                file_path = Some(path);
-                i += 1;
-            }
-        }
-    }
-    let Some(path) = file_path else {
-        eprintln!("{EVAL_USAGE}");
-        return ExitCode::FAILURE;
+    let options = match EvalOptions::parse(&rest) {
+        Ok(options) => options,
+        Err(code) => return code,
     };
 
-    let program = match parse_and_prepare_program(path, &cfg) {
+    let program = match parse_and_prepare_program(&options.file, &cfg) {
         Ok(program) => program,
         Err(code) => return code,
     };
 
-    if program
-        .evaluated()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.evaluated().diagnostics) {
         return ExitCode::FAILURE;
     }
 
-    // The engine outlives the evaluation so `trace_undef_causes` and the
-    // persistent-cache counters below can still read it.
-    let FrontEnd {
-        values,
-        diagnostics,
-        engine,
-        ..
-    } = geometry_routed_front_end(program, |construct| {
+    // Taken before the program moves into the front end: the report names the
+    // entry module and attributes templates to modules from it.
+    let compiled_program = Arc::clone(program.program());
+    let mut front_end = evaluate(program, &options);
+
+    match options.report {
+        None => emit_text(&front_end, options.explain_undef),
+        Some(ReportFormat::Json) => {
+            if let Err(code) = emit_report(&mut front_end, &compiled_program, options.explain_undef)
+            {
+                return code;
+            }
+        }
+    }
+
+    // Under --verbose, print a persistent-cache hit/miss summary to stderr so
+    // users can confirm whether the FEA result was served from the on-disk cache
+    // (hit) or required a fresh solve (miss).  Only emitted when a cache dir is
+    // configured — avoids noise for non-FEA modules and lightweight check paths.
+    let engine = &front_end.engine;
+    if options.verbose && engine.persistent_cache_dir().is_some() {
+        let hits = engine.persistent_hit_count();
+        let misses = engine.persistent_miss_count();
+        eprintln!("persistent-cache: {} hit(s), {} miss(es)", hits, misses);
+    }
+
+    if has_error_diagnostic(&front_end.diagnostics) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// The machine-readable form `--report <format>` selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReportFormat {
+    /// The design-health manifest as one pretty-printed JSON document.
+    Json,
+}
+
+impl ReportFormat {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+}
+
+/// `reify eval`'s arguments after `--cfg` is split off.
+#[derive(Debug)]
+struct EvalOptions {
+    explain_undef: bool,
+    verbose: bool,
+    cache_dir: Option<PathBuf>,
+    report: Option<ReportFormat>,
+    file: String,
+}
+
+impl EvalOptions {
+    /// Parse the flags and the one file path. Unknown flags are rejected so they
+    /// are never silently misread as the file path; every refusal has already
+    /// printed its error (and, for a flag problem, the usage).
+    fn parse(args: &[String]) -> Result<Self, ExitCode> {
+        let usage_error = |message: String| {
+            eprintln!("Error: {message}");
+            eprintln!("{EVAL_USAGE}");
+            ExitCode::FAILURE
+        };
+        let mut explain_undef = false;
+        let mut verbose = false;
+        let mut cache_dir = None;
+        let mut report = None;
+        let mut file: Option<&str> = None;
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--explain-undef" => explain_undef = true,
+                "--verbose" => verbose = true,
+                "--cache-dir" => {
+                    let Some(dir) = args.next() else {
+                        return Err(usage_error("--cache-dir requires a path argument".into()));
+                    };
+                    cache_dir = Some(PathBuf::from(dir));
+                }
+                "--report" => {
+                    let Some(value) = args.next() else {
+                        return Err(usage_error("--report requires a format (json)".into()));
+                    };
+                    let Some(format) = ReportFormat::parse(value) else {
+                        return Err(usage_error(format!(
+                            "unknown --report format `{value}` (expected: json)"
+                        )));
+                    };
+                    report = Some(format);
+                }
+                flag if flag.starts_with("--") => {
+                    return Err(usage_error(format!("unknown flag for `eval`: {flag}")));
+                }
+                path => {
+                    if file.is_some() {
+                        eprintln!("Error: unexpected extra positional argument: {}", path);
+                        return Err(ExitCode::FAILURE);
+                    }
+                    file = Some(path);
+                }
+            }
+        }
+        let Some(file) = file else {
+            eprintln!("{EVAL_USAGE}");
+            return Err(ExitCode::FAILURE);
+        };
+        Ok(Self {
+            explain_undef,
+            verbose,
+            cache_dir,
+            report,
+            file: file.to_owned(),
+        })
+    }
+}
+
+/// Evaluate (and, for a geometry module, realize) the program on the engine
+/// `reify eval` configures. The engine outlives the evaluation so
+/// `trace_undef_causes` and the persistent-cache counters can still read it.
+fn evaluate(program: LoadedProgram, options: &EvalOptions) -> FrontEnd {
+    geometry_routed_front_end(program, |construct| {
         let mut engine = configured_eval_engine(construct);
         // `--cache-dir` outranks the directory `configured_eval_engine` resolved
         // from the environment and defaults.
-        if let Some(override_dir) = &cache_dir_override {
+        if let Some(override_dir) = &options.cache_dir {
             engine.set_persistent_cache_dir(Some(override_dir.clone()));
         }
         // Before evaluation, so `trace_undef_causes` can explain undef cells.
         engine.set_capture_undef_causes(true);
         engine
-    });
+    })
+}
+
+/// The plain output: every value cell to stdout, then the diagnostics and the
+/// undef notes to stderr.
+fn emit_text(front_end: &FrontEnd, explain_undef: bool) {
+    let FrontEnd {
+        values,
+        diagnostics,
+        engine,
+        ..
+    } = front_end;
 
     let mut cells: Vec<(String, String)> = values
         .iter()
@@ -145,43 +235,9 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
         println!("{} = {}", id, v);
     }
 
-    for diag in &diagnostics {
-        eprintln!("{}: {}", diag.severity, diag.message);
-    }
+    print_diagnostics(diagnostics);
 
-    // Emit undef notes: for each undef cell, report the complete root-cause
-    // set from β's tracer.  Notes go to stderr so stdout stays parseable.
-    //
-    // Source selection (Q2 / §8.4 noise gate):
-    //   DEFAULT         — undef cells in the printed `values` only (the
-    //                     requested outputs the user sees; unbound input params
-    //                     are absent from EvalResult.values so they are silenced
-    //                     as subject lines while still appearing as because-causes
-    //                     inside the wall_thickness note).
-    //   --explain-undef — ALL undef cells in engine.snapshot().values, incl.
-    //                     unbound input params and internal cells.
-    let mut undef_cells: Vec<reify_core::ValueCellId> = if explain_undef {
-        // Widen to ALL undef cells: iterate the full snapshot value map.
-        engine
-            .snapshot()
-            .map(|snap| {
-                snap.values
-                    .iter()
-                    .filter(|(_, (v, _))| v.is_undef())
-                    .map(|(id, _)| id.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        // Default: only the undef cells that were printed to stdout.
-        values
-            .iter()
-            .filter(|(_, v)| v.is_undef())
-            .map(|(id, _)| id.clone())
-            .collect()
-    };
-    undef_cells.sort_by_key(|id| id.to_string());
-    for id in &undef_cells {
+    for id in &selected_undef_cells(front_end, explain_undef) {
         let causes = engine.trace_undef_causes(id);
         if causes.is_empty() {
             continue;
@@ -193,20 +249,118 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
             .join(", ");
         eprintln!("note: {id} is undef (because: {because})");
     }
+}
 
-    // Under --verbose, print a persistent-cache hit/miss summary to stderr so
-    // users can confirm whether the FEA result was served from the on-disk cache
-    // (hit) or required a fresh solve (miss).  Only emitted when a cache dir is
-    // configured — avoids noise for non-FEA modules and lightweight check paths.
-    if verbose && engine.persistent_cache_dir().is_some() {
-        let hits = engine.persistent_hit_count();
-        let misses = engine.persistent_miss_count();
-        eprintln!("persistent-cache: {} hit(s), {} miss(es)", hits, misses);
-    }
-
-    if has_error_diagnostic(&diagnostics) {
-        ExitCode::FAILURE
+/// The undef cells `reify eval` explains, sorted by Display: the subjects of the
+/// stderr undef notes and the cells of the report's `undef_cells`, so the two
+/// outputs cannot disagree on scope.
+///
+/// Source selection (Q2 / §8.4 noise gate):
+///   DEFAULT         — undef cells in the printed `values` only (the requested
+///                     outputs the user sees; unbound input params are absent
+///                     from EvalResult.values so they are silenced as subject
+///                     lines while still appearing as because-causes inside the
+///                     wall_thickness note).
+///   --explain-undef — ALL undef cells in engine.snapshot().values, incl.
+///                     unbound input params and internal cells.
+fn selected_undef_cells(front_end: &FrontEnd, explain_undef: bool) -> Vec<ValueCellId> {
+    let mut undef_cells: Vec<ValueCellId> = if explain_undef {
+        // Widen to ALL undef cells: iterate the full snapshot value map.
+        front_end
+            .engine
+            .snapshot()
+            .map(|snap| {
+                snap.values
+                    .iter()
+                    .filter(|(_, (v, _))| v.is_undef())
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     } else {
-        ExitCode::SUCCESS
+        // Default: only the undef cells that were printed to stdout.
+        front_end
+            .values
+            .iter()
+            .filter(|(_, v)| v.is_undef())
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    undef_cells.sort_by_key(|id| id.to_string());
+    undef_cells
+}
+
+/// The diagnostics both outputs print to stderr, one `severity: message` line
+/// each.
+fn print_diagnostics(diagnostics: &[Diagnostic]) {
+    for diag in diagnostics {
+        eprintln!("{}: {}", diag.severity, diag.message);
     }
+}
+
+/// The report output: the diagnostics to stderr exactly as the plain output
+/// prints them, and the design-health manifest to stdout in place of the value
+/// cells and undef notes. A constraint re-check the engine refuses prints its
+/// error and no report.
+///
+/// A realized design is surfaced by a second, tessellating realization pass on
+/// the same engine, run last so the undef causes and the constraint table read
+/// the front end's evaluation. From that pass only the meshes and the Error
+/// diagnostics it adds (`surfacing_errors`) are kept. That excludes anything
+/// the front end already reported and any constraint verdict. Its values and
+/// other diagnostics are dropped, so the report's values, `diagnostic_counts`
+/// and exit code stay plain `reify eval`'s.
+fn emit_report(
+    front_end: &mut FrontEnd,
+    program: &CompiledProgram,
+    explain_undef: bool,
+) -> Result<(), ExitCode> {
+    print_diagnostics(&front_end.diagnostics);
+    // Traced before any later engine call in this path.
+    let undef_cells = selected_undef_cells(front_end, explain_undef)
+        .into_iter()
+        .map(|cell| UndefCell {
+            causes: front_end.engine.trace_undef_causes(&cell),
+            cell,
+        })
+        .collect();
+    // The snapshot's constraint graph re-checked against the front end's values
+    // (realize_for_check's, for a geometry module). The verdict diagnostics it
+    // returns are dropped: plain `reify eval` never prints them, and
+    // `diagnostic_counts` counts what it prints.
+    let constraints = match front_end
+        .engine
+        .check_constraints_with_values(&front_end.values)
+    {
+        Ok((constraints, _verdict_diagnostics)) => constraints,
+        Err(e) => {
+            eprintln!("Error: constraint check failed: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    let (meshes, surfacing_errors) = if front_end.realized {
+        let surfaced = front_end
+            .engine
+            .tessellate_realizations(&front_end.evaluated);
+        let errors = surfacing_errors(&surfaced.diagnostics, &front_end.diagnostics);
+        (surfaced.meshes, errors)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    // Mass reads the front end's values: the ones every other section reports.
+    let body_census = BodyCensus::of(&meshes, &template_modules(program), &front_end.values);
+    let report = DesignReport {
+        entry_module: program.entry().path.to_dotted(),
+        realized: front_end.realized,
+        kernel_registered: front_end.engine.default_kernel_name().is_some(),
+        diagnostic_counts: DiagnosticCounts::of(&front_end.diagnostics),
+        undef_cells,
+        constraints,
+        body_census,
+        surfacing_errors,
+    };
+    let document = serde_json::to_string_pretty(&report.to_json())
+        .expect("a serde_json::Value always serializes");
+    println!("{document}");
+    Ok(())
 }

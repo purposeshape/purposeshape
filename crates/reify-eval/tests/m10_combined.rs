@@ -11,7 +11,7 @@ use reify_core::{ModulePath, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{Satisfaction, Value};
 use reify_test_support::{
-    check_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_check_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Absolute path to the example file.
@@ -34,10 +34,10 @@ fn source() -> String {
 
 /// Parse and compile the canonical source file, caching the result.
 /// Most tests use this to avoid repeating the stdlib compile pipeline.
-/// Tests that need a mutated source must call `parse_and_compile_with_stdlib` directly.
+/// Tests that need a mutated source must call `bootstrap_parse_and_compile_with_stdlib` directly.
 fn compiled() -> CompiledModule {
     static C: std::sync::OnceLock<CompiledModule> = std::sync::OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(&source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(&source()))
         .clone()
 }
 
@@ -436,7 +436,7 @@ fn geom_ready_purpose_compiled_and_activatable() {
 /// are present in the check results and both Satisfied.
 ///
 /// Implementation strategy: extract the guarded-group constraint IDs from the compiled
-/// template (canonical source of truth), then look them up in check_source results.
+/// template (canonical source of truth), then look them up in bootstrap_check_source results.
 /// Since `determined(origin)` is satisfied (origin evaluates to a concrete Point3),
 /// the where-block is active and both nested constraints should be checked.
 #[test]
@@ -539,7 +539,7 @@ fn where_block_guard_inactive_constraints_absent() {
     );
 
     // Check the mutated source — guarded constraints should be absent.
-    let check_result = check_source_with_stdlib(&inactive_src);
+    let check_result = bootstrap_check_source_with_stdlib(&inactive_src);
     for guarded_id in &guarded_ids {
         assert!(
             !check_result
@@ -653,7 +653,7 @@ fn violated_constraint_detected() {
         "replace target drifted — 'constraint tx > 0mm' not found in source; update the test"
     );
 
-    let check_result = check_source_with_stdlib(&violating);
+    let check_result = bootstrap_check_source_with_stdlib(&violating);
 
     // Full check must still produce >= 15 results (not short-circuited by a compile error)
     assert!(

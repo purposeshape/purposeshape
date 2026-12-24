@@ -1,10 +1,12 @@
 //! A small program as the walk hands it to the real crates: its source, the
-//! roots it is loaded with, and what the test solver tries for each unknown.
+//! roots it is loaded with, and what the solve crate's reference tries for
+//! each unknown (docs/prds/solve-on-the-core.md 5.5).
 
 use std::path::Path;
 
 use reify_core::{DefinitionName, DimensionVector, InstancePath, PathName, Severity};
-use reify_eval_instances::{Host, Loaded, MemberKinds, Settings, TestCandidates};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
+use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::{DefinitionList, compile_entry, default_roots};
 use reify_ir::Value;
 
@@ -24,8 +26,8 @@ impl Program {
         }
     }
 
-    /// The program with `values` for the test solver to try, in order, at
-    /// the unknown `unknown` names.
+    /// The program with `values` for the reference to try, in order, at the
+    /// unknown `unknown` names.
     pub fn trying(mut self, unknown: &str, values: &[Value]) -> Self {
         self.tried.push((path(unknown), values.to_vec()));
         self
@@ -33,7 +35,7 @@ impl Program {
 
     /// The program as the second output lowers it; or why it cannot be
     /// evaluated: the refusal, the errors reported, or the candidates the
-    /// test solver refuses.
+    /// reference refuses.
     pub fn compiled(&self) -> Result<Compiled, String> {
         let output = compile_entry(Path::new("/nonexistent/same-meaning.ri"), &self.text)
             .map_err(|refusal| format!("the second output refused it: {refusal:?}"))?;
@@ -49,10 +51,8 @@ impl Program {
         let candidates = if self.tried.is_empty() {
             None
         } else {
-            let candidates =
-                TestCandidates::new(self.tried.iter().cloned()).map_err(|refusal| {
-                    format!("the test solver refuses its candidates: {refusal:?}")
-                })?;
+            let candidates = ReferenceCandidates::new(self.tried.iter().cloned())
+                .map_err(|refused| format!("the reference refuses its candidates: {refused:?}"))?;
             Some(candidates)
         };
         Ok(Compiled {
@@ -68,24 +68,25 @@ impl Program {
 pub struct Compiled {
     definitions: DefinitionList,
     roots: Vec<DefinitionName>,
-    candidates: Option<TestCandidates>,
+    candidates: Option<ReferenceCandidates>,
 }
 
 impl Compiled {
-    /// A fresh host whose core evaluates the test solver, in the core's
-    /// debug mode, and the program loaded on it.
+    /// A fresh host whose core evaluates the solve crate's kinds, in the
+    /// core's debug mode, and the program loaded on it, its candidates a
+    /// snapshot input the reference reads.
     pub fn loaded(&self) -> (Host, Loaded) {
-        let mut host = Host::debugging_with_test_solver();
-        let kinds = MemberKinds::built().with_test_solver();
+        let mut host = Host::debugging_with(reify_eval_solve::kinds(Registration::new()));
+        let kinds = reify_eval_solve::with_solves(MemberKinds::built());
         let settings = Settings::default();
         let loaded = match &self.candidates {
             None => host.load(&self.definitions, &kinds, &self.roots, &settings),
-            Some(candidates) => host.load_solving(
+            Some(candidates) => host.load_with_inputs(
                 &self.definitions,
                 &kinds,
                 &self.roots,
                 &settings,
-                candidates,
+                &candidates.snapshot_inputs(),
             ),
         };
         (host, loaded)

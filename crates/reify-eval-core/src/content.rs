@@ -4,7 +4,7 @@
 use crate::declaration::Declaration;
 use crate::declared_children::ChildDeclarations;
 use crate::erased_kind::ErasedKind;
-use crate::failure::Failure;
+use crate::failure::{Failure, Panicked};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::input::Input;
@@ -22,19 +22,34 @@ impl Content {
         Self(input.tagged_content())
     }
 
-    /// What a body of `kind` produced, whose chain of reads ended at the
-    /// key hashed as `key`. A value the kind does not hash by value has a
-    /// content made of that key and of what else it is `unique` to: the
-    /// key alone where the result was claimed deterministic, and the nonce
-    /// of its run too where it was not (contract 5.2).
-    pub fn of_produced(
+    /// The content `kind` hashes `outcome`, which a body of it produced,
+    /// by: none for a failure or absent, and for a value its kind does not
+    /// hash by value; the panic, where the kind's `content` panicked. It is
+    /// the `leaf` `of_produced` and `of_deterministic` take.
+    pub fn leaf_of(
         outcome: &Outcome<Erased>,
         kind: &dyn ErasedKind,
+    ) -> Result<Option<Hash128>, Panicked> {
+        match outcome {
+            Outcome::Value(value) => kind.content(&**value),
+            Outcome::Failure(_) | Outcome::Absent => Ok(None),
+        }
+    }
+
+    /// What a body produced, whose chain of reads ended at the key hashed
+    /// as `key`, with `leaf`, the content its kind hashes it by
+    /// (`leaf_of`). A value the kind does not hash by value has a content
+    /// made of that key and of what else it is `unique` to: the key alone
+    /// where the result was claimed deterministic, and the nonce of its run
+    /// too where it was not (contract 5.2).
+    pub fn of_produced(
+        outcome: &Outcome<Erased>,
+        leaf: Option<Hash128>,
         key: Hash128,
         unique: Unique,
     ) -> Self {
         match outcome {
-            Outcome::Value(value) => match kind.content(&**value) {
+            Outcome::Value(value) => match leaf {
                 Some(leaf) => Self(tagged_content(&**value, leaf)),
                 None => Self::keyed(key, unique),
             },
@@ -43,17 +58,18 @@ impl Content {
         }
     }
 
-    /// What a body of `kind` produced at the key hashed as `key`, as the
-    /// content it has where it is claimed deterministic: by value where
-    /// the kind hashes it by value, and of the key alone otherwise. Two
-    /// results claimed deterministic are compared by it, so a value not
-    /// hashed by value is never seen to differ (contract 5.6).
+    /// What a body produced at the key hashed as `key`, with `leaf`, the
+    /// content its kind hashes it by (`leaf_of`), as the content it has
+    /// where it is claimed deterministic: by value where the kind hashes
+    /// it by value, and of the key alone otherwise. Two results claimed
+    /// deterministic are compared by it, so a value not hashed by value is
+    /// never seen to differ (contract 5.6).
     pub fn of_deterministic(
         outcome: &Outcome<Erased>,
-        kind: &dyn ErasedKind,
+        leaf: Option<Hash128>,
         key: Hash128,
     ) -> Self {
-        Self::of_produced(outcome, kind, key, Unique::ToKey)
+        Self::of_produced(outcome, leaf, key, Unique::ToKey)
     }
 
     fn keyed(key: Hash128, unique: Unique) -> Self {

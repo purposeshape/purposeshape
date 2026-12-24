@@ -31,7 +31,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Reify source: a `SmokeFixture` structure that exercises `case_names` and
 /// `result_for` through the full compile+eval pipeline.
@@ -118,8 +118,8 @@ fn multi_load_case_stdlib_module_registers_without_errors() {
 #[test]
 fn multi_load_case_stdlib_smoke_e2e() {
     // Compile. Any Error-severity compile diagnostics panic inside
-    // `parse_and_compile_with_stdlib`.
-    let compiled = parse_and_compile_with_stdlib(SMOKE_SOURCE);
+    // `bootstrap_parse_and_compile_with_stdlib`.
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SMOKE_SOURCE);
 
     // Eval and capture results.
     let mut engine = make_simple_engine();
@@ -275,7 +275,7 @@ fn get_worst_case_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 /// `eval_fea` → the `worst_case` Undef stub.
 #[test]
 fn worst_case_three_case_returns_dominant_case_name() {
-    let compiled = parse_and_compile_with_stdlib(WORST_CASE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(WORST_CASE_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -347,7 +347,7 @@ fn get_worst_case_tie_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 /// instead.
 #[test]
 fn worst_case_tied_max_returns_lex_smaller_case_name() {
-    let compiled = parse_and_compile_with_stdlib(WORST_CASE_TIE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(WORST_CASE_TIE_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -385,7 +385,7 @@ fn get_worst_case_negative_value<'a>(values: &'a ValueMap, name: &str) -> &'a Va
 /// Shared by all 7 per-guard negative tests below; each test supplies only its
 /// own SOURCE constant and binding name, keeping the tests to one-liner calls.
 fn check_worst_case_negative(source: &str, binding: &str, call_ctx: &str) {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -631,7 +631,7 @@ fn get_slcf_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 /// "overload"]` and `result_for(result, "operating")` returns `Undef`.
 #[test]
 fn solve_load_cases_two_cases_returns_mcr_shape() {
-    let compiled = parse_and_compile_with_stdlib(SOLVE_LOAD_CASES_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOLVE_LOAD_CASES_SOURCE);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let result = engine.eval(&compiled);
@@ -810,7 +810,7 @@ fn get_pcof_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 /// options resolution) using `make_simple_engine()`.
 #[test]
 fn solve_load_cases_per_case_options_both_cases_appear() {
-    let compiled = parse_and_compile_with_stdlib(PER_CASE_OPTIONS_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(PER_CASE_OPTIONS_SOURCE);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let result = engine.eval(&compiled);
@@ -998,7 +998,7 @@ fn get_two_case_shared_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value 
 #[test]
 fn solve_load_cases_one_vs_two_cases_entry_count() {
     // ── 1-case baseline ───────────────────────────────────────────────────────
-    let compiled1 = parse_and_compile_with_stdlib(SINGLE_CASE_SOURCE);
+    let compiled1 = bootstrap_parse_and_compile_with_stdlib(SINGLE_CASE_SOURCE);
     let mut engine1 = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine1);
     let result1 = engine1.eval(&compiled1);
@@ -1039,7 +1039,7 @@ fn solve_load_cases_one_vs_two_cases_entry_count() {
     );
 
     // ── 2-case solve (same body, different loads) ─────────────────────────────
-    let compiled2 = parse_and_compile_with_stdlib(TWO_CASE_SHARED_MESH_SOURCE);
+    let compiled2 = bootstrap_parse_and_compile_with_stdlib(TWO_CASE_SHARED_MESH_SOURCE);
     let mut engine2 = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine2);
     let result2 = engine2.eval(&compiled2);
@@ -1095,7 +1095,7 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
         OPERATING_CASE_TAIL,
         &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 50)),\n"),
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let result = engine.eval(&compiled);

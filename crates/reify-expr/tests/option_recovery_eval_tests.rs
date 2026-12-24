@@ -7,7 +7,7 @@
 //!
 //! Each combinator gets its own section.  RED tests are labelled with the
 //! placeholder behaviour that makes them fail today.  End-to-end cases using
-//! `compile_source_with_stdlib` are the `e2e_*_with_stdlib` tests below (see
+//! `bootstrap_compile_source_with_stdlib` are the `e2e_*_with_stdlib` tests below (see
 //! the CANONICAL MECHANISM NOTE referenced next for what they guard).
 //!
 //! The `e2e_*_with_stdlib` tests instead compile the real stdlib and evaluate
@@ -107,8 +107,8 @@ fn eval_simple(expr: &CompiledExpr) -> Value {
 /// Undef.  After step-2 impl the intercept returns *inner (5mm).
 #[test]
 fn unwrap_or_some_returns_inner() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_some_5mm(), expr_0mm()],
         Type::length(),
     );
@@ -125,8 +125,8 @@ fn unwrap_or_some_returns_inner() {
 /// Undef.  After step-2 impl the intercept returns args[1] (0mm).
 #[test]
 fn unwrap_or_none_returns_default() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_none_length(), expr_0mm()],
         Type::length(),
     );
@@ -146,8 +146,8 @@ fn unwrap_or_none_returns_default() {
 /// impl preserves this.
 #[test]
 fn unwrap_or_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_undef_option_length(), expr_0mm()],
         Type::length(),
     );
@@ -168,8 +168,8 @@ fn unwrap_or_undef_subject_returns_undef() {
 /// the subject and returns *inner when it is some(x).
 #[test]
 fn unwrap_or_some_with_undef_default_returns_inner() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_some_5mm(), expr_undef_length()],
         Type::length(),
     );
@@ -191,8 +191,8 @@ fn unwrap_or_some_with_undef_default_returns_inner() {
 /// RED today: or_default not intercepted → Undef.
 #[test]
 fn or_default_some_returns_inner() {
-    let call = CompiledExpr::user_function_call(
-        "or_default".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_default",
         vec![expr_some_5mm(), expr_0mm()],
         Type::length(),
     );
@@ -208,8 +208,8 @@ fn or_default_some_returns_inner() {
 /// RED today: or_default not intercepted → Undef.
 #[test]
 fn or_default_none_returns_default() {
-    let call = CompiledExpr::user_function_call(
-        "or_default".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_default",
         vec![expr_none_length(), expr_0mm()],
         Type::length(),
     );
@@ -225,8 +225,8 @@ fn or_default_none_returns_default() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn or_default_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "or_default".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_default",
         vec![expr_undef_option_length(), expr_0mm()],
         Type::length(),
     );
@@ -242,8 +242,8 @@ fn or_default_undef_subject_returns_undef() {
 /// RED today: fallback not intercepted → Undef.
 #[test]
 fn fallback_some_returns_inner() {
-    let call = CompiledExpr::user_function_call(
-        "fallback".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "fallback",
         vec![expr_some_5mm(), expr_0mm()],
         Type::length(),
     );
@@ -259,8 +259,8 @@ fn fallback_some_returns_inner() {
 /// RED today: fallback not intercepted → Undef.
 #[test]
 fn fallback_none_returns_default() {
-    let call = CompiledExpr::user_function_call(
-        "fallback".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "fallback",
         vec![expr_none_length(), expr_0mm()],
         Type::length(),
     );
@@ -276,8 +276,8 @@ fn fallback_none_returns_default() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn fallback_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "fallback".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "fallback",
         vec![expr_undef_option_length(), expr_0mm()],
         Type::length(),
     );
@@ -296,7 +296,7 @@ fn fallback_undef_subject_returns_undef() {
 // item 10, §8 task ζ, BT10.
 //
 // Every `e2e_*_with_stdlib` test compiles the REAL stdlib via
-// `compile_source_with_stdlib`, so the compiler-emitted `UserFunctionCall` runs
+// `bootstrap_compile_source_with_stdlib`, so the compiler-emitted `UserFunctionCall` runs
 // on the same path a real program takes, and evaluates against
 // `reify_test_support::prelude_backed_functions(&module)` — task 5593.
 //
@@ -312,11 +312,10 @@ fn fallback_undef_subject_returns_undef() {
 // helper's doc for why its unfiltered list dispatches identically).
 //
 // WHAT THEY GUARD, MEASURED. The stdlib `.ri` bodies ARE registered here and DO
-// compete: each generic placeholder is the candidate
-// `find_matching_compiled_function` selects, via its generic-wildcard pass
-// (reify-expr/src/lib.rs:1546-1574). So intercept removal now yields the
-// placeholder's WRONG VALUE, which is the PRD's silent-wrong-value drift mode —
-// not merely `Undef`.
+// compete: each generic placeholder is the callee the compiler records and
+// `find_matching_compiled_function` looks up exactly (C-I8). So intercept
+// removal now yields the placeholder's WRONG VALUE, which is the PRD's
+// silent-wrong-value drift mode — not merely `Undef`.
 //
 // MEASURED (task 5593; the three gates in reify-expr's `UserFunctionCall` arm —
 // `option_recovery::is_combinator`, `map_or`/3 and `map_err`/2 — locally set to
@@ -374,7 +373,7 @@ fn fallback_undef_subject_returns_undef() {
 /// independence is exactly what this guard covers.
 #[test]
 fn e2e_or_default_some_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = or_default(some(5mm), 0mm) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -390,7 +389,7 @@ fn e2e_or_default_some_with_stdlib() {
     );
 }
 
-// ── step-1: end-to-end via compile_source_with_stdlib ────────────────────────
+// ── step-1: end-to-end via bootstrap_compile_source_with_stdlib ────────────────────────
 
 /// End-to-end: `unwrap_or(some(5mm), 0mm)` compiled with the stdlib must
 /// evaluate to 5mm.
@@ -408,7 +407,7 @@ fn e2e_or_default_some_with_stdlib() {
 /// `e2e_or_default_some_with_stdlib`.
 #[test]
 fn e2e_unwrap_or_some_5mm_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = unwrap_or(some(5mm), 0mm) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -437,8 +436,8 @@ fn e2e_unwrap_or_some_5mm_with_stdlib() {
 /// RED today: or_else not intercepted → Undef.
 #[test]
 fn or_else_none_returns_alt() {
-    let call = CompiledExpr::user_function_call(
-        "or_else".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_else",
         vec![expr_none_length(), expr_some_3mm()],
         Type::Option(Box::new(Type::length())),
     );
@@ -456,8 +455,8 @@ fn or_else_none_returns_alt() {
 /// RED today: or_else not intercepted → Undef.
 #[test]
 fn or_else_some_returns_subject() {
-    let call = CompiledExpr::user_function_call(
-        "or_else".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_else",
         vec![expr_some_5mm(), expr_some_3mm()],
         Type::Option(Box::new(Type::length())),
     );
@@ -473,8 +472,8 @@ fn or_else_some_returns_subject() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn or_else_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "or_else".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_else",
         vec![expr_undef_option_length(), expr_some_3mm()],
         Type::Option(Box::new(Type::length())),
     );
@@ -512,7 +511,7 @@ fn or_else_undef_subject_returns_undef() {
 /// `Undef` and the assertion would be vacuous.
 #[test]
 fn e2e_or_else_none_subject_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { param o : Option<Length> = none  let v = or_else(o, some(3mm)) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -543,8 +542,8 @@ fn e2e_or_else_none_subject_with_stdlib() {
 /// RED today: is_some not intercepted → Undef.
 #[test]
 fn is_some_some_returns_true() {
-    let call = CompiledExpr::user_function_call(
-        "is_some".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_some",
         vec![expr_some_5mm()],
         Type::Bool,
     );
@@ -560,8 +559,8 @@ fn is_some_some_returns_true() {
 /// RED today: is_some not intercepted → Undef.
 #[test]
 fn is_some_none_returns_false() {
-    let call = CompiledExpr::user_function_call(
-        "is_some".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_some",
         vec![expr_none_length()],
         Type::Bool,
     );
@@ -577,8 +576,8 @@ fn is_some_none_returns_false() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn is_some_undef_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "is_some".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_some",
         vec![expr_undef_option_length()],
         Type::Bool,
     );
@@ -594,8 +593,8 @@ fn is_some_undef_returns_undef() {
 /// RED today: is_none not intercepted → Undef.
 #[test]
 fn is_none_some_returns_false() {
-    let call = CompiledExpr::user_function_call(
-        "is_none".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_none",
         vec![expr_some_5mm()],
         Type::Bool,
     );
@@ -611,8 +610,8 @@ fn is_none_some_returns_false() {
 /// RED today: is_none not intercepted → Undef.
 #[test]
 fn is_none_none_returns_true() {
-    let call = CompiledExpr::user_function_call(
-        "is_none".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_none",
         vec![expr_none_length()],
         Type::Bool,
     );
@@ -628,8 +627,8 @@ fn is_none_none_returns_true() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn is_none_undef_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "is_none".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_none",
         vec![expr_undef_option_length()],
         Type::Bool,
     );
@@ -660,7 +659,7 @@ fn is_none_undef_returns_undef() {
 #[test]
 fn e2e_is_some_none_with_stdlib() {
     let module =
-        reify_test_support::compile_source_with_stdlib("structure S { let v = is_some(none) }");
+        reify_test_support::bootstrap_compile_source_with_stdlib("structure S { let v = is_some(none) }");
     let expr = reify_test_support::get_let_expr(&module, "v");
     let values = ValueMap::new();
     let functions = reify_test_support::prelude_backed_functions(&module);
@@ -689,7 +688,7 @@ fn e2e_is_some_none_with_stdlib() {
 #[test]
 fn e2e_is_none_none_with_stdlib() {
     let module =
-        reify_test_support::compile_source_with_stdlib("structure S { let v = is_none(none) }");
+        reify_test_support::bootstrap_compile_source_with_stdlib("structure S { let v = is_none(none) }");
     let expr = reify_test_support::get_let_expr(&module, "v");
     let values = ValueMap::new();
     let functions = reify_test_support::prelude_backed_functions(&module);
@@ -735,8 +734,8 @@ fn expr_map_k_1mm() -> CompiledExpr {
 /// RED today: get_or not intercepted → Undef.
 #[test]
 fn get_or_present_key_returns_value() {
-    let call = CompiledExpr::user_function_call(
-        "get_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "get_or",
         vec![
             expr_map_k_1mm(),
             CompiledExpr::literal(Value::String("k".to_string()), Type::String),
@@ -756,8 +755,8 @@ fn get_or_present_key_returns_value() {
 /// RED today: get_or not intercepted → Undef.
 #[test]
 fn get_or_absent_key_returns_default() {
-    let call = CompiledExpr::user_function_call(
-        "get_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "get_or",
         vec![
             expr_map_k_1mm(),
             CompiledExpr::literal(Value::String("absent".to_string()), Type::String),
@@ -781,8 +780,8 @@ fn get_or_undef_map_returns_undef() {
         Value::Undef,
         Type::Map(Box::new(Type::String), Box::new(Type::length())),
     );
-    let call = CompiledExpr::user_function_call(
-        "get_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "get_or",
         vec![
             undef_map,
             CompiledExpr::literal(Value::String("k".to_string()), Type::String),
@@ -818,7 +817,7 @@ fn get_or_undef_map_returns_undef() {
 /// it is simply not the guard that proves the intercept BEATS the placeholder.
 #[test]
 fn e2e_get_or_absent_key_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = get_or(map{"k" => 1mm}, "absent", 0mm) }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -833,7 +832,7 @@ fn e2e_get_or_absent_key_with_stdlib() {
     );
 }
 
-// ── step-9: end-to-end present key via compile_source_with_stdlib ─────────────
+// ── step-9: end-to-end present key via bootstrap_compile_source_with_stdlib ─────────────
 
 /// End-to-end: `get_or(map{"k" => 1mm}, "k", 0mm)` compiled with the stdlib
 /// must evaluate to 1mm (present key → intercept fires → returns map value).
@@ -850,7 +849,7 @@ fn e2e_get_or_absent_key_with_stdlib() {
 /// `e2e_or_default_some_with_stdlib`.
 #[test]
 fn e2e_get_or_present_key_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = get_or(map{"k" => 1mm}, "k", 0mm) }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -907,7 +906,7 @@ fn e2e_get_or_present_key_with_stdlib() {
 /// String vs <error>`.
 #[test]
 fn e2e_get_or_undef_map_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = get_or(undef, "k", 0mm)  let w = get_or(map{"k" => 1mm}, "k", 0mm) }"#,
     );
     let values = ValueMap::new();
@@ -944,8 +943,8 @@ fn e2e_get_or_undef_map_with_stdlib() {
 /// lookup → Undef.
 #[test]
 fn get_or_undef_key_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "get_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "get_or",
         vec![
             expr_map_k_1mm(),
             CompiledExpr::literal(Value::Undef, Type::String),
@@ -1021,8 +1020,8 @@ fn expr_int(n: i64) -> CompiledExpr {
 /// (simple ctx) → Undef.  After step-10 the intercept applies the lambda → 10.
 #[test]
 fn map_or_some_applies_lambda_to_inner() {
-    let call = CompiledExpr::user_function_call(
-        "map_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "map_or",
         vec![expr_some_int(5), expr_int(99), expr_lambda_double()],
         Type::Int,
     );
@@ -1038,8 +1037,8 @@ fn map_or_some_applies_lambda_to_inner() {
 /// RED today: map_or not intercepted → function not found (simple ctx) → Undef.
 #[test]
 fn map_or_none_returns_default() {
-    let call = CompiledExpr::user_function_call(
-        "map_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "map_or",
         vec![expr_none_int(), expr_int(99), expr_lambda_double()],
         Type::Int,
     );
@@ -1058,8 +1057,8 @@ fn map_or_none_returns_default() {
 #[test]
 fn map_or_undef_subject_returns_undef() {
     let undef_opt = CompiledExpr::literal(Value::Undef, Type::Option(Box::new(Type::Int)));
-    let call = CompiledExpr::user_function_call(
-        "map_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "map_or",
         vec![undef_opt, expr_int(99), expr_lambda_double()],
         Type::Int,
     );
@@ -1073,8 +1072,8 @@ fn map_or_undef_subject_returns_undef() {
 /// map_or(5, 99, |x| x * 2) == Value::Undef — non-Option subject degrades gracefully.
 #[test]
 fn map_or_non_option_subject_degrades_to_undef() {
-    let call = CompiledExpr::user_function_call(
-        "map_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "map_or",
         vec![expr_int(5), expr_int(99), expr_lambda_double()],
         Type::Int,
     );
@@ -1113,7 +1112,7 @@ fn map_or_non_option_subject_degrades_to_undef() {
 /// inline stdlib-compiled form available for this combinator.
 #[test]
 fn e2e_map_or_some_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = map_or(some(5mm), 0mm, |x: Length| x * 2) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -1139,8 +1138,8 @@ fn e2e_map_or_some_with_stdlib() {
 /// unwrap_or(5mm, 0mm) == Value::Undef — non-Option subject degrades gracefully.
 #[test]
 fn unwrap_or_non_option_subject_degrades_to_undef() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_5mm(), expr_0mm()],
         Type::length(),
     );
@@ -1154,8 +1153,8 @@ fn unwrap_or_non_option_subject_degrades_to_undef() {
 /// or_else(5mm, none) == Value::Undef — non-Option subject degrades gracefully.
 #[test]
 fn or_else_non_option_subject_degrades_to_undef() {
-    let call = CompiledExpr::user_function_call(
-        "or_else".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_else",
         vec![expr_5mm(), expr_none_length()],
         Type::length(),
     );
@@ -1169,8 +1168,8 @@ fn or_else_non_option_subject_degrades_to_undef() {
 /// is_some(5mm) == Value::Undef — non-Option subject degrades gracefully.
 #[test]
 fn is_some_non_option_subject_degrades_to_undef() {
-    let call = CompiledExpr::user_function_call(
-        "is_some".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_some",
         vec![expr_5mm()],
         Type::Bool,
     );
@@ -1184,8 +1183,8 @@ fn is_some_non_option_subject_degrades_to_undef() {
 /// is_none(5mm) == Value::Undef — non-Option subject degrades gracefully.
 #[test]
 fn is_none_non_option_subject_degrades_to_undef() {
-    let call = CompiledExpr::user_function_call(
-        "is_none".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_none",
         vec![expr_5mm()],
         Type::Bool,
     );
@@ -1199,8 +1198,8 @@ fn is_none_non_option_subject_degrades_to_undef() {
 /// get_or(5mm, "k", 0mm) == Value::Undef — non-Map subject degrades gracefully.
 #[test]
 fn get_or_non_map_subject_degrades_to_undef() {
-    let call = CompiledExpr::user_function_call(
-        "get_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "get_or",
         vec![
             expr_5mm(),
             CompiledExpr::literal(Value::String("k".to_string()), Type::String),
@@ -1239,8 +1238,8 @@ fn get_or_non_map_subject_degrades_to_undef() {
 fn sync_drift_check_all_combinators_recognized() {
     // extract-or-default family (arity 2): some(5mm) → 5mm (inner, not dflt)
     for &name in ["unwrap_or", "or_default", "fallback"].iter() {
-        let call = CompiledExpr::user_function_call(
-            name.to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            name,
             vec![expr_some_5mm(), expr_0mm()],
             Type::length(),
         );
@@ -1253,8 +1252,8 @@ fn sync_drift_check_all_combinators_recognized() {
 
     // or_else (arity 2): some(5mm) → Value::Option(Some(5mm)) (subject unchanged)
     {
-        let call = CompiledExpr::user_function_call(
-            "or_else".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "or_else",
             vec![expr_some_5mm(), expr_none_length()],
             Type::Option(Box::new(Type::length())),
         );
@@ -1267,8 +1266,8 @@ fn sync_drift_check_all_combinators_recognized() {
 
     // is_some (arity 1): some(5mm) → Bool(true)
     {
-        let call = CompiledExpr::user_function_call(
-            "is_some".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "is_some",
             vec![expr_some_5mm()],
             Type::Bool,
         );
@@ -1281,8 +1280,8 @@ fn sync_drift_check_all_combinators_recognized() {
 
     // is_none (arity 1): none → Bool(true)
     {
-        let call = CompiledExpr::user_function_call(
-            "is_none".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "is_none",
             vec![expr_none_length()],
             Type::Bool,
         );
@@ -1295,8 +1294,8 @@ fn sync_drift_check_all_combinators_recognized() {
 
     // get_or (arity 3): map{"k"=>1mm}, "k", 0mm → 1mm (present key)
     {
-        let call = CompiledExpr::user_function_call(
-            "get_or".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "get_or",
             vec![
                 expr_map_k_1mm(),
                 CompiledExpr::literal(Value::String("k".to_string()), Type::String),
@@ -1320,8 +1319,8 @@ fn sync_drift_check_all_combinators_recognized() {
     // If that branch is missing/out of sync, the call falls through to
     // eval_user_function_call → Undef ≠ 10, failing here.
     {
-        let call = CompiledExpr::user_function_call(
-            "map_or".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "map_or",
             vec![expr_some_int(5), expr_int(99), expr_lambda_double()],
             Type::Int,
         );

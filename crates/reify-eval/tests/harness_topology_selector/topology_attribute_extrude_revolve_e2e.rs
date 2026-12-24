@@ -227,7 +227,7 @@ fn revolve_module() -> reify_compiler::CompiledModule {
     )
 }
 
-/// Collect the `(role, local_index, feature_id, user_label, mod_history)`
+/// Collect the `(role, local_index, feature_id, mod_history)`
 /// projection of every entry in `engine.topology_attribute_table()` keyed by
 /// `result_face_handles[idx]` for each `idx in indices`. Returns `None` for
 /// any index whose handle has no entry — the caller asserts `Some` for the
@@ -307,7 +307,6 @@ fn engine_build_extrude_with_mock_history_populates_table_with_cap_and_side_entr
             .expect("Cap(Top) entry at result_faces[5] missing");
         assert_eq!(top.role, Role::Cap(CapKind::Top));
         assert_eq!(top.local_index, 0);
-        assert!(top.user_label.is_none());
         assert!(top.mod_history.is_empty());
 
         // Cap (Bottom) — end_cap_face_indices[0] = 6.
@@ -342,7 +341,7 @@ fn engine_build_extrude_with_mock_history_populates_table_with_cap_and_side_entr
         snapshots.push(collect_attrs_at(&engine, &result_faces, &[5, 6, 7, 8]));
     }
 
-    // Stability invariant: same (role, local_index, feature_id, user_label,
+    // Stability invariant: same (role, local_index, feature_id,
     // mod_history) tuples on every build. Mock kernel returns the same
     // result_faces handle ids from extract_*, and the engine resets the
     // table at build start, so a second build re-emits identical entries.

@@ -5,7 +5,7 @@
 
 use reify_compiler::parse_with_stdlib;
 use reify_core::ModulePath;
-use reify_test_support::{compile_source_with_stdlib_allow_parse_errors, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib_allow_parse_errors, errors_only};
 
 /// What the compiler made of a module, split by the LAYER that rejected it.
 ///
@@ -53,11 +53,11 @@ impl ModuleCompile {
 ///
 /// # Why `_allow_parse_errors`
 ///
-/// `compile_source_with_stdlib` PANICS on parse errors. One malformed sample
+/// `bootstrap_compile_source_with_stdlib` PANICS on parse errors. One malformed sample
 /// would then abort a whole corpus gate with a backtrace naming no file and no
 /// fence — defeating the "names file + fence ordinal + diagnostics" contract
 /// at exactly the moment it matters most. The
-/// `compile_source_with_stdlib_allow_parse_errors` variant returns parse
+/// `bootstrap_compile_source_with_stdlib_allow_parse_errors` variant returns parse
 /// errors in `.diagnostics` at Error severity, forwarded by the compiler
 /// itself, so a malformed sample is reported as a normal, fully-attributed
 /// violation.
@@ -75,7 +75,7 @@ pub(crate) fn compile_module(source: &str) -> ModuleCompile {
             parsed.errors.iter().map(|e| e.message.clone()).collect(),
         );
     }
-    let compiled = compile_source_with_stdlib_allow_parse_errors(source);
+    let compiled = bootstrap_compile_source_with_stdlib_allow_parse_errors(source);
     let errors = errors_only(&compiled);
     if errors.is_empty() {
         ModuleCompile::Clean

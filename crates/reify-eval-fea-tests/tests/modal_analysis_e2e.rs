@@ -11,7 +11,7 @@
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_eval::ComputeFn;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -407,7 +407,7 @@ fn register_compute_fns_installs_modal_free_vibration() {
 #[test]
 fn e2e_cantilever_first_mode_within_two_percent() {
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -513,7 +513,7 @@ fn e2e_cantilever_first_mode_within_two_percent() {
 #[test]
 fn e2e_mode_frequency_is_dimensioned_scalar() {
     let source = cantilever_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -749,7 +749,7 @@ fn e2e_simply_supported_modes_match_analytic() {
     use std::f64::consts::PI;
 
     let source = simply_supported_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -971,7 +971,7 @@ fn e2e_simply_supported_modes_match_analytic() {
 #[test]
 fn e2e_printer_gantry_prints_five_modes() {
     let source = printer_gantry_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -1168,7 +1168,7 @@ fn e2e_printer_gantry_prints_five_modes() {
 #[test]
 fn e2e_two_fixed_supports_are_clamped_clamped_not_simply_supported() {
     let source = clamped_clamped_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

@@ -20,7 +20,7 @@ use reify_compiler::{
     RealizationDecl, TransformKind,
 };
 use reify_core::{Diagnostic, DiagnosticCode, Severity, SourceSpan};
-use reify_test_support::{build_against_mock_kernel, compile_source};
+use reify_test_support::{build_against_mock_kernel, bootstrap_compile_source};
 
 const PRELUDE: &str = r#"
 structure def Inner { let body = box(1mm, 1mm, 1mm) }
@@ -68,7 +68,7 @@ fn translate_source(operand: &str) -> String {
 }
 
 fn compile_boolean(operand: &str) -> CompiledModule {
-    compile_source(&boolean_source(operand, ""))
+    bootstrap_compile_source(&boolean_source(operand, ""))
 }
 
 fn errors(module: &CompiledModule) -> Vec<&Diagnostic> {
@@ -208,7 +208,7 @@ fn span_of_last(source: &str, needle: &str) -> SourceSpan {
 #[test]
 fn row10_non_geometry_member_names_its_type() {
     let source = boolean_source("c.half_d", "");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let d = single_error_with_code(&module, DiagnosticCode::GeometryOperandNotGeometry);
     assert!(
         d.message.contains("difference() argument 2"),
@@ -307,7 +307,7 @@ fn geometry_returning_user_fn_is_a_specific_unsupported_diagnostic() {
 /// RED: the generic sentence for an operand that IS Geometry-typed.
 #[test]
 fn geometry_typed_value_without_realization_is_unsupported_not_mistyped() {
-    let module = compile_source(&boolean_source("g", "let g = c.body"));
+    let module = bootstrap_compile_source(&boolean_source("g", "let g = c.body"));
     single_error_with_code(&module, DiagnosticCode::GeometryOperandUnsupported);
     assert!(errors_with_code(&module, DiagnosticCode::GeometryOperandNotGeometry).is_empty());
     assert!(
@@ -424,7 +424,7 @@ fn instance_member_endpoint_fails_loudly_at_build_until_realized() {
 /// "unresolvable GeomRef::Step(0)" — the slot silently fell back.
 #[test]
 fn dogfood_pattern_of_a_sub_is_rejected_at_check_naming_its_type() {
-    let module = compile_source(&consumer_source(
+    let module = bootstrap_compile_source(&consumer_source(
         "linear_pattern(p, dir(1, 0, 0), 4, 20mm)",
         "sub p = Plate()",
     ));
@@ -445,7 +445,7 @@ fn dogfood_pattern_of_a_sub_is_rejected_at_check_naming_its_type() {
 /// fell back to `GeomRef::Step(0)` while the `self.` form lowered.
 #[test]
 fn dogfood_pattern_of_a_bare_sub_member_lowers_to_the_sub_ref() {
-    let bare = compile_source(&consumer_source(
+    let bare = bootstrap_compile_source(&consumer_source(
         "linear_pattern(p.body, dir(1, 0, 0), 4, 20mm)",
         "sub p = Plate()",
     ));
@@ -454,7 +454,7 @@ fn dogfood_pattern_of_a_bare_sub_member_lowers_to_the_sub_ref() {
         linear_pattern_target(&bare),
         &GeomRef::Sub("p.body".to_string())
     );
-    let prefixed = compile_source(&consumer_source(
+    let prefixed = bootstrap_compile_source(&consumer_source(
         "linear_pattern(self.p.body, dir(1, 0, 0), 4, 20mm)",
         "sub p = Plate()",
     ));
@@ -491,7 +491,7 @@ fn dogfood_pattern_of_a_bare_sub_member_lowers_to_the_sub_ref() {
 #[test]
 fn scalar_member_as_transform_target_names_its_type() {
     let source = translate_source("c.half_d");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let d = single_error_with_code(&module, DiagnosticCode::GeometryOperandNotGeometry);
     assert!(
         d.message.contains("translate() argument 1") && d.message.contains("Scalar[m]"),
@@ -509,7 +509,7 @@ fn scalar_member_as_transform_target_names_its_type() {
 /// RED: silent `GeomRef::Step(0)` fallback although `c.body` is Geometry.
 #[test]
 fn instance_member_as_transform_target_lowers_to_the_endpoint() {
-    let module = compile_source(&translate_source("c.body"));
+    let module = bootstrap_compile_source(&translate_source("c.body"));
     assert_no_errors(&module);
     assert_eq!(
         transform_target(&module, TransformKind::Translate),
@@ -522,7 +522,7 @@ fn instance_member_as_transform_target_lowers_to_the_endpoint() {
 /// expression".
 #[test]
 fn sweep_slot_typed_rejection_keeps_its_role_label() {
-    let module = compile_source(&consumer_source(
+    let module = bootstrap_compile_source(&consumer_source(
         "sweep(42, path)",
         "let path = helix(5mm, 2mm, 20mm)",
     ));
@@ -548,7 +548,7 @@ fn sweep_slot_typed_rejection_keeps_its_role_label() {
 /// slot fallback.
 #[test]
 fn nested_sub_member_as_slot_operand_is_unsupported() {
-    let module = compile_source(&translate_source("m.c.body"));
+    let module = bootstrap_compile_source(&translate_source("m.c.body"));
     single_error_with_code(&module, DiagnosticCode::GeometryOperandUnsupported);
 }
 
@@ -590,7 +590,7 @@ fn assert_single_error(module: &CompiledModule) {
 /// `difference` added an untyped rejection of the `union_all` operand.
 #[test]
 fn over_cap_geometry_list_fold_operand_is_reported_once() {
-    let module = compile_source(&boolean_source(
+    let module = bootstrap_compile_source(&boolean_source(
         "union_all(holes)",
         "let holes = generate(300, |i| box(1mm, 1mm, 1mm))",
     ));
@@ -611,7 +611,7 @@ fn rejected_member_inside_a_nested_boolean_is_reported_once() {
 /// RED: `union` added an untyped rejection of the geometry let `inner`.
 #[test]
 fn geometry_let_whose_initializer_was_rejected_is_reported_once() {
-    let module = compile_source(&consumer_source(
+    let module = bootstrap_compile_source(&consumer_source(
         "union(plate, inner)",
         "let inner = difference(box(2mm, 2mm, 2mm), c.nope)",
     ));
@@ -623,7 +623,7 @@ fn geometry_let_whose_initializer_was_rejected_is_reported_once() {
 /// RED: the fold added an untyped rejection of its third operand.
 #[test]
 fn rejected_member_inside_a_fold_operand_is_reported_once() {
-    let module = compile_source(&consumer_source(
+    let module = bootstrap_compile_source(&consumer_source(
         "union_all(plate, plate, difference(plate, c.nope))",
         "",
     ));
@@ -657,7 +657,7 @@ fn assert_member_not_found_reported(module: &CompiledModule) {
 /// a geometry expression" after the member error.
 #[test]
 fn rejected_member_in_a_sweep_slot_is_not_retyped_by_the_slot() {
-    let module = compile_source(&sweep_source("c.nope"));
+    let module = bootstrap_compile_source(&sweep_source("c.nope"));
     assert_member_not_found_reported(&module);
     assert_no_not_geometry_rejection(&module);
 }
@@ -665,7 +665,7 @@ fn rejected_member_in_a_sweep_slot_is_not_retyped_by_the_slot() {
 /// RED: as above, for a profile whose nested boolean lowering failed.
 #[test]
 fn rejected_nested_lowering_in_a_sweep_slot_is_not_retyped_by_the_slot() {
-    let module = compile_source(&sweep_source("difference(circle(5mm), c.nope)"));
+    let module = bootstrap_compile_source(&sweep_source("difference(circle(5mm), c.nope)"));
     assert_member_not_found_reported(&module);
     assert_no_not_geometry_rejection(&module);
 }

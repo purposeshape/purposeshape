@@ -4567,7 +4567,6 @@ dependencies = [
  "reify-ast",
  "reify-core",
  "reify-eval-core",
- "reify-eval-instances",
  "reify-eval-kind-checks",
  "reify-eval-solve",
  "reify-eval-source",
@@ -4716,6 +4715,7 @@ dependencies = [
  "reify-eval",
  "reify-exec-lookup",
  "reify-geometry",
+ "reify-git-env",
  "reify-ir",
  "reify-kernel-occt",
  "reify-kernel-openvdb",
@@ -4767,6 +4767,7 @@ dependencies = [
  "reify-kernel-manifold",
  "reify-kernel-occt",
  "reify-kernel-openvdb",
+ "reify-test-support",
  "strum 0.26.3",
  "workspace-feature-union",
 ]
@@ -4908,10 +4909,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "reify-mesh-worker"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "reify-build-utils",
+ "reify-ir",
+ "reify-kernel-gmsh",
+ "reify-meshing",
+ "workspace-feature-union",
+]
+
+[[package]]
 name = "reify-meshing"
 version = "0.1.0"
 dependencies = [
+ "bincode",
+ "libc",
  "reify-ir",
+ "reify-test-support",
+ "serde",
+ "tempfile",
  "workspace-feature-union",
 ]
 
@@ -4968,6 +4986,8 @@ version = "0.1.0"
 dependencies = [
  "reify-core",
  "reify-git-env",
+ "reify-ir",
+ "reify-test-support",
  "serde",
  "serde_json",
  "tempfile",
@@ -5009,7 +5029,6 @@ version = "0.1.0"
 dependencies = [
  "reify-ast",
  "reify-core",
- "reify-git-env",
  "reify-test-support",
  "serde_json",
  "tree-sitter",

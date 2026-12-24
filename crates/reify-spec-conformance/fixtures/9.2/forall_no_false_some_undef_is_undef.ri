@@ -1,0 +1,15 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.6: `forall` with no false and some undef predicate result is undef.
+
+module forall_no_false_some_undef_is_undef
+
+structure def ForallNoFalseSomeUndefIsUndef {
+    param a : Length
+    let r : Bool = forall x in [1mm, a]: x > 0mm
+}

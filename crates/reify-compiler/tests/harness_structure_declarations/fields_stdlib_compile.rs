@@ -148,7 +148,7 @@ structure def InterpolationDemo {
     let method = InterpolationMethod.Linear
 }
 "#;
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&compiled);
     assert!(

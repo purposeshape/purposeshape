@@ -17,7 +17,7 @@ use reify_core::{Diagnostic, Severity, ValueCellId};
 use reify_eval::{Engine, SolverPosture};
 use reify_ir::{ConstraintChecker, IterationBudget, ResolutionProfile, StalenessPolicy, Value};
 use reify_test_support::{
-    MockConstraintChecker, MockConstraintSolver, collect_errors, compile_source_with_stdlib, mm,
+    MockConstraintChecker, MockConstraintSolver, collect_errors, bootstrap_compile_source_with_stdlib, mm,
     prefixed_tempdir,
 };
 
@@ -58,7 +58,7 @@ struct ProbeOutcome {
 }
 
 fn eval_probe(engine: &mut Engine) -> ProbeOutcome {
-    let compiled = compile_source_with_stdlib(PROBE_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(PROBE_SRC);
     let compile_errors = collect_errors(&compiled.diagnostics);
     assert!(
         compile_errors.is_empty(),

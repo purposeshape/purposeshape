@@ -31,7 +31,7 @@ use reify_eval::Engine;
 use reify_eval::cache::NodeId;
 use reify_eval::warm_pool::{WarmPoolEvent, WarmStatePool};
 use reify_ir::OpaqueState;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 /// Build a fresh `Engine` with the real constraint checker (mirrors
 /// `fresh_engine()` in warm_state_donation.rs).
@@ -87,8 +87,8 @@ fn drain_at_eval_boundary_keeps_buffer_in_steady_state() {
     // iteration without relying on the real module topology.
     *engine.warm_pool_mut() = WarmStatePool::new(1);
 
-    let module_a = parse_and_compile(bracket_source());
-    let module_b = parse_and_compile(bracket_source_b());
+    let module_a = bootstrap_parse_and_compile(bracket_source());
+    let module_b = bootstrap_parse_and_compile(bracket_source_b());
 
     let node_a = NodeId::Value(ValueCellId::new("Bracket", "width"));
     let node_b = NodeId::Value(ValueCellId::new("Bracket", "height"));

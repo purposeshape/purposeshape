@@ -6,7 +6,7 @@
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_ir::Value;
 use reify_test_support::{
-    cell_value, compile_source_with_stdlib, direction_val, errors_only, get_let_expr,
+    cell_value, bootstrap_compile_source_with_stdlib, direction_val, errors_only, get_let_expr,
 };
 
 const STRUCTURE: &str = "DirOps";
@@ -40,8 +40,8 @@ fn accepted_forms() -> Vec<(&'static str, &'static str, Type)> {
 }
 
 fn eval_source_with_stdlib(source: &str) -> reify_eval::EvalResult {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
-    let mut engine = reify_test_support::make_engine();
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
+    let mut engine = reify_test_support::bootstrap_make_engine();
     let result = engine.eval(&compiled);
     let errors: Vec<_> = result
         .diagnostics
@@ -59,7 +59,7 @@ fn accepted_forms_have_the_c6_static_types() {
         .map(|(name, expr, _)| format!("let {name} = {expr}"))
         .collect::<Vec<_>>()
         .join("\n    ");
-    let module = compile_source_with_stdlib(&direction_source(&body));
+    let module = bootstrap_compile_source_with_stdlib(&direction_source(&body));
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -77,7 +77,7 @@ fn accepted_forms_have_the_c6_static_types() {
 
 #[test]
 fn vector_is_a_known_builtin() {
-    let module = compile_source_with_stdlib(&direction_source("let v = vector(d)"));
+    let module = bootstrap_compile_source_with_stdlib(&direction_source("let v = vector(d)"));
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "vector(d) must check clean: {errors:?}");
     let unresolved: Vec<_> = module
@@ -97,7 +97,7 @@ fn relate_source(relation: &str) -> String {
 
 #[test]
 fn parallel_of_an_axis_direction_and_a_direction_checks_clean() {
-    let module = compile_source_with_stdlib(&relate_source("parallel(a.dir, dir(0, 0, 1))"));
+    let module = bootstrap_compile_source_with_stdlib(&relate_source("parallel(a.dir, dir(0, 0, 1))"));
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -108,7 +108,7 @@ fn parallel_of_an_axis_direction_and_a_direction_checks_clean() {
 #[test]
 fn parallel_of_a_converted_vector_has_no_datum_projection() {
     let module =
-        compile_source_with_stdlib(&relate_source("parallel(vector(a.dir), dir(0, 0, 1))"));
+        bootstrap_compile_source_with_stdlib(&relate_source("parallel(vector(a.dir), dir(0, 0, 1))"));
     let errors = errors_only(&module);
     assert!(
         errors
@@ -158,7 +158,7 @@ const VECTOR_HINT: &str = "write vector(d)";
 
 /// The single Error that `let r = {expr}` draws, beside `d` and `e`.
 fn sole_error(expr: &str) -> reify_core::Diagnostic {
-    let module = compile_source_with_stdlib(&direction_source(&format!("let r = {expr}")));
+    let module = bootstrap_compile_source_with_stdlib(&direction_source(&format!("let r = {expr}")));
     let errors = errors_only(&module);
     assert_eq!(
         errors.len(),

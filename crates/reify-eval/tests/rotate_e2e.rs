@@ -12,7 +12,7 @@ use reify_core::Severity;
 use reify_eval::{BuildResult, Engine};
 use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, compile_source, parse_and_compile,
+    MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source, bootstrap_parse_and_compile,
 };
 
 // ── step-1 (RED) ─────────────────────────────────────────────────────────────
@@ -31,7 +31,7 @@ fn rotate_with_explicit_deg_unit_realization_lands_in_kernel() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let checker = MockConstraintChecker::new();
     let kernel = MockGeometryKernel::new();
     let ops_ref = kernel.operations_ref();
@@ -120,7 +120,7 @@ fn rotate_around_with_explicit_deg_unit_realization_lands_in_kernel() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let checker = MockConstraintChecker::new();
     let kernel = MockGeometryKernel::new();
     let ops_ref = kernel.operations_ref();
@@ -234,14 +234,14 @@ fn rotate_with_bare_radian_literal_is_rejected() {
         }
     "#;
 
-    // NOT `parse_and_compile` — that helper `assert!`s the compiled module has
+    // NOT `bootstrap_parse_and_compile` — that helper `assert!`s the compiled module has
     // no Error-severity diagnostics, and this fixture's bare angle is a
     // deliberate COMPILE-layer rejection since PRD 3 leaf ζ gave `rotate` an
     // ANGLE slot. Under the panicking helper this test would die inside the
     // helper before reaching a single assertion of its own, and the failure
     // would read as "the fixture is wrong" rather than "the gate fired".
-    // Restoring `parse_and_compile` here re-breaks it.
-    let compiled = compile_source(source);
+    // Restoring `bootstrap_parse_and_compile` here re-breaks it.
+    let compiled = bootstrap_compile_source(source);
     let checker = MockConstraintChecker::new();
     let kernel = MockGeometryKernel::new();
     let ops_ref = kernel.operations_ref();
@@ -336,7 +336,7 @@ fn rotate_with_bare_radian_literal_is_rejected() {
             let r = rotate(cylinder(30mm, 800mm), dir(1, 0, 0), 1.5707963267948966rad)
         }
     "#;
-    let compiled = parse_and_compile(dimensioned);
+    let compiled = bootstrap_parse_and_compile(dimensioned);
     let kernel = MockGeometryKernel::new();
     let ops_ref = kernel.operations_ref();
     let mut engine = Engine::new(
@@ -395,7 +395,7 @@ fn rotate_orientation_overload_equals_axis_angle_form() {
     "#;
 
     // Build orientation form
-    let compiled_orient = parse_and_compile(orientation_src);
+    let compiled_orient = bootstrap_parse_and_compile(orientation_src);
     let checker_o = MockConstraintChecker::new();
     let kernel_o = MockGeometryKernel::new();
     let ops_ref_o = kernel_o.operations_ref();
@@ -422,7 +422,7 @@ fn rotate_orientation_overload_equals_axis_angle_form() {
     );
 
     // Build axis+angle form
-    let compiled_aa = parse_and_compile(axis_angle_src);
+    let compiled_aa = bootstrap_parse_and_compile(axis_angle_src);
     let checker_a = MockConstraintChecker::new();
     let kernel_a = MockGeometryKernel::new();
     let ops_ref_a = kernel_a.operations_ref();
@@ -495,7 +495,7 @@ fn rotate_orientation_malformed_drops_op() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let checker = MockConstraintChecker::new();
     let kernel = MockGeometryKernel::new();
     let ops_ref = kernel.operations_ref();
@@ -520,7 +520,7 @@ fn rotate_orientation_malformed_drops_op() {
 /// Build `source` against the mock kernel, assert no Error diagnostic, and
 /// return the recorded ops.
 fn built_ops(source: &str) -> Vec<GeometryOp> {
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let kernel = MockGeometryKernel::new();
     let ops_ref = kernel.operations_ref();
     let mut engine = Engine::new(

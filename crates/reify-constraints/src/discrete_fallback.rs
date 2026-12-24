@@ -128,7 +128,7 @@ mod tests {
             completeness: Completeness,
         },
         Infeasible(Vec<(Option<DiagnosticCode>, String)>),
-        NoProgress(String),
+        NoProgress(reify_ir::NoProgressReason),
     }
 
     #[derive(Debug, PartialEq)]

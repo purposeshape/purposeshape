@@ -11,7 +11,7 @@ use reify_eval::{BuildScheduler, Engine, SolverPosture};
 use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::{
     GeometryOpRecord, MockConstraintChecker, MockGeometryKernel, errors_only,
-    manufacturing_purpose, parse_and_compile,
+    manufacturing_purpose, bootstrap_parse_and_compile,
 };
 
 /// `p` patterns `g`, but `g` is declared AFTER `p`: `p` is T3's only sink, so
@@ -49,7 +49,7 @@ fn engine_with_demanded_tolerance_on(
     entity: &str,
     kernel: MockGeometryKernel,
 ) -> (CompiledModule, Engine) {
-    let mut compiled = parse_and_compile(src);
+    let mut compiled = bootstrap_parse_and_compile(src);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",

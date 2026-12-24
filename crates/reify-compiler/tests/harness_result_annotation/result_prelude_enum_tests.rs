@@ -13,8 +13,8 @@
 //! `RESULT_ENUM_SOURCE` fixture, which is byte-for-byte what `stdlib/result.ri`
 //! declares).
 //!
-//! Uses `reify_test_support::compile_source_with_stdlib` (NOT the bare
-//! `compile_source`) because the prelude Result only exists via
+//! Uses `reify_test_support::bootstrap_compile_source_with_stdlib` (NOT the bare
+//! `bootstrap_compile_source`) because the prelude Result only exists via
 //! `compile_with_stdlib` — mirrors `option_recovery_resolution_tests.rs`.
 //!
 //! RED (before step-2 adds `stdlib/result.ri` + registers it in
@@ -26,7 +26,7 @@
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_ir::{CompiledExprKind, Value};
-use reify_test_support::{compile_source_with_stdlib, error_codes, get_let_expr_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, error_codes, get_let_expr_in};
 
 // ── helpers (mirror enum_generic_construction_inference_tests.rs) ──────────
 
@@ -96,7 +96,7 @@ fn result_module_loads_clean() {
 #[test]
 fn prelude_ok_construction_infers_cleanly_and_builds_enum_value() {
     let source = "structure def Widget {\n    let r = Ok { value: 5mm }\n}\n";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         error_codes(&module).is_empty(),
@@ -164,7 +164,7 @@ fn prelude_ok_construction_infers_cleanly_and_builds_enum_value() {
 #[test]
 fn prelude_err_construction_checks_clean_and_builds_enum_value() {
     let source = "structure def Widget {\n    let e = Err { error: \"bad\" }\n}\n";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         error_codes(&module).is_empty(),
@@ -222,7 +222,7 @@ fn prelude_err_construction_checks_clean_and_builds_enum_value() {
 #[test]
 fn pinned_annotation_mismatch_against_prelude_result_emits_variant_payload_type() {
     let source = result_param_source("Result<Force, String>", "Ok { value: 5mm }");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         has_error_code(&module, DiagnosticCode::VariantPayloadType),
         "param r : Result<Force, String> = Ok {{ value: 5mm }} against the PRELUDE Result \
@@ -245,7 +245,7 @@ fn pinned_annotation_mismatch_against_prelude_result_emits_variant_payload_type(
 #[test]
 fn pinned_annotation_match_against_prelude_result_checks_clean() {
     let source = result_param_source("Result<Length, String>", "Ok { value: 5mm }");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         error_codes(&module).is_empty(),
         "param r : Result<Length, String> = Ok {{ value: 5mm }} against the PRELUDE Result \
@@ -270,7 +270,7 @@ fn pinned_annotation_match_against_prelude_result_checks_clean() {
 #[test]
 fn pinned_annotation_mismatch_against_prelude_result_emits_variant_payload_type_on_err_axis() {
     let source = result_param_source("Result<Length, Force>", "Err { error: \"bad\" }");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         has_error_code(&module, DiagnosticCode::VariantPayloadType),
         "param r : Result<Length, Force> = Err {{ error: \"bad\" }} against the PRELUDE Result \
@@ -296,7 +296,7 @@ fn pinned_annotation_mismatch_against_prelude_result_emits_variant_payload_type_
 fn local_result_enum_shadows_prelude_result() {
     let local_construction = "enum Result<T, E> {\n    Ok { payload: T },\n    Err { failure: E },\n}\n\n\
                   structure def Widget {\n    let r = Ok { payload: 5mm }\n}\n";
-    let module = compile_source_with_stdlib(local_construction);
+    let module = bootstrap_compile_source_with_stdlib(local_construction);
 
     assert!(
         error_codes(&module).is_empty(),
@@ -319,7 +319,7 @@ fn local_result_enum_shadows_prelude_result() {
 
     let prelude_construction = "enum Result<T, E> {\n    Ok { payload: T },\n    Err { failure: E },\n}\n\n\
                   structure def Widget {\n    let r = Ok { value: 5mm }\n}\n";
-    let module = compile_source_with_stdlib(prelude_construction);
+    let module = bootstrap_compile_source_with_stdlib(prelude_construction);
     assert!(
         !error_codes(&module).is_empty(),
         "the shadowed PRELUDE Result's field name 'value' must no longer be accepted"
@@ -343,7 +343,7 @@ fn result_param_from_param_source(b_value: &str) -> String {
 /// `Result<Force, String>` param is one Error-severity `ArgTypeMismatch` on `b`.
 #[test]
 fn result_param_default_with_disagreeing_type_arg_is_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(&result_param_from_param_source("Force"));
+    let module = bootstrap_compile_source_with_stdlib(&result_param_from_param_source("Force"));
     let mismatches: Vec<_> = module
         .diagnostics
         .iter()
@@ -365,7 +365,7 @@ fn result_param_default_with_disagreeing_type_arg_is_arg_type_mismatch() {
 /// Fence for the test above: the same shape with agreeing arguments is clean.
 #[test]
 fn result_param_default_with_agreeing_type_arg_is_clean() {
-    let module = compile_source_with_stdlib(&result_param_from_param_source("Length"));
+    let module = bootstrap_compile_source_with_stdlib(&result_param_from_param_source("Length"));
     assert!(
         error_codes(&module).is_empty(),
         "param b : Result<Length, String> = a (a : Result<Length, String>) must compile with \

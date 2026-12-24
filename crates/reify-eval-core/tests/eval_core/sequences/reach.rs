@@ -108,6 +108,13 @@ shapes! {
     TrialChangedGuard,
     /// A collection path whose count differs between two trials of a solve.
     TrialChangedCount,
+    /// A trial of a solve whose own view supposes absent at a place: a
+    /// candidate leaving an unknown absent.
+    SolveTrialSupposedAbsent,
+    /// A trial of a solve whose own view supposes the failure
+    /// `toy::unassigned()` at a place: a candidate leaving an unknown
+    /// unassigned.
+    SolveTrialSupposedUnassigned,
     /// An edit after which a solve with the same reads before its view
     /// rested on a member whose content differs from the one it had in the
     /// snapshot edited from.
@@ -302,6 +309,13 @@ shapes! {
     /// A read through a probe's view of an opener its trial deferred to the
     /// state the probe runs in, answered with no failure.
     ViewReadDeferredOpener,
+    /// A trial of a probe whose own view supposes absent at a place: a
+    /// candidate leaving an unknown absent.
+    ProbeTrialSupposedAbsent,
+    /// A trial of a probe whose own view supposes the failure
+    /// `toy::unassigned()` at a place: a candidate leaving an unknown
+    /// unassigned.
+    ProbeTrialSupposedUnassigned,
     /// A read through the view of a probe that ran trials inside another
     /// probe's trial, which depended on the outer substitution and not on
     /// the inner probe's own.
@@ -324,9 +338,50 @@ shapes! {
     /// answers.
     EditedTrialSupposedOtherType,
     /// A read an edited snapshot spoke for that the probe flagged as not
-    /// depending on its view, which a fresh core on the unedited snapshot
+    /// depending on its own view, which a fresh core on the enclosing
+    /// chain's edited snapshot, the snapshot itself for a probe's trial,
     /// answered alike.
     EditedTrialReadDidNotDepend,
+    /// A read a chain of trials made three views deep or more that its
+    /// edited snapshot spoke for and a fresh core answered alike.
+    EditedTrialThreeViewsDeep,
+    /// A compared read of a chain of trials that reached a view-opener
+    /// which followed the trial.
+    EditedTrialReachedFollower,
+    /// A compared read of a trial nested in another that reached a
+    /// view-opener deferred to an enclosing trial's state, not the
+    /// snapshot's.
+    EditedTrialReachedDeferredFromTwoViews,
+    /// A compared read that reached a view-opener an opener of its chain
+    /// took in, held in the edited snapshot at its answer there (the answer
+    /// that stays).
+    EditedTrialAnswerStayed,
+    /// A read on a loop between two openers, each meeting the other's
+    /// unknown only through its own view, whose failure the comparison
+    /// accepted.
+    EditedTrialLoopAccepted,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks judged: its constraints hold on the snapshot, and
+    /// each place it read answers there what the trial saw.
+    AcceptedTrialChecked,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks left out: a warm-started solve whose trials met a
+    /// view-opener that opened a view of its own, its run filed nowhere
+    /// (`filed_nowhere`).
+    AcceptedTrialLeftOutFiledNowhere,
+    /// An answer check 2 left out: one worked out from an answer no store
+    /// can carry, a warm-started solve whose run is filed nowhere or an
+    /// answer that depended on one
+    /// (`filed_nowhere::worked_out_from_an_answer_in_no_store`), which a
+    /// fresh core works out itself (contract 6, "When nothing is filed").
+    FreshCheckLeftOutFiledNowhere,
+    /// As `FreshCheckLeftOutFiledNowhere`, an answer the order check left
+    /// out.
+    OrderCheckLeftOutFiledNowhere,
+    /// An answer at a warm-started solve whose run is filed, for which
+    /// `filed_nowhere::warm_solve_filed_nowhere` does not hold, compared by
+    /// check 2 and by the order check: a store carries it.
+    FiledWarmSolveComparedByBothChecks,
     /// A final or pending answer at a node other than a slow one, told to
     /// a request shown an intermediate answer there before: a reader shown
     /// what a slow node's partial gives it (contract 9).
@@ -383,6 +438,10 @@ pub struct Reach {
     shapes: BTreeMap<Shape, u64>,
     /// Distinct paths of a snapshot answered.
     answered: u64,
+    /// Answers compared by no check: check 1 skipped them, and check 2
+    /// left them out. Outside `Shape::ALL`, since the gate holds it at
+    /// zero.
+    compared_by_no_check: u64,
 }
 
 impl Reach {
@@ -416,6 +475,16 @@ impl Reach {
         self.answered
     }
 
+    /// Counts `times` answers compared by no check.
+    pub fn compared_by_no_check_times(&mut self, times: u64) {
+        self.compared_by_no_check += times;
+    }
+
+    /// How many answers no check compared.
+    pub fn compared_by_no_check(&self) -> u64 {
+        self.compared_by_no_check
+    }
+
     /// How many answers the order check compared.
     pub fn order_compared(&self) -> u64 {
         self.count(Shape::OrderComparison)
@@ -430,6 +499,7 @@ impl Reach {
             *self.shapes.entry(*shape).or_default() += count;
         }
         self.answered += other.answered;
+        self.compared_by_no_check += other.compared_by_no_check;
     }
 
     /// The shapes never reached, in the order of `Shape::ALL`.

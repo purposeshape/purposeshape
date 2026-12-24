@@ -176,7 +176,7 @@ def _nodes(command, type_name: str) -> Iterator[dict]:
 
 @dataclass(frozen=True)
 class HeavyPass:
-    """One CARGO step of the lane's plan and the confirm recording that wraps its nextest run."""
+    """One nextest-pass step of the lane's plan and the confirm recording that wraps its nextest run."""
 
     step: dict
     recorded: dict
@@ -206,7 +206,7 @@ class TestOfflineLaneRunsTheHeavySetInBothProfiles(unittest.TestCase):
         cls.passes = [
             HeavyPass(step, next(_nodes(step["command"], "ConfirmRecorded")))
             for step in plan_steps(records)
-            if step["kind"] == "cargo"
+            if step["phase"] in PASS_PHASES
         ]
         cls.recorded = {profile: _record(profile) for profile in PROFILES}
         cls.confirmed = {profile: _confirm(profile, cls.recorded[profile][1]) for profile in PROFILES}

@@ -1,13 +1,14 @@
-// Fixture: BT8 — named-leaf interim (D8).
+// Fixture: BT8 — named leaf with a non-keyword label.
 // PRD: docs/prds/topology-selector-value-type.md §5 BT8
 //
 // s = face(b, "nope")
 //   → Value::Selector(Face) with LeafQuery::Named("nope") (kernel-free).
-//   → resolve() returns [] + one W_TOPOLOGY_TAG_STALE diagnostic (Named interim
-//     arm pushes one TopologyTagStale and returns an empty vec).
+//   → resolve() returns [] + one W_TOPOLOGY_TAG_STALE diagnostic (the Named
+//     arm pushes one TopologyTagStale and returns an empty vec, kernel-free).
 //
-// "nope" matches no feature tag on the box, which is the expected interim
-// behaviour (D8) during the v0.1→v0.2 migration window.
+// "nope" is not a role keyword (top, bottom, start, end, side). A Named leaf
+// resolves only a role keyword, against construction history; string names
+// select no region. (The file name keeps its historical "interim" suffix.)
 //
 // Pinning test:
 //   crates/reify-eval/tests/selector_boundary_gate.rs::bt8_named_leaf_interim_empty_with_one_warning

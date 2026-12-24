@@ -308,15 +308,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # here; only this site's own reasoning is.
 #
 # Sourced HERE, at the top, rather than beside the pool wiring it was first
-# written for: run_all.sh makes SEVEN repo-targeting `git -C` calls of its OWN
+# written for. The runner makes six repo-targeting `git -C` calls of its OWN
 # (the flaky ledger's branch read, and the content-skip engine's toplevel /
 # diff / status / HEAD reads), and every one of them is the same `git -C is
-# outranked` class. The skip engine in particular is gated on
-# _RA_INBOUND_ROLE=merge — i.e. it runs ONLY under the hook environment that
-# actually exports GIT_INDEX_FILE — and `git status` both reads and (stat-cache
-# refresh) can WRITE the index that variable names. Sourcing before every git
-# call site, rather than merely before the member spawns, is what makes the
-# helper reachable from all of them by construction.
+# outranked` class. Since task 8689 they live in run_all_flaky_ledger_lib.sh
+# and run_all_content_skip_lib.sh, each of which sources this scrub itself
+# (its source guard makes the repeat a no-op); run_all.sh still needs it for
+# the member spawn's scrub prefix (_ra_spawn_member). The skip engine in
+# particular is gated on _RA_INBOUND_ROLE=merge — i.e. it runs ONLY under the
+# hook environment that actually exports GIT_INDEX_FILE — and `git status`
+# both reads and (stat-cache refresh) can WRITE the index that variable names.
 #
 # UNCONDITIONAL and hard-required (never fail-open): the legacy all-serial
 # fallback path spawns members too, and a silently-absent scrub is the exact
@@ -348,6 +349,52 @@ if [ ! -f "$_RA_EVENT_LOG_LIB" ]; then
 fi
 # shellcheck source=scripts/lib_event_log.sh
 source "$_RA_EVENT_LOG_LIB"
+
+# ---------------------------------------------------------------------------
+# Member output and result tallies (task 8689): the sanitizer chain, the out
+# file's fail-detail and times sidecars, the member-block framing, the result
+# recorder and the result state it owns (failures, failed_names, flaky_names,
+# member_subset_skipped, _ra_fail_detail), which this script only reads.
+# Hard-required for the scrub's reason above: every branch frames members.
+# ---------------------------------------------------------------------------
+_RA_OUTPUT_LIB="$SCRIPT_DIR/run_all_output_lib.sh"
+if [ ! -f "$_RA_OUTPUT_LIB" ]; then
+    echo "run_all.sh: ERROR — tests/infra/run_all_output_lib.sh not found at $_RA_OUTPUT_LIB" >&2
+    exit 1
+fi
+# shellcheck source=tests/infra/run_all_output_lib.sh
+source "$_RA_OUTPUT_LIB"
+
+# ---------------------------------------------------------------------------
+# The durable FLAKY ledger (task #5142; a lib since task 8689): the append, the
+# chronic-offender check and its N/M window, every input passed as an
+# argument. Where the ledger lives is run-all-ledger-paths-lib.sh's, resolved
+# below into _RA_FLAKY_LEDGER. Hard-required for the scrub's reason above: the
+# Summary tail calls it on every branch.
+# ---------------------------------------------------------------------------
+_RA_FLAKY_LEDGER_LIB="$SCRIPT_DIR/run_all_flaky_ledger_lib.sh"
+if [ ! -f "$_RA_FLAKY_LEDGER_LIB" ]; then
+    echo "run_all.sh: ERROR — tests/infra/run_all_flaky_ledger_lib.sh not found at $_RA_FLAKY_LEDGER_LIB" >&2
+    exit 1
+fi
+# shellcheck source=tests/infra/run_all_flaky_ledger_lib.sh
+source "$_RA_FLAKY_LEDGER_LIB"
+
+# ---------------------------------------------------------------------------
+# The content-addressed per-member SKIP engine (task 5273; a lib since task
+# 8689): `_ra_skip_engine <infra-dir> <inbound-role> [member...]` -> decision
+# lines + _RA_SKIP_KEPT, then `_ra_skip_state_write [failed-name...]`. The pool
+# branch calls the engine; the exit path calls the write. Production-inert
+# unless its two keys and a state path hold (the lib's header). Hard-required
+# for the scrub's reason above: the exit path calls the write on every branch.
+# ---------------------------------------------------------------------------
+_RA_CONTENT_SKIP_LIB="$SCRIPT_DIR/run_all_content_skip_lib.sh"
+if [ ! -f "$_RA_CONTENT_SKIP_LIB" ]; then
+    echo "run_all.sh: ERROR — tests/infra/run_all_content_skip_lib.sh not found at $_RA_CONTENT_SKIP_LIB" >&2
+    exit 1
+fi
+# shellcheck source=tests/infra/run_all_content_skip_lib.sh
+source "$_RA_CONTENT_SKIP_LIB"
 
 # ---------------------------------------------------------------------------
 # Per-member budget (task 9441): member_budget_run spawns each member under
@@ -499,256 +546,17 @@ _RA_SELFCHECK_ARMED=0
 _RA_INTERRUPTED_EXIT_CODE=99
 
 # ---------------------------------------------------------------------------
-# Clock-marker sanitizer for re-emitted infra-test output (task 4998, esc-4791-52).
-#
-# dark-factory's clock-stop verify-timeout parser (verify.py _match_clock_marker,
-# dark_factory:1916) scans the STREAMED verify output for the
-# @@REIFY_CLOCK_{STOP,HEARTBEAT,START}@@ markers to pause/resume its wall-clock
-# budget and to run its 180s heartbeat-idle backstop. run_all.sh is a TEST RUNNER:
-# it performs NO real admission wait, so it must never surface a LIVE clock marker.
-# But the infra tests it drives (test_cpu_admit.sh, test_psi_gate.sh,
-# test_clock_stop.sh, test_verify_semaphore_e2e.sh, ...) legitimately QUOTE these
-# tokens in PASS/FAIL assertion text ("... stderr contains @@REIFY_CLOCK_STOP@@ ...")
-# and emit a few as fixtures. Because run_all captures each test's output and
-# re-emits it verbatim, those tokens reached DF's stream, where its (historically
-# substring-based) matcher misread them as REAL STOP/START transitions — leaving
-# DF's state machine wrongly STOPPED going into the heavy `cargo nextest run
-# --workspace` compile. A >180s silent native-kernel (OCCT/gmsh/manifold/openvdb)
-# link gap then tripped the heartbeat-idle backstop and false-killed a healthy,
-# code-complete compile (esc-4791-52 / 4655 / 4994, all AFFECTED=ALL; run_all
-# ~181s + 180s idle == the reported 361s kill).
-#
-# This is the SYSTEMIC fix for a class the per-source stderr-isolation patches
-# (tasks 4802/4887/4931) could not close — those caught bare nested-subprocess
-# leaks but never the assertion-text quotes (the test's own legitimate stdout).
-# Rewriting the shared `@@REIFY_CLOCK_` prefix to `@@REIFY_QUOTED_CLOCK_` keeps the
-# text human-readable while breaking BOTH substring and line-anchored matching.
-# (Layer 2, dark_factory:1916, additionally anchors _match_clock_marker to
-# line-start so quoted-in-prose tokens never match from any project — belt-and-
-# braces; either layer alone closes the hole.)
-#
-# Scope: every member's captured or streamed output, on every branch (pool
-# replay, member subset, --scope host-infra, legacy), plus the Summary
-# FAILED-DETAIL region -- all through the one $_RA_SANITIZE_SED chain below.
-_RA_CLOCK_SANITIZE='s/@@REIFY_CLOCK_/@@REIFY_QUOTED_CLOCK_/g'
-
-# Rule 2 (task #6389) -- the SLOT-TIMEOUT sentinel family, a SEPARATE variable
-# rather than a widening of the clock rule above.
-#
-# Different consumer, different failure: this one is read by dark-factory's
-# verify FAILURE CLASSIFIER (orchestrator/src/orchestrator/verify_classify.py,
-# `_SLOT_TIMEOUT_SENTINEL_RE`, consumed by classify_failure), not by the
-# clock-stop timeout parser. A live `@@REIFY_SLOT_TIMEOUT@@` anywhere in the
-# aggregated verify-leg output makes DF classify the ENTIRE leg as
-# SEMAPHORE_TIMEOUT -- an infra hold, not a branch fault -- so the merge gate
-# blocks on a phantom starvation instead of reporting the real test failure.
-# run_all is a TEST RUNNER: a sentinel that arrived inside a MEMBER's captured
-# output is that member quoting or fixture-emitting the token, never a real
-# starved acquire by run_all itself, so neutralizing it here loses no signal.
-#
-# Same two pollution shapes as the clock family, and the same reason the
-# per-source stderr-diversion patches (tasks 6255/6278/6291/6353) cannot close
-# the class on their own: they keep an AUDITED member's own capture clean, but
-# a new or unaudited member that quotes the token in assertion prose walks
-# straight past them. Prefix rewrite keeps the text human-readable while
-# breaking DF's `^[ \t]*` line-anchored matcher.
-#
-# SEAM CARVE-OUT -- deliberately NOT covered, and it must stay that way:
-# run_all's OWN pool-wait sentinel. It rides the pool worker subshell's
-# INHERITED parent fd 2 (see the note at the _H2_POOL_TIMEOUT_REASON site
-# below); _ra_run_member's capture redirect is scoped to the member spawn
-# only, so that sentinel never enters this re-emission path at all.
-# It must keep reaching DF verbatim: run_all's pool wait is the one
-# finite-WAIT path absent from DF's three-basename allowlist, which makes the
-# sentinel its ONLY classification route. Pinned behaviourally by
-# tests/infra/test_slot_timeout_marker.sh Section C (C1/C2/C5).
-#
-# Scope: identical to the clock rule -- every member's output on every
-# branch. That includes the `REIFY_RUN_ALL_MEMBER_SUBSET` run, which IS
-# dark-factory's OWN retry and so runs ON the DF-parsed stream: the path that
-# most NEEDS this rule.
-_RA_SLOT_SANITIZE='s/@@REIFY_SLOT_/@@REIFY_QUOTED_SLOT_/g'
-
-# Rule 3 (task #6389) -- dark-factory's OTHER slot anchor: the per-wrapper
-# `<basename>.sh: failed to acquire <what> within <N>s` deadline lines
-# (verify_classify.py `_SLOT_ACQUIRE_DEADLINE_RE`, three-basename allowlist:
-# lib_test_semaphore | cargo-test-occt-gated | lib_lane_x_flock).
-#
-# WHY A THIRD RULE AND NOT A WIDER RULE 2: these lines carry no `@@` token at
-# all, so a prefix rewrite is STRUCTURALLY INAPPLICABLE to them. They are a
-# second, independent route to the same SEMAPHORE_TIMEOUT verdict, and closing
-# only the sentinel half would leave the classification fully reachable.
-#
-# The three-name allowlist is DF's, transcribed here, so two sets must agree.
-# That it still equals reify's ACTUAL set of deadline-line emitters is
-# MACHINE-CHECKED (test_slot_timeout_marker.sh A6f/A6g derive both sides -- the
-# allowlist back out of this very expression, the emitters out of scripts/*.sh
-# -- so a fourth reify wrapper landing without a widened alternation turns RED
-# rather than silently escaping the rule). The DF half -- that DF's own
-# allowlist has not grown past these three -- is cross-repo and stays a
-# documented manual re-verification against verify_classify.py.
-#
-# MEASURED GROUNDING (esc-5623): the archived verify log that DF mislabelled as
-# a semaphore starvation contained ZERO anchored sentinels and exactly THREE of
-# these basename lines -- quoted by infra tests, not emitted by a real starved
-# acquire. Removing precisely those three lines flipped `classify_failure` from
-# `semaphore_timeout` to `test_failure`. The basename half was the whole cause.
-#
-# WHY `[quoted]` AND NOT AN INDENT: DF's matcher tolerates LEADING HORIZONTAL
-# WHITESPACE ONLY (`^[ \t]*`), so shifting the line right neutralizes nothing.
-# VERIFIED against the live regex, not assumed -- an indent still matches all
-# four grounded shapes (bare, indented, `ERROR: `-prefixed, and the
-# `within unlimiteds` wart) -- and pinned by test_slot_timeout_marker.sh H2c so
-# a future "just indent it" simplification turns RED. Inserting `[quoted]`
-# breaks the required `\.sh: failed to acquire` literal while keeping the
-# basename, the message, `LOCK=` and `N=` intact, so the diagnostic stays
-# readable and greppable for a human. Unanchored/global for the same reason the
-# clock rule is: the real HG-2 shape is a multi-line capture whose continuation
-# can land at any column.
-#
-# ACCEPTED TRADE-OFF: a GENUINE starved acquire inside a MEMBER now loses
-# both anchors from the re-emitted stream. That is the deliberate cost of a
-# systemic layer, and two things carry the load instead -- run_all's own fd-2
-# pool sentinel (below, never sanitized) stays the classifiable signal for the
-# runner's own starvation, and DF's failing-leg scoping means a member that
-# actually aborts on rc=75 still fails loudly with its own FAIL detail.
-#
-# Scope: the same as rules 1 and 2 -- every member's output on every branch.
-# run_all's OWN H9 Lane-X acquire failure line uses basename `run_all.sh`,
-# which is outside DF's three-name allowlist, and is deliberately untouched.
-_RA_SLOT_BASENAME_SANITIZE='s/\(lib_test_semaphore\|cargo-test-occt-gated\|lib_lane_x_flock\)\.sh: failed to acquire /\1.sh[quoted]: failed to acquire /g'
-
-# THE APPLIED CHAIN, hoisted to exactly one definition (task #6389).
-#
-# Three application sites below sanitize, and they MUST sanitize identically:
-# _ra_emit_sanitized feeds the deferred per-member replay, _ra_sanitize_stream
-# the live member stream, and _ra_collect_fail_detail the Summary FAILED
-# region that verify.sh / dark-factory's merge-gate block reason quote
-# verbatim. Written out as independent `sed -e ... -e ... -e ...` chains they
-# would agree only by inspection -- a fourth rule wired into one site and
-# forgotten at another would leave that one quietly unsanitized, and nothing
-# would notice. One shared array makes that drift STRUCTURALLY impossible
-# rather than merely tested-for. tests/infra/test_slot_timeout_marker.sh A6
-# resolves the replay's and the collector's chains through THIS definition
-# (A6a) and asserts their derived, ordered rule lists are identical (A6e); the
-# live stream is held to every rule on real run_all output by
-# test_run_all.sh T33f/T33g.
-#
-# Still separate `-e` expressions rather than one combined script: each rule
-# stays independently readable, independently commented, and independently
-# extractable BY NAME, which is what lets A6 report exactly which rules run.
-_RA_SANITIZE_SED=(-e "$_RA_CLOCK_SANITIZE" -e "$_RA_SLOT_SANITIZE" -e "$_RA_SLOT_BASENAME_SANITIZE")
-
-# _ra_note_slot_rewrite <captured-output-file> [member-name]
-#   Debuggability breadcrumb for $_RA_SLOT_BASENAME_SANITIZE (task #6389).
-#
-#   The sentinel rewrite announces itself -- `@@REIFY_QUOTED_SLOT_TIMEOUT@@`
-#   is visibly not the live token. The BASENAME rewrite deliberately does not:
-#   `lib_test_semaphore.sh[quoted]: failed to acquire ...` reads the same
-#   whether it came from a member quoting the line in assertion prose or from
-#   a member that hit a REAL rc=75 deadline and continued. run_all's own fd-2
-#   pool sentinel covers the runner's own starvation and DF's failing-leg
-#   scoping covers the abort-loudly case, but neither leaves a breadcrumb for
-#   that middle case -- so leave one here: one line, on run_all's OWN fd 2,
-#   naming the member and the count, so a human grepping a slow merge-verify
-#   log can tell a neutralized line from an untouched one.
-#
-#   Deliberately NOT anchored and deliberately not on stdout: it carries no
-#   `@@` token and no `<basename>.sh: failed to acquire ` literal, so it
-#   matches neither of DF's two slot patterns (pinned by H4b), and routing it
-#   to stderr keeps it out of the stdout block structure that run_all's own
-#   header/RESULT contracts are parsed from. Fail-open like every other
-#   diagnostic on this path (INV-4): an unreadable file or a failed write is a
-#   silent no-op and never changes an exit code.
-_ra_note_slot_rewrite() {
-    local _n
-    _n="$(grep -acE -- '(lib_test_semaphore|cargo-test-occt-gated|lib_lane_x_flock)\.sh: failed to acquire ' "$1" 2>/dev/null || true)"
-    [ "${_n:-0}" -gt 0 ] 2>/dev/null || return 0
-    echo "INFO: run_all.sh neutralized ${_n} captured slot-deadline line(s) from ${2:-$(basename "$1")} (see _RA_SLOT_BASENAME_SANITIZE)" >&2 || return 0
-}
-
-# _ra_emit_sanitized <captured-output-file> [member-name]
-#   cat a captured per-test output file to stdout with the marker families
-#   above neutralized, via the single shared $_RA_SANITIZE_SED chain. A
-#   missing file is a silent no-op, preserving the prior
-#   `cat "$f" 2>/dev/null || true` re-emit semantics exactly. The optional
-#   member name is diagnostics-only -- it labels the fd-2 breadcrumb above
-#   and never affects what is emitted to stdout.
-_ra_emit_sanitized() {
-    [ -f "$1" ] || return 0
-    _ra_note_slot_rewrite "$1" "${2:-}"
-    sed "${_RA_SANITIZE_SED[@]}" "$1" 2>/dev/null || true
-}
-
-# ---------------------------------------------------------------------------
-# _ra_collect_fail_detail <captured-file>  (task #5329, esc-5056-11 /
-# esc-5053-13)
-#
-# Prints a failed member's structured/assertion FAIL lines, extracted from its
-# captured output file, for the Summary block's FAILED region to re-emit
-# (_ra_run_member stores them in the out file's fail-detail sidecar), letting
-# verify.sh/dark-factory's merge-gate block reason name the offending
-# file/reason verbatim instead of falling back to commit-overlap heuristics.
-#
-# Matches two line-anchored shapes:
-#   branch 1: test_helpers.sh assert() failure lines, `  FAIL: <desc>`
-#   branch 2: machine-parseable structured verdicts, `<TOKEN> FAIL <fields>`,
-#             e.g. `HARNESS_KLOC_CAP FAIL crate=... reason=...`
-# Branch 2 is anchored at the absolute start of the line (no leading
-# whitespace permitted), so it never matches this script's own indented
-# "  RESULT: FAIL (name)" lines.
-#
-# Sanitized with the SAME rule chain as _ra_emit_sanitized, and for a sharper
-# reason: this region is what verify.sh and dark-factory's merge-gate block
-# reason quote VERBATIM, so a marker token surviving here is quoted straight
-# into a block reason. It applies the SAME $_RA_SANITIZE_SED array as
-# _ra_emit_sanitized and _ra_sanitize_stream -- one definition, shared by every
-# application site -- so they cannot drift by construction rather than by
-# inspection; that this collector and _ra_emit_sanitized share it is pinned by
-# test_slot_timeout_marker.sh A6e, and the resulting
-# behaviour by H3 (slot family) and test_run_all.sh's T30e (clock family). The
-# collector's own grep anchors are a SEPARATE contract from the sanitizer and
-# are deliberately untouched.
-#
-# Fail-open: a missing/unreadable captured file, or zero matches, is a
-# silent no-op -- this is pure observability layered on the failure path and
-# must never itself become a new failure source or change any exit code
-# (INV-4). Prints EVERY match: the _RA_FAIL_DETAIL_MAX bound is applied once,
-# by _ra_record_result, which projects the same kept lines into both the text
-# block (with its loud truncation-indicator line -- the repo's no-silent-caps
-# convention) and the member_finish record (task 8685).
-# ---------------------------------------------------------------------------
-_ra_collect_fail_detail() {
-    local _file="$1"
-    [ -f "$_file" ] || return 0
-    grep -aE '(^[[:space:]]*FAIL:|^[A-Za-z][A-Za-z0-9_]*[[:space:]]+FAIL([[:space:]]|$))' "$_file" 2>/dev/null \
-        | sed "${_RA_SANITIZE_SED[@]}" || true
-}
-
-# _ra_emit_fail_detail <name>
-#   Emits the collected FAIL-detail block for a failed member into the
-#   Summary FAILED region, delimited so it structurally cannot collide with
-#   any existing output-contract anchor (^--- Running: , ^=== Summary:,
-#   ^=== FAILED:, ^FAILED ). No-op when nothing was collected for $name (no
-#   bare/empty block for a signal-less failing test).
-_ra_emit_fail_detail() {
-    local _name="$1"
-    [ -n "${_ra_fail_detail[$_name]:-}" ] || return 0
-    echo "--- FAILED-DETAIL: $_name ---"
-    printf '%s\n' "${_ra_fail_detail[$_name]}"
-    echo "--- END FAILED-DETAIL: $_name ---"
-}
-
-# ---------------------------------------------------------------------------
-# Member runner and result recorder (task #8681). Every branch frames each
-# member as header -> body -> verdict:
+# Member runner (task #8681). Every branch frames each member as
+# header -> body -> verdict:
 #   _ra_emit_member_header           the `--- Running: <name> ---` header;
 #   _ra_run_member ... stream        a live body, sanitized as it streams, or
 #   _ra_run_member ... capture       a silent run that _ra_replay_member
 #                                    re-emits later;
 #   _ra_record_result                the one RESULT: PASS/FAIL verdict.
-# A run's outcome crosses back from a pool worker subshell through files: the
-# rc file and the out file's fail-detail and duration sidecars.
+# The header, replay and verdict live in run_all_output_lib.sh (task 8689);
+# the runner stays here. A run's outcome crosses back from a pool worker
+# subshell through files: the rc file and the out file's fail-detail and times
+# sidecars, which run_all_output_lib.sh's writers and readers own.
 # ---------------------------------------------------------------------------
 
 # _ra_spawn_member <name> -- the ONE member spawn line. Every member runs
@@ -772,12 +580,6 @@ _ra_spawn_member() (
         $(reify_git_env_scrub_prefix) -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_VERIFY_EVENT_LOG bash "$INFRA_DIR/$1"
 )
 
-# _ra_sanitize_stream -- stdin to stdout through the one $_RA_SANITIZE_SED
-# chain, line-buffered so a live member's output is never held back.
-_ra_sanitize_stream() {
-    sed -u "${_RA_SANITIZE_SED[@]}"
-}
-
 # _ra_write_rc <rc-file> <rc> -- atomic, so a reader sees no rc file or a
 # whole one, never an empty one. `<rc-file>.tmp` matches no `*.rc` glob.
 _ra_write_rc() {
@@ -796,47 +598,11 @@ _ra_read_rc() {
     fi
 }
 
-# _ra_fail_detail_file <out-file> -- the path of an out file's fail-detail sidecar.
-_ra_fail_detail_file() {
-    printf '%s\n' "$1.detail"
-}
-
-# _ra_times_file <out-file> -- the path of an out file's times sidecar: the
-# run's queued, started and ended event-clock instants (epoch ns, `-` when
-# unknown). Never ends in .rc, so no `*.rc` glob sees it.
-_ra_times_file() {
-    printf '%s\n' "$1.times"
-}
-
 # _ra_started_file <rc-file> -- the path of a run's start record: the member's name,
 # written before the spawn. The run is in flight while this exists and the rc
 # file does not. Never ends in .rc, so no `*.rc` glob sees it.
 _ra_started_file() {
     printf '%s\n' "$1.started"
-}
-
-# _ra_read_times <out-file> <queued-var> <started-var> <ended-var> -- loads the
-# times sidecar's three instants; a `-`, a missing token or a missing sidecar
-# loads empty (the record encodes that as null).
-_ra_read_times() {
-    local _rrt_q="" _rrt_s="" _rrt_e=""
-    { read -r _rrt_q _rrt_s _rrt_e < "$(_ra_times_file "$1")"; } 2>/dev/null || true
-    [ "$_rrt_q" != - ] || _rrt_q=""
-    [ "$_rrt_s" != - ] || _rrt_s=""
-    [ "$_rrt_e" != - ] || _rrt_e=""
-    printf -v "$2" '%s' "$_rrt_q"
-    printf -v "$3" '%s' "$_rrt_s"
-    printf -v "$4" '%s' "$_rrt_e"
-}
-
-# _ra_duration_ms <out-var> <started-ns> <ended-ns> -- the one duration
-# derivation: whole ms between two instants, else empty.
-_ra_duration_ms() {
-    local _rdm_ms=""
-    if [[ "$2" =~ ^[0-9]+$ ]] && [[ "$3" =~ ^[0-9]+$ ]]; then
-        _rdm_ms=$(( ($3 - $2) / 1000000 ))
-    fi
-    printf -v "$1" '%s' "$_rdm_ms"
 }
 
 # _ra_phase_tag <phase> -- the `phase <id> (<name>)` tag of the phase log
@@ -979,108 +745,9 @@ _ra_run_member() {
     if member_budget_exceeded "$_rc" "$_ms" "$_RA_MEMBER_TIMEOUT"; then
         _ra_note_timeout "$_name" "$_out_file" "$_mode" "$_rc" "$_ms"
     fi
-    local _detail
-    _detail="$(_ra_fail_detail_file "$_out_file")"
-    if [ "$_rc" -ne 0 ]; then
-        _ra_collect_fail_detail "$_out_file" > "$_detail" || true
-    else
-        rm -f "$_detail"
-    fi
-    printf '%s %s %s\n' "${_queued:--}" "${_t0:--}" "${_t1:--}" > "$(_ra_times_file "$_out_file")" || true
+    _ra_write_fail_detail "$_out_file" "$_rc"
+    _ra_write_times "$_out_file" "$_queued" "$_t0" "$_t1"
     _ra_write_rc "$_rc_file" "$_rc"
-    return 0
-}
-
-# _ra_emit_member_header <name>
-_ra_emit_member_header() {
-    echo ""
-    echo "--- Running: $1 ---"
-}
-
-# _ra_replay_member <name> <out-file> [--retried <attempt-1-out-file> <attempt-1-label>]
-#   Re-emits a captured run, sanitized. A retried member archives BOTH
-#   attempts under its one header, between `--- attempt N` delimiters that do
-#   not match `^--- Running: `, so the one-header-per-member contract holds.
-#   The attempt-1 label says where that attempt ran: 'concurrent pool', or
-#   'serial' for an intra-run-serial member's Phase-2 run.
-_ra_replay_member() {
-    local _name="${1:-}" _out_file="${2:-}"
-    if [ "$#" -eq 5 ] && [ "$3" = "--retried" ]; then
-        case "$5" in
-            'concurrent pool'|serial) ;;
-            *)
-                echo "ERROR: run_all.sh: _ra_replay_member: attempt-1 label must be 'concurrent pool' or 'serial' (got '$5')" >&2
-                return 64
-                ;;
-        esac
-        echo "--- attempt 1 ($5) ---"
-        _ra_emit_sanitized "$4" "$_name"
-        echo "--- attempt 2 (serial retry) ---"
-    elif [ "$#" -ne 2 ]; then
-        echo "ERROR: run_all.sh: _ra_replay_member: usage: <name> <out-file> [--retried <attempt-1-out-file> <attempt-1-label>] (got $# args)" >&2
-        return 64
-    fi
-    _ra_emit_sanitized "$_out_file" "$_name"
-}
-
-# _ra_record_result <name> <rc> <out-file> [--retried]
-#   Prints the member's verdict and records it: a PASS after a serial retry is
-#   flaky, a FAIL counts and takes the out file's fail detail (if any) into the
-#   Summary FAILED region. Writes the member's ONE member_finish record (the
-#   attempt is 2 when --retried).
-#   The fail detail keeps the LAST _RA_FAIL_DETAIL_MAX collected lines; the
-#   text block prefixes them with the omitted-count indicator line and the
-#   record carries the same lines plus that count, so both projections come
-#   from one bound and no reader parses the indicator.
-_ra_record_result() {
-    local _name="${1:-}" _rc="${2:-}" _out_file="${3:-}" _retried="${4:-}"
-    if [ "$#" -lt 3 ] || [ "$#" -gt 4 ] || { [ -n "$_retried" ] && [ "$_retried" != "--retried" ]; }; then
-        echo "ERROR: run_all.sh: _ra_record_result: usage: <name> <rc> <out-file> [--retried] (got: $*)" >&2
-        return 64
-    fi
-    if ! [[ "$_rc" =~ ^[0-9]+$ ]]; then
-        echo "ERROR: run_all.sh: _ra_record_result: rc for $_name must be an integer (got '$_rc')" >&2
-        return 64
-    fi
-    local _attempt=1 _queued _started _ended _duration_ms
-    [ -z "$_retried" ] || _attempt=2
-    _ra_read_times "$_out_file" _queued _started _ended
-    _ra_duration_ms _duration_ms "$_started" "$_ended"
-    if [ "$_rc" -eq 0 ]; then
-        if [ -n "$_retried" ]; then
-            echo "  RESULT: PASS ($_name) [flaky: passed on serial retry]"
-            flaky_names+=("$_name")
-            event_log_emit_member_finish "$_name" "$_attempt" "$_rc" FLAKY_PASS "$_duration_ms" \
-                "$_queued" "$_started" "$_ended" 0
-        else
-            echo "  RESULT: PASS ($_name)"
-            event_log_emit_member_finish "$_name" "$_attempt" "$_rc" PASS "$_duration_ms" \
-                "$_queued" "$_started" "$_ended" 0
-        fi
-        return 0
-    fi
-    echo "  RESULT: FAIL ($_name)"
-    failures=$((failures + 1))
-    failed_names+=("$_name")
-    local _detail _omitted _text
-    local -a _lines=() _kept=()
-    _detail="$(_ra_fail_detail_file "$_out_file")"
-    if [ -f "$_detail" ]; then
-        mapfile -t _lines < "$_detail" || _lines=()
-    fi
-    _omitted=$(( ${#_lines[@]} - _RA_FAIL_DETAIL_MAX ))
-    [ "$_omitted" -gt 0 ] || _omitted=0
-    _kept=("${_lines[@]:_omitted}")
-    if [ "${#_kept[@]}" -gt 0 ]; then
-        printf -v _text '%s\n' "${_kept[@]}"
-        _text="${_text%$'\n'}"
-        if [ "$_omitted" -gt 0 ]; then
-            _text="... ($_omitted earlier FAIL line(s) omitted; see per-test output above) ..."$'\n'"$_text"
-        fi
-        _ra_fail_detail["$_name"]="$_text"
-    fi
-    event_log_emit_member_finish "$_name" "$_attempt" "$_rc" FAIL "$_duration_ms" \
-        "$_queued" "$_started" "$_ended" "$_omitted" "${_kept[@]+"${_kept[@]}"}"
     return 0
 }
 
@@ -1106,17 +773,6 @@ _ra_run_serial_member() {
         _ra_interrupt_if_worktree_gone
     fi
     _ra_record_result "$_name" "$_rc" "$_wd/$_name.out"
-}
-
-# _ra_record_subset_skip <name> -- the member-subset framing for a discovered
-# member it was not asked to run: acknowledged, never invoked, never a failure.
-# Its member_finish is the SKIP record: attempt 0, no rc, no duration, no times.
-_ra_record_subset_skip() {
-    echo ""
-    echo "--- Skipped (member-subset): $1 ---"
-    echo "  RESULT: SKIP ($1)"
-    member_subset_skipped+=("$1")
-    event_log_emit_member_finish "$1" 0 "" SKIP "" "" "" "" 0
 }
 
 # _ra_emit_run_finish <interrupted> <failures> [failed-name...] -- the
@@ -1209,106 +865,6 @@ _ra_discovery_diag() {
     echo "ERROR: run_all.sh pool: host state at failure: loadavg=${_la} psi_cpu_avg10=${_avg10} (task #5123 discovery/partition guard)" >&2
 
     exit "$_rc"
-}
-
-# ---------------------------------------------------------------------------
-# _ra_flaky_ledger_append <ledger> <infra-dir> <role> <run-id> <name>
-# (task #5142)
-#
-# Persists one JSONL line to the durable FLAKY ledger <ledger> recording that
-# <name> passed on the Phase-2.5 serial retry in run <run-id>, with the
-# inbound verify <role> and the branch checked out at <infra-dir> --
-# otherwise the only trace of a "flaky" reclassification is the transient
-# `=== FLAKY ...` stdout line, which nothing archives or counts across runs.
-#
-# Pure observability, strictly additive (INV-4): fails OPEN (silent no-op)
-# when REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE=1, jq or flock is missing, or the
-# ledger path/parent is unwritable -- a pure-observability subsystem must
-# never break the suite. Crash-safe append via the repo's subshell-flock
-# idiom (mirrors scripts/lib_slot_acquire.sh / lib_lane_x_flock.sh) into a
-# dedicated `.lock` sibling file, so lock acquisition never contends with a
-# reader opening the ledger itself.
-# ---------------------------------------------------------------------------
-_ra_flaky_ledger_append() {
-    local _ledger="$1" _infra_dir="$2" _role="$3" _run_id="$4" _name="$5"
-    [ "${REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE:-}" = "1" ] && return 0
-    command -v jq >/dev/null 2>&1 || return 0
-    command -v flock >/dev/null 2>&1 || return 0
-
-    local _branch _task _line
-    _branch="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-    [ -n "$_branch" ] || _branch="unknown"
-    case "$_branch" in
-        task/*) _task="${_branch#task/}" ;;
-        *) _task="unknown" ;;
-    esac
-
-    _line="$(jq -cn \
-        --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --arg test "$_name" \
-        --arg role "$_role" \
-        --arg task "$_task" \
-        --arg branch "$_branch" \
-        --arg run_id "$_run_id" \
-        '{ts:$ts,test:$test,role:$role,task:$task,branch:$branch,run_id:$run_id}' 2>/dev/null || true)"
-    [ -n "$_line" ] || return 0
-
-    mkdir -p "$(dirname "$_ledger")" 2>/dev/null || true
-    ( flock 9 || exit 0; printf '%s\n' "$_line" >> "$_ledger" ) 9>>"${_ledger}.lock" 2>/dev/null || true
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# _ra_flaky_chronic_check <ledger> <n> <m> <name>  (task #5142)
-#
-# Scans the durable FLAKY ledger <ledger> and, when <name> appears in >=<n>
-# of the last <m> DISTINCT recorded run_ids, emits a loud `WARNING: chronic flaky member ...` line to STDERR. "Last M
-# runs" = the last M distinct run_ids present in the ledger file, which is
-# append-only in chronological order -- a run with zero flaky members writes
-# no ledger line by design, so M is necessarily measured over recorded/
-# flaky runs only (see design_decisions in the task plan).
-#
-# Pure observability, strictly additive (INV-4): this NEVER touches the
-# exit code or any stdout line -- hard-failing on repeat offenders is a
-# policy explicitly deferred to Leo (2026-07-08 flakiness survey; task
-# #5142). Fails OPEN (silent no-op) when REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE=1,
-# jq is missing, or the ledger file is absent/empty -- a pure-observability
-# subsystem must never break the suite.
-# ---------------------------------------------------------------------------
-_ra_flaky_chronic_check() {
-    local _ledger="$1" _n="$2" _m="$3" _name="$4"
-    [ "${REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE:-}" = "1" ] && return 0
-    command -v jq >/dev/null 2>&1 || return 0
-    [ -s "$_ledger" ] || return 0
-
-    local _count
-    _count="$(jq -r '[.run_id,.test]|@tsv' "$_ledger" 2>/dev/null | awk -F'\t' -v name="$_name" -v m="$_m" '
-        {
-            if (!($1 in seen)) {
-                order[++n] = $1
-                seen[$1] = 1
-            }
-            if ($2 == name) {
-                hit[$1] = 1
-            }
-        }
-        END {
-            start = n - m + 1
-            if (start < 1) start = 1
-            count = 0
-            for (i = start; i <= n; i++) {
-                if (hit[order[i]] == 1) count++
-            }
-            print count
-        }
-    ' 2>/dev/null || true)"
-    case "$_count" in
-        ''|*[!0-9]*) return 0 ;;
-    esac
-    [ "$_count" -ge "$_n" ] || return 0
-
-    echo "WARNING: chronic flaky member $_name (flaky in $_count of last $_m recorded runs; N=$_n) -- run_all.sh serial retry-once is masking it; observability only, not hard-failing (policy deferred, task #5142)" >&2
-    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1516,12 +1072,7 @@ _ra_interrupt_if_worktree_gone() {
     exit "${_RA_INTERRUPTED_EXIT_CODE:-99}"
 }
 
-failures=0
 discovered=0
-failed_names=()
-declare -A _ra_fail_detail=()   # failed member name -> bounded FAIL-detail lines (task #5329)
-flaky_names=()
-member_subset_skipped=()
 _RA_RUN_FINISH_WRITTEN=0
 _RA_PHASE=""   # the open phase, set by _ra_phase_begin; "" between phases
 
@@ -1538,314 +1089,6 @@ trap _ra_on_term TERM
 trap _ra_on_exit EXIT
 
 echo "=== Running all infra tests in: $INFRA_DIR ==="
-
-# ===========================================================================
-# Content-addressed per-member SKIP engine (task 5273, merge-gate-riders PRD
-# §4 rider γ). Drops a mapped drift-guard pool member from the merge-tier run
-# when its declared tracked-file closure (run-all-skip-closures.manifest) is
-# byte-identical (git tree compare + worktree-clean) to its last-executed-
-# green main sha, so an unchanged member is not re-run every merge.
-#
-# Contract: _ra_skip_engine <infra-dir> <inbound-role> [member...] prints its
-# decision lines and returns the kept members, in input order, in
-# _RA_SKIP_KEPT. The verdict the post-run write needs stays in this section's
-# own state below, read only by _ra_skip_state_write <failures>.
-#
-# PRODUCTION-INERT two-key + state-path gate: the engine does NOTHING (no
-# decision lines, every member kept) unless ALL of
-#   REIFY_RUN_ALL_CONTENT_SKIP=1
-#   AND <inbound-role> == merge     (the caller passes _RA_INBOUND_ROLE, the
-#                                    INBOUND role snapshot taken just before
-#                                    `export DF_VERIFY_ROLE=task` above — NOT
-#                                    the normalized DF_VERIFY_ROLE, which is
-#                                    always "task" from that export onward)
-#   AND a state path resolves (run-all-ledger-paths-lib.sh)
-# hold. So every existing run_all invocation / fixture (none set these) is a
-# silent no-op, and activation is left to sibling task 5276 wiring the durable
-# state path. The one LOUD miss: both keys hold but
-# REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 resolved no state path. Integrated in the POOL path only (the merge tier runs the pool);
-# legacy/H9 paths and the background role never skip.
-# ===========================================================================
-_RA_SKIP_KEPT=()                 # result: the members the engine keeps, in input order
-declare -A _RA_SKIP_DECL=()      # member basename -> declared closure paths (space-sep)
-declare -A _RA_STATE_GREEN=()    # member -> last-executed-green main sha
-declare -A _RA_STATE_AT=()       # member -> last_executed_at (epoch seconds)
-declare -A _RA_STATE_MERGES=()   # member -> merges_at_last_exec
-declare -A _RA_SKIP_SKIPPED=()   # member -> 1 iff skipped this run
-declare -A _RA_SKIP_MAPPED=()    # member -> 1 iff it has a closure row (discovered this run)
-_RA_STATE_NAMES=()               # every member name present in the state ledger
-_RA_SKIP_EXEC_MAPPED=()          # members executed AND mapped this run (green advances in the post-run write)
-_RA_SKIP_ACTIVE=0                # 1 iff the two-key + state-path gate is satisfied
-_RA_SKIP_GLOBAL_MERGES=0         # global merge counter read from the ledger
-_RA_SKIP_STATE_MISSING=0         # 1 iff the state path is set but the file is absent
-_RA_SKIP_STATE_BAD=0             # 1 iff the state file contains a malformed line
-_RA_SKIP_TOPLEVEL=""             # repo toplevel resolved from <infra-dir>
-_RA_SKIP_INFRA_REL=""            # <infra-dir> path relative to toplevel (trailing slash, or "")
-_RA_SKIP_SPECS=()                # scratch: closure pathspecs for one member
-_RA_SKIP_STATE=""                # the state ledger path, resolved once below (empty ⇒ engine inert)
-
-# _ra_skip_read_closures — populate _RA_SKIP_DECL from the closures manifest
-# (RUN_ALL_SKIP_CLOSURES_MANIFEST override, default beside this script).
-# Comment/blank lines stripped; graceful-degrade to empty (⇒ every member
-# unmapped ⇒ full run) when the manifest is absent. Mirrors
-# run-all-classification-lib.sh's manifest-reading convention.
-_ra_skip_read_closures() {
-    _RA_SKIP_DECL=()
-    local _m="${RUN_ALL_SKIP_CLOSURES_MANIFEST:-$SCRIPT_DIR/run-all-skip-closures.manifest}"
-    [ -f "$_m" ] || return 0
-    local _key _rest
-    while read -r _key _rest; do
-        [ -n "$_key" ] || continue
-        _RA_SKIP_DECL["$_key"]="$_rest"
-    done < <(grep -v '^[[:space:]]*#' "$_m" | grep -v '^[[:space:]]*$')
-    return 0
-}
-
-# _ra_skip_read_state — parse the _RA_SKIP_STATE ledger into the
-# _RA_STATE_* maps + the global merge counter. Line format (whitespace-
-# delimited, no jq dependency on the read path):
-#   __MERGES__ <int>                          the global merge counter
-#   <member> <green_sha> <at_epoch> <merges>  one per mapped member
-# Comment (^#) / blank lines ignored. Sets _RA_SKIP_STATE_MISSING when the
-# path is set but the file is absent; sets _RA_SKIP_STATE_BAD on any
-# non-conforming line (the storm-escape signal, acted on in the engine).
-_ra_skip_read_state() {
-    _RA_STATE_GREEN=(); _RA_STATE_AT=(); _RA_STATE_MERGES=()
-    _RA_STATE_NAMES=()
-    _RA_SKIP_GLOBAL_MERGES=0
-    _RA_SKIP_STATE_MISSING=0
-    _RA_SKIP_STATE_BAD=0
-    local _s="$_RA_SKIP_STATE"
-    if [ -z "$_s" ] || [ ! -f "$_s" ]; then
-        _RA_SKIP_STATE_MISSING=1
-        return 0
-    fi
-    local _f1 _f2 _f3 _f4 _extra
-    while read -r _f1 _f2 _f3 _f4 _extra || [ -n "$_f1" ]; do
-        [ -n "$_f1" ] || continue
-        case "$_f1" in '#'*) continue ;; esac
-        if [ "$_f1" = "__MERGES__" ]; then
-            case "$_f2" in ''|*[!0-9]*) _RA_SKIP_STATE_BAD=1; continue ;; esac
-            [ -z "$_f3" ] || { _RA_SKIP_STATE_BAD=1; continue; }
-            _RA_SKIP_GLOBAL_MERGES="$_f2"
-            continue
-        fi
-        # per-member: exactly 4 fields, fields 3 & 4 are epoch integers.
-        if [ -z "$_f4" ] || [ -n "$_extra" ]; then _RA_SKIP_STATE_BAD=1; continue; fi
-        case "$_f3" in ''|*[!0-9]*) _RA_SKIP_STATE_BAD=1; continue ;; esac
-        case "$_f4" in ''|*[!0-9]*) _RA_SKIP_STATE_BAD=1; continue ;; esac
-        _RA_STATE_GREEN["$_f1"]="$_f2"
-        _RA_STATE_AT["$_f1"]="$_f3"
-        _RA_STATE_MERGES["$_f1"]="$_f4"
-        _RA_STATE_NAMES+=("$_f1")
-    done < "$_s"
-    return 0
-}
-
-# _ra_skip_closure_specs <member> — build _RA_SKIP_SPECS = declared closure
-# paths ∪ the six IMPLICIT closure members, all repo-relative (via the
-# <infra-dir>-relative prefix, so a hermetic fixture whose infra dir IS the
-# toplevel and the real merge both resolve correctly). Own-file is implicit,
-# so any change to the member's own source always invalidates its skip (K3).
-_ra_skip_closure_specs() {
-    local _name="$1" _rel="$_RA_SKIP_INFRA_REL" _p
-    _RA_SKIP_SPECS=()
-    for _p in ${_RA_SKIP_DECL[$_name]}; do
-        _RA_SKIP_SPECS+=("$_p")
-    done
-    _RA_SKIP_SPECS+=(
-        "${_rel}${_name}"
-        "${_rel}test_helpers.sh"
-        "${_rel}run_all.sh"
-        "${_rel}run-all-classification-lib.sh"
-        "${_rel}load_tolerance_lib.sh"
-        "${_rel}run-all-classification.manifest"
-        "${_rel}run-all-ambient-vars.manifest"
-    )
-}
-
-# _ra_skip_engine <infra-dir> <inbound-role> [member...] — the driver. Called
-# from the POOL path AFTER the H3 exclusion filter and BEFORE the pool/serial
-# partition. Prints a per-member decision line and returns, in _RA_SKIP_KEPT,
-# the members in input order minus each byte-identical mapped one it skips,
-# so the caller's `discovered` counts only executed members (exactly like H3
-# exclusion). Every path sets _RA_SKIP_KEPT; inert and storm-escape keep all.
-_ra_skip_engine() {
-    local _infra_dir="$1" _role="$2"
-    shift 2
-    _RA_SKIP_KEPT=("$@")
-    _RA_SKIP_ACTIVE=0
-    _RA_SKIP_SKIPPED=()
-    _RA_SKIP_MAPPED=()
-    _RA_SKIP_EXEC_MAPPED=()
-
-    # Two-key + state-path inert gate. Any miss ⇒ silent no-op (feature off),
-    # except a state path the ledgers knob asked for and could not resolve:
-    # that misconfigured host runs the full pool LOUDLY, every merge verify.
-    [ "${REIFY_RUN_ALL_CONTENT_SKIP:-}" = "1" ] || return 0
-    [ "$_role" = "merge" ] || return 0
-    if [ -z "$_RA_SKIP_STATE" ]; then
-        if run_all_ledgers_main_checkout_unresolved "$_infra_dir"; then
-            echo "WARNING: run_all.sh content-skip: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 but no main checkout resolves from '$_infra_dir' — no state path, running full pool (no skips this run); flaky ledger at '$_RA_FLAKY_LEDGER'"
-        fi
-        return 0
-    fi
-    _RA_SKIP_ACTIVE=1
-
-    _RA_SKIP_TOPLEVEL="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --show-toplevel 2>/dev/null || true)"
-    _RA_SKIP_INFRA_REL="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --show-prefix 2>/dev/null || true)"
-    _ra_skip_read_closures
-    _ra_skip_read_state
-
-    # Storm-escape (fail-open, LOUD): the engine is ACTIVE (state path set) but
-    # the state file is absent or contains a malformed line. Never guess or skip
-    # on unknown state — emit exactly ONE loud line and run the FULL pool this
-    # run (every member kept, no per-member decision lines). This is the
-    # flaky-ledger amnesia lesson: degrade loudly, not silently. An unset/empty
-    # state path is a DIFFERENT case (feature simply off) already handled by the
-    # inert gate above, which returns before this point.
-    if [ "$_RA_SKIP_STATE_MISSING" = "1" ] || [ "$_RA_SKIP_STATE_BAD" = "1" ]; then
-        echo "WARNING: run_all.sh content-skip: state '$_RA_SKIP_STATE' absent or unparseable — running full pool (no skips this run)"
-        return 0
-    fi
-
-    # Backstop thresholds (PRD §4.2(5)): fail-open to the default on a
-    # malformed value (mirrors the _ra_chronic_n idiom). 0 is a legal value
-    # (forces a backstop every run — used to tune/deactivate skipping).
-    local _max_age _max_merges _now
-    _max_age="${REIFY_RUN_ALL_SKIP_MAX_AGE_HOURS:-24}"
-    case "$_max_age" in ''|*[!0-9]*) _max_age=24 ;; esac
-    _max_merges="${REIFY_RUN_ALL_SKIP_MAX_MERGES:-25}"
-    case "$_max_merges" in ''|*[!0-9]*) _max_merges=25 ;; esac
-    _now="${EPOCHSECONDS:-$(date +%s)}"
-
-    local _name _green _rc _wt _names _touch _at _merges_at _age _merges_since
-    declare -A _skip_set=()
-    local _skipped_any=0
-    for _name in "$@"; do
-        # Unmapped: no closure row ⇒ never skips (fail-open) ⇒ RUN (unmapped).
-        if [ -z "${_RA_SKIP_DECL[$_name]+x}" ]; then
-            echo "RUN (unmapped): $_name"
-            continue
-        fi
-        _RA_SKIP_MAPPED["$_name"]=1
-        # No green baseline ⇒ cannot prove content-clean ⇒ RUN (no-baseline).
-        _green="${_RA_STATE_GREEN[$_name]:-}"
-        if [ -z "$_green" ]; then
-            echo "RUN (no-baseline): $_name"
-            continue
-        fi
-        _ra_skip_closure_specs "$_name"
-        # Committed delta over the closure (green..HEAD): non-zero rc (a diff,
-        # or a git error such as a bad sha) ⇒ RUN (delta). Capture a
-        # representative touched path (first changed file) for the log line.
-        _rc=0
-        reify_git_env_scrub git -C "$_RA_SKIP_TOPLEVEL" diff --quiet "$_green" HEAD -- "${_RA_SKIP_SPECS[@]}" 2>/dev/null || _rc=$?
-        if [ "$_rc" -ne 0 ]; then
-            _names="$(reify_git_env_scrub git -C "$_RA_SKIP_TOPLEVEL" diff --name-only "$_green" HEAD -- "${_RA_SKIP_SPECS[@]}" 2>/dev/null)" || _names=""
-            _touch="${_names%%$'\n'*}"
-            [ -n "$_touch" ] || _touch="(unknown)"
-            echo "RUN (delta): $_name touched=$_touch"
-            continue
-        fi
-        # Worktree delta over the closure (staged/unstaged/untracked) ⇒ RUN
-        # (delta). The porcelain first line is `XY <path>`; strip the 3-char
-        # status prefix to name the touched path.
-        _wt="$(reify_git_env_scrub git -C "$_RA_SKIP_TOPLEVEL" status --porcelain -- "${_RA_SKIP_SPECS[@]}" 2>/dev/null || true)"
-        if [ -n "$_wt" ]; then
-            _touch="${_wt%%$'\n'*}"
-            _touch="${_touch:3}"
-            [ -n "$_touch" ] || _touch="(worktree)"
-            echo "RUN (delta): $_name touched=$_touch"
-            continue
-        fi
-        # Backstop: force a run at least once per MAX_AGE_HOURS / MAX_MERGES
-        # even when content-clean (PRD §4.2(5)). Only checked on the
-        # would-otherwise-SKIP path (delta/unmapped/no-baseline already run).
-        _at="${_RA_STATE_AT[$_name]:-0}"
-        _merges_at="${_RA_STATE_MERGES[$_name]:-0}"
-        _age=$(( _now - _at ))
-        _merges_since=$(( _RA_SKIP_GLOBAL_MERGES - _merges_at ))
-        if [ "$_age" -ge $(( _max_age * 3600 )) ] || [ "$_merges_since" -ge "$_max_merges" ]; then
-            echo "RUN (backstop-due): $_name"
-            continue
-        fi
-        # Content-clean AND within the backstop window ⇒ SKIP.
-        echo "SKIP (content-clean): $_name green=$_green"
-        _skip_set["$_name"]=1
-        _skipped_any=1
-    done
-
-    for _name in "${!_skip_set[@]}"; do _RA_SKIP_SKIPPED["$_name"]=1; done
-
-    # Executed mapped members (mapped AND not skipped) — their green_sha
-    # advances in the post-run ledger write (_ra_skip_state_write, step-12)
-    # after an all-pass run. A skipped mapped member keeps its prior entry.
-    for _name in "${!_RA_SKIP_MAPPED[@]}"; do
-        [ "${_skip_set[$_name]:-0}" = "1" ] || _RA_SKIP_EXEC_MAPPED+=("$_name")
-    done
-
-    # The kept list without skipped members (H3-analogous).
-    if [ "$_skipped_any" -eq 1 ]; then
-        _RA_SKIP_KEPT=()
-        for _name in "$@"; do
-            [ "${_skip_set[$_name]:-0}" = "1" ] || _RA_SKIP_KEPT+=("$_name")
-        done
-    fi
-    return 0
-}
-
-# _ra_skip_state_write <failures> — post-run ledger advance (task 5273,
-# step-12). Called once from the exit path, and writes ONLY when the engine was
-# ACTIVE and every executed member passed (<failures> is 0) — green shas
-# advance only on all-pass.
-# Executed mapped members (_RA_SKIP_EXEC_MAPPED) record green_sha=HEAD + a
-# refreshed timestamp + merges_at_last_exec=the bumped global counter; every
-# other prior ledger entry (skipped members, members not discovered this run)
-# is preserved verbatim; the global counter bumps by one. Crash-safe rewrite:
-# a temp file renamed into place under the flaky-ledger flock idiom (a `.lock`
-# sibling). Fail-open — any error (unwritable path, missing flock/git) leaves
-# the run's exit code untouched; this is an optimization side effect, never a
-# gate. Under the storm-escape path _RA_SKIP_EXEC_MAPPED is empty, so a missing
-# ledger self-heals to a valid empty ledger (skipping resumes on a later run).
-_ra_skip_state_write() {
-    [ "$_RA_SKIP_ACTIVE" = "1" ] || return 0
-    [ "$1" -eq 0 ] || return 0
-    command -v flock >/dev/null 2>&1 || return 0
-    local _state="$_RA_SKIP_STATE"
-    [ -n "$_state" ] || return 0
-
-    local _head _now _new_global
-    _head="$(reify_git_env_scrub git -C "$_RA_SKIP_TOPLEVEL" rev-parse HEAD 2>/dev/null || true)"
-    [ -n "$_head" ] || return 0
-    _now="${EPOCHSECONDS:-$(date +%s)}"
-    _new_global=$(( _RA_SKIP_GLOBAL_MERGES + 1 ))
-
-    # Compose the new ledger body: executed mapped members advanced to HEAD,
-    # then every prior entry not already advanced preserved verbatim.
-    declare -A _written=()
-    local _m _body=""
-    for _m in "${_RA_SKIP_EXEC_MAPPED[@]+${_RA_SKIP_EXEC_MAPPED[@]}}"; do
-        [ "${_written[$_m]:-0}" = "1" ] && continue
-        _written["$_m"]=1
-        _body+="$_m $_head $_now $_new_global"$'\n'
-    done
-    for _m in "${_RA_STATE_NAMES[@]+${_RA_STATE_NAMES[@]}}"; do
-        [ "${_written[$_m]:-0}" = "1" ] && continue
-        _written["$_m"]=1
-        _body+="$_m ${_RA_STATE_GREEN[$_m]} ${_RA_STATE_AT[$_m]} ${_RA_STATE_MERGES[$_m]}"$'\n'
-    done
-
-    mkdir -p "$(dirname "$_state")" 2>/dev/null || true
-    local _tmp="${_state}.tmp.$$"
-    (
-        flock 9 || exit 0
-        { printf '__MERGES__ %s\n' "$_new_global"; printf '%s' "$_body"; } > "$_tmp" \
-            && mv -f "$_tmp" "$_state"
-    ) 9>>"${_state}.lock" 2>/dev/null || true
-    rm -f "$_tmp" 2>/dev/null || true
-    return 0
-}
 
 # ---------------------------------------------------------------------------
 # H2 concurrent-pool substrate detection. The pool activates only when every
@@ -1867,42 +1110,21 @@ _H2_SLOT_ACQUIRE_LIB="$_H2_REPO_ROOT/scripts/lib_slot_acquire.sh"
 _H2_CPU_ADMIT_LIB="$_H2_REPO_ROOT/scripts/cpu-admit.sh"
 _H2_LOAD_TOLERANCE_LIB="$SCRIPT_DIR/load_tolerance_lib.sh"
 
-# The FLAKY ledger (task #5142) and the content-skip state: where they live is
-# run-all-ledger-paths-lib.sh's (task 11421), anchored on INFRA_DIR.
+# The FLAKY ledger (task #5142): where it lives is run-all-ledger-paths-lib.sh's
+# (task 11421), anchored on INFRA_DIR. The content-skip state path comes from
+# the same lib, resolved by run_all_content_skip_lib.sh's engine.
 _RA_LEDGER_PATHS_LIB="$SCRIPT_DIR/run-all-ledger-paths-lib.sh"
 [ -f "$_RA_LEDGER_PATHS_LIB" ] || { echo "ERROR: run_all.sh: the flaky ledger and content-skip state paths require the ledger-paths lib at $_RA_LEDGER_PATHS_LIB" >&2; exit 1; }
 # shellcheck source=tests/infra/run-all-ledger-paths-lib.sh
 source "$_RA_LEDGER_PATHS_LIB"
 _RA_FLAKY_LEDGER="$(run_all_flaky_ledger_path "$INFRA_DIR" "$_H2_REPO_ROOT")"
-_RA_SKIP_STATE="$(run_all_skip_state_path "$INFRA_DIR")"
 
 # Chronic-offender scan thresholds (task #5142): resolved unconditionally
 # (common to both the pool and legacy-serial paths, mirroring _RA_FLAKY_LEDGER
-# above) since the Summary block that consumes them runs on every path. Pure
-# observability / strictly additive (INV-4), mirroring the
-# REIFY_RUN_ALL_PROGRESS_SECS idiom below: a malformed value fails OPEN to
-# the default rather than exiting -- see _ra_flaky_chronic_check.
-_ra_chronic_n="${REIFY_RUN_ALL_FLAKY_CHRONIC_N:-3}"
-case "$_ra_chronic_n" in
-    ''|*[!0-9]*) _ra_chronic_n=3 ;;
-esac
-[ "$_ra_chronic_n" -ge 1 ] || _ra_chronic_n=3
-
-_ra_chronic_m="${REIFY_RUN_ALL_FLAKY_CHRONIC_M:-20}"
-case "$_ra_chronic_m" in
-    ''|*[!0-9]*) _ra_chronic_m=20 ;;
-esac
-[ "$_ra_chronic_m" -ge 1 ] || _ra_chronic_m=20
-
-# Bound on how many extracted FAIL-detail lines _ra_collect_fail_detail keeps
-# per failed member (task #5329). Pure observability / strictly additive
-# (INV-4): a malformed value fails OPEN to 10 rather than exiting, mirroring
-# _ra_chronic_n/_ra_chronic_m above.
-_RA_FAIL_DETAIL_MAX="${REIFY_RUN_ALL_FAIL_DETAIL_MAX:-10}"
-case "$_RA_FAIL_DETAIL_MAX" in
-    ''|*[!0-9]*) _RA_FAIL_DETAIL_MAX=10 ;;
-esac
-[ "$_RA_FAIL_DETAIL_MAX" -ge 1 ] || _RA_FAIL_DETAIL_MAX=10
+# above) since the Summary block that consumes them runs on every path. The
+# fail-open resolution is run_all_flaky_ledger_lib.sh's
+# _ra_flaky_chronic_window (task 8689).
+_ra_flaky_chronic_window _ra_chronic_n _ra_chronic_m
 
 _H2_POOL_ACTIVE=1
 if [ "${REIFY_RUN_ALL_POOL_DISABLE:-}" = "1" ]; then
@@ -2229,7 +1451,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     # the Phase-3 `.out` re-emission. The same routing is what keeps this
     # worker's @@REIFY_SLOT_TIMEOUT@@ sentinel reaching dark-factory intact
     # even though $_RA_SLOT_SANITIZE rewrites that very prefix in member
-    # output; see that rule's own carve-out paragraph above.
+    # output; see that rule's own carve-out paragraph in run_all_output_lib.sh.
     _H2_POOL_CLOCK_REASON="test_slot_starvation"
 
     # Slot-TIMEOUT reason token for the same wait (task #6024), passed as
@@ -2661,8 +1883,8 @@ if [ "${#failed_names[@]}" -gt 0 ]; then
     # Re-emit each failed member's bounded structured/assertion FAIL-detail
     # (task #5329) so the merge-gate block reason names the offending
     # file/reason verbatim -- see _ra_collect_fail_detail/_ra_emit_fail_detail
-    # above. No-op per-name when nothing was collected (a signal-less failing
-    # test).
+    # in run_all_output_lib.sh. No-op per-name when nothing was collected (a
+    # signal-less failing test).
     for _ra_fn in "${failed_names[@]}"; do
         _ra_emit_fail_detail "$_ra_fn"
     done
@@ -2685,9 +1907,10 @@ if [ "${#flaky_names[@]}" -gt 0 ]; then
 fi
 _ra_emit_run_finish false "$failures" "${failed_names[@]+"${failed_names[@]}"}"
 
-# Post-run content-skip ledger advance (task 5273, step-12): green shas advance
-# only on an all-pass ACTIVE run; a no-op for every inert/failed run.
-_ra_skip_state_write "$failures"
+# Post-run content-skip ledger write (task 5273 step-12, per member since task
+# 12224): after every ACTIVE run, pass or fail, passing executed mapped members
+# advance to HEAD and failed members are dropped; a no-op for an inert run.
+_ra_skip_state_write "${failed_names[@]+"${failed_names[@]}"}"
 
 if [ "$failures" -eq 0 ]; then
     exit 0

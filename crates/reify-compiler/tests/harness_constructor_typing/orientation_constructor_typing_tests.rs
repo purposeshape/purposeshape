@@ -29,7 +29,7 @@ use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_test_support::design_files::{PRINTER_RI, read_design_file};
 use reify_test_support::{
-    compile_source, compile_source_with_stdlib, errors_only, get_let_expr_in, warnings_only,
+    bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only, get_let_expr_in, warnings_only,
 };
 
 /// `result_type` of value cell `cell_name` in template `template_name` of an
@@ -61,7 +61,7 @@ fn infer_warnings(module: &CompiledModule) -> Vec<&str> {
 }
 
 /// Dimensionless numeric args keep these sources independent of the stdlib unit
-/// registry (`compile_source` has no `unit` decls in scope). The constructor
+/// registry (`bootstrap_compile_source` has no `unit` decls in scope). The constructor
 /// result types are arg-agnostic, so this does not weaken the assertions — for
 /// `orient_axis_angle` the axis argument types as `Direction`, a wrong result
 /// type for the old first-arg fallback to adopt.
@@ -70,7 +70,7 @@ fn infer_warnings(module: &CompiledModule) -> Vec<&str> {
 /// #6082 gave `orient_euler`'s convention slot an `ExpectedArg::Enum`, so the
 /// raw `"xyz"` string this fixture used to pass is now an `ArgTypeMismatch`
 /// error; the stdlib declaration that would otherwise supply the type lives in
-/// `stdlib/geometry_traits.ri`, which `compile_source` does not load. Only the
+/// `stdlib/geometry_traits.ri`, which `bootstrap_compile_source` does not load. Only the
 /// one variant these assertions exercise is declared — the slot checks the enum
 /// TYPE NAME, so restating all twelve here would be a second copy of the
 /// stdlib's list that nothing keeps in step.
@@ -94,7 +94,7 @@ const ORIENT_HOST: &str = r#"
 /// All ten Orientation producers type as `Type::Orientation(3)`.
 #[test]
 fn orientation_constructors_type_as_orientation_3() {
-    let module = compile_source(ORIENT_HOST);
+    let module = bootstrap_compile_source(ORIENT_HOST);
     for cell in [
         "identity",
         "quaternion",
@@ -124,7 +124,7 @@ fn frame_constructors_type_as_frame_3() {
             let fi = frame3_identity()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     for cell in ["f", "fi"] {
         assert_eq!(
             cell_type(&module, "FrameHost", cell),
@@ -149,7 +149,7 @@ fn transform_constructors_type_as_transform_3() {
             let f2f      = frame_to_frame(frame3_identity(), frame3_identity())
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     for cell in ["t", "ti", "compose", "inverse", "exp", "f2f"] {
         assert_eq!(
             cell_type(&module, "TransformHost", cell),
@@ -177,7 +177,7 @@ fn axis_line_rotation_constructors_type_as_transform_3_and_are_known_builtins() 
             let c = c2_about(point3(10mm, 0mm, 0mm), dir(0, 0, 1))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -207,7 +207,7 @@ fn axis_line_rotation_constructors_type_as_transform_3_and_are_known_builtins() 
 /// silently gave the whole call that Vector type.
 #[test]
 fn orient_axis_angle_does_not_type_as_vector() {
-    let module = compile_source(ORIENT_HOST);
+    let module = bootstrap_compile_source(ORIENT_HOST);
     let ty = cell_type(&module, "OrientHost", "axis_angle");
     assert_eq!(
         ty,
@@ -232,7 +232,7 @@ fn zero_arg_orientation_constructors_emit_no_infer_warning() {
             let t = transform3_identity()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = infer_warnings(&module);
     assert!(
         warnings.is_empty(),
@@ -251,7 +251,7 @@ fn nested_transform3_over_orient_identity_types_as_transform_3() {
             let t = transform3(orient_identity(), vec3(0.0, 0.0, 0.0))
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let ty = cell_type(&module, "NestedHost", "t");
     assert_eq!(
         ty,
@@ -280,7 +280,7 @@ fn nested_transform3_over_orient_identity_types_as_transform_3() {
 #[test]
 fn real_printer_ri_emits_zero_infer_warnings() {
     let source = read_design_file(PRINTER_RI);
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let warnings = infer_warnings(&module);
     assert!(
         warnings.is_empty(),
@@ -303,7 +303,7 @@ fn real_printer_ri_emits_zero_infer_warnings() {
 ///     composes through nesting rather than only at leaf call sites — which the
 ///     real-file test above cannot show, since it only counts diagnostics.
 ///
-/// Uses `compile_source_with_stdlib` so the dimensioned literals (`90deg`, `0mm`)
+/// Uses `bootstrap_compile_source_with_stdlib` so the dimensioned literals (`90deg`, `0mm`)
 /// printer.ri actually passes resolve — the arguments are the real thing, not
 /// dimensionless stand-ins.
 #[test]
@@ -322,7 +322,7 @@ fn printer_shaped_source_emits_zero_infer_warnings() {
             let mount = frame3(point3(0mm, 0mm, 0mm), orient_identity())
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     // (a) no call site in these shapes reaches the zero-arg fallback.
     let warnings = infer_warnings(&module);
@@ -368,7 +368,7 @@ fn printer_shaped_source_emits_zero_infer_warnings() {
 // they never trip the "cannot infer return type" warning, which is precisely why
 // the defect went unnoticed here. The evaluator is the source of truth.
 //
-// These use `compile_source_with_stdlib` so dimensioned literals (`10mm`)
+// These use `bootstrap_compile_source_with_stdlib` so dimensioned literals (`10mm`)
 // resolve — the wrong types the fallback adopted (`Scalar<Length>` /
 // `Point3<Length>`) are only reproducible with real dimensioned arguments.
 
@@ -383,7 +383,7 @@ fn axis_aligned_plane_constructors_type_as_plane() {
             let pyz = plane_yz(5mm)
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     for cell in ["pxy", "pxz", "pyz"] {
         let ty = cell_type(&module, "PlaneHost", cell);
         assert_eq!(
@@ -419,7 +419,7 @@ fn axis_aligned_axis_constructors_type_as_axis() {
             let az = axis_z(point3(0mm, 0mm, 0mm))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     for cell in ["ax", "ay", "az"] {
         let ty = cell_type(&module, "AxisHost", cell);
         assert_eq!(
@@ -459,7 +459,7 @@ const DECOMPOSER_HOST: &str = r#"
 /// All four decomposer call sites resolve to their declared result types.
 #[test]
 fn decomposer_call_sites_type_as_their_result_types() {
-    let module = compile_source(DECOMPOSER_HOST);
+    let module = bootstrap_compile_source(DECOMPOSER_HOST);
     assert_eq!(
         cell_type(&module, "DecomposerHost", "log"),
         Type::vec3(Type::angle()),
@@ -497,7 +497,7 @@ fn orient_log_result_is_accepted_by_a_vector3_angle_parameter() {
             let n_real = rotation_vector_arity(orient_log(q_real))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&module);
     assert!(
@@ -528,7 +528,7 @@ fn orient_log_result_is_accepted_by_a_vector3_angle_parameter() {
 /// That is what an EMPTY `structure def AxisAngle { }` marker would produce,
 /// via `member_path::resolve_hop`'s registered-but-missing-field branch. It
 /// does not forbid the generic "member access not yet supported" error, which
-/// predates this task. `compile_source_with_stdlib` makes a template registry
+/// predates this task. `bootstrap_compile_source_with_stdlib` makes a template registry
 /// present, so the check is not vacuous.
 #[test]
 fn orient_to_axis_angle_member_access_never_reports_an_unknown_member() {
@@ -538,7 +538,7 @@ fn orient_to_axis_angle_member_access_never_reports_an_unknown_member() {
             let ang = orient_to_axis_angle(q).angle
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let unknown_member: Vec<&str> = module
         .diagnostics
         .iter()

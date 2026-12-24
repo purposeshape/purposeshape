@@ -21,7 +21,7 @@
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_ir::{Value, ValueMap};
 use reify_test_support::{
-    collect_errors, decompose_point3, make_simple_engine, parse_and_compile_with_stdlib, read_f64,
+    collect_errors, decompose_point3, make_simple_engine, bootstrap_parse_and_compile_with_stdlib, read_f64,
 };
 
 /// Resolve a binding by name from the eval result.
@@ -97,7 +97,7 @@ fn decompose_transform(v: &Value, label: &str) -> ((f64, f64, f64, f64), [f64; 3
 /// box, and center of mass.
 #[test]
 fn forward_kinematics_two_link_chain_e2e() {
-    let compiled = parse_and_compile_with_stdlib(HAPPY_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(HAPPY_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -242,7 +242,7 @@ structure def KinematicErrored {
 /// test) but asserts the same invariant survives parse → compile → eval.
 #[test]
 fn forward_kinematics_errored_mechanism_propagates_undef_e2e() {
-    let compiled = parse_and_compile_with_stdlib(ERRORED_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(ERRORED_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

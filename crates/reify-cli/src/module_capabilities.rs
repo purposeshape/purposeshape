@@ -25,12 +25,12 @@
 /// `box(...)` realization op + the `geometry : Solid` cell) and absent for
 /// all existing non-geometry eval fixtures.
 ///
-/// Used by [`geometry_routed_front_end`](crate::geometry_routing::geometry_routed_front_end),
-/// which serves `cmd_eval` and `cmd_check --purpose`, to decide whether to
-/// realize the module on a kernel-backed engine (so that geometry-query value
-/// cells such as `mass`/`centroid` are resolved by
-/// `run_post_processes`/`post_process_geometry_queries`) or to evaluate it on a
-/// kernel-less one; and by `cmd_check`'s no-purpose kernel gate.
+/// Used by [`module_needs_realization`], the routing rule shared by
+/// [`geometry_routed_front_end`](crate::geometry_routing::geometry_routed_front_end)
+/// (`cmd_eval`, `cmd_check --purpose`) and `cmd_check`'s no-purpose kernel
+/// gates: geometry-query value cells such as `mass`/`centroid` are resolved
+/// only by `run_post_processes`/`post_process_geometry_queries`, on the
+/// realizing path.
 pub(crate) fn module_has_geometry(module: &reify_compiler::CompiledModule) -> bool {
     module.templates.iter().any(|t| {
         t.realizations.iter().any(|r| !r.operations.is_empty())
@@ -38,6 +38,16 @@ pub(crate) fn module_has_geometry(module: &reify_compiler::CompiledModule) -> bo
                 .iter()
                 .any(|vc| vc.cell_type == reify_core::Type::Geometry)
     })
+}
+
+/// Returns `true` when the module has cells only the realizing path resolves:
+/// geometry-query cells ([`module_has_geometry`], resolved by
+/// `post_process_geometry_queries`) or `relate` blocks
+/// ([`reify_eval::relate_solve::module_declares_relations`], solved only by
+/// `solve_scopes`). Such a module is loaded on a kernel-backed engine and
+/// realized rather than only evaluated.
+pub(crate) fn module_needs_realization(module: &reify_compiler::CompiledModule) -> bool {
+    module_has_geometry(module) || reify_eval::relate_solve::module_declares_relations(module)
 }
 
 /// Returns `true` when any template in the module carries at least one
@@ -240,7 +250,7 @@ structure def Bracket : Physical {
     param material : Material = Steel_AISI_1045()
 }
 "#;
-        let compiled_geo = reify_test_support::parse_and_compile_with_stdlib(geometry_source);
+        let compiled_geo = reify_test_support::bootstrap_parse_and_compile_with_stdlib(geometry_source);
         assert!(
             module_has_geometry(&compiled_geo),
             "Bracket : Physical should be detected as a geometry module"
@@ -253,7 +263,7 @@ structure def Plain {
     let y = x + 2.0
 }
 "#;
-        let compiled_plain = reify_test_support::parse_and_compile_with_stdlib(plain_source);
+        let compiled_plain = reify_test_support::bootstrap_parse_and_compile_with_stdlib(plain_source);
         assert!(
             !module_has_geometry(&compiled_plain),
             "Plain numeric module should NOT be detected as a geometry module"
@@ -286,6 +296,50 @@ structure def Plain {
 }
 
 #[cfg(test)]
+mod needs_realization_gate_tests {
+    use reify_compiler::cfg::CfgSet;
+    use tempfile::TempDir;
+
+    use super::module_needs_realization;
+
+    fn needs_realization_at(path: &str) -> bool {
+        let program = crate::parse_and_prepare_program(path, &CfgSet::default())
+            .unwrap_or_else(|code| panic!("{path} must compile, got exit {code:?}"));
+        module_needs_realization(program.evaluated())
+    }
+
+    fn fixture(name: &str) -> String {
+        format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// A module needs realization when it has geometry OR declares relations:
+    /// both carry cells only the realizing path resolves. A plain module
+    /// needs neither.
+    #[test]
+    fn module_needs_realization_covers_geometry_and_relations() {
+        assert!(
+            needs_realization_at(&fixture("relate_static_violated_datum_only.ri")),
+            "relate_static_violated_datum_only.ri has no geometry but declares relations, \
+             which only the realizing path solves"
+        );
+        assert!(
+            needs_realization_at(&fixture("geometry_query_violated.ri")),
+            "geometry_query_violated.ri carries geometry, whose query cells only the \
+             realizing path resolves"
+        );
+
+        let dir = TempDir::new().expect("a temp dir must be creatable");
+        let plain = dir.path().join("plain.ri");
+        std::fs::write(&plain, "structure def Plain { param x : Real = 1.0 }\n")
+            .expect("the temp source must be writable");
+        assert!(
+            !needs_realization_at(plain.to_str().expect("temp paths are UTF-8")),
+            "a plain module with neither geometry nor relations must not need realization"
+        );
+    }
+}
+
+#[cfg(test)]
 mod representation_within_gate_tests {
     use super::module_has_representation_within;
 
@@ -300,7 +354,7 @@ mod representation_within_gate_tests {
     /// routing is broken: in stub mode `cmd_check` exits 0 regardless of
     /// whether it took the kernel-backed path or the lightweight path.
     ///
-    /// Uses `parse_and_compile` (no stdlib) because `mm` is a built-in length
+    /// Uses `bootstrap_parse_and_compile` (no stdlib) because `mm` is a built-in length
     /// unit, mirroring the INTERCEPTION_SOURCE fixture used by the engine-level
     /// interception tests in `representation_within_assertion.rs`.
     #[test]
@@ -322,7 +376,7 @@ structure Checker {
     constraint w > 0.0
 }
 "#;
-        let compiled_assertion = reify_test_support::parse_and_compile(assertion_source);
+        let compiled_assertion = reify_test_support::bootstrap_parse_and_compile(assertion_source);
         assert!(
             module_has_representation_within(&compiled_assertion),
             "module with a RepresentationWithin template constraint should be \
@@ -338,7 +392,7 @@ structure Plain {
     constraint x > 0.0
 }
 "#;
-        let compiled_plain = reify_test_support::parse_and_compile(plain_source);
+        let compiled_plain = reify_test_support::bootstrap_parse_and_compile(plain_source);
         assert!(
             !module_has_representation_within(&compiled_plain),
             "module without RepresentationWithin constraints must NOT be detected \
@@ -368,7 +422,7 @@ mod geometric_conforms_gate_tests {
     /// `cmd_check` exits 0 regardless of which path it took, so the OCCT-gated
     /// CLI test alone could not catch broken routing.
     ///
-    /// Uses `parse_and_compile_with_stdlib` because `Conforms`, `Flatness`, and
+    /// Uses `bootstrap_parse_and_compile_with_stdlib` because `Conforms`, `Flatness`, and
     /// `Geometry` are stdlib-prelude entities, mirroring the engine GD&T
     /// conformance fixtures.
     #[test]
@@ -384,7 +438,7 @@ structure def Probe {
     constraint Conforms(tolerance: tol, measured_deviation: 0mm, feature_departure: 0mm, actual: act)
 }
 "#;
-        let compiled_geometric = reify_test_support::parse_and_compile_with_stdlib(geometric_source);
+        let compiled_geometric = reify_test_support::bootstrap_parse_and_compile_with_stdlib(geometric_source);
         assert!(
             module_has_geometric_conforms(&compiled_geometric),
             "module with a Conforms instance binding an explicit `actual` should be \
@@ -401,7 +455,7 @@ structure def Probe {
     constraint Conforms(tolerance: tol, measured_deviation: 0mm, feature_departure: 0mm)
 }
 "#;
-        let compiled_scalar = reify_test_support::parse_and_compile_with_stdlib(scalar_source);
+        let compiled_scalar = reify_test_support::bootstrap_parse_and_compile_with_stdlib(scalar_source);
         assert!(
             !module_has_geometric_conforms(&compiled_scalar),
             "module with a scalar-only Conforms (no explicit `actual`) must NOT be \
@@ -415,7 +469,7 @@ structure def Plain {
     constraint x > 0mm
 }
 "#;
-        let compiled_plain = reify_test_support::parse_and_compile_with_stdlib(plain_source);
+        let compiled_plain = reify_test_support::bootstrap_parse_and_compile_with_stdlib(plain_source);
         assert!(
             !module_has_geometric_conforms(&compiled_plain),
             "module without any Conforms constraints must NOT be detected \
@@ -437,7 +491,7 @@ mod dfm_rule_gate_tests {
     /// `cmd_check` exits 0 regardless of which path it took, so the
     /// OCCT-gated CLI test alone could not catch broken routing.
     ///
-    /// Uses `parse_and_compile_with_stdlib` because `DFMRule`, `DFMSeverity`,
+    /// Uses `bootstrap_parse_and_compile_with_stdlib` because `DFMRule`, `DFMSeverity`,
     /// `Adding`, and `Process` are stdlib-prelude entities (std.process).
     #[test]
     fn module_has_dfm_rule_detects_conformer_vs_plain() {
@@ -464,7 +518,7 @@ structure def OverhangRule : DFMRule {
     param subject    : Solid       = box(50mm, 30mm, 20mm)
 }
 "#;
-        let compiled_dfm = reify_test_support::parse_and_compile_with_stdlib(dfm_source);
+        let compiled_dfm = reify_test_support::bootstrap_parse_and_compile_with_stdlib(dfm_source);
         assert!(
             module_has_dfm_rule(&compiled_dfm),
             "module with a DFMRule conformer (OverhangRule : DFMRule) should be \
@@ -480,7 +534,7 @@ structure def Plain {
     constraint x > 0mm
 }
 "#;
-        let compiled_plain = reify_test_support::parse_and_compile_with_stdlib(plain_source);
+        let compiled_plain = reify_test_support::bootstrap_parse_and_compile_with_stdlib(plain_source);
         assert!(
             !module_has_dfm_rule(&compiled_plain),
             "module without any DFMRule conformer must NOT be detected \
@@ -530,7 +584,7 @@ structure def ThicknessRule : DFMRule {
 }
 "#;
         let compiled_subtracting =
-            reify_test_support::parse_and_compile_with_stdlib(subtracting_dfm_source);
+            reify_test_support::bootstrap_parse_and_compile_with_stdlib(subtracting_dfm_source);
         assert!(
             module_has_thickness_dfm_rule(&compiled_subtracting),
             "Subtracting+DFMRule module with min_feature_size : Length must return \
@@ -561,7 +615,7 @@ structure def DraftRule : DFMRule {
 }
 "#;
         let compiled_forming =
-            reify_test_support::parse_and_compile_with_stdlib(forming_dfm_source);
+            reify_test_support::bootstrap_parse_and_compile_with_stdlib(forming_dfm_source);
         assert!(
             !module_has_thickness_dfm_rule(&compiled_forming),
             "Forming+DFMRule module (draft-only, no min_feature_size) must return \
@@ -577,7 +631,7 @@ structure def Plain {
     constraint x > 0mm
 }
 "#;
-        let compiled_plain = reify_test_support::parse_and_compile_with_stdlib(plain_source);
+        let compiled_plain = reify_test_support::bootstrap_parse_and_compile_with_stdlib(plain_source);
         assert!(
             !module_has_thickness_dfm_rule(&compiled_plain),
             "plain module (no DFMRule, no min_feature_size) must return false (C2 path)"
@@ -606,7 +660,7 @@ structure def Milling : Subtracting {
 }
 "#;
         let compiled_subtracting_no_dfm =
-            reify_test_support::parse_and_compile_with_stdlib(subtracting_no_dfm_source);
+            reify_test_support::bootstrap_parse_and_compile_with_stdlib(subtracting_no_dfm_source);
         assert!(
             !module_has_thickness_dfm_rule(&compiled_subtracting_no_dfm),
             "Subtracting conformer with min_feature_size but NO DFMRule must return \
@@ -642,7 +696,7 @@ structure IsoWire {
 }
 "#;
         let compiled_isosurface =
-            reify_test_support::parse_and_compile_with_stdlib(isosurface_source);
+            reify_test_support::bootstrap_parse_and_compile_with_stdlib(isosurface_source);
         assert!(
             module_has_isosurface(&compiled_isosurface),
             "module with an isosurface(...) realization must be detected \
@@ -666,7 +720,7 @@ structure def NurbsOnly {
 }
 "#;
         let compiled_nurbs_surface =
-            reify_test_support::parse_and_compile_with_stdlib(nurbs_surface_source);
+            reify_test_support::bootstrap_parse_and_compile_with_stdlib(nurbs_surface_source);
         assert!(
             !module_has_isosurface(&compiled_nurbs_surface),
             "module with only a nurbs_surface(...) (CompiledGeometryOp::Surface, \
@@ -680,7 +734,7 @@ structure def Plain {
     constraint x > 0mm
 }
 "#;
-        let compiled_plain = reify_test_support::parse_and_compile_with_stdlib(plain_source);
+        let compiled_plain = reify_test_support::bootstrap_parse_and_compile_with_stdlib(plain_source);
         assert!(
             !module_has_isosurface(&compiled_plain),
             "plain module (no isosurface, no nurbs_surface) must return false \

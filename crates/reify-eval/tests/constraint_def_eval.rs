@@ -9,7 +9,7 @@ use reify_core::{Diagnostic, DiagnosticLabel, Severity, SourceSpan};
 use reify_ir::{
     ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, Satisfaction,
 };
-use reify_test_support::{check_source, collect_errors, parse_and_compile};
+use reify_test_support::{bootstrap_check_source, collect_errors, bootstrap_parse_and_compile};
 
 /// Shared fixture: violated single-predicate constraint def instantiation.
 /// `thickness = 1` means `wall > 2` is Violated, producing label `MinWall#0[0]`.
@@ -31,7 +31,7 @@ structure S {
 /// - At least one Error diagnostic containing the string "MinWall#0[0]"
 #[test]
 fn violated_constraint_def_produces_labeled_diagnostic() {
-    let result = check_source(MIN_WALL_SOURCE);
+    let result = bootstrap_check_source(MIN_WALL_SOURCE);
 
     // Exactly one constraint result
     assert_eq!(
@@ -92,7 +92,7 @@ structure S {
     constraint Bounded(x: w, lo: 1mm, hi: 10mm)
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Exactly two constraint results
     assert_eq!(
@@ -167,7 +167,7 @@ structure S {
     constraint MinWall(wall: thickness)
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     assert_eq!(
         result.constraint_results.len(),
@@ -216,7 +216,7 @@ structure S {
     constraint MinWall(wall: t) where active
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Guard is false → no constraint results at all
     assert!(
@@ -256,7 +256,7 @@ structure S {
     constraint MinWall(wall: t) where active
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Guard is true → the constraint is checked and the predicate (1 > 2) is violated.
     assert_eq!(
@@ -325,7 +325,7 @@ structure S {
     constraint Triple(a: x, b: y, c: z)
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Exactly 3 constraint results
     assert_eq!(
@@ -378,7 +378,7 @@ structure S {
     constraint thickness > 2mm
 }
 "#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     // Should have exactly 1 violated constraint
     assert_eq!(
@@ -472,7 +472,7 @@ structure S {
     constraint MinWall(wall: thickness)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(LabelEmittingChecker), None);
     let result = engine.check(&compiled);
 
@@ -556,7 +556,7 @@ impl ConstraintChecker for NonEmbeddingChecker {
 ///    confirming that label attachment is independent of message content.
 #[test]
 fn non_embedding_checker_does_not_panic_on_labeled_constraint() {
-    let compiled = parse_and_compile(MIN_WALL_SOURCE);
+    let compiled = bootstrap_parse_and_compile(MIN_WALL_SOURCE);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(NonEmbeddingChecker), None);
     // Before the fix this panics with debug_assert! ("id format drift?").
     // After the fix it must return normally.
@@ -626,7 +626,7 @@ fn drift_signal_fires_for_non_embedding_checker() {
     // the count after the subscriber is dropped.
     let debug_arc = counters[&tracing::Level::DEBUG].clone();
 
-    let compiled = parse_and_compile(MIN_WALL_SOURCE);
+    let compiled = bootstrap_parse_and_compile(MIN_WALL_SOURCE);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(NonEmbeddingChecker), None);
 
     tracing::subscriber::with_default(subscriber, || {
@@ -670,7 +670,7 @@ fn argument_name_is_not_captured_by_a_same_named_body_quantifier() {
         ("5.5mm", Satisfaction::Violated),
     ];
     for (caller_x, expected) in cases {
-        let result = check_source(&ALL_ABOVE_SOURCE.replace("<X>", caller_x));
+        let result = bootstrap_check_source(&ALL_ABOVE_SOURCE.replace("<X>", caller_x));
 
         assert_eq!(
             result.constraint_results.len(),

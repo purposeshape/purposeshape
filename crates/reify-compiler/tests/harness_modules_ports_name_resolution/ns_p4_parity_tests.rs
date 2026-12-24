@@ -189,11 +189,11 @@ fn compile_row(row: &ParityRow, probe: &str) -> Compiled {
     let source = row.entry.replace("PROBE", probe);
     match row.setup {
         Setup::SingleFileWithStdlib => Compiled {
-            module: Arc::new(reify_test_support::compile_source_with_stdlib(&source)),
-            engine: reify_test_support::make_engine(),
+            module: Arc::new(reify_test_support::bootstrap_compile_source_with_stdlib(&source)),
+            engine: reify_test_support::bootstrap_make_engine(),
         },
         Setup::Project(imports) => {
-            let mut engine = reify_test_support::make_engine();
+            let mut engine = reify_test_support::bootstrap_make_engine();
             let module = engine.load(compile_project(row.name, &source, imports));
             Compiled { module, engine }
         }
@@ -356,7 +356,7 @@ fn compile_and_eval_bind_the_same_definition_for_every_fixture() {
 /// like a stdlib enum must not have its own variants rejected.
 #[test]
 fn local_enum_variants_resolve_despite_a_same_named_stdlib_enum() {
-    let compiled = reify_test_support::compile_source_with_stdlib(
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(
         "enum SignalKind { Foo, Bar }\n\nstructure def Main {\n    let foo = SignalKind.Foo\n    let bar = SignalKind.Bar\n}\n",
     );
     let errors = errors_of(&compiled.diagnostics);

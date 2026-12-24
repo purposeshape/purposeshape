@@ -11,8 +11,10 @@
 //! source can form today, since no constraint reads a pose before the
 //! geometry kinds (#10611), so each placement forms a group of its own; the
 //! classifier's unit test in reify-eval-solve's `unbuilt_kinds.rs` holds
-//! it. Leaf ζ (#11842) adds several tied unknowns (#12086) to this
-//! scenario.
+//! it. Leaf ζ (#11842) adds several tied unknowns (#12086): a part of two
+//! real unknowns that every listed value fits and no objective reads,
+//! beside a part the reference decides, answers "not built yet" for every
+//! unknown of the group.
 //!
 //! The entry `unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open`
 //! carries the structure model, but its rows at `Asm.b`, `Asm/auto[b.len]`
@@ -23,27 +25,17 @@
 use reify_core::PathStep;
 use reify_eval_core::KindId;
 use reify_eval_instances::{
-    AnswerFailure, GroupAnswer, Host, HostAnswer, InstanceFailure, MemberKinds, PlanningAnswer,
-    Registration, Settings, SolveFailure, SummaryAnswer, Totals, Unbuilt, UnbuiltSolve,
+    AnswerFailure, GroupAnswer, HostAnswer, InstanceFailure, MemberKinds, PlanningAnswer, Settings,
+    SolveFailure, SummaryAnswer, Totals, Unbuilt, UnbuiltSolve,
 };
 use reify_eval_solve::kind_ids;
 
 use crate::debug_mode::assert_quiet;
 use crate::ordered_answers::{
-    answers, answers_on, assert_in_both_orders_on, satisfied, summary_totals,
+    answers, answers_on, assert_in_both_orders_on, candidates, mm, satisfied, summary_totals,
 };
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::load;
-
-/// A host built with the solve crate's kinds.
-pub fn solve_crate_host() -> Host {
-    Host::debugging_with(reify_eval_solve::kinds(Registration::new()))
-}
-
-/// The table of member kinds with the solve crate's kind at `solves`.
-pub fn solve_crate_kinds() -> MemberKinds {
-    reify_eval_solve::with_solves(MemberKinds::built())
-}
+use crate::solving::{Solving, load, solve_host, solve_kinds};
 
 /// The failure "not built yet" for `kind`, as the host answers it.
 pub fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
@@ -75,16 +67,24 @@ const STRUCTURE: &str = "structure def Beam { param len : Length   constraint le
                          = auto }\n    let y : Length = auto\n    constraint y == 5mm\n    let w \
                          : Length = 3mm\n    constraint w > 0mm\n}\n";
 
+/// Two real unknowns `a` and `b` that every listed value fits and no
+/// objective reads, one part, beside `c`, which `c == 5mm` decides; the
+/// guarded constraint, whose guard is false, joins `a` and `c` in one group.
+const SEVERAL_TIED: &str = "structure def S { param link : Bool = false   let a : Length = \
+                            auto   let b : Length = auto   let c : Length = auto   constraint \
+                            a >= 1mm   constraint b >= 1mm   constraint a + b <= 10mm   \
+                            constraint c == 5mm   constraint a + c <= 100mm where link }\n";
+
 /// A sub placed `at auto` beside nothing else to decide.
 const POSE_ONLY: &str = "structure def Beam { param len : Length = 1mm }\nstructure def X { sub \
                          b : Beam at auto }\n";
 
 #[test]
 fn scenario_h2_solve() {
-    let kinds = solve_crate_kinds();
+    let kinds = solve_kinds();
     let structure = UnbuiltSolve::StructureControlledBySameSolve;
     assert_in_both_orders_on(
-        solve_crate_host,
+        solve_host,
         STRUCTURE,
         "Asm",
         &kinds,
@@ -95,18 +95,18 @@ fn scenario_h2_solve() {
                 planning(&[&["Asm.x", "Asm/auto[b.len]"], &["Asm.y"]]),
             ),
             ("Asm.x", not_built_yet(structure)),
-            ("Asm.y", not_built_yet(UnbuiltSolve::Solve)),
+            ("Asm.y", not_built_yet(UnbuiltSolve::RealSearch)),
             ("Asm/constraint[2]", satisfied()),
         ],
     );
     assert_eq!(structure.task(), 11864, "the decision task builds it");
     assert_eq!(
-        UnbuiltSolve::Solve.task(),
-        11840,
-        "leaf ε₂ builds the solve"
+        UnbuiltSolve::RealSearch.task(),
+        11848,
+        "`y` is listed no candidates: leaf λ builds the real search that would derive them"
     );
     for asked in [&["Asm/summary"][..], &["Asm.x", "Asm/summary"][..]] {
-        let answered = answers_on(solve_crate_host(), STRUCTURE, "Asm", &kinds, None, asked);
+        let answered = answers_on(solve_host(), STRUCTURE, "Asm", &kinds, None, asked);
         // Failed, 7: the members `x`, `y` and `b`, and two cells that are
         // no member, `b`'s guard and `auto[b.len]`, each blocked by `x`;
         // the constraints on `x` and `y`, blocked. `w`'s holds.
@@ -123,7 +123,7 @@ fn scenario_h2_solve() {
 
     let pose = UnbuiltSolve::PoseUnknowns;
     assert_in_both_orders_on(
-        solve_crate_host,
+        solve_host,
         POSE_ONLY,
         "X",
         &kinds,
@@ -134,14 +134,7 @@ fn scenario_h2_solve() {
         ],
     );
     assert_eq!(pose.task(), 11860, "leaf φ builds it");
-    let answered = answers_on(
-        solve_crate_host(),
-        POSE_ONLY,
-        "X",
-        &kinds,
-        None,
-        &["X/summary"],
-    );
+    let answered = answers_on(solve_host(), POSE_ONLY, "X", &kinds, None, &["X/summary"]);
     // Failed: the placement's unknown, and the placement cell reading it.
     assert_eq!(
         summary_totals(&answered[0]),
@@ -151,6 +144,26 @@ fn scenario_h2_solve() {
             failed: 2,
         }
     );
+
+    let tied = UnbuiltSolve::SeveralTiedRealUnknowns;
+    let lists = candidates(&[
+        ("S.a", &[mm(2.0), mm(4.0)]),
+        ("S.b", &[mm(2.0), mm(4.0)]),
+        ("S.c", &[mm(5.0), mm(6.0)]),
+    ]);
+    assert_in_both_orders_on(
+        solve_host,
+        SEVERAL_TIED,
+        "S",
+        &kinds,
+        Some(&lists),
+        &[
+            ("S/solves.a", not_built_yet(tied)),
+            ("S/solves.b", not_built_yet(tied)),
+            ("S/solves.c", not_built_yet(tied)),
+        ],
+    );
+    assert_eq!(tied.task(), 12086, "the rooms search builds it");
 }
 
 /// A root that writes an objective and no unknown.
@@ -194,10 +207,10 @@ fn the_summary_counts_the_planning_node_of_an_instance_writing_an_objective() {
     );
 
     let solved = answers_on(
-        solve_crate_host(),
+        solve_host(),
         OBJECTIVE_ONLY,
         "X",
-        &solve_crate_kinds(),
+        &solve_kinds(),
         None,
         &["X/solves", "X/summary"],
     );
@@ -290,15 +303,15 @@ fn hundred_subs(subs: usize, tuned: bool) -> String {
 /// The body runs of each of the solve crate's kinds, after asking the
 /// root's summary and each sub's on a fresh solve-crate host.
 fn solve_runs(source: &str, subs: usize, tuned: bool) -> [u64; 4] {
-    let mut host = solve_crate_host();
+    let mut host = solve_host();
     let definitions = compiled(source);
     let loaded = load(
         &mut host,
         &definitions,
-        &solve_crate_kinds(),
+        &solve_kinds(),
         &[in_entry("Root")],
         &Settings::default(),
-        None,
+        &Solving::default(),
     );
     let mut asked: Vec<String> = vec!["Root/summary".to_owned()];
     asked.extend((0..subs).map(|k| format!("Root.s{k}/summary")));

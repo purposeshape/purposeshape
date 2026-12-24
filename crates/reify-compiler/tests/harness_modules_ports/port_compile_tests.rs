@@ -5,7 +5,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_first_template;
+use reify_test_support::bootstrap_compile_first_template;
 
 // ── Step 11: compile_port_creates_value_cells ───────────────────────
 
@@ -23,7 +23,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -64,7 +64,7 @@ structure def S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // No warning about unknown port type since MechPort is defined
     let type_warnings: Vec<_> = diagnostics
@@ -88,7 +88,7 @@ structure def S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // Should have a warning about unknown port type
     let type_warnings: Vec<_> = diagnostics
@@ -120,7 +120,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -172,7 +172,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -222,7 +222,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -254,8 +254,8 @@ structure def S1 {
     port b : MechPort { param d : Length = 5mm }
 }
 "#;
-    let (tmpl_a, _) = compile_first_template(source_a);
-    let (tmpl_b, _) = compile_first_template(source_b);
+    let (tmpl_a, _) = bootstrap_compile_first_template(source_a);
+    let (tmpl_b, _) = bootstrap_compile_first_template(source_b);
     assert_ne!(
         tmpl_a.content_hash, tmpl_b.content_hash,
         "renaming a port must change content_hash"
@@ -277,8 +277,8 @@ structure def S1 {
     port x : out MechPort { param d : Length = 5mm }
 }
 "#;
-    let (tmpl_in, _) = compile_first_template(source_in);
-    let (tmpl_out, _) = compile_first_template(source_out);
+    let (tmpl_in, _) = bootstrap_compile_first_template(source_in);
+    let (tmpl_out, _) = bootstrap_compile_first_template(source_out);
     assert_ne!(
         tmpl_in.content_hash, tmpl_out.content_hash,
         "changing port direction must change content_hash"
@@ -302,8 +302,8 @@ structure def S1 {
     port x : RotaryPort { param d : Length = 5mm }
 }
 "#;
-    let (tmpl_mech, _) = compile_first_template(source_mech);
-    let (tmpl_rotary, _) = compile_first_template(source_rotary);
+    let (tmpl_mech, _) = bootstrap_compile_first_template(source_mech);
+    let (tmpl_rotary, _) = bootstrap_compile_first_template(source_rotary);
     assert_ne!(
         tmpl_mech.content_hash, tmpl_rotary.content_hash,
         "changing port type_name must change content_hash"
@@ -337,8 +337,8 @@ structure def S1 {
     }
 }
 "#;
-    let (tmpl_origin, _) = compile_first_template(source_origin);
-    let (tmpl_offset, _) = compile_first_template(source_offset);
+    let (tmpl_origin, _) = bootstrap_compile_first_template(source_origin);
+    let (tmpl_offset, _) = bootstrap_compile_first_template(source_offset);
     assert_ne!(
         tmpl_origin.content_hash, tmpl_offset.content_hash,
         "changing port frame_expr must change content_hash"
@@ -367,8 +367,8 @@ structure def S1 {
     }
 }
 "#;
-    let (tmpl_with, _) = compile_first_template(source_with_frame);
-    let (tmpl_without, _) = compile_first_template(source_no_frame);
+    let (tmpl_with, _) = bootstrap_compile_first_template(source_with_frame);
+    let (tmpl_without, _) = bootstrap_compile_first_template(source_no_frame);
     assert_ne!(
         tmpl_with.content_hash, tmpl_without.content_hash,
         "adding/removing frame_expr must change content_hash"
@@ -392,7 +392,7 @@ structure def S {
     }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // Should have at least one error diagnostic about duplicate port name
     let dup_errors: Vec<_> = diagnostics

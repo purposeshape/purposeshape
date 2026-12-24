@@ -19,7 +19,7 @@
 //! the type-name scan ("FeaFace#realization["), and compared against the bound.
 
 use reify_ir::Satisfaction;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 use std::collections::BTreeMap;
 
 // ── Shared fixture from examples/fea_bracket_member_access.ri ────────────────
@@ -46,7 +46,7 @@ const MEMBER_ACCESS_SOURCE: &str =
 /// failing the assertion.
 #[test]
 fn ma1_member_access_over_bound_yields_violated() {
-    let compiled = parse_and_compile_with_stdlib(MEMBER_ACCESS_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(MEMBER_ACCESS_SOURCE);
 
     // Confirm no Error diagnostics from compile_with_stdlib.
     {
@@ -96,7 +96,7 @@ fn ma1_member_access_over_bound_yields_violated() {
 /// → `Indeterminate` (not `Satisfied`), failing the assertion.
 #[test]
 fn ma2_member_access_under_bound_yields_satisfied() {
-    let compiled = parse_and_compile_with_stdlib(MEMBER_ACCESS_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(MEMBER_ACCESS_SOURCE);
 
     let mut engine = make_simple_engine();
 
@@ -143,7 +143,7 @@ structure Checker {
 /// must remain byte-identical. This test is GREEN before AND after step-3.
 #[test]
 fn reg1_bare_param_over_bound_yields_violated() {
-    let compiled = parse_and_compile_with_stdlib(BARE_PARAM_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(BARE_PARAM_SOURCE);
 
     let mut engine = make_simple_engine();
     let mut map = BTreeMap::new();
@@ -171,7 +171,7 @@ fn reg1_bare_param_over_bound_yields_violated() {
 /// Regression: GREEN before AND after step-3.
 #[test]
 fn reg2_bare_param_under_bound_yields_satisfied() {
-    let compiled = parse_and_compile_with_stdlib(BARE_PARAM_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(BARE_PARAM_SOURCE);
 
     let mut engine = make_simple_engine();
     let mut map = BTreeMap::new();

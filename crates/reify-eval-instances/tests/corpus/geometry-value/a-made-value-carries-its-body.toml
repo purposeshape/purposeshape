@@ -1,0 +1,30 @@
+tests = "a made value and a structure value carry a geometry parameter as its description, in the frame of the instance that made the value: `tool.body` on a made value is the made instance's body, and a placed sub read as a value holds its body in its own frame, unplaced by its `at`."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"A structure value carries a geometry parameter\"); section 10 scenario G3; design Part 7.2 (a made value), Part 7.3 (a cell's opened value), Part 7.4 (as-value)."
+provenance = "geometry-on-the-core leaf γ (#12296), scenario G3."
+needs = ["instance", "made", "open", "value", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.5 and G3. `Tool(r: 3mm)` makes `Shop.tool/made[0]` with `r` = 3 mm, whose `body` is its default `box(r, r, r)`, printed `box(0.003 m, 0.003 m, 0.003 m)`. "A structure value carries a geometry parameter as its description, in the frame of the instance that made the value": the value `Shop.tool` holds that description as its field `body`, so `tool.body` (`Shop.d`) is it, and the instance opened from the value, `Shop.tool/open`, is given it as its argument, unwrapped ("A made instance (a constructor call) has the identity", 5.5 on Q22). `s` is written with `at`, but its own `body` is `box(2mm, 2mm, 2mm)` in its own frame, printed `box(0.002 m, 0.002 m, 0.002 m)`; `self.s` reads `s` as a value, whose field is that description, unplaced (only a read of the member through the sub, `self.s.body`, is placed, Q5), so `Shop.e/open.body` is `Shop.s.body`. `as-value` is built for a geometry parameter ("`as-value` stops answering `no-kind-supplied` for it"), the value `self.s` reads.'''
+
+[[expect]]
+path = "Shop.tool/made[0].body"
+description = "box(0.003 m, 0.003 m, 0.003 m)"
+
+[[expect]]
+path = "Shop.d"
+description = "box(0.003 m, 0.003 m, 0.003 m)"
+
+[[expect]]
+path = "Shop.tool/open.body"
+same_as = "Shop.d"
+
+[[expect]]
+path = "Shop.s.body"
+description = "box(0.002 m, 0.002 m, 0.002 m)"
+
+[[expect]]
+path = "Shop.e/open.body"
+same_as = "Shop.s.body"
+
+[[expect]]
+path = "Shop.s/as-value"
+same_as = "Shop.e"

@@ -23,7 +23,7 @@
 use reify_core::DiagnosticCode;
 use reify_test_support::{
     assert_error_code_absent, assert_error_code_present, assert_no_error_diagnostics,
-    compile_source_with_stdlib,
+    bootstrap_compile_source_with_stdlib,
 };
 
 // ── AXIS 1: dimension mismatch ──────────────────────────────────────────────
@@ -38,7 +38,7 @@ trait Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_error_diagnostics(
         &module.diagnostics,
@@ -60,7 +60,7 @@ structure def Conformer : Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_error_code_present(
         &module.diagnostics,
@@ -84,7 +84,7 @@ structure def Conformer : Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_error_diagnostics(
         &module.diagnostics,
@@ -112,7 +112,7 @@ trait Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_error_diagnostics(
         &module.diagnostics,
@@ -138,7 +138,7 @@ structure def Conformer : Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_error_code_present(
         &module.diagnostics,
@@ -166,7 +166,7 @@ structure def Conformer : Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_error_code_absent(
         &module.diagnostics,
@@ -191,7 +191,7 @@ trait Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_error_diagnostics(
         &module.diagnostics,
@@ -217,7 +217,7 @@ structure def Conformer : Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_error_code_present(
         &module.diagnostics,
@@ -246,7 +246,7 @@ structure def Conformer : Probe {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_error_code_absent(
         &module.diagnostics,

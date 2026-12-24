@@ -1,9 +1,13 @@
 //! The rules of T10, what is held is released once, where it must be, and
 //! never used after (`released_once::rules`), judged on the record of the
-//! session's world after every host event, and at the end. Until check 2
-//! builds its core in that world, the session's core is the only one with
-//! a kernel there, so the resources the record names then are the session
-//! core's.
+//! session's world after every host event, and at the end. The session's
+//! core is not the only one with a kernel there: on a solve's first answer
+//! on a snapshot, the accepted-trial check (`accepted_trial`) builds a
+//! fresh core in that world and drops it before the session goes on, its
+//! kernel torn down with it; check 2 builds its core there after the last
+//! event. So the resources the record names are the session core's and
+//! those of the accepted-trial check's dropped cores, and the rules judge
+//! every one of them.
 
 use std::fmt;
 use std::thread::{self, ThreadId};
@@ -50,14 +54,15 @@ impl fmt::Display for Breached {
 }
 
 /// The threads of the resources `record` names: the session core's kernel,
-/// while it is alone in its world.
+/// and those of the accepted-trial check's cores, built and dropped in its
+/// world before `record` was read.
 pub fn kernel(record: &Reading) -> Vec<ThreadId> {
     let resources = record.resources().into_iter();
     resources.map(|resource| resource.home).collect()
 }
 
 /// Judges `record`, read after host event `event` and, if `drained`, a
-/// drain of the session's core, the only one in its world.
+/// drain of the session's core, the only live one in its world.
 pub fn after_the_event(event: usize, record: Reading, drained: bool) -> Result<(), Mismatch> {
     let (judged, breaches) = if drained {
         let host = thread::current().id();

@@ -10,7 +10,7 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -182,7 +182,7 @@ structure def BorosilicateGlass : OpticallyCharacterized {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

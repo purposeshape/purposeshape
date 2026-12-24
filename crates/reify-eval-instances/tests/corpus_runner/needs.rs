@@ -1,7 +1,8 @@
 //! The fixed vocabulary of what an entry needs, and the one task that builds
 //! each word: a leaf of docs/prds/instances-on-the-core.md (section 5.8), a
-//! leaf of docs/prds/solve-on-the-core.md (section 12.2), or a task outside
-//! both plans.
+//! leaf of docs/prds/solve-on-the-core.md (section 12.2), a leaf of
+//! docs/prds/geometry-on-the-core.md (section 5.14), or a task outside
+//! every plan.
 
 use std::fmt;
 
@@ -22,8 +23,9 @@ impl fmt::Display for Owner {
 
 /// One row per word: the variant, the word as an entry spells it, its
 /// owner, a `leaf` of docs/prds/instances-on-the-core.md, a `solve` leaf of
-/// docs/prds/solve-on-the-core.md, or a `task` outside every plan sharing the
-/// corpus, and its marks.
+/// docs/prds/solve-on-the-core.md, a `geometry` leaf of
+/// docs/prds/geometry-on-the-core.md, or a `task` outside every plan sharing
+/// the corpus, and its marks.
 /// A row marked `at_or_after_reference` is built by ε₂, which builds
 /// `reference`, or by a leaf that follows it (section 12.3): an entry
 /// needing one is ready no earlier than the reference, which compares a
@@ -94,6 +96,9 @@ macro_rules! owning_plan {
     };
     (solve) => {
         Some(Plan::Solve)
+    };
+    (geometry) => {
+        Some(Plan::Geometry)
     };
     (task) => {
         None
@@ -235,7 +240,9 @@ vocabulary! {
     Claim = "claim", solve 12087;
     DecidedBelow = "decided-below", solve 12089, at_or_after_reference, warns;
     TrackedSources = "tracked-sources", solve 12088;
-    Geometry = "geometry", task 10611;
+    GeometryValue = "geometry-value", geometry 12296;
+    Display = "display", geometry 12303;
+    Geometry = "geometry", geometry 12299;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
     RequiredArguments = "required-arguments", task 7874;
@@ -475,4 +482,32 @@ fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_b
         "ψ₃ adds the second output's warning channel and ψ₅ raises the warning on an \
          objective that reads below (docs/prds/solve-on-the-core.md section 12.2)"
     );
+}
+
+#[test]
+fn the_words_of_the_geometry_plan_are_each_owned_by_its_leaf() {
+    for (word, owner, leaf) in [
+        ("geometry-value", 12296, "γ"),
+        ("display", 12303, "ι"),
+        ("geometry", 12299, "ζ₁"),
+    ] {
+        let need = Need::try_from(word.to_string())
+            .unwrap_or_else(|error| panic!("`{word}` must be a word: {error}"));
+        assert_eq!(
+            need.owner(),
+            Owner(owner),
+            "{leaf} #{owner} builds `{word}`"
+        );
+        assert_eq!(need.owning_plan(), Some(Plan::Geometry), "`{word}`'s plan");
+        assert!(
+            !need.owned_by_instance_plan(),
+            "`{word}` is not a word of the instance plan"
+        );
+    }
+    let geometry_words: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.owning_plan() == Some(Plan::Geometry))
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(geometry_words, ["geometry-value", "display", "geometry"]);
 }

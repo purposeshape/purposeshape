@@ -22,7 +22,7 @@
 
 use reify_compute_contract::{FeaDetail, RigidBodyMode};
 use reify_eval::StructuredComputeDetail;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Unconstrained-body solve (no supports) → Completed with FeaUnderConstrained warning.
 ///
@@ -34,7 +34,7 @@ use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
 #[test]
 fn fea_unconstrained_eval_and_check_carry_structured_detail() {
     let source = include_str!("../fixtures/fea_no_supports.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let expected_detail = vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
         rigid_body_modes: RigidBodyMode::ALL.into(),
@@ -84,7 +84,7 @@ fn fea_unconstrained_structured_detail_survives_a_warm_persistent_serve() {
     let mut engine_a = make_simple_engine();
     engine_a.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_a);
-    let cold = engine_a.eval(&parse_and_compile_with_stdlib(source));
+    let cold = engine_a.eval(&bootstrap_parse_and_compile_with_stdlib(source));
 
     assert_eq!(
         cold.structured_detail, expected_detail,
@@ -119,7 +119,7 @@ fn fea_unconstrained_structured_detail_survives_a_warm_persistent_serve() {
     let mut engine_b = make_simple_engine();
     engine_b.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_b);
-    let warm = engine_b.eval(&parse_and_compile_with_stdlib(source));
+    let warm = engine_b.eval(&bootstrap_parse_and_compile_with_stdlib(source));
 
     // >= 1 rather than == 1: a shell-classified body may also persist a
     // shell-extract dispatch. miss == 0 is what proves no dispatch fell
@@ -161,7 +161,7 @@ structure def MultiCaseUnsupportedFixture {
 /// `solver::multi_case` trampoline to `eval_result.structured_detail`.
 #[test]
 fn fea_multi_case_unsupported_case_structured_detail_survives_to_eval_result() {
-    let compiled = parse_and_compile_with_stdlib(MULTI_CASE_ONE_UNSUPPORTED_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(MULTI_CASE_ONE_UNSUPPORTED_SOURCE);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
 

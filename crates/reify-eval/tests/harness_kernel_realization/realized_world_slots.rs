@@ -26,7 +26,7 @@ use reify_eval::{
     BuildResult, CancellationHandle, ComputeFn, ComputeOutcome, Engine, RealizationReadHandle,
 };
 use reify_ir::{ExportFormat, OpaqueState, UndefCause, Value};
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 use crate::fixture_scaffolding::{
     assert_realized, build_source_with_occt, compile_and_build_with_occt, read_and_compile_fixture,
@@ -318,7 +318,7 @@ structure Q {
 /// A real-OCCT engine over `source`, which must compile cleanly, or `None`
 /// (after the standard skip line) when OCCT is absent.
 fn occt_engine(source: &str, what: &str) -> Option<(CompiledModule, Engine)> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "{what} must compile cleanly, got {:#?}",

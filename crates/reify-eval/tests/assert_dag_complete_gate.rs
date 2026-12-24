@@ -17,7 +17,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_eval::{BuildResult, BuildScheduler};
 use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::{
-    GeometryOpRecord, MockGeometryKernel, assert_no_error_diagnostics, parse_and_compile,
+    GeometryOpRecord, MockGeometryKernel, assert_no_error_diagnostics, bootstrap_parse_and_compile,
 };
 
 /// Build `compiled` on a recording `MockGeometryKernel`, returning the build
@@ -49,7 +49,7 @@ fn build_on_mock(
 /// Helper: compile source, build with MockGeometryKernel, assert no panic
 /// and no Error diagnostics.
 fn assert_gate_clean(source: &str) {
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // This call must NOT panic (the gate must not fire on valid source).
     let (result, _) = build_on_mock(&compiled, None);
@@ -186,7 +186,7 @@ const FORWARD_DECLARED_GEOMETRY_SRC: &str = r#"structure T3 {
 /// `g` ran first.
 #[test]
 fn gate_forward_declared_geometry_let_no_false_positive() {
-    let compiled = parse_and_compile(FORWARD_DECLARED_GEOMETRY_SRC);
+    let compiled = bootstrap_parse_and_compile(FORWARD_DECLARED_GEOMETRY_SRC);
     let (result, recorded) = build_on_mock(&compiled, Some(BuildScheduler::UnifiedDag));
 
     assert_no_error_diagnostics(&result.diagnostics, "build");
@@ -225,6 +225,6 @@ fn gate_forward_declared_geometry_let_no_false_positive() {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "assert_dag_complete: BackwardEdge")]
 fn gate_forward_declared_geometry_let_trips_under_legacy_declaration_order_walk() {
-    let compiled = parse_and_compile(FORWARD_DECLARED_GEOMETRY_SRC);
+    let compiled = bootstrap_parse_and_compile(FORWARD_DECLARED_GEOMETRY_SRC);
     build_on_mock(&compiled, Some(BuildScheduler::LegacyMultiPass));
 }

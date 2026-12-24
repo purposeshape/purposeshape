@@ -14,7 +14,7 @@
 
 use reify_core::Type;
 use reify_ir::CompiledExprKind;
-use reify_test_support::{compile_source_with_stdlib, errors_only, get_let_expr};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr};
 
 /// `faces(b)[0]` (All-leaf face selector) and `faces_by_normal(b,...)[0]`
 /// (predicate face selector) — both indexed.
@@ -64,7 +64,7 @@ fn assert_indexed_selector_coerced(compiled: &reify_compiler::CompiledModule, me
 /// (a) `selector(...)[i]` compiles WITHOUT the non-collection hard error.
 #[test]
 fn indexed_face_selectors_compile_without_errors() {
-    let compiled = compile_source_with_stdlib(SOURCE_INDEXED_FACE_SELECTORS);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INDEXED_FACE_SELECTORS);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -76,14 +76,14 @@ fn indexed_face_selectors_compile_without_errors() {
 /// (b) `faces(b)[0]` — the All-leaf shape — wraps the object and yields Geometry.
 #[test]
 fn faces_index_object_is_wrapped_in_resolve_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_INDEXED_FACE_SELECTORS);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INDEXED_FACE_SELECTORS);
     assert_indexed_selector_coerced(&compiled, "f0");
 }
 
 /// (b') `faces_by_normal(...)[0]` — the predicate-leaf shape — same coercion.
 #[test]
 fn faces_by_normal_index_object_is_wrapped_in_resolve_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_INDEXED_FACE_SELECTORS);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INDEXED_FACE_SELECTORS);
     assert_indexed_selector_coerced(&compiled, "n0");
 }
 
@@ -98,7 +98,7 @@ structure def IndexNonCollection {
 
 #[test]
 fn indexing_non_selector_non_collection_still_errors() {
-    let compiled = compile_source_with_stdlib(SOURCE_INDEX_NON_COLLECTION);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INDEX_NON_COLLECTION);
     let errors = errors_only(&compiled);
     assert!(
         errors

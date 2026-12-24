@@ -17,7 +17,7 @@ use crate::determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intri
 use crate::expr::compile_expr;
 use crate::fn_return_check::require_bodyless_return_annotation;
 use crate::scope::CompilationScope;
-use crate::type_resolution::{ResolutionCtx, convert_type_params, resolve_type_expr};
+use crate::type_resolution::{ResolutionCtx, lower_type_params, resolve_type_expr};
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
     CompiledPurposeParam, CompiledTrait, DefaultKind, RequirementKind, ResolvedSchemaQuery,
@@ -273,8 +273,9 @@ pub(crate) fn compile_trait(
 
     let content_hash = trait_decl.content_hash;
 
-    // Convert parsed type parameters to compiled TypeParam structs
-    let type_params = convert_type_params(&trait_decl.type_params, rctx);
+    // Lower the written type parameters; a default is reported once, by the
+    // type_param_defaults phase.
+    let type_params = lower_type_params(&trait_decl.type_params, rctx, &mut Vec::new());
 
     let annotations = lower_annotations(&trait_decl.annotations, diagnostics);
     validate_annotations(&annotations, "trait", diagnostics);

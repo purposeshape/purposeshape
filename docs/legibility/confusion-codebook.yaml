@@ -927,6 +927,15 @@ entries:
     manifested_phase: implement
     note: The agent waited in the foreground with an until/pgrep/sleep loop for a background cargo test to finish. The command was killed (exit 137) before it completed, so the wait was lost and the harness says it will not be rerun.
     evidence_quote: until ! pgrep -f "cargo test -p reify-compiler --test harness_diagnostics_robustness" >/dev/null; do sleep 5; done; cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-56/df1e... -> [exit 137] Exit code 137
+  - date: '2026-12-20'
+    project: reify
+    session: 52d4a30b-5532-4a18-8daa-51e69e25f537
+    origin_phase: unknown
+    manifested_phase: verify
+    note: A bounded foreground poll loop waited on a completion marker (S6C rc=) under a hard 1500s timeout. It exited with rc=124 before the marker appeared, and the wait result was not carried forward. The digest does not state whether the call was foreground, so the match is partial.
+    evidence_quote: 'timeout 1500 bash -c ''until grep -qE "S6C rc=" /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-3/52d4a30b-5532-4a18-8daa-51e69e25f537/tasks/bdtbmz0jr.output; do sleep 20; done... -> [exit 2] Exit code 2
+
+      wait rc=124'
   last_seen_runs:
   - census-reify-20261106
   - census-reify-20261112
@@ -4659,6 +4668,13 @@ entries:
     manifested_phase: ops
     note: Two watcher-rearm.sh runs hit their bounded-wait ceiling and returned exit 124, which the tooling reports as a declared outcome but the agent still sees as a Bash error.
     evidence_quote: 'Bash({"command": "date -u +%FT%TZ; cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600", "timeout": 3660000}) -> [exit 124] [watcher-rearm-declared] Exit code 124'
+  - date: '2026-12-23'
+    project: reify
+    session: db7a7cea-3f57-43a6-8abb-d3d052d28dc9
+    origin_phase: verify
+    manifested_phase: verify
+    note: A bounded python polling loop (timeout 600) waiting on a log file for an rc= marker exited 124 and surfaced as a tool error. This is a bounded-wait timeout recurring as tool_error, though the digest shows only one occurrence.
+    evidence_quote: wait rc=124
 - id: entry-cand-20260719-3
   title: Escalation-watcher session missing DARK_FACTORY_ROOT for cross-project target
   severity: medium
@@ -9789,6 +9805,27 @@ entries:
     manifested_phase: unknown
     note: The per-lane task-meta iterations file is missing at the expected warm-lane path (.task/iterations.jsonl), and the agent's cat fails with no such file.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-23'
+    project: reify
+    session: 644ecbe0-bcc7-4d16-a95f-8cd5e9481d8d
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows a per-lane task-meta iterations.jsonl read failing because the file is absent at the path the agent expected (.task/iterations.jsonl). The digest does not show whether the artifact was expected at bootstrap, so phases are unknown.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-23'
+    project: reify
+    session: 8cdea45d-1207-437b-b0d9-75444b236eed
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Per-lane iterations.jsonl is absent at the path the agent expected. The digest shows the path as .task/iterations.jsonl rather than the .task-meta/ form in the entry title, so this is a close but not exact path match. No phase evidence is present.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-6/.task/iterations.jsonl"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-6.'
+  - date: '2026-12-21'
+    project: reify
+    session: 14fc498b-c53e-498b-a5ff-a2c3ec62fe12
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The session shows the per-lane .task iterations.jsonl missing at the path the agent expected, which is the mechanism this entry names. The digest does not show whether the failure happened at bootstrap, so the phase is unknown.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10183,6 +10220,13 @@ entries:
     manifested_phase: unknown
     note: Agent chained a sleep with several follow-up commands to wait on background output. The guard blocked it and pointed to Monitor or run_in_background.
     evidence_quote: 'Blocked: sleep 45 followed by: cat /tmp/rf11515p/lead/baseline.out ls -la /tmp/rf11515p/lead/ grep b_ head -3 ... To wait for a condition, use Monitor with an until-loop ... Do not chain shorter sleeps to work around this block.'
+  - date: '2026-12-21'
+    project: reify
+    session: 15d055fe-ac77-43de-aec8-5f23a715ff9f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent chained a sleep with a cat of a background task's output file, and the sandbox guard blocked it with a message directing it to Monitor or run_in_background. This is the sleep+poll chain blocked by the anti-chaining guard that the entry names.
+    evidence_quote: 'Bash({"command": "sleep 240; cat /home/leo/.claude/spawn-briefs/reify-formal-verification/t6-counts-pass/scratch-breaks/sweep-1.out", "description": "Check variant sweep progress", "timeout": 300000}) -> <tool_use_error>Blocked: sleep 240 followed by: cat /home/leo/.claude/spawn-briefs/reify-formal-verification/t6-counts-pass/scratch-breaks/sweep-1.out. To wait for a condition, use Monitor with an until-loop'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -10579,6 +10623,20 @@ entries:
     manifested_phase: unknown
     note: The warm-lane task's .task/plan.json is missing at bootstrap, matching the 'missing plan.json' mechanism in this entry's title.
     evidence_quote: '(record 27) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516.'
+  - date: '2026-12-23'
+    project: reify
+    session: f0e1a68d-6617-43d0-aaa3-eefdb97254f5
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Warm-lane session (cwd _lane-5) Reads .task/plan.json and gets 'File does not exist', matching the title's warm-lane missing-plan.json mechanism. The digest does not show the phase.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-5/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-5.'
+  - date: '2026-12-21'
+    project: reify
+    session: e8face4e-014f-43ef-b381-335b50e9ca3c
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read of the warm-lane .task/plan.json fails with 'File does not exist', so the lane's plan.json is absent at its expected bootstrap path.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-33/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-33.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -11553,6 +11611,13 @@ entries:
     manifested_phase: unknown
     note: 'The agent called a Grep tool that is not in this session''s toolset, and the harness rejected it as ''No such tool available''. This is the same mechanism as the entry''s title: invoking a tool name the harness does not provide instead of its actual search tool.'
     evidence_quote: '<tool_use_error>Error: No such tool available: Grep. Grep is not available in this session — search file contents with `grep` via the Bash tool instead.</tool_use_error>'
+  - date: '2026-12-20'
+    project: reify
+    session: 0f94520b-2cef-49f5-85f8-a6907fe7f5fb
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent called a tool name ('Python') that is not in its toolset, the same hallucinated-tool-name mechanism this entry names. The digest does not show the phase.
+    evidence_quote: 'Python({"command": "placeholder"}) -> <tool_use_error>Error: No such tool available: Python</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -13693,6 +13758,15 @@ entries:
     evidence_quote: 'Exit code 2
 
       rerere rc=0'
+  - date: '2026-12-21'
+    project: reify
+    session: 9f7dfcbe-c6ab-40ca-be7a-964d746f568f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The chained command ran `ls` (which found the built binary) and then `cat` on a missing marker file. The reported exit code 1 reflects only the final subcommand, which masks the successful earlier step.
+    evidence_quote: 'Bash({"command": "ls -la target/debug/reify target/release/reify 2>&1 | head; cat target/.reify-build-root 2>/dev/null", "description": "Check for built reify binary"}) -> [exit 1] Exit code 1
+
+      -rwxrwxr-x 2 leo leo 203710888 Dec 21 02:44 target/debug/reify'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -15737,6 +15811,20 @@ entries:
     manifested_phase: unknown
     note: A task premise named a field as existing substrate, but it does not exist in the code.
     evidence_quote: false dependency_capability premise. `engine.cache_stats().realization_entries` does NOT exist (CacheStats at reify-eval/src/lib.rs:786 has only cache_hits/cache_misses/early_cutoffs)
+  - date: '2026-12-20'
+    project: reify
+    session: a814c156-a63b-48b4-b85c-015104be1632
+    origin_phase: unknown
+    manifested_phase: verify
+    note: The digest shows the task spec's suggested substrate (a TKernel Standard_Version query) does not exist for the copy reify links, which matches the title's mechanism of spec prose naming a nonexistent item as existing substrate. Origin and manifested phases are not directly supported by the digest, so they are left as unknown or inferred only from the test-failure context.
+    evidence_quote: So the task\'s suggested "loaded TKernel\'s Standard_Version query" does not exist for the copy reify links.
+  - date: '2026-12-21'
+    project: reify
+    session: a0d04705-82b8-464c-876e-23e580eb947b
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows a spec section (§7.3) listing a declaration that does not exist, and that gap was tracked as a dependency that only later landed. This fits the entry's mechanism of spec prose treating a not-yet-landed dependency as existing substrate. Phase is not evidenced, so both phases are unknown.
+    evidence_quote: 'require_finish() does not exist anywhere | §7.3 surface L939 | missing_decl | tracked_done #4266(done) | RESOLVED — LANDED on main by β #4266'
   filed_tickets:
   - ticket: tkt_0RXT5X8MT788MF1QJW1JTBWRNG
     project_root: /home/leo/src/reify
@@ -37002,6 +37090,32 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 's into target.reseed-trash.<pid>, races the bg rm, hits "failed to remove ...: No such file or directory", exits non-zero -> DF raises -> acquire FAULT -> task BLOCKED. Proven transient: a clean retry re-acquired the same _lane-23 minutes later.'
+- id: cand-20261223-1
+  title: Plan's expected /bodies membership assumed a member with no row would still be listed; test failed for the wrong reason
+  cause: The plan specified an expected /bodies result without checking how the code counts members, so a member whose row was emptied is not counted as a body. The test then failed before reaching the intended read path, which hides whether the behavior under test works.
+  area: testing
+  first_seen: '2026-12-23'
+  disposition: pending
+  sightings:
+  - date: '2026-12-23'
+    project: reify
+    session: 58b6231c-8caa-4e92-bd2b-0209796f9c8b
+    origin_phase: unknown
+    manifested_phase: implement
+    evidence_quote: the plan said to empty the geometry-member row and expected `/bodies` to still list `[a, b]`. In practice it lists `[]`, because a member with no row isn't counted as a body. The test then failed for the wrong reason and never reached a failed read.
+- id: cand-20261221-1
+  title: Killed multi-step verification run leaves a partial log whose earlier PASS lines can be read as full-suite success
+  cause: A chained test command was killed mid-run (exit 137), and the harness notice says any exit code reflects the kill rather than the command. The agent's first step reported rc=0, so a reader of the partial output may treat unverified later steps as passed, which risks a false verification signal before merge.
+  area: verification-gates
+  first_seen: '2026-12-21'
+  disposition: pending
+  sightings:
+  - date: '2026-12-21'
+    project: reify
+    session: 14fc498b-c53e-498b-a5ff-a2c3ec62fe12
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command.'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:

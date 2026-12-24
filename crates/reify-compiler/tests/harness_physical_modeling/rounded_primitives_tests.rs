@@ -1010,13 +1010,13 @@ fn extrude_accepts_rounded_rect_rejects_rounded_box() {
 /// Compile `source`, assert it produced no error diagnostics, and return its
 /// `name`d template.
 ///
-/// The by-name lookup is `reify_test_support::compile_template`'s rather than a
+/// The by-name lookup is `reify_test_support::bootstrap_compile_template`'s rather than a
 /// local re-implementation; this only adds the clean-compile assertion (the same
 /// one [`compile_no_errors`] makes) so a param-driven call's constraints can be
 /// asserted without also asserting the module compiled. `name` is a parameter,
 /// not a hardcoded `"S"`, so the helper carries over to any entity.
 fn compile_template_no_errors(source: &str, name: &str) -> reify_compiler::TopologyTemplate {
-    let (template, diagnostics) = reify_test_support::compile_template(source, name);
+    let (template, diagnostics) = reify_test_support::bootstrap_compile_template(source, name);
     let errors = reify_test_support::collect_errors(&diagnostics);
     assert!(
         errors.is_empty(),
@@ -1104,7 +1104,7 @@ fn type_error_corner_r_synthesizes_no_runtime_constraint() {
     let source = r#"structure def S {
     let body = rounded_rect(40mm, 30mm, nonexistent)
 }"#;
-    let (template, diagnostics) = reify_test_support::compile_template(source, "S");
+    let (template, diagnostics) = reify_test_support::bootstrap_compile_template(source, "S");
 
     // Precondition — the half that makes the skip sound: the designer is
     // already being told what is wrong. If this ever stops erroring, dropping
@@ -1142,7 +1142,7 @@ fn wrongly_typed_but_error_free_corner_r_keeps_its_constraint() {
     param corner_r: Bool = true
     let body = rounded_rect(40mm, 30mm, corner_r)
 }"#;
-    let (template, diagnostics) = reify_test_support::compile_template(source, "S");
+    let (template, diagnostics) = reify_test_support::bootstrap_compile_template(source, "S");
 
     assert!(
         diagnostics.is_empty(),

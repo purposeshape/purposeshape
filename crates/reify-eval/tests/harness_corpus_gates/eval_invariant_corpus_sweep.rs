@@ -69,7 +69,7 @@
 //! - `harness_cache::snapshot_cache_divergence_gate::seeded_skip_committed_divergence_is_exempted`
 
 use crate::eval_gate_support;
-use reify_test_support::examples_corpus::discover_ri_files;
+use reify_test_support::examples_corpus::tracked_ri_files;
 
 // ── The repo-relative shard key ────────────────────────────────────
 
@@ -169,14 +169,14 @@ struct CorpusFile {
 /// determines the shard: listings, skip reports and diagnostics stay
 /// deterministically ordered, which is what makes two runs' output diffable.
 ///
-/// Cheap (a directory walk, no compilation) — recomputing it once per shard is
-/// not worth caching, and keeps the shard processes free of shared state.
+/// Cheap (a git index listing, no compilation) — recomputing it once per shard
+/// is not worth caching, and keeps the shard processes free of shared state.
 fn corpus_files() -> Vec<CorpusFile> {
     let manifest_dir = reify_test_support::test_package::manifest_dir();
     let root = workspace_root();
 
-    let mut files = discover_ri_files(&manifest_dir.join("tests/fixtures"));
-    files.extend(discover_ri_files(&root.join(EXAMPLES_ROOT)));
+    let mut files = tracked_ri_files(&manifest_dir.join("tests/fixtures"));
+    files.extend(tracked_ri_files(&root.join(EXAMPLES_ROOT)));
     files.push(root.join(SELECTOR_CONSUMER_REL));
 
     let mut corpus: Vec<CorpusFile> = files
@@ -880,7 +880,7 @@ fn one_corpus_evaluation_feeds_both_invariant_checkers() {
     let path = root.join(rel);
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(errors.is_empty(), "{rel} must compile cleanly: {errors:#?}");
 
@@ -1172,7 +1172,7 @@ fn sweep_file(file: &CorpusFile) -> FileSweep {
     let source = std::fs::read_to_string(&file.path)
         .unwrap_or_else(|e| panic!("reading {}: {e}", file.path.display()));
 
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     if !reify_test_support::collect_errors(&compiled.diagnostics).is_empty() {
         return FileSweep::CompileError;
     }

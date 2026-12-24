@@ -1,0 +1,20 @@
+//@ anchors: sc-677679
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.7: a user function is entered whatever its arguments, so
+// `fn five(x : Length) -> Length { 5mm }` gives `5mm` for an undefined `x`.
+
+module user_function_is_entered_with_an_undef_argument
+
+fn five(x : Length) -> Length {
+    5mm
+}
+
+structure def FiveOfUndef {
+    param u : Length
+    let r : Bool = five(u) == 5mm
+}

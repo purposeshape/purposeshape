@@ -8,8 +8,8 @@ use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{
-    GeometryHandleId, KernelHandle, KernelId, QueryCapability, ReprKind, TopologyAttributeTable,
-    UndefCause, UnitVec3, Value,
+    CapKind, FeatureId, GeometryHandleId, KernelHandle, KernelId, QueryCapability, ReprKind, Role,
+    SolveFailure, TopologyAttribute, TopologyAttributeTable, UndefCause, UnitVec3, Value,
 };
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
@@ -201,6 +201,48 @@ impl Fixture {
                     axis_value([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
                 ),
         )
+    }
+
+    /// A body with three faces whose construction history names them by role:
+    /// 10 is the side, 11 the top cap (a plane on world Z at `z = 0.005`) and
+    /// 12 the bottom cap. The attributes are recorded under the BRep kernel's
+    /// scope, as the realization walk records them.
+    fn role_keyword_cylinder(body: GeometryHandleId) -> Self {
+        let mut fixture = Self::new(
+            MockGeometryKernel::new()
+                .with_extracted_faces(
+                    body,
+                    vec![
+                        GeometryHandleId(10),
+                        GeometryHandleId(11),
+                        GeometryHandleId(12),
+                    ],
+                )
+                .with_extracted_faces(GeometryHandleId(11), vec![GeometryHandleId(11)])
+                .with_face_analytic_datum_result(
+                    GeometryHandleId(11),
+                    plane_value([0.0, 0.0, 0.005], [0.0, 0.0, 1.0]),
+                ),
+        );
+        for (id, role) in [
+            (10, Role::Side),
+            (11, Role::Cap(CapKind::Top)),
+            (12, Role::Cap(CapKind::Bottom)),
+        ] {
+            fixture.attributes.record(
+                KernelHandle {
+                    kernel: KernelId::Occt,
+                    id: GeometryHandleId(id),
+                },
+                TopologyAttribute {
+                    feature_id: FeatureId::realization("Body", 0),
+                    role,
+                    local_index: 0,
+                    mod_history: vec![],
+                },
+            );
+        }
+        fixture
     }
 
     fn world<'w>(&'w mut self, walk: &'w RealizedWalk) -> RealizedWorld<'w> {
@@ -396,9 +438,7 @@ fn an_unrealized_receiver_resolves_through_its_recorded_realization() {
 fn an_unrealized_receiver_whose_realization_failed_answers_the_recorded_cause() {
     let mut fixture = Fixture::revolved_cylinder(GeometryHandleId(1));
     let walk = RealizedWalk::new();
-    let cause = UndefCause::SolveFailed {
-        detail: "recorded realization failure".to_string(),
-    };
+    let cause = UndefCause::SolveFailed(SolveFailure::Infeasible);
     walk.record_failure(&RealizationNodeId::new("Cyl", 0), HASH, cause.clone());
     let world = fixture.world(&walk);
 
@@ -766,6 +806,91 @@ fn each_union_leaf_is_gated_on_its_own_target_repr() {
     );
     let reasons = world.take_selection_failures();
     assert!(reasons.is_empty(), "{reasons:?}");
+}
+
+// ── a role-keyword selector's datum: one answer in both realized consumers ──
+
+/// `face(b, "top")` as a datum receiver (review:4829:f3e732bc762f).
+fn named_top(body: GeometryHandleId) -> Value {
+    Value::Selector(face_leaf("Body", body, LeafQuery::Named("top".into())))
+}
+
+/// A role keyword's datum resolves through the body's recorded construction
+/// history, as its geometry coercion does: `face(b, "top").plane` is the top
+/// cap's plane, and nothing is reported.
+#[test]
+fn a_named_role_keyword_selector_answers_its_datum_from_the_attribute_table() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::role_keyword_cylinder(body);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("Body", 0), ReprKind::BRep);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+
+    let answer = resolve_realized(
+        &RealizedQueryKind::FeatureDatum(FeatureDatumMember::Plane),
+        &[named_top(body)],
+        &world,
+    );
+
+    assert_eq!(
+        answer,
+        RealizedAnswer::Value(plane_value([0.0, 0.0, 0.005], [0.0, 0.0, 1.0]))
+    );
+    let reported = world.take_diagnostics();
+    assert!(
+        reported.is_empty(),
+        "a role keyword with recorded history reports nothing \
+         (no TopologyTagStale, TopologyAttributeStale or FeatureDatumAmbiguous); \
+         got {reported:?}"
+    );
+}
+
+/// The datum path refuses a role keyword on a Mesh body at the same per-leaf
+/// repr gate as the geometry coercion
+/// (`a_coercion_the_repr_gate_refuses_keeps_the_gate_error_as_its_reason`):
+/// one QueryNotSupportedOnRepr error naming the ctor the user wrote, and no
+/// kernel-side diagnostic.
+#[test]
+fn a_named_role_keyword_datum_on_a_mesh_body_is_refused_at_the_repr_gate() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::role_keyword_cylinder(body);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("Body", 0), ReprKind::Mesh);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+
+    let answer = resolve_realized(
+        &RealizedQueryKind::FeatureDatum(FeatureDatumMember::Plane),
+        &[named_top(body)],
+        &world,
+    );
+
+    assert!(
+        matches!(
+            answer,
+            RealizedAnswer::Failed(UndefCause::OpContractFailed {
+                code: DiagnosticCode::QueryNotSupportedOnRepr,
+                ..
+            })
+        ),
+        "a refused datum answers the repr gate's cause; got {answer:?}"
+    );
+    let reported = world.take_diagnostics();
+    match reported.as_slice() {
+        [gate]
+            if gate.severity == Severity::Error
+                && gate.code == Some(DiagnosticCode::QueryNotSupportedOnRepr) =>
+        {
+            assert!(gate.message.contains("face(\"top\")"), "{}", gate.message);
+        }
+        other => panic!(
+            "exactly one QueryNotSupportedOnRepr error expected \
+             (no TopologyTagStale, no FeatureDatumAmbiguous); got {other:?}"
+        ),
+    }
 }
 
 #[test]

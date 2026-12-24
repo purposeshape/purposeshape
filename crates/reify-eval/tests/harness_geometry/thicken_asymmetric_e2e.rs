@@ -17,7 +17,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib, scalar_si};
 
 // rectangle(20mm, 10mm) is a planar face in the XY plane at z=0 with +Z
 // normal (task #4160), so the slab spans z ∈ [−below, +above].
@@ -58,7 +58,7 @@ fn lowers_to_thicken_asymmetric(compiled: &reify_compiler::CompiledModule) -> bo
 /// Compile `source` (asserting no error-severity diagnostics and the
 /// ThickenAsymmetric lowering), then build it through a real-OCCT `Engine`.
 fn compile_and_build_occt(source: &str) -> reify_eval::BuildResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "thicken_asymmetric fixture should compile with no error-severity diagnostics, got:\n{:#?}",

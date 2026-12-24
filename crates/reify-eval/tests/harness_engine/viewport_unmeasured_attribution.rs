@@ -7,7 +7,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::{ConstraintCheckEntry, Engine, SolverPosture, TessellateResult};
 use reify_ir::{IndeterminateReason, Satisfaction, TransientReason, Value};
-use reify_test_support::{MockGeometryKernel, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_parse_and_compile_with_stdlib};
 
 const GDT_SOURCE: &str = r#"
 structure def Probe {
@@ -114,7 +114,7 @@ fn measurement_unavailable(entry: &ConstraintCheckEntry) -> Option<&Indeterminat
 /// and its Info is rendered from that recorded reason.
 #[test]
 fn viewport_records_and_states_why_a_geometric_conforms_is_unmeasured() {
-    let compiled = parse_and_compile_with_stdlib(GDT_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(GDT_SOURCE);
     let callout = conforms(&compiled);
     let tess = viewport(&compiled);
 
@@ -136,7 +136,7 @@ fn viewport_records_and_states_why_a_geometric_conforms_is_unmeasured() {
 /// Guard: a Conforms with no `actual` keeps its scalar verdict and gains nothing.
 #[test]
 fn viewport_leaves_a_scalar_conforms_untouched() {
-    let compiled = parse_and_compile_with_stdlib(SCALAR_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SCALAR_SOURCE);
     let callout = conforms(&compiled);
     let tess = viewport(&compiled);
 
@@ -152,7 +152,7 @@ fn viewport_leaves_a_scalar_conforms_untouched() {
 /// Guard: `reify check` (and every other `Engine::check` surface) is unchanged.
 #[test]
 fn check_surface_gains_no_viewport_attribution() {
-    let compiled = parse_and_compile_with_stdlib(GDT_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(GDT_SOURCE);
     let result = engine().check(&compiled);
     assert!(
         !result
@@ -181,7 +181,7 @@ fn assert_viewport_declines(tess: &TessellateResult, entry: &ConstraintCheckEntr
 /// The checker's own `undefined inputs` cause stands.
 #[test]
 fn viewport_does_not_blame_itself_for_an_unbound_tolerance() {
-    let compiled = parse_and_compile_with_stdlib(UNBOUND_TOLERANCE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(UNBOUND_TOLERANCE_SOURCE);
     let tess = viewport(&compiled);
     let entry = entry_for(&tess, conforms(&compiled));
     assert_eq!(entry.satisfaction, Satisfaction::Indeterminate, "{entry:?}");
@@ -192,7 +192,7 @@ fn viewport_does_not_blame_itself_for_an_unbound_tolerance() {
 /// whatever it is; the viewport only must not claim the cause.
 #[test]
 fn viewport_does_not_blame_itself_for_an_unbound_actual() {
-    let compiled = parse_and_compile_with_stdlib(UNBOUND_ACTUAL_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(UNBOUND_ACTUAL_SOURCE);
     let tess = viewport(&compiled);
     let act = ValueCellId::new("Probe", "act");
     assert!(
@@ -269,7 +269,7 @@ fn unbound_dfm_subject_source() -> String {
 }
 
 fn viewport_attributions(source: &str) -> Vec<String> {
-    let tess = viewport(&parse_and_compile_with_stdlib(source));
+    let tess = viewport(&bootstrap_parse_and_compile_with_stdlib(source));
     attributions(&tess.diagnostics)
         .into_iter()
         .map(str::to_string)
@@ -278,7 +278,7 @@ fn viewport_attributions(source: &str) -> Vec<String> {
 
 #[test]
 fn viewport_states_why_a_dfm_rule_is_unmeasured() {
-    let tess = viewport(&parse_and_compile_with_stdlib(DFM_RULE_DECLS));
+    let tess = viewport(&bootstrap_parse_and_compile_with_stdlib(DFM_RULE_DECLS));
     let subject = tess
         .values
         .get(&ValueCellId::new("OverhangRule", "subject"));
@@ -316,7 +316,7 @@ fn thickness_only_dfm_rule_is_attributed() {
 
 #[test]
 fn gdt_and_dfm_in_one_module_each_get_their_own_attribution() {
-    let compiled = parse_and_compile_with_stdlib(&gdt_and_dfm_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&gdt_and_dfm_source());
     let tess = viewport(&compiled);
     let entry = entry_for(&tess, conforms(&compiled));
     let callout = entry.label.clone().unwrap_or_else(|| entry.id.to_string());
@@ -357,7 +357,7 @@ fn viewport_does_not_blame_itself_for_an_unbound_dfm_subject() {
 /// Guard: `reify check` output is unchanged for a DFM rule.
 #[test]
 fn check_surface_gains_no_dfm_viewport_attribution() {
-    let compiled = parse_and_compile_with_stdlib(DFM_RULE_DECLS);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(DFM_RULE_DECLS);
     let result = engine().check(&compiled);
     assert!(
         !result
@@ -406,7 +406,7 @@ fn assert_names_the_kernel_not_check(message: &str) {
 
 #[test]
 fn kernel_less_viewport_names_the_kernel_for_a_geometric_conforms() {
-    let compiled = parse_and_compile_with_stdlib(GDT_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(GDT_SOURCE);
     let tess = viewport_with(kernel_less_engine(), &compiled);
     let found = attributions(&tess.diagnostics);
     assert_eq!(found.len(), 1, "{:#?}", tess.diagnostics);
@@ -416,7 +416,7 @@ fn kernel_less_viewport_names_the_kernel_for_a_geometric_conforms() {
 
 #[test]
 fn kernel_less_viewport_names_the_kernel_for_a_dfm_rule() {
-    let compiled = parse_and_compile_with_stdlib(DFM_RULE_DECLS);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(DFM_RULE_DECLS);
     let tess = viewport_with(kernel_less_engine(), &compiled);
     let found = attributions(&tess.diagnostics);
     assert_eq!(found.len(), 1, "{:#?}", tess.diagnostics);

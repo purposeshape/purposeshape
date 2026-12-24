@@ -11,7 +11,7 @@ use reify_compiler::{CompiledModule, SubComponentDecl, find_template};
 use reify_config::Manifest;
 use reify_core::{DiagnosticCode, ModulePath, Severity, Type};
 use reify_test_support::{
-    check_source_with_stdlib, collect_errors, compile_source_with_stdlib, errors_only,
+    bootstrap_check_source_with_stdlib, collect_errors, bootstrap_compile_source_with_stdlib, errors_only,
 };
 
 /// The sub-component named `sub` inside the compiled `owner` template.
@@ -29,6 +29,24 @@ fn template_names(compiled: &CompiledModule) -> Vec<&str> {
     compiled.templates.iter().map(|t| t.name.as_str()).collect()
 }
 
+/// The trait an `auto: Gasket` clause names, and its one conforming candidate.
+const GASKET_PRELUDE: &str = "trait Gasket {}\n\
+                              structure def GasketA : Gasket { param g : Real = 1.0 }";
+
+/// Asserts no monomorph of `generic` (no template named `<generic>$...`) was
+/// synthesized; `case` names what must not mint one.
+fn assert_no_monomorph(compiled: &CompiledModule, generic: &str, case: &str) {
+    let prefix = format!("{generic}$");
+    assert!(
+        !compiled
+            .templates
+            .iter()
+            .any(|t| t.name.starts_with(&prefix)),
+        "{case} must NOT synthesize a '{prefix}...' monomorph; got templates: {:?}",
+        template_names(compiled)
+    );
+}
+
 /// Keystone test: a single `auto:` use-site produces a monomorph template.
 ///
 /// Invariant 1 (partial coverage — top-level value_cells only until step-8):
@@ -44,7 +62,7 @@ fn single_auto_use_site_produces_monomorph() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Zero error diagnostics.
     let errors: Vec<_> = compiled
@@ -133,7 +151,7 @@ fn identical_instantiations_dedupe_distinct_do_not() {
         }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Zero error diagnostics.
     let errors: Vec<_> = compiled
@@ -258,8 +276,8 @@ fn mono_name_deterministic_across_compiles() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled1 = compile_source_with_stdlib(source);
-    let compiled2 = compile_source_with_stdlib(source);
+    let compiled1 = bootstrap_compile_source_with_stdlib(source);
+    let compiled2 = bootstrap_compile_source_with_stdlib(source);
 
     let names1: std::collections::BTreeSet<&str> = compiled1
         .templates
@@ -300,7 +318,7 @@ fn multi_param_monomorph_uses_position_order() {
         structure def Asm { sub p = Pair<auto: A, auto: B>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -351,7 +369,7 @@ fn monomorph_body_exprs_have_no_typeparam_result_type() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -458,7 +476,7 @@ fn resolved_subcomponent_has_no_typeparam_cell() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Zero error diagnostics.
     let errors: Vec<_> = compiled
@@ -599,7 +617,7 @@ fn monomorph_sub_component_type_args_are_substituted() {
         structure def Assembly { sub o = Outer<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -668,7 +686,7 @@ fn no_auto_module_produces_zero_monomorphs() {
         structure def Assembly { sub b = Bearing() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // No template name should contain '$' (the monomorph name separator).
     let monomorphs: Vec<&str> = compiled
@@ -715,7 +733,7 @@ fn non_constructible_candidate_emits_diagnostic_and_leaves_no_default() {
         }
     "#;
 
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     // ── Assertion 1: exactly ONE Error diagnostic, code = AutoTypeParamCandidateNotConstructible ──
     let not_constructible_errors: Vec<_> = compiled
@@ -799,7 +817,7 @@ fn non_constructible_two_use_sites_emits_one_diagnostic() {
         }
     "#;
 
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     // Both use-sites resolve to Bearing$RequiredSeal — ONE monomorph, ONE diagnostic.
     let not_constructible_errors: Vec<_> = compiled
@@ -1071,7 +1089,7 @@ fn mixed_explicit_and_auto_type_args_synthesize_full_monomorph() {
         structure def WidgetAssembly { sub w = Widget<SealA, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) The seeded monomorph IS synthesized, with BOTH slots substituted —
     // slot_t from the seeded explicit arg, slot_u from the resolver.
@@ -1214,7 +1232,7 @@ fn mixed_explicit_and_auto_type_args_phantom_param_synthesize_full_monomorph() {
         structure def WidgetAssembly { sub w = Widget<SealA, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let monomorph = compiled
         .templates
@@ -1267,17 +1285,17 @@ fn mixed_explicit_and_auto_type_args_phantom_param_synthesize_full_monomorph() {
 }
 
 /// The assertion steps 1-4 were missing, and the one that would have caught
-/// the regression before review round 2: `compile_source_with_stdlib` alone
+/// the regression before review round 2: `bootstrap_compile_source_with_stdlib` alone
 /// cannot see the shape-C defect, because the leaked `Type::TypeParam` sits on
 /// the GENERIC `Widget` template — always present in `compiled.templates` and
 /// harmless until a sub points at it — while
 /// `assert_value_cell_types_representable` runs over the HYDRATED GRAPH, not
-/// over `compiled.templates`. Only `check_source_with_stdlib` (compile +
+/// over `compiled.templates`. Only `bootstrap_check_source_with_stdlib` (compile +
 /// evaluate) can distinguish "sound compile, sound eval" from "sound compile,
 /// panics at hydration".
 ///
 /// RED against HEAD: both the non-phantom and phantom sources panic inside
-/// `check_source_with_stdlib` at `engine_eval.rs:210`
+/// `bootstrap_check_source_with_stdlib` at `engine_eval.rs:210`
 /// (`unrepresentable cell_type ... TypeParam(...) post-compilation`), because
 /// step-4's guard skips synthesis and leaves `sub w` on the generic `Widget`
 /// template. GREEN once step-6 seeds `sigma` so a correct monomorph is
@@ -1305,7 +1323,7 @@ fn mixed_explicit_and_auto_type_args_evaluate_without_typeparam_leak() {
         ("non-phantom", non_phantom_source),
         ("phantom", phantom_source),
     ] {
-        let result = check_source_with_stdlib(source);
+        let result = bootstrap_check_source_with_stdlib(source);
         let errors: Vec<_> = result
             .diagnostics
             .iter()
@@ -1331,7 +1349,7 @@ fn mixed_explicit_and_auto_type_args_evaluate_without_typeparam_leak() {
 /// `if let Some(Type::StructureRef(name)) = ...` pattern does not match.
 /// `T` is therefore never added to `sigma`, coverage stays partial, and
 /// synthesis is (still, correctly) skipped — but that skip is currently
-/// SILENT: zero diagnostics, and `check_source_with_stdlib` panics at
+/// SILENT: zero diagnostics, and `bootstrap_check_source_with_stdlib` panics at
 /// hydration once something instantiates `Outer` concretely.
 ///
 /// This is a PRE-EXISTING gap on main, not a #6854 regression: nothing
@@ -1356,7 +1374,7 @@ fn unseedable_explicit_type_arg_emits_diagnostic_rather_than_silent_leak() {
         structure def Top { sub o = Outer<SealA>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) Exactly one Error diagnostic, naming the unbound type parameter
     // ('T'), the target ('Widget'), and the owner sub-component ('w') —
@@ -1391,19 +1409,7 @@ fn unseedable_explicit_type_arg_emits_diagnostic_rather_than_silent_leak() {
 
     // (2) No monomorph template is synthesized — partial coverage still
     // skips synthesis; this step changes only whether the skip is reported.
-    assert!(
-        !compiled
-            .templates
-            .iter()
-            .any(|t| t.name.starts_with("Widget$")),
-        "un-seedable partial coverage must NOT synthesize a 'Widget$...' \
-         monomorph; got templates: {:?}",
-        compiled
-            .templates
-            .iter()
-            .map(|t| &t.name)
-            .collect::<Vec<_>>()
-    );
+    assert_no_monomorph(&compiled, "Widget", "un-seedable partial coverage");
 
     // (3) Outer's sub 'w' still references the generic 'Widget' template.
     let outer = compiled
@@ -1445,7 +1451,7 @@ fn explicit_applied_type_arg_is_seeded_by_head_only_known_limitation() {
         structure def WidgetAssembly { sub w = Widget<Box<SealA>, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) Accepted: zero Error diagnostics.
     let errors = errors_only(&compiled);
@@ -1493,7 +1499,7 @@ fn explicit_applied_type_arg_is_seeded_by_head_only_known_limitation() {
     );
 
     // (4) Eval-level: a compile-only test cannot see a hydration panic (#6854).
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
     let eval_errors = collect_errors(&result.diagnostics);
     assert!(
         eval_errors.is_empty(),
@@ -1503,58 +1509,40 @@ fn explicit_applied_type_arg_is_seeded_by_head_only_known_limitation() {
 }
 
 /// Rejecting-side pin for the seeding predicate (#7318): a non-`auto:`
-/// type-arg that lowers to a name no template defines — an undefined name, a
-/// declared default naming nothing, or an applied spelling with a non-structure
-/// head (`List<Real>`) — must not be seeded. T stays unbound, so the residual
-/// un-seedable diagnostic fires — naming the offending type-arg and whether it
-/// was written or defaulted, and anchored on the sub-component — and no
-/// monomorph is minted. T is UNBOUNDED on purpose so no bound-check error
-/// masks a silent mint. Diagnosing an unknown name where it is lowered is
-/// #8151's job; this pins only the seeding backstop.
+/// type-arg that lowers to a name no template defines — an explicit undefined
+/// name, or an applied spelling with a non-structure head (`List<Real>`) —
+/// must not be seeded. T stays unbound, so the residual un-seedable diagnostic
+/// fires — naming the offending type-arg, and anchored on the sub-component —
+/// and no monomorph is minted. T is UNBOUNDED on purpose so no bound-check
+/// error masks a silent mint.
 #[test]
 fn explicit_type_arg_naming_no_structure_is_not_seeded_and_is_diagnosed() {
-    let prelude = "trait Gasket {}\n\
-                   structure def GasketA : Gasket { param g : Real = 1.0 }";
+    let prelude = GASKET_PRELUDE;
     let widget = "structure def Widget<T, U: Gasket> { param slot_t : T  param slot_u : U }";
-    let widget_defaulting_t = "structure def Widget<U: Gasket, T = Nonexistent> \
-                               { param slot_u : U  param slot_t : T }";
 
     // The head-only `'List` needle holds before and after #7839 starts
     // preserving the nested `<Real>`.
-    for (label, widget_def, use_site, offender) in [
+    for (label, use_site, offender) in [
         (
             "explicit undefined name",
-            widget,
             "Widget<Nonexistent, auto: Gasket>()",
             "explicit type-argument 'Nonexistent'",
         ),
         (
-            "declared-default undefined name",
-            widget_defaulting_t,
-            "Widget<auto: Gasket>()",
-            "declared default 'Nonexistent'",
-        ),
-        (
             "applied spelling, non-structure head",
-            widget,
             "Widget<List<Real>, auto: Gasket>()",
             "explicit type-argument 'List",
         ),
     ] {
-        let source = format!(
-            "{prelude}\n{widget_def}\nstructure def WidgetAssembly {{ sub w = {use_site} }}"
-        );
-        let compiled = compile_source_with_stdlib(&source);
+        let source =
+            format!("{prelude}\n{widget}\nstructure def WidgetAssembly {{ sub w = {use_site} }}");
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
 
         // (1) No monomorph is minted for the unresolvable name.
-        assert!(
-            !compiled
-                .templates
-                .iter()
-                .any(|t| t.name.starts_with("Widget$")),
-            "[{label}] an unresolvable type-arg must NOT synthesize a 'Widget$...' \
-             monomorph; got templates: {:?}",
-            template_names(&compiled)
+        assert_no_monomorph(
+            &compiled,
+            "Widget",
+            &format!("[{label}] an unresolvable type-arg"),
         );
 
         // (2) Exactly one Error, naming the unbound type parameter, the target,
@@ -1592,6 +1580,125 @@ fn explicit_type_arg_naming_no_structure_is_not_seeded_and_is_diagnosed() {
     }
 }
 
+/// A default naming nothing is one coded error at the default and lowers to
+/// the `Type::Error` poison; the seeding backstop does not report the poison
+/// again (anti-cascade; defect review:5994:2a507c1e7ec0).
+#[test]
+fn declared_default_naming_nothing_is_reported_once_at_the_default() {
+    let prelude = GASKET_PRELUDE;
+    let widget_defaulting_t = "structure def Widget<U: Gasket, T = Nonexistent> \
+                               { param slot_u : U  param slot_t : T }";
+    let source = format!(
+        "{prelude}\n{widget_defaulting_t}\n\
+         structure def WidgetAssembly {{ sub w = Widget<auto: Gasket>() }}"
+    );
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
+
+    // (1) No monomorph is minted for the poisoned default.
+    assert_no_monomorph(&compiled, "Widget", "a poisoned default");
+
+    // (2) Exactly one Error: the coded one at the default.
+    let errors = errors_only(&compiled);
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one error diagnostic (at the default), got: {:?}",
+        compiled.diagnostics
+    );
+    assert_eq!(
+        errors[0].code,
+        Some(DiagnosticCode::UnresolvedType),
+        "the one error must be coded UnresolvedType, got: {:?}",
+        errors[0]
+    );
+    for needle in ["default of type parameter 'T'", "Nonexistent"] {
+        assert!(
+            errors[0].message.contains(needle),
+            "the error at the default must contain {needle:?}, got: {:?}",
+            errors[0].message
+        );
+    }
+
+    // (3) No diagnostic of any severity prints the poison.
+    let poison_leaks: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("<error>"))
+        .collect();
+    assert!(
+        poison_leaks.is_empty(),
+        "no diagnostic may describe the '<error>' poison, got: {poison_leaks:?}"
+    );
+
+    // (4) 'w' still references the generic 'Widget' template.
+    let sub_w = sub_component(&compiled, "WidgetAssembly", "w");
+    assert_eq!(
+        sub_w.structure_name, "Widget",
+        "sub 'w' must still reference the generic 'Widget' template, got: {:?}",
+        sub_w.structure_name
+    );
+}
+
+/// The backstop still reports an unseedable explicit argument beside a
+/// poisoned default, but names only the positions no earlier diagnostic covered.
+#[test]
+fn poisoned_default_beside_an_unseedable_type_arg_is_left_out_of_the_backstop() {
+    let prelude = GASKET_PRELUDE;
+    let widget = "structure def Widget<V, U: Gasket, T = Nonexistent> \
+                  { param slot_v : V  param slot_u : U  param slot_t : T }";
+    let source = format!(
+        "{prelude}\n{widget}\n\
+         structure def WidgetAssembly {{ sub w = Widget<List<Real>, auto: Gasket>() }}"
+    );
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
+
+    // (1) No monomorph is minted.
+    assert_no_monomorph(&compiled, "Widget", "an unseedable type-arg");
+
+    // (2) One error at the default, and exactly one other error.
+    let (at_default, errors): (Vec<_>, Vec<_>) =
+        errors_only(&compiled).into_iter().partition(|d| {
+            d.code == Some(DiagnosticCode::UnresolvedType)
+                && d.message.contains("default of type parameter 'T'")
+        });
+    assert_eq!(
+        at_default.len(),
+        1,
+        "expected exactly one error at T's default, got: {:?}",
+        compiled.diagnostics
+    );
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one error besides the one at the default, got: {:?}",
+        compiled.diagnostics
+    );
+
+    // (3) That error names V and its explicit argument, and leaves T out.
+    let message = &errors[0].message;
+    for needle in ["\"V\"", "'Widget'", "'w'", "explicit type-argument 'List"] {
+        assert!(
+            message.contains(needle),
+            "the backstop error must contain {needle}, got: {message:?}"
+        );
+    }
+    for absent in ["\"T\"", "<error>"] {
+        assert!(
+            !message.contains(absent),
+            "the backstop error must not contain {absent}, got: {message:?}"
+        );
+    }
+
+    // (4) It is anchored on sub 'w' alone.
+    let sub_w = sub_component(&compiled, "WidgetAssembly", "w");
+    let anchors: Vec<_> = errors[0].labels.iter().map(|l| l.span).collect();
+    assert_eq!(
+        anchors,
+        [sub_w.span],
+        "the backstop error must carry exactly one label, anchored on sub 'w'"
+    );
+}
+
 /// The seeding predicate judges a type-arg by the same template registry the
 /// resolver draws `auto:` candidates from, and that registry holds every local
 /// entity — an `occurrence def` included. So a local occurrence the resolver
@@ -1611,7 +1718,7 @@ fn explicit_type_arg_naming_local_occurrence_seeds_like_a_resolved_candidate() {
     let monomorph_of = |use_site: &str| {
         let source =
             format!("{definitions}\nstructure def WidgetAssembly {{ sub w = {use_site} }}");
-        let compiled = compile_source_with_stdlib(&source);
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
         let errors = errors_only(&compiled);
         assert!(
             errors.is_empty(),
@@ -1651,7 +1758,7 @@ fn undefined_type_arg_beside_a_failing_auto_clause_is_not_reported_known_limitat
         structure def WidgetAssembly { sub w = Widget<Nonexistent, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&compiled);
     assert_eq!(
@@ -1666,15 +1773,7 @@ fn undefined_type_arg_beside_a_failing_auto_clause_is_not_reported_known_limitat
         "the one error must be the resolver's, got: {:?}",
         errors[0]
     );
-    assert!(
-        !compiled
-            .templates
-            .iter()
-            .any(|t| t.name.starts_with("Widget$")),
-        "a failing `auto:` clause must NOT synthesize a 'Widget$...' monomorph; \
-         got templates: {:?}",
-        template_names(&compiled)
-    );
+    assert_no_monomorph(&compiled, "Widget", "a failing `auto:` clause");
     assert_eq!(
         sub_component(&compiled, "WidgetAssembly", "w").structure_name,
         "Widget",
@@ -1783,7 +1882,7 @@ fn omitted_defaulted_type_arg_seeds_from_default_and_synthesizes_monomorph() {
         structure def WidgetAssembly { sub w = Widget<auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) No errors at all — this program was valid before #6854 and must stay valid.
     let errors: Vec<_> = compiled
@@ -1862,7 +1961,7 @@ fn omitted_defaulted_type_arg_seeds_from_default_and_synthesizes_monomorph() {
 
     // (4) Eval-level: the program hydrates cleanly (no Type::TypeParam reaches
     // `assert_value_cell_types_representable`).
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
     let eval_errors: Vec<_> = result
         .diagnostics
         .iter()

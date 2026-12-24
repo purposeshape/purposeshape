@@ -23,16 +23,16 @@
 
 use std::sync::Arc;
 
-use reify_core::PathStep;
+use reify_core::{PathName, PathStep};
 use reify_eval_core::{Cx, Ref, Step};
 
-use crate::affect::{ProblemRelation, Reach};
+use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
-use crate::constraint_name::{GuardName, UnknownName};
+use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
 use crate::core_seam::{self, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
-use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown};
+use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -74,7 +74,7 @@ impl ReadFailed {
     }
 
     /// The ref of what failed.
-    // G-allow: a solve's body turns it into its answer in its own core_seam (reify-eval-solve, #11840)
+    // G-allow: a solve's body turns it into its answer in its own core_seam (reify-eval-solve)
     pub fn at(&self) -> &Ref {
         &self.at
     }
@@ -84,7 +84,7 @@ impl ReadFailed {
     /// argument's cell, or a guard's. None where no typed step names it,
     /// the instance's own problem or a name read at its writer; the body
     /// then answers the core's blocked-by at [`ReadFailed::at`].
-    // G-allow: a solve's body answers "blocked" with it (reify-eval-solve, #11840)
+    // G-allow: a solve's body answers "blocked" with it (reify-eval-solve)
     pub fn blocked(&self) -> Option<SolveFailure> {
         self.below.clone().map(|by| SolveFailure::Blocked { by })
     }
@@ -96,7 +96,7 @@ pub struct OwnProblem(Arc<Problem>);
 
 impl OwnProblem {
     /// Its unknowns, in its problem's order.
-    // G-allow: a solve's body reads its unknowns through it (reify-eval-solve, #11840)
+    // G-allow: a solve's body reads its unknowns through it (reify-eval-solve)
     pub fn unknowns(&self) -> impl Iterator<Item = OwnUnknown<'_>> {
         let relation = &self.0.relation;
         self.0
@@ -105,18 +105,125 @@ impl OwnProblem {
             .map(move |unknown| OwnUnknown { unknown, relation })
     }
 
+    /// Its unknown named `name`; none where it has no unknown of that name.
+    // G-allow: a solve's body finds each unknown of its group and parts by name through it (reify-eval-solve)
+    pub fn own(&self, name: &UnknownName) -> Option<OwnUnknown<'_>> {
+        self.unknowns().find(|own| own.name() == *name)
+    }
+
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node of reify-eval-solve reads its groups from it, acceptance reads it (ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    // G-allow: the planning node of reify-eval-solve reads its groups from it and its solve body a part's links and objectives; a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
+    }
+
+    /// The inputs given to the group of `unknowns` (decision D6;
+    /// specification Part 5 point 11, per group): each input of the
+    /// relation that reaches a constraint, or an instance below, that an
+    /// unknown of the group reaches; and each name of the braces' writer
+    /// that a braces constraint counting for no unknown of the problem
+    /// reads, since whether an unknown reaches that name through the
+    /// writer's cells is the writer's, which the problem cannot tell, and
+    /// where the source cannot tell, it counts (specification 1,
+    /// "Counts"); in the relation's order.
+    pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
+        let reaches: Vec<&Reach> = unknowns
+            .iter()
+            .filter_map(|unknown| self.0.relation.of_unknown(unknown))
+            .collect();
+        let shares = |reach: &Reach| {
+            reaches.iter().any(|group| {
+                reach
+                    .constraints
+                    .iter()
+                    .any(|constraint| group.constraints.contains(constraint))
+                    || reach.below.iter().any(|below| {
+                        group
+                            .below
+                            .iter()
+                            .any(|reached| reached.steps == below.steps)
+                    })
+            })
+        };
+        let counted_by_none = |constraint: &ConstraintName| {
+            !self
+                .0
+                .relation
+                .unknowns
+                .iter()
+                .any(|unknown| unknown.reach.constraints.contains(constraint))
+        };
+        let read_by_a_constraint_of_no_unknown = |given: &&InputAffects| {
+            matches!(given.input, Input::Writer(_))
+                && given.reach.constraints.iter().any(counted_by_none)
+        };
+        self.0
+            .relation
+            .inputs
+            .iter()
+            .filter(|given| shares(&given.reach) || read_by_a_constraint_of_no_unknown(given))
+            .map(|given| given.input.clone())
+            .collect()
+    }
+
+    /// The links of the group of `unknowns` read before its first trial
+    /// (specification 1, "Link"): each of the problem's own constraints
+    /// listed under guards that counts for an unknown of the group and
+    /// whose guards no unknown of the group can affect, as far as the
+    /// second output records. A link whose guards an unknown of the group
+    /// can affect, or whose guards' sources are not recorded, ties, and is
+    /// not read.
+    pub(crate) fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
+        let counts = |constraint: &ConstraintName| {
+            unknowns.iter().any(|unknown| {
+                self.0
+                    .relation
+                    .of_unknown(unknown)
+                    .is_some_and(|reach| reach.constraints.contains(constraint))
+            })
+        };
+        self.0
+            .links
+            .iter()
+            .filter(|link| {
+                link.affected_by
+                    .as_ref()
+                    .is_some_and(|affected_by| !affected_by.iter().any(|u| unknowns.contains(u)))
+            })
+            .map(|link| LinkRead {
+                constraint: ConstraintName::below_owner(vec![link.at.clone()]),
+                guards: link.guards.clone(),
+            })
+            .filter(|link| counts(&link.constraint))
+            .collect()
     }
 
     /// The problem itself, as this crate lays it out.
     pub(crate) fn as_problem(&self) -> &Problem {
         &self.0
     }
+}
+
+/// A link of a group read before its first trial: a constraint of the
+/// problem's own, below the owner, and the guard cells it is listed under,
+/// outermost first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkRead {
+    pub(crate) constraint: ConstraintName,
+    pub(crate) guards: Vec<GuardAt>,
+}
+
+/// Whether a link read before the first trial is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkPresence {
+    /// Every guard holds.
+    Present,
+    /// A guard does not hold: the link splits its group into parts.
+    Absent,
+    /// A guard is undefined: the link is taken as present, and ties.
+    Undetermined,
 }
 
 /// One unknown of the body's own problem. Only [`OwnProblem::unknowns`]
@@ -130,13 +237,13 @@ pub struct OwnUnknown<'p> {
 impl<'p> OwnUnknown<'p> {
     /// Its step below its instance, which is also its decision node's step
     /// below the instance's `solves`.
-    // G-allow: a solve's body declares its decision nodes at it (reify-eval-solve, #11840)
+    // G-allow: a solve's body finds each unknown's listed candidates by it (reify-eval-solve)
     pub fn step(&self) -> Step {
         self.unknown.step()
     }
 
     /// Its name below the owner.
-    // G-allow: a solve's body names an unknown in its reasons with it (reify-eval-solve, #11840)
+    // G-allow: a solve's body names an unknown in its reasons with it (reify-eval-solve)
     pub fn name(&self) -> UnknownName {
         self.unknown.name()
     }
@@ -148,9 +255,16 @@ impl<'p> OwnUnknown<'p> {
         self.unknown.placement.as_ref()
     }
 
+    /// What it is solved as, from its declared type: a sub's argument
+    /// `auto` by the parameter that receives it, a placement other.
+    // G-allow: reify-eval-solve's solve body reads it for its answers (a real unknown that differs across the best) and its part-level not-built kinds (which search would derive the candidates)
+    pub fn sort(&self) -> UnknownSort {
+        self.unknown.sort
+    }
+
     /// What it can affect: the constraints that count for it, own and one
     /// level below, and each instance below it reaches.
-    // G-allow: a solve judges a trial by the constraints that count (ε₂ #11840)
+    // G-allow: a part's formulas read the constraints that count for each of its unknowns through it (κ₁ #11846)
     pub fn reach(&self) -> &'p Reach {
         self.relation
             .of_unknown(&self.unknown.name())
@@ -175,7 +289,7 @@ pub enum Presence {
 /// The problem of the body's own instance, read at
 /// `Ref::binding(INSTANCE)/problem`; failed where it failed, or where it
 /// is not there, which a present instance never is.
-// G-allow: a solve's body reads its problem through it (reify-eval-solve, #11840)
+// G-allow: a solve's body reads its problem through it (reify-eval-solve)
 pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
     let at = below_instance([&step_map::problem()]);
     match core_seam::read_each::<Problem>(cx, std::slice::from_ref(&at))
@@ -195,28 +309,33 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 /// them failed. So under a trial of its writer's solve, a solve takes in
 /// what that trial supposes of those names before it opens a view of its
 /// own, and nests inside that view (instance plan 5.6).
-// G-allow: a solve's body reads what it is given through it (reify-eval-solve, #11840)
+// G-allow: the solve seam's read of what a trial is given; its tests read it through the test-only walk probe (solve_probe), and reify-eval-solve reads `given_to`
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
+    let outside = &problem.0.outside;
+    read_given(cx, problem, outside.arguments.iter(), outside.writer.iter()).await
+}
+
+/// Reads, in one request, the cells of `arguments` at the instance, but
+/// those of the problem's own unknowns, and the names `writer` at the
+/// writer. Failed where the first of them failed.
+async fn read_given<'n>(
+    cx: &Cx,
+    problem: &OwnProblem,
+    arguments: impl Iterator<Item = &'n PathName>,
+    writer: impl Iterator<Item = &'n PathName>,
+) -> Result<(), ReadFailed> {
     let unknowns: Vec<Step> = problem
         .0
         .unknowns
         .iter()
         .map(ProblemUnknown::step)
         .collect();
-    let arguments = problem
-        .0
-        .outside
-        .arguments
-        .iter()
+    let arguments = arguments
         .map(step_map::member)
         .filter(|step| !unknowns.contains(step))
         .map(|step| ReadFailed::below(&[step]));
-    let writer = problem
-        .0
-        .outside
-        .writer
-        .iter()
-        .map(|name| ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name))));
+    let writer =
+        writer.map(|name| ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name))));
     let read: Vec<ReadFailed> = arguments.chain(writer).collect();
     let at: Vec<Ref> = read.iter().map(|read| read.at.clone()).collect();
     let fates = core_seam::failures_at(cx, &at).await;
@@ -230,6 +349,62 @@ pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     }
 }
 
+/// Reads, in one request, what the group of `unknowns` is given
+/// (`OwnProblem::inputs_given_to`), as [`given`] reads what the whole
+/// instance is: an argument's cell at the instance, but that of an unknown
+/// of the problem, and a writer's name at the writer. Failed where the
+/// first of them failed.
+// G-allow: reify-eval-solve's before_first_trial reads what a group is given through it
+pub async fn given_to(
+    cx: &Cx,
+    problem: &OwnProblem,
+    unknowns: &[UnknownName],
+) -> Result<(), ReadFailed> {
+    let inputs = problem.inputs_given_to(unknowns);
+    let arguments = inputs.iter().filter_map(|input| match input {
+        Input::Parameter(name) => Some(name),
+        Input::Writer(_) => None,
+    });
+    let writer = inputs.iter().filter_map(|input| match input {
+        Input::Writer(name) => Some(name),
+        Input::Parameter(_) => None,
+    });
+    read_given(cx, problem, arguments, writer).await
+}
+
+/// Whether each link of the group of `unknowns` read before its first
+/// trial (`OwnProblem::links_read_before_trial`) is there: its guards
+/// read outermost first, one per request, as [`presence`] reads an
+/// unknown's, stopping at the first that does not hold or is undefined.
+/// Failed where a guard failed, naming it: that blocks the solve.
+// G-allow: reify-eval-solve's before_first_trial splits a group into parts by it
+pub async fn link_presence(
+    cx: &Cx,
+    problem: &OwnProblem,
+    unknowns: &[UnknownName],
+) -> Result<Vec<(ConstraintName, LinkPresence)>, ReadFailed> {
+    let mut read = Vec::new();
+    for link in problem.links_read_before_trial(unknowns) {
+        let mut presence = LinkPresence::Present;
+        for guard in &link.guards {
+            match holds(cx, guard).await {
+                Held::Holds => {}
+                Held::DoesNotHold => {
+                    presence = LinkPresence::Absent;
+                    break;
+                }
+                Held::Other(Presence::Failed(failed)) => return Err(failed),
+                Held::Other(_) => {
+                    presence = LinkPresence::Undetermined;
+                    break;
+                }
+            }
+        }
+        read.push((link.constraint, presence));
+    }
+    Ok(read)
+}
+
 /// Whether `unknown` is the body's own: its guards read outermost first,
 /// one per request, stopping at the first that does not hold, then the
 /// guard it is given under, where it is one.
@@ -238,7 +413,7 @@ pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
 ///
 /// As [`guards::test_reading`] says, on a guard cell that is absent or of
 /// the wrong type, which no problem lists.
-// G-allow: a solve's body reads its unknowns' presence through it (reify-eval-solve, #11840)
+// G-allow: a solve's body reads its unknowns' presence through it (reify-eval-solve)
 pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
     for guard in &unknown.unknown.guards {
         match holds(cx, guard).await {
@@ -289,15 +464,21 @@ pub(crate) fn below_instance<'a>(steps: impl IntoIterator<Item = &'a Step>) -> R
 #[cfg(test)]
 mod tests {
     use reify_core::{PathName, PathStep};
-    use reify_eval_core::Ref;
+    use reify_eval_core::{Ref, Step};
 
     use std::sync::Arc;
 
+    use reify_eval_source::DefinitionList;
+
     use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use crate::affect::Input;
+    use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
+    use crate::given_arguments::GivenArguments;
+    use crate::problem::UnknownSort;
     use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
-    use crate::test_support::{compiled, in_entry, member_step};
+    use crate::test_support::{compiled, in_entry, member_step, written_by};
 
     /// A given argument's cell and a guard's are named by their typed steps
     /// below the instance, so a body of the solve crate can answer
@@ -366,5 +547,206 @@ mod tests {
             })
             .collect();
         assert_eq!(forms, [Some((false, vec!["seed"])), None]);
+    }
+
+    /// A body reads the sort of each of its unknowns from its declared type
+    /// (a sub's argument `auto` from the parameter that receives it): a
+    /// scalar of any dimension is real, an integer, a boolean or an
+    /// enumeration discrete, anything else other. It says which search
+    /// derives a part's candidates, and whether a tie is the default's.
+    #[test]
+    fn an_own_unknown_says_its_sort() {
+        let definitions = compiled(
+            "enum Mode { Fast, Slow }\n\
+             structure def Child { param len : Length = 1mm }\n\
+             structure def S { param a : Length = auto  let r : Real = auto  param n : Int = \
+             auto  param b : Bool = auto  param m : Mode = auto  param s : String = auto  sub \
+             c : Child { len = auto } }\n",
+        );
+        let s = in_entry("S");
+        let table = &definitions.get(&s).expect("S is defined").members;
+        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let names = ["a", "r", "n", "b", "m", "s"].map(member_step);
+        let sorts: Vec<(Step, UnknownSort)> = own
+            .unknowns()
+            .map(|unknown| (unknown.step(), unknown.sort()))
+            .collect();
+        let steps: Vec<&Step> = sorts.iter().map(|(step, _)| step).collect();
+        assert_eq!(
+            steps[..6],
+            names.iter().collect::<Vec<_>>()[..],
+            "{sorts:?}"
+        );
+        let sorts: Vec<UnknownSort> = sorts.into_iter().map(|(_, sort)| sort).collect();
+        assert_eq!(
+            sorts,
+            [
+                UnknownSort::Real,
+                UnknownSort::Real,
+                UnknownSort::Discrete,
+                UnknownSort::Discrete,
+                UnknownSort::Discrete,
+                UnknownSort::Other,
+                // `c`'s `len = auto`, received by a `Length` parameter.
+                UnknownSort::Real,
+            ]
+        );
+    }
+
+    /// A constructor call's `auto` is sorted by the declared type of the
+    /// parameter it fills, as a sub's argument `auto` is: `t : Length`
+    /// real, `n : Int` discrete.
+    #[test]
+    fn a_constructor_auto_s_sort_is_the_type_of_the_parameter_it_fills() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length   param n : Int }\n\
+             structure def S { let d = Plate(t: auto, n: auto) }\n",
+        );
+        let s = in_entry("S");
+        let table = &definitions.get(&s).expect("S is defined").members;
+        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let sorts: Vec<UnknownSort> = own.unknowns().map(|unknown| unknown.sort()).collect();
+        assert_eq!(sorts, [UnknownSort::Real, UnknownSort::Discrete]);
+    }
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    /// The problem of the instance of `definition` the sub `sub` of
+    /// `declarer` declares, with what `declarer` writes for it.
+    fn written_problem(
+        definitions: &DefinitionList,
+        definition: &str,
+        declarer: &str,
+        sub: &str,
+    ) -> OwnProblem {
+        let table = &definitions
+            .get(&in_entry(definition))
+            .unwrap_or_else(|| panic!("{definition} is defined"))
+            .members;
+        let (arguments, braces) = written_by(definitions, declarer, sub);
+        let problem = problem_of(
+            &in_entry(definition),
+            table,
+            Some(GivenArguments::Written(&arguments)),
+            braces.as_ref(),
+        )
+        .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
+        OwnProblem(Arc::new(problem))
+    }
+
+    /// The problem of a root of `definition`, written in `source`.
+    fn root_problem(source: &str, definition: &str) -> OwnProblem {
+        let definitions = compiled(source);
+        let table = &definitions
+            .get(&in_entry(definition))
+            .unwrap_or_else(|| panic!("{definition} is defined"))
+            .members;
+        let problem = problem_of(&in_entry(definition), table, None, None)
+            .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
+        OwnProblem(Arc::new(problem))
+    }
+
+    /// The name of the unknown of `problem` at the member `member`.
+    fn unknown_named(problem: &OwnProblem, member: &str) -> UnknownName {
+        problem
+            .unknowns()
+            .find(|unknown| unknown.step() == member_step(member))
+            .unwrap_or_else(|| panic!("{member} is an unknown"))
+            .name()
+    }
+
+    /// What a group is given is only what its own constraints read
+    /// (decision D6; specification Part 5 point 11, per group): an argument
+    /// only another group's constraint reads is not given to it, and a
+    /// name of the braces' writer that a braces constraint counting for
+    /// the group reads is.
+    #[test]
+    fn a_group_is_given_only_what_its_constraints_read() {
+        let definitions = compiled(
+            "structure def Plate { param note : Length = 0mm   let x : Length = auto   \
+             constraint x == 3mm   let y : Length = auto   constraint y >= note   \
+             constraint y <= 9mm }\n\
+             structure def Asm { param s : Length = 4mm   sub p : Plate { note = 2mm   \
+             constraint y >= self.s } }\n",
+        );
+        let own = written_problem(&definitions, "Plate", "Asm", "p");
+        let x = [unknown_named(&own, "x")];
+        let y = [unknown_named(&own, "y")];
+        assert_eq!(own.inputs_given_to(&x), Vec::<Input>::new());
+        assert_eq!(
+            own.inputs_given_to(&y),
+            [Input::Parameter(name("note")), Input::Writer(name("s"))]
+        );
+    }
+
+    /// A name of the braces' writer that a braces constraint counting for
+    /// no unknown of the problem reads is given to every group: whether an
+    /// unknown reaches it through the writer's own cells is the writer's,
+    /// which the problem cannot tell, and where the source cannot tell, it
+    /// counts (specification 1, "Counts"; solve-braces/writer-flange-read-
+    /// by-braces-constraint-is-cycle).
+    #[test]
+    fn a_writer_name_a_braces_constraint_of_no_unknown_reads_is_given_to_every_group() {
+        let definitions = compiled(
+            "structure def Flange { param d : Length   constraint d >= 5mm }\n\
+             structure def Motor { param shaft_d : Length = auto   constraint shaft_d >= 4mm   \
+             constraint shaft_d <= 4mm   param mount : Flange   let w : Length = auto   \
+             constraint w == 1mm }\n\
+             structure def Rig { let f = Flange(d: self.m.shaft_d)   \
+             sub m : Motor { mount = f   constraint f.d >= 5mm } }\n",
+        );
+        let own = written_problem(&definitions, "Motor", "Rig", "m");
+        for member in ["shaft_d", "w"] {
+            let group = [unknown_named(&own, member)];
+            assert!(
+                own.inputs_given_to(&group)
+                    .contains(&Input::Writer(name("f"))),
+                "{member}'s group is given `f`"
+            );
+        }
+    }
+
+    /// A link whose guard no unknown of the group can affect is read
+    /// before the first trial, so an absent one splits the group into
+    /// parts; one an unknown of the group can affect ties, and is not
+    /// (specification 1, "Link"; solve-nesting/absent-link-splits-unknowns-
+    /// into-parts).
+    #[test]
+    fn a_link_no_unknown_of_the_group_can_affect_is_read_before_the_first_trial() {
+        let model = |guard: &str| {
+            format!(
+                "structure def S {{ param link : Bool = false   let a : Length = auto   let b \
+                 : Length = auto   constraint a >= 5mm   constraint a <= 3mm   constraint b == \
+                 7mm   constraint a + b <= 100mm where {guard} }}\n"
+            )
+        };
+        let own = root_problem(&model("link"), "S");
+        let group = [unknown_named(&own, "a"), unknown_named(&own, "b")];
+        let read: Vec<(ConstraintName, Vec<GuardName>)> = own
+            .links_read_before_trial(&group)
+            .iter()
+            .map(|link| {
+                let guards = link
+                    .guards
+                    .iter()
+                    .map(|guard| GuardName::below_owner(guard.steps.clone()))
+                    .collect();
+                (link.constraint.clone(), guards)
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [(
+                ConstraintName::below_owner(vec![step_map::constraint(3)]),
+                vec![GuardName::below_owner(vec![step_map::guard(0)])],
+            )]
+        );
+        let tied = root_problem(&model("b > 10mm"), "S");
+        let group = [unknown_named(&tied, "a"), unknown_named(&tied, "b")];
+        assert!(tied.links_read_before_trial(&group).is_empty());
     }
 }

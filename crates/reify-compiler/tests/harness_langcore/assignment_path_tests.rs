@@ -3,7 +3,7 @@
 //! are written: docs/prds/solve-on-the-core.md leaf ψ₂ (#12082), decision D17.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// The leaf's committed target surface.
 const FIXTURE: &str = include_str!("../../../../tests/prd-gate/fixtures/claim_by_path_surface.ri");
@@ -42,7 +42,7 @@ fn assert_refuses(refusal: &Diagnostic, source: &str, path: &str) {
 
 #[test]
 fn the_fixture_refuses_each_path() {
-    let module = compile_source_with_stdlib(FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(FIXTURE);
     let refusals = refusals(&module);
     assert_eq!(refusals.len(), 2, "{:?}", module.diagnostics);
     assert_refuses(refusals[0], FIXTURE, "leaf.t");
@@ -106,7 +106,7 @@ structure def Mid { sub leaf : Leaf }
         ),
     ] {
         let source = format!("{PREAMBLE}{body}\n");
-        let module = compile_source_with_stdlib(&source);
+        let module = bootstrap_compile_source_with_stdlib(&source);
         let refusals = refusals(&module);
         assert_eq!(refusals.len(), 1, "{label}: {:?}", module.diagnostics);
         assert_refuses(refusals[0], &source, path);
@@ -115,7 +115,7 @@ structure def Mid { sub leaf : Leaf }
 
 #[test]
 fn a_one_name_assignment_is_not_refused() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure def Leaf { param t : Length = 3mm }
 structure def S { sub m : Leaf { t = 4mm } }
 ",

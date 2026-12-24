@@ -2,8 +2,8 @@
 //! `parse_length` / `parse_length_r`, evaluated via the CLI-eval path.
 //!
 //! Mirrors `crates/reify-eval/tests/generic_enum_erasure_e2e.rs`'s manual
-//! pipeline (`parse_and_compile_with_stdlib` + a fresh `Engine`) rather than
-//! `reify_test_support::eval_source`, since there is no `eval_source_with_stdlib`
+//! pipeline (`bootstrap_parse_and_compile_with_stdlib` + a fresh `Engine`) rather than
+//! `reify_test_support::bootstrap_eval_source`, since there is no `eval_source_with_stdlib`
 //! helper and the PRELUDE `Result<T,E>` (dependency task #4035) must be in
 //! scope for `parse_length_r`'s `Ok`/`Err` construction to resolve.
 //!
@@ -13,7 +13,7 @@
 
 use reify_ir::Value;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::{cell_value, mm, parse_and_compile_with_stdlib};
+use reify_test_support::{cell_value, mm, bootstrap_parse_and_compile_with_stdlib};
 
 const SOURCE: &str = r#"
     structure S {
@@ -25,7 +25,7 @@ const SOURCE: &str = r#"
 "#;
 
 fn eval_source_with_stdlib(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
     engine.eval(&compiled)
 }

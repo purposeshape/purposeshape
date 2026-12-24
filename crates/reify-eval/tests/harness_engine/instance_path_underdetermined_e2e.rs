@@ -51,7 +51,7 @@
 
 use reify_core::ValueCellId;
 use reify_eval::{Engine, EvalResult};
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib};
 
 // Shared with the sibling `let_tracing_transitive_e2e` module — same test
 // binary, same three helpers (review suggestion 5). `SOLVER_TOL` deliberately
@@ -273,7 +273,7 @@ fn let_indirected_instance_path_autos_emit_no_underdetermined_warning() {
 /// compile-error guard: each pins a DIAGNOSTIC COUNT, so a compile error would
 /// silently change what is being counted rather than fail.
 fn eval_through_reify_check(src: &str, what: &str) -> EvalResult {
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

@@ -7,13 +7,13 @@
 //!   - `E_FN_TYPE_ARG_CONFLICT` (step-9/10) and `E_FN_TYPE_ARG_UNRESOLVED`
 //!     (step-11/12) diagnostics.
 //!
-//! Uses `reify_test_support::compile_source` (resolves `5mm`/`Length`/`List`
+//! Uses `reify_test_support::bootstrap_compile_source` (resolves `5mm`/`Length`/`List`
 //! with no stdlib) + `reify_expr` eval (INV-2 type erasure). Call-site type is
 //! read via `reify_test_support::get_let_expr`.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
 use reify_test_support::{
-    assert_error_code_present, cell_value, compile_source, errors_only, eval_source, get_let_expr,
+    assert_error_code_present, cell_value, bootstrap_compile_source, errors_only, bootstrap_eval_source, get_let_expr,
     get_value_cell_in,
 };
 
@@ -27,15 +27,15 @@ use reify_test_support::{
 /// so the call resolves to `NoMatch` → poison literal.
 #[test]
 fn generic_id_call_resolves_and_evaluates() {
-    let module = compile_source("fn id<T>(x: T) -> T { x } structure S { let v = id(5mm) }");
+    let module = bootstrap_compile_source("fn id<T>(x: T) -> T { x } structure S { let v = id(5mm) }");
 
     let v_expr = get_let_expr(&module, "v");
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "id");
+            assert_eq!(function_name.name(), "id");
             assert_eq!(args.len(), 1);
         }
         other => panic!("expected UserFunctionCall for id(5mm), got {other:?}"),
@@ -66,7 +66,7 @@ fn generic_id_call_resolves_and_evaluates() {
 /// verbatim, so `result_type` is `TypeParam("T")` (unsubstituted).
 #[test]
 fn generic_id_call_substitutes_return_type() {
-    let module = compile_source("fn id<T>(x: T) -> T { x } structure S { let v = id(5mm) }");
+    let module = bootstrap_compile_source("fn id<T>(x: T) -> T { x } structure S { let v = id(5mm) }");
 
     let errors: Vec<_> = module
         .diagnostics
@@ -96,7 +96,7 @@ fn generic_id_call_substitutes_return_type() {
 #[test]
 fn generic_single_call_substitutes_to_list_and_evals() {
     let module =
-        compile_source("fn single<T>(x: T) -> List<T> { [x] } structure S { let v = single(5mm) }");
+        bootstrap_compile_source("fn single<T>(x: T) -> List<T> { [x] } structure S { let v = single(5mm) }");
 
     let errors: Vec<_> = module
         .diagnostics
@@ -140,7 +140,7 @@ fn generic_single_call_substitutes_to_list_and_evals() {
 /// (C not yet substituted to Real).
 #[test]
 fn generic_constant_field_call_substitutes_codomain_tolerates_unbound_domain() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn constant_field<D, C>(value: C) -> Field<D, C> { value } \
          structure S { let v = constant_field(42.5) }",
     );
@@ -181,7 +181,7 @@ fn generic_constant_field_call_substitutes_codomain_tolerates_unbound_domain() {
 #[test]
 fn generic_pair_call_conflicting_args_emits_conflict_diagnostic() {
     let module =
-        compile_source("fn pair<T>(a: T, b: T) -> T { a } structure S { let v = pair(1, 1.5) }");
+        bootstrap_compile_source("fn pair<T>(a: T, b: T) -> T { a } structure S { let v = pair(1, 1.5) }");
 
     let conflict_diag = module
         .diagnostics
@@ -211,7 +211,7 @@ fn generic_pair_call_conflicting_args_emits_conflict_diagnostic() {
 /// bare-unbound result type.
 #[test]
 fn generic_make_call_bare_unbound_emits_unresolved_diagnostic() {
-    let module = compile_source("fn make<T>() -> T { 0 } structure S { let v = make() }");
+    let module = bootstrap_compile_source("fn make<T>() -> T { 0 } structure S { let v = make() }");
 
     let unresolved_diag = module
         .diagnostics
@@ -232,7 +232,7 @@ fn generic_make_call_bare_unbound_emits_unresolved_diagnostic() {
 /// Must stay green after step-12 (the bare-only rule must not over-trigger).
 #[test]
 fn generic_constant_field_nested_unbound_does_not_emit_unresolved() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn constant_field<D, C>(value: C) -> Field<D, C> { value } \
          structure S { let v = constant_field(42.5) }",
     );
@@ -266,7 +266,7 @@ fn generic_constant_field_nested_unbound_does_not_emit_unresolved() {
 /// steps 2/4/6; (c) verifies eval. Note: (c) unbound case drives step-8 RED.
 #[test]
 fn dim_param_scale_q_resolves_at_two_dimensions() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn scale_q<Q: Dimension>(x: Scalar<Q>, k: Real) -> Scalar<Q> { x * k } \
          structure S { let a = scale_q(10mm, 3.0)  let b = scale_q(5kg, 2.0) }",
     );
@@ -332,7 +332,7 @@ fn dim_param_scale_q_resolves_at_two_dimensions() {
 /// RED until step-8: before D8 inference fires, no conflict is detected.
 #[test]
 fn dim_param_conflict_different_dimensions_emits_conflict_diagnostic() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn need_same<Q: Dimension>(a: Scalar<Q>, b: Scalar<Q>) -> Scalar<Q> { a } \
          structure S { let c = need_same(10mm, 5kg) }",
     );
@@ -356,7 +356,7 @@ fn dim_param_conflict_different_dimensions_emits_conflict_diagnostic() {
 /// RED until step-8: the bare-unbound guard only catches TypeParam, not ScalarParam.
 #[test]
 fn dim_param_unbound_bare_result_emits_unresolved_diagnostic() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn mk<Q: Dimension>(k: Real) -> Scalar<Q> { k } \
          structure S { let d = mk(3.0) }",
     );
@@ -380,7 +380,7 @@ fn dim_param_unbound_bare_result_emits_unresolved_diagnostic() {
 /// cell both carry `Scalar<LENGTH>`, never the raw `TypeParam("T")`.
 #[test]
 fn generic_default_padded_call_substitutes_return_type() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn keep<T>(x: T, k: Real = 2.0) -> T { x } structure S { let v = keep(5mm) }",
     );
 
@@ -393,10 +393,10 @@ fn generic_default_padded_call_substitutes_return_type() {
     let v_expr = get_let_expr(&module, "v");
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "keep");
+            assert_eq!(function_name.name(), "keep");
             assert_eq!(args.len(), 2, "default-padding must supply `k`");
         }
         other => panic!("expected UserFunctionCall for keep(5mm), got {other:?}"),
@@ -422,7 +422,7 @@ fn generic_default_padded_call_substitutes_return_type() {
 /// yields the argument's value.
 #[test]
 fn generic_default_padded_call_evaluates_without_panic() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         "fn keep<T>(x: T, k: Real = 2.0) -> T { x } \
          structure S { let v = keep(5mm)  constraint v > 1mm }",
     );
@@ -441,7 +441,7 @@ fn generic_default_padded_call_evaluates_without_panic() {
 /// two types emits `FnTypeArgConflict` naming `'T'` and poisons the call.
 #[test]
 fn generic_default_padded_call_conflicting_args_emits_conflict_diagnostic() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn pr<T>(a: T, b: T, k: Real = 2.0) -> T { a } structure S { let v = pr(1, 1.5) }",
     );
 
@@ -472,7 +472,7 @@ fn generic_default_padded_call_conflicting_args_emits_conflict_diagnostic() {
 #[test]
 fn generic_default_padded_call_bare_unbound_emits_unresolved_diagnostic() {
     let module =
-        compile_source("fn mkp<T>(k: Real = 2.0) -> T { k } structure S { let v = mkp() }");
+        bootstrap_compile_source("fn mkp<T>(k: Real = 2.0) -> T { k } structure S { let v = mkp() }");
 
     assert!(
         module
@@ -494,7 +494,7 @@ fn generic_default_padded_call_bare_unbound_emits_unresolved_diagnostic() {
 /// Error diagnostic — the padded counterpart of B5.
 #[test]
 fn generic_default_padded_call_tolerates_nested_unbound_param() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "fn cf<D, C>(value: C, k: Real = 1.0) -> Field<D, C> { value } \
          structure S { let v = cf(42.5) }",
     );
@@ -522,7 +522,7 @@ fn generic_default_padded_call_tolerates_nested_unbound_param() {
 #[test]
 fn generic_default_padded_call_trailing_default_binds_no_type_param() {
     let module =
-        compile_source("fn f<T>(x: T, y: T = 0.0) -> T { x } structure S { let v = f(5mm) }");
+        bootstrap_compile_source("fn f<T>(x: T, y: T = 0.0) -> T { x } structure S { let v = f(5mm) }");
 
     assert_error_code_present(
         &module.diagnostics,
@@ -540,7 +540,7 @@ fn generic_default_padded_call_trailing_default_binds_no_type_param() {
 /// rejected where `mk` is defined (`k: T = 2.0`), reported unresolved and poisoned.
 #[test]
 fn generic_default_padded_call_default_cannot_pin_unbound_type_param() {
-    let module = compile_source("fn mk<T>(k: T = 2.0) -> T { k } structure S { let v = mk() }");
+    let module = bootstrap_compile_source("fn mk<T>(k: T = 2.0) -> T { k } structure S { let v = mk() }");
 
     assert_error_code_present(
         &module.diagnostics,

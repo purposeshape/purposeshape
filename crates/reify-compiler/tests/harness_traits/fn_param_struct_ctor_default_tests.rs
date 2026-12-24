@@ -30,7 +30,7 @@
 use reify_compiler::*;
 use reify_core::Severity;
 use reify_ir::CompiledExprKind;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── test (a): same-module struct-ctor default regression pin ────────────────
 
@@ -60,7 +60,7 @@ structure def App {
     let v = run()
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
 
     // (1) Zero Error diagnostics.
     let errors: Vec<_> = module
@@ -147,11 +147,11 @@ structure def App {
         .expect("App's `v` cell must have a compiled expression");
     match &v_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
             assert_eq!(
-                function_name, "run",
+                function_name.name(), "run",
                 "App's `v` must call `run`; got function_name: {}",
                 function_name
             );
@@ -251,7 +251,7 @@ structure ElasticDefaultsTest {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -348,7 +348,7 @@ structure BucklingDefaultsTest {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -442,7 +442,7 @@ structure ModalDefaultsTest {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -489,7 +489,7 @@ structure NonConformingPaddedCall {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()

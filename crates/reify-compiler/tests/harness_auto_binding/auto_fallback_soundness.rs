@@ -45,7 +45,7 @@ use reify_ir::{
     CompiledExpr, CompiledFunction, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
     ConstraintResult, Satisfaction, Value, ValueMap,
 };
-use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, parse_and_compile};
+use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, bootstrap_parse_and_compile};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -140,7 +140,7 @@ fn depth_bound_infeasible_joint_check_emits_bounded_infeasible_error_generated_f
 
     for param_count in [7usize, 8] {
         let source = build_n_trait_one_candidate_source(param_count);
-        let module = parse_and_compile(&source);
+        let module = bootstrap_parse_and_compile(&source);
         let (template_registry, trait_registry) = build_registries(&module);
 
         let parameterized_template = build_parameterized_template_with_one_constraint("Stack");
@@ -226,7 +226,7 @@ structure def S1B : T1 { param x : Real = 2.0 }
 structure def S2A : T2 { param x : Real = 3.0 }
 structure def S2B : T2 { param x : Real = 4.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let parameterized_template = build_parameterized_template_with_one_constraint("Coupled");
@@ -307,7 +307,7 @@ structure def S2B : T2 { param x : Real = 4.0 }
 fn depth_bound_feasible_joint_check_falls_through_to_warning_with_full_substitution() {
     let param_count = 7usize;
     let source = build_n_trait_one_candidate_source(param_count);
-    let module = parse_and_compile(&source);
+    let module = bootstrap_parse_and_compile(&source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let parameterized_template = build_parameterized_template_with_one_constraint("Stack");
@@ -393,7 +393,7 @@ structure def S1B : T1 { param x : Real = 2.0 }
 structure def S2A : T2 { param x : Real = 3.0 }
 structure def S2B : T2 { param x : Real = 4.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let parameterized_template = build_parameterized_template_with_one_constraint("Coupled");
@@ -544,7 +544,7 @@ fn single_param_phase_b_spy_captures_seeded_value_map_after_hoist_reversion() {
 trait T1 {}
 structure def S1 : T1 { param x : Real = 1.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
     let functions: &[CompiledFunction] = &[];
 
@@ -647,7 +647,7 @@ trait T2 {}
 structure def S1 : T1 { param x : Real = 1.0 }
 structure def S2 : T2 { param y : Real = 2.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
     let functions: &[CompiledFunction] = &[];
 
@@ -762,7 +762,7 @@ fn site1_filter_feasible_candidates_seeded_includes_template_literal_param() {
 trait T1 {}
 structure def S1 : T1 { param x : Real = 1.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
     let functions: &[CompiledFunction] = &[];
 
@@ -837,7 +837,7 @@ trait T2 {}
 structure def S1 : T1 { param x : Real = 1.0 }
 structure def S2 : T2 { param y : Real = 2.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
     let functions: &[CompiledFunction] = &[];
     let checker = MockConstraintChecker::new().with_default(Satisfaction::Indeterminate);
@@ -948,7 +948,7 @@ trait T2 {}
 structure def S1 : T1 { param x : Real = 1.0 }
 structure def S2 : T2 { param y : Real = 2.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
     let functions: &[CompiledFunction] = &[];
 
@@ -1047,7 +1047,7 @@ trait T2 {}
 structure def S1 : T1 { param x : Real = 1.0 }
 structure def S2 : T2 { param y : Real = 2.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
     let functions: &[CompiledFunction] = &[];
 

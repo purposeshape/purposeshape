@@ -98,7 +98,7 @@ fn does_not_name_a_different_param() {
 /// THE LOAD-BEARING ARM. A message containing the param name UNQUOTED must NOT
 /// match. This is the property all four former copies' docstrings argued for
 /// and none of them pinned: a module compiled through
-/// `compile_source_with_stdlib` carries the diagnostics of the probe source AND
+/// `bootstrap_compile_source_with_stdlib` carries the diagnostics of the probe source AND
 /// of the whole stdlib prelude, so a bare `contains(param)` would also catch
 /// any prelude message that merely contains the word — including the substring
 /// hiding inside an ordinary English word ("o(beta)in").

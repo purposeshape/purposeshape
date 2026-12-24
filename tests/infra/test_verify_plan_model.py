@@ -15,6 +15,8 @@ shim and never imports reify_verify. What is out of its reach is here:
 - nextest.nextest_config_path's generate arm, which only the executor reaches,
   and the removal of a generated config when planning fails after it, a real
   failure: a scratch clone whose git-env scrub lib fails;
+- the mesh worker the gate builds for the tests and names to each of them:
+  the generated nextest config's wrapper script, and the prebuild step;
 - bashcall.source_delta over a scratch ~/.cargo/env, and the shell options
   the lib seams run under, over a scratch lib;
 - bashcall.ask's NotCalled for a function that never ran, over a scratch
@@ -37,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import MappingProxyType
@@ -167,6 +170,7 @@ def lint_inputs(env) -> build.PlanInputs:
         infra_suite_active=False,
         git_env_scrub_prefix=None,
         test_region=None,
+        caller_names_mesh_worker=False,
     )
 
 
@@ -642,6 +646,88 @@ class TestNextestConfigPath(unittest.TestCase):
         self.assertEqual(env, before)
         self.assertNotIn("REIFY_NEXTEST_CLI_TEST_THREADS", env)
         self.assertEqual(self.config_files(), set())
+
+    def generate(self, env) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(REPO_ROOT / nextest.GEN_NEXTEST_CONFIG.path)],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def generated_config(self, env) -> dict:
+        """The config gen-nextest-config.sh writes under `env`, parsed as TOML."""
+        run = self.generate(env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        path = Path(run.stdout.rstrip("\n"))
+        self.addCleanup(path.unlink, missing_ok=True)
+        return tomllib.loads(path.read_text())
+
+    def mesh_worker_wrapper(self, config) -> list[str]:
+        """The command of the one wrapper script every test runs under."""
+        self.assertIn("wrapper-scripts", config.get("experimental", []))
+        (entry,) = config["profile"]["default"]["scripts"]
+        self.assertEqual(entry["filter"], "all()")
+        wrappers = config["scripts"]["wrapper"]
+        self.assertEqual(set(wrappers), {entry["run-wrapper"]})
+        return wrappers[entry["run-wrapper"]]["command"]
+
+    def test_the_generated_config_names_the_mesh_worker_to_every_test(self):
+        config = self.generated_config(base_env(TMPDIR=str(self.tmpdir), REIFY_NEXTEST_TEST_THREADS="3"))
+        self.assertEqual(
+            self.mesh_worker_wrapper(config),
+            ["env", f"REIFY_MESH_WORKER={REPO_ROOT}/target/debug/reify-mesh-worker"],
+        )
+        # The copy of .config/nextest.toml and its substitutions are still there.
+        default = config["profile"]["default"]
+        self.assertEqual(default["test-threads"], 3)
+        self.assertIsInstance(config["test-groups"]["occt"]["max-threads"], int)
+        self.assertEqual(default["junit"]["path"], "reify-confirm.xml")
+
+    def test_a_callers_mesh_worker_is_named_verbatim(self):
+        config = self.generated_config(
+            base_env(TMPDIR=str(self.tmpdir), REIFY_MESH_WORKER="/some/worker")
+        )
+        self.assertEqual(self.mesh_worker_wrapper(config), ["env", "REIFY_MESH_WORKER=/some/worker"])
+
+    def test_the_cargo_target_runner_still_runs_inside_the_mesh_worker_wrapper(self):
+        cargo_config = tomllib.loads((REPO_ROOT / ".cargo" / "config.toml").read_text())
+        runner = cargo_config.get("target", {}).get("x86_64-unknown-linux-gnu", {}).get("runner")
+        self.assertTrue(
+            runner,
+            "premise: .cargo/config.toml sets a target runner that puts the native-dep "
+            "loader dirs on the path for the test binaries",
+        )
+        config = self.generated_config(base_env(TMPDIR=str(self.tmpdir)))
+        (entry,) = config["profile"]["default"]["scripts"]
+        wrapper = config["scripts"]["wrapper"][entry["run-wrapper"]]
+        self.assertEqual(
+            wrapper.get("target-runner"),
+            "within-wrapper",
+            "nextest's default for a wrapper is `ignore`, which drops the cargo target "
+            f"runner {runner!r} for every test",
+        )
+
+    def test_a_mesh_worker_path_toml_cannot_hold_is_refused(self):
+        for value in ('/a "quoted"/worker', "/a\\backslash/worker", "/a/new\nline"):
+            with self.subTest(value=value):
+                run = self.generate(base_env(TMPDIR=str(self.tmpdir), REIFY_MESH_WORKER=value))
+                self.assertEqual(run.returncode, 64, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertIn("REIFY_MESH_WORKER", run.stderr)
+                self.assertEqual(self.config_files(), set())
+
+    def test_a_relative_mesh_worker_path_is_refused(self):
+        # nextest runs each test in its package's directory, so a relative
+        # path would name another file there.
+        for value in ("target/debug/reify-mesh-worker", "./reify-mesh-worker", "reify-mesh-worker"):
+            with self.subTest(value=value):
+                run = self.generate(base_env(TMPDIR=str(self.tmpdir), REIFY_MESH_WORKER=value))
+                self.assertEqual(run.returncode, 64, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertIn(f"REIFY_MESH_WORKER={value}", run.stderr)
+                self.assertEqual(self.config_files(), set())
 
 
 class TestPlanInputsScrubPrefix(unittest.TestCase):
@@ -1516,6 +1602,69 @@ class TestCountedSteps(unittest.TestCase):
                 self.assertIs(start.counted_by, CountedBy.VITEST_REPORT if vitest else None)
                 (join,) = [step for step in steps if step.phase is Phase.GUI_NODE_JOIN]
                 self.assertIsNone(join.counted_by)
+
+class TestMeshWorkerPrebuild(unittest.TestCase):
+    """The worker the tests spawn is built, with its faults, before the test region's first pass,
+    unless the caller already names one."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.merge = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
+        cls.region = testregion.resolve(region_inputs(Role.MERGE))
+        if not isinstance(cls.region, testregion.TestRegion):
+            raise AssertionError(f"premise: the merge region resolves: {cls.region}")
+
+    def steps(self, action: Action, **overrides) -> tuple[Step, ...]:
+        families = build.Families.of(action)
+        fields = dict(families=families, test_region=self.region if families.test else None)
+        fields.update(overrides)
+        return build.build_steps(dataclasses.replace(self.merge, **fields))
+
+    @staticmethod
+    def prebuilds(steps) -> list[Step]:
+        return [step for step in steps if step.phase is Phase.MESH_WORKER_PREBUILD]
+
+    def test_a_plan_with_a_test_region_builds_the_mesh_worker_before_its_first_pass(self):
+        steps = self.steps(Action.TEST, caller_names_mesh_worker=False)
+        (prebuild,) = self.prebuilds(steps)
+        self.assertIs(prebuild.kind, StepKind.CARGO)
+        self.assertIsNone(prebuild.counted_by)
+        manifest = "crates/reify-mesh-worker/Cargo.toml"
+        self.assertEqual(
+            prebuild.command,
+            Guarded(
+                "-f",
+                manifest,
+                Cargo(
+                    "build", Packages(("reify-mesh-worker",)), ("--features", "fault-injection"),
+                    self.merge.walls.prebuild, self.merge.cargo_prio, stderr_to_stdout=True,
+                ),
+            ),
+        )
+        self.assertEqual(prebuild.guard_file, manifest)
+        first_pass = next(i for i, step in enumerate(steps) if step.phase.nextest)
+        self.assertLess(steps.index(prebuild), first_pass)
+        # Immediately before the region: its first step follows the prebuild.
+        region_first = testregion.steps(self.region, after_debug_pass=())[0]
+        self.assertEqual(steps[steps.index(prebuild) + 1], region_first)
+
+    def test_a_caller_supplied_mesh_worker_skips_the_prebuild(self):
+        steps = self.steps(Action.TEST, caller_names_mesh_worker=True)
+        self.assertTrue(any(step.phase.nextest for step in steps), "premise: the plan runs a pass")
+        self.assertEqual(self.prebuilds(steps), [])
+
+    def test_a_plan_without_a_test_region_builds_no_mesh_worker(self):
+        for action in (Action.LINT, Action.TYPECHECK):
+            with self.subTest(action=action.value):
+                self.assertEqual(self.prebuilds(self.steps(action, caller_names_mesh_worker=False)), [])
+
+    def test_the_caller_names_the_worker_through_the_planning_env(self):
+        self.assertEqual(build.MESH_WORKER_ENV, "REIFY_MESH_WORKER")
+        for planning, named in (({}, False), ({"REIFY_MESH_WORKER": ""}, False),
+                                ({"REIFY_MESH_WORKER": "/w"}, True)):
+            with self.subTest(planning=planning):
+                self.assertIs(build.caller_names_mesh_worker(planning), named)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

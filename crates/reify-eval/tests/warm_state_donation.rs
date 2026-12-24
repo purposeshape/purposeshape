@@ -39,7 +39,7 @@ use reify_eval::cache::NodeId;
 use reify_eval::warm_pool::WarmStatePool;
 use reify_ir::{OpaqueState, Value};
 use reify_test_support::{
-    bracket_compiled_module, make_simple_engine, parse_and_compile, parse_and_compile_with_stdlib,
+    bracket_compiled_module, make_simple_engine, bootstrap_parse_and_compile, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Build a fresh Engine (no prior eval) backed by the real constraint checker.
@@ -90,7 +90,7 @@ fn edit_source_donates_warm_state_for_removed_value_cell() {
     let mut engine = fresh_engine();
 
     // (1) Eval the canonical bracket — this populates the cache for `volume`.
-    let module_a = parse_and_compile(bracket_with_volume_let());
+    let module_a = bootstrap_parse_and_compile(bracket_with_volume_let());
     engine.eval(&module_a);
 
     let volume_id = ValueCellId::new("Bracket", "volume");
@@ -115,7 +115,7 @@ fn edit_source_donates_warm_state_for_removed_value_cell() {
 
     // (4) edit_source to a module without `volume` — drives `volume` into the
     //     `removed` set of `diff_value_cells`.
-    let module_b = parse_and_compile(bracket_without_volume_let());
+    let module_b = bootstrap_parse_and_compile(bracket_without_volume_let());
     engine
         .edit_source(&module_b)
         .expect("edit_source must succeed after eval");
@@ -152,7 +152,7 @@ fn donation_reuse_remove_then_reappear_seeds_cache_warm_state() {
     let mut engine = fresh_engine();
 
     // (1) Eval module_a (with `volume`).
-    let module_a = parse_and_compile(bracket_with_volume_let());
+    let module_a = bootstrap_parse_and_compile(bracket_with_volume_let());
     engine.eval(&module_a);
 
     let volume_id = ValueCellId::new("Bracket", "volume");
@@ -165,7 +165,7 @@ fn donation_reuse_remove_then_reappear_seeds_cache_warm_state() {
     assert!(donated, "donate_warm_state on cached volume must succeed");
 
     // (3) edit_source #1: drop `volume` (donation fires per step-6).
-    let module_b = parse_and_compile(bracket_without_volume_let());
+    let module_b = bootstrap_parse_and_compile(bracket_without_volume_let());
     engine
         .edit_source(&module_b)
         .expect("first edit_source must succeed");
@@ -177,7 +177,7 @@ fn donation_reuse_remove_then_reappear_seeds_cache_warm_state() {
     );
 
     // (4) edit_source #2: re-add `volume` (same path-based NodeId).
-    let module_c = parse_and_compile(bracket_with_volume_let());
+    let module_c = bootstrap_parse_and_compile(bracket_with_volume_let());
     engine
         .edit_source(&module_c)
         .expect("second edit_source must succeed");
@@ -230,7 +230,7 @@ fn eviction_fallback_evicted_state_seeds_no_warm_state() {
     let mut engine = fresh_engine();
     *engine.warm_pool_mut() = WarmStatePool::new(50);
 
-    let module_a = parse_and_compile(bracket_with_volume_let());
+    let module_a = bootstrap_parse_and_compile(bracket_with_volume_let());
     engine.eval(&module_a);
 
     // Inject 32-byte warm state for `volume` (fits the 50-byte budget).
@@ -241,7 +241,7 @@ fn eviction_fallback_evicted_state_seeds_no_warm_state() {
 
     // edit_source #1: drop `volume`. Donation hook (step-6) fires: the
     // 32-byte state is moved from the cache into the pool.
-    let module_b = parse_and_compile(bracket_without_volume_let());
+    let module_b = bootstrap_parse_and_compile(bracket_without_volume_let());
     engine
         .edit_source(&module_b)
         .expect("first edit_source must succeed");
@@ -273,7 +273,7 @@ fn eviction_fallback_evicted_state_seeds_no_warm_state() {
     //     because the entry was evicted — so `pending_warm_seeds` gets no
     //     entry for `volume`, and the cache entry's `warm_state` slot
     //     remains `None`.
-    let module_c = parse_and_compile(bracket_with_volume_let());
+    let module_c = bootstrap_parse_and_compile(bracket_with_volume_let());
     engine
         .edit_source(&module_c)
         .expect("second edit_source must succeed");
@@ -368,7 +368,7 @@ fn donation_hook_fires_for_realization_removal() {
     //     fixture's other elements (extra params, extra constraints) also
     //     end up in their respective removed sets, but only the
     //     Realization donation matters for this test.
-    let module_b = parse_and_compile(bracket_with_volume_let());
+    let module_b = bootstrap_parse_and_compile(bracket_with_volume_let());
     engine
         .edit_source(&module_b)
         .expect("edit_source must succeed when transitioning fixture → source-text bracket");
@@ -426,7 +426,7 @@ fn pool_state_survives_round_trip_when_cache_cannot_consume() {
     //     simpler driver is to drop, donate, re-add).
     //
     //     First strip the realization with an edit to a source-text bracket.
-    let module_b = parse_and_compile(bracket_with_volume_let());
+    let module_b = bootstrap_parse_and_compile(bracket_with_volume_let());
     engine
         .edit_source(&module_b)
         .expect("edit_source to source-text bracket must succeed");
@@ -533,7 +533,7 @@ fn frequency_bits(val: &Value) -> u64 {
 #[cfg_attr(debug_assertions, ignore = "heavy modal solve; release-only")]
 #[test]
 fn warm_state_seeded_modal_solve_matches_cold_baseline() {
-    let compiled = parse_and_compile_with_stdlib(modal_cantilever_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(modal_cantilever_source());
 
     // ── (A) Cold baseline engine ───────────────────────────────────────────
     // Runs cold (no prior warm state anywhere).  run_compute_dispatch sees

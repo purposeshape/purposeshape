@@ -10,7 +10,7 @@
 
 use reify_compiler::{CompiledConstraint, CompiledFunction, CompiledModule, TopologyTemplate};
 use reify_core::{Diagnostic, Severity};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -51,7 +51,7 @@ structure S {
     constraint MinWall(w: t)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -99,7 +99,7 @@ structure S {
     constraint Coincident(a: x, b: y)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -133,7 +133,7 @@ structure S {
     constraint Plain(a: x, b: y)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -154,7 +154,7 @@ structure S {
 /// where the new arm might have accidentally replaced the old list.
 #[test]
 fn optimized_on_structure_is_accepted() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized("kernel::fast")
 structure S {
@@ -181,7 +181,7 @@ structure S {
 /// validator.
 #[test]
 fn optimized_on_occurrence_is_accepted() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized("kernel::fast")
 occurrence def Outer {
@@ -212,7 +212,7 @@ occurrence def Outer {
 /// path via `validate_annotations(_, "trait", _)` in traits.rs.
 #[test]
 fn optimized_on_unsupported_context_still_warns() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized("x")
 trait T {
@@ -242,7 +242,7 @@ trait T {
 /// Telling a user to add a string that nothing reads is actively harmful.
 #[test]
 fn optimized_missing_target_on_structure_does_not_warn() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized
 structure S {
@@ -269,7 +269,7 @@ structure S {
 /// the missing-target warning — same reasoning as for structures above.
 #[test]
 fn optimized_missing_target_on_occurrence_does_not_warn() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized
 occurrence def O {
@@ -299,7 +299,7 @@ occurrence def O {
 /// wondering why their registered impl isn't being called.
 #[test]
 fn optimized_without_string_target_warns() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized()
 constraint def Plain {
@@ -330,7 +330,7 @@ constraint def Plain {
 /// `@optimized(123)` (non-string first arg) should trip the same warning.
 #[test]
 fn optimized_with_non_string_target_warns() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized(123)
 constraint def Plain {
@@ -362,7 +362,7 @@ constraint def Plain {
 /// `optimized_target`, so warn on every duplicate past the first.
 #[test]
 fn multiple_optimized_annotations_warn() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized("new_target")
 @optimized("legacy_target")
@@ -414,7 +414,7 @@ structure S {
     constraint PlainC(a: x, b: y)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -481,7 +481,7 @@ structure S {
     constraint PlainC(a: x, b: y)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -547,7 +547,7 @@ structure S {
     constraint PlainC(a: x, b: y)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -596,7 +596,7 @@ structure S {
 /// lowering constraint defs), so there is nothing being "shadowed".
 #[test]
 fn multiple_valid_optimized_on_structure_does_not_warn() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized("kernel::fast")
 @optimized("kernel::slow")
@@ -634,7 +634,7 @@ structure S {
 fn optimized_target_field_on_compiled_function() {
     // (a) annotated function
     let source_annotated = r#"@optimized("kernel::foo") fn annotated(x: Real) -> Real { x }"#;
-    let module_a = compile_source(source_annotated);
+    let module_a = bootstrap_compile_source(source_annotated);
 
     let errors = error_diags(&module_a.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -659,7 +659,7 @@ fn optimized_target_field_on_compiled_function() {
 
     // (b) plain function
     let source_plain = r#"fn plain(x: Real) -> Real { x }"#;
-    let module_b = compile_source(source_plain);
+    let module_b = bootstrap_compile_source(source_plain);
 
     let errors = error_diags(&module_b.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -687,7 +687,7 @@ fn optimized_target_field_on_compiled_function() {
 #[test]
 fn optimized_annotation_on_function_is_accepted() {
     let source = r#"@optimized("kernel::foo") fn f(x: Real) -> Real { x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -712,7 +712,7 @@ fn optimized_annotation_on_function_is_accepted() {
 /// `context == "constraint_def"` to `matches!(context, "constraint_def" | "function")`.
 #[test]
 fn multiple_optimized_annotations_on_function_warns() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"@optimized("new_target") @optimized("legacy_target") fn f(x: Real) -> Real { x }"#,
     );
 
@@ -740,7 +740,7 @@ fn multiple_optimized_annotations_on_function_warns() {
 /// `context == "constraint_def"` to `matches!(context, "constraint_def" | "function")`.
 #[test]
 fn optimized_without_target_on_function_warns() {
-    let module = compile_source(r#"@optimized() fn f(x: Real) -> Real { x }"#);
+    let module = bootstrap_compile_source(r#"@optimized() fn f(x: Real) -> Real { x }"#);
 
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
@@ -763,7 +763,7 @@ fn optimized_without_target_on_function_warns() {
 /// malformed-annotation warnings.
 #[test]
 fn well_formed_optimized_has_no_malformed_warnings() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 @optimized("kernel::foo")
 constraint def Plain {

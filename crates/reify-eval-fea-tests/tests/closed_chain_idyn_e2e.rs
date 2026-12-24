@@ -3,7 +3,7 @@
 //! RBD-η task 3836).
 //!
 //! Drives `examples/dynamics/closed_2prismatic_idyn.ri` through the full
-//! parse → `parse_and_compile_with_stdlib` → `Engine::build` pipeline and
+//! parse → `bootstrap_parse_and_compile_with_stdlib` → `Engine::build` pipeline and
 //! asserts the virtual-work POWER identity for a vertical 2-prismatic CLOSED
 //! loop under gravity:
 //!
@@ -48,7 +48,7 @@ use reify_stdlib::loop_closure_solver::{
 use reify_stdlib::loop_closure_value::JointValue;
 use reify_test_support::examples_corpus;
 use reify_test_support::{
-    MockGeometryKernel, collect_errors, errors_only, parse_and_compile_with_stdlib,
+    MockGeometryKernel, collect_errors, errors_only, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Path to the closed 2-prismatic inverse-dynamics example fixture.
@@ -99,7 +99,7 @@ fn closed_2prismatic_virtual_work_identity() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/dynamics/closed_2prismatic_idyn.ri should exist (task 4146 fixture)");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "closed_2prismatic_idyn.ri should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -230,7 +230,7 @@ fn closed_4bar_live_loop_residual() {
         .expect("examples/dynamics/closed_4bar_idyn.ri should exist (task 4428 β1 fixture)");
 
     // (a) compile-clean gate
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "closed_4bar_idyn.ri should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -335,7 +335,7 @@ fn closed_4bar_live_loop_residual() {
 fn closed_4bar_loop_closes_consistently() {
     let source = std::fs::read_to_string(four_bar_example_path())
         .expect("examples/dynamics/closed_4bar_idyn.ri should exist (task 4428 β1 fixture)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "closed_4bar_idyn.ri should compile clean"
@@ -514,7 +514,7 @@ fn closed_4bar_loop_closes_consistently() {
 fn closed_4bar_live_constraint_rank() {
     let source = std::fs::read_to_string(four_bar_example_path())
         .expect("examples/dynamics/closed_4bar_idyn.ri should exist (task 4429 β2 fixture)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "closed_4bar_idyn.ri should compile with no error-severity diagnostics: {:#?}",
@@ -722,7 +722,7 @@ fn closed_4bar_live_constraint_rank() {
 fn closed_4bar_virtual_work_identity() {
     let source = std::fs::read_to_string(four_bar_example_path())
         .expect("examples/dynamics/closed_4bar_idyn.ri should exist (task 4429 β2 fixture)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "closed_4bar_idyn.ri should compile with no error-severity diagnostics: {:#?}",

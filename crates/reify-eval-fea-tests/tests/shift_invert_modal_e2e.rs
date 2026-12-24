@@ -38,7 +38,7 @@ mod fixture_pair;
 
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── the fixture pair ─────────────────────────────────────────────────────────
 
@@ -119,7 +119,7 @@ impl ModalRun {
 
 /// Compile + eval one fixture and collect its `f1`/`f2` cells and diagnostics.
 fn run_fixture(source: &str, structure: &str) -> ModalRun {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

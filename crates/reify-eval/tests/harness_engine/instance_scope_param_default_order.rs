@@ -17,7 +17,7 @@ use reify_core::{Severity, ValueCellId};
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, Engine, RealizationReadHandle};
 use reify_ir::{DeterminacyState, OpaqueState, Value};
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::{make_simple_engine, parse_and_compile, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile, bootstrap_parse_and_compile_with_stdlib};
 
 /// Build an Engine with an empty prelude for self-contained tests.
 fn fresh_engine() -> Engine {
@@ -26,7 +26,7 @@ fn fresh_engine() -> Engine {
 
 /// Convenience: parse + compile a source string.
 fn compile_source(source: &str) -> CompiledModule {
-    parse_and_compile(source)
+    bootstrap_parse_and_compile(source)
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -587,7 +587,7 @@ fn const777(
 /// (tests/compute_dispatch_registry.rs).
 #[test]
 fn param_default_reading_an_optimized_let_sees_the_dispatched_value_at_instance_scope() {
-    let compiled = parse_and_compile_with_stdlib(
+    let compiled = bootstrap_parse_and_compile_with_stdlib(
         r#"
         @optimized("test::const777")
         fn zero_arg_777() -> Int {
@@ -790,7 +790,7 @@ const OPTIMIZED_RELAY_OVER_SUB_MEMBER: &str = r#"
 "#;
 
 fn eval_optimized_relay_over_sub_member(trampoline: ComputeFn) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(OPTIMIZED_RELAY_OVER_SUB_MEMBER);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(OPTIMIZED_RELAY_OVER_SUB_MEMBER);
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::relay", trampoline);
     engine.eval(&compiled)

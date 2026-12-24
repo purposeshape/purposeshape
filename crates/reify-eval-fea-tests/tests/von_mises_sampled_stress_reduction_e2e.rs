@@ -28,7 +28,7 @@ use reify_ir::{
     CompiledExpr, CompiledExprKind, FieldSourceKind, ResolvedFunction, SampledField, Value,
     ValueMap,
 };
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── harness (mirrors solve_elastic_static_e2e.rs) ────────────────────────────
 //
@@ -87,7 +87,7 @@ fn pressure_scalar_type() -> Type {
 /// Run the cantilever smoke fixture through a real engine eval and return the
 /// `ElasticResult` value, asserting the solve produced no Error diagnostics.
 fn solve_cantilever() -> Value {
-    let compiled = parse_and_compile_with_stdlib(cantilever_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(cantilever_source());
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
 

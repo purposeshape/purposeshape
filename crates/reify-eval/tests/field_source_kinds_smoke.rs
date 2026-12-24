@@ -17,7 +17,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{FIELD_ENTITY_PREFIX, ModulePath, Severity, ValueCellId};
 use reify_ir::{FieldSourceKind, Satisfaction, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the fixture.
 fn example_path() -> std::path::PathBuf {
@@ -53,7 +53,7 @@ fn composed_stiffness_compiles_with_stdlib() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/fields/composed_stiffness.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Example must be v0.1-clean — no error-severity diagnostics.
     assert!(
@@ -96,7 +96,7 @@ fn composed_stiffness_evals_with_two_field_source_kinds() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/fields/composed_stiffness.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
@@ -152,7 +152,7 @@ fn composed_stiffness_constraints_all_satisfied() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/fields/composed_stiffness.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);

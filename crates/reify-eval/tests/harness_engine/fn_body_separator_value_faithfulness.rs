@@ -18,8 +18,8 @@
 use reify_core::ValueCellId;
 use reify_ir::Value;
 use reify_test_support::{
-    cell_value, collect_errors, compile_source_with_stdlib_allow_parse_errors, eval_source,
-    make_engine,
+    cell_value, collect_errors, bootstrap_compile_source_with_stdlib_allow_parse_errors, bootstrap_eval_source,
+    bootstrap_make_engine,
 };
 
 /// One adjacent-token shape, paired with the program the author plainly meant.
@@ -133,7 +133,7 @@ fn twins_differ_only_by_the_separator() {
 /// Evaluate an already-compiled module with the same `MockConstraintChecker` engine the other
 /// e2e tests use (`result_fallback_e2e.rs`'s manual pipeline).
 ///
-/// `eval_source` cannot be used on the malformed twin: it routes through `parse_or_panic`,
+/// `bootstrap_eval_source` cannot be used on the malformed twin: it routes through `parse_or_panic`,
 /// which panics before any value exists to compare.
 ///
 /// Evaluation is deliberately NOT run on refused variants. Every variant in this corpus is
@@ -141,7 +141,7 @@ fn twins_differ_only_by_the_separator() {
 /// would be wasted work in the common path and a plausible source of unrelated panics that
 /// would be misattributed to INV-SF-7. Only the value-comparison arm calls this.
 fn eval_as_production_does(compiled: &reify_compiler::CompiledModule) -> reify_eval::EvalResult {
-    make_engine().eval(compiled)
+    bootstrap_make_engine().eval(compiled)
 }
 
 /// Do two values agree?
@@ -206,7 +206,7 @@ fn adjacent_token_variation_cannot_silently_change_a_value() {
     let mut refused = 0usize;
 
     for v in VARIANTS {
-        let compiled = compile_source_with_stdlib_allow_parse_errors(v.no_sep);
+        let compiled = bootstrap_compile_source_with_stdlib_allow_parse_errors(v.no_sep);
         let diagnostics = compiled.diagnostics.clone();
 
         // A hard error is a CONFORMING outcome — "a parse error at the ambiguity site" is
@@ -231,7 +231,7 @@ fn adjacent_token_variation_cannot_silently_change_a_value() {
             )
         });
 
-        let expected = cell_value(&eval_source(v.intended), v.structure, v.member);
+        let expected = cell_value(&bootstrap_eval_source(v.intended), v.structure, v.member);
 
         assert!(
             values_agree(&got, &expected),
@@ -270,7 +270,7 @@ fn adjacent_token_variation_cannot_silently_change_a_value() {
 #[test]
 fn separated_twins_are_all_clean() {
     for v in VARIANTS {
-        let compiled = compile_source_with_stdlib_allow_parse_errors(v.intended);
+        let compiled = bootstrap_compile_source_with_stdlib_allow_parse_errors(v.intended);
         let errors = collect_errors(&compiled.diagnostics);
         assert!(
             errors.is_empty(),
@@ -283,7 +283,7 @@ fn separated_twins_are_all_clean() {
             v.intended,
         );
 
-        let value = cell_value(&eval_source(v.intended), v.structure, v.member);
+        let value = cell_value(&bootstrap_eval_source(v.intended), v.structure, v.member);
         assert!(
             !matches!(value, Value::Undef),
             "{}: the well-separated twin compiled cleanly but {}.{} evaluated to undef, so it \
@@ -318,9 +318,9 @@ fn a_design_calling_a_user_fn_still_evaluates_its_cell() {
     let source =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{} should exist: {e}", path.display()));
 
-    // `compile_source_with_stdlib` panics on any parse error, which is itself half the guard:
+    // `bootstrap_compile_source_with_stdlib` panics on any parse error, which is itself half the guard:
     // this example must continue to parse cleanly.
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -333,7 +333,7 @@ fn a_design_calling_a_user_fn_still_evaluates_its_cell() {
     // `Panel.surface_area = area(width, height)` with `width = 200`, `height = 100`. Both
     // params are declared `Real` but defaulted from integer literals, so the product carries
     // the `Int` discriminant — measured, not assumed.
-    let value = cell_value(&eval_source(&source), "Panel", "surface_area");
+    let value = cell_value(&bootstrap_eval_source(&source), "Panel", "surface_area");
     assert!(
         values_agree(&value, &Value::Int(20_000)),
         "{}: `Panel.surface_area` is computed by the user fn `area`, so a fn-body \

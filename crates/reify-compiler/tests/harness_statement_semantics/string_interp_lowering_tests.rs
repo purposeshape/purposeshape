@@ -28,7 +28,7 @@
 use reify_core::{Severity, Type};
 use reify_expr::{EvalContext, eval_expr};
 use reify_ir::{BinOp, CompiledExprKind, Value, ValueMap};
-use reify_test_support::{compile_source, get_let_expr};
+use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
 /// `"x={1+1}"` must lower to a render-then-concat fold: a `BinOp::Add` whose
 /// right operand is a `FunctionCall` to `std::__interp_render`, the result
@@ -45,7 +45,7 @@ structure S {
     let label = "x={1+1}"
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No "not yet" placeholder diagnostic — stub must be replaced.
     let has_not_yet = module
@@ -138,7 +138,7 @@ structure S {
     let label = "a{t}b"
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "label");
 
@@ -180,7 +180,7 @@ structure S {
     let v = "{1+1}"
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No "not yet" placeholder diagnostic.
     let has_not_yet = module
@@ -232,7 +232,7 @@ structure S {
     let v = "plain"
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "v");
 

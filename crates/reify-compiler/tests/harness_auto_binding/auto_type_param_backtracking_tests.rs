@@ -54,7 +54,7 @@ use reify_compiler::auto_type_param::{
 use reify_compiler::{CompiledModule, CompiledTrait, TopologyTemplate};
 use reify_core::{DiagnosticCode, Severity, SourceSpan, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledFunction, Satisfaction, Value};
-use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, parse_and_compile};
+use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, bootstrap_parse_and_compile};
 
 /// Build the `(template_registry, trait_registry)` pair that
 /// `enumerate_candidates` consumes, borrowing from a single compiled module.
@@ -166,7 +166,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();
@@ -250,7 +250,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -372,7 +372,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Parameterized template carries one top-level constraint so the queue
@@ -511,7 +511,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // No constraints on the template ⇒ every leaf is trivially feasible
@@ -670,7 +670,7 @@ structure def WaterCooled : Cooled {
 fn dfs_phase_a_overflow_on_first_param_halts_before_recursion() {
     // MAX+1 Seal structures → overflow on first param.
     let overflow_source = build_n_seal_structures(MAX_AUTO_TYPE_PARAM_CANDIDATES + 1);
-    let overflow_module = parse_and_compile(&overflow_source);
+    let overflow_module = bootstrap_parse_and_compile(&overflow_source);
     let (template_registry, trait_registry) = build_registries(&overflow_module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -774,7 +774,7 @@ structure def AirCooled : Cooled {
     param flow_rate : Real = 5.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -889,7 +889,7 @@ structure def S5 : T5 { param x : Real = 5.0 }
 structure def S6 : T6 { param x : Real = 6.0 }
 structure def S7 : T7 { param x : Real = 7.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();
@@ -1025,7 +1025,7 @@ structure def S4 : T4 { param x : Real = 4.0 }
 structure def S5 : T5 { param x : Real = 5.0 }
 structure def S6 : T6 { param x : Real = 6.0 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();
@@ -1176,7 +1176,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -1383,7 +1383,7 @@ structure def S3B : T3 { param x : Real = 3.5 }
 structure def S4A : T4 { param x : Real = 4.0 }
 structure def S4B : T4 { param x : Real = 4.5 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();
@@ -1562,7 +1562,7 @@ structure def S3B : T3 { param x : Real = 3.5 }
 structure def S4A : T4 { param x : Real = 4.0 }
 structure def S4B : T4 { param x : Real = 4.5 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();
@@ -1740,7 +1740,7 @@ fn dfs_phase_a_overflow_on_first_param_halts_before_cap_check() {
     // dispatch is exercised (single-param short-circuit would otherwise apply).
     source.push_str("trait Cooled {}\n");
     source.push_str("structure def AirCooled : Cooled { param x : Real = 1.0 }\n");
-    let module = parse_and_compile(&source);
+    let module = bootstrap_parse_and_compile(&source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();
@@ -1879,7 +1879,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Parameterized template carries one top-level constraint so the checker's
@@ -1994,7 +1994,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -2116,7 +2116,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -2240,7 +2240,7 @@ structure def WeldedMount : Mounted {
     param thickness : Real = 3.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -2353,7 +2353,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -2438,7 +2438,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -2547,7 +2547,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -2656,7 +2656,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -2778,7 +2778,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // One constraint on the parameterized template so the checker's queue
@@ -2888,7 +2888,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -2998,7 +2998,7 @@ structure def AirCooled : Cooled {
     param flow_rate : Real = 5.0
 }
 "#;
-        let module = parse_and_compile(source);
+        let module = bootstrap_parse_and_compile(source);
         let (template_registry, trait_registry) = build_registries(&module);
 
         let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -3085,7 +3085,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-        let module = parse_and_compile(source);
+        let module = bootstrap_parse_and_compile(source);
         let (template_registry, trait_registry) = build_registries(&module);
 
         let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -3214,7 +3214,7 @@ structure def AirCooled : Cooled {
 }
 "#,
     );
-    let module = parse_and_compile(&source);
+    let module = bootstrap_parse_and_compile(&source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -3341,7 +3341,7 @@ structure def RubberSeal : Seal {
     param thickness : Real = 2.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Two top-level constraints on the parameterized template.
@@ -3463,7 +3463,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Two top-level constraints — the multi-constraint shape is the regression
@@ -3594,7 +3594,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // No constraints on the template → every leaf trivially feasible.
@@ -3753,7 +3753,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // No constraints → all 25 leaves trivially feasible.
@@ -3960,7 +3960,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // No constraints → all 16 leaves trivially feasible.
@@ -4101,7 +4101,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // One constraint on the template so the per-call queue verdict fires at
@@ -4306,7 +4306,7 @@ structure def Hot2 : Hot {
     param temp : Real = 200.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template: one cell `field_t : TypeParam("T")`, one constraint that
@@ -4457,7 +4457,7 @@ structure def Hot2 : Hot {
     param temp : Real = 200.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template: two cells and two constraints.
@@ -4617,7 +4617,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template with a single Bool(true) literal constraint: no ValueRef, no
@@ -4748,7 +4748,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template: one cell field_t : TypeParam("T"), one constraint ValueRef'ing

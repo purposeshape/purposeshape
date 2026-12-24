@@ -1034,7 +1034,10 @@ fn signature(function: &CompiledFunction) -> (&str, Vec<&Type>) {
 /// (tests/stdlib_prelude_tests.rs): the entry's `symmetric_tolerance` shadows
 /// the stdlib's, and `function_table()`, now the engine's table, dispatches
 /// exactly as the rule it replaced: the entry's functions followed by every
-/// stdlib module's in load order, first match per signature.
+/// stdlib module's in load order, first match per signature. Its bound
+/// entries hold one function per signature; after them C-I9 lists the
+/// shadowed stdlib `symmetric_tolerance`, which no first match by signature
+/// reaches (only a call whose callee names it does).
 #[test]
 fn the_function_table_dispatches_as_the_engine_table_does() {
     let source = "module main\n\
@@ -1067,6 +1070,9 @@ fn the_function_table_dispatches_as_the_engine_table_does() {
     ));
 
     let table = env.function_table();
+    let bound = program_scope::bind_program::<CompiledFunction>(&program, load_stdlib())
+        .winners()
+        .count();
     let reference: Vec<&CompiledFunction> = program
         .entry()
         .functions
@@ -1086,13 +1092,23 @@ fn the_function_table_dispatches_as_the_engine_table_does() {
             .expect("the function is in the reference order")
     };
     assert_eq!(
-        table
+        table[..bound]
             .iter()
             .filter(|f| signature(f) == signature(own))
             .count(),
         1,
-        "the table holds one symmetric_tolerance(Length, Length)"
+        "the bound entries hold one symmetric_tolerance(Length, Length)"
     );
+    let shadowed: Vec<&CompiledFunction> = table[bound..]
+        .iter()
+        .filter(|f| signature(f) == signature(own))
+        .collect();
+    assert_eq!(
+        shadowed.len(),
+        1,
+        "the shadowed stdlib symmetric_tolerance follows the bound entries once"
+    );
+    assert_ne!(shadowed[0].module, own.module);
     assert_eq!(first_in_table(own).content_hash, own.content_hash);
     for function in &reference {
         assert_eq!(
@@ -1102,7 +1118,7 @@ fn the_function_table_dispatches_as_the_engine_table_does() {
             signature(function)
         );
     }
-    for (i, function) in table.iter().enumerate() {
+    for (i, function) in table[..bound].iter().enumerate() {
         assert_eq!(
             function.content_hash,
             first_in_reference(function).content_hash,
@@ -1113,10 +1129,199 @@ fn the_function_table_dispatches_as_the_engine_table_does() {
             table[..i]
                 .iter()
                 .all(|f| signature(f) != signature(function)),
-            "the table holds one entry per signature, {:?} twice",
+            "the bound entries hold one per signature, {:?} twice",
             signature(function)
         );
     }
+    for function in &table[bound..] {
+        assert_ne!(
+            first_in_table(function).fn_ref(),
+            function.fn_ref(),
+            "{:?} after the bound entries is shadowed, never a first match",
+            signature(function)
+        );
+    }
+}
+
+/// `main` imports `lib`; `lib` imports `deep` privately and `std.io`, and
+/// declares a private `helper`.
+fn compile_private_import_chain(dir: &Path) -> CompiledProgram {
+    compile_in(
+        dir,
+        &[
+            (
+                "deep",
+                "module deep\n\
+                 pub fn deep_fn(x: Real) -> Real { x * 2.0 }\n\
+                 fn deep_private(x: Real) -> Real { x }\n",
+            ),
+            (
+                "lib",
+                "module lib\n\
+                 import deep\n\
+                 import std.io\n\
+                 fn helper(x: Real) -> Real { x + 1.0 }\n\
+                 pub fn api(x: Real) -> Real { helper(deep_fn(x)) }\n",
+            ),
+        ],
+        "module main\nimport lib\nstructure def Entry {\n    let a = api(1.0)\n}\n",
+    )
+}
+
+/// C-I9 (PRD cross-module-lexical-scoping): the function table lists today's
+/// entries first, in today's order (one per signature, the entry's, its
+/// import tier's `pub` ones, then the stdlib's), then every other function of
+/// every module in `CompiledProgram::modules`: here `lib`'s private `helper`
+/// and both of `deep`'s functions, which the entry's import tier never binds.
+/// No callee appears twice, and a lone module's table is today's, then only
+/// prelude functions a same-signature winner shadows.
+#[test]
+fn the_function_table_lists_todays_entries_then_every_other_function_of_the_programs_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_private_import_chain(dir.path());
+    assert_eq!(
+        errors_of(&program),
+        Vec::<&str>::new(),
+        "precondition: no Error"
+    );
+
+    let table = DefEnv::from_program(&program).function_table();
+    let today: Vec<&CompiledFunction> =
+        program_scope::bind_program::<CompiledFunction>(&program, load_stdlib())
+            .winners()
+            .collect();
+    assert!(
+        table.len() > today.len(),
+        "the table extends today's {} entries; it holds {}",
+        today.len(),
+        table.len()
+    );
+    for (i, function) in today.iter().enumerate() {
+        assert_eq!(
+            (table[i].fn_ref(), table[i].content_hash),
+            (function.fn_ref(), function.content_hash),
+            "entry {i} of the table is today's entry {i}"
+        );
+    }
+
+    let lib = reify_core::ModulePath::single("lib");
+    let deep = reify_core::ModulePath::single("deep");
+    let rest = &table[today.len()..];
+    let in_rest = |module: &reify_core::ModulePath, name: &str| {
+        rest.iter().any(|f| &f.module == module && f.name == name)
+    };
+    assert!(
+        in_rest(&lib, "helper"),
+        "lib's private `helper` follows today's entries"
+    );
+    assert!(
+        !today.iter().any(|f| f.module == lib && f.name == "helper"),
+        "premise: today's table lacks lib's private `helper`"
+    );
+    let deep_module = program
+        .modules
+        .get(&deep)
+        .expect("`modules` holds `deep`, reached only through lib's private import");
+    assert!(
+        !deep_module.functions.is_empty(),
+        "premise: deep declares functions"
+    );
+    for function in &deep_module.functions {
+        assert!(
+            in_rest(&deep, &function.name),
+            "deep's `{}` follows today's entries",
+            function.name
+        );
+    }
+    for name in ["deep_fn", "deep_private"] {
+        assert!(in_rest(&deep, name), "deep's `{name}` is in the table");
+    }
+
+    for (i, function) in table.iter().enumerate() {
+        let callee = function.fn_ref();
+        assert!(
+            !table[..i].iter().any(|f| f.fn_ref() == callee),
+            "the table holds the callee {} twice",
+            callee.def.qualified()
+        );
+    }
+
+    let lone_today: Vec<&CompiledFunction> =
+        program_scope::bind_program::<CompiledFunction>(program.entry(), load_stdlib())
+            .winners()
+            .collect();
+    let lone = DefEnv::of_module(program.entry(), load_stdlib()).function_table();
+    assert_lists_winners_then_only_shadowed_prelude_functions(&lone, &lone_today);
+}
+
+/// `table` starts with `winners`, in order, and every later entry is a
+/// prelude function some winner of its signature shadows.
+#[track_caller]
+fn assert_lists_winners_then_only_shadowed_prelude_functions(
+    table: &[CompiledFunction],
+    winners: &[&CompiledFunction],
+) {
+    assert!(
+        table.len() >= winners.len(),
+        "the table holds today's {} entries; it holds {}",
+        winners.len(),
+        table.len()
+    );
+    for (i, function) in winners.iter().enumerate() {
+        assert_eq!(
+            table[i].fn_ref(),
+            function.fn_ref(),
+            "entry {i} of the table is today's entry {i}"
+        );
+    }
+    for function in &table[winners.len()..] {
+        assert!(
+            load_stdlib().iter().any(|m| m.path == function.module),
+            "only prelude functions follow today's entries; {} does",
+            function.fn_ref().def.qualified()
+        );
+        assert!(
+            winners.iter().any(|w| signature(w) == signature(function)),
+            "{} follows today's entries though no winner shadows it",
+            function.fn_ref().def.qualified()
+        );
+    }
+}
+
+/// A lone module that shadows a prelude function by signature: the table
+/// holds the module's function in today's place and the shadowed prelude
+/// function after today's entries, so a call the compiler bound to the
+/// prelude function before the shadow was declared still finds its callee
+/// (C-I8, C-I9).
+#[test]
+fn a_lone_modules_table_lists_the_prelude_function_its_own_shadows() {
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
+        "fn standard_sheet_thicknesses() -> List<Length> { [7mm] }\n",
+    );
+    let winners: Vec<&CompiledFunction> =
+        program_scope::bind_program::<CompiledFunction>(&module, load_stdlib())
+            .winners()
+            .collect();
+    let table = DefEnv::of_module(&module, load_stdlib()).function_table();
+    assert_lists_winners_then_only_shadowed_prelude_functions(&table, &winners);
+
+    let named = |f: &CompiledFunction| f.name == "standard_sheet_thicknesses";
+    let winner = winners
+        .iter()
+        .find(|f| named(f))
+        .expect("premise: the shadow binds");
+    assert_eq!(
+        winner.module, module.path,
+        "premise: the module's own shadow wins"
+    );
+    let shadowed: Vec<&CompiledFunction> =
+        table[winners.len()..].iter().filter(|f| named(f)).collect();
+    assert_eq!(
+        shadowed.len(),
+        1,
+        "the shadowed prelude `standard_sheet_thicknesses` follows today's entries once"
+    );
+    assert_ne!(shadowed[0].module, module.path);
 }
 
 /// The stdlib's own declaration of template `name`.
@@ -1126,7 +1331,7 @@ fn stdlib_template(name: &str) -> &'static TopologyTemplate {
 
 #[test]
 fn a_lone_modules_environment_binds_its_own_templates_then_the_prelude() {
-    let module = reify_test_support::parse_and_compile_with_stdlib("structure def Local { }");
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib("structure def Local { }");
     let env = DefEnv::of_module(&module, load_stdlib());
 
     assert!(same(
@@ -1192,7 +1397,7 @@ fn an_import_free_programs_environment_equals_its_entrys_lone_environment() {
 
 #[test]
 fn a_lone_modules_own_template_shadows_the_stdlibs() {
-    let module = reify_test_support::parse_and_compile_with_stdlib("structure def ZeroForce { }");
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib("structure def ZeroForce { }");
     let env = DefEnv::of_module(&module, load_stdlib());
 
     let own = template_in(&module.templates, "ZeroForce");

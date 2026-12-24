@@ -17,7 +17,7 @@ use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib, make_simple_engine, point3, read_real_or_scalar,
+    collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine, point3, read_real_or_scalar,
     read_real_or_scalar3,
 };
 
@@ -59,7 +59,7 @@ structure def F {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
 
     // Invariant: declaring `form_find` / `FormFindResult` must not introduce any
     // Error-severity diagnostic. (This cannot go RED on its own — an undeclared
@@ -740,7 +740,7 @@ fn form_nodes_and_converged(form: &Value) -> (Vec<[f64; 3]>, bool) {
 /// to the anchor centroid (0,0,0.5) with `converged == true`.
 #[test]
 fn e2e_cable_net_lowers_to_compute_node_and_solves() {
-    let compiled = compile_source_with_stdlib(cable_net_source());
+    let compiled = bootstrap_compile_source_with_stdlib(cable_net_source());
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -828,7 +828,7 @@ fn counting_wrapper(
 fn e2e_cable_net_second_eval_hits_cache() {
     DISPATCH_COUNT.store(0, Ordering::SeqCst);
 
-    let compiled = compile_source_with_stdlib(cable_net_source());
+    let compiled = bootstrap_compile_source_with_stdlib(cable_net_source());
     let mut engine = make_simple_engine();
     engine.register_compute_fn("solver::form_find", counting_wrapper as ComputeFn);
 
@@ -919,7 +919,7 @@ fn form_converged_and_surface_stresses(form: &Value) -> (bool, Vec<f64>) {
 /// a non-empty, non-Undef per-triangle echo (each finite and in tension, σ > 0).
 #[test]
 fn e2e_membrane_lowers_to_compute_node_and_solves() {
-    let compiled = compile_source_with_stdlib(membrane_formfind_source());
+    let compiled = bootstrap_compile_source_with_stdlib(membrane_formfind_source());
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -1009,7 +1009,7 @@ fn membrane_counting_wrapper(
 fn e2e_membrane_second_eval_hits_cache() {
     MEMBRANE_DISPATCH_COUNT.store(0, Ordering::SeqCst);
 
-    let compiled = compile_source_with_stdlib(membrane_formfind_source());
+    let compiled = bootstrap_compile_source_with_stdlib(membrane_formfind_source());
     let mut engine = make_simple_engine();
     engine.register_compute_fn("solver::form_find", membrane_counting_wrapper as ComputeFn);
 
@@ -1210,7 +1210,7 @@ structure CableNet {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let eval_result = engine.eval(&compiled);

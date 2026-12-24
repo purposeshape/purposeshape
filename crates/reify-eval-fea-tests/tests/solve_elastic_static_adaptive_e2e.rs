@@ -24,7 +24,7 @@
 
 use reify_core::{DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::{FieldSourceKind, SampledField, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -52,7 +52,7 @@ fn eval_result_cell(source: &str, structure_name: &str) -> Value {
 /// Evaluate `source` ONCE, assert no Error-severity diagnostics, and return
 /// the named cells of `structure_name`, in order.
 fn eval_result_cells(source: &str, structure_name: &str, cells: &[&str]) -> Vec<Value> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

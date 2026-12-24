@@ -34,7 +34,7 @@ use crate::affect::{
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
-use crate::problem::{Problem, UnknownAt};
+use crate::problem::{LinkGuards, Problem, UnknownAt};
 use crate::step_map;
 use crate::written_braces::WrittenBraces;
 
@@ -48,8 +48,8 @@ pub(crate) fn relation_of(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> ProblemRelation {
-    let own = &*table.reads().affects;
-    let braced = braces.map(|braces| &*braces.table.reads().affects);
+    let own = table.affects();
+    let braced = braces.map(|braces| braces.table.affects());
     let names = Names::of(problem, arguments, braced);
     let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
     let unknowns: Vec<UnknownAffects> = names
@@ -108,6 +108,39 @@ pub(crate) fn relation_of(
         places,
         instances_below: own.instances_below.clone(),
     }
+}
+
+/// Each constraint of `problem`'s own listed under guards, with the
+/// unknowns that can affect those guards: the sources the second output
+/// records for each guard (the ones the presence mark reads,
+/// [`groups::recorded_sources`]), named as the problem names them.
+pub(crate) fn links_of(
+    problem: &Problem,
+    table: &MemberTable,
+    arguments: Option<GivenArguments<'_>>,
+    braces: Option<&WrittenBraces>,
+) -> Vec<LinkGuards> {
+    let own = table.affects();
+    let braced = braces.map(|braces| braces.table.affects());
+    let names = Names::of(problem, arguments, braced);
+    problem
+        .constraints
+        .iter()
+        .filter(|constraint| !constraint.guards.is_empty())
+        .map(|constraint| {
+            let sources: Option<Vec<Source>> = constraint
+                .guards
+                .iter()
+                .map(|guard| groups::recorded_sources(table, own, braced, guard))
+                .collect::<Option<Vec<Vec<Source>>>>()
+                .map(|each| each.into_iter().flatten().collect());
+            LinkGuards {
+                at: constraint.at.clone(),
+                guards: constraint.guards.clone(),
+                affected_by: sources.map(|sources| names.affectors(&sources).unknowns),
+            }
+        })
+        .collect()
 }
 
 /// Which of an instance's tables records a place: its definition's, or the

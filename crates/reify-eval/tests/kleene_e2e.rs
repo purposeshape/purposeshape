@@ -12,7 +12,7 @@
 //!   when no element is `false` but at least one is `undef`.
 //!
 //! # Integration vector
-//! Using `compile_with_stdlib` (via `parse_and_compile_with_stdlib`) catches
+//! Using `compile_with_stdlib` (via `bootstrap_parse_and_compile_with_stdlib`) catches
 //! regressions where the Kleene operators work in isolation but break under
 //! the real stdlib type-inference registry — e.g., `Bool` being widened to a
 //! type that the Kleene evaluator doesn't recognise.
@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 use reify_compiler::CompiledModule;
 use reify_core::ValueCellId;
 use reify_ir::Value;
-use reify_test_support::{assert_no_eval_errors, make_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{assert_no_eval_errors, bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Path constant ─────────────────────────────────────────────────────────────
 
@@ -48,12 +48,12 @@ fn source() -> &'static str {
 /// Panics on any parse or compile error.
 fn compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(source()))
 }
 
 /// Evaluate `examples/kleene_e2e.ri` with a fresh mock-checker engine.
 fn eval_kleene() -> reify_eval::EvalResult {
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(compiled());
     assert_no_eval_errors(&result);
     result

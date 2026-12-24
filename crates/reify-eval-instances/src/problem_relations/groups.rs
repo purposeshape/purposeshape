@@ -202,25 +202,32 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
 /// writes for a sub or a keyed entry, where it reads the instance's names.
 /// None for a guard the second output records nothing of.
 fn guard_sources(listed: &Listed<'_>, guard: &GuardAt) -> Vec<Source> {
+    recorded_sources(listed.table, listed.own, listed.braced, guard).unwrap_or_default()
+}
+
+/// The sources [`guard_sources`] names for `guard`, or `None` where the
+/// second output records nothing of it, so that a reader that must know
+/// nothing can affect a guard tells "nothing" from "not recorded".
+pub(super) fn recorded_sources(
+    table: &MemberTable,
+    own: &TableAffects,
+    braced: Option<&TableAffects>,
+    guard: &GuardAt,
+) -> Option<Vec<Source>> {
     match guard.steps.as_slice() {
         [step] => {
             if let Some(k) = step_map::guard_index(step) {
-                listed
-                    .own
-                    .guard(k)
-                    .map(<[Source]>::to_vec)
-                    .unwrap_or_default()
+                own.guard(k).map(<[Source]>::to_vec)
             } else if let Some(k) = step_map::braces_guard_index(step) {
-                listed
-                    .braced
-                    .and_then(|braced| braced.guard(k))
-                    .into_iter()
-                    .flatten()
-                    .filter(|source| matches!(source, Source::Member(_)))
-                    .cloned()
-                    .collect()
+                braced.and_then(|braced| braced.guard(k)).map(|sources| {
+                    sources
+                        .iter()
+                        .filter(|source| matches!(source, Source::Member(_)))
+                        .cloned()
+                        .collect()
+                })
             } else {
-                Vec::new()
+                None
             }
         }
         [sub, rest @ .., last] => {
@@ -228,27 +235,29 @@ fn guard_sources(listed: &Listed<'_>, guard: &GuardAt) -> Vec<Source> {
                 step_map::member_name(sub),
                 step_map::braces_guard_index(last),
             ) else {
-                return Vec::new();
+                return None;
             };
             let key = match rest {
                 [] => None,
                 [element] => match step_map::element_of(element) {
                     Some(reify_core::PathElement::Key(key)) => Some(key),
-                    _ => return Vec::new(),
+                    _ => return None,
                 },
-                _ => return Vec::new(),
+                _ => return None,
             };
-            braces_written(listed.table, &sub, key.as_ref())
-                .and_then(|braces| braces.reads().affects.guard(k).map(<[Source]>::to_vec))
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|source| match source {
-                    Source::Writer(name) => Some(Source::Member(name)),
-                    Source::Member(_) | Source::Auto(_) => None,
+            braces_written(table, &sub, key.as_ref())
+                .and_then(|braces| braces.affects().guard(k).map(<[Source]>::to_vec))
+                .map(|sources| {
+                    sources
+                        .into_iter()
+                        .filter_map(|source| match source {
+                            Source::Writer(name) => Some(Source::Member(name)),
+                            Source::Member(_) | Source::Auto(_) => None,
+                        })
+                        .collect()
                 })
-                .collect()
         }
-        [] => Vec::new(),
+        [] => None,
     }
 }
 

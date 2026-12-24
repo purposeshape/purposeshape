@@ -19,7 +19,7 @@ mod census;
 mod health;
 mod items;
 mod layers;
-mod lexer;
+pub(crate) mod lexer;
 mod source;
 
 use std::cmp::Ordering;

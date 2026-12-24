@@ -4,7 +4,9 @@
 //! unless the row says otherwise; every part reads an input of its own,
 //! a_i = i, so that no part's result is found in the store for another.
 //! Each row's form is a test of its own, named by the row's scratch label.
-//! Counted: index entries touched for S2, and no section starts.
+//! Counted: index entries touched for S2, and no section starts; and, on
+//! the designs group E's row "Nothing waits, N paths demanded" names (S4,
+//! S7, S8, S9, WIDTH and WIDTH-xk), bookkeeping steps (`nothing_waits`).
 
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Path};
 
@@ -29,11 +31,26 @@ const DEPTHS: [Point; 3] = [at(10), at(100), at(1000)];
 const UNDER_THIRTY: [Point; 3] = [at(2), at(20), at(200)];
 
 /// `design` at each of `points` on a core of cells and scopes: the entries
-/// touched hold `touched`, and no section starts.
-fn nothing_costly(points: &[Point], design: impl Fn(Point) -> Design, touched: Expect) {
+/// touched hold `touched`, and no section starts. What was measured, for a
+/// test to hold to more.
+fn nothing_costly(
+    points: &[Point],
+    design: impl Fn(Point) -> Design,
+    touched: Expect,
+) -> bench::Measured {
     let measured = bench::measured(&Kinds::CELLS, points, design);
     measured.expect("index entries touched", bench::touched, touched);
     measured.expect("sections started", bench::sections, Meets(Is(NONE)));
+    measured
+}
+
+/// The bound of the designs file's group E row "Nothing waits, N paths
+/// demanded" on a design of this group: bookkeeping steps linear in N, so
+/// at most a constant for each demanded path. Asserted here by leaf β,
+/// task #11524.
+fn nothing_waits(measured: &bench::Measured) {
+    let linear = Meets(Figure::Linear);
+    measured.expect("bookkeeping steps", bench::bookkeeping, linear);
 }
 
 /// g = 30, the divisors, and a_i = i for each of `n` parts.
@@ -194,19 +211,20 @@ fn s4(n: u64, form: S4) -> Design {
 /// S4, q flat, at N parts.
 #[test]
 fn s4_parts_over_a_flat_clean_value_and_a_changed_one() {
-    nothing_costly(&SIZES, |at| s4(at.n, S4::Flat), FLAT);
+    nothing_waits(&nothing_costly(&SIZES, |at| s4(at.n, S4::Flat), FLAT));
 }
 
 /// S4, q over a cell of its own, at N parts.
 #[test]
 fn s4_parts_over_a_deep_clean_value_and_a_changed_one() {
-    nothing_costly(&SIZES, |at| s4(at.n, S4::Deep), FLAT);
+    nothing_waits(&nothing_costly(&SIZES, |at| s4(at.n, S4::Deep), FLAT));
 }
 
 /// S4, q flat and S1 asking h first, at N parts.
 #[test]
 fn s4_parts_over_a_clean_value_and_a_changed_one_asked_first() {
-    nothing_costly(&SIZES, |at| s4(at.n, S4::FlatHFirst), FLAT);
+    let measured = nothing_costly(&SIZES, |at| s4(at.n, S4::FlatHFirst), FLAT);
+    nothing_waits(&measured);
 }
 
 /// S5: a chain of d cells c_1 … c_d over g, each content changing with
@@ -353,13 +371,13 @@ fn s7_parts_read_an_untouched_higher_value_first() {
         owner: Owner::Gamma,
         then: "3: main was measured at 2N + 6 on the first order",
     };
-    nothing_costly(&SIZES, |at| s7(at.n, true), pinned);
+    nothing_waits(&nothing_costly(&SIZES, |at| s7(at.n, true), pinned));
 }
 
 /// S7, h read first, at N parts (main was measured at 4).
 #[test]
 fn s7_parts_read_the_changed_value_first() {
-    nothing_costly(&SIZES, |at| s7(at.n, false), FLAT);
+    nothing_waits(&nothing_costly(&SIZES, |at| s7(at.n, false), FLAT));
 }
 
 /// S8: h; m_i = h + a_i, not demanded; q tall and clean; N parts over
@@ -385,7 +403,7 @@ fn s8_all_parts_demanded_a_tall_clean_value_first() {
             second: parts,
         }
     };
-    nothing_costly(&SIZES, design, FLAT);
+    nothing_waits(&nothing_costly(&SIZES, design, FLAT));
 }
 
 /// S9, task #10926's model: N parts p_i over a_i; a total over them; x
@@ -418,7 +436,7 @@ fn s9_task_10926_s_model() {
         owner: Owner::Epsilon,
         then: "6",
     };
-    nothing_costly(&SIZES, design, pinned);
+    nothing_waits(&nothing_costly(&SIZES, design, pinned));
 }
 
 /// The forms of WIDTH.
@@ -475,13 +493,14 @@ fn width(n: u64, form: Width) -> Design {
 /// WIDTH, at N nodes: the "certain" ordering cost 4N + 11.
 #[test]
 fn width_a_wide_untouched_aggregate_read_first() {
-    nothing_costly(&SIZES, |at| width(at.n, Width::Plain), FLAT);
+    let measured = nothing_costly(&SIZES, |at| width(at.n, Width::Plain), FLAT);
+    nothing_waits(&measured);
 }
 
 /// WIDTH-xk, at N nodes.
 #[test]
 fn width_xk_a_wide_aggregate_one_chain_over_a_changed_value() {
-    nothing_costly(&SIZES, |at| width(at.n, Width::Xk), FLAT);
+    nothing_waits(&nothing_costly(&SIZES, |at| width(at.n, Width::Xk), FLAT));
 }
 
 /// WIDTH-chg, at N nodes. The designs file expects main at 8N + 8 (its

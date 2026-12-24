@@ -21,6 +21,22 @@ export type DocumentSyncClient = Pick<
   'initialize' | 'initialized' | 'didOpen' | 'didChange' | 'didClose'
 >;
 
+/** Runs `request` once the server holds the text on screen, settling to its result. */
+export type WhenServerIsCurrent = <T>(request: () => Promise<T>) => Promise<T>;
+
+/**
+ * Run `request` through `gate`, the mounted editor's, so the server has the
+ * text on screen first. With no editor mounted there is no unsent typing, and
+ * the request runs at once. Every request made outside the editor goes
+ * through here, so the rule for "no editor yet" lives in one place.
+ */
+export function runWhenCurrent<T>(
+  gate: WhenServerIsCurrent | undefined,
+  request: () => Promise<T>,
+): Promise<T> {
+  return gate ? gate(request) : request();
+}
+
 export interface LspDocumentSessionOptions {
   /** The workspace folder handed to `initialize`; omit it for a lone file. */
   rootUri?: string;
@@ -48,6 +64,8 @@ export interface LspDocumentSession {
    * every notification sent so far. Null when it already has.
    */
   syncForRequest(): Promise<void> | null;
+  /** Run a position request once the server has the text on screen, sending any pending change first. */
+  whenCurrent: WhenServerIsCurrent;
   /** The version last queued for `uri`, or undefined if it has none. */
   currentVersion(uri: string): number | undefined;
   /**
@@ -118,6 +136,19 @@ export function createLspDocumentSession(
     void sendChange(uri, readText());
   };
 
+  const syncForRequest = (): Promise<void> | null => {
+    if (disposed) return null;
+    sendPending();
+    if (inFlight.size === 0) return null;
+    return Promise.all([...inFlight]).then(() => undefined);
+  };
+
+  // An arrow over closure state, never `this`, so it works handed around detached.
+  const whenCurrent: WhenServerIsCurrent = (request) => {
+    const synced = syncForRequest();
+    return synced ? synced.then(request) : request();
+  };
+
   return {
     open(uri, text) {
       if (disposed) return;
@@ -155,12 +186,9 @@ export function createLspDocumentSession(
       }, 'LSP didClose error:');
     },
 
-    syncForRequest() {
-      if (disposed) return null;
-      sendPending();
-      if (inFlight.size === 0) return null;
-      return Promise.all([...inFlight]).then(() => undefined);
-    },
+    syncForRequest,
+
+    whenCurrent,
 
     currentVersion(uri) {
       return versions.current(canonicalizeKey(uri));

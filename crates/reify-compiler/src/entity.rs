@@ -47,7 +47,7 @@ use crate::scope::sub_facts::{ArmMemberMap, MatchArmSub, SubFacts, member_type_m
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
-    ResolutionCtx, convert_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
+    ResolutionCtx, lower_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
     resolve_type_expr, resolve_type_name,
 };
 use crate::types::{
@@ -781,8 +781,8 @@ fn one_name_assignments(
 /// **Pass 3** emits the geometry realizations.
 ///
 /// A later same-named `CompilationScope::register` overwrites the earlier
-/// entry. The user-before-prelude shadowing of `functions` is applied upstream
-/// by `merge_prelude_functions` (`lib.rs`).
+/// entry. The user-before-prelude shadowing of `functions` is applied upstream,
+/// by `name_env` in `compile_builder::functions_phase::build_resolution_functions`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_entity(
     structure: &EntityDefRef<'_>,
@@ -814,6 +814,10 @@ pub(crate) fn compile_entity(
     // travel bundled so the two same-typed maps cannot be transposed here; see
     // `types::PreludeRegistries` for the full contract.
     prelude: &PreludeRegistries<'_, '_>,
+    // The module being compiled: the instance assoc fns this conformer's
+    // compile builds record it (C-I4), and an instance call keys on it when
+    // the template registry does not hold the conformer (C-I7).
+    module: &reify_core::ModulePath,
 ) -> (TopologyTemplate, RejectedParamDefaults) {
     let functions = calls.functions;
     // task 5345: desugar inline geometry-query arguments into synthetic geometry
@@ -878,6 +882,7 @@ pub(crate) fn compile_entity(
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;
     scope.set_template_registry(&entity_template_registry);
+    scope.set_compiling_module(module);
     scope.mark_pending_stubs(calls);
 
     // The trait contracts of the module's scope: the trait member index for
@@ -1571,6 +1576,7 @@ pub(crate) fn compile_entity(
             &mut constraint_index,
             enum_defs,
             calls,
+            module,
             // task 4497: the real file-level ambient-default table threaded from
             // entities_phase. Top-level structures resolve at file scope (DD6 →
             // `purpose = None`); purpose-nested structures pass `Some(name)`
@@ -3948,8 +3954,9 @@ pub(crate) fn compile_entity(
         }
     }
 
-    // Convert parsed type parameters to compiled TypeParam structs
-    let type_params = convert_type_params(structure.type_params, rctx);
+    // Lower the written type parameters; a default is reported once, by the
+    // type_param_defaults phase.
+    let type_params = lower_type_params(structure.type_params, rctx, &mut Vec::new());
 
     let trait_bounds: Vec<String> = structure
         .trait_bounds
@@ -5547,7 +5554,7 @@ mod tests {
     /// compile error.
     #[test]
     fn keyed_sub_duplicate_keys_emit_dup_member_key_error() {
-        use reify_test_support::compile_source;
+        use reify_test_support::bootstrap_compile_source;
 
         let source = r#"
 structure def Vent {
@@ -5560,7 +5567,7 @@ structure def Manifold {
     }
 }
 "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         assert!(
             module
                 .diagnostics
@@ -5602,7 +5609,7 @@ structure def Manifold {
     /// `SubComponentDecl.keyed_members`.
     #[test]
     fn keyed_sub_unique_keys_populate_keyed_members() {
-        use reify_test_support::compile_source;
+        use reify_test_support::bootstrap_compile_source;
 
         let source = r#"
 structure def Vent {
@@ -5615,7 +5622,7 @@ structure def Manifold {
     }
 }
 "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         assert!(
             !module
@@ -5760,7 +5767,7 @@ mod port_param_priv_visibility_tests {
     use crate::types::CompiledModule;
 
     /// Parse + compile `source` using this crate's own (in-build) `compile`,
-    /// never `reify_test_support::compile_source`: that helper links against
+    /// never `reify_test_support::bootstrap_compile_source`: that helper links against
     /// reify-compiler through `reify-test-support`'s own dependency edge, a
     /// *different* compilation of this crate than the one this test runs
     /// inside of, so comparing a `ValueCellKind`/`Visibility` from that build

@@ -7,9 +7,15 @@
 //! differently: a new snapshot whose settings differ from those of the
 //! snapshot it was edited from inherits, and each inherited path whose
 //! check may come out otherwise is answered afresh (`changed_by_settings`).
+//! A count of a node's children that meets a panic in its kind's `steps`
+//! gives a failure of the same sort: a fact about the path in that
+//! snapshot, given in its index only (contract 9; Leo's ruling of
+//! 2026-12-20, esc-12076-3).
+
+use std::ops::ControlFlow;
 
 use crate::content::Content;
-use crate::failure::Failure;
+use crate::failure::{BesideBody, Failure, Panicked};
 use crate::index::{Entry, Index};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
@@ -34,15 +40,21 @@ pub(crate) fn depth(depth: usize, limits: &Limits) -> Option<Failure> {
 /// setting. A failure, an absent answer, or a value no body produced (by
 /// its own run, or by the run a lookup found) comes back unchanged. The
 /// failure answers with no stored result, so it was answered from no key
-/// (`Entry::stored_at`).
+/// (`Entry::stored_at`). Where the kind's `steps` panics as they are
+/// counted, the node is given the failure that names the panic
+/// (`Failure::FunctionPanicked`) in the same way: a fact about the path in
+/// that snapshot, given in its index only, as the limit failure is, while
+/// the store keeps the value (contract 9; Leo's ruling of 2026-12-20,
+/// esc-12076-3).
 pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
     let Some(limit) = limits.children_per_node() else {
         return entry;
     };
-    if !declares_more_than(&entry, limit, kinds) {
-        return entry;
-    }
-    let failure = Failure::TooManyChildren { limit };
+    let failure = match declares_more_than(&entry, limit, kinds) {
+        Ok(false) => return entry,
+        Ok(true) => Failure::TooManyChildren { limit },
+        Err(panicked) => Failure::from(panicked),
+    };
     Entry {
         content: Content::of_failure(&failure),
         outcome: Outcome::Failure(failure),
@@ -86,7 +98,12 @@ pub(crate) fn changed_by_settings(
 /// the new children setting allows, now fail. A node that opened a view
 /// is counted whenever a setting changes: the nodes answered in its views
 /// were checked against the settings, which its views read as snapshot
-/// inputs (contract 3.1, 4.4, 6).
+/// inputs (contract 3.1, 4.4, 6). A count that met a panic in the kind's
+/// `steps` gave a failure that is a fact about the path under the old
+/// setting, as a limit failure is, so a node that answered it, or one
+/// passed down from a parent, is answered afresh; a count that meets the
+/// panic under the new setting may come out otherwise, and is answered
+/// afresh too (contract 9).
 fn comes_out_otherwise(
     depth_of: usize,
     entry: &Entry,
@@ -98,18 +115,24 @@ fn comes_out_otherwise(
     let children_changed = from.children_per_node() != to.children_per_node();
     let too_deep = || matches!(entry.outcome, Outcome::Failure(Failure::TooDeep { .. }));
     let deep_now = || entry.declaration.is_some() && depth(depth_of, to).is_some();
-    let too_many = || {
+    let count_failed = || {
         matches!(
             entry.outcome,
-            Outcome::Failure(Failure::TooManyChildren { .. })
+            Outcome::Failure(
+                Failure::TooManyChildren { .. }
+                    | Failure::FunctionPanicked {
+                        function: BesideBody::Steps,
+                        ..
+                    }
+            )
         )
     };
     let many_now = || {
         to.children_per_node()
-            .is_some_and(|limit| declares_more_than(entry, limit, kinds))
+            .is_some_and(|limit| declares_more_than(entry, limit, kinds).unwrap_or(true))
     };
     (depth_changed && (too_deep() || deep_now()))
-        || (children_changed && (too_many() || many_now()))
+        || (children_changed && (count_failed() || many_now()))
         || ((depth_changed || children_changed) && entry.opened_view())
 }
 
@@ -117,26 +140,36 @@ fn comes_out_otherwise(
 /// declares more than `limit` distinct children, by its run or its value.
 /// A kind's steps are distinct, so a step of the value's is counted unless
 /// the run declared it too. A supposed value not of the kind's `Out`
-/// declares none.
-fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> bool {
+/// declares none. The panic, where the kind's `steps`, the iterator it
+/// gave, or that iterator's drop panicked, before the count was done or as
+/// it stopped: it is never counted as a step.
+fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> Result<bool, Panicked> {
     let (Outcome::Value(value), Some(declaration)) = (&entry.outcome, &entry.declaration) else {
-        return false;
+        return Ok(false);
     };
     let Ok(first_past) = usize::try_from(limit) else {
-        return false;
+        return Ok(false);
     };
     let kind = kinds
         .get(declaration.kind())
         .expect("a node with a declaration has a kind the core was built with");
     if !kind.is_out(&**value) {
-        return false;
+        return Ok(false);
     }
     let by_run = &entry.children_declared;
     let Some(past_the_run) = first_past.checked_sub(by_run.len()) else {
-        return true;
+        return Ok(true);
     };
-    kind.steps(&**value)
-        .filter(|step| !by_run.contains(step))
-        .nth(past_the_run)
-        .is_some()
+    let mut counted = 0;
+    let flow = kind.for_each_step(&**value, &mut |step| {
+        if by_run.contains(&step) {
+            return ControlFlow::Continue(());
+        }
+        if counted == past_the_run {
+            return ControlFlow::Break(());
+        }
+        counted += 1;
+        ControlFlow::Continue(())
+    })?;
+    Ok(flow.is_break())
 }

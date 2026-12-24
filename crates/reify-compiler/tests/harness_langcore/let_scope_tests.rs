@@ -6,7 +6,7 @@ use reify_compiler::{
 };
 use reify_core::{Severity, Type};
 use reify_ir::CompiledExprKind;
-use reify_test_support::{compile_source, parse_and_compile};
+use reify_test_support::{bootstrap_compile_source, bootstrap_parse_and_compile};
 
 // ─── Source-string constants (shared between existing and op-level tests) ─────
 
@@ -293,7 +293,7 @@ fn geometry_let_in_scope_for_subsequent_let() {
     let hole = cylinder(r, h)
     let pattern = circular_pattern(hole, axis_z(point3(0mm, 0mm, 0mm)), 6, 360deg)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -681,7 +681,7 @@ fn geometry_let_still_produces_realization() {
     param h: Length = 10mm
     let c = cylinder(r, h)
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
     assert_eq!(
         template.realizations.len(),
@@ -708,7 +708,7 @@ fn non_geometry_let_to_let_reference_still_works() {
     let x = 5
     let y = x + 1
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
     // Both should be value cells, not realizations
     assert!(
@@ -733,7 +733,7 @@ fn multiple_geometry_lets_all_produce_realizations() {
     let pattern = circular_pattern(base, axis_z(point3(0mm, 0mm, 0mm)), 6, 360deg)
     let mirrored = mirror(base, point3(0mm, 0mm, 0mm), dir(0, 1, 0))
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
     assert_eq!(
         template.realizations.len(),
@@ -1342,7 +1342,7 @@ fn geometry_let_not_a_value_cell() {
     param h: Length = 10mm
     let hole = cylinder(r, h)
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
     // 'hole' now DOES appear as a value cell (γ: graph-completion lowering).
     let hole_cell = template
@@ -1948,7 +1948,7 @@ fn realization_span_populated_from_param_decl_default_span() {
     // Source is crafted so "param g: Solid" starts well past byte-offset 0.
     // The "structure Widget {\n    " prefix guarantees span.start > 0.
     let source = "structure Widget {\n    param g: Solid = cylinder(10mm, 20mm)\n}";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let template = compiled
         .templates
@@ -2004,7 +2004,7 @@ fn realization_span_populated_from_guarded_param_decl_span() {
     // The "structure W {\n    param some_cond …\n    where some_cond {\n        "
     // prefix guarantees span.start > 0.
     let source = "structure W {\n    param some_cond : Bool = true\n    where some_cond {\n        param g : Solid = cylinder(10mm, 20mm)\n    }\n}";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let template = compiled
         .templates
@@ -2058,7 +2058,7 @@ fn realization_span_populated_from_let_decl_span() {
     // byte-offset 0.  Three preceding lines (structure header + two params)
     // guarantee span.start > 0.
     let source = "structure S {\n    param r: Length = 5mm\n    param h: Length = 10mm\n    let body = cylinder(r, h)\n}";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let template = &compiled.templates[0];
     // The first realization corresponds to `let body = cylinder(r, h)`.

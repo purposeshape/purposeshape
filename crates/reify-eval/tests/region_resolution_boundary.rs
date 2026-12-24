@@ -94,7 +94,7 @@ use reify_core::{DiagnosticCode, Severity};
 use reify_core::identity::ValueCellId;
 use reify_eval::{BuildResult, Engine, EvalResult};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source_with_stdlib, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -229,7 +229,7 @@ fn predicate_resolves_brep_faces_by_normal() {
         );
         return;
     }
-    let compiled = parse_and_compile_with_stdlib(SELECTOR_BOX_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SELECTOR_BOX_SRC);
     let build = build_occt(&compiled);
 
     // (a) No QueryNotSupportedOnRepr Error — BRepAndMesh cap is supported over BRep.
@@ -266,7 +266,7 @@ fn predicate_resolves_mesh_faces_by_normal() {
         );
         return;
     }
-    let compiled = parse_and_compile_with_stdlib(SELECTOR_BOX_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SELECTOR_BOX_SRC);
     let build = build_manifold_stl(&compiled);
 
     // (a) No QueryNotSupportedOnRepr Error — BRepAndMesh cap is supported over Mesh.
@@ -291,7 +291,7 @@ fn predicate_resolves_mesh_faces_by_normal() {
 // ── §6.1 Producer fail-closed rows ────────────────────────────────────────────
 
 // Source consts — step-4 fills these in.
-// Empty stubs ⇒ RED for step-3 tests: parse_and_compile_with_stdlib panics on "".
+// Empty stubs ⇒ RED for step-3 tests: bootstrap_parse_and_compile_with_stdlib panics on "".
 
 /// Inline fixture for the ByRole-over-Mesh fail-closed test (P3).
 ///
@@ -404,7 +404,7 @@ fn fail_closed_byrole_over_mesh_produces_qns_error_and_undef() {
         );
         return;
     }
-    let compiled = parse_and_compile_with_stdlib(BY_ROLE_OVER_MESH_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(BY_ROLE_OVER_MESH_SRC);
     let build = build_manifold_stl(&compiled);
 
     // (a) Exactly ONE QueryNotSupportedOnRepr Error (filtered — the build may
@@ -454,7 +454,7 @@ fn curated_op_over_a_let_bound_by_role_selection_of_a_mesh_body_reports_the_repr
         );
         return;
     }
-    let compiled = parse_and_compile_with_stdlib(CURATED_BY_ROLE_OVER_MESH_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CURATED_BY_ROLE_OVER_MESH_SRC);
     assert!(
         compile_errors(&compiled).is_empty(),
         "P3b: the source must compile cleanly, got {:#?}",
@@ -509,7 +509,7 @@ fn fail_closed_predicate_over_volume_mesh_produces_qns_error_and_undef() {
         );
         return;
     }
-    let compiled = parse_and_compile_with_stdlib(VOLUME_MESH_GATE_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(VOLUME_MESH_GATE_SRC);
 
     let kernel = reify_kernel_occt::OcctKernelHandle::spawn();
     let mut engine = Engine::new(
@@ -574,12 +574,12 @@ const CONTENT_HASH_SRC: &str = r#"structure def Widget {
 /// `kernel_handle` is excluded from the hash via `hash_ghr` (α #4811,
 /// `reify-ir/src/value.rs` `content_hash` impl).
 ///
-/// **RED (step-5):** `CONTENT_HASH_SRC` is empty → `parse_and_compile_with_stdlib`
+/// **RED (step-5):** `CONTENT_HASH_SRC` is empty → `bootstrap_parse_and_compile_with_stdlib`
 ///   panics → test fails as intended.
 /// **GREEN (step-6):** real source filled in.
 #[test]
 fn selector_content_hash_is_cross_run_stable() {
-    let compiled = compile_source_with_stdlib(CONTENT_HASH_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(CONTENT_HASH_SRC);
     let cell_id = ValueCellId::new("Widget", "top");
 
     // Run 1 — fresh Engine.
@@ -629,7 +629,7 @@ fn selector_content_hash_is_cross_run_stable() {
 /// selector's content address.
 #[test]
 fn selector_eval_vs_build_content_hash_equal() {
-    let compiled = compile_source_with_stdlib(CONTENT_HASH_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(CONTENT_HASH_SRC);
     let cell_id = ValueCellId::new("Widget", "top");
 
     // Path A: pure eval (no kernel) — symbolic selector.
@@ -714,13 +714,13 @@ const POINT_CONSUMER_SRC: &str = r#"structure def PoseTest {
 /// DISTINCT target categories (PRD §4 invariant 4, D1).  This test confirms
 /// that the `@point` construct produces the former, NOT the latter.
 ///
-/// **RED (step-7):** `POINT_CONSUMER_SRC` is empty → `compile_source_with_stdlib("")`
+/// **RED (step-7):** `POINT_CONSUMER_SRC` is empty → `bootstrap_compile_source_with_stdlib("")`
 ///   compiles with no errors but produces no value cells → `get_or_undef` returns
 ///   `Value::Undef` → `matches!(Undef, Value::Frame { .. })` is false → fails.
 /// **GREEN (step-8):** real source constant added.
 #[test]
 fn point_consumer_evals_to_frame_kernel_free() {
-    let compiled = compile_source_with_stdlib(POINT_CONSUMER_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(POINT_CONSUMER_SRC);
     let errors = compile_errors(&compiled);
     assert!(
         errors.is_empty(),
@@ -742,7 +742,7 @@ fn point_consumer_evals_to_frame_kernel_free() {
 // ── §6.2 Kind-discipline and dimensionality-rejection rows ───────────────────
 
 // Source consts — step-10 fills these in.
-// Empty stubs ⇒ RED for step-9 tests: compile_source_with_stdlib("") produces
+// Empty stubs ⇒ RED for step-9 tests: bootstrap_compile_source_with_stdlib("") produces
 // zero error diagnostics → assert_eq!(errors.len(), 1, ...) fails as intended.
 
 /// Inline fixture for C1: passing `EdgeSelector` to a `FaceSelector` param.
@@ -786,7 +786,7 @@ structure def C3Reject {
 /// **GREEN (step-10):** inline negative-fixture source added.
 #[test]
 fn edge_to_face_param_produces_selector_kind_mismatch() {
-    let compiled = compile_source_with_stdlib(KIND_MISMATCH_EDGE_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(KIND_MISMATCH_EDGE_SRC);
     let errors = compile_errors(&compiled);
     assert_eq!(
         errors.len(),
@@ -820,7 +820,7 @@ fn edge_to_face_param_produces_selector_kind_mismatch() {
 /// **GREEN (step-10):** inline negative-fixture source added.
 #[test]
 fn body_to_face_param_produces_selector_kind_mismatch() {
-    let compiled = compile_source_with_stdlib(KIND_MISMATCH_BODY_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(KIND_MISMATCH_BODY_SRC);
     let errors = compile_errors(&compiled);
     assert_eq!(
         errors.len(),

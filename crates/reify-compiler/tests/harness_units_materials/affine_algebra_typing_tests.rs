@@ -9,11 +9,11 @@
 //! `determinant(AffineMap)` → AffineMap(3) (WRONG, should be Real).
 
 use reify_core::Type;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// Helper: find a value cell by name within a named template.
 fn find_cell_type(source: &str, template_name: &str, cell_name: &str) -> Type {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let template = compiled
         .templates
         .iter()
@@ -110,7 +110,7 @@ fn no_zero_arg_warning_for_determinant_with_affine_map_arg() {
             let d = determinant(c)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let zero_arg_warning = compiled.diagnostics.iter().find(|d| {
         d.message
             .contains("cannot infer return type of zero-arg function")

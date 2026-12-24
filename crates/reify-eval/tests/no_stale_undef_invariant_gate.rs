@@ -47,7 +47,7 @@ use reify_eval::deps::DependencyTrace;
 use reify_eval::graph::{EvaluationGraph, ValueCellNode};
 use reify_ir::{CompiledExpr, DeterminacyState, PersistentMap, Value};
 use reify_test_support::examples_corpus::{
-    discover_ri_files, examples_dir, relative_to_examples_dir,
+    examples_dir, relative_to_examples_dir, tracked_ri_files,
 };
 
 /// Seeded state: `producer` is resolved (non-Undef); `consumer`'s
@@ -600,7 +600,7 @@ fn seeded_kind_mismatch_composition_undef_is_unexempted_without_caller_disciplin
             .join("tests/fixtures/selectors/bt1_wrong_kind_union.ri"),
     )
     .expect("fixture bt1_wrong_kind_union.ri must exist");
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
 
     // Leg 1: the compiler ALWAYS rejects this before eval.
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
@@ -671,7 +671,7 @@ fn deliberately_undef_fixtures_report_zero_violations() {
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("reading fixture {name}.ri at {}: {e}", path.display()));
 
-        let compiled = reify_test_support::compile_source_with_stdlib(&source);
+        let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
         let errors = reify_test_support::collect_errors(&compiled.diagnostics);
         assert!(
             errors.is_empty(),
@@ -823,7 +823,7 @@ struct BuildSurfaceOutcome {
 /// error there means the LIST is stale — a defect to surface loudly, not a file
 /// to quietly drop.
 fn build_surface_violations(source: &str, register_compute: bool) -> BuildSurfaceOutcome {
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -1021,7 +1021,7 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
     },
     BuildSurfaceCase {
         name: "fdm_bracket",
-        targets: &["fdm::as_printed_material_r_fast"],
+        targets: &["fdm::as_printed_material"],
         why: "204ms — the only caller of as_printed_material",
         probe: None,
     },
@@ -1049,6 +1049,14 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
         targets: &["solver::form_find_free", "solver::membrane_load"],
         why: "48.5ms — the only membrane_load caller, and a form_find_free \
               caller in the same file",
+        probe: None,
+    },
+    BuildSurfaceCase {
+        name: "tensegrity_t_prism",
+        targets: &["solver::prestress_stability"],
+        why: "114.79ms on a loaded host (tensegrity_pavilion read 166.91ms in the same \
+              sweep) — the only prestress_stability caller (its form_find_free call \
+              stays credited to tensegrity_pavilion)",
         probe: None,
     },
     BuildSurfaceCase {
@@ -1313,15 +1321,6 @@ const BUILD_SURFACE_DROPPED_DUPLICATES: &[(&str, &str)] = &[
     ),
     ("tensegrity_membrane_formfind", "13ms — solver::form_find, covered by tensegrity_cable_net (9.8ms)"),
     (
-        "tensegrity_t_prism",
-        "45ms — solver::form_find_free, covered by tensegrity_pavilion (48.5ms). \
-         This is task 5578's own reproducer, and it is pinned STRICTLY harder \
-         elsewhere: harness_engine's \
-         `optimized_compute_outputs_are_definite_on_build_surface` builds it under \
-         BOTH schedulers and asserts TPrism.{solved,forces} are DEFINITE, which a \
-         zero-violations sweep cannot.",
-    ),
-    (
         "trajectory/ei_robustness",
         "70.4ms — trajectory::input_shape, covered by trajectory/zvd_robustness \
          (12.8ms)",
@@ -1445,7 +1444,7 @@ fn build_surface_cases() -> Vec<(&'static BuildSurfaceCase, &'static str)> {
 /// `solve_elastic_static` x3, `solve_load_cases` x2 all name a single target),
 /// so the result is sorted + deduped. 16 distinct targets today.
 fn stdlib_optimized_fns() -> Vec<(String, String)> {
-    let module = reify_test_support::compile_source_with_stdlib("structure def SurveyProbe {}");
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib("structure def SurveyProbe {}");
     let mut pairs: Vec<(String, String)> = reify_test_support::prelude_backed_functions(&module)
         .into_iter()
         .filter_map(|f| f.optimized_target.map(|target| (f.name, target)))
@@ -1507,11 +1506,11 @@ fn source_calls_fn(source: &str, fn_name: &str) -> bool {
 /// banner quote comes from here, so no number in this file can rot into false
 /// prose the way "that yields 18 candidate files" did.
 struct OptimizedCallerSurvey {
-    /// How many `.ri` files were walked under `examples/` — recursively, via
-    /// `reify_test_support::examples_corpus::discover_ri_files` over
+    /// How many tracked `.ri` files git's index lists under `examples/`, at any
+    /// depth, via `reify_test_support::examples_corpus::tracked_ri_files` over
     /// `examples_dir()`. The unified eval sweep
     /// (`harness_corpus_gates::eval_invariant_corpus_sweep::corpus_files`) routes
-    /// through the SAME shared walker, so this surface and that one cannot
+    /// through the SAME shared listing, so this surface and that one cannot
     /// disagree about which files exist.
     files_scanned: usize,
     /// `(examples/-relative extension-stripped name, targets it calls)` for every
@@ -1537,7 +1536,7 @@ fn survey_optimized_callers() -> OptimizedCallerSurvey {
     stdlib_targets.sort();
     stdlib_targets.dedup();
 
-    let files = discover_ri_files(examples_dir());
+    let files = tracked_ri_files(examples_dir());
 
     let mut callers: Vec<(String, Vec<String>)> = Vec::new();
     for path in &files {
@@ -2106,7 +2105,7 @@ fn instance_scope_optimized_cells_report_no_stale_undef_in_either_arm() {
         }
     "#;
 
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

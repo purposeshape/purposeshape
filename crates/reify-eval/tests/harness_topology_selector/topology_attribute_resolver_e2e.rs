@@ -15,19 +15,13 @@
 //! ONCE and reuse" discipline (each `extract_*` allocates fresh kernel
 //! handle ids).
 //!
-//! Three sub-cases per the step-17 plan:
+//! Two sub-cases:
 //!
 //! (a) Role/local_index match against a real Box face. Confirms the
 //!     resolver picks the handle the seeder wrote for `(Role::Side,
 //!     local_index = 3)` with no diagnostic emitted.
 //!
-//! (b) User-label preference rule end-to-end. After seeding, manually
-//!     overwrite face 0's attribute with `user_label = Some("manual")`
-//!     so the user_label match (face 0) and the role/idx match (face 3)
-//!     point at different handles. The resolver must return face 0,
-//!     pinning PRD line 62 against the real handle space.
-//!
-//! (c) Imported-geometry fallback. Querying against an unallocated
+//! (b) Imported-geometry fallback. Querying against an unallocated
 //!     handle id derived to live above the kernel's allocation range
 //!     (max of all extracted face/edge handles + 1000) returns
 //!     `FallbackToComputed` because no candidate carries an entry in the
@@ -39,8 +33,8 @@ use reify_eval::{
     AttributeQuery, AttributeResolution, resolve_unique_by_attribute, seed_primitive_attributes,
 };
 use reify_ir::{
-    FeatureId, GeometryHandleId, GeometryOp, KernelHandle, KernelId, Role, TopologyAttribute,
-    TopologyAttributeTable, Value,
+    FeatureId, GeometryHandleId, GeometryOp, KernelHandle, KernelId, Role, TopologyAttributeTable,
+    Value,
 };
 use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
 
@@ -112,13 +106,11 @@ fn resolver_dispatches_against_seeded_box_attributes() {
             .expect("box face must have a seeded TopologyAttribute");
         assert_eq!(attr.role, Role::Side);
         assert_eq!(attr.local_index, idx as u32);
-        assert_eq!(attr.user_label, None);
     }
 
     // ─── (a) Role/local_index match returns Resolved ────────────────
-    let span = SourceSpan::empty(0);
+    let span = Some(SourceSpan::empty(0));
     let query_role_idx = AttributeQuery {
-        user_label: None,
         role_and_index: Some((Role::Side, 3)),
         feature_id: None,
     };
@@ -142,50 +134,7 @@ fn resolver_dispatches_against_seeded_box_attributes() {
         diagnostics
     );
 
-    // ─── (b) user_label preference rule end-to-end ───────────────────
-    // Manually overwrite face 0 with `user_label = Some("manual")`.
-    // The role/idx branch would still point at face 3 for
-    // `(Role::Side, 3)`, but PRD line 62 says a unique user_label match
-    // wins — the resolver must return face 0.
-    let original_face_0 = table
-        .lookup(KernelHandle { kernel: KernelId::Occt, id: face_handles[0] })
-        .expect("face 0 must already be seeded")
-        .clone();
-    table.record(
-        KernelHandle { kernel: KernelId::Occt, id: face_handles[0] },
-        TopologyAttribute {
-            user_label: Some("manual".to_string()),
-            ..original_face_0
-        },
-    );
-
-    let query_label = AttributeQuery {
-        user_label: Some("manual".to_string()),
-        role_and_index: Some((Role::Side, 3)),
-        feature_id: None,
-    };
-    let mut diagnostics = Vec::new();
-    let result_b = resolve_unique_by_attribute(
-        &table,
-        &face_handles,
-        &query_label,
-        span,
-        KernelId::Occt,
-        &mut diagnostics,
-    );
-    assert_eq!(
-        result_b,
-        AttributeResolution::Resolved(face_handles[0]),
-        "user_label=\"manual\" must win over (Role::Side, 3) per PRD line 62 \
-         (face 0 has the label, face 3 has the role/idx)"
-    );
-    assert!(
-        diagnostics.is_empty(),
-        "no diagnostic on a unique user_label match (got {:?})",
-        diagnostics
-    );
-
-    // ─── (c) Imported-geometry fallback against a real handle space ──
+    // ─── (b) Imported-geometry fallback against a real handle space ──
     // Derive an id that sits above the kernel's allocation range: take
     // the max of all extracted face/edge handle ids and add 1000.
     // The +1000 buffer absorbs plausible future allocator changes
@@ -209,12 +158,11 @@ fn resolver_dispatches_against_seeded_box_attributes() {
         unallocated,
     );
     let query_any = AttributeQuery {
-        user_label: Some("anything".to_string()),
         role_and_index: Some((Role::Side, 0)),
         feature_id: None,
     };
     let mut diagnostics = Vec::new();
-    let result_c = resolve_unique_by_attribute(
+    let result_b = resolve_unique_by_attribute(
         &table,
         &[unallocated],
         &query_any,
@@ -223,7 +171,7 @@ fn resolver_dispatches_against_seeded_box_attributes() {
         &mut diagnostics,
     );
     assert_eq!(
-        result_c,
+        result_b,
         AttributeResolution::FallbackToComputed,
         "an unallocated handle has no attribute entry → FallbackToComputed \
          (the imported-geometry signal per PRD line 68)"

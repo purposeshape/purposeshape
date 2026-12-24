@@ -42,21 +42,21 @@
 
 use reify_core::DiagnosticCode;
 use reify_test_support::{
-    assert_error_code_present, assert_no_error_diagnostics, compile_source,
-    compile_source_with_stdlib, errors_only,
+    assert_error_code_present, assert_no_error_diagnostics, bootstrap_compile_source,
+    bootstrap_compile_source_with_stdlib, errors_only,
 };
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 /// Compile `source` with stdlib and return Error-severity diagnostics.
 fn errors_stdlib(source: &str) -> Vec<reify_core::Diagnostic> {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     errors_only(&module).into_iter().cloned().collect()
 }
 
 /// Compile `source` without stdlib and return Error-severity diagnostics.
 fn errors(source: &str) -> Vec<reify_core::Diagnostic> {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     errors_only(&module).into_iter().cloned().collect()
 }
 
@@ -250,7 +250,7 @@ structure def Fitting {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "enum equality in where-guard should compile cleanly",
@@ -268,7 +268,7 @@ structure def S {
     let is_steel : Bool = name == "steel"
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`name == \"steel\"` should compile cleanly",
@@ -286,7 +286,7 @@ structure def S {
     let check : Bool = flag == true
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     assert_no_error_diagnostics(&module.diagnostics, "`flag == true` should compile cleanly");
 }
 
@@ -311,7 +311,7 @@ structure def S {
     constraint eigs[0] > 0kg*m^2/rad^2
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "eigenvalues(m)[0] > dimensioned_scalar should compile cleanly (4229 regression)",
@@ -334,7 +334,7 @@ structure def S {
     constraint len > 0
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`len > 0` should compile cleanly (β zero-coercion)",
@@ -350,7 +350,7 @@ structure def S {
     constraint iterations >= 0
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`iterations >= 0` should compile cleanly (Int ORDER op)",
@@ -481,7 +481,7 @@ structure def S {
     constraint mass1 > mass2
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`mass1 > mass2` (same dimension) should compile cleanly",
@@ -497,7 +497,7 @@ structure def S {
     constraint mass > 0
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`mass > 0` should compile cleanly (β zero-coercion)",
@@ -513,7 +513,7 @@ structure def S {
     constraint ratio >= 0.5
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`ratio >= 0.5` (dimensionless scalar) should compile cleanly",
@@ -613,7 +613,7 @@ structure def S {
     constraint 0 < poissons_ratio < 0.5
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`0 < poissons_ratio < 0.5` should compile cleanly (dimensionless scalar chained)",
@@ -631,7 +631,7 @@ structure def S {
     constraint 0kg < mass < 5kg
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`0kg < mass < 5kg` should compile cleanly (same-dimension chained)",
@@ -1006,7 +1006,7 @@ purpose ok_purpose(subject : Structure) {
     constraint subject.width > 0mm
 }
 "#;
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "`subject.width > 0mm` in generic-Structure purpose body must compile cleanly \
@@ -1032,7 +1032,7 @@ fn counter_mass_balance_example_compiles_clean_under_strict_erroring() {
         .join("kinematic/counter_mass_balance.ri");
     let src = std::fs::read_to_string(&path)
         .expect("failed to read examples/kinematic/counter_mass_balance.ri");
-    let module = compile_source_with_stdlib(&src);
+    let module = bootstrap_compile_source_with_stdlib(&src);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "counter_mass_balance.ri (`d < 1um` is Length<Length post-4612) must compile \

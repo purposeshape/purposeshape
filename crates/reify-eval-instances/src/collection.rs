@@ -180,6 +180,7 @@ mod tests {
                 unit: None,
                 unknown: false,
                 constructor_autos: Vec::new(),
+                parameter_type: None,
             })
             .collect();
         WrittenEntry {

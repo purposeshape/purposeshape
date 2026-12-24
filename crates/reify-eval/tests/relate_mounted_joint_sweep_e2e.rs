@@ -32,7 +32,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ── Shared helpers ─────────────────────────────────────────────────────────────
 
@@ -94,7 +94,7 @@ fn relate_mounted_revolute_build_writes_origin_into_joint() {
     }
 
     let source = example_source();
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         compiled.diagnostics.iter().all(|d| d.severity != reify_core::Severity::Error),
         "example must compile without errors; got: {:#?}",
@@ -193,7 +193,7 @@ fn relate_mounted_revolute_fk_poses_at_mount_with_bind_angle() {
     }
 
     let source = example_source();
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let mut engine = occt_engine();
     let result = engine.build(&compiled, ExportFormat::Step);
 
@@ -312,7 +312,7 @@ fn relate_mounted_fourbar_closed_loop_closes_with_relate_origin() {
     }
 
     let source = fourbar_example_source();
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         compiled.diagnostics.iter().all(|d| d.severity != reify_core::Severity::Error),
         "relate_mounted_fourbar.ri must compile without errors; got: {:#?}",

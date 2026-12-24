@@ -6,13 +6,13 @@
 //!   step-3 / step-4: remap_field_linearly_remaps
 //!   step-5 / step-6: threshold_returns_bool_field_sampling_true_and_false (B8)
 //!
-//! Pattern: inline source → parse_and_compile_with_stdlib → Engine::eval +
+//! Pattern: inline source → bootstrap_parse_and_compile_with_stdlib → Engine::eval +
 //! Engine::check → all constraints Satisfaction::Satisfied.
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_ir::Satisfaction;
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -20,7 +20,7 @@ use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
 
 /// Compile an inline source string with stdlib, asserting no error diagnostics.
 fn compile_inline(source: &str) -> reify_compiler::CompiledModule {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "expected no compile errors, got: {:?}",

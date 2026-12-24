@@ -5,8 +5,8 @@
 # reify-audit binary is present-but-stale + REIFY_AUDIT_NO_COLD_BUILD=1.
 #
 # Proves that test_reify_audit_ptodo.sh's High-severity hard gate (scenarios
-# (c) and (d)) is NOT bypassed by the budget-safe skip path when the binary
-# is stale.
+# (c)-(h)) is NOT bypassed by the budget-safe skip path when the binary is
+# stale.
 #
 # Design:
 #   - Copies the real target/release/reify-audit to a temp path and touches
@@ -18,25 +18,24 @@
 #     asserts pass.
 #
 # Assertions:
-#   (1) @@HARDGATE_C_PASSED@@ emitted → scenario (c) ran and all (c) asserts
-#       passed (hard gate was NOT bypassed by the stale-binary skip path).
-#   (2) @@HARDGATE_D_PASSED@@ emitted → scenario (d) orphaned-cite gate ran
-#       and all (d) asserts passed (exact incident class from 2026-06-22/23).
+#   (1) One sentinel per hard-gate scenario, (c) through (h): each
+#       @@HARDGATE_<X>_PASSED@@ in HARDGATE_SENTINELS was emitted → that
+#       scenario ran under the stale binary and every one of its asserts
+#       passed.
+#   (2) Completeness: every @@HARDGATE_*_PASSED@@ token the run EMITTED is in
+#       HARDGATE_SENTINELS.  The rule is derived from the captured output, not
+#       from the script's source, so a new scenario that emits a sentinel reds
+#       this file until its token is added to the list.
 #   (3) test_reify_audit_ptodo.sh exited 0 (defense-in-depth: a gate break
 #       that makes the underlying test fail would be caught here independently
 #       of the sentinel check).
 #
 # Sentinel contract (decoupled from prose):
-#   - @@HARDGATE_C_PASSED@@ is echoed ONLY when the FAIL counter is unchanged
-#     across all (c) asserts → broken gate suppresses the sentinel (RED).
-#   - @@HARDGATE_D_PASSED@@ is echoed ONLY when the FAIL counter is unchanged
-#     across all (d) asserts → same property.
+#   - Each sentinel is echoed ONLY when the FAIL counter is unchanged across
+#     all of its scenario's asserts → a broken gate suppresses it (RED).
 #   - These tokens contain no TODO/FIXME/HACK substring and appear only in
-#     echo lines, so they do not trip the repo's own PTODO self-sweep.
-#
-# RED today (step-5): test_reify_audit_ptodo.sh does not yet emit the
-#   sentinels, so both sentinel greps fail and this meta-test exits 1.
-# GREEN after step-6 (task #4733): sentinels are emitted on the passing branch.
+#     echo lines and this list, so they do not trip the repo's own PTODO
+#     self-sweep.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -71,8 +70,10 @@ fi
 # Graceful skip when required tools are absent.
 # Mirror the underlying test_reify_audit_ptodo.sh tool set exactly: if any of
 # these is missing that test exits 0 with no sentinels, which would cause
-# spurious assertion failures here.
-for _tool in git cargo comm sort sqlite3; do
+# spurious assertion failures here.  That file has probed only these four
+# since #8811 removed its sqlite3 use; probing more would skip this meta-test
+# on a host where the gate it pins still runs.
+for _tool in git cargo comm sort; do
     if ! command -v "$_tool" >/dev/null 2>&1; then
         echo "test_reify_audit_ptodo_orphan_hardgate.sh: $_tool not on PATH — skipping" >&2
         exit 0
@@ -121,20 +122,31 @@ echo "--- End captured output ---"
 echo ""
 echo "--- Assertions ---"
 
-# (1) Scenario (c) all-asserts-passed sentinel.
-#     @@HARDGATE_C_PASSED@@ is echoed by test_reify_audit_ptodo.sh ONLY when the
-#     FAIL counter is unchanged across all (c) asserts (i.e. the gate ran and
-#     every (c) assert passed).  When the old code whole-script-skipped at the
-#     75-guard, this token never appeared — RED.  After the RATCHET_SKIP
-#     restructure (step-2) + sentinel emission (step-6), it appears — GREEN.
-assert "scenario (c) sentinel @@HARDGATE_C_PASSED@@ emitted (hard gate ran and all (c) asserts passed)" \
-    bash -c "grep -qF '@@HARDGATE_C_PASSED@@' '$OHGM_OUTPUT_FILE'"
+# (1) One all-asserts-passed sentinel per hard-gate scenario.  Each token is
+#     spelled out in full so a reader (and a grep) finds the exact string the
+#     emitter echoes.
+HARDGATE_SENTINELS=(
+    "@@HARDGATE_C_PASSED@@"
+    "@@HARDGATE_D_PASSED@@"
+    "@@HARDGATE_E_PASSED@@"
+    "@@HARDGATE_F_PASSED@@"
+    "@@HARDGATE_G_PASSED@@"
+    "@@HARDGATE_H_PASSED@@"
+)
+for _s in "${HARDGATE_SENTINELS[@]}"; do
+    assert "scenario sentinel $_s emitted under the stale binary (its scenario ran and every assert passed)" \
+        grep -qF -- "$_s" "$OHGM_OUTPUT_FILE"
+done
 
-# (2) Scenario (d) all-asserts-passed sentinel.
-#     @@HARDGATE_D_PASSED@@ is echoed ONLY when all (d) orphaned-cite asserts pass.
-#     RED until step-6 emits the sentinel from test_reify_audit_ptodo.sh.
-assert "scenario (d) sentinel @@HARDGATE_D_PASSED@@ emitted (orphaned-cite gate ran and all (d) asserts passed)" \
-    bash -c "grep -qF '@@HARDGATE_D_PASSED@@' '$OHGM_OUTPUT_FILE'"
+# (2) Completeness: an emitted sentinel nobody consumes is a scenario whose
+#     stale-binary property is unpinned.  Derived from the captured OUTPUT,
+#     never from the script source.  The process substitutions keep a
+#     no-match grep from tripping set -euo pipefail.
+_unconsumed="$(comm -23 \
+    <(grep -oE '@@HARDGATE_[A-Z]+_PASSED@@' "$OHGM_OUTPUT_FILE" | sort -u) \
+    <(printf '%s\n' "${HARDGATE_SENTINELS[@]}" | sort -u))"
+assert "every emitted @@HARDGATE_*_PASSED@@ sentinel is consumed (unconsumed: ${_unconsumed:-none})" \
+    test -z "$_unconsumed"
 
 # (3) Defense-in-depth: the underlying test must have exited 0.
 #     A gate break that makes test_reify_audit_ptodo.sh exit 1 is caught here

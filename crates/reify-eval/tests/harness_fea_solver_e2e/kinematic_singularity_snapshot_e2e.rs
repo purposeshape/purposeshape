@@ -20,7 +20,7 @@
 
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Resolve a binding by name from the eval result.
 fn get_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
@@ -114,7 +114,7 @@ structure def Kinematic {
 /// Warning must appear in `EvalResult.diagnostics`.
 #[test]
 fn snapshot_singularity_surfaces_is_singular_and_diagnostic_e2e() {
-    let compiled = parse_and_compile_with_stdlib(SINGULAR_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SINGULAR_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -145,7 +145,7 @@ fn snapshot_singularity_surfaces_is_singular_and_diagnostic_e2e() {
 /// `KinematicSingularity` Warning for the `snaps` cell.
 #[test]
 fn sweep_singularity_surfaces_diagnostic_through_list_e2e() {
-    let compiled = parse_and_compile_with_stdlib(SINGULAR_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SINGULAR_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -187,7 +187,7 @@ fn sweep_singularity_surfaces_diagnostic_through_list_e2e() {
 /// `KinematicSingularity` diagnostic NOR any Error-severity diagnostic.
 #[test]
 fn well_posed_closed_chain_has_no_singularity_diagnostic_e2e() {
-    let compiled = parse_and_compile_with_stdlib(NON_SINGULAR_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(NON_SINGULAR_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

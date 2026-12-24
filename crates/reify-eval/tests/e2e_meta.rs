@@ -6,8 +6,8 @@
 use reify_core::{Severity, ValueCellId};
 use reify_ir::{Satisfaction, Value};
 use reify_test_support::{
-    assert_no_diagnostic, assert_no_error_diagnostics, make_engine, parse_and_compile,
-    parse_compile_expect_err,
+    assert_no_diagnostic, assert_no_error_diagnostics, bootstrap_make_engine, bootstrap_parse_and_compile,
+    bootstrap_parse_compile_expect_err,
 };
 
 // ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ fn e2e_meta_access_let_binding() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Sanity: Widget template should be present and tagged as a Structure.
     let template = compiled
@@ -42,7 +42,7 @@ fn e2e_meta_access_let_binding() {
     );
 
     // Eval
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     // Guard: no eval errors
@@ -76,10 +76,10 @@ fn e2e_meta_access_multiple_keys() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Eval
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     // Guard: no eval errors
@@ -121,7 +121,7 @@ fn e2e_meta_access_on_occurrence() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Sanity: the Welding template should be present and tagged as an Occurrence.
     let template = compiled
@@ -136,7 +136,7 @@ fn e2e_meta_access_on_occurrence() {
     );
 
     // Eval
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     // Assert
@@ -173,7 +173,7 @@ fn e2e_meta_sub_structure_child_meta() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Assert both templates are present in compiled output.
     let _part = compiled
@@ -205,7 +205,7 @@ fn e2e_meta_sub_structure_child_meta() {
     );
 
     // Eval
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     // Assert Part's own label resolves
@@ -236,10 +236,10 @@ fn e2e_meta_let_binding_downstream() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Eval
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     // Assert
@@ -275,10 +275,10 @@ fn e2e_meta_string_eq_match() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Eval
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     // Assert
@@ -307,10 +307,10 @@ fn e2e_meta_string_eq_mismatch() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Eval
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     // Assert
@@ -342,7 +342,7 @@ fn e2e_meta_access_missing_key() {
         }
     "#;
 
-    let compiled = parse_compile_expect_err(source, "meta block has no key");
+    let compiled = bootstrap_parse_compile_expect_err(source, "meta block has no key");
     // Mutual-exclusion guard: the missing-key path must NOT produce the
     // no-meta-block error.  If both appear (or the wrong one appears), a future
     // compiler regression would otherwise stay hidden.
@@ -368,7 +368,7 @@ fn e2e_meta_access_no_meta_block() {
         }
     "#;
 
-    let compiled = parse_compile_expect_err(source, "entity has no meta block");
+    let compiled = bootstrap_parse_compile_expect_err(source, "entity has no meta block");
     // Mutual-exclusion guard: the no-meta-block path must NOT produce the
     // missing-key error.  If both appear (or the wrong one appears), a future
     // compiler regression would otherwise stay hidden.
@@ -403,11 +403,11 @@ fn e2e_meta_access_in_constraint() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Check (eval + constraint evaluation) — must not panic when meta.key
     // appears in a constraint expression
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.check(&compiled);
 
     // Guard: no check-phase errors

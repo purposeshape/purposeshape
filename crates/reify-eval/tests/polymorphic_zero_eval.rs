@@ -14,7 +14,7 @@
 //! - Additive position (`mass + 0`, `mass - 0`) — value-preservation check
 
 use reify_ir::Satisfaction;
-use reify_test_support::{check_source, check_source_with_stdlib};
+use reify_test_support::{bootstrap_check_source, bootstrap_check_source_with_stdlib};
 
 /// `param mass : Mass = 5kg; constraint mass > 0` → Satisfied.
 ///
@@ -23,7 +23,7 @@ use reify_test_support::{check_source, check_source_with_stdlib};
 /// `5kg > 0kg` → true → Satisfied.
 #[test]
 fn mass_gt_zero_satisfied_when_positive() {
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"
 structure S {
     param mass : Mass = 5kg
@@ -51,7 +51,7 @@ structure S {
 /// Confirms the coercion does not suppress correct violation detection.
 #[test]
 fn mass_gt_zero_violated_when_zero() {
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"
 structure S {
     param mass : Mass = 0kg
@@ -79,7 +79,7 @@ structure S {
 /// constraints), not just Mass.
 #[test]
 fn length_gt_zero_satisfied_when_positive() {
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"
 structure S {
     param len : Length = 3mm
@@ -106,7 +106,7 @@ structure S {
 /// Covers the left-is-zero coercion path (symmetric to the right-is-zero case above).
 #[test]
 fn zero_lt_mass_satisfied_when_positive() {
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"
 structure S {
     param mass : Mass = 2kg
@@ -140,10 +140,10 @@ structure S {
 /// that, for example, adopted the wrong dimension would cause eval_cmp to Undef
 /// and return Indeterminate instead.
 ///
-/// Uses check_source_with_stdlib because Stiffness is a stdlib type alias.
+/// Uses bootstrap_check_source_with_stdlib because Stiffness is a stdlib type alias.
 #[test]
 fn stiffness_gt_zero_satisfied_when_positive() {
-    let result = check_source_with_stdlib(
+    let result = bootstrap_check_source_with_stdlib(
         r#"
 structure S {
     param k : Stiffness = 5N / 1m
@@ -177,7 +177,7 @@ structure S {
 /// introduced a wrong value.
 #[test]
 fn mass_add_zero_preserves_value() {
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"
 structure S {
     param mass : Mass = 3kg
@@ -206,7 +206,7 @@ structure S {
 /// negate or corrupt the original quantity.
 #[test]
 fn mass_sub_zero_preserves_value() {
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"
 structure S {
     param mass : Mass = 3kg

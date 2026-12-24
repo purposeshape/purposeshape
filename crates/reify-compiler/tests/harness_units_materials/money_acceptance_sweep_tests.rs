@@ -3,7 +3,7 @@
 
 use crate::common::{UNIT_EPSILON, stdlib_param_si_value};
 use reify_core::{DimensionVector, Rational, Type};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ─── USD literal through stdlib path ─────────────────────────────────────────
 
@@ -47,7 +47,7 @@ fn inline_usd_decl_compound_via_inline_pattern_keeps_angle_slot_zero() {
     let source = "pub unit USD : Money\n\
                   type CostPerMass = Money / Mass\n\
                   structure def S { param p : CostPerMass = 25USD/1kg }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "unexpected compile errors: {:?}", errs);
 

@@ -758,35 +758,66 @@ pub fn with_structure() -> Builder {
         .expect("toy kind ids are distinct")
 }
 
-/// One part of a candidate a toy solve tries: an int or a flag.
+/// One part of a candidate a toy solve tries, what it leaves its unknown
+/// as: an int or a flag; absent; or unassigned, which a view supposes as
+/// the failure `unassigned()`, as a solver supposes an unknown it left
+/// unassigned (contract 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Int(i64),
     Flag(bool),
+    Absent,
+    Unassigned,
+}
+
+/// The code of the toy solve's failure for an unknown a candidate leaves
+/// unassigned.
+pub const UNASSIGNED: &str = "unassigned";
+
+/// The failure a candidate's unassigned part is: the one home of it, which
+/// the core under test, the reference and the trial-truth counts share.
+pub fn unassigned() -> Failure {
+    Failure::OfKind {
+        kind: Solve::ID,
+        code: UNASSIGNED,
+    }
 }
 
 impl Part {
-    /// The part as an outcome a view supposes, with its content: that of
-    /// the value a solved node reads it as.
-    pub fn input(self) -> Input {
+    /// The part as an outcome a view supposes: a value with its content,
+    /// that of the value a solved node reads it as; absent; or the failure
+    /// `unassigned()`.
+    pub fn outcome(self) -> Outcome<Input> {
         match self {
-            Part::Int(value) => input_of(value),
-            Part::Flag(value) => input_of(value),
+            Part::Int(value) => Outcome::of(input_of(value)),
+            Part::Flag(value) => Outcome::of(input_of(value)),
+            Part::Absent => Outcome::Absent,
+            Part::Unassigned => Outcome::Failure(unassigned()),
         }
     }
 
-    /// The name of the Rust type a solved node reads it as.
+    /// The name of the Rust type a solved node reads a value part as. A
+    /// part left absent or unassigned is no value, so it has no such type:
+    /// `part_as` answers it before any type check, and asking for one
+    /// panics, naming the part.
     pub fn value_type_name(self) -> &'static str {
         match self {
             Part::Int(_) => type_name::<i64>(),
             Part::Flag(_) => type_name::<bool>(),
+            Part::Absent | Part::Unassigned => {
+                unreachable!("the part {self:?} is no value, so it has no value type")
+            }
         }
     }
 
+    /// The part's own bytes: a tag, then its value. The int and flag
+    /// encodings are those the content hashes have always used.
     fn bytes(self) -> Vec<u8> {
         match self {
             Part::Int(value) => [&b"i"[..], &value.to_le_bytes()].concat(),
             Part::Flag(value) => vec![b'f', u8::from(value)],
+            Part::Absent => vec![b'a'],
+            Part::Unassigned => vec![b'u'],
         }
     }
 }
@@ -845,10 +876,11 @@ pub const NO_CANDIDATE_HOLDS: &str = "no candidate holds";
 /// tries each candidate in order: it opens a view that supposes the
 /// unknowns "u0", "u1", … to be the candidate's parts, one each, and reads
 /// the constraints "c0", "c1", … through it as i64, one at a time, up to
-/// the problem's number, stopping at the first that does not hold. A
-/// constraint holds if it reads absent or a value of zero or more. It
-/// answers the first candidate whose constraints all hold, or else its own
-/// failure `NO_CANDIDATE_HOLDS`.
+/// the problem's number, stopping at the first that does not hold. A part
+/// that leaves its unknown absent or unassigned is supposed as absent or
+/// the failure `unassigned()` (contract 8). A constraint holds if it reads
+/// absent or a value of zero or more. It answers the first candidate whose
+/// constraints all hold, or else its own failure `NO_CANDIDATE_HOLDS`.
 pub struct Solve;
 
 impl Kind for Solve {
@@ -883,11 +915,12 @@ impl Kind for Solve {
 }
 
 /// What a toy solve's view supposes for `candidate`: the unknowns "u0",
-/// "u1", … to be its parts, one each.
+/// "u1", … to be its parts' outcomes, one each, absent or the failure
+/// `unassigned()` where a part leaves its unknown so.
 pub fn supposing(candidate: &[Part]) -> Substitution {
     Substitution::of(candidate.iter().enumerate().map(|(index, part)| {
         let unknown = Ref::binding(format!("u{index}"));
-        (unknown, Outcome::of(part.input()))
+        (unknown, part.outcome())
     }))
 }
 
@@ -966,7 +999,7 @@ impl SolvedPart for i64 {
     fn of(part: Part) -> Option<i64> {
         match part {
             Part::Int(value) => Some(value),
-            Part::Flag(_) => None,
+            Part::Flag(_) | Part::Absent | Part::Unassigned => None,
         }
     }
 }
@@ -977,15 +1010,17 @@ impl SolvedPart for bool {
     fn of(part: Part) -> Option<bool> {
         match part {
             Part::Flag(value) => Some(value),
-            Part::Int(_) => None,
+            Part::Int(_) | Part::Absent | Part::Unassigned => None,
         }
     }
 }
 
 /// Reads the solution at "solve": absent is its answer, and a failure
 /// makes it blocked by the solve. Then reads the i64 at "part" and answers
-/// that part of the solution as `T`: past the end, it is absent, and a
-/// part of the other type is a wrong type naming both.
+/// that part of the solution as `T`: past the end, it is absent; a part
+/// left absent or unassigned answers absent or the failure `unassigned()`
+/// (contract 8); and a value of the other type is a wrong type naming
+/// both.
 pub struct Solved<T>(PhantomData<fn() -> T>);
 
 impl<T: SolvedPart> Kind for Solved<T> {
@@ -1020,16 +1055,19 @@ impl<T: SolvedPart> Kind for Solved<T> {
 }
 
 /// Part `index` of `parts` as `T`, as a solved kind answers it: past the
-/// end, absent; a part of the other type, a wrong type naming both.
+/// end, absent; an absent or unassigned part, absent or the failure
+/// `unassigned()`, whatever `T` is; a value of the other type, a wrong
+/// type naming both.
 pub fn part_as<T: SolvedPart>(parts: &[Part], index: i64) -> Outcome<T> {
     let part = usize::try_from(index).ok().and_then(|at| parts.get(at));
-    match part {
-        None => Outcome::Absent,
-        Some(part) => T::of(*part).map_or_else(
+    match part.copied() {
+        None | Some(Part::Absent) => Outcome::Absent,
+        Some(Part::Unassigned) => Outcome::Failure(unassigned()),
+        Some(value @ (Part::Int(_) | Part::Flag(_))) => T::of(value).map_or_else(
             || {
                 Outcome::Failure(Failure::WrongType {
                     expected: type_name::<T>(),
-                    found: part.value_type_name(),
+                    found: value.value_type_name(),
                 })
             },
             Outcome::of,
@@ -2013,7 +2051,9 @@ pub fn got(answer: Answer<Erased>) -> Got {
 
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
-/// touched, paths resolved and sections started.
+/// touched, paths resolved and sections started. The bookkeeping steps
+/// are not among them: only the bench's bounds read those
+/// (`adverse_designs::bench::Cost`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,

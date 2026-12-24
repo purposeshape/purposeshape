@@ -2,23 +2,30 @@
 //! that walk it.
 //!
 //! Four pieces, used together: [`examples_dir`], the absolute corpus root;
-//! [`discover_ri_files`], a sorted recursive `*.ri` walk; [`relative_to`] /
+//! [`tracked_ri_files`] / [`tracked_ri_paths`], the sorted listing of every
+//! `*.ri` file in git's index under a root; [`relative_to`] /
 //! [`relative_to_examples_dir`], the forward-slash relative key that skip lists
 //! and failure reports use; and [`filter_skipped_under`] / [`filter_skipped`],
 //! which turn "discovered" into "exercised". The skip lists' dead-key check is
-//! the sibling [`crate::skip_sets::missing_paths_under`].
+//! the sibling [`crate::skip_sets::missing_paths_under`]. [`tracked_fixture_repo`]
+//! builds the throwaway index-tracked repositories the listing is tested over.
 //!
 //! Every function that pairs a walk root with a strip prefix takes that root
 //! once, so the two are always the same spelling; the [`relative_to_examples_dir`]
 //! and [`filter_skipped`] wrappers bind it to [`examples_dir`].
 //!
-//! Dependency-free (`std` only): `crates/reify-audit` carries this crate as a
-//! NORMAL dependency, so anything pulled in here would land in that binary's
-//! production build graph (see this crate's `Cargo.toml`).
+//! The corpus is what git's index holds, not what the working tree holds, so
+//! this module spawns `git` through `reify-git-env` (a `[dependencies]` entry
+//! of this crate), and its listing requires a git checkout and `git` on `PATH`.
+//! Every consumer reaches it as a dev-dependency, `crates/reify-audit`
+//! included, so nothing here lands in a production build graph (see this
+//! crate's `Cargo.toml`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use crate::temp_dirs::{TempDir, prefixed_tempdir};
 
 /// Absolute path to the workspace `examples/` directory.
 ///
@@ -37,7 +44,7 @@ use std::sync::OnceLock;
 /// # Deliberately not canonicalized
 ///
 /// The returned path keeps the runtime root's spelling, so it lexically
-/// prefixes every path [`discover_ri_files`] builds from it. Canonicalizing one
+/// prefixes every path [`tracked_ri_files`] builds from it. Canonicalizing one
 /// side alone breaks that pairing; a test comparing this against a differently
 /// spelled path to the same directory must canonicalize both sides.
 pub fn examples_dir() -> &'static Path {
@@ -66,7 +73,7 @@ pub fn examples_dir() -> &'static Path {
 /// # Panics
 ///
 /// If `path` does not begin with the **lexical** `root` prefix. Pass paths
-/// produced by `discover_ri_files(root)`; canonicalizing one side alone
+/// produced by `tracked_ri_files(root)`; canonicalizing one side alone
 /// resolves `..` components and breaks the pairing.
 pub fn relative_to(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or_else(|e| {
@@ -90,78 +97,96 @@ pub fn relative_to(root: &Path, path: &Path) -> String {
 /// # Panics
 ///
 /// Via [`relative_to`], if `path` was neither produced by
-/// `discover_ri_files(examples_dir())` nor built by joining onto
+/// `tracked_ri_files(examples_dir())` nor built by joining onto
 /// `examples_dir()`.
 pub fn relative_to_examples_dir(path: &Path) -> String {
     relative_to(examples_dir(), path)
 }
 
-/// Return all `*.ri` files under `dir` (recursively), sorted by full path.
+/// Every `*.ri` file in git's INDEX under `dir`, as sorted forward-slash keys
+/// relative to `dir`: the one definition of "the `.ri` corpus" under a root.
 ///
-/// Whole-corpus callers pass [`examples_dir`]; the root is a parameter so the
-/// walk is testable against a fixture tree.
+/// One `git -C <dir> ls-files -z -- '*.ri'`, built through
+/// [`reify_git_env::command`] so an ambient `GIT_DIR` / `GIT_INDEX_FILE` /
+/// `GIT_WORK_TREE` cannot point it at another repository.
 ///
 /// # Contracts callers may rely on
 ///
-/// - **Sorted by full path.** Suites print discovered files in failure messages
-///   and ratchet on their count, so the order must not depend on `read_dir`.
-/// - **Uncanonicalized**, built by joining onto `dir`, so each path is a valid
-///   input to [`relative_to`] with that same `dir`.
-/// - **Only `.ri` FILES match.** A directory whose name ends in `.ri` is
-///   recursed into, never returned.
-/// - **Symlinks are never descended into.** Recursion is decided by the entry's
-///   own `file_type`, which does not follow links, so a symlinked directory
-///   cycle cannot make the walk revisit the tree it is walking. A symlink is
-///   classified by its own name, so a symlinked `foo.ri` is returned like any
-///   other `.ri` file; a symlinked directory is walked only if passed as `dir`.
+/// - **Membership is git's index.** A staged-but-uncommitted file counts; an
+///   untracked or gitignored one never does, so a scratch design mid-authoring
+///   or a fixture an aborted run left behind cannot turn a gate red. Callers
+///   still read each file's CONTENT from the working tree, and a tracked file
+///   deleted from disk but not staged stays listed, surfacing as the reading
+///   gate's own read error.
+/// - **Keys are relative to `dir`**, which need not be the repository's top
+///   level, and use forward slashes whatever the platform. Only paths under
+///   `dir` are listed. A directory whose name ends in `.ri` contributes the
+///   files inside it, never itself.
+/// - **Sorted by key and deduplicated**, so an unmerged path, which the index
+///   holds once per conflict stage, is listed once.
 ///
 /// # Panics
 ///
-/// If any directory, directory entry, or entry file type cannot be read, naming
-/// the path and the io error. A walk that silently skipped an unreadable
-/// directory would make every guard built on it vacuous.
-pub fn discover_ri_files(dir: &Path) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = Vec::new();
-    collect_ri_files(dir, &mut paths);
-    paths.sort();
-    paths
-}
-
-/// Recursively collect `*.ri` files under `dir` into `out`.
-///
-/// Private: the sort in [`discover_ri_files`] is part of the public contract,
-/// and exposing the unsorted accumulator would let a caller opt out of it.
-fn collect_ri_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| {
+/// If git cannot be spawned, exits non-zero (a `dir` that does not exist or
+/// lies outside any repository), or prints non-UTF-8 output. The message names
+/// `dir`, the exit status and git's stderr. It never degrades to an empty
+/// listing or a filesystem walk: the first would make every gate built on it
+/// vacuous, the second would put the working tree back into the verdict.
+pub fn tracked_ri_paths(dir: &Path) -> Vec<String> {
+    let output = reify_git_env::command(dir)
+        .args(["ls-files", "-z", "--", "*.ri"])
+        .output()
+        .unwrap_or_else(|e| {
+            panic!(
+                "reify_test_support::examples_corpus: cannot run `git ls-files` under '{}': {e}",
+                dir.display()
+            )
+        });
+    assert!(
+        output.status.success(),
+        "reify_test_support::examples_corpus: `git ls-files` failed under '{}' ({}): {}",
+        dir.display(),
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listing = String::from_utf8(output.stdout).unwrap_or_else(|e| {
         panic!(
-            "reify_test_support::examples_corpus: cannot read directory '{}': {}",
-            dir.display(),
-            e
+            "reify_test_support::examples_corpus: `git ls-files` under '{}' printed non-UTF-8 \
+             output: {e}",
+            dir.display()
         )
     });
-    for entry in entries {
-        let entry = entry.unwrap_or_else(|e| {
-            panic!(
-                "reify_test_support::examples_corpus: cannot read an entry of '{}': {}",
-                dir.display(),
-                e
-            )
-        });
-        let path = entry.path();
-        // Not `path.is_dir()`: that follows symlinks (see the symlink contract).
-        let file_type = entry.file_type().unwrap_or_else(|e| {
-            panic!(
-                "reify_test_support::examples_corpus: cannot read file type of '{}': {}",
-                path.display(),
-                e
-            )
-        });
-        if file_type.is_dir() {
-            collect_ri_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("ri") {
-            out.push(path);
-        }
-    }
+    let mut keys: Vec<String> = listing
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// [`tracked_ri_paths`] joined onto `dir`: every indexed `*.ri` file under
+/// `dir` as a path, with all of [`tracked_ri_paths`]' contracts.
+///
+/// Whole-corpus callers pass [`examples_dir`]; the root is a parameter so the
+/// listing is testable against a fixture repository and usable over other
+/// corpus roots (`prj/`, `designs/`, a crate's `tests/fixtures/`).
+///
+/// - **Index-aligned with [`tracked_ri_paths`]**: element `i` is
+///   `dir.join(&tracked_ri_paths(dir)[i])`, in the same (key) order, never
+///   re-sorted by path components.
+/// - **Uncanonicalized**, built by joining onto `dir`, so each path is a valid
+///   input to [`relative_to`] and [`filter_skipped_under`] with that same `dir`.
+///
+/// # Panics
+///
+/// Via [`tracked_ri_paths`], if git cannot list `dir`.
+pub fn tracked_ri_files(dir: &Path) -> Vec<PathBuf> {
+    tracked_ri_paths(dir)
+        .iter()
+        .map(|rel| dir.join(rel))
+        .collect()
 }
 
 /// The subset of `paths` whose [`relative_to`]-against-`root` key is not in
@@ -173,13 +198,13 @@ fn collect_ri_files(dir: &Path, out: &mut Vec<PathBuf>) {
 ///
 /// # Contracts callers may rely on
 ///
-/// - **Input order is preserved**, so a [`discover_ri_files`] result stays
-///   path-sorted.
+/// - **Input order is preserved**, so a [`tracked_ri_files`] result stays
+///   sorted by key.
 /// - **The relative key is computed once, here**, and returned, so callers
 ///   cannot compute it differently.
 /// - **A skip key naming no path in `paths` is silently inert.** Detecting such
 ///   a dead key is [`crate::skip_sets::missing_paths_under`]'s job.
-/// - **`root` must be the root `paths` were walked from** (see [`relative_to`]).
+/// - **`root` must be the root `paths` were listed from** (see [`relative_to`]).
 ///   Whole-corpus callers use [`filter_skipped`].
 ///
 /// # Skip lists of any arity
@@ -224,6 +249,35 @@ pub fn filter_skipped<'p, 'k>(
     skip_keys: impl IntoIterator<Item = &'k str>,
 ) -> Vec<(&'p PathBuf, String)> {
     filter_skipped_under(examples_dir(), paths, skip_keys)
+}
+
+/// A throwaway git repository whose index tracks each `(repo-relative path,
+/// source)` pair. No commit is made: `git ls-files` reads the index.
+pub fn tracked_fixture_repo(files: &[(&str, &str)]) -> TempDir {
+    let dir = prefixed_tempdir("reify-tracked-corpus-fixture-");
+    for (rel, source) in files {
+        let path = dir.path().join(rel);
+        let parent = path.parent().expect("a repo-relative path has a parent");
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("cannot create {}: {e}", parent.display()));
+        std::fs::write(&path, source)
+            .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+    }
+    for args in [&["init", "-q"][..], &["add", "--", "."][..]] {
+        let output = reify_git_env::command(dir.path())
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run `git {}`: {e}", args.join(" ")));
+        assert!(
+            output.status.success(),
+            "`git {}` failed in {} ({}): {}",
+            args.join(" "),
+            dir.path().display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    dir
 }
 
 #[cfg(test)]
@@ -315,18 +369,18 @@ mod tests {
         );
     }
 
-    /// Over the LIVE corpus, every path `discover_ri_files(examples_dir())`
+    /// Over the LIVE corpus, every path `tracked_ri_files(examples_dir())`
     /// returns is accepted by `relative_to_examples_dir`, and its key joins back
     /// onto `examples_dir()` to reproduce the path.
     ///
-    /// The fixture tests below pin the walk and the key against trees this
-    /// suite controls; this pins that the real corpus root and the real walk
-    /// still pair lexically — a walker that started canonicalizing, or a root
-    /// spelled two ways, would panic or fail the join here. The non-empty check
-    /// keeps the loop from passing vacuously.
+    /// The fixture tests below pin the listing and the key against repositories
+    /// this suite controls; this pins that the real corpus root and the real
+    /// listing still pair lexically — a listing that started canonicalizing, or
+    /// a root spelled two ways, would panic or fail the join here. The non-empty
+    /// check keeps the loop from passing vacuously.
     #[test]
     fn relative_to_examples_dir_round_trips_every_discovered_corpus_path() {
-        let paths = super::discover_ri_files(super::examples_dir());
+        let paths = super::tracked_ri_files(super::examples_dir());
         assert!(
             !paths.is_empty(),
             "expected the live corpus at {} to hold at least one .ri file",
@@ -342,125 +396,11 @@ mod tests {
             );
         }
     }
-    // ─── discover_ri_files contract ───────────────────────────────────────
-
-    /// Prefix for every temp dir these `discover_ri_files` tests create, so
-    /// SIGKILL debris under `/tmp` stays attributable to this suite (see
-    /// `temp_dirs::prefixed_tempdir`'s "Names stay attributable" section).
-    const EXAMPLES_CORPUS_TEMPDIR_PREFIX: &str = "reify-examples-corpus-";
-
-    /// Materialise a fixture file at `dir.join(rel)`, creating any parent
-    /// directories the forward-slash-separated `rel` implies.
-    fn touch_under(dir: &std::path::Path, rel: &str) {
-        let path = dir.join(rel);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .unwrap_or_else(|e| panic!("create parent dirs for fixture {rel:?}: {e}"));
-        }
-        std::fs::write(&path, "// fixture\n")
-            .unwrap_or_else(|e| panic!("write fixture {rel:?}: {e}"));
-    }
-
-    /// discover_ri_files: over one fixture tree, exactly the `.ri` FILES at any
-    /// depth come back, sorted by full path.
-    ///
-    /// One case carries the whole contract on purpose. The tree contains a
-    /// top-level `.ri`, a nested `sub/deep/*.ri` (so a non-recursing walk
-    /// fails), a non-`.ri` sibling (`notes.md`), and a `.ri`-suffixed
-    /// DIRECTORY — which must be recursed into and never itself pushed, the
-    /// one case where "ends in .ri" and "is a `.ri` file" diverge. Fixtures are
-    /// created in an order that differs from their sorted order, and the
-    /// comparison is made WITHOUT re-sorting the result, so an
-    /// order-preserving-but-unsorted implementation cannot pass.
-    #[test]
-    fn discover_ri_files_returns_only_nested_ri_files_sorted_by_path() {
-        let guard = crate::temp_dirs::prefixed_tempdir(EXAMPLES_CORPUS_TEMPDIR_PREFIX);
-        let dir = guard.path();
-
-        // Creation order is deliberately not sorted order.
-        touch_under(dir, "zebra.ri");
-        touch_under(dir, "sub/deep/nested.ri");
-        touch_under(dir, "alpha.ri");
-        touch_under(dir, "notes.md");
-        touch_under(dir, "sub/notes.md");
-        // A DIRECTORY whose name ends in `.ri`, holding a real `.ri` file.
-        touch_under(dir, "looks_like_a_file.ri/inner.ri");
-
-        let found = super::discover_ri_files(dir);
-
-        assert_eq!(
-            found,
-            vec![
-                dir.join("alpha.ri"),
-                dir.join("looks_like_a_file.ri/inner.ri"),
-                dir.join("sub/deep/nested.ri"),
-                dir.join("zebra.ri"),
-            ],
-            "expected exactly the four `.ri` FILES at any depth, sorted by full path and \
-             compared without re-sorting: `notes.md` and `sub/notes.md` must be filtered out \
-             by extension, the `.ri`-named DIRECTORY must be recursed into rather than \
-             pushed, and a walk that did not recurse would miss `sub/deep/nested.ri`; \
-             got {found:?}"
-        );
-    }
-
-    /// discover_ri_files: a symlinked `.ri` file is collected, a symlinked
-    /// directory is never descended into.
-    ///
-    /// `sub/loop -> ..` is a directory cycle: a link-following walk
-    /// (`path.is_dir()`) re-enters the root through it, returning
-    /// `sub/loop/real.ri`, `sub/loop/sub/loop/…` and so on until the OS refuses
-    /// the path. `link.ri -> real.ri` must still come back like any `.ri` file.
-    #[cfg(unix)]
-    #[test]
-    fn discover_ri_files_collects_symlinked_files_but_never_descends_symlinked_dirs() {
-        let guard = crate::temp_dirs::prefixed_tempdir(EXAMPLES_CORPUS_TEMPDIR_PREFIX);
-        let dir = guard.path();
-
-        touch_under(dir, "real.ri");
-        touch_under(dir, "sub/inner.ri");
-        std::os::unix::fs::symlink("real.ri", dir.join("link.ri"))
-            .unwrap_or_else(|e| panic!("symlink link.ri -> real.ri: {e}"));
-        std::os::unix::fs::symlink("..", dir.join("sub/loop"))
-            .unwrap_or_else(|e| panic!("symlink sub/loop -> ..: {e}"));
-
-        let found = super::discover_ri_files(dir);
-
-        assert_eq!(
-            found,
-            vec![
-                dir.join("link.ri"),
-                dir.join("real.ri"),
-                dir.join("sub/inner.ri"),
-            ],
-            "expected the symlinked `link.ri` to be collected and the `sub/loop -> ..` cycle \
-             never descended into; got {found:?}"
-        );
-    }
-
-    /// discover_ri_files: an unreadable root fails LOUDLY.
-    ///
-    /// The documented contract is that a walk which cannot read a directory
-    /// panics rather than yielding nothing, because "walked nothing" and
-    /// "corpus is empty" are indistinguishable downstream and would make every
-    /// guard built on this vacuously pass. Nothing else in the suite exercises
-    /// it, so a future refactor swapping the `unwrap_or_else(panic)` for a
-    /// `.unwrap_or_default()` or `filter_map(Result::ok)` would go green while
-    /// silently hollowing out every corpus gate in the workspace.
-    #[test]
-    #[should_panic(expected = "cannot read directory")]
-    fn discover_ri_files_panics_on_an_unreadable_directory() {
-        let guard = crate::temp_dirs::prefixed_tempdir(EXAMPLES_CORPUS_TEMPDIR_PREFIX);
-
-        // A path under a real temp dir that was never created: `read_dir` fails
-        // with ENOENT, which must surface as a panic naming the directory.
-        let _ = super::discover_ri_files(&guard.path().join("does-not-exist"));
-    }
-
     /// relative_to_examples_dir: an off-corpus path fails LOUDLY.
     ///
-    /// The other half of the "never silently degrade" pair above. A path not
-    /// lexically rooted under `examples_dir()` has no relative key, and the
+    /// The key-side counterpart of `tracked_ri_paths`' fail-loud contract (see
+    /// `a_root_git_cannot_list_panics_naming_the_root_and_gits_stderr`). A path
+    /// not lexically rooted under `examples_dir()` has no relative key, and the
     /// contract is to panic naming both paths rather than to invent one — a
     /// silently-wrong key would miss its skip-list entry and be reported under
     /// a name that joins back onto nothing.
@@ -470,20 +410,6 @@ mod tests {
         let _ = super::relative_to_examples_dir(std::path::Path::new("/tmp/elsewhere/x.ri"));
     }
 
-    /// discover_ri_files: an empty directory yields an empty `Vec` rather than
-    /// panicking, so a suite whose corpus is momentarily empty fails on its own
-    /// discovery floor with a countable number, not on a walk panic.
-    #[test]
-    fn discover_ri_files_on_an_empty_directory_yields_an_empty_vec() {
-        let guard = crate::temp_dirs::prefixed_tempdir(EXAMPLES_CORPUS_TEMPDIR_PREFIX);
-
-        let found = super::discover_ri_files(guard.path());
-
-        assert!(
-            found.is_empty(),
-            "expected an empty directory to yield an empty Vec; got {found:?}"
-        );
-    }
     // ─── filter_skipped contract ──────────────────────────────────────────
 
     /// A corpus root that is deliberately NOT `examples_dir()`.
@@ -609,34 +535,228 @@ mod tests {
         );
     }
 
-    /// The walk and the filter compose over one fixture tree, end to end.
+    /// The listing and the filter compose over one fixture repository, end to
+    /// end.
     ///
     /// This is the composition the root parameters exist for: a
-    /// `discover_ri_files(root)` result skip-filtered against that same `root`,
-    /// on a tree whose exact contents this test controls.
+    /// `tracked_ri_files(root)` result skip-filtered against that same `root`,
+    /// over a repository whose exact index this test controls.
     #[test]
-    fn discovered_paths_can_be_skip_filtered_against_the_tree_they_were_walked_from() {
-        let guard = crate::temp_dirs::prefixed_tempdir(EXAMPLES_CORPUS_TEMPDIR_PREFIX);
-        let root = guard.path();
+    fn listed_paths_can_be_skip_filtered_against_the_root_they_were_listed_from() {
+        let repo = super::tracked_fixture_repo(&[
+            ("kept.ri", ""),
+            ("sub/skipped.ri", ""),
+            ("sub/kept_nested.ri", ""),
+        ]);
+        let root = repo.path();
 
-        touch_under(root, "kept.ri");
-        touch_under(root, "sub/skipped.ri");
-        touch_under(root, "sub/kept_nested.ri");
-
-        let discovered = super::discover_ri_files(root);
-        let exercised = super::filter_skipped_under(root, &discovered, ["sub/skipped.ri"]);
+        let listed = super::tracked_ri_files(root);
+        let exercised = super::filter_skipped_under(root, &listed, ["sub/skipped.ri"]);
 
         let keys: Vec<&str> = exercised.iter().map(|(_, rel)| rel.as_str()).collect();
         assert_eq!(
             keys,
             vec!["kept.ri", "sub/kept_nested.ri"],
-            "expected the walk's own output to feed straight into the filter over the same \
+            "expected the listing's own output to feed straight into the filter over the same \
              root, with `sub/skipped.ri` dropped by its relative key; got {keys:?}"
         );
         assert!(
             exercised.iter().all(|(path, _)| path.starts_with(root)),
-            "expected the returned paths to be the walked ones, still rooted at {}",
+            "expected the returned paths to be the listed ones, still rooted at {}",
             root.display()
+        );
+    }
+    // ─── tracked_ri_paths / tracked_ri_files contract ─────────────────────
+
+    /// Run `git <args>` in `repo` through the sanitized constructor, feeding
+    /// `stdin`, and return its stdout; panics naming the command on failure.
+    fn git_in(repo: &std::path::Path, args: &[&str], stdin: &str) -> String {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let mut child = reify_git_env::command(repo)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("cannot run `git {}`: {e}", args.join(" ")));
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(stdin.as_bytes())
+            .unwrap_or_else(|e| panic!("cannot write stdin of `git {}`: {e}", args.join(" ")));
+        let output = child
+            .wait_with_output()
+            .unwrap_or_else(|e| panic!("cannot wait for `git {}`: {e}", args.join(" ")));
+        assert!(
+            output.status.success(),
+            "`git {}` failed in {} ({}): {}",
+            args.join(" "),
+            repo.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("git output is UTF-8")
+    }
+
+    /// Write `contents` to `dir.join(rel)` WITHOUT staging it.
+    fn write_untracked(dir: &std::path::Path, rel: &str, contents: &str) {
+        let path = dir.join(rel);
+        std::fs::write(&path, contents)
+            .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+    }
+
+    /// The fixture shape (a) and (b) share: a `corpus/` root whose index
+    /// tracks three `.ri` files at differing depths, a non-`.ri` sibling and a
+    /// `.ri`-named DIRECTORY holding a `.ri` file, beside a tracked `.ri`
+    /// OUTSIDE the root. Then, in the working tree only: an untracked
+    /// `scratch.ri` and a `.gitignore`d `ignored.ri`.
+    fn corpus_fixture_with_untracked_and_ignored_ri() -> crate::temp_dirs::TempDir {
+        // Listed in an order that differs from the sorted order.
+        let repo = super::tracked_fixture_repo(&[
+            ("corpus/zebra.ri", ""),
+            ("corpus/sub/deep/nested.ri", ""),
+            ("corpus/alpha.ri", ""),
+            ("corpus/notes.md", ""),
+            ("corpus/looks_like_a_file.ri/inner.ri", ""),
+            ("outside.ri", ""),
+        ]);
+        let corpus = repo.path().join("corpus");
+        write_untracked(&corpus, "scratch.ri", "");
+        write_untracked(&corpus, ".gitignore", "ignored.ri\n");
+        write_untracked(&corpus, "ignored.ri", "");
+        repo
+    }
+
+    /// tracked_ri_files: exactly the INDEXED `.ri` files under the root come
+    /// back, sorted, and nothing the working tree holds beyond them.
+    ///
+    /// `scratch.ri` is the untracked-design case (a `clamp.ri` an agent is
+    /// mid-way through authoring), `ignored.ri` the gitignored one; neither is
+    /// corpus. `notes.md` is filtered by the pathspec, `outside.ri` by the root,
+    /// and the `.ri`-named DIRECTORY contributes only the file inside it. The
+    /// comparison is made WITHOUT re-sorting, and the two views must be
+    /// index-aligned.
+    #[test]
+    fn tracked_ri_files_lists_the_indexed_ri_files_under_the_root_and_nothing_untracked_or_ignored()
+    {
+        let repo = corpus_fixture_with_untracked_and_ignored_ri();
+        let dir = repo.path().join("corpus");
+
+        let files = super::tracked_ri_files(&dir);
+        assert_eq!(
+            files,
+            vec![
+                dir.join("alpha.ri"),
+                dir.join("looks_like_a_file.ri/inner.ri"),
+                dir.join("sub/deep/nested.ri"),
+                dir.join("zebra.ri"),
+            ],
+            "expected exactly the four indexed `.ri` files under the root, sorted and compared \
+             without re-sorting: the untracked scratch.ri, the ignored ignored.ri, notes.md and \
+             the out-of-root outside.ri must all be absent; got {files:?}"
+        );
+
+        let paths = super::tracked_ri_paths(&dir);
+        assert_eq!(
+            paths,
+            [
+                "alpha.ri",
+                "looks_like_a_file.ri/inner.ri",
+                "sub/deep/nested.ri",
+                "zebra.ri",
+            ],
+            "expected forward-slash keys relative to the root, not to the repository top level"
+        );
+        assert_eq!(files.len(), paths.len(), "the two views have one length");
+        for (file, path) in files.iter().zip(&paths) {
+            assert_eq!(
+                *file,
+                dir.join(path),
+                "tracked_ri_files must be tracked_ri_paths joined onto the root, index-aligned"
+            );
+        }
+    }
+
+    /// Staging is what admits a file: the same untracked `scratch.ri` joins
+    /// the listing once `git add` puts it in the index, with no commit.
+    #[test]
+    fn staging_an_untracked_ri_file_admits_it() {
+        let repo = corpus_fixture_with_untracked_and_ignored_ri();
+        let dir = repo.path().join("corpus");
+
+        let before = super::tracked_ri_paths(&dir);
+        assert!(
+            !before.iter().any(|p| p == "scratch.ri"),
+            "an untracked scratch.ri must not be listed before it is staged; got {before:?}"
+        );
+
+        git_in(repo.path(), &["add", "--", "corpus/scratch.ri"], "");
+
+        let after = super::tracked_ri_paths(&dir);
+        assert!(
+            after.iter().any(|p| p == "scratch.ri"),
+            "a staged (uncommitted) scratch.ri must be listed; got {after:?}"
+        );
+    }
+
+    /// An unmerged path sits in the index at stages 1, 2 and 3, and plain
+    /// `git ls-files` prints it once per stage. The listing names it once.
+    #[test]
+    fn an_unmerged_path_is_listed_once() {
+        let repo = super::tracked_fixture_repo(&[("corpus/kept.ri", "")]);
+        let blob = git_in(repo.path(), &["hash-object", "-w", "--stdin"], "");
+        let blob = blob.trim();
+        let index_info: String = (1..=3)
+            .map(|stage| format!("100644 {blob} {stage}\tcorpus/conflicted.ri\n"))
+            .collect();
+        git_in(repo.path(), &["update-index", "--index-info"], &index_info);
+
+        let paths = super::tracked_ri_paths(&repo.path().join("corpus"));
+        assert_eq!(
+            paths,
+            ["conflicted.ri", "kept.ri"],
+            "an unmerged path must be listed exactly once, not once per stage"
+        );
+    }
+
+    /// A root whose index holds no `.ri` yields an empty `Vec` rather than
+    /// panicking, so a gate whose corpus is momentarily empty fails on its own
+    /// countable discovery floor, not on the listing.
+    #[test]
+    fn a_root_with_no_indexed_ri_yields_an_empty_vec() {
+        let repo = super::tracked_fixture_repo(&[("corpus/notes.md", "")]);
+        let dir = repo.path().join("corpus");
+        write_untracked(&dir, "scratch.ri", "");
+
+        let files = super::tracked_ri_files(&dir);
+        assert!(
+            files.is_empty(),
+            "expected a root holding only an untracked .ri to list nothing; got {files:?}"
+        );
+    }
+
+    /// A root git cannot list fails LOUDLY, naming the root and git's own
+    /// stderr, rather than degrading to an empty listing (which would make
+    /// every gate built on it vacuous) or to a filesystem walk.
+    ///
+    /// A never-created path rather than a non-repository temp dir, because
+    /// `TMPDIR` may itself sit inside some git checkout.
+    #[test]
+    fn a_root_git_cannot_list_panics_naming_the_root_and_gits_stderr() {
+        let guard = crate::temp_dirs::prefixed_tempdir("reify-tracked-ri-missing-root-");
+        let missing = guard.path().join("never-created");
+
+        let message = crate::panic_capture::panic_message_of(|| super::tracked_ri_files(&missing));
+        assert!(
+            message.contains(&missing.display().to_string()),
+            "the panic must name the root it could not list; got {message:?}"
+        );
+        assert!(
+            message.contains("cannot change to"),
+            "the panic must carry git's own stderr; got {message:?}"
         );
     }
 }

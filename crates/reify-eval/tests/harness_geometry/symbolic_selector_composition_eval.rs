@@ -44,7 +44,7 @@ fn fixture_path(name: &str) -> std::path::PathBuf {
 fn bt2_union_eval_yields_symbolic_union_selector() {
     let source = std::fs::read_to_string(fixture_path("bt2_same_kind_union.ri"))
         .expect("fixture bt2_same_kind_union.ri must exist");
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -83,7 +83,7 @@ fn bt2_union_eval_yields_symbolic_union_selector() {
 fn bt3_difference_and_intersect_eval_yield_symbolic_composition_selectors() {
     let source = std::fs::read_to_string(fixture_path("bt3_difference_intersect.ri"))
         .expect("fixture bt3_difference_intersect.ri must exist");
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -134,7 +134,7 @@ fn bt3_difference_and_intersect_eval_yield_symbolic_composition_selectors() {
 fn bt2_union_eval_and_build_selectors_are_content_hash_equal() {
     let source = std::fs::read_to_string(fixture_path("bt2_same_kind_union.ri"))
         .expect("fixture bt2_same_kind_union.ri must exist");
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     let cell_id = ValueCellId::new("BT2SameKindUnion", "u");
 
     // Path A: pure eval (no kernel) — symbolic selector.
@@ -189,7 +189,7 @@ fn bt2_union_eval_and_build_selectors_are_content_hash_equal() {
 fn bt8_named_leaf_eval_yields_symbolic_named_selector() {
     let source = std::fs::read_to_string(fixture_path("bt8_named_leaf_interim.ri"))
         .expect("fixture bt8_named_leaf_interim.ri must exist");
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -265,7 +265,7 @@ structure def R2cSolidBooleanUnion {
     let body  = union(box_a, box_b)
 }
 "#;
-    let compiled = reify_test_support::compile_source_with_stdlib(SRC);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(SRC);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

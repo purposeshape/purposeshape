@@ -7,7 +7,7 @@
 use reify_compiler::CompiledTypeAlias;
 use reify_core::{ContentHash, Diagnostic, DiagnosticCode, SourceSpan, Type};
 use reify_test_support::{
-    compile_source, compile_source_named, compile_source_with_prelude, errors_only,
+    bootstrap_compile_source, bootstrap_compile_source_named, bootstrap_compile_source_with_prelude, errors_only,
 };
 
 // ─── step-1: CompiledTypeAlias data structures ──────────────────────────────
@@ -40,7 +40,7 @@ fn compiled_alias_appears_in_module_output() {
     let source = r#"
         type Stress = Force
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -62,7 +62,7 @@ fn compiled_alias_duplicate_produces_diagnostic() {
         type Foo = Int
         type Foo = Real
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.iter()
@@ -82,7 +82,7 @@ fn simple_alias_compiles_without_errors() {
             param p : Stress = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -101,7 +101,7 @@ fn dimensional_alias_force_div_area() {
             param p : Stress = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -137,7 +137,7 @@ fn dimensional_alias_force_mul_length() {
             param e : Energy = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -175,7 +175,7 @@ fn chained_dimensional_alias_acceleration() {
             param a : Acceleration = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -213,7 +213,7 @@ fn circular_alias_a_b_a_produces_error() {
         type A = B
         type B = A
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.iter().any(|d| d.message.contains("circular")),
@@ -227,7 +227,7 @@ fn self_referential_alias_produces_error() {
     let source = r#"
         type X = X
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.iter().any(|d| d.message.contains("circular")),
@@ -244,7 +244,7 @@ fn duplicate_alias_name_produces_error() {
         type Foo = Int
         type Foo = Real
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.iter().any(|d| d.message.contains("duplicate")),
@@ -276,7 +276,7 @@ fn parameterized_alias_substitution() {
             param p : Measure<Force> = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -314,7 +314,7 @@ fn parameterized_alias_with_default() {
             param p : Measure = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -350,7 +350,7 @@ fn multi_param_alias_with_partial_defaults() {
             param p : BiMeasure<Mass> = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -384,7 +384,7 @@ fn alias_as_function_param_type() {
         type Stress = Force
         fn measure(p: Stress) -> Real { p }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -412,7 +412,7 @@ fn alias_as_function_return_type() {
         type Stress = Force
         fn compute(x: Real) -> Stress { x }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -439,7 +439,7 @@ fn alias_as_field_domain_codomain_type() {
         type Stress = Force
         field def f : Point3 -> Stress { source = analytical { |p: Force| p } }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -469,7 +469,7 @@ fn alias_as_trait_member_type() {
             param p : Stress
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -485,7 +485,7 @@ fn pub_alias_has_is_pub_true() {
     let source = r#"
         pub type Stress = Force
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -506,7 +506,7 @@ fn non_pub_alias_has_is_pub_false() {
     let source = r#"
         type Velocity = Length
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -533,7 +533,7 @@ fn alias_list_of_string() {
             param p : StringList = ["hello"]
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -565,7 +565,7 @@ fn parameterized_alias_map_instantiation() {
         type IntMap<V> = Map<Int, V>
         fn identity(m: IntMap<String>) -> IntMap<String> { m }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -598,7 +598,7 @@ fn alias_interop_mixed_declarations() {
         }
         fn measure(p: Stress) -> Real { p }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -648,7 +648,7 @@ fn alias_declared_after_use_forward_reference() {
         }
         type Stress = Force
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -686,7 +686,7 @@ fn alias_forward_ref_function() {
         fn compute(x: Foo) -> Real { x }
         type Foo = Length
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -723,7 +723,7 @@ fn alias_body_references_user_parameterized_alias() {
             param p : StringList = ["hello"]
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -756,7 +756,7 @@ fn alias_chain_parameterized_pair_concrete_args() {
         type StringIntMap = Pair<String, Int>
         fn identity(m: StringIntMap) -> StringIntMap { m }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -786,7 +786,7 @@ fn parameterized_alias_with_list_type_arg() {
         type Wrapped<T> = Option<T>
         fn take_wrapped(w: Wrapped<List<Force>>) -> Real { 0.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -814,7 +814,7 @@ fn parameterized_alias_with_map_type_arg() {
         type Boxed<T> = List<T>
         fn identity(m: Boxed<Map<String, Int>>) -> Boxed<Map<String, Int>> { m }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -850,7 +850,7 @@ fn parameterized_alias_chain_with_type_param_forwarding() {
             param p : Wrapped<Int> = [1]
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -894,7 +894,7 @@ fn alias_dependency_via_type_arg_reverse_order() {
             param p : B = [1]
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -927,7 +927,7 @@ fn alias_dependency_map_via_type_args_reverse_order() {
         type Inner = Real
         fn identity(m: Outer) -> Outer { m }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -958,7 +958,7 @@ fn alias_dependency_option_via_type_arg_reverse_order() {
     // the reverse-declaration-order bug this pins, and the param default has to
     // conform to it. `Force` plus a `1mm` default was a latent D8 param-default
     // dimension mismatch that δ (#5306) turned fatal; there is no Force literal
-    // spelling available here because `compile_source` carries no stdlib prelude.
+    // spelling available here because `bootstrap_compile_source` carries no stdlib prelude.
     // Keeping a DEFAULT is load-bearing — type-checking it against the
     // alias-resolved type is what reaches the bug.
     let source = r#"
@@ -968,7 +968,7 @@ fn alias_dependency_option_via_type_arg_reverse_order() {
             param w : Wrapped = 1mm
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -991,9 +991,9 @@ fn alias_content_hash_deterministic() {
         type D = Bool
         type E = Length
     "#;
-    let first_hash = compile_source(source).content_hash;
+    let first_hash = bootstrap_compile_source(source).content_hash;
     for i in 1..10 {
-        let hash = compile_source(source).content_hash;
+        let hash = bootstrap_compile_source(source).content_hash;
         assert_eq!(
             first_hash, hash,
             "content_hash differed on iteration {} — non-deterministic alias hash ordering",
@@ -1013,7 +1013,7 @@ fn recursive_parameterized_alias_does_not_stack_overflow() {
         type A<T> = List<A<T>>
         type UseA = A<Real>
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.iter().any(|d| {
@@ -1033,7 +1033,7 @@ fn self_recursive_parameterized_alias_does_not_stack_overflow() {
         type A<T> = A<T>
         type UseA = A<Int>
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.iter().any(|d| {
@@ -1098,7 +1098,7 @@ fn nested_parametric_alias_arity_mismatch_names_inner_alias() {
             param q : Q<Int> = [1]
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
@@ -1121,7 +1121,7 @@ fn alias_dfs_nested_arity_mismatch_is_reported_once_at_the_body_use() {
             param r : R = [1]
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
@@ -1137,9 +1137,9 @@ fn alias_dfs_nested_arity_mismatch_is_reported_once_at_the_body_use() {
 #[test]
 fn prelude_nested_alias_arity_mismatch_is_anchored_in_the_consumer_source() {
     let consumer_source = "structure def S { param q : Q<Int> = [1] }";
-    let compiled = compile_source_with_prelude(
+    let compiled = bootstrap_compile_source_with_prelude(
         consumer_source,
-        &[compile_source_named(
+        &[bootstrap_compile_source_named(
             "pub type P<T> = List<T>\npub type Q<X> = P<X, X>\n",
             "arity_prelude",
         )],
@@ -1162,7 +1162,7 @@ fn direct_alias_arity_mismatch_is_anchored_at_the_use() {
             param q : P<Int, Int> = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
@@ -1183,7 +1183,7 @@ fn alias_dfs_direct_arity_mismatch_is_reported_once_at_the_body_use() {
             param r : R = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
@@ -1198,9 +1198,9 @@ fn alias_dfs_direct_arity_mismatch_is_reported_once_at_the_body_use() {
 #[test]
 fn prelude_direct_alias_arity_mismatch_is_anchored_in_the_consumer_source() {
     let consumer_source = "structure def S { param q : P<Int, Int> = undef }";
-    let compiled = compile_source_with_prelude(
+    let compiled = bootstrap_compile_source_with_prelude(
         consumer_source,
-        &[compile_source_named(
+        &[bootstrap_compile_source_named(
             "pub type P<T> = List<T>\n",
             "arity_prelude",
         )],
@@ -1228,7 +1228,7 @@ fn nested_alias_with_defaulted_param_accepts_the_in_range_arity() {
             param q : Q<String> = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -1260,7 +1260,7 @@ fn nested_alias_with_defaulted_param_reports_excess_arity_as_a_range() {
             param q : Q<Int> = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
@@ -1280,7 +1280,7 @@ fn nested_alias_with_defaulted_param_reports_missing_arity_as_a_range() {
             param q : Q<Int> = undef
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
@@ -1299,7 +1299,7 @@ fn compiled_type_alias_in_module_output() {
     let source = r#"
         pub type Stress = Force
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -1343,7 +1343,7 @@ fn compiled_type_alias_parameterized_in_module_output() {
     let source = r#"
         pub type Container<T> = T
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -1396,7 +1396,7 @@ fn compiled_type_alias_parameterized_in_module_output() {
 // defect under test.
 mod alias_to_entity_type_parity {
     use super::*;
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     /// Compile `source` with stdlib and return the declared `Type` of
     /// `entity`'s `member` param together with every Error-severity message.
@@ -1408,7 +1408,7 @@ mod alias_to_entity_type_parity {
         entity: &str,
         member: &str,
     ) -> (Type, Vec<String>) {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errors: Vec<String> = errors_only(&module)
             .iter()
             .map(|d| d.message.clone())
@@ -1569,7 +1569,7 @@ mod alias_to_entity_type_parity {
         let source = "type C1 = C2\n\
                       type C2 = C1\n\
                       structure def D {\n    param p : C1\n}\n";
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errs = errors_only(&module);
         assert!(
             errs.iter().any(|d| d.message.contains("circular type alias")),
@@ -1583,7 +1583,7 @@ mod alias_to_entity_type_parity {
         let source = "structure def S<A, B> {\n    param k : Length\n}\n\
                       type C1 = S<C1, C1>\n\
                       structure def D {\n    param p : C1\n}\n";
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errs = errors_only(&module);
         assert!(
             errs.iter()
@@ -1601,7 +1601,7 @@ mod alias_to_entity_type_parity {
         // on failure.
         let source = "type Bad = Scalar<NotADim>\n\
                       structure def D {\n    param p : Bad\n}\n";
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errs = errors_only(&module);
         let not_a_dim_count = errs
             .iter()
@@ -1683,7 +1683,7 @@ mod alias_to_entity_type_parity {
         // substring pin would break on a benign rewording.
         let source = "type AD = Q\n\
                       fn k<Q: Dimension>(x: Scalar<Q>, y: AD) -> Real { 1.0 }\n";
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errs: Vec<String> = errors_only(&module)
             .iter()
             .map(|d| d.message.clone())
@@ -1738,10 +1738,10 @@ mod alias_to_entity_type_parity {
 // the insertion point, do not special-case the call sites.
 mod alias_to_entity_type_other_emit_sites {
     use super::*;
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     fn error_messages(source: &str) -> Vec<String> {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         errors_only(&module)
             .iter()
             .map(|d| d.message.clone())
@@ -1888,7 +1888,7 @@ mod alias_to_entity_type_private_enum_namespaces {
     use super::*;
     use reify_compiler::RequirementKind;
     use reify_ir::VariantPayload;
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     /// A declared-type position covered by task 6259's parity harness.
     ///
@@ -1935,7 +1935,7 @@ mod alias_to_entity_type_private_enum_namespaces {
         /// direct-path outcome for a bare enum at the constraint-def position,
         /// and is therefore a legitimate parity target rather than a failure.
         pub(super) fn resolved_type_and_errors(self, source: &str) -> (Option<Type>, Vec<String>) {
-            let module = compile_source_with_stdlib(source);
+            let module = bootstrap_compile_source_with_stdlib(source);
             let errors: Vec<String> = errors_only(&module)
                 .iter()
                 .map(|d| d.message.clone())
@@ -2137,7 +2137,7 @@ mod alias_to_entity_type_private_enum_namespaces {
         // cycle diagnostic must survive.
         for &pos in POSITIONS {
             let source = pos.source("type C1 = C2\ntype C2 = C1", "C1");
-            let module = compile_source_with_stdlib(&source);
+            let module = bootstrap_compile_source_with_stdlib(&source);
             let errs = errors_only(&module);
             assert!(
                 errs.iter().any(|d| d.message.contains("circular type alias")),
@@ -2209,7 +2209,7 @@ mod alias_body_shadow_semantics {
     use super::alias_to_entity_type_parity::param_type_and_errors;
     use super::alias_to_entity_type_private_enum_namespaces::POSITIONS;
     use super::*;
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     /// The literal reproducer from task 6259's description, which no earlier
     /// test covers because step-1's fixture constraint deliberately avoids the
@@ -2222,7 +2222,7 @@ mod alias_body_shadow_semantics {
         let source = "enum Fit { Close, Medium }\n\
                       type F = Fit\n\
                       structure def C {\n    param g : F = Fit.Close\n}\n";
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errs: Vec<String> = errors_only(&module)
             .iter()
             .map(|d| d.message.clone())
@@ -2444,11 +2444,11 @@ mod alias_body_shadow_semantics {
 /// measurement.  The use-site half is `parametric_alias_entity_body_use_site`.
 mod parametric_alias_def_site_enum_body {
     use super::*;
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     /// Error-severity messages from compiling `source` against stdlib.
     fn def_site_errors(source: &str) -> Vec<String> {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         errors_only(&module)
             .iter()
             .map(|d| d.message.clone())
@@ -3180,7 +3180,7 @@ mod parametric_alias_deferred_alias_body_known_gap {
 mod parametric_alias_body_param_hygiene {
     use super::alias_to_entity_type_parity::param_type_and_errors;
     use super::*;
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     /// Positive control — the "exactly its own params" half of the rule.
     ///
@@ -3252,7 +3252,7 @@ mod parametric_alias_body_param_hygiene {
     fn parametric_alias_body_does_not_capture_a_use_site_dim_param() {
         let source = "type AD<U> = Q\n\
                       fn k<Q: Dimension>(x: Scalar<Q>, y: AD<Real>) -> Real { 1.0 }\n";
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errs: Vec<String> = errors_only(&module)
             .iter()
             .map(|d| d.message.clone())

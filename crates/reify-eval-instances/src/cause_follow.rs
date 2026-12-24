@@ -10,10 +10,12 @@
 //! A cause's refs are relative to the bindings of the node that read them
 //! (`crate::cause`), and the core resolves no other node's bindings, so the
 //! follower places each binding below the owner from what the instance
-//! layer declares (`crate::declarations`). A constraint's `instance` is its
-//! own instance, and so is a cell's, except a parameter given a call-form
-//! argument, whose unit's names are read at the writer, as its instance's
-//! problem lists. An instance's `writer` is its declarer (a collection's
+//! layer declares (`crate::declarations`). An objective term's cell is
+//! followed from its own cause as a cell is (`Following::of_cell`; leaf ζ
+//! #11842). A constraint's `instance` is its own instance, and so is a
+//! cell's, except a parameter given a call-form argument, whose unit's
+//! names are read at the writer, as its instance's problem lists. An
+//! instance's `writer` is its declarer (a collection's
 //! element's, the collection's); the owner's is outside it; a made or an
 //! opened instance has none. A forall block's constraint's `element` is its
 //! element of the collection the block ranges over, which the problem
@@ -48,7 +50,7 @@ use crate::cell_result::CellResult;
 use crate::constraint_name::{Located, PlaceName};
 use crate::core_seam::Read;
 use crate::declarations::{self, CollectionAt, MadeList};
-use crate::problem::{ConstraintShape, Problem};
+use crate::problem::{ChildInstances, ConstraintShape, Problem};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
 
@@ -125,8 +127,10 @@ pub(crate) struct Followed {
     pub(crate) starts: Vec<PlaceName>,
 }
 
-/// The following of one undetermined verdict.
+/// The following of one undetermined verdict, or of one undefined cell.
 pub(crate) struct Following {
+    /// The verdict or cell followed: where the gap starts where nothing
+    /// else is found.
     verdict: Vec<Step>,
     ready: VecDeque<Task>,
     asked: Vec<(Wanted, Waiting)>,
@@ -217,6 +221,26 @@ impl Following {
         let VerdictState::Undetermined(undefined) = &verdict.state else {
             return None;
         };
+        Some(Self::from_node(
+            at,
+            Node::Verdict,
+            undefined,
+            verdict.about.clone(),
+        ))
+    }
+
+    /// The following of the cell at `at` below the owner, read undefined
+    /// for `undefined`: an objective term's cell (leaf ζ #11842), whose
+    /// bindings place as a cell's do, followed as an undetermined
+    /// verdict's cause is. What a cell reads is no first hop, so the gap
+    /// has none; where nothing else is found, it starts at the cell.
+    pub(crate) fn of_cell(at: Vec<Step>, undefined: &Undefined) -> Self {
+        Self::from_node(at, Node::Cell, undefined, Vec::new())
+    }
+
+    /// The following of the node at `at`, of the kind `node`, undefined
+    /// for `undefined`; `about` is a verdict's.
+    fn from_node(at: Vec<Step>, node: Node, undefined: &Undefined, about: Vec<Ref>) -> Self {
         let mut following = Self {
             verdict: at.clone(),
             ready: VecDeque::new(),
@@ -228,11 +252,35 @@ impl Following {
         };
         following.ready.push_back(Task::Explain {
             at,
-            node: Node::Verdict,
+            node,
             undefined: undefined.clone(),
-            about: verdict.about.clone(),
+            about,
         });
-        Some(following)
+        following
+    }
+
+    /// The following of the guard cell at `guard`, read undefined, of the
+    /// verdict of undetermined presence at `verdict`: the cell's cause is
+    /// followed as an undetermined verdict's is. A guard cell is no place a
+    /// relation lists, so it is no first hop and no start: the gap has no
+    /// first hop, and where nothing else is found it starts at the verdict.
+    pub(crate) fn of_guard(verdict: Vec<Step>, guard: Vec<Step>, undefined: &Undefined) -> Self {
+        let mut following = Self {
+            verdict: verdict.clone(),
+            ready: VecDeque::new(),
+            asked: Vec::new(),
+            problems: HashMap::new(),
+            followed: HashSet::from([verdict, guard.clone()]),
+            first_hop: Vec::new(),
+            starts: Vec::new(),
+        };
+        following.ready.push_back(Task::Explain {
+            at: guard,
+            node: Node::Cell,
+            undefined: undefined.clone(),
+            about: Vec::new(),
+        });
+        following
     }
 
     /// The reads still missing, or the end.
@@ -485,6 +533,104 @@ impl Following {
     }
 }
 
+/// Where a ref is, placed below the owner by the binding placement causes
+/// are followed by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Placed {
+    Below(Vec<Step>),
+    /// A name of the owner's writer, outside the owner.
+    Outside,
+    /// A binding that cannot be placed.
+    Unplaced,
+}
+
+/// The node a failure is read at: a verdict's, or any other node's, read
+/// as a cell's is.
+fn node(verdict: bool) -> Node {
+    if verdict { Node::Verdict } else { Node::Cell }
+}
+
+/// The instance whose problem placing a ref read by the node at `at` (a
+/// verdict where `verdict`) needs, where it needs one.
+pub(crate) fn problem_for(at: &[Step], verdict: bool) -> Option<Vec<Step>> {
+    let node = node(verdict);
+    needs_problem(at, node).then(|| instance_of(at, node))
+}
+
+/// Where `read`, a ref the node at `at` (a verdict where `verdict`) read,
+/// is below the owner, the problem of the node's instance `problem` where
+/// [`problem_for`] names one: what a core failure's blocked-by is followed
+/// through.
+pub(crate) fn placed(at: &[Step], verdict: bool, problem: Option<&Problem>, read: &Ref) -> Placed {
+    let node = node(verdict);
+    match base(
+        at,
+        node,
+        &instance_of(at, node),
+        problem,
+        read.binding_name(),
+    ) {
+        Base::Below(base) => Placed::Below(joined(&base, read.steps())),
+        Base::Outside => Placed::Outside,
+        Base::Unplaced => Placed::Unplaced,
+    }
+}
+
+/// Where `read`, a ref the node a structure read read at `node` reported
+/// in its failure or its undetermined presence, is below the owner. The
+/// read was made from the entered instance at `from`, whose problem is
+/// `problem`; such a ref is relative to an ancestor of the node, not to the
+/// node, so [`placed`] cannot place it. A guarded member's node, and every
+/// node below it, reports the member's presence by its guard cells, of its
+/// declarer `from`: `declarer/guard[k]` is `from` then the guard's steps. A
+/// list collection's node reports its count cell, `count`, the counted
+/// child's count cell in `from`. Any other binding cannot be placed.
+pub(crate) fn placed_from_reader(
+    from: &[Step],
+    problem: Option<&Problem>,
+    node: &[Step],
+    read: &Ref,
+) -> Placed {
+    match read.binding_name() {
+        declarations::DECLARER => Placed::Below(joined(from, read.steps())),
+        declarations::COUNT if read.steps().is_empty() => {
+            let child = node.get(from.len());
+            let count = problem
+                .into_iter()
+                .flat_map(|problem| &problem.children)
+                .find(|listed| Some(&listed.at) == child)
+                .and_then(|listed| match &listed.instances {
+                    ChildInstances::Counted { count } => Some(count),
+                    ChildInstances::One { .. } | ChildInstances::Keyed(_) => None,
+                });
+            match count {
+                Some(count) => Placed::Below(joined(from, [count])),
+                None => Placed::Unplaced,
+            }
+        }
+        _ => Placed::Unplaced,
+    }
+}
+
+/// The place a structure read at `node` is of: an instance's problem is
+/// of the instance, a node's made list of the node, any other read of its
+/// own node. It is where a structure read that gives no further hop starts,
+/// named as a relation names a place.
+pub(crate) fn read_place(node: &[Step]) -> &[Step] {
+    match node.split_last() {
+        Some((last, held)) if *last == step_map::problem() || *last == step_map::made_list() => {
+            held
+        }
+        _ => node,
+    }
+}
+
+/// The instance of the cell at `at`, whose bindings it reads through: one
+/// step up ([`instance_of`]).
+pub(crate) fn cell_instance(at: &[Step]) -> Vec<Step> {
+    instance_of(at, Node::Cell)
+}
+
 /// The instance whose bindings the node at `at` reads through: a forall
 /// block's constraint's is the block's instance, two steps up; every other
 /// node's is one step up.
@@ -610,3 +756,6 @@ fn joined<'a>(at: &'a [Step], then: impl IntoIterator<Item = &'a Step>) -> Vec<S
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod structure_read_tests;

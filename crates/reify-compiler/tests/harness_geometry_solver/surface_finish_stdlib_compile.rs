@@ -21,7 +21,7 @@
 
 use reify_compiler::{EntityKind, stdlib_loader};
 use reify_core::Severity;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -296,7 +296,7 @@ structure def RateHolder {
     param r : ArealCostRate = 0USD/m^2
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -342,7 +342,7 @@ structure def Part : SurfaceTreated {
     let finishing_cost : Money = [coating.process_cost, treatment.cost].sum
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -366,7 +366,7 @@ fn bare_surface_treated_conformer_compiles_clean() {
     let source = r#"
 structure def Bare : SurfaceTreated {}
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()

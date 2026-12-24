@@ -9,7 +9,7 @@
 //!          constraints (proven implicitly: the constraints compare Real scalars)
 //!
 //! Model: `field_source_kinds_smoke.rs` — same
-//! `parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
+//! `bootstrap_parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
 //! `Satisfaction::Satisfied` pattern.
 //!
 //! The test is RED before step-2's fn_field eval arm lands: `fn_field` falls
@@ -21,7 +21,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_ir::Satisfaction;
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the fixture.
 fn example_path() -> std::path::PathBuf {
@@ -37,7 +37,7 @@ fn compile_fn_field_fixture() -> CompiledModule {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/fields/fn_field.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     assert!(
         errors_only(&compiled).is_empty(),

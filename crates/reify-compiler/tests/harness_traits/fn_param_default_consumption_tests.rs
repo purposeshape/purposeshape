@@ -6,7 +6,7 @@
 
 use reify_core::{DiagnosticCode, ModulePath, Severity};
 use reify_ir::{CompiledExprKind, Value};
-use reify_test_support::{compile_source_with_stdlib, get_let_expr_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_let_expr_in};
 
 /// Test E: a call that omits all defaulted params compiles without errors
 /// and the resulting expression is a UserFunctionCall with the full arg count.
@@ -54,10 +54,10 @@ structure S {
 
     match &v_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(
                 args.len(),
                 1,
@@ -487,10 +487,10 @@ fn assert_no_errors(module: &reify_compiler::CompiledModule, what: &str) {
 fn assert_padded_call(expr: &reify_ir::CompiledExpr, callee: &str, arity: usize, what: &str) {
     match &expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, callee, "{what}: callee");
+            assert_eq!(function_name.name(), callee, "{what}: callee");
             assert_eq!(args.len(), arity, "{what}: padded arity; args: {args:?}");
         }
         other => panic!("{what}: expected UserFunctionCall {callee}, got {other:?}"),
@@ -554,7 +554,7 @@ fn ambient_default_pads_omitted_template_free_default() {
     let source = "structure def Bracket : Physical { param geometry : Solid = box(10mm, 20mm, 30mm) }\n\
          fn dens(x : Real, k : Real = 1000.0) -> Real { x * k }\n\
          default Material = Material(name: \"steel\", density: dens(7.85) * 1kg/m^3, youngs_modulus: 200GPa)\n";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert_no_errors(&module, "ambient default");
     let material = get_let_expr_in(&module, "Bracket", "material");
     let CompiledExprKind::StructureInstanceCtor {

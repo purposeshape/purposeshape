@@ -2,14 +2,17 @@
 //! numbering a built-in's iterating site takes for its lambda arguments, the
 //! fallback for any other body, an application no site numbers, and a set
 //! among a built-in's arguments, which numbers its applications as a list
-//! does.
+//! does. And the numbering of built-in calls, a sequence of its own beside
+//! sites and member reads, with the chain a call inside a quantifier asks at.
 
 use std::collections::BTreeSet;
 
-use reify_core::{CallChain, Type};
+use reify_ast::QuantifierKind;
+use reify_core::{CallChain, ChainLink, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, StructureTypeId, Value, ValueMap};
+use reify_test_support::builders::std_call;
 
-use super::{Chain, MadeAt};
+use super::{Chain, MadeAt, TreeNumbers};
 
 /// The chain of these numbers.
 fn chain(numbers: &[u64]) -> CallChain {
@@ -211,4 +214,129 @@ fn a_built_in_site_given_a_set_numbers_its_applications_as_for_a_list() {
             );
         }
     }
+}
+
+// ── built-in calls ──────────────────────────────────────────────────────────
+
+fn shape(member: &str) -> CompiledExpr {
+    CompiledExpr::value_ref(ValueCellId::new("Probe", member), Type::Geometry)
+}
+
+fn volume_of(operand: CompiledExpr) -> CompiledExpr {
+    std_call("volume", vec![operand], Type::length())
+}
+
+/// `[volume(a), Plate(), abs(volume(b)), [Plate(), …][0].t]`: four built-in
+/// calls, in pre-order `volume(a)`, `abs(..)`, `volume(b)`, then none in
+/// the member read, beside two sites and one member read.
+fn calls_sites_and_a_member_read() -> CompiledExpr {
+    let member_read = CompiledExpr::index_access(
+        CompiledExpr::index_access(
+            list(vec![plate()]),
+            CompiledExpr::literal(Value::Int(0), Type::Int),
+            plate_type(),
+        ),
+        CompiledExpr::literal(Value::String("t".to_string()), Type::String),
+        Type::length(),
+    );
+    list(vec![
+        volume_of(shape("a")),
+        plate(),
+        std_call("abs", vec![volume_of(shape("b"))], Type::length()),
+        member_read,
+    ])
+}
+
+/// Built-in calls are numbered from 0 in pre-order of the tree, in a
+/// sequence of their own: a site or a member read between two calls takes
+/// none of their numbers, and a call nested in a call follows it.
+#[test]
+fn built_in_calls_are_numbered_in_pre_order_in_a_sequence_of_their_own() {
+    let tree = calls_sites_and_a_member_read();
+    let numbers = TreeNumbers::of_tree(&tree);
+    let abs = item(&tree, 2);
+    let CompiledExprKind::FunctionCall { args, .. } = &abs.kind else {
+        panic!("`abs(..)` is a built-in call");
+    };
+    assert_eq!(numbers.call(item(&tree, 0)), Some(0), "`volume(a)`");
+    assert_eq!(numbers.call(abs), Some(1), "`abs(..)`");
+    assert_eq!(numbers.call(&args[0]), Some(2), "`volume(b)`");
+    assert_eq!(
+        numbers.call(item(&tree, 1)),
+        None,
+        "a constructor is no call"
+    );
+    assert_eq!(
+        numbers.call(item(&tree, 3)),
+        None,
+        "a member read is no call"
+    );
+    assert_eq!(
+        numbers.site(item(&tree, 1)),
+        Some(0),
+        "the sites keep theirs"
+    );
+    let inner_plate = {
+        let CompiledExprKind::IndexAccess { object, .. } = &item(&tree, 3).kind else {
+            panic!("a member read");
+        };
+        let CompiledExprKind::IndexAccess { object, .. } = &object.kind else {
+            panic!("an index");
+        };
+        item(object, 0)
+    };
+    assert_eq!(numbers.site(inner_plate), Some(1));
+    assert_eq!(numbers.member_read(item(&tree, 3)), Some(0));
+}
+
+/// A call's chain is the walk's links, then the call's own number; inside
+/// a quantifier it holds the element's link, so each element's call asks
+/// at its own chain.
+#[test]
+fn a_call_inside_a_quantifier_asks_at_the_element_s_link() {
+    let call = volume_of(shape("q"));
+    let quantifier = CompiledExpr::quantifier(
+        QuantifierKind::Exists,
+        "q".to_string(),
+        ValueCellId::new("Probe", "q"),
+        CompiledExpr::list_literal(
+            vec![shape("a"), shape("b")],
+            Type::List(Box::new(Type::Geometry)),
+        ),
+        std_call("max", vec![call.clone(), call], Type::length()),
+    );
+    let root = list(vec![volume_of(shape("a")), quantifier]);
+    let quantifier = item(&root, 1);
+    let CompiledExprKind::Quantifier { predicate, .. } = &quantifier.kind else {
+        panic!("a quantifier");
+    };
+    let CompiledExprKind::FunctionCall { args, .. } = &predicate.kind else {
+        panic!("the predicate is a built-in call");
+    };
+    let walk = Chain::new();
+    walk.enter_tree(&root);
+    assert_eq!(
+        walk.of_call_read(item(&root, 0)),
+        MadeAt::Chain(chain(&[0]))
+    );
+    walk.enter_iterating_site(quantifier);
+    let at: Vec<MadeAt> = [0, 1]
+        .into_iter()
+        .map(|index| {
+            walk.enter_element(ChainLink::Number(index));
+            let at = walk.of_call_read(&args[1]);
+            walk.leave_link();
+            at
+        })
+        .collect();
+    walk.leave_link();
+    // `volume(a)` is call 0, the predicate's `max` call 1, its operands 2
+    // and 3; the quantifier is site 0.
+    assert_eq!(
+        at,
+        vec![
+            MadeAt::Chain(chain(&[0, 0, 3])),
+            MadeAt::Chain(chain(&[0, 1, 3]))
+        ]
+    );
 }

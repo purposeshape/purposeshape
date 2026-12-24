@@ -15,7 +15,7 @@
 
 use reify_core::{DiagnosticCode, Severity};
 use reify_test_support::{
-    EXPECTED_GEOMETRY_TRAITS, compile_source_with_stdlib, errors_only, warnings_only,
+    EXPECTED_GEOMETRY_TRAITS, bootstrap_compile_source_with_stdlib, errors_only, warnings_only,
 };
 
 /// A structure with a single Watertight bound must emit exactly one
@@ -28,7 +28,7 @@ structure def Foo : Watertight {
     param x : Real = 1.0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -88,7 +88,7 @@ structure def MyMaterial : Elastic {
     param shear_modulus : Pressure = 77GPa
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -121,7 +121,7 @@ occurrence def Joint : Watertight {
     param x : Real = 1.0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -165,7 +165,7 @@ structure def Shell : Closed + Manifold {
     param x : Real = 1.0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -230,7 +230,7 @@ structure def Hybrid : Watertight + Elastic {
     param shear_modulus : Pressure = 77GPa
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -274,7 +274,7 @@ structure def Foo_{trait_name} : {trait_name} {{
 }}
 "#
         );
-        let module = compile_source_with_stdlib(&source);
+        let module = bootstrap_compile_source_with_stdlib(&source);
         assert!(
             errors_only(&module).is_empty(),
             "trait '{trait_name}': expected no compile errors, got: {:#?}",

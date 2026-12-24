@@ -23,7 +23,7 @@ fn m11_annotations_exercises_solver_hint_collection_payloads() {
 
     // Compile with the stdlib prelude so `standard_bolt_lengths` and
     // `standard_sheet_thicknesses` resolve against `std.stock`.
-    let module = reify_test_support::compile_source_with_stdlib(&source);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
 
     // (1) No errors.
     let errors = reify_test_support::errors_only(&module);

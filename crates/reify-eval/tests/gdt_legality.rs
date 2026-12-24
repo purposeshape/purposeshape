@@ -10,13 +10,13 @@
 
 #[allow(unused_imports)]
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── C1 enumerator contract (step-1 RED / step-2 GREEN) ────────────────────────
 
 /// Parse and compile the given source with stdlib; return (module, values) pair.
 fn eval_with_stdlib(source: &str) -> (reify_compiler::CompiledModule, reify_ir::ValueMap) {
-    let module = parse_and_compile_with_stdlib(source);
+    let module = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&module);
     (module, result.values)
@@ -170,7 +170,7 @@ structure def CheckForm {
     )
 }
 "#;
-    let module = parse_and_compile_with_stdlib(SOURCE);
+    let module = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.check(&module);
 
@@ -238,7 +238,7 @@ structure def CheckFormRfs {
     )
 }
 "#;
-    let module = parse_and_compile_with_stdlib(SOURCE);
+    let module = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.check(&module);
 
@@ -259,7 +259,7 @@ structure def CheckFormRfs {
 
 /// Helper: collect all `GdtIllegalModifier` error diagnostics from `Engine::check`.
 fn illegal_modifier_diags(source: &str) -> Vec<reify_core::Diagnostic> {
-    let module = parse_and_compile_with_stdlib(source);
+    let module = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.check(&module);
     result
@@ -494,7 +494,7 @@ structure def CheckConcentricity {
     )
 }
 "#;
-    let module = parse_and_compile_with_stdlib(SOURCE);
+    let module = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.check(&module);
 
@@ -551,7 +551,7 @@ structure def CheckSymmetry {
     )
 }
 "#;
-    let module = parse_and_compile_with_stdlib(SOURCE);
+    let module = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.check(&module);
 
@@ -591,7 +591,7 @@ structure def CheckConcentricityMmc {
     )
 }
 "#;
-    let module = parse_and_compile_with_stdlib(SOURCE);
+    let module = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.check(&module);
 

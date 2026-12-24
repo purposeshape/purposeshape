@@ -2,24 +2,29 @@ use std::str::FromStr;
 
 use reify_core::{InstancePath, PathElement, PathName, PathStep};
 use reify_eval_core::Ref;
+use reify_eval_source::MemberKind;
 use reify_ir::Value;
 
-use super::{DecisionSeen, Measure, Reading, Seen, VerdictCause, VerdictSeen};
+use super::{DecisionSeen, Fate, Measure, Reading, Seen, Structure, VerdictCause, VerdictSeen};
 use crate::before_trial::{self, Presence};
 use crate::cause::{Cause, Class};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{TermValue, UnknownName};
+use crate::constraint_name::{Located, PlaceName, TermValue, UnknownName};
 use crate::decision::Decision;
 use crate::host::{Host, HostAnswer, Loaded, Registration, Settings};
 use crate::member_kinds::MemberKinds;
+use crate::objective_line::{ObjectiveLine, Writer};
+use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_probe::{
-    GapProbeAnswer, GapProbeKind, GapTrial, GapVerdict, ProbeAnswer, ProbeDecisionKind, ProbeSeen,
-    Probed, TermProbeAnswer, TermProbeKind, WalkProbeKind, decision_for,
+    GapProbeAnswer, GapProbeKind, GapStructure, GapTrial, GapVerdict, ProbeAnswer,
+    ProbeDecisionKind, ProbeSeen, Probed, TermProbeAnswer, TermProbeKind, WalkProbeKind,
+    decision_for,
 };
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::test_support::{compiled, in_entry, member_step};
 
 use reify_eval_core::Kind;
+use reify_eval_source::Sense;
 use reify_expr::kleene::KBool;
 
 /// A definition with no unknown, so that an instance with a sub of it
@@ -295,6 +300,16 @@ const GAP_ENTRY: &str =
 /// What the gap probe at `<root>/solves` answers over `source`, loaded
 /// with `roots` its roots, for each of `roots`.
 fn gap_probed(source: &str, roots: &[&str]) -> Vec<(String, GapProbeAnswer)> {
+    gap_probed_with(source, roots, MemberKinds::built())
+}
+
+/// What [`gap_probed`] answers, its members evaluated by `member_kinds`
+/// with the gap probe at `solves`.
+fn gap_probed_with(
+    source: &str,
+    roots: &[&str],
+    member_kinds: MemberKinds,
+) -> Vec<(String, GapProbeAnswer)> {
     let mut host = Host::with_registration(
         Registration::new()
             .kind::<GapProbeKind>()
@@ -302,7 +317,7 @@ fn gap_probed(source: &str, roots: &[&str]) -> Vec<(String, GapProbeAnswer)> {
     );
     let loaded = host.load(
         &compiled(source),
-        &MemberKinds::built().with_solves(GapProbeKind::ID),
+        &member_kinds.with_solves(GapProbeKind::ID),
         &roots.iter().map(|root| in_entry(root)).collect::<Vec<_>>(),
         &Settings::default(),
     );
@@ -440,6 +455,234 @@ fn gap_followed_through_let() {
             "{root} at n = 4: the gap starts at `p` alone, which `n` cannot affect"
         );
     }
+}
+
+/// The built table with its geometry member row emptied, so `blank`'s cell
+/// fails: the premise of the two tests below, emptied in their own setup
+/// (geometry-on-the-core 5.1, D26), as their corpus entry empties it.
+fn geometry_row_emptied() -> MemberKinds {
+    MemberKinds::built().without_row(MemberKind::GeometryMember)
+}
+
+/// A counting constraint that fails under a trial is followed to where its
+/// failure starts (solve-left-out/counting-constraint-that-fails-blocks-
+/// the-solve, D10): `S/constraint[2]` reads `blank`, whose cell failed, so
+/// it starts at `S.blank`, which `x` cannot affect, and it is no solve's
+/// own failure.
+#[test]
+fn a_failed_verdict_is_followed_to_where_its_failure_starts() {
+    let answers = gap_probed_with(
+        "structure def S { param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
+         constraint x >= 3mm   constraint x <= 9mm   constraint x * 100mm * 1mm <= \
+         volume(blank) }\n",
+        &["S"],
+        geometry_row_emptied(),
+    );
+    let at = verdict(
+        trials(&answers, "S"),
+        &Value::length(0.005),
+        &[PathStep::Constraint(2)],
+    );
+    let Seen::Failed(failed) = &at.seen else {
+        panic!("S/constraint[2] fails: {at:?}");
+    };
+    let blank = PlaceName::new(vec![member_step("blank")], Located::Below);
+    assert_eq!(failed.starts(), [blank]);
+    assert_eq!(failed.solves_own(), None);
+    assert_eq!(at.starts, vec![(vec![member("blank")], false)]);
+}
+
+/// A failure that reaches the verdict through a `let` is followed past it
+/// to the cell it starts at: `S/constraint[2]` reads `v`, a `let` that
+/// reads `blank`, whose cell failed, so it starts at `S.blank`, never at
+/// `v`. Whether the part can affect the start is the start's own: `x`
+/// cannot affect `blank` built from constants, and can one built from
+/// `x`.
+#[test]
+fn a_failure_reaching_a_verdict_through_a_let_starts_where_it_failed() {
+    let model = |blank: &str| {
+        format!(
+            "structure def S {{ param x : Length = auto   let blank = {blank}   \
+             let v = volume(blank)   constraint x >= 3mm   constraint x <= 9mm   \
+             constraint x * 100mm * 1mm <= v }}\n"
+        )
+    };
+    let blank = PlaceName::new(vec![member_step("blank")], Located::Below);
+    for (written, affected) in [
+        ("box(10mm, 10mm, 10mm)", false),
+        ("box(x, 10mm, 10mm)", true),
+    ] {
+        let answers = gap_probed_with(&model(written), &["S"], geometry_row_emptied());
+        let at = verdict(
+            trials(&answers, "S"),
+            &Value::length(0.005),
+            &[PathStep::Constraint(2)],
+        );
+        let Seen::Failed(failed) = &at.seen else {
+            panic!("S/constraint[2] fails with blank = {written}: {at:?}");
+        };
+        assert_eq!(
+            failed.starts(),
+            std::slice::from_ref(&blank),
+            "blank = {written}"
+        );
+        assert_eq!(failed.solves_own(), None, "blank = {written}");
+        assert_eq!(
+            at.starts,
+            vec![(vec![member("blank")], affected)],
+            "blank = {written}"
+        );
+    }
+}
+
+/// A counting constraint whose guard reads a root parameter with no value
+/// is of undetermined presence, and its gap starts at that parameter,
+/// which the part cannot affect.
+#[test]
+fn a_verdict_of_undetermined_presence_has_its_gap() {
+    let answers = gap_probed(
+        "structure def S { param p : Length   param x : Length = auto   constraint x >= 3mm   \
+         constraint x <= 9mm where p > 1mm }\n",
+        &["S"],
+    );
+    let at = verdict(
+        trials(&answers, "S"),
+        &Value::length(0.005),
+        &[PathStep::Constraint(1)],
+    );
+    assert!(
+        matches!(at.seen, Seen::PresenceUndetermined(_)),
+        "S/constraint[1] is of undetermined presence: {at:?}"
+    );
+    assert_eq!(at.starts, vec![(vec![member("p")], false)]);
+}
+
+/// A guarded sub whose own constraint counts for no unknown.
+const CHILD: &str = "structure def Child { param len : Length = 1mm   constraint len >= 0mm }\n";
+
+/// The read of `s`'s problem in the trial of `root` among `answers` whose
+/// candidate is 2, a structure read that gave no value.
+fn s_problem_read<'a>(answers: &'a [(String, GapProbeAnswer)], root: &str) -> &'a GapStructure {
+    let trial = trials(answers, root)
+        .iter()
+        .find(|trial| trial.candidate == Value::Int(2))
+        .unwrap_or_else(|| panic!("{root} has a trial at 2"));
+    trial
+        .structures
+        .iter()
+        .find(|read| read.read == Structure::Problem && read.at == [member("s")])
+        .unwrap_or_else(|| {
+            panic!(
+                "{root}'s trial at 2 reads s's problem to no value: {:?}",
+                trial.structures
+            )
+        })
+}
+
+/// A walk of a part follows a structure read that gave no value to where
+/// it starts, as it does a verdict. Reading `s`'s problem reports `s`'s
+/// presence, decided by its guard: undefined where `g`, a root parameter
+/// with no value, is read, so the read's gap starts at `g`; failed where
+/// `blank`, whose cell fails, is read, so its failure starts at `blank`.
+/// `n` can affect neither, though the guard reads `n`.
+#[test]
+fn a_structure_read_that_gave_no_value_is_followed_to_where_it_starts() {
+    let undetermined = gap_probed(
+        &format!(
+            "{CHILD}structure def Top {{ param g : Length   let n : Int = auto   \
+             constraint n >= 2   sub s : Child where n * 1mm > g }}\n"
+        ),
+        &["Top"],
+    );
+    let read = s_problem_read(&undetermined, "Top");
+    assert!(
+        matches!(read.fate, Fate::PresenceUndetermined(_)),
+        "s's presence is undetermined: {read:?}"
+    );
+    assert_eq!(read.starts, vec![(vec![member("g")], false)]);
+    let failed = gap_probed_with(
+        &format!(
+            "{CHILD}structure def Blocked {{ let blank = box(10mm, 10mm, 10mm)   \
+             let n : Int = auto   constraint n >= 2   \
+             sub s : Child where n * 1mm * 1mm * 1mm > volume(blank) }}\n"
+        ),
+        &["Blocked"],
+        geometry_row_emptied(),
+    );
+    let read = s_problem_read(&failed, "Blocked");
+    assert!(
+        matches!(read.fate, Fate::Failed(_)),
+        "s's presence fails: {read:?}"
+    );
+    assert_eq!(read.starts, vec![(vec![member("blank")], false)]);
+}
+
+/// A walk of a part follows an elements read of a counted collection to
+/// where its count's gap starts. `xs`'s count is `n + g`, `g` a root
+/// parameter with no value: reading `xs`'s elements reports its count cell
+/// undefined, by the binding `count`, which is the counted child's count
+/// cell in the instance the walk read from; that cell's gap starts at `g`,
+/// which `n` cannot affect, under every candidate.
+#[test]
+fn an_elements_read_whose_count_is_undefined_is_followed_to_where_it_starts() {
+    let answers = gap_probed(
+        "structure def Vent { param w : Int = 2 }\nstructure def Top { param g : Int   \
+         let n : Int = auto   sub xs : List<Vent>   constraint xs.count == n + g }\n",
+        &["Top"],
+    );
+    let trials = trials(&answers, "Top");
+    assert!(!trials.is_empty(), "the probe tries n");
+    for trial in trials {
+        let read = trial
+            .structures
+            .iter()
+            .find(|read| read.read == Structure::Elements && read.at == [member("xs")])
+            .unwrap_or_else(|| {
+                panic!(
+                    "the trial at {:?} reads xs's elements to no value: {:?}",
+                    trial.candidate, trial.structures
+                )
+            });
+        assert!(
+            matches!(read.fate, Fate::PresenceUndetermined(_)),
+            "xs's elements are of undetermined presence at {:?}: {read:?}",
+            trial.candidate
+        );
+        assert_eq!(
+            read.starts,
+            vec![(vec![member("g")], false)],
+            "at {:?}",
+            trial.candidate
+        );
+    }
+}
+
+/// An inner unknown whose solve failed as its own is read as that failure,
+/// not as a failed read: acceptance shows nothing for it (C4).
+#[test]
+fn an_inner_decision_shares_its_solve_s_own_failure() {
+    let answers = gap_probed(
+        "structure def Inner { param fails : Length = auto   param len : Length = 1mm   \
+         constraint fails >= len }\n\
+         structure def Asm { param t : Length = auto   sub b : Inner { len = t }   \
+         constraint t >= 1mm }\n",
+        &["Asm"],
+    );
+    let trial = &trials(&answers, "Asm")[0];
+    let inner: Vec<(Vec<PathStep>, &DecisionSeen)> = trial
+        .inner
+        .iter()
+        .map(|decision| (decision.unknown.typed(), &decision.read))
+        .collect();
+    assert_eq!(
+        inner,
+        [(
+            vec![member("b"), member("fails")],
+            &DecisionSeen::SolvesOwn(SolveFailure::NotBuiltYet {
+                kind: UnbuiltSolve::DiscreteSearch,
+            }),
+        )]
+    );
 }
 
 /// The constraints each of `source`'s `Asm` trials read, by the unknown
@@ -796,7 +1039,7 @@ fn scenario_i8() {
         let positions: Vec<(usize, usize)> = first
             .terms
             .iter()
-            .map(|(term, _)| (term.objective(), term.term()))
+            .map(|seen| (seen.term.objective(), seen.term.term()))
             .collect();
         let expected = if root == "FrameTwo" {
             vec![(0, 0), (1, 0)]
@@ -804,10 +1047,13 @@ fn scenario_i8() {
             vec![(0, 0), (0, 1)]
         };
         assert_eq!(positions, expected, "{root}: each term by its positions");
-        for (term, _) in first.terms.iter().chain(&second.terms) {
-            assert!(term.typed().is_empty(), "{root}: a term of the owner's own");
+        for seen in first.terms.iter().chain(&second.terms) {
+            assert!(
+                seen.term.typed().is_empty(),
+                "{root}: a term of the owner's own"
+            );
         }
-        let values: Vec<&TermValue> = first.terms.iter().map(|(_, value)| value).collect();
+        let values: Vec<&TermValue> = first.terms.iter().map(|seen| &seen.value).collect();
         assert_eq!(
             values,
             [
@@ -819,7 +1065,7 @@ fn scenario_i8() {
         assert_eq!(second.terms.len(), 2, "{root}: {:?}", second.terms);
         assert!(
             matches!(
-                second.terms[0].1,
+                second.terms[0].value,
                 TermValue::Undefined {
                     class: Class::Other,
                     ..
@@ -829,7 +1075,7 @@ fn scenario_i8() {
             second.terms[0]
         );
         assert_eq!(
-            second.terms[1].1,
+            second.terms[1].value,
             TermValue::Value(millimetres(2.0)),
             "{root}: post's term has its value"
         );
@@ -855,4 +1101,273 @@ fn scenario_i8() {
         "FrameLet's `total` reads the unassigned rail: {:?}",
         frame_let.trials[1].total
     );
+}
+
+/// The models of each term's objective line (leaf ζ #11842): scenario R1's
+/// `AsmBP` (corpus entry `solve-ranks/two-parts-of-opposite-sense-in-one-rank`),
+/// a braces line over a parameter its writer gives `auto` (`Asm`), and a
+/// braces line over a sub's own unknown (`AsmOwn`, solved at `AsmOwn.p`).
+const LINES: &str = "structure def BeamL { param len : Length   constraint len >= 10mm   \
+                     constraint len <= 100mm   minimize len }\n\
+                     structure def Peg   { param h : Length     constraint h >= 0mm      \
+                     constraint h <= 50mm      maximize h }\n\
+                     structure def AsmBP     { sub a : BeamL { len = auto }   \
+                     sub p : Peg { h = auto }\n                          \
+                     constraint self.p.h <= self.a.len\n                          \
+                     maximize self.p.h }\n\
+                     structure def Plate { param t : Length   minimize t }\n\
+                     structure def Asm { sub p : Plate { t = auto   maximize t } }\n\
+                     structure def PlateOwn { param t : Length = auto   constraint t >= 3mm   \
+                     minimize t }\n\
+                     structure def AsmOwn { sub p : PlateOwn { maximize t } }\n";
+
+/// What the term probe at each of `solves` answers over `source`, loaded
+/// with `roots` its roots.
+fn term_probed_at(source: &str, roots: &[&str], solves: &[&str]) -> Vec<TermProbeAnswer> {
+    let mut host = Host::with_registration(Registration::new().kind::<TermProbeKind>());
+    let loaded = host.load(
+        &compiled(source),
+        &MemberKinds::built().with_solves(TermProbeKind::ID),
+        &roots.iter().map(|root| in_entry(root)).collect::<Vec<_>>(),
+        &Settings::default(),
+    );
+    let answers = solves
+        .iter()
+        .map(
+            |at| match host.value_at::<TermProbeAnswer>(&loaded, &path(at)) {
+                Some(answer) => (*answer).clone(),
+                None => panic!(
+                    "the term probe answers at {at}, not {:?}",
+                    host.answer(&loaded, &path(at))
+                ),
+            },
+        )
+        .collect();
+    assert!(host.take_reports().is_empty());
+    answers
+}
+
+/// Each term the probe's trials read, as its objective's line, sense,
+/// writer and braces instance, ordered by line; the same in both trials.
+fn lines_of(answer: &TermProbeAnswer) -> Vec<(String, Sense, Writer, Option<Vec<PathStep>>)> {
+    let in_trial = |index: usize| {
+        let mut lines: Vec<_> = answer.trials[index]
+            .terms
+            .iter()
+            .map(|seen| {
+                let ObjectiveLine {
+                    writer,
+                    line,
+                    sense,
+                    in_braces_of,
+                } = seen.objective.clone();
+                (line.to_string(), sense, writer, in_braces_of)
+            })
+            .collect();
+        lines.sort_by(|a, b| a.0.cmp(&b.0));
+        lines
+    };
+    let first = in_trial(0);
+    assert_eq!(first, in_trial(1), "both trials read the same terms");
+    first
+}
+
+/// Each term the walk reads names its objective's line, sense, writer and
+/// the instance whose braces hold it (spec 2.2, "Writer"; leaf ζ #11842).
+/// A line's writer is the instance whose definition's text holds it, typed
+/// below the solve's owner; a braces line's is the instance that wrote the
+/// braces, and where that is the owner's own declarer it is outside the
+/// owner.
+#[test]
+fn each_term_names_its_objective_line_and_writer() {
+    let answers = term_probed_at(
+        LINES,
+        &["AsmBP", "Asm", "AsmOwn"],
+        &["AsmBP/solves", "Asm/solves", "AsmOwn.p/solves"],
+    );
+    let [asm_bp, asm, asm_own] = answers.as_slice() else {
+        unreachable!("three solves")
+    };
+    let line =
+        |text: &str, sense, writer, in_braces_of| (text.to_owned(), sense, writer, in_braces_of);
+    let below = |steps: &[&str]| Writer::Below(steps.iter().map(|step| member(step)).collect());
+    assert_eq!(
+        lines_of(asm_bp),
+        [
+            line("maximize h", Sense::Maximize, below(&["p"]), None),
+            line("maximize self.p.h", Sense::Maximize, below(&[]), None),
+            line("minimize len", Sense::Minimize, below(&["a"]), None),
+        ],
+        "AsmBP's own line is the owner's; BeamL's is `.a`'s and Peg's `.p`'s"
+    );
+    assert_eq!(
+        lines_of(asm),
+        [
+            line(
+                "maximize t",
+                Sense::Maximize,
+                below(&[]),
+                Some(vec![member("p")])
+            ),
+            line("minimize t", Sense::Minimize, below(&["p"]), None),
+        ],
+        "the braces line in `Asm.p` is written by `Asm`"
+    );
+    assert_eq!(
+        lines_of(asm_own),
+        [
+            line(
+                "maximize t",
+                Sense::Maximize,
+                Writer::OwnersWriter,
+                Some(vec![])
+            ),
+            line("minimize t", Sense::Minimize, below(&[]), None),
+        ],
+        "solved at `AsmOwn.p`, its braces line's writer is the owner's writer, outside it"
+    );
+}
+
+/// A term undefined for a cause the part cannot affect (`load` given no
+/// value) and one undefined for the part's own unknown (`rail`, which the
+/// term probe's second trial assigns nothing); `AsmY`, `AsmK` and `AsmKX`
+/// for what reads an objective directly (leaf ζ #11842).
+const TERM_GAPS: &str = "structure def Bracket { param t : Length = auto   param load : Force   \
+                         constraint t >= 3mm   constraint t <= 12mm   minimize t * load }\n\
+                         structure def RailPost { param rail : Length = auto   \
+                         param post : Length = auto   minimize rail + post }\n\
+                         structure def BeamL { param len : Length   constraint len >= 10mm   \
+                         constraint len <= 100mm   minimize len }\n\
+                         structure def Beam { param len : Length   param k : Length = auto   \
+                         constraint k >= len / 2   constraint k <= len   minimize k }\n\
+                         structure def Thing { param x : Length   minimize x }\n\
+                         structure def AsmY { sub a : BeamL { len = auto }   \
+                         let y : Length = auto   constraint y <= self.a.len }\n\
+                         structure def AsmK { sub a : Beam { len = auto } }\n\
+                         structure def AsmKX { sub a : Beam { len = auto }   \
+                         sub b : Thing { x = self.a.k } }\n";
+
+/// An undefined term's gap is followed through the trial as an
+/// undetermined verdict's is, and the part is asked of each start: `t * load`
+/// under t = 5 mm starts at `load`, which the part {t} cannot affect; `rail`'s
+/// term with `rail` assigned nothing starts where the part can. A term with
+/// a value has no gap.
+#[test]
+fn an_undefined_terms_gap_is_followed_and_the_part_asked_of_each_start() {
+    let answers = term_probed_at(
+        TERM_GAPS,
+        &["Bracket", "RailPost"],
+        &["Bracket/solves", "RailPost/solves"],
+    );
+    let [bracket, rail_post] = answers.as_slice() else {
+        unreachable!("two solves")
+    };
+    let trial = &bracket.trials[0];
+    let [term] = trial.terms.as_slice() else {
+        panic!("`minimize t * load` is one term: {:?}", trial.terms)
+    };
+    assert!(
+        matches!(term.value, TermValue::Undefined { .. }),
+        "t * load with load given no value: {:?}",
+        term.value
+    );
+    let gap = term.gap.as_ref().expect("an undefined term has its gap");
+    let starts: Vec<Vec<PathStep>> = gap.starts().iter().map(PlaceName::typed).collect();
+    assert_eq!(starts, [vec![member("load")]], "the gap starts at `load`");
+    assert_eq!(
+        trial.term_affects,
+        [vec![false]],
+        "the part {{t}} cannot affect `load`"
+    );
+
+    let trial = &rail_post.trials[1];
+    let [rail, post] = trial.terms.as_slice() else {
+        panic!("`minimize rail + post` is two terms: {:?}", trial.terms)
+    };
+    assert!(matches!(rail.value, TermValue::Undefined { .. }));
+    let rail_starts = rail.gap.as_ref().expect("rail's term has its gap").starts();
+    assert!(!rail_starts.is_empty());
+    assert!(
+        trial.term_affects[0].iter().all(|affects| *affects),
+        "the part can affect where an unassigned own unknown's gap starts: {:?}",
+        trial.term_affects
+    );
+    assert_eq!(post.gap, None, "a term with a value has no gap");
+    assert_eq!(trial.term_affects[1], Vec::<bool>::new());
+}
+
+/// Each term names the part's unknowns that read its objective directly,
+/// composed down to the term's instance as the part's reach is: `BeamL`'s
+/// `minimize len` under `AsmY.a` is read directly by `AsmY`'s unknown of
+/// `a.len` and not by `y`; `Beam`'s `minimize k` under `AsmK.a` is used for
+/// `a.len` but read directly by no unknown of the part, reaching `k` only
+/// through Beam's own solve (specification 1, "Reads directly"); and
+/// under `AsmKX`, `Thing`'s `minimize x`, whose argument `x = self.a.k`
+/// reads `a.len` only through the beam's answer, is used for `a.len` and
+/// read directly by no unknown of the part: the direct reach goes down by
+/// the routes an argument reads directly, not by every route a part can
+/// affect.
+#[test]
+fn each_term_names_the_parts_unknowns_that_read_its_objective_directly() {
+    let answers = term_probed_at(
+        TERM_GAPS,
+        &["AsmY", "AsmK", "AsmKX"],
+        &["AsmY/solves", "AsmK/solves", "AsmKX/solves"],
+    );
+    let [asm_y, asm_k, asm_kx] = answers.as_slice() else {
+        unreachable!("three solves")
+    };
+    let trial = &asm_y.trials[0];
+    let y = vec![member("y")];
+    let len: Vec<&Vec<PathStep>> = trial.part.iter().filter(|unknown| **unknown != y).collect();
+    let [len] = len.as_slice() else {
+        panic!("AsmY's part is `a.len` and `y`: {:?}", trial.part)
+    };
+    let [term] = trial.terms.as_slice() else {
+        panic!(
+            "AsmY's part uses BeamL's `minimize len` alone: {:?}",
+            trial.terms
+        )
+    };
+    assert_eq!(&*term.objective.line, "minimize len");
+    let readers: Vec<Vec<PathStep>> = term
+        .read_directly_by
+        .iter()
+        .map(UnknownName::typed)
+        .collect();
+    assert_eq!(
+        readers,
+        [(*len).clone()],
+        "read directly by `a.len`, not `y`"
+    );
+
+    let trial = &asm_k.trials[0];
+    let [term] = trial.terms.as_slice() else {
+        panic!("AsmK's part uses Beam's `minimize k`: {:?}", trial.terms)
+    };
+    assert_eq!(&*term.objective.line, "minimize k");
+    assert!(
+        term.read_directly_by.is_empty(),
+        "read directly by no unknown of the part: {:?}",
+        term.read_directly_by
+    );
+
+    let trial = &asm_kx.trials[0];
+    let lines: Vec<&str> = trial
+        .terms
+        .iter()
+        .map(|term| &*term.objective.line)
+        .collect();
+    assert!(
+        lines.contains(&"minimize x"),
+        "`minimize x` is used for `a.len` through the beam's answer: {lines:?}"
+    );
+    for term in &trial.terms {
+        assert!(
+            term.read_directly_by.is_empty(),
+            "`{}` is read directly by no unknown of AsmKX's part: {:?}",
+            term.objective.line,
+            term.read_directly_by
+        );
+    }
 }

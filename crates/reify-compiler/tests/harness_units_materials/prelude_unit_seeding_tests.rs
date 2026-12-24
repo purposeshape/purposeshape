@@ -8,10 +8,10 @@
 
 use reify_compiler::{CompiledModule, UnitRegistry, seed_prelude_units};
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source_named, errors_only};
+use reify_test_support::{bootstrap_compile_source_named, errors_only};
 
 fn compiled_prelude(source: &str, name: &str) -> CompiledModule {
-    let module = compile_source_named(source, name);
+    let module = bootstrap_compile_source_named(source, name);
     assert!(
         errors_only(&module).is_empty(),
         "{name} compilation errors: {:?}",

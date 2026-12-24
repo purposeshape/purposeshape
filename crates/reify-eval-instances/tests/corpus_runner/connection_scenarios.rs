@@ -18,6 +18,7 @@ use crate::ordered_answers::{
     answers, assert_in_both_orders, candidates, mm, satisfied, summary_totals, violated,
 };
 use crate::scenario_builders::compiled_with_errors;
+use crate::solving::solve_kinds;
 
 const PART: &str = "trait T {}\n\
                     structure def Part { port o : out T {}  port i : in T {}  port i2 : in T {} \
@@ -106,7 +107,7 @@ fn a_connector_parameter_written_auto_is_an_unknown_of_the_declarer() {
          -> b.i : Hose {{ len = auto }}\n}}\n"
     );
     let solving = candidates(&[("Asm/auto[connect[0].len]", &[mm(1.0), mm(4.0)])]);
-    let kinds = MemberKinds::built().with_test_solver();
+    let kinds = solve_kinds();
 
     let answered = answers(&source, "Asm", &kinds, Some(&solving), &["Asm/problem"]);
     let HostAnswer::Problem(problem) = &answered[0] else {
@@ -435,4 +436,63 @@ fn a_port_one_arm_of_a_sub_declares_is_an_end() {
             .all(|error| error.code.is_none_or(|code| !refused.contains(&code))),
         "the end `q.p` is a port of the arm `B`: {errors:?}"
     );
+}
+
+/// A generic whose type argument declares different ports from its own:
+/// `Box<Bolt>` declares `q`, which `Bolt` does not, and `o` out where `Bolt`
+/// declares it in; `Bolt` declares `r`, which `Box` does not.
+const GENERIC: &str = "trait Seal {}\n\
+                       structure def Bolt : Seal { port o : in T {}  port r : in T {} }\n\
+                       structure def Box<S: Seal> { port o : out T {}  port q : out T {} }\n";
+
+/// The reproducing test for the defect `followup:7839:7839-sub-target-nonkeyed-first-type-arg`:
+/// a non-keyed generic sub's end resolves against the generic's own ports,
+/// not against its type argument's. The end `b.q` is a port, `b.o -> p.i` is
+/// out -> in, a satisfied verdict, and `b.q -> p.o` is out -> out, a violated
+/// one: an end that resolved to nothing would give a satisfied verdict for
+/// every connect, so the violated one pins that Box's own direction is read.
+#[test]
+fn a_generic_subs_end_reads_the_generics_own_ports() {
+    for writing in ["sub b : Box<Bolt>", "sub b = Box<Bolt>()"] {
+        let source = format!(
+            "{PART}{GENERIC}structure def Asm {{\n    {writing}\n    sub p : Part\n    connect \
+             b.o -> p.i\n    connect b.q -> p.i2\n    connect b.q -> p.o\n}}\n"
+        );
+        let (_, errors) = compiled_with_errors(&source);
+        assert!(errors.is_empty(), "{writing}: {errors:?}");
+        assert_in_both_orders(
+            &source,
+            "Asm",
+            &MemberKinds::built(),
+            None,
+            &[
+                ("Asm/constraint[0]", satisfied()),
+                ("Asm/constraint[1]", satisfied()),
+                ("Asm/constraint[2]", violated()),
+            ],
+        );
+    }
+}
+
+/// A port only the generic's type argument declares is no end of the generic
+/// sub: the one error names `Box`, the sub's definition, not `Bolt`.
+#[test]
+fn a_port_only_the_type_argument_declares_is_refused_naming_the_generic() {
+    for writing in ["sub b : Box<Bolt>", "sub b = Box<Bolt>()"] {
+        let source = format!(
+            "{PART}{GENERIC}structure def Asm {{\n    {writing}\n    sub p : Part\n    connect \
+             p.o -> b.r\n}}\n"
+        );
+        let (_, errors) = compiled_with_errors(&source);
+        assert_eq!(
+            error_codes(&errors),
+            [Some(DiagnosticCode::StructureMemberNotFound)],
+            "{writing}: {errors:?}"
+        );
+        let message = &errors[0].message;
+        assert!(
+            message.contains("`Box`") && message.contains("`r`") && !message.contains("Bolt"),
+            "{writing}: the message names the sub's definition, not its type argument: {message}"
+        );
+    }
 }

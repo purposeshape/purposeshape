@@ -11,11 +11,12 @@
 //! compiled without a linked OCCT.
 //!
 //! Schema identifiers are the actual OCCT EXPRESS names (verified against the
-//! linked OCCT 7.9.3): AP203 → `CONFIG_CONTROL_DESIGN`, AP214 (the DSL default)
-//! → `AUTOMOTIVE_DESIGN`. OCCT never writes the literal token "AP203", so the
-//! EXPRESS schema name is the user-observable signal.
+//! linked OCCT, 7.8.1, and re-validated on 7.9.3 by #8269): AP203 →
+//! `CONFIG_CONTROL_DESIGN`, AP214 (the DSL default) → `AUTOMOTIVE_DESIGN`. OCCT
+//! never writes the literal token "AP203", so the EXPRESS schema name is the
+//! user-observable signal.
 
-use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
 /// Two `STEPOutput` occurrences on the same `box` solid — one declaring
 /// `version: STEPVersion.AP203`, one leaving `version` at its DSL default
@@ -30,7 +31,7 @@ fn step_version_selects_occt_step_schema_end_to_end() {
         return;
     }
 
-    let module = parse_and_compile_with_stdlib(
+    let module = bootstrap_parse_and_compile_with_stdlib(
         r#"structure def D {
     let part = box(10mm, 20mm, 5mm)
     sub a = STEPOutput(subject: part, version: STEPVersion.AP203, path: "ap203.step")

@@ -1,0 +1,37 @@
+// Fixture: Named leaf with a role keyword resolves by construction role.
+//
+// top_sel = face(b, "top")
+//   → Value::Selector(Face) with LeafQuery::Named("top"). "top" is one of the
+//     five role keywords (top, bottom, start, end, side), so the leaf resolves
+//     through the attribute resolver to the face the cylinder seeder recorded
+//     under Role::Cap(Top) — the +Z cap, classified by its face normal.
+// top = single(top_sel)
+//   → the same kernel handle as top_by_normal = single(faces_by_normal(b, +Z, 1°)).
+// top_frame = b @ face("top")
+//   → still a Value::Frame: the @face path reads the same role keyword.
+// top_plane = top_sel.plane
+//   → the role keyword's datum resolves through the same construction history
+//     as its geometry, so it equals the +Z face's plane:
+//     top_by_normal_plane = faces_by_normal(b, +Z, 1°).plane.
+//
+// A label that is not a role keyword (e.g. face(b, "nope"), BT8) still
+// resolves to [] with one TopologyTagStale warning.
+//
+// Let-bound intermediates (up, tol) are required because the dispatcher
+// resolves selector args via values.get(cell_id).
+//
+// Pinning test:
+//   crates/reify-eval/tests/harness_topology_selector/selector_boundary_gate.rs::named_leaf_role_keyword_resolves_the_role_face
+
+structure def NamedLeafRoleKeyword {
+    let b = cylinder(10mm, 20mm)
+    let top_sel = face(b, "top")
+    let top = single(top_sel)
+    let up = dir(0, 0, 1)
+    let tol = 1deg
+    let top_by_normal = single(faces_by_normal(b, up, tol))
+    let top_frame = b @ face("top")
+    let top_plane = top_sel.plane
+    let top_normal_sel = faces_by_normal(b, up, tol)
+    let top_by_normal_plane = top_normal_sel.plane
+}

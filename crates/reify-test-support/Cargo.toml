@@ -53,7 +53,14 @@ reify-ir.workspace = true
 reify-git-env = { workspace = true, features = ["test-utils"] }
 
 [features]
-eval-helpers = ["dep:reify-eval", "dep:reify-constraints", "containment-doubles"]
+eval-helpers = ["dep:reify-eval", "check-faithful", "containment-doubles"]
+# The check-faithful rung (`check_faithful`): compiles a source exactly as
+# `reify check`'s front end does, which needs the real
+# `reify_constraints::SimpleConstraintChecker`. Gated so a featureless consumer
+# does not compile reify-constraints' closure; `eval-helpers` includes it.
+# Enabled on its own by reify-spec-conformance's dev-dependency (its fast tier
+# must not pull reify-eval, which would make that crate OCCT-touching).
+check-faithful = ["dep:reify-constraints"]
 # Fine-grained gate for the reify-expr edge alone (task #6322 follow-up to
 # #6216): lets a reify-expr-side consumer (crates/reify-expr's dev-dep) pull
 # in just `MockContainmentQuery` without dragging reify-eval into
@@ -63,3 +70,8 @@ eval-helpers = ["dep:reify-eval", "dep:reify-constraints", "containment-doubles"
 # Coverage gap (no workspace-wide invocation builds the containment-doubles-only
 # configuration): tracked as the second item of task #7123.
 containment-doubles = ["dep:reify-expr"]
+# The expression-value helper (`expr_value`): reify-expr's evaluator over the
+# check-faithful program's entry cells, NOT reify eval's engine. Enabled by
+# reify-spec-conformance's dev-dependency for its fast-tier value runner, which
+# must stay OCCT-free, so it pulls reify-expr and never reify-eval.
+expr-value = ["check-faithful", "dep:reify-expr"]

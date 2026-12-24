@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
 `StoredResult::deterministic`, and its value borrowed for the call that shows
@@ -14,9 +14,9 @@ it, none for a failure or an absent outcome, `StoredResult::value`, since
 `file_rested_on` keep at a key and return, the first filed there, with that key
 (`Answering::At`, since #11996), or the run's own result returned unfiled where
 the key holds a request or records, or where `file_rested_on` files nothing
-(`Answering::Unfiled`); the result of a record `file_rested_on` displaces past
-the setting, removed with what only it reaches (`remove_result`,
-`remove_results`, since #10573)'''
+(`Answering::Unfiled`); every record `file_rested_on` keeps at a key that
+differs from those there, none displaced (since #11997), so a record leaves
+only when a trim removes its result'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
@@ -90,7 +90,7 @@ ends, however it ends (`asks`, `ended`), to resume its own lookup'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/recorder.rs'
-blob = '51dde0ddd2e14e708cb4183079a81267c47b60b4'
+blob = '19a54bd9b09e7a59429806b38f343cbee67293d4'
 what = '''
 what a run's reads become; `recorder::answered`, which looks up the recipe of a
 node's kind under a record, and gives `answered_as_in_own_state` the record of
@@ -100,7 +100,10 @@ answer the deferring node files with no claim, since the views read it outside
 them; `recorder::answered`'s note of an answer not claimed deterministic in its
 opener's record, unless the node answers as in the opener's own state (since
 #10571), and of one whose run asked for last time (`Entry::asked_last_time`,
-since #10573)'''
+since #10573); `recorder::answered`'s test of an answer that is a fact about
+paths, which makes a record that depended on it unfileable, by
+`Failure::is_given_in_index_only` (a cycle, a limit failure, and since #12076 a
+panic beside the body on a stored result, `Failure::FunctionPanicked`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/record.rs'
@@ -116,7 +119,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+blob = '37a1ae1f720e336d52391b34bb92fafff774c049'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -130,9 +133,15 @@ answer not claimed deterministic (since #10571, the same ruling); the key the
 store reports it keeps that result at, which the answer carries
 (`Entry::stored_at`, since #11996, from `Answering::into_parts`; none where the
 run is filed nowhere or the store returned its result unfiled, both
-`Answering::Unfiled`, for which no dropped result is reported). The walk's
-families are deterministic, so they reach neither the report nor the
-demotion'''
+`Answering::Unfiled`, for which no dropped result is reported). Since #12076
+`filed` takes the run's outcome `measured` (`Measured`: the leaf its kind's
+`content` gives and its `size`, each computed once at `Executor::finish`), and
+where comparing the kept result meets a panic in the kind's `content`
+(`held_differs` gives the panic), it answers `Failure::FunctionPanicked` in
+place of the held result, from no key and with no claim reported false (Leo's
+ruling of 2026-12-20, esc-12076-3). The walk's families are deterministic and
+no kind of theirs panics, so they reach neither the report, the demotion nor
+that failure'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -145,12 +154,14 @@ as places that changed'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+blob = '63de1b841503a4f31aded716a5bd56dd1266c198'
 what = '''
 `Content::of_children`: the content of the record of children a view-opener's
 outside set holds; `Content::of_produced`, the content of a result its kind
 does not hash by value: its key's, with a nonce where it is not claimed
-deterministic (since #10571)'''
+deterministic (since #10571); since #12076 it takes the leaf its kind's
+`content` gives (`Content::leaf_of`, which gives the panic where `content`
+panicked) in place of calling the kind itself'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/declared_children.rs'
@@ -160,7 +171,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
+blob = '2f2a1dc09782b9d98f03e710edcd198ea6cae297'
 what = '''
 `Walk` (which inherited entries are dirty, re-checked, deferred or re-checked
 as declared): the entries at the steps where two records of declared children
@@ -174,16 +185,21 @@ the entry (`Entry::declared_child`). `Confirmer::check`, with `declares_again`
 `Entry::declared_child`) and `reread_own_declaration` (the run declarers that
 come with a child's own declaration), reading after the entry's own reads what
 its views read outside them (`Confirmer::recorded`), a record of children as
-the node's answer holds it'''
+the node's answer holds it; since #11524 `decide` also returns what it looked
+at (`Looked`: the readers, each an index entry touched, and the entries and
+recorded reads examined, each a bookkeeping step), and `start` how many altered
+nodes it copied, which change no decision'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '791b93ede23ad57bfba635b777eaf20136522b01'
+blob = '0fae903e049f7c6e4a3ea2397e1fcd67fec7e267'
 what = '''
 `Confirming`: `start`, `step` (with `Stepped::Declares`), `walk_on` (taking the
 entries that left the index, `Indexes::take_left_unconfirmed`, before each
 decision; with `WalkOn::RecheckingDeclared`), `settled` (mapping the differing
-steps to paths), `dropped`'''
+steps to paths), `dropped`; since #11524 built with the shared bookkeeping
+tally (`Confirming::new`), which counts what a walk examined, copied and
+filtered as stalled, and changes no step'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -211,10 +227,12 @@ answer is, none for one no body produced (since #11996), which
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
+blob = '1b48ca54c3b50627a2acc3ce2a06f7eea1b1f1e0'
 what = '''
 what is kept: a request's demand, as `evaluate` sets it and
-`Requests::replace_demand` replaces it'''
+`Requests::replace_demand` replaces it; since #11524 its mutators also put the
+`Mark::Wanted` root on and off in the wait relation, which decides which work
+is withdrawn and never what is kept'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/snapshot.rs'
@@ -224,7 +242,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'a95d5a2c51ba68c413f25319c27d4befc845408a'
+blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -232,15 +250,29 @@ would on opening its first view there, `serve::view_read::opens`: `defer` or
 `join_or_miss`), `step_check` (its `Exhausted` arm, `join_or_miss`),
 `join_or_miss`, `open_check` (with the core's kinds), `next_record`, `found`
 (with the key the result was found at, since #11996), `miss` (its run stands
-where its lookup missed, `start`), `finish`, `withdraw` (with
-`recipe_so_far`), `remove_reader` and `release_joined`, which release a
+where its lookup missed, `start`), `finish` (which since #12076 first measures
+the run's outcome, `finish::measured`, and ends the run outside the inputs
+where the kind's `content` or `size` panics on it), `withdraw` (with
+`recipe_so_far`; since #11524 what ending its waits loosened is handed to
+`loose`, by `hand_in` since Leo's ruling of 2026-12-20 on esc-11524-8 (F),
+which takes a node in only while it is in progress and no demanded path waits
+on it; `start` and `defer` hand their node in too, by `note_started`, and a
+node answered or failed outside the inputs leaves `loose`, by `settled` (S):
+`loose` decides which work is withdrawn, never what is kept, filed or found),
+`remove_reader` and `release_joined`, which release a
 run's joiners however it ends, the `Ask::Read` arm of `advance`, which releases
 them at the run's request, and drops the run there when nothing else waits on
 it (`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
 `open_view` (what a substitution's refs walked through),
 `work_out_declared_by_run`, `selected_store`; `evaluate`, `end` and
 `replace_demand` as they inherit, keep and let go (`node_keys`, which interns a
-demand's paths for `evaluate` and `replace_demand`), `recheck`,
+demand's paths for `evaluate` and `replace_demand`; since #11524 `end` and
+`replace_demand` drop by `drop_unawaited_work`, which withdraws the work no
+demanded path waits on from `loose`, at the events and of the nodes where
+`drop_unwanted_work` did; since #11524's review, with debug assertions on,
+`check_loose` and `check_wanted_marks` panic where `loose` or the wanted
+roots disagree with the work in progress or the requests, moving no counter
+and keeping nothing), `recheck`,
 `step_confirmer`, `answer_again`, `walk_on_snapshot`, which drive `Confirming`;
 `redeclare`, `take_up_declared`, `recheck_as_declared`, and the
 `Stepped::Declares` arm of `step_confirmer` and the
@@ -257,13 +289,13 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/builder.rs'
-blob = 'da89af236c0fc3cd1a302a1174ebddcc92d8e796'
+blob = 'de73fc1dfeef141fbd1f6e432e928a5f1b221cb4'
 what = '''
-`Builder::rested_on_alternatives`, `Builder::on_store`'''
+`Builder::on_store`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+blob = 'a169bc295872f3210e635682a880e77c343d6cb5'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a

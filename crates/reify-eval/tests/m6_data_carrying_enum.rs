@@ -13,12 +13,12 @@
 use reify_core::ValueCellId;
 use reify_ir::Value;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 // ── helper ───────────────────────────────────────────────────────────────────
 
 fn eval_source(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let checker = MockConstraintChecker::new();
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     engine.eval(&compiled)

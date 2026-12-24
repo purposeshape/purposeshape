@@ -2039,6 +2039,7 @@ fn assert_not_refuted(result: &SolveResult, what: &str) {
 fn stress_function() -> CompiledFunction {
     let params = vec![("t".to_string(), Type::length())];
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "stress".to_string(),
         doc: None,
         is_pub: false,
@@ -2059,7 +2060,7 @@ fn stress_function() -> CompiledFunction {
 /// `stress(<entity>.<member>) < 4`, opaque to the interval propagator.
 fn stress_below_limit(entity: &str, member: &str) -> CompiledExpr {
     let call = CompiledExpr::user_function_call(
-        "stress".to_string(),
+        stress_function().fn_ref(),
         vec![value_ref(entity, member)],
         Type::dimensionless_scalar(),
     );
@@ -2309,7 +2310,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_atp_registries(&module);
 
     // Literal Bool(true): SimpleConstraintChecker evaluates to Satisfied for
@@ -2433,7 +2434,7 @@ structure def AirCooled : Cooled {
     param flow_rate : Real = 5.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_atp_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();

@@ -18,17 +18,23 @@
 #   - a leaf that extracts a construct adds its row at the post-extraction
 #     count and names the row in its done-criteria.
 # Measure: python3 tests/infra/adoption_ratchet.py
+# The three run_all rows below glob tests/infra/run_all*.sh (δ #8689): the
+# runner and the libs it sources (run_all_output_lib.sh,
+# run_all_flaky_ledger_lib.sh, run_all_content_skip_lib.sh), so a construct
+# moved into one of them still counts. The glob also reaches the test-side
+# libs run_all_test_preamble_lib.sh and run_all_ambient_isolation_lib.sh,
+# which carry no hit for any of the three.
 # inline-discovery-loop: discovery's one home is classification_discovered_set,
-# so no run_all.sh code line spells a test_* glob -- a for loop, compgen -G,
-# find -name or ls alike.
-inline-discovery-loop | test_["']?[*] | tests/infra/run_all.sh | 0 | α #8678
+# so no code line in the runner or its libs spells a test_* glob -- a for
+# loop, compgen -G, find -name or ls alike.
+inline-discovery-loop | test_["']?[*] | tests/infra/run_all*.sh | 0 | α #8678
 # member-spawn-site: every run_all member spawn goes through _ra_spawn_member,
 # the one line carrying the member budget, git-env scrub, env isolation and FD
-# hygiene.
-member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all.sh | 1 | β #8681
+# hygiene; no other line in the runner or its libs spawns a member.
+member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all*.sh | 1 | β #8681
 # result-fail-recorder: a member FAIL verdict is printed only by
-# _ra_record_result.
-result-fail-recorder | RESULT: FAIL | tests/infra/run_all.sh | 1 | β #8681
+# _ra_record_result, wherever in the runner or its libs that lives.
+result-fail-recorder | RESULT: FAIL | tests/infra/run_all*.sh | 1 | β #8681
 # theta-embedded-normal-closure: the one closure is reify_path_attribution.py's.
 theta-embedded-normal-closure | def normal_closure[(] | scripts/*.sh | 0 | θ #8662
 # theta-crate-path-case-arm-{affected,occt}: path attribution lives in
@@ -67,6 +73,30 @@ eof-trash-guard-call | ^( +| *assert .*)assert_(no_shared_trash_litter|shared_tr
 seed-base-mktemp | _PARENT="[$][(]mktemp -d /tmp/test-seed- | tests/infra/*.sh | 0 | μ #8716
 # q-holder-copy: every Block Q lane-lock holder is started by _q_hold_lane_lock, whose readiness wait is slot_holder_handshake_lib.sh's holder_wait_for_marker.
 q-holder-copy | ^[(] flock -x 9 && touch "[$]Q_READY | tests/infra/*.sh | 0 | μ #8716
+# inline-tasks-schema{,-py}: the tasks-table TEST schema's one home is
+# crates/reify-audit/tests/fixtures/tasks_db_schema.sql, so an infra member that
+# still seeds a tasks.db (today test_lane_task_status.sh) reads that file and
+# spells no DDL inline. This is not about PTODO's input, which has been
+# --statuses-file since #8811. One ERE, two rows: the shell members, and the
+# Python members, where every new infra test is now authored.
+# test_infra_adoption_ratchet.py is itself a Python member, so its DDL fixtures
+# spell the table name through a variable. Any letter case, runs of spaces, IF
+# NOT EXISTS and a bare, ", ' or ` quoted name all count. Known blind spot: a
+# backslash-escaped quoted name (\"tasks\"), the spelling of the
+# production-verbatim schema in test_task_branch_contamination_sweep.sh, which
+# task #8923 owns giving a home and counting.
+inline-tasks-schema | [Cc][Rr][Ee][Aa][Tt][Ee] +[Tt][Aa][Bb][Ll][Ee] +([Ii][Ff] +[Nn][Oo][Tt] +[Ee][Xx][Ii][Ss][Tt][Ss] +)?["'`]?[Tt][Aa][Ss][Kk][Ss]([^A-Za-z0-9_]|$) | tests/infra/*.sh | 0 | λ #8712
+inline-tasks-schema-py | [Cc][Rr][Ee][Aa][Tt][Ee] +[Tt][Aa][Bb][Ll][Ee] +([Ii][Ff] +[Nn][Oo][Tt] +[Ee][Xx][Ii][Ss][Tt][Ss] +)?["'`]?[Tt][Aa][Ss][Kk][Ss]([^A-Za-z0-9_]|$) | tests/infra/*.py | 0 | λ #8712
+# ptodo-raw-audit-call: every hard-gate run in test_reify_audit_ptodo.sh
+# reaches the binary through run_audit, the #4800 transient-rc retry plus
+# stderr breadcrumb, so no scenario calls the binary in command position
+# itself. The variable may be quoted or not, braced or not. Command position
+# is line start, after ; & | (, after then do else if elif while until or !,
+# or behind an env, timeout, command or exec prefix (command -v is a lookup,
+# not a call, and does not count). The ceiling is run_audit's own call. Known
+# blind spots: other wrappers (nice, nohup, time, xargs) and a double-quoted
+# argument inside an env or timeout prefix.
+ptodo-raw-audit-call | (^|[;&|(]|(^|[ ;&|(])((then|do|else|if|elif|while|until|!|command|exec) |(env|timeout) [^"]*)) *"?[$][{]?REIFY_AUDIT_BIN([^A-Za-z0-9_]|$) | tests/infra/test_reify_audit_ptodo.sh | 1 | λ #8712
 # ordered-scope-grep: scope-decision fields are read with plan_capture_lib.sh's
 # plan_header_field, order-independently; ξ #9113 lowers this to 0.
 ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | 82 | θ #9105
@@ -233,6 +263,12 @@ builtin-arity-guard-arm | " if type_args\.len\(\) == [0-9] | crates/reify-compil
 type-arg-arity-site | \.len\(\) *(!=|>|<|>=|<=|==) *[A-Za-z_.]*type_params\.len\(\) | crates/reify-compiler/src/**/*.rs | 2 | α₁ #9358 (α₂ #9359 takes it to 0)
 # gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
 gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
+# mesh-mint-eval: a ValidatedMesh is minted in reify-eval production code only at the INV-GEO-1 front door, mesh_handoff::admit_mesh (kernel-interface ζ₂ #8971); tests mint through reify_test_support::validated.
+mesh-mint-eval | ^[^/]*[.]into_validated[(] | crates/reify-eval/src/**/*.rs | 1 | ζ₂ #8971
+# mesh-mint-kernels: kernels never mint a ValidatedMesh; they take the witness their caller minted at reify-eval's admit_mesh (kernel-interface ζ₂ #8971).
+mesh-mint-kernels | ^[^/]*[.]into_validated[(] | crates/reify-kernel-*/src/**/*.rs | 0 | ζ₂ #8971
+# hand-rolled-mesh-length-check: a mesh's flat-buffer layout is checked by the mint (IndexValid, Mesh::into_validated); the two left are the inherent OpenVdbKernel::realize_voxel_from_mesh_with_options(&Mesh) entry's own checks for direct callers (kernel-interface ζ₂ #8971).
+hand-rolled-mesh-length-check | ^[^/]*is not a multiple of 3 | crates/reify-kernel-openvdb/src/**/*.rs | 2 | ζ₂ #8971
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
 # member initialises a private counter of its own. The one hit the ceiling
 # admits is test_helpers.sh's own `PASS=0`, the real counter init, which the
@@ -280,3 +316,26 @@ lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scr
 # tests/infra/wallclock_rust_guard_lib.sh, which the live gate sources; so the
 # gate file defines no detector of its own.
 wallclock-engine-in-test | ^_detect_rust_wallclock_deadline\(\) | tests/infra/test_no_new_wallclock_rust_deadlines.sh | 0 | ι #8703
+# cli-error-severity-test: INV-SF-2's exit rule ("any Error-severity diagnostic
+# exits nonzero") is spelled once in reify-cli, in check_verdict.rs's
+# has_error_diagnostic, and every cmd_* exit gate calls it. The ceiling's one
+# other hit is design_report.rs::surfacing_errors' per-entry filter, an entry
+# classification for the report, not an exit gate. A new hit must be one of
+# those two, or call has_error_diagnostic instead. The ERE catches the
+# per-entry test in each spelling a gate is likely to take: `severity ==` or
+# `!=` the variant, the variant compared to a `*severity` field, and
+# `matches!(<..>severity, Severity::Error)`. It does not catch a `match` arm
+# (`Severity::Error =>`), which design_report.rs uses to rank severities. The
+# glob also reaches in-crate #[cfg(test)] modules, so a test that checks one
+# entry's severity calls has_error_diagnostic on a filtered slice instead.
+cli-error-severity-test | severity [!=]= (reify_core::)?Severity::Error|(reify_core::)?Severity::Error [!=]= [a-z_.]*severity|matches![(][^,]*severity, *(reify_core::)?Severity::Error | crates/reify-cli/src/**/*.rs | 2 | #12427
+# raw-git-command-*: reify-git-env's rule, "every repo-targeting git invocation
+# goes through reify_git_env::command (or sanitize)", held mechanically. A raw
+# `Command::new("git")` code line under a ceiling is one of three shapes:
+# reify_git_env's own constructor or its tests (the hazard demo included), a
+# bare `git --version` availability probe (the one carve-out), or a builder
+# that calls reify_git_env::sanitize before it spawns. A new one must be one of
+# those, or go through reify_git_env::command. The ceilings are the measured
+# counts. The `^[^/]*` prefix skips `//` doc lines that quote the call.
+raw-git-command-crates | ^[^/]*Command::new[(]"git"[)] | crates/**/*.rs | 25 | #12427
+raw-git-command-gui | ^[^/]*Command::new[(]"git"[)] | gui/src-tauri/src/**/*.rs | 0 | #12427

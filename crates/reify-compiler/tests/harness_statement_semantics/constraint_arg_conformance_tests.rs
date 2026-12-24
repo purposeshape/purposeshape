@@ -4,7 +4,7 @@
 //! (src/type_compat.rs). This file is the one home for the helpers that count that code.
 
 use reify_core::*;
-use reify_test_support::{collect_errors, compile_source, compile_template, diags_with_code};
+use reify_test_support::{collect_errors, bootstrap_compile_source, bootstrap_compile_template, diags_with_code};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -53,7 +53,7 @@ fn assert_sole_error_is_constraint_arg_type_mismatch(diags: &[Diagnostic]) {
 /// yield zero mismatch diagnostics too, so a bare count of 0 cannot tell
 /// "accepted" from "never checked". With it, 0 means compiled, checked, passed.
 fn assert_arg_type_mismatches(source: &str, expected: usize, what: &str) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let got = constraint_arg_type_mismatches(&module.diagnostics).len();
     assert_eq!(
         got, expected,
@@ -135,7 +135,7 @@ structure S {
     constraint Determined(v: m)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_error_is_constraint_arg_type_mismatch(&module.diagnostics);
 }
 
@@ -153,7 +153,7 @@ structure S {
     constraint Positive(w: m)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_error_is_constraint_arg_type_mismatch(&module.diagnostics);
 }
 
@@ -169,7 +169,7 @@ structure S {
     constraint Positive(w: 2.5)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_error_is_constraint_arg_type_mismatch(&module.diagnostics);
 }
 
@@ -223,7 +223,7 @@ structure S {{
 }}
 "#
         );
-        let (tmpl, diags) = compile_template(&source, "S");
+        let (tmpl, diags) = bootstrap_compile_template(&source, "S");
         let errors = collect_errors(&diags);
         assert_eq!(
             errors.len(),
@@ -270,7 +270,7 @@ structure S {
     constraint Within(w: m, lim: no_such_name)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let mismatches = constraint_arg_type_mismatches(&module.diagnostics);
     assert_eq!(
         mismatches.len(),
@@ -304,7 +304,7 @@ structure S {
     constraint MinWall(w: m) where no_such_flag
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let mismatches = constraint_arg_type_mismatches(&module.diagnostics);
     assert_eq!(
         mismatches.len(),
@@ -351,7 +351,7 @@ structure S {
     constraint MinWall(w: 3)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
     assert_sole_error_is_constraint_arg_type_mismatch(&diags);
     let labels: Vec<&Option<String>> = tmpl.constraints.iter().map(|c| &c.label).collect();
     assert!(
@@ -376,7 +376,7 @@ structure S {
     constraint Positive(w: 3)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_error_is_constraint_arg_type_mismatch(&module.diagnostics);
 }
 
@@ -395,7 +395,7 @@ structure S {
     constraint Determined(v: k)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_error_is_constraint_arg_type_mismatch(&module.diagnostics);
 }
 
@@ -412,7 +412,7 @@ structure S {
     constraint AtLeastOne(n: 5mm)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_error_is_constraint_arg_type_mismatch(&module.diagnostics);
 }
 
@@ -429,7 +429,7 @@ structure S {
     constraint AtLeastOne(n: 2.5)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_error_is_constraint_arg_type_mismatch(&module.diagnostics);
 }
 
@@ -452,7 +452,7 @@ structure S {
     constraint PositiveRatio(r: 3)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
     let mismatches = constraint_arg_type_mismatches(&diags);
     assert!(
         mismatches.is_empty(),

@@ -2,7 +2,7 @@
 
 use reify_core::Severity;
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
-use reify_test_support::{compile_first_template, get_let_expr_in_template};
+use reify_test_support::{bootstrap_compile_first_template, get_let_expr_in_template};
 
 // ---------------------------------------------------------------------------
 // step-1: meta block entries stored in template.meta
@@ -19,7 +19,7 @@ fn meta_block_stored_in_template() {
             param width : Length = 10mm
         }
     "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -46,7 +46,7 @@ fn meta_access_compiles_to_string() {
             let desc : String = meta.description
         }
     "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -76,7 +76,7 @@ fn meta_access_nonexistent_key_error() {
             let x : String = meta.nonexistent
         }
     "#;
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -102,7 +102,7 @@ fn meta_access_no_meta_block_error() {
             let x : String = meta.foo
         }
     "#;
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -133,7 +133,7 @@ fn duplicate_meta_block_error() {
             param width : Length = 10mm
         }
     "#;
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -164,7 +164,7 @@ fn duplicate_meta_key_error() {
             param width : Length = 10mm
         }
     "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -221,7 +221,7 @@ fn duplicate_meta_key_multiple_duplicates() {
             param width : Length = 10mm
         }
     "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -304,7 +304,7 @@ fn meta_block_no_duplicate_keys_no_error() {
             param width : Length = 10mm
         }
     "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -347,7 +347,7 @@ fn meta_access_in_constraint_context() {
             constraint meta.tag == "valid"
         }
     "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -400,7 +400,7 @@ fn empty_meta_block_access_gives_no_key_error() {
             let x : String = meta.foo
         }
     "#;
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -436,7 +436,7 @@ fn no_meta_block_access_still_gives_no_meta_block_error() {
             let x : String = meta.foo
         }
     "#;
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -465,7 +465,7 @@ fn empty_meta_block_stored_in_template() {
             param width : Length = 10mm
         }
     "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -507,8 +507,8 @@ fn meta_change_affects_content_hash() {
         }
     "#;
 
-    let (template_a, diags_a) = compile_first_template(source_a);
-    let (template_b, diags_b) = compile_first_template(source_b);
+    let (template_a, diags_a) = bootstrap_compile_first_template(source_a);
+    let (template_b, diags_b) = bootstrap_compile_first_template(source_b);
 
     let errors_a: Vec<_> = diags_a
         .iter()
@@ -558,8 +558,8 @@ fn meta_presence_affects_content_hash() {
         }
     "#;
 
-    let (template_with, diags_with) = compile_first_template(source_with_meta);
-    let (template_without, diags_without) = compile_first_template(source_without_meta);
+    let (template_with, diags_with) = bootstrap_compile_first_template(source_with_meta);
+    let (template_without, diags_without) = bootstrap_compile_first_template(source_without_meta);
 
     let errors_with: Vec<_> = diags_with
         .iter()
@@ -612,8 +612,8 @@ fn meta_content_hash_is_deterministic() {
         }
     "#;
 
-    let (template1, diags1) = compile_first_template(source);
-    let (template2, diags2) = compile_first_template(source);
+    let (template1, diags1) = bootstrap_compile_first_template(source);
+    let (template2, diags2) = bootstrap_compile_first_template(source);
 
     let errors1: Vec<_> = diags1
         .iter()
@@ -668,8 +668,8 @@ fn meta_key_rename_affects_content_hash() {
         }
     "#;
 
-    let (template_author, diags_author) = compile_first_template(source_author);
-    let (template_creator, diags_creator) = compile_first_template(source_creator);
+    let (template_author, diags_author) = bootstrap_compile_first_template(source_author);
+    let (template_creator, diags_creator) = bootstrap_compile_first_template(source_creator);
 
     let errors_author: Vec<_> = diags_author
         .iter()
@@ -727,8 +727,8 @@ fn meta_content_hash_key_order_independent() {
         }
     "#;
 
-    let (template_z, diags_z) = compile_first_template(source_z_first);
-    let (template_a, diags_a) = compile_first_template(source_a_first);
+    let (template_z, diags_z) = bootstrap_compile_first_template(source_z_first);
+    let (template_a, diags_a) = bootstrap_compile_first_template(source_a_first);
 
     let errors_z: Vec<_> = diags_z
         .iter()

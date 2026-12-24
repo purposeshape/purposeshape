@@ -35,7 +35,7 @@ use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
 use reify_test_support::{
-    collect_value_ref_members, compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
+    collect_value_ref_members, bootstrap_compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
     get_let_expr_in, get_let_expr_in_template, get_value_cell_in_template,
     is_ctor_conformance_code,
 };
@@ -373,7 +373,7 @@ fn rayleigh_damping_param_shape() {
 /// which gates at ANY severity.
 #[test]
 fn corpus_rayleigh_ctor_args_lower_to_dimensioned_literals() {
-    let module = compile_source_with_stdlib(include_str!(
+    let module = bootstrap_compile_source_with_stdlib(include_str!(
         "../../../../examples/modal/transient_step_response.ri"
     ));
     let errors = errors_only(&module);
@@ -472,7 +472,7 @@ structure DampingFieldReadProbe {
     let alpha_plus_freq = damping.alpha + 1.0Hz
 }
 "#;
-    let module = compile_source_with_stdlib(dimensioned);
+    let module = bootstrap_compile_source_with_stdlib(dimensioned);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -493,7 +493,7 @@ structure DampingFieldBareProbe {
     let beta_plus_bare = damping.beta + 1.0
 }
 "#;
-    let bare_module = compile_source_with_stdlib(bare);
+    let bare_module = bootstrap_compile_source_with_stdlib(bare);
     let bare_errors = errors_only(&bare_module);
     // Filtered on `DiagnosticCode` IDENTITY, not on the message prose:
     // `DimensionMismatch` is minted with Add/Sub-specific semantics
@@ -534,7 +534,7 @@ structure DampingFieldBareProbe {
 /// that misdirects at RayleighDamping.
 #[test]
 fn bare_real_rayleigh_ctor_arg_emits_arg_type_mismatch() {
-    let bare = compile_source_with_stdlib(
+    let bare = bootstrap_compile_source_with_stdlib(
         r#"
 structure BareCtorArgProbe {
     let damping = RayleighDamping(alpha: 0.0, beta: 0.0003)
@@ -569,7 +569,7 @@ structure BareCtorArgProbe {
     // The migrated corpus form is the silent one — otherwise
     // `examples_smoke::no_example_emits_ctor_field_conformance_diagnostics`
     // (which gates at ANY severity) would be red on the whole modal corpus.
-    let migrated = compile_source_with_stdlib(
+    let migrated = bootstrap_compile_source_with_stdlib(
         r#"
 structure MigratedCtorArgProbe {
     let damping = RayleighDamping(alpha: 0.0Hz, beta: 0.0003s)
@@ -610,7 +610,7 @@ structure MigratedCtorArgProbe {
 /// Judged through [`judges_rayleigh_ctor_arg`], for the reasons recorded there.
 #[test]
 fn swapped_rayleigh_ctor_unit_dimensions_emit_arg_type_mismatch() {
-    let swapped = compile_source_with_stdlib(
+    let swapped = bootstrap_compile_source_with_stdlib(
         r#"
 structure SwappedCtorArgProbe {
     let damping = RayleighDamping(alpha: 0.0003s, beta: 0.0Hz)
@@ -1187,7 +1187,7 @@ fn modal_options_constrains_positivity_invariants() {
 /// Compile one structure holding a FULL `ModalOptions` ctor whose shift arg is
 /// `shift_arg` (label and value, e.g. `"shift_frequency: 100Hz"`).
 fn compile_modal_options_with_shift(shift_arg: &str) -> CompiledModule {
-    compile_source_with_stdlib(&format!(
+    bootstrap_compile_source_with_stdlib(&format!(
         r#"
 structure ShiftFrequencyCtorProbe {{
     let beam = box(1000mm, 100mm, 100mm)
@@ -2285,7 +2285,7 @@ structure PartBoundarySmoke {
     let forcing = ForcingTimeHistory(part: Part(), sources: [step])
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2403,7 +2403,7 @@ structure PartLeniencySmoke {
     let forcing = ForcingTimeHistory(part: "beam", sources: [step])
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // StructureRef ctor conformance (task 4584) is emitted at
     // CTOR_FIELD_CONFORMANCE_SEVERITY: task 5302 α downgraded that knob to Warning,
     // task 5306 δ flipped it back to Error. Code and count were unchanged by both.
@@ -2443,7 +2443,7 @@ structure PartDefaultSmoke {
     param part : Part = "x"
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // StructureRef param-default conformance (task 4584) is emitted at
     // CTOR_FIELD_CONFORMANCE_SEVERITY: task 5302 α downgraded that knob to Warning,
     // task 5306 δ flipped it back to Error. Code and count were unchanged by both.
@@ -2488,7 +2488,7 @@ structure PartDefaultValid {
     param part : Part = Part()
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2517,7 +2517,7 @@ structure ScalarParamDefaults {
     param enabled : Bool = true
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2564,7 +2564,7 @@ structure StepForceSelectorSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -2601,7 +2601,7 @@ structure StepForceRealAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);
@@ -2643,7 +2643,7 @@ structure StepForceStringAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);
@@ -2685,7 +2685,7 @@ structure StepForceIntAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);
@@ -2728,7 +2728,7 @@ structure StepForceValueRefAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);

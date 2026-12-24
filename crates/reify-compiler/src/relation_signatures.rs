@@ -2055,7 +2055,7 @@ mod tests {
     // exercise it directly over a real `CompiledModule`.
 
     /// Compile `source` through the crate's OWN stdlib entry points. NOTE: this
-    /// must NOT go through `reify_test_support::compile_source_with_stdlib` — the
+    /// must NOT go through `reify_test_support::bootstrap_compile_source_with_stdlib` — the
     /// crate's `[dev-dependencies]` self-pull (`reify-compiler { features =
     /// ["test-support"] }`) puts two `reify_compiler` instances in the unit-test
     /// graph, and that helper returns the *external* instance's `CompiledModule`,

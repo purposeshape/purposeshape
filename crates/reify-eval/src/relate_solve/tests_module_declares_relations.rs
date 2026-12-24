@@ -5,7 +5,7 @@
 //! `tests_relation_kind.rs`. The operands are pure datums, so no geometry
 //! kernel is involved.
 
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 use super::module_declares_relations;
 
@@ -20,7 +20,7 @@ structure Bore {
 
 #[test]
 fn a_module_with_a_relate_block_declares_relations() {
-    let module = parse_and_compile_with_stdlib(&format!(
+    let module = bootstrap_parse_and_compile_with_stdlib(&format!(
         "{PARTS}
 structure PinInBore {{
     sub pin : Pin
@@ -39,7 +39,7 @@ structure PinInBore {{
 
 #[test]
 fn a_module_without_a_relate_block_declares_none() {
-    let module = parse_and_compile_with_stdlib(&format!(
+    let module = bootstrap_parse_and_compile_with_stdlib(&format!(
         "{PARTS}
 structure PinBesideBore {{
     sub pin : Pin

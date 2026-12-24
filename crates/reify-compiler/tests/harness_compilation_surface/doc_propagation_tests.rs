@@ -5,13 +5,13 @@
 //! then inspect the relevant field in the compiled output.  Each test targets
 //! exactly one type/field pair so failures point directly at the broken seam.
 
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─── step-1: structure → TopologyTemplate ───────────────────────────────────
 
 #[test]
 fn structure_def_doc_propagates_to_topology_template() {
-    let compiled = compile_source("/// A widget\nstructure Widget { let x = 1.0 }");
+    let compiled = bootstrap_compile_source("/// A widget\nstructure Widget { let x = 1.0 }");
     let template = compiled
         .templates
         .iter()
@@ -28,7 +28,7 @@ fn structure_def_doc_propagates_to_topology_template() {
 
 #[test]
 fn fn_def_doc_propagates_to_compiled_function() {
-    let compiled = compile_source("/// Doubles it\nfn dbl(x: Real) -> Real { x + x }");
+    let compiled = bootstrap_compile_source("/// Doubles it\nfn dbl(x: Real) -> Real { x + x }");
     let func = compiled
         .functions
         .iter()
@@ -45,7 +45,7 @@ fn fn_def_doc_propagates_to_compiled_function() {
 
 #[test]
 fn enum_decl_doc_propagates_to_enum_def() {
-    let compiled = compile_source("/// Primary colors\nenum Color { Red, Green, Blue }");
+    let compiled = bootstrap_compile_source("/// Primary colors\nenum Color { Red, Green, Blue }");
     let enum_def = compiled
         .enum_defs
         .iter()
@@ -68,7 +68,7 @@ fn enum_decl_doc_propagates_to_enum_def() {
 
 #[test]
 fn occurrence_def_doc_propagates_to_topology_template() {
-    let compiled = compile_source("/// A joint\noccurrence Weld { let duration = 5.0 }");
+    let compiled = bootstrap_compile_source("/// A joint\noccurrence Weld { let duration = 5.0 }");
     let template = compiled
         .templates
         .iter()
@@ -85,7 +85,7 @@ fn occurrence_def_doc_propagates_to_topology_template() {
 
 #[test]
 fn trait_decl_doc_propagates_to_compiled_trait() {
-    let compiled = compile_source("/// Rigid things\ntrait Rigid { param mass: Real }");
+    let compiled = bootstrap_compile_source("/// Rigid things\ntrait Rigid { param mass: Real }");
     let trait_def = compiled
         .trait_defs
         .iter()
@@ -106,7 +106,7 @@ fn trait_decl_doc_propagates_to_compiled_trait() {
 
 #[test]
 fn missing_doc_comment_lowers_to_none() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         "structure Widget { let x = 1.0 }\n\
          occurrence Weld { let duration = 5.0 }\n\
          fn dbl(x: Real) -> Real { x + x }\n\

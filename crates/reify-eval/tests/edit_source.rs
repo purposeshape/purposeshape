@@ -15,7 +15,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_eval::cache::NodeId;
 use reify_eval::{Engine, EngineError, EvalResult};
 use reify_test_support::{
-    MockConstraintChecker, bracket_compiled_module, parse_and_compile, scalar_si,
+    MockConstraintChecker, bracket_compiled_module, bootstrap_parse_and_compile, scalar_si,
     wave2_flip_fixture,
 };
 
@@ -79,8 +79,8 @@ fn fresh_eval(module_b: &CompiledModule) -> EvalResult {
 /// perf-lock assertions.
 #[allow(dead_code)]
 fn run_probe_scenario(src_a: &str, src_b: &str) -> (EvalResult, usize) {
-    let module_a = parse_and_compile(src_a);
-    let module_b = parse_and_compile(src_b);
+    let module_a = bootstrap_parse_and_compile(src_a);
+    let module_b = bootstrap_parse_and_compile(src_b);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -205,7 +205,7 @@ fn bracket_with_volume_expr(volume_expr: &str) -> String {
 fn edit_source_modified_let_reevaluates_only_dependents() {
     let mut engine = fresh_engine();
 
-    let module_a = parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
     let result_a = engine.eval(&module_a);
 
     let e = "Bracket";
@@ -223,7 +223,7 @@ fn edit_source_modified_let_reevaluates_only_dependents() {
     );
 
     // Module B: volume = original * 2.0.  Params unchanged.
-    let module_b = parse_and_compile(&bracket_with_volume_expr(
+    let module_b = bootstrap_parse_and_compile(&bracket_with_volume_expr(
         "width * height * thickness * 2.0",
     ));
     let result_b = engine
@@ -289,7 +289,7 @@ fn edit_source_added_cell_is_evaluated_and_unchanged_cells_preserved() {
     let mut engine = fresh_engine();
 
     // Module A: canonical bracket with volume let. No perimeter.
-    let module_a = parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
     let result_a = engine.eval(&module_a);
 
     let e = "Bracket";
@@ -320,7 +320,7 @@ fn edit_source_added_cell_is_evaluated_and_unchanged_cells_preserved() {
 
     constraint thickness > 2mm
 }"#;
-    let module_b = parse_and_compile(module_b_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
     let result_b = engine
         .edit_source(&module_b)
         .expect("edit_source must succeed after eval");
@@ -378,7 +378,7 @@ fn edit_source_removed_cell_drops_value_from_map() {
     let mut engine = fresh_engine();
 
     // Module A: canonical bracket with volume let.
-    let module_a = parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
     let _result_a = engine.eval(&module_a);
 
     let e = "Bracket";
@@ -395,7 +395,7 @@ fn edit_source_removed_cell_drops_value_from_map() {
 
     constraint thickness > 2mm
 }"#;
-    let module_b = parse_and_compile(module_b_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
     let result_b = engine
         .edit_source(&module_b)
         .expect("edit_source must succeed after eval");
@@ -455,7 +455,7 @@ fn edit_source_modified_constraint_invalidates_check_result() {
     let mut engine = fresh_engine();
 
     // Module A: thickness > 2mm — satisfied at thickness default = 5mm.
-    let module_a = parse_and_compile(&bracket_with_constraint("thickness > 2mm"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_constraint("thickness > 2mm"));
     let _ = engine.eval(&module_a);
 
     // Sanity check: pre-edit check_snapshot reports Satisfied.
@@ -471,7 +471,7 @@ fn edit_source_modified_constraint_invalidates_check_result() {
     );
 
     // Module B: thickness > 10mm — violated at thickness default = 5mm.
-    let module_b = parse_and_compile(&bracket_with_constraint("thickness > 10mm"));
+    let module_b = bootstrap_parse_and_compile(&bracket_with_constraint("thickness > 10mm"));
     let _ = engine
         .edit_source(&module_b)
         .expect("edit_source must succeed after eval");
@@ -516,7 +516,7 @@ fn edit_source_added_constraint_is_demanded_and_checked() {
     let mut engine = fresh_engine();
 
     // Module A: single constraint thickness > 2mm.
-    let module_a = parse_and_compile(&bracket_with_constraint("thickness > 2mm"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_constraint("thickness > 2mm"));
     let _ = engine.eval(&module_a);
 
     // Module B: keeps the original constraint AND adds a second one.
@@ -530,7 +530,7 @@ fn edit_source_added_constraint_is_demanded_and_checked() {
     constraint thickness > 2mm
     constraint thickness < 20mm
 }"#;
-    let module_b = parse_and_compile(module_b_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
     let _ = engine
         .edit_source(&module_b)
         .expect("edit_source must succeed after eval");
@@ -579,7 +579,7 @@ fn edit_source_preserves_param_overrides_for_unchanged_params() {
     let mut engine = fresh_engine();
 
     // Module A: canonical bracket with width=80mm default and a volume let.
-    let module_a = parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
     engine.eval(&module_a);
 
     let e = "Bracket";
@@ -610,7 +610,7 @@ fn edit_source_preserves_param_overrides_for_unchanged_params() {
     // Module B: keep the width param identical in source; mutate only the
     // volume let expression. Width's content_hash is therefore unchanged,
     // so the seeding path must preserve its prior value.
-    let module_b = parse_and_compile(&bracket_with_volume_expr(
+    let module_b = bootstrap_parse_and_compile(&bracket_with_volume_expr(
         "width * height * thickness * 2.0",
     ));
     let result_b = engine
@@ -658,12 +658,12 @@ fn edit_param_clears_last_diff_value_cells_from_prior_edit_source() {
     let mut engine = fresh_engine();
 
     // 1. Populate last_diff_value_cells via eval + edit_source.
-    let module_a = parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
     engine.eval(&module_a);
 
     // Module B mutates the let binding — guarantees a non-empty `changed` set
     // so that last_diff_value_cells is populated (not `None`).
-    let module_b = parse_and_compile(&bracket_with_volume_expr(
+    let module_b = bootstrap_parse_and_compile(&bracket_with_volume_expr(
         "width * height * thickness * 2.0",
     ));
     engine
@@ -700,7 +700,7 @@ fn edit_source_discards_override_when_param_removed_in_source() {
     let mut engine = fresh_engine();
 
     // Module A: canonical bracket (has width, height, thickness, volume).
-    let module_a = parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
+    let module_a = bootstrap_parse_and_compile(&bracket_with_volume_expr("width * height * thickness"));
     engine.eval(&module_a);
 
     let e = "Bracket";
@@ -721,7 +721,7 @@ fn edit_source_discards_override_when_param_removed_in_source() {
 
     constraint thickness > 2mm
 }"#;
-    let module_b = parse_and_compile(module_b_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
     let result_b = engine
         .edit_source(&module_b)
         .expect("edit_source must succeed after eval");
@@ -778,8 +778,8 @@ fn edit_source_matches_cold_eval_on_mixed_bracket_edit() {
 
     constraint thickness > 3mm
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     // Incremental path: eval(A), then edit_source(B), then observe the
     // snapshot via check_snapshot(B) so constraint evaluation uses module B.
@@ -848,8 +848,8 @@ fn edit_source_guard_expr_change_flips_active_branch() {
         let effective = thickness
     }
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let effective_id = ValueCellId::new("Bracket", "effective");
 
@@ -911,8 +911,8 @@ fn edit_source_added_else_branch_member_is_deactivated() {
         let inactive_added = thickness * 3.0
     }
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let added_id = ValueCellId::new("Bracket", "inactive_added");
 
@@ -967,8 +967,8 @@ fn edit_source_added_active_branch_member_matches_cold_eval() {
         let inactive_cell = thickness
     }
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let added_id = ValueCellId::new("Bracket", "active_added");
 
@@ -1034,8 +1034,8 @@ fn edit_source_role_flipped_guard_member_matches_cold_eval() {
         let inactive_only = thickness
     }
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let moving_id = ValueCellId::new("Bracket", "moving");
 
@@ -1116,8 +1116,8 @@ fn edit_source_role_flipped_guard_member_inactive_to_active_matches_cold_eval() 
         let inactive_only = thickness
     }
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let moving_id = ValueCellId::new("Bracket", "moving");
 
@@ -1183,8 +1183,8 @@ structure S {
     constraint bolts.count == n
 }
 "#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -1281,9 +1281,9 @@ structure S {
 }
 "#;
 
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
-    let module_c = parse_and_compile(module_c_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
+    let module_c = bootstrap_parse_and_compile(module_c_src);
 
     let mut engine = fresh_engine();
     engine.eval(&module_a);
@@ -1368,8 +1368,8 @@ structure Bolt { param diameter : Length = 10mm }
 structure S { param n : Int = 4 }
 "#;
 
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut engine = fresh_engine();
     engine.eval(&module_a);
@@ -1449,8 +1449,8 @@ structure Panel {
     let result = foo(width, height)
 }
 "#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -1513,8 +1513,8 @@ purpose mfg_ready(subject : Structure) {
     constraint 2 > 0
 }
 "#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     // Incremental: eval(A), edit_source(B), activate_purpose.
     let mut incremental = fresh_engine();
@@ -1609,8 +1609,8 @@ structure def Widget {
     let tag : String = meta.description
 }
 "#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -1712,8 +1712,8 @@ structure def Widget {
     let tag : String = meta.description
 }
 "#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     // ── incremental path ──────────────────────────────────────────────────────
     let mut incremental = fresh_engine();
@@ -1803,7 +1803,7 @@ structure def Widget {
 /// NOTE: `auto` params are not available in the reify source grammar (confirmed
 /// 2026-04-22); this test uses `TopologyTemplateBuilder` + `MockConstraintChecker`
 /// + `MultiCallSpyConstraintSolver` / `MockConstraintSolver` for its fixtures,
-///   unlike the other 9 tests which use `parse_and_compile`.
+///   unlike the other 9 tests which use `bootstrap_parse_and_compile`.
 ///
 /// Task 2087 — coverage gap 5.
 #[test]
@@ -2003,8 +2003,8 @@ fn edit_source_removed_cell_with_dependent_matches_cold_eval() {
     param thickness : Length = 5mm
     let volume = width * height * thickness * 2.0
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -2068,8 +2068,8 @@ fn edit_source_removed_constraint_invalidates_and_matches_cold_eval() {
 
     constraint thickness > 2mm
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -2158,8 +2158,8 @@ fn edit_source_added_realization_is_tracked_and_matches_cold_eval() {
     let body = box(width, height, thickness)
     let body2 = box(width, height, thickness)
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -2236,8 +2236,8 @@ fn edit_source_removed_realization_is_dropped_and_matches_cold_eval() {
 
     let body = box(width, height, thickness)
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -2306,8 +2306,8 @@ fn edit_source_modified_realization_content_hash_change_matches_cold_eval() {
 
     let body = box(height, width, thickness)
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     let mut incremental = fresh_engine();
     incremental.eval(&module_a);
@@ -2399,8 +2399,8 @@ fn edit_source_phase1_and_3_skip_unchanged_guarded_groups() {
     // changes), so `has_dirty_guards` fires Phase 1; the guard value also
     // changes (true → false), so `guard_changed` fires Phase 3.
     let module_b_src = ten_bool_guarded_groups("!u3");
-    let module_a = parse_and_compile(&module_a_src);
-    let module_b = parse_and_compile(&module_b_src);
+    let module_a = bootstrap_parse_and_compile(&module_a_src);
+    let module_b = bootstrap_parse_and_compile(&module_b_src);
 
     // Incremental: eval(A) then edit_source(B).
     let mut incremental = fresh_engine();
@@ -2484,8 +2484,8 @@ fn edit_source_phase1_fires_but_skips_when_guard_expr_text_changes_value_unchang
     // Bool(true) as plain `u3` when u3=true → per-group skip applies for all
     // 10 groups → no group is re-elaborated.
     let module_b_src = ten_bool_guarded_groups("u3 && true");
-    let module_a = parse_and_compile(&module_a_src);
-    let module_b = parse_and_compile(&module_b_src);
+    let module_a = bootstrap_parse_and_compile(&module_a_src);
+    let module_b = bootstrap_parse_and_compile(&module_b_src);
 
     // Incremental: eval(A) then edit_source(B).
     let mut incremental = fresh_engine();
@@ -2589,8 +2589,8 @@ fn edit_source_added_member_in_unchanged_guard_group_forces_non_skip() {
         let b = 2mm
     }
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     // Incremental: eval(A) then edit_source(B).
     let mut incremental = fresh_engine();
@@ -2710,8 +2710,8 @@ fn edit_source_role_flipped_member_in_unchanged_guard_group_forces_non_skip() {
         let x = 1mm
     }
 }"#;
-    let module_a = parse_and_compile(module_a_src);
-    let module_b = parse_and_compile(module_b_src);
+    let module_a = bootstrap_parse_and_compile(module_a_src);
+    let module_b = bootstrap_parse_and_compile(module_b_src);
 
     // Incremental: eval(A) then edit_source(B).
     let mut incremental = fresh_engine();

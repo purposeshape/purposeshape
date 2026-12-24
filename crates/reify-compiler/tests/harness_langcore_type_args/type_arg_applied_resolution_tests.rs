@@ -9,7 +9,7 @@
 //!     (phase_pending_bound_checks walk, step-8).
 
 use reify_core::{Severity, Type, diagnostics::DiagnosticCode};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─── Shared fixture source ───────────────────────────────────────────────────
 //
@@ -41,7 +41,7 @@ fn applied_type_coupling_prismatic_cell_type() {
         "{}\nstructure def UseP {{ param c : Coupling<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -87,7 +87,7 @@ fn applied_type_coupling_revolute_cell_type() {
         "{}\nstructure def UseR {{ param c : Coupling<Revolute> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -132,7 +132,7 @@ fn applied_types_with_different_args_are_distinct() {
         "{}\nstructure def UseP {{ param c : Coupling<Prismatic> }}\nstructure def UseR {{ param c : Coupling<Revolute> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let template_p = module
         .templates
@@ -174,7 +174,7 @@ fn bare_structure_ref_unchanged_when_no_type_args() {
         "{}\nstructure def UseD {{ param d : Coupling }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let template = module
         .templates
@@ -210,7 +210,7 @@ fn arity_too_many_args_emits_type_arg_arity() {
         "{}\nstructure def Bad {{ param c : Coupling<Prismatic, Revolute> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let arity_errors: Vec<_> = module
         .diagnostics
@@ -237,7 +237,7 @@ fn arity_args_on_non_generic_structure_emits_type_arg_arity() {
         "{}\nstructure def Bad2 {{ param c : Foo<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let arity_errors: Vec<_> = module
         .diagnostics
@@ -264,7 +264,7 @@ fn correct_arity_emits_no_type_arg_arity() {
         "{}\nstructure def Ok {{ param c : Coupling<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let arity_errors: Vec<_> = module
         .diagnostics
@@ -295,7 +295,7 @@ fn bound_violation_emits_type_arg_bound() {
         "{}\nstructure def Bad {{ param c : Coupling<NotMotion> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     // Must have NO arity error — arity is correct (1 arg, 1 param).
     let arity_errors: Vec<_> = module
@@ -338,7 +338,7 @@ fn nested_bound_violation_inside_list_emits_type_arg_bound() {
         "{}\nstructure def BadList {{ param c : List<Coupling<NotMotion>> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     // Arity is correct (1 arg, 1 param) — no arity error expected.
     let arity_errors: Vec<_> = module
@@ -377,7 +377,7 @@ fn bound_satisfied_emits_no_type_arg_bound() {
         "{}\nstructure def Ok2 {{ param c : Coupling<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let bound_errors: Vec<_> = module
         .diagnostics

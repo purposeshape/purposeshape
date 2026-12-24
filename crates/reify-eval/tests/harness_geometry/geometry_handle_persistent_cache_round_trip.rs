@@ -28,7 +28,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::identity::ValueCellId;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, compile_source};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 /// Source that produces a `Widget.body` GeometryHandle via `box(10mm,20mm,30mm)`.
 const SOURCE_10: &str = r#"structure def Widget {
@@ -43,7 +43,7 @@ const SOURCE_20: &str = r#"structure def Widget {
 /// Build `source` in a fresh `Engine` with a fresh `MockGeometryKernel` and
 /// return the `Widget.body` value.
 fn build_and_get_body(source: &str) -> Value {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

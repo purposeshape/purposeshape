@@ -9,7 +9,7 @@
 //! GREEN invariant guards (#4/#8) must stay green both before and after the impl.
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, errors_only, warnings_only};
 
 // ── positive: annotated matching-kind literals (#1/#2/#3) ────────────────────
 
@@ -24,7 +24,7 @@ structure S {
     let xs : List<Length> = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -53,7 +53,7 @@ structure S {
     let s : Set<Length> = set {}
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -82,7 +82,7 @@ structure S {
     let m : Map<String, Length> = map {}
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -112,7 +112,7 @@ structure S {
     let xss : List<List<Length>> = [[]]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -143,7 +143,7 @@ structure S {
     let a : Length = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let mismatch_err = errors
         .iter()
@@ -172,7 +172,7 @@ structure S {
     let xs : Set<Length> = [1mm]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let mismatch_err = errors
         .iter()
@@ -203,7 +203,7 @@ structure S {
     let xs = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     // Must still warn — the unannotated path is unchanged.
     let warnings = warnings_only(&module);
     let has_infer_warning = warnings
@@ -238,7 +238,7 @@ structure S {
     let xs : List<Length> = [1N]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let mismatch_err = errors
         .iter()

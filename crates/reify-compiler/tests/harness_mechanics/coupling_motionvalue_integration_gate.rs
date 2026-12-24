@@ -19,7 +19,7 @@
 //! and make Coupling generic: `Coupling<P: DrivingJoint + HasMotion>`.
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -41,7 +41,7 @@ const COUPLING_MOTIONVALUE_MISMATCH: &str =
 /// triggers TypeArgArity and `::MotionValue` cannot resolve.
 #[test]
 fn producer_coupling_motionvalue_reduces_to_concrete_types() {
-    let module = compile_source_with_stdlib(COUPLING_MOTIONVALUE_OK);
+    let module = bootstrap_compile_source_with_stdlib(COUPLING_MOTIONVALUE_OK);
     let errors = errors_only(&module);
 
     assert!(
@@ -90,7 +90,7 @@ fn producer_coupling_motionvalue_reduces_to_concrete_types() {
 /// RED in step-1: same TypeArgArity/unresolved-projection block as above.
 #[test]
 fn consumer_correct_coupling_prismatic_in_length_slot() {
-    let module = compile_source_with_stdlib(COUPLING_MOTIONVALUE_OK);
+    let module = bootstrap_compile_source_with_stdlib(COUPLING_MOTIONVALUE_OK);
     let errors = errors_only(&module);
 
     assert!(
@@ -115,7 +115,7 @@ fn consumer_correct_coupling_prismatic_in_length_slot() {
 /// the error count or codes differ from exactly-one-DimensionMismatch.
 #[test]
 fn consumer_mismatch_coupling_revolute_angle_in_length_slot() {
-    let module = compile_source_with_stdlib(COUPLING_MOTIONVALUE_MISMATCH);
+    let module = bootstrap_compile_source_with_stdlib(COUPLING_MOTIONVALUE_MISMATCH);
     let errors = errors_only(&module);
 
     // Exactly one error.
@@ -192,7 +192,7 @@ fn consumer_mismatch_coupling_revolute_angle_in_length_slot() {
 /// returns to GREEN once Path A is extended (step-5 impl).
 #[test]
 fn let_bound_coupling_in_bind_emits_nondriving_joint_error() {
-    // This source uses the real stdlib (compile_source_with_stdlib) so that
+    // This source uses the real stdlib (bootstrap_compile_source_with_stdlib) so that
     // prismatic() and couple() resolve through the real joint-constructor family.
     let source = r#"
 structure def NondrivingBindLetBound {
@@ -201,7 +201,7 @@ structure def NondrivingBindLetBound {
     let b = bind(c, 5mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let matching: Vec<_> = module
         .diagnostics

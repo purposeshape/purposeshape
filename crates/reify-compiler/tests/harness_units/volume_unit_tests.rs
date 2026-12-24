@@ -22,7 +22,7 @@
 
 use crate::common::{assert_eq_rel, assert_simple_unit, stdlib_param_si_value};
 use reify_core::{DiagnosticCode, DimensionVector, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── L — Volume, exactly 1e-3 m³, case-distinct from lowercase `l` ───────────
 
@@ -59,13 +59,13 @@ fn lowercase_l_stays_unknown() {
     // `<prefix><name>` concatenation can never produce it and it must stay
     // unknown after D7 declares the uppercase `L`.
     //
-    // Uses `compile_source_with_stdlib` directly rather than
+    // Uses `bootstrap_compile_source_with_stdlib` directly rather than
     // `stdlib_param_si_value`, which panics on any Error diagnostic and so
     // cannot express a negative (torque_unit_tests.rs's
     // `nm_torque_is_case_distinct_from_nm_nanometre` documents the same
     // constraint).
     let source = "structure def S { param x : Volume = 5l }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -124,7 +124,7 @@ fn prd_gate_fixture_unit_curated_labels_ascii_compiles_clean() {
     let src = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", path.display(), e));
 
-    let module = compile_source_with_stdlib(&src);
+    let module = bootstrap_compile_source_with_stdlib(&src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()

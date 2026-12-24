@@ -14,7 +14,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 use crate::cell_type_lookup::member_cell_type;
 
@@ -50,7 +50,7 @@ fn option_of_enum(name: &str) -> Type {
 /// reports `error: circular type alias 'C1'` then `error: unresolved type: C1` (rc 1).
 #[test]
 fn alias_cycle_reports_cycle_then_unresolved() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "type C1 = C2\n\
          type C2 = C1\n\
          \n\
@@ -77,7 +77,7 @@ fn alias_cycle_reports_cycle_then_unresolved() {
 /// inside a parameterized builtin resolves through the enum fallback (rc 0).
 #[test]
 fn enum_inside_option_param_resolves() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum Mode { Fast, Slow }\n\
          \n\
          structure def S {\n    param m : Option<Mode> = none\n}\n",
@@ -100,7 +100,7 @@ fn enum_inside_option_param_resolves() {
 #[test]
 fn guarded_let_option_enum_auto_resolves() {
     // Positive: the guarded auto let resolves `Option<E>`.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          structure def S { param on : Bool = true  where on { let x : Option<E> = auto } }\n",
     );
@@ -113,7 +113,7 @@ fn guarded_let_option_enum_auto_resolves() {
 
     // Negative control: an unresolvable inner name leaves no member (and, observed, no
     // diagnostic: the defect #8183 fixes).
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          structure def S { param on : Bool = true  where on { let x : Option<NotAType> = auto } }\n",
     );
@@ -121,7 +121,7 @@ fn guarded_let_option_enum_auto_resolves() {
     assert_eq!(guarded_member_type(&module, "S", "x"), None);
 
     // Positive, guarded param: resolves with no diagnostic.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          structure def S { param on : Bool = true  where on { param x : Option<E> = none } }\n",
     );
@@ -132,7 +132,7 @@ fn guarded_let_option_enum_auto_resolves() {
     );
 
     // Negative control, guarded param: the unresolved inner name IS reported.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          structure def S { param on : Bool = true  where on { param x : Option<NotAType> = none } }\n",
     );
@@ -154,7 +154,7 @@ fn guarded_let_option_enum_auto_resolves() {
 /// anything and conformance compares two equal types.
 #[test]
 fn trait_and_conformer_option_enum_members_resolve() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          trait T { param m : Option<E> }\n\
          structure def S : T { param m : Option<E> = none }\n",
@@ -171,7 +171,7 @@ fn trait_and_conformer_option_enum_members_resolve() {
 /// in that function's expected-side debug_assert.
 #[test]
 fn trait_option_enum_param_default_redeclared_by_conformer_resolves() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          trait T { param m : Option<E> = none }\n\
          structure def S : T { param m : Option<E> = none }\n",
@@ -185,7 +185,7 @@ fn trait_option_enum_param_default_redeclared_by_conformer_resolves() {
 /// exactly and conformance reports nothing.
 #[test]
 fn trait_assoc_fn_option_enum_signature_matches_conformer_override() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          trait T { fn tint(self, c: Option<E>) -> Int }\n\
          structure def S : T { fn tint(self, c: Option<E>) -> Int { 1 } }\n",
@@ -203,7 +203,7 @@ fn trait_assoc_fn_option_enum_signature_matches_conformer_override() {
 /// shadow, which needs no fallback, and the test would stay green without the fix.
 #[test]
 fn trait_assoc_fn_default_option_enum_signature_resolves() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum Hue { Red, Green }\n\
          trait P { fn tint(self, c: Option<Hue>) -> Int { 1 } }\n\
          structure def B : P {}\n",
@@ -221,7 +221,7 @@ fn trait_assoc_fn_default_option_enum_signature_resolves() {
 /// reports a false mismatch against `Option<Real>`.
 #[test]
 fn trait_option_enum_let_default_is_injected_resolved() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum E { A, B }\n\
          trait T { let m : Option<E> = none }\n\
          structure def S : T { }\n",
@@ -250,7 +250,7 @@ fn trait_bare_shadowing_generic_enum_takes_the_structure_arity_check() {
         FIT_ARITY.to_string(),
     )];
 
-    let structure = compile_source_with_stdlib(
+    let structure = bootstrap_compile_source_with_stdlib(
         "enum Fit<T> { A { v: T }, B }\n\
          structure def P { param f : Fit }\n",
     );
@@ -260,7 +260,7 @@ fn trait_bare_shadowing_generic_enum_takes_the_structure_arity_check() {
         "control: a structure member is held to the arity check"
     );
 
-    let trait_member = compile_source_with_stdlib(
+    let trait_member = bootstrap_compile_source_with_stdlib(
         "enum Fit<T> { A { v: T }, B }\n\
          trait T { param f : Fit }\n",
     );
@@ -280,11 +280,11 @@ fn trait_bare_shadowing_generic_enum_takes_the_structure_arity_check() {
 /// structure `Fit` that #11977 owns, on the plain structure and the conformer alike.
 #[test]
 fn trait_and_conformer_bare_defaulted_shadowing_generic_enum_agree() {
-    let control = compile_source_with_stdlib(
+    let control = bootstrap_compile_source_with_stdlib(
         "enum Fit<T = Length> { A { v: T }, B }\n\
          structure def P { param f : Fit }\n",
     );
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "enum Fit<T = Length> { A { v: T }, B }\n\
          trait T { param f : Fit }\n\
          structure def S : T { param f : Fit }\n",

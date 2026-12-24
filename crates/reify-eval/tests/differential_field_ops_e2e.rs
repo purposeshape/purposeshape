@@ -17,7 +17,7 @@ use reify_expr::EvalContext;
 use reify_expr::sampled::sample_at_point;
 use reify_ir::{FieldSourceKind, SampledField, Satisfaction, Value, ValueMap};
 use reify_test_support::{
-    compile_source_with_stdlib, errors_only, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_compile_source_with_stdlib, errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -109,7 +109,7 @@ struct GateRun {
 fn gate_run() -> &'static GateRun {
     static RUN: OnceLock<GateRun> = OnceLock::new();
     RUN.get_or_init(|| {
-        let compiled = parse_and_compile_with_stdlib(diff_field_ops_source());
+        let compiled = bootstrap_parse_and_compile_with_stdlib(diff_field_ops_source());
         let mut engine = make_simple_engine();
         reify_eval::compute_targets::register_compute_fns(&mut engine);
         let check = engine.check(&compiled);
@@ -695,7 +695,7 @@ fn shear_limit_fn_rejects_non_angle_sampled_vectors() {
     // curl is Vector3<Real> (bare dimensionless); displacement is Vector3<Length>.
     for wrong in ["result.curl", "result.displacement"] {
         let mutated = source.replace(needle, &format!("sample({wrong},"));
-        let compiled = compile_source_with_stdlib(&mutated);
+        let compiled = bootstrap_compile_source_with_stdlib(&mutated);
         let errors = errors_only(&compiled);
         assert!(
             errors.iter().any(|d| d.message.contains("shear_magnitude")),

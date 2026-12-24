@@ -18,7 +18,7 @@
 
 use reify_core::Severity;
 use reify_ir::Value;
-use reify_test_support::{cell_value, collect_errors, mm, parse_and_compile_with_stdlib};
+use reify_test_support::{cell_value, collect_errors, mm, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the example.
 fn example_path() -> std::path::PathBuf {
@@ -43,7 +43,7 @@ fn fallback_recovery_example_evals_end_to_end() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m6_fallback_recovery.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(

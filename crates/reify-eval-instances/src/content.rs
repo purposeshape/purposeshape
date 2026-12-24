@@ -4,7 +4,7 @@
 //!
 //! A member table's content is hashed field by field: `Member`, `Argument`,
 //! `Guard`, `DeclaredType`, `MemberOrigin`, `Visibility`, `ArgumentScope`,
-//! `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot`, `KeyedEntry`,
+//! `WrittenObjective`, `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot`, `KeyedEntry`,
 //! `Connection`, `Connector` and `PortBody` are
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
@@ -19,7 +19,7 @@ use reify_eval_source::PortBody;
 use reify_eval_source::{
     Argument, ArgumentScope, At, AutoParameter, CollectionMember, CollectionRoot, Connection,
     Connector, DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable,
-    Sense, UnitId, UnresolvedTypeArgument, Visibility, WrittenAuto,
+    Sense, UnitId, UnresolvedTypeArgument, Visibility, WrittenAuto, WrittenObjective,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -77,6 +77,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         branch_conditions,
         braces,
         rejected,
+        aux,
     } = member;
     name.hash(state);
     kind.hash(state);
@@ -88,7 +89,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     hash_unit(*unit, state);
     unknown.hash(state);
     constructor_autos.hash(state);
-    hash_objective(*objective, state);
+    hash_objective(objective.as_ref(), state);
     hash_arguments(arguments, state);
     applied.hash(state);
     hash_collection(collection.as_ref(), state);
@@ -102,6 +103,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     branch_conditions.hash(state);
     hash_braces(braces.as_ref(), state);
     rejected.hash(state);
+    aux.hash(state);
 }
 
 /// A connect's record, hashed as whether there is one, then each field.
@@ -173,12 +175,17 @@ fn hash_port<H: Hasher>(port: Option<&PortBody>, state: &mut H) {
     hash_table(cells, state);
 }
 
-fn hash_objective<H: Hasher>(objective: Option<Sense>, state: &mut H) {
-    match objective {
-        None => state.write_u8(0),
-        Some(Sense::Minimize) => state.write_u8(1),
-        Some(Sense::Maximize) => state.write_u8(2),
+/// An objective, hashed as whether one is written, its sense, then its line.
+fn hash_objective<H: Hasher>(objective: Option<&WrittenObjective>, state: &mut H) {
+    let Some(WrittenObjective { sense, line }) = objective else {
+        state.write_u8(0);
+        return;
+    };
+    match sense {
+        Sense::Minimize => state.write_u8(1),
+        Sense::Maximize => state.write_u8(2),
     }
+    line.hash(state);
 }
 
 /// The members braces write besides their assignments, hashed as whether
@@ -209,6 +216,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
         unit,
         unknown,
         constructor_autos,
+        parameter_type,
     } = argument;
     parameter.hash(state);
     match written {
@@ -219,6 +227,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     hash_unit(*unit, state);
     unknown.hash(state);
     constructor_autos.hash(state);
+    parameter_type.hash(state);
 }
 
 fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut H) {
@@ -400,6 +409,20 @@ mod tests {
                 "a table differing in its {what} has another content: {source:?}"
             );
         }
+    }
+
+    /// A separate test, not a `VARIANTS` row: `aux` cannot be written on
+    /// `BASE`'s `param`, only on a `let` or a sub.
+    #[test]
+    fn a_member_table_differing_in_its_aux_mark_has_another_content() {
+        assert_ne!(
+            member_table_content(&members_of_a(
+                "structure def A { let t = box(1mm, 1mm, 1mm) }"
+            )),
+            member_table_content(&members_of_a(
+                "structure def A { aux let t = box(1mm, 1mm, 1mm) }"
+            )),
+        );
     }
 
     #[test]

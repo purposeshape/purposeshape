@@ -312,7 +312,7 @@ fn run_slicer_completed_reads_output_gcode() {
     let out = dir.path().join("out.gcode");
     let args = compose_slicer_args(&sample_settings(), &out);
 
-    let outcome = run_slicer(&stub, &args, &|| false, Duration::from_millis(200));
+    let outcome = run_slicer(&stub, &args, &out, &|| false, Duration::from_millis(200));
     match outcome {
         SliceRunOutcome::Completed { gcode } => {
             assert_eq!(gcode, fixture_gcode(), "produced G-code must equal the fixture");
@@ -321,14 +321,43 @@ fn run_slicer_completed_reads_output_gcode() {
     }
 }
 
+/// `run_slicer` reads the G-code from the `output` path its caller passes, not
+/// from a path re-parsed out of `args`: the stub ignores its arguments and
+/// writes to a path baked into its own text, while the args name a different,
+/// never-written decoy path after `--output` (no `-o` anywhere), yet the run
+/// completes with the fixture. An implementation that derived the path from
+/// any flag in `args` would read the absent decoy and fail.
+#[cfg(unix)]
+#[test]
+fn run_slicer_reads_the_given_output_path_whatever_the_args_spell() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = dir.path().join("out.gcode");
+    let decoy = dir.path().join("decoy.gcode");
+    let body = format!("cp \"{}\" \"{}\"", fixture_path().display(), out.display());
+    let stub = write_stub_script(dir.path(), "fixed-output-slicer.sh", &body);
+    let args = vec!["--output".to_string(), decoy.display().to_string()];
+
+    let outcome = run_slicer(&stub, &args, &out, &|| false, Duration::from_millis(200));
+    match outcome {
+        SliceRunOutcome::Completed { gcode } => {
+            assert_eq!(gcode, fixture_gcode(), "G-code must be read from `output`");
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+    assert!(!decoy.exists(), "the stub must never write the decoy path");
+}
+
 /// A non-zero exit is captured as `Failed` (here `sh -c 'exit 7'`).
 #[cfg(unix)]
 #[test]
 fn run_slicer_nonzero_exit_is_failed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let never_read = dir.path().join("never-read.gcode");
     let args = vec!["-c".to_string(), "exit 7".to_string()];
     let outcome = run_slicer(
         Path::new("/bin/sh"),
         &args,
+        &never_read,
         &|| false,
         Duration::from_millis(200),
     );
@@ -392,7 +421,14 @@ fn run_slicer_precancelled_returns_cancelled_without_spawning() {
         true
     };
 
-    let outcome = run_slicer(&absent, &[], &cancel, Duration::from_millis(200));
+    let never_read = dir.path().join("never-read.gcode");
+    let outcome = run_slicer(
+        &absent,
+        &[],
+        &never_read,
+        &cancel,
+        Duration::from_millis(200),
+    );
 
     assert!(
         matches!(outcome, SliceRunOutcome::Cancelled),
@@ -426,11 +462,13 @@ fn run_slicer_cancel_reaps_child_promptly() {
     let script = format!("echo $$ > '{pf}.tmp'; mv '{pf}.tmp' '{pf}'; exec sleep 30");
     let args = vec!["-c".to_string(), script];
 
+    let never_read = dir.path().join("never-read.gcode");
     let cancel = || pidfile.exists();
     let start = Instant::now();
     let outcome = run_slicer(
         Path::new("/bin/sh"),
         &args,
+        &never_read,
         &cancel,
         Duration::from_millis(200),
     );
@@ -474,10 +512,11 @@ fn run_slicer_cancel_escalates_to_sigkill_when_term_ignored() {
     );
     let args = vec!["-c".to_string(), script];
 
+    let never_read = dir.path().join("never-read.gcode");
     let cancel = || pidfile.exists();
     let grace = Duration::from_millis(200);
     let start = Instant::now();
-    let outcome = run_slicer(Path::new("/bin/sh"), &args, &cancel, grace);
+    let outcome = run_slicer(Path::new("/bin/sh"), &args, &never_read, &cancel, grace);
     let elapsed = start.elapsed();
 
     assert!(

@@ -12,12 +12,13 @@ use std::thread::ThreadId;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128,
-    Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot, Wanted,
+    Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot, Step, Wanted,
 };
 
 use crate::toy::{
     self, BoxShape, CallSite, Calls, Contented, Got, HeldBox, Part, ToyKernel, Watch, Work,
 };
+use crate::trim_kinds;
 use crate::warm::{self, WarmSolve, not_deterministic, told};
 
 /// The base of the fields a `Seen` result packs into one i64.
@@ -1096,30 +1097,55 @@ fn previous_is_last_final_answer_outside_views_and_changed_covers_only_reads_mad
 }
 
 /// PRD 12.2: one pointer per path that does not keep a result alive (13.2
-/// point 23). A view-opener's run is filed nowhere where the store keeps no
-/// record of its trials, so once its snapshot, its request and the host's
-/// events are gone, only the pointer for `previous` could still hold its
-/// box.
+/// point 23). A view-opener's run is filed nowhere where a view-opener under
+/// one of its views opened a view of its own (contract 6, "When nothing is
+/// filed"): the `BoxOpener`'s view supposes x to be 1 and reads c, a cell
+/// over x and e/0/v, where e is a collection of x elements, each a scope
+/// holding a toy solve t over its own v. Element 0 is declared by e's
+/// answer, which depends on x, so under the opener's view its solve t opens
+/// a view inside the opener's. So once the opener's snapshot, its request
+/// and the host's events are gone, only the pointer for `previous` could
+/// still hold its box.
 #[test]
 fn the_pointer_kept_for_previous_keeps_no_result_alive() {
     let watch = Watch::default();
-    let mut core = toy::ungated(builder().rested_on_alternatives(0), &watch);
+    let mut core = toy::ungated(builder(), &watch);
     let opener = Declaration::new(BoxOpener::ID)
         .bind("side", toy::input("side"))
         .bind("u0", toy::sibling(&["x"]))
         .bind("c0", toy::sibling(&["c"]));
+    let element_v = Binding::Declarer(vec![Step::named("e"), Step::index(0), Step::named("v")]);
+    let element_members = toy::members([
+        ("v", toy::solved_int(toy::sibling(&["t"]), 0)),
+        (
+            "t",
+            toy::solve(
+                toy::input("v.problem"),
+                [toy::sibling(&["v"])],
+                [toy::sibling(&["d"])],
+            ),
+        ),
+        ("d", toy::cell_over([toy::sibling(&["v"])])),
+    ]);
     let s1 = core.snapshot([
         toy::root("root", toy::scope("members")),
         toy::named(
             "members",
             toy::members([
                 ("x", toy::cell(&["xv"])),
-                ("c", toy::cell_over([toy::sibling(&["x"])])),
+                ("c", toy::cell_over([toy::sibling(&["x"]), element_v])),
+                (
+                    "e",
+                    toy::collection(toy::sibling(&["x"]), toy::input("element")),
+                ),
                 ("opener", opener),
             ]),
         ),
         toy::named("xv", 4_i64),
         toy::named("side", 2_i64),
+        toy::named("element", toy::scope("element.members")),
+        toy::named("element.members", element_members),
+        toy::named("v.problem", toy::ints([0], 1)),
     ]);
     let at = toy::member("opener");
     let given = |answer: Answer<Erased>| match answer.downcast::<Opened>() {
@@ -1132,6 +1158,11 @@ fn the_pointer_kept_for_previous_keeps_no_result_alive() {
     let events = core.take_events();
     assert!(!given(toy::the_answer(&events, &request, &at)));
     assert_eq!(watch.live_boxes(), 1);
+    assert_eq!(
+        trim_kinds::stored(&core, &[BoxOpener::ID]),
+        0,
+        "the opener's run is filed nowhere"
+    );
 
     let s2 = toy::edited(&s1, [toy::named("side", 3_i64)]);
     drop(events);

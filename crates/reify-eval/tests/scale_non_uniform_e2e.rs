@@ -14,7 +14,7 @@
 use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, compile_source_with_stdlib, mesh_aabb,
+    MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib, mesh_aabb,
 };
 
 /// `scale(box(10mm,10mm,10mm), vec3(2.0,1.0,0.5))`: the resulting solid's
@@ -38,7 +38,7 @@ fn scale_non_uniform_occt_acceptance() {
     let source = r#"structure S {
     let g = scale(box(10mm, 10mm, 10mm), vec3(2.0, 1.0, 0.5))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -153,7 +153,7 @@ fn scale_non_uniform_zero_component_drops_gracefully() {
     let source = r#"structure S {
     let g = scale(box(10mm, 10mm, 10mm), vec3(0.0, 1.0, 1.0))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

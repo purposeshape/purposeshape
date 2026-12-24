@@ -1,0 +1,24 @@
+//@ anchors: sc-2d7b07
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.5: an `undef` discriminant selects no branch, so the match is
+// undef even though every arm yields the same value.
+
+module match_on_an_undef_discriminant_is_undef
+
+enum Shape {
+    Circle { radius: Length },
+    Point,
+}
+
+structure def UndefDiscriminant {
+    param s : Shape
+    let r : Bool = (match s {
+        Circle { radius: x } => 5mm,
+        Point => 5mm
+    }) == 5mm
+}

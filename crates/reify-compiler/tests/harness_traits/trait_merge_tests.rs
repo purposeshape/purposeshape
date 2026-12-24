@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::{CountingSubscriberBuilder, compile_first_template};
+use reify_test_support::{CountingSubscriberBuilder, bootstrap_compile_first_template};
 
 /// Step 1a: Two traits each providing `let area : Real = width * height`.
 /// Structure implements both — identical let defaults should be merged (dedup).
@@ -37,7 +37,7 @@ structure def S : HasArea + AlsoHasArea {
     // If the hashing strategy changes (e.g., hashes become source-position-sensitive),
     // this test will catch the regression: it will either produce 2 cells (no dedup)
     // or an unexpected conflict diagnostic (hash mismatch despite same semantics).
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error-severity diagnostics expected.
     let errors: Vec<_> = diagnostics
@@ -78,7 +78,7 @@ structure def U : TraitAlpha + TraitBeta {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -120,7 +120,7 @@ structure def V : TraitGamma + TraitDelta {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -162,7 +162,7 @@ structure def W : NeedsX + ProvidesX {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -223,7 +223,7 @@ structure def X : NeedsX + ProvidesWrongX {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -263,7 +263,7 @@ structure def Y : NeedsParamX + ProvidesLetX {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -306,7 +306,7 @@ structure def C : HasLengthX + HasMassX {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -343,7 +343,7 @@ structure def D : LengthDefault + MassDefault {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -378,7 +378,7 @@ structure def R : A + B {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -422,7 +422,7 @@ structure def Q : HasLowerBound + HasUpperBound {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -464,7 +464,7 @@ structure def M : GeomA + GeomB {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error-severity diagnostics expected.
     let errors: Vec<_> = diagnostics
@@ -534,7 +534,7 @@ structure def S : Left + Right {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert!(
         diagnostics.is_empty(),
@@ -599,7 +599,7 @@ structure def S : ProvidesParamX + ProvidesLetX {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -650,7 +650,7 @@ structure def T : NeedsX + AlsoNeedsX {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error-severity diagnostics expected — same-type requirement dedup.
     let errors: Vec<_> = diagnostics
@@ -694,7 +694,7 @@ structure def S : NeedsParam + ProvidesParamDefault + ProvidesLetDefault {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -749,7 +749,7 @@ structure def S : ProvidesParamX + ProvidesLetX {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -804,7 +804,7 @@ structure def S : ProvidesLengthParam + ProvidesRealLet {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let conflict_errors: Vec<_> = diagnostics
         .iter()
@@ -841,7 +841,7 @@ structure def S : ProvidesParamX + ProvidesLetX {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -886,7 +886,7 @@ fn conformer_unannotated_let_holds_slot_against_same_name_trait_defaults() {
         let source =
             format!("trait A {{ {trait_member} }}\nstructure def S : A {{ let x = 5.0 }}\n");
 
-        let (template, diagnostics) = compile_first_template(&source);
+        let (template, diagnostics) = bootstrap_compile_first_template(&source);
 
         let errors: Vec<_> = diagnostics
             .iter()
@@ -942,7 +942,7 @@ structure def S : FirstParam + SecondParam {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1009,7 +1009,7 @@ structure def S : TraitA + TraitB {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1093,7 +1093,7 @@ structure def S : TraitA + TraitB {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1181,7 +1181,7 @@ structure def S : TraitB + TraitA {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1255,7 +1255,7 @@ structure def S : HasParam + HasConstraint {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1345,7 +1345,7 @@ structure def S : TraitB + TraitA {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1418,7 +1418,7 @@ structure def S : HasParamAndConstraint {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1517,7 +1517,7 @@ structure def S : TraitX + TraitY + TraitZ {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1602,7 +1602,7 @@ structure def S : TraitA + TraitB {
 
     // Run the compilation under the scoped subscriber so we capture any DEBUG
     // events from reify_compiler::conformance targets.
-    let _ = tracing::subscriber::with_default(subscriber, || compile_first_template(source));
+    let _ = tracing::subscriber::with_default(subscriber, || bootstrap_compile_first_template(source));
 
     let debug = debug_count.load(Ordering::Relaxed);
     // Assert exactly 1 event: the fixture has one cross-kind collision (let x vs param x),

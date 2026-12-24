@@ -33,7 +33,8 @@
 //! keyed collection, and a made instance with the value opened from it.
 //! The candidates: a list exactly one value fits (`b` is 3 mm), and one
 //! none fits (`b` is undefined). Exactly one value or none fits, so the
-//! test solver and a solver that tries every candidate decide alike.
+//! reference, which tries every candidate, decides that value or finds
+//! none.
 //!
 //! **Out of reach.** A container's objective, the one exception the
 //! catalogue names for a sub: what it may do needs a real solver.

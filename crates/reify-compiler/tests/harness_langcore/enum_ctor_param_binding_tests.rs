@@ -33,8 +33,10 @@
 //!   from it disagreed with the explicit spelling. It must lower to
 //!   `Type::Enum` in every declaration kind that carries type parameters. The
 //!   section's conservation guards (green before AND after) keep `StructureRef`
-//!   where the shadow set does not apply, and keep a sibling type parameter
-//!   ahead of a same-named local enum.
+//!   where a same-named structure wins, and keep a sibling type parameter
+//!   ahead of a same-named local enum. Since #5994 a default lowers through the
+//!   full resolver, so a std enum default is that enum and a generic enum default
+//!   takes the bare-generic-enum arity rule, as the direct spelling does.
 //! * **Imported user-module enums (#5969)** — the section of that name: two
 //!   RED rows (an imported `pub enum` shadows a std structure, in a param and
 //!   in a type-parameter default) and six guards, green before AND after.
@@ -69,7 +71,7 @@
 //! feature.
 //!
 //! **Every helper here goes through the `*_with_stdlib` test-support variants on
-//! purpose.** The plain `compile_source` / `eval_source` / `check_source` compile
+//! purpose.** The plain `bootstrap_compile_source` / `bootstrap_eval_source` / `bootstrap_check_source` compile
 //! with an EMPTY prelude, where `Fit` is not a structure name at all and the bug
 //! does not reproduce — a test written on those is green before AND after the
 //! fix, pinning nothing. The one exception is [`compile_entry_importing`], which
@@ -81,14 +83,15 @@ use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_ir::{Satisfaction, TypeParam, Value, VariantPayload};
+use reify_ir::{Satisfaction, Value, VariantPayload};
 use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::{
-    cell_value, check_source_with_stdlib, compile_source_with_stdlib, errors_only, get_function_in,
-    make_engine, parse_and_compile_with_stdlib,
+    bootstrap_check_source_with_stdlib, bootstrap_compile_source_with_stdlib,
+    bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib, cell_value, errors_only,
 };
 
 use crate::cell_type_lookup::member_cell_type;
+use crate::type_param_lookup::{DeclKind, type_params_of};
 
 /// The committed PRD fixture: `enum Fit` + `structure def Hole { param fit: Fit }`
 /// + `Hole(fit: Fit.Close, nominal: 4mm)`. Landed by dep #5433.
@@ -169,7 +172,7 @@ fn variant_payload_field_type(
 /// module's own `enum Fit`.
 #[test]
 fn enum_ctor_param_lowers_to_enum_type() {
-    let module = compile_source_with_stdlib(FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(FIXTURE);
     let fit = member_cell_type(&module, "Hole", "fit");
     assert_eq!(
         fit,
@@ -191,7 +194,7 @@ fn enum_ctor_param_lowers_to_enum_type() {
 /// legitimately emits `W_MODULE_DECL_MISSING` (it has no `module` decl).
 #[test]
 fn enum_ctor_emits_no_structure_ref_mismatch() {
-    let module = compile_source_with_stdlib(FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(FIXTURE);
 
     let mismatches: Vec<_> = module
         .diagnostics
@@ -234,7 +237,7 @@ fn enum_ctor_emits_no_structure_ref_mismatch() {
 /// then both `StructureRef` and still agree.
 #[test]
 fn shadow_payload_field_lowers_to_enum_type() {
-    let module = compile_source_with_stdlib(PAYLOAD_FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(PAYLOAD_FIXTURE);
     let f = variant_payload_field_type(&module, "Boxed", "B", "f");
     assert_eq!(
         f,
@@ -255,7 +258,7 @@ fn shadow_payload_field_lowers_to_enum_type() {
 /// assert the same way.
 #[test]
 fn shadow_payload_binder_fixture_has_no_errors() {
-    let module = compile_source_with_stdlib(PAYLOAD_FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(PAYLOAD_FIXTURE);
 
     let errors = errors_only(&module);
     assert!(
@@ -287,7 +290,7 @@ fn shadow_payload_binder_fixture_has_no_errors() {
 /// constraint entry, and it is `Satisfied`.
 #[test]
 fn enum_ctor_fixture_constraint_is_satisfied() {
-    let result = check_source_with_stdlib(FIXTURE);
+    let result = bootstrap_check_source_with_stdlib(FIXTURE);
     assert_eq!(
         result.constraint_results.len(),
         1,
@@ -309,8 +312,8 @@ fn enum_ctor_fixture_constraint_is_satisfied() {
 /// bound as some other representation that happened to select the first arm.
 #[test]
 fn enum_ctor_fixture_binds_the_variant() {
-    let compiled = parse_and_compile_with_stdlib(FIXTURE);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(FIXTURE);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     match cell_value(&result, "Test", "hd") {
@@ -362,7 +365,7 @@ structure def Consumer {
     param t: ThreadSystem
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let t = member_cell_type(&module, "Consumer", "t");
     assert_eq!(
         t,
@@ -384,7 +387,7 @@ structure def Consumer {
     param f: Fit
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
@@ -414,7 +417,7 @@ structure def Consumer {
     param f: Fit
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
@@ -460,7 +463,7 @@ structure def Consumer {
 "#;
     const ARITY: &str = "E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0";
 
-    let bare = compile_source_with_stdlib(BARE);
+    let bare = bootstrap_compile_source_with_stdlib(BARE);
     assert_eq!(
         bare.diagnostics.len(),
         1,
@@ -491,7 +494,7 @@ structure def Consumer {
          enum's arity error, which poisons the cell; got {f:?}"
     );
 
-    let applied = compile_source_with_stdlib(APPLIED);
+    let applied = bootstrap_compile_source_with_stdlib(APPLIED);
     let g = member_cell_type(&applied, "Consumer", "g");
     assert_eq!(
         g,
@@ -549,7 +552,7 @@ structure def ThreadSystem {
 
 enum Boxed { B { t: ThreadSystem } }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let t = variant_payload_field_type(&module, "Boxed", "B", "t");
     assert_eq!(
         t,
@@ -572,7 +575,7 @@ module test.payload_stdlib_fit_structure
 
 enum Boxed { B { f: Fit } }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = variant_payload_field_type(&module, "Boxed", "B", "f");
     assert_eq!(
         f,
@@ -602,7 +605,7 @@ structure def Fit {
 
 enum Boxed { B { f: Fit } }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = variant_payload_field_type(&module, "Boxed", "B", "f");
     assert_eq!(
         f,
@@ -645,7 +648,7 @@ structure def Box {
     param xs: Fits = []
 }
 "#;
-    let module = compile_source_with_stdlib(SHADOWED);
+    let module = bootstrap_compile_source_with_stdlib(SHADOWED);
     let xs = member_cell_type(&module, "Box", "xs");
     assert_eq!(
         xs,
@@ -670,7 +673,7 @@ structure def Box {
     param xs: Fits = []
 }
 "#;
-    let module = compile_source_with_stdlib(LOCAL_STRUCTURE);
+    let module = bootstrap_compile_source_with_stdlib(LOCAL_STRUCTURE);
     let xs = member_cell_type(&module, "Box", "xs");
     assert_eq!(
         xs,
@@ -714,7 +717,7 @@ structure def C : HasFit {
     param f: Fit = Fit.Close
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -756,7 +759,7 @@ structure def Consumer {
     let d = pick(f)
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -782,80 +785,6 @@ structure def Consumer {
 // spelling (`param a : Picked<Fit>`). Same `module test.<name>` prologue
 // convention as the guard groups above.
 
-/// The declaration kinds whose compiled IR carries a `type_params` list.
-#[derive(Debug, Clone, Copy)]
-enum DeclKind {
-    Structure,
-    Trait,
-    Function,
-    ConstraintDef,
-    TypeAlias,
-    Enum,
-}
-
-/// The lowered `type_params` of the `kind` declaration called `name`, or a panic
-/// naming the declarations of that kind that WERE available (mirrors
-/// [`member_cell_type`]'s idiom). A function goes through [`get_function_in`],
-/// which also rejects an overloaded name.
-fn type_params_of(module: &CompiledModule, kind: DeclKind, name: &str) -> Vec<TypeParam> {
-    fn find<T>(
-        items: &[T],
-        name_of: impl Fn(&T) -> &str,
-        params_of: impl Fn(&T) -> &[TypeParam],
-        kind: DeclKind,
-        name: &str,
-    ) -> Vec<TypeParam> {
-        let item = items
-            .iter()
-            .find(|item| name_of(item) == name)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{kind:?} {name:?} not found; available: {:?}",
-                    items.iter().map(&name_of).collect::<Vec<_>>()
-                )
-            });
-        params_of(item).to_vec()
-    }
-    match kind {
-        DeclKind::Structure => find(
-            &module.templates,
-            |t| &t.name,
-            |t| &t.type_params,
-            kind,
-            name,
-        ),
-        DeclKind::Trait => find(
-            &module.trait_defs,
-            |t| &t.name,
-            |t| &t.type_params,
-            kind,
-            name,
-        ),
-        DeclKind::Function => get_function_in(module, name).type_params.clone(),
-        DeclKind::ConstraintDef => find(
-            &module.constraint_defs,
-            |c| &c.name,
-            |c| &c.type_params,
-            kind,
-            name,
-        ),
-        DeclKind::TypeAlias => find(
-            &module.type_aliases,
-            |a| &a.name,
-            |a| &a.type_params,
-            kind,
-            name,
-        ),
-        DeclKind::Enum => find(
-            &module.enum_defs,
-            |e| &e.name,
-            |e| &e.type_params,
-            kind,
-            name,
-        ),
-    }
-}
-
 /// One row of a type-param-default table: the declaration's source, which kind
 /// it is and its name.
 struct DefaultRow {
@@ -875,7 +804,7 @@ fn default_mismatches(
     rows.iter()
         .filter_map(|row| {
             let source = format!("module test.{module_name}\n\n{prologue}\n\n{}\n", row.decl);
-            let module = compile_source_with_stdlib(&source);
+            let module = bootstrap_compile_source_with_stdlib(&source);
             let params = type_params_of(&module, row.kind, row.name);
             let default = params.first().and_then(|p| p.default.clone());
             (default.as_ref() != Some(expected)).then(|| {
@@ -988,7 +917,7 @@ structure def S {
     let d = take(a)
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(
         &module,
         &["no matching overload", "requires structure type"],
@@ -1020,7 +949,7 @@ structure def S {
     let d = unwrap(h)
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(&module, &["expects type Fit", "no matching overload"]);
     let h = member_cell_type(&module, "S", "h");
     assert_eq!(
@@ -1091,7 +1020,7 @@ structure def S {
     let failures: Vec<String> = cases
         .iter()
         .flat_map(|(label, source, member, expected)| {
-            let module = compile_source_with_stdlib(source);
+            let module = bootstrap_compile_source_with_stdlib(source);
             let mut problems = binding_problems(&module, &needles);
             let got = member_cell_type(&module, "S", member);
             if got != *expected {
@@ -1162,35 +1091,50 @@ fn generic_opt_default_rows() -> Vec<DefaultRow> {
     ]
 }
 
-/// A default naming a GENERIC local enum keeps the `StructureRef` fallback,
-/// whether or not the enum's own parameters have defaults. A bare `Type::Enum`
-/// would fill nothing and check no arity, so a declaration the direct spelling
-/// rejects would pass silently; filling the default at its use site is #5994's.
+/// A default naming a GENERIC local enum takes the bare-annotation rule, as
+/// `param a : Opt` does: with no defaults of its own it is the E_TYPE_ARG_ARITY
+/// error and lowers to `Type::Error`; fully defaulted it fills from its
+/// defaults. #6399 kept the `StructureRef` fallback here only because its
+/// shallow lowering could not apply that rule; the full lowering does (#5994).
 #[test]
-fn type_param_default_naming_generic_local_enum_keeps_structure_ref() {
-    let prologues = [
-        (
-            "type_param_default_generic_enum",
-            "enum Opt<U> { Some1 { v: U }, None1 }",
-        ),
-        (
-            "type_param_default_defaulted_generic_enum",
-            "enum Opt<U = Length> { Some1 { v: U }, None1 }",
-        ),
-    ];
-    let failures: Vec<String> = prologues
-        .iter()
-        .flat_map(|(module_name, prologue)| {
-            default_mismatches(
-                module_name,
-                prologue,
-                &generic_opt_default_rows(),
-                &Type::StructureRef("Opt".to_string()),
-            )
-            .into_iter()
-            .map(move |failure| format!("`{prologue}`: {failure}"))
-        })
-        .collect();
+fn type_param_default_naming_generic_local_enum_takes_the_bare_annotation_rule() {
+    let mut failures = default_mismatches(
+        "type_param_default_generic_enum",
+        "enum Opt<U> { Some1 { v: U }, None1 }",
+        &generic_opt_default_rows(),
+        &Type::Error,
+    );
+    failures.extend(default_mismatches(
+        "type_param_default_defaulted_generic_enum",
+        "enum Opt<U = Length> { Some1 { v: U }, None1 }",
+        &generic_opt_default_rows(),
+        &Type::Applied {
+            name: "Opt".into(),
+            args: vec![Type::length()],
+        },
+    ));
+    for row in generic_opt_default_rows() {
+        let source = format!(
+            "module test.type_param_default_generic_enum_arity\n\n\
+             enum Opt<U> {{ Some1 {{ v: U }}, None1 }}\n\n{}\n",
+            row.decl
+        );
+        let module = bootstrap_compile_source_with_stdlib(&source);
+        if !errors_only(&module)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::TypeArgArity))
+        {
+            failures.push(format!(
+                "{:?} `{}`: expected an E_TYPE_ARG_ARITY Error; got {:?}",
+                row.kind,
+                row.name,
+                errors_only(&module)
+                    .iter()
+                    .map(|d| &d.message)
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1208,7 +1152,7 @@ fn alias_default_naming_generic_local_enum_is_rejected_like_the_direct_spelling(
                 "module test.generic_enum_default_rejected\n\n{PROLOGUE}\n\n\
                  structure def S {{\n    param a : {annotation} = Some1 {{ v: 1mm }}\n}}\n"
             );
-            let module = compile_source_with_stdlib(&source);
+            let module = bootstrap_compile_source_with_stdlib(&source);
             errors_only(&module).is_empty().then(|| {
                 format!(
                     "`param a : {annotation}` ({label}) must draw an Error; got diagnostics {:?}",
@@ -1236,7 +1180,7 @@ structure def D {
     param p : Pair = P { a: 1mm, b: 2mm }
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(&module, &[]);
     let p = member_cell_type(&module, "D", "p");
     assert_eq!(
@@ -1335,13 +1279,12 @@ structure def Foo<T = Fit> {
     );
 }
 
-/// Guard: an imported GENERIC enum enters the generic set beside the shadow
-/// set, so `<T = Opt>` keeps the `StructureRef` fallback, as the local mirror
-/// `type_param_default_naming_generic_local_enum_keeps_structure_ref` does. It
-/// fails against a generic set drawn from the local enums alone, which would
-/// lower this default to the arity-free bare `Type::Enum` (#6399).
+/// Guard: an imported GENERIC enum named bare in a default is the bare-generic
+/// arity error, as `param x : Opt` is, never the arity-free bare `Type::Enum`
+/// (#6399). The shadow-set intent holds; the lowering now goes through the
+/// resolver's enum fallback (#5994).
 #[test]
-fn type_param_default_naming_an_imported_generic_enum_keeps_structure_ref() {
+fn type_param_default_naming_an_imported_generic_enum_is_the_bare_generic_enum_arity_error() {
     const PARTS_OPT: (&str, &str) = (
         "parts",
         "module parts\n\npub enum Opt<U> { S { v: U }, N }\n",
@@ -1355,11 +1298,22 @@ structure def Foo<T = Opt> {
 }
 "#;
     let program = compile_entry_importing(&[PARTS_OPT], MAIN);
-    let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
+    let entry = program.entry();
+    let params = type_params_of(entry, DeclKind::Structure, "Foo");
     assert_eq!(
         params[0].default,
-        Some(Type::StructureRef("Opt".to_string())),
-        "`<T = Opt>` naming an imported generic enum must keep the structure-ref fallback"
+        Some(Type::Error),
+        "`<T = Opt>` naming an imported generic enum with no defaults is the arity error"
+    );
+    assert!(
+        errors_only(entry)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::TypeArgArity)),
+        "the bare generic enum draws E_TYPE_ARG_ARITY, as `param x : Opt` does: {:?}",
+        errors_only(entry)
+            .iter()
+            .map(|d| &d.message)
+            .collect::<Vec<_>>()
     );
 }
 
@@ -1467,12 +1421,13 @@ structure def Consumer {
     );
 }
 
-/// Guard, conservation (`docs/prds/v0_6/enum-shadow-coherence.md` §5 C3):
+/// Conservation (`docs/prds/v0_6/enum-shadow-coherence.md` §5 C3):
 /// std.ports.mechanical's `enum ThreadSystem` has no same-named template
-/// anywhere. A fold that admits std enums would put it in the shadow set and
-/// lower this default to `Type::Enum`.
+/// anywhere, so `<T = ThreadSystem>` names that enum, as `param t: ThreadSystem`
+/// does. The shadow-set intent holds; the lowering now goes through the
+/// resolver's enum fallback (#5994).
 #[test]
-fn type_param_default_naming_a_std_enum_stays_structure_ref() {
+fn type_param_default_naming_a_std_enum_lowers_to_the_std_enum() {
     const MAIN: &str = r#"module main
 
 import std.ports.mechanical
@@ -1485,7 +1440,7 @@ structure def Foo<T = ThreadSystem> {
     let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
     assert_eq!(
         params[0].default,
-        Some(Type::StructureRef("ThreadSystem".to_string())),
-        "`<T = ThreadSystem>` naming a std enum must stay a structure ref"
+        Some(Type::Enum("ThreadSystem".to_string())),
+        "`<T = ThreadSystem>` naming a std enum lowers to that enum"
     );
 }

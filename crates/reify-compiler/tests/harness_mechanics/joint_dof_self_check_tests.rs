@@ -28,7 +28,7 @@
 //! after — a clean joint never draws a mismatch.)
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// The error-severity `JointDofMismatch` diagnostics emitted while compiling
 /// `module` — the β joint-DOF self-check signal (mirrors δ's `relate_errors`).
@@ -50,7 +50,7 @@ fn joint_dof_errors(module: &reify_compiler::CompiledModule) -> Vec<&Diagnostic>
 /// `JointDofMismatch`. Holds both before and after step-12.
 #[test]
 fn b1_revolute_concentric_plus_on_is_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint revolute(a: Axis, b: Axis, p: Point3<Length>, stop: Plane) \
          with angle: Angle = { concentric(a, b)  on(p, stop) }",
     );
@@ -68,7 +68,7 @@ fn b1_revolute_concentric_plus_on_is_clean() {
 /// after step-12.
 #[test]
 fn b4_cylindrical_record_is_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint cylindrical(a: Axis, b: Axis) \
          with { angle: Angle, travel: Length } = concentric(a, b)",
     );
@@ -91,7 +91,7 @@ fn b4_cylindrical_record_is_clean() {
 /// emitted and `errs.len() == 1` fails.
 #[test]
 fn b2_count_mismatch_concentric_only() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint bad(a: Axis, b: Axis) with angle: Angle = concentric(a, b)",
     );
     let errs = joint_dof_errors(&module);
@@ -120,7 +120,7 @@ fn b2_count_mismatch_concentric_only() {
 /// RED: the no-op Joint arm emits nothing, so `errs.len() == 1` fails.
 #[test]
 fn b3_kind_mismatch_travel_vs_rotational_residual() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint kindbad(a: Axis, b: Axis, p: Point3<Length>, stop: Plane) \
          with travel: Length = { concentric(a, b)  on(p, stop) }",
     );
@@ -159,7 +159,7 @@ fn ci_example_compiles_clean() {
     let path = reify_test_support::examples_corpus::examples_dir().join("joint_dof_self_check.ri");
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read CI example `{}`: {e}", path.display()));
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<&Diagnostic> = module
         .diagnostics
@@ -203,7 +203,7 @@ fn range_dim_errors(module: &reify_compiler::CompiledModule) -> Vec<&Diagnostic>
 /// RED: β does not yet validate the range, so the mismatch emits nothing.
 #[test]
 fn range_dimension_mismatch_angle_dof_length_range() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint r(a: Axis, b: Axis, p: Point3<Length>, stop: Plane) \
          with angle: Angle in 0mm..10mm = { concentric(a, b)  on(p, stop) }",
     );
@@ -228,7 +228,7 @@ fn range_dimension_mismatch_angle_dof_length_range() {
 /// Holds both before and after step-16 (this is B1 with an explicit range).
 #[test]
 fn range_dimension_match_angle_dof_angle_range_is_clean() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint r(a: Axis, b: Axis, p: Point3<Length>, stop: Plane) \
          with angle: Angle in 0deg..120deg = { concentric(a, b)  on(p, stop) }",
     );
@@ -279,7 +279,7 @@ fn type_error_dof_draws_no_mismatch_and_no_second_diagnostic() {
         "joint j(a: Axis, b: Axis) with angle: Blorp = concentric(a, b)",
         "joint j(a: Axis, b: Axis) with { angle: Angle, x: Blorp } = concentric(a, b)",
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         assert!(
             joint_dof_errors(&module).is_empty() && arg_type_errors(&module).is_empty(),
             "a Type::Error DOF must draw no E_JOINT_DOF_MISMATCH and no E_ARG_TYPE_MISMATCH \
@@ -288,7 +288,7 @@ fn type_error_dof_draws_no_mismatch_and_no_second_diagnostic() {
         );
 
         let companion_source = source.replace("Blorp", "Angle");
-        let companion = compile_source_with_stdlib(&companion_source);
+        let companion = bootstrap_compile_source_with_stdlib(&companion_source);
         assert_eq!(
             joint_dof_errors(&companion).len(),
             1,
@@ -308,7 +308,7 @@ fn type_error_dof_draws_no_mismatch_and_no_second_diagnostic() {
 #[test]
 fn unclassifiable_dof_type_is_surfaced_per_field_and_suppresses_the_verdict() {
     let module =
-        compile_source_with_stdlib("joint j(a: Axis, b: Axis) with foo: Axis = concentric(a, b)");
+        bootstrap_compile_source_with_stdlib("joint j(a: Axis, b: Axis) with foo: Axis = concentric(a, b)");
     assert_eq!(
         arg_type_errors(&module).len(),
         1,
@@ -353,7 +353,7 @@ fn unclassifiable_dof_type_is_surfaced_per_field_and_suppresses_the_verdict() {
 /// NOT. The companion drops the `tangent` member and must draw the verdict.
 #[test]
 fn body_with_undecidable_kind_split_suppresses_spurious_mismatch() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "joint j(a: Axis, b: Axis) with angle: Angle = \
          { concentric(a, b)  tangent(a, b, 5mm, 6mm) }",
     );
@@ -368,7 +368,7 @@ fn body_with_undecidable_kind_split_suppresses_spurious_mismatch() {
          count/kind verdict (gradualism), drawing zero Error diagnostics: {errors:#?}",
     );
 
-    let control = compile_source_with_stdlib(
+    let control = bootstrap_compile_source_with_stdlib(
         "joint j(a: Axis, b: Axis) with angle: Angle = concentric(a, b)",
     );
     assert_eq!(

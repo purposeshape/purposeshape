@@ -2,7 +2,7 @@
 //!
 //! Verifies that:
 //!   (step-1/step-2) `CompiledFunction.type_params` is correctly lowered from
-//!     `fn_def.type_params` via `convert_type_params`, and is empty for non-generic fns.
+//!     `fn_def.type_params` via `lower_type_params`, and is empty for non-generic fns.
 //!   (step-3/step-4) Bare type-param names (`T`) resolve to `Type::TypeParam("T")` in
 //!     fn parameter and return-type positions.
 //!   (step-5/step-6) Type-param names resolve inside parameterised builtin types
@@ -11,12 +11,12 @@
 //!     `DiagnosticCode::FnUnknownTypeParam`; a non-generic fn's unknown type still emits
 //!     `DiagnosticCode::UnresolvedType` (INV-6 regression pin).
 //!
-//! All tests use `compile_source` (no stdlib) and minimal bodies (`{ value }`, `{ x }`)
+//! All tests use `bootstrap_compile_source` (no stdlib) and minimal bodies (`{ value }`, `{ x }`)
 //! that reference a param. `compile_function` does NOT type-check the body against the
 //! declared return type, so trivial bodies produce no diagnostics and need no stdlib symbol.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ────────────────────────────────────────────────────────────────────────────
 // Step-1 / Step-2: CompiledFunction.type_params lowering
@@ -33,7 +33,7 @@ fn generic_fn_lowers_type_params_and_nongeneric_is_empty() {
         fn constant_field<D, C>(value: C) -> Field<D, C> { value }
         fn plain(x: Real) -> Real { x }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // constant_field must be present (compile_function returns Some even with
     // unresolved signature types, falling back to Type::dimensionless_scalar()).
@@ -97,7 +97,7 @@ fn generic_fn_lowers_type_params_and_nongeneric_is_empty() {
 #[test]
 fn bare_type_param_resolves_in_param_and_return() {
     let source = r#"fn id<T>(x: T) -> T { x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -145,7 +145,7 @@ fn type_param_resolves_inside_parameterized_builtin() {
         fn constant_field<D, C>(value: C) -> Field<D, C> { value }
         fn single<T>(x: T) -> List<T> { x }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -209,7 +209,7 @@ fn type_param_resolves_inside_parameterized_builtin() {
 fn generic_fn_undeclared_signature_param_emits_fn_unknown_type_param() {
     // `U` is not declared in `<T>` — an undeclared type-param name.
     let source = r#"fn f<T>(x: U) -> T { x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let fn_unknown_diag = module
         .diagnostics
@@ -246,7 +246,7 @@ fn generic_fn_undeclared_signature_param_emits_fn_unknown_type_param() {
 #[test]
 fn nongeneric_unknown_type_keeps_unresolved_type() {
     let source = r#"fn g(x: NoSuchType) -> Real { x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved_diag = module
         .diagnostics
@@ -301,7 +301,7 @@ fn dim_kinded_param_scalar_q_resolves_to_scalar_param() {
         fn g<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> { x }
         fn area(w: Scalar<Length>) -> Scalar<Length> { w }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (i) Zero Error-severity diagnostics
     let errors: Vec<_> = module
@@ -388,7 +388,7 @@ fn non_dim_kinded_param_in_scalar_slot_emits_dim_param_kind() {
     let source = r#"
         fn h<T>(x: Scalar<T>) -> Real { 1.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let dim_kind_errors: Vec<_> = module
         .diagnostics
@@ -436,7 +436,7 @@ fn dim_kinded_param_used_as_ordinary_type_emits_dim_param_kind() {
     let source = r#"
         fn k<Q: Dimension>(x: Q) -> Real { 1.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let dim_kind_errors: Vec<_> = module
         .diagnostics
@@ -483,7 +483,7 @@ fn dim_kinded_vector3_and_point3_resolve_to_scalar_param_slot() {
         fn gv<Q: Dimension>(v: Vector3<Q>) -> Vector3<Q> { v }
         fn gp<Q: Dimension>(p: Point3<Q>) -> Point3<Q> { p }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // ── gv: Vector3<Q> ───────────────────────────────────────────────────────
 
@@ -578,7 +578,7 @@ fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
              fn f<L: Dimension>(v: A<L>) -> A<L> {{ v }}\n\
              fn g<L: Dimension>(v: {ctor}<L>) -> {ctor}<L> {{ v }}\n"
         );
-        let module = compile_source(&source);
+        let module = bootstrap_compile_source(&source);
         let errors = error_codes_and_messages(&module);
         assert!(
             errors.is_empty(),
@@ -600,7 +600,7 @@ fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
     let nested = "type A<Q> = Vector3<Q>\n\
                   type W<P> = A<P>\n\
                   fn f<L: Dimension>(v: W<L>) -> W<L> { v }\n";
-    let module = compile_source(nested);
+    let module = bootstrap_compile_source(nested);
     let errors = error_codes_and_messages(&module);
     assert!(
         errors.is_empty(),
@@ -620,7 +620,7 @@ fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
                           fn f<L: Dimension>(v: W<L>) -> W<L> { v }\n\
                           fn g(v: W<Length>) -> W<Length> { v }\n\
                           fn h(v: Vector3<Length>) -> Vector3<Length> { v }\n";
-    let module = compile_source(through_scalar);
+    let module = bootstrap_compile_source(through_scalar);
     let errors = error_codes_and_messages(&module);
     assert!(
         errors.is_empty(),
@@ -640,8 +640,8 @@ fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
 fn non_dim_kinded_param_through_generic_alias_emits_dim_param_kind() {
     let alias_source = "type A<Q> = Vector3<Q>\nfn f<T>(v: A<T>) -> Real { 1.0 }\n";
     let direct_source = "fn f<T>(v: Vector3<T>) -> Real { 1.0 }\n";
-    let alias_module = compile_source(alias_source);
-    let direct_module = compile_source(direct_source);
+    let alias_module = bootstrap_compile_source(alias_source);
+    let direct_module = bootstrap_compile_source(direct_source);
 
     let alias_errors = error_codes_and_messages(&alias_module);
     let direct_errors = error_codes_and_messages(&direct_module);
@@ -684,7 +684,7 @@ fn non_dim_kinded_param_through_generic_alias_emits_dim_param_kind() {
 #[test]
 fn generic_alias_body_does_not_capture_a_use_site_dim_param() {
     let source = "type A<Q> = Vector3<L>\nfn f<L: Dimension>(v: A<Real>) -> Real { 1.0 }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_codes_and_messages(&module);
     assert!(
         !errors.is_empty(),

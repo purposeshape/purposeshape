@@ -6,7 +6,7 @@
 
 use reify_compiler::find_template;
 use reify_core::Severity;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 // ─── step-1: direct self-reference ───
 
@@ -20,7 +20,7 @@ fn direct_self_reference_tagged_recursive() {
             sub x = A(n: n - 1) where n > 0
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let a_template = find_template(&compiled.templates, "A").expect("should have template A");
 
@@ -59,7 +59,7 @@ fn mutual_recursion_both_tagged() {
             sub a = A(n: n - 1) where n > 0
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let a_template = find_template(&compiled.templates, "A").expect("should have template A");
     let b_template = find_template(&compiled.templates, "B").expect("should have template B");
@@ -94,7 +94,7 @@ fn indirect_cycle_three_structures_all_tagged() {
             sub a = A(n: n - 1) where n > 0
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let a_template = find_template(&compiled.templates, "A").expect("should have template A");
     let b_template = find_template(&compiled.templates, "B").expect("should have template B");
@@ -142,7 +142,7 @@ fn non_recursive_dag_no_false_positives() {
         structure D { param y : Length = 2mm }
         structure C { sub d = D() }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     for template in &compiled.templates {
         assert!(
@@ -183,7 +183,7 @@ fn mixed_recursive_and_non_recursive_only_cycle_tagged() {
         structure D { param z : Length = 1mm }
         structure C { sub d = D() }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let a_template = find_template(&compiled.templates, "A").expect("template A");
     let b_template = find_template(&compiled.templates, "B").expect("template B");
@@ -271,7 +271,7 @@ fn multiple_subs_one_cycle_correct_tagging() {
             sub c = C()
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let a_template = find_template(&compiled.templates, "A").expect("template A");
     let b_template = find_template(&compiled.templates, "B").expect("template B");
@@ -324,7 +324,7 @@ fn multi_path_convergence_all_cycle_participants_tagged() {
             sub a = A(n: n - 1) where n > 0
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let a_template = find_template(&compiled.templates, "A").expect("template A");
     let b_template = find_template(&compiled.templates, "B").expect("template B");
@@ -375,7 +375,7 @@ fn no_subs_not_recursive() {
             param height : Length = 5mm
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let leaf_template =
         find_template(&compiled.templates, "Leaf").expect("should have template Leaf");
@@ -422,7 +422,7 @@ fn pointer_into_cycle_not_tagged_recursive() {
             sub a = A()
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let a_template = find_template(&compiled.templates, "A").expect("template A");
     let b_template = find_template(&compiled.templates, "B").expect("template B");

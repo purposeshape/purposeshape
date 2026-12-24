@@ -29,7 +29,6 @@ test_verify_plan_cases.sh 254
 test_warm_lane_gc.sh 244
 test_run_all_ambient_isolation.sh 217
 test_seed_warm_lane.sh 212
-test_run_all.sh 207
 test_affected_crates_lib.sh 205
 test_with_jcodemunch_serve.sh 170
 # Not in that window (task 11181 pooled it after): one local run's wall at load ~185-210, until re-measured.
@@ -56,6 +55,12 @@ test_run_gui_scripts.sh 80
 test_agent_cargo_shim.sh 79
 test_verify_pipeline_guard.sh 79
 test_lib_task_citation.sh 71
+# Not in that window (task 8696 split it out of test_run_all.sh): test_run_all.sh's
+# window median 207 shared out by the six split suites' standalone walls at load
+# ~125-230 (pool 373 of a 1089 sum, so 373 * 207 / 1089), until re-measured. The
+# other five scale under 60 and have no row: test_run_all.sh 41, subset 38,
+# markers 27, host_infra 21, flaky 9.
+test_run_all_pool.sh 71
 test_verify_background_sweep_ledger.sh 61
 test_cited_test_paths_resolve.sh 60
 test_tree_sitter_abi_pin.sh 60

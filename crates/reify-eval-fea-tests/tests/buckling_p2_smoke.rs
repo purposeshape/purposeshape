@@ -41,7 +41,7 @@ use std::f64::consts::PI;
 
 use reify_core::{DimensionVector, Severity};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Load the P2 buckling column fixture.
 fn buckling_p2_source() -> &'static str {
@@ -62,7 +62,7 @@ fn buckling_p2_source() -> &'static str {
 #[test]
 fn e2e_buckling_p2_critical_load_within_five_percent() {
     let source = buckling_p2_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

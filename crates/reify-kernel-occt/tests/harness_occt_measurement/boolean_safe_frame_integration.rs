@@ -1,6 +1,7 @@
 //! Booleans of semi-infinite prisms whose direction has a negative component (#9654).
 //!
-//! OCCT 7.8.1's `BndLib::Add(gp_Lin)` bounds a semi-infinite line as if its direction
+//! OCCT 7.8.1's (measured; this module re-validated on 7.9.3 by #8269)
+//! `BndLib::Add(gp_Lin)` bounds a semi-infinite line as if its direction
 //! had no negative component, so a `-Z` prism's seam edges get a bounding box on the
 //! wrong side of their base and the boolean silently prunes real interferences:
 //! a clip returned 0 volume and a bore removed nothing. Every expected value here is

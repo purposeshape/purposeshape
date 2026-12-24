@@ -9,7 +9,7 @@
 //!     types as a Matrix.
 
 use reify_core::{DimensionVector, Type};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 fn matrix_2x2_curvature() -> Type {
     Type::Matrix {
@@ -44,7 +44,7 @@ structure def CurvatureTypingCheck {
 
 #[test]
 fn curvature_arg_aware_typing_compiles_without_errors() {
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -54,7 +54,7 @@ fn curvature_arg_aware_typing_compiles_without_errors() {
 
 #[test]
 fn curvature_inline_surface_arg_types_as_matrix_2x2_curvature() {
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_eq!(
         value_cell_type(&compiled, "k_surf"),
         &matrix_2x2_curvature(),
@@ -72,7 +72,7 @@ structure def CurvatureTypingByArea {
 
 #[test]
 fn curvature_faces_by_area_arg_types_as_matrix_2x2_curvature() {
-    let compiled = compile_source_with_stdlib(SOURCE_FACES_BY_AREA);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_FACES_BY_AREA);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -87,7 +87,7 @@ fn curvature_faces_by_area_arg_types_as_matrix_2x2_curvature() {
 
 #[test]
 fn curvature_inline_curve_arg_types_as_scalar_curvature() {
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_eq!(
         value_cell_type(&compiled, "k_curve"),
         &Type::Scalar {
@@ -107,7 +107,7 @@ fn s8_rho_fixture_types_curvature_over_indexed_extremal_face_as_matrix() {
         .join("tests/prd-gate/fixtures/s8_curvature_face_selector_by_type.ri");
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -134,7 +134,7 @@ structure def CurvatureTypingLetBoundSelector {
 /// its type, not in a call name.
 #[test]
 fn curvature_over_indexed_let_bound_face_selector_types_as_matrix() {
-    let compiled = compile_source_with_stdlib(SOURCE_LET_BOUND_SELECTOR);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_LET_BOUND_SELECTOR);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),

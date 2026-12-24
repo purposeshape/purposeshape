@@ -23,7 +23,7 @@ use reify_core::{RealizationNodeId, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::Value;
-use reify_test_support::{compile_source, MockGeometryKernel};
+use reify_test_support::{bootstrap_compile_source, MockGeometryKernel};
 
 /// step-3 (RED until step-4): `set_demand_selective` populates the PRODUCTION
 /// demand registry from a single visible realization root.
@@ -35,7 +35,7 @@ use reify_test_support::{compile_source, MockGeometryKernel};
 #[test]
 fn set_demand_selective_populates_production_demand_from_one_visible_realization() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
@@ -132,7 +132,7 @@ fn set_demand_selective_populates_production_demand_from_one_visible_realization
 #[test]
 fn cold_check_overrides_selective_demand_to_full_scope() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),

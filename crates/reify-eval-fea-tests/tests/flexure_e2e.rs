@@ -14,7 +14,7 @@
 use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::Value;
 use reify_test_support::{
-    compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_compile_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// The cantilever worked-example source (L=20mm, b=5mm, h=0.5mm, Steel_AISI_1045 E=205GPa).
@@ -75,7 +75,7 @@ fn radial_stiffness_si(flexure: &Value) -> f64 {
 
 #[test]
 fn cantilever_beam_prb_runs_end_to_end() {
-    let compiled = parse_and_compile_with_stdlib(cantilever_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(cantilever_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -134,7 +134,7 @@ fn cantilever_beam_prb_runs_end_to_end() {
 /// - parasitic_error < L/1000
 #[test]
 fn parallelogram_stage_runs_end_to_end() {
-    let compiled = parse_and_compile_with_stdlib(parallelogram_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(parallelogram_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -223,7 +223,7 @@ fn parallelogram_stage_runs_end_to_end() {
 fn notch_hinge_circular_prb_runs_end_to_end() {
     use std::f64::consts::PI;
 
-    let compiled = parse_and_compile_with_stdlib(notch_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(notch_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -280,7 +280,7 @@ fn notch_hinge_circular_prb_runs_end_to_end() {
 /// - parasitic_error < L/100000 (mirror-cancellation, 4+ orders better than single)
 #[test]
 fn double_parallelogram_runs_end_to_end() {
-    let compiled = parse_and_compile_with_stdlib(double_parallelogram_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(double_parallelogram_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -393,7 +393,7 @@ fn double_parallelogram_runs_end_to_end() {
 /// `eval_result.diagnostics`.
 #[test]
 fn yield_warning_surfaces_flexure_diagnostics_end_to_end() {
-    let compiled = parse_and_compile_with_stdlib(yield_warning_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(yield_warning_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -505,7 +505,7 @@ structure def ComplianceAccessorProbe {
 /// the accessor body from `FlexureCompliance()` to `__flexure_compliance_get(joint)`.
 #[test]
 fn flexure_compliance_accessor_returns_populated_record() {
-    let compiled = parse_and_compile_with_stdlib(compliance_accessor_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(compliance_accessor_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -582,7 +582,7 @@ fn flexure_compliance_accessor_returns_populated_record() {
 /// endpoint — max_stress == yield by construction — so the inclusive `>=` form
 /// reports at_yield=true for these safe examples, tripping (b).
 fn assert_example_safe_populated(source: &str, struct_name: &str, cell_name: &str) {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -660,7 +660,7 @@ structure def MultiFlexureSession {
 /// `W_FlexureYielding` — tripping the "no yielding for safe geometry" assertion.
 #[test]
 fn multi_ctor_session_surfaces_exactly_one_fatigue_info() {
-    let compiled = parse_and_compile_with_stdlib(multi_ctor_session_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(multi_ctor_session_source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -765,9 +765,9 @@ fn flexures_example_corpus_compiles_and_evals_green() {
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
 
-        // (a) Compile-clean. Uses compile_source_with_stdlib (not
-        // parse_and_compile_with_stdlib) so the panic message names the file.
-        let compiled = compile_source_with_stdlib(&source);
+        // (a) Compile-clean. Uses bootstrap_compile_source_with_stdlib (not
+        // bootstrap_parse_and_compile_with_stdlib) so the panic message names the file.
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
         let compile_errors: Vec<_> = compiled
             .diagnostics
             .iter()
@@ -834,7 +834,7 @@ structure def FabricatedFlexureJoint {
 "#;
 
     // (i) Fabrication is deliberately statically LEGAL — it must compile clean.
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -888,7 +888,7 @@ mod dimension_checked_readers {
         Acceptance, ArgSpec, accept_arg, dimensionless_spec, length_spec, pressure_spec,
     };
     use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value};
-    use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+    use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
     use super::map_get;
 
@@ -1103,7 +1103,7 @@ structure def SteelYieldFloors {
 "#;
 
     fn eval_cells(source: &str) -> reify_eval::EvalResult {
-        let compiled = parse_and_compile_with_stdlib(source);
+        let compiled = bootstrap_parse_and_compile_with_stdlib(source);
         make_simple_engine().eval(&compiled)
     }
 

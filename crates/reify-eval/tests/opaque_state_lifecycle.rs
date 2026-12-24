@@ -16,7 +16,7 @@ use reify_eval::cache::{CachedResult, NodeCache, NodeId};
 use reify_eval::deps::DependencyTrace;
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{DeterminacyState, Freshness, OpaqueState, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Counter trampoline (ζ §8): on each call, returns `Int(prior_count)` and
 /// donates `OpaqueState::new(prior_count + 1, 4)` so the next call sees
@@ -246,7 +246,7 @@ fn remove_and_reinsert_via_edit_source_preserves_counter() {
     let result_cell = ValueCellId::new("CounterFixture", "result");
 
     // ── eval(v1): first counter dispatch — observes prior=None, returns 0 ──
-    let v1 = parse_and_compile_with_stdlib(counter_source_with_call());
+    let v1 = bootstrap_parse_and_compile_with_stdlib(counter_source_with_call());
     let eval1 = engine.eval(&v1);
     assert_eq!(
         eval1.values.get(&result_cell),
@@ -283,7 +283,7 @@ fn remove_and_reinsert_via_edit_source_preserves_counter() {
     );
 
     // ── edit_source(v2): drops the @optimized call — ComputeNode is removed ──
-    let v2 = parse_and_compile_with_stdlib(counter_source_without_call());
+    let v2 = bootstrap_parse_and_compile_with_stdlib(counter_source_without_call());
     engine
         .edit_source(&v2)
         .expect("edit_source(v2) must succeed");
@@ -331,7 +331,7 @@ fn remove_and_reinsert_via_edit_source_preserves_counter() {
     // both `self.cache` and `self.warm_pool` across calls (it only reassigns
     // `eval_state.snapshot`), so the pool donation made by v2's edit_source
     // survives into v3's dispatch.
-    let v3 = parse_and_compile_with_stdlib(counter_source_with_call());
+    let v3 = bootstrap_parse_and_compile_with_stdlib(counter_source_with_call());
     let eval3 = engine.eval(&v3);
 
     // ComputeNode must be re-inserted and have the SAME id as v1 (path/index
@@ -404,7 +404,7 @@ fn remove_and_reinsert_via_edit_source_preserves_counter() {
 //
 // The plan (step-12) directed this test at `engine_edit.rs`'s unit-test
 // module, but the engine setup requires `make_simple_engine` +
-// `parse_and_compile_with_stdlib` from `reify-test-support`, and the lib's
+// `bootstrap_parse_and_compile_with_stdlib` from `reify-test-support`, and the lib's
 // dev-dep instance of `reify-eval` is not type-identical to `crate::*`
 // inside the lib (the test-instrumentation feature creates a distinct
 // compilation), so the test lives here in the integration-test crate where
@@ -465,7 +465,7 @@ fn edit_source_donates_old_compute_node_warm_state_to_warm_pool_with_cost() {
 
     // eval(v1): @optimized lowering creates a ComputeNode; the trampoline
     // donates warm state + cost 0.4 to the cache.
-    let v1 = parse_and_compile_with_stdlib(cost_marker_source_with_call());
+    let v1 = bootstrap_parse_and_compile_with_stdlib(cost_marker_source_with_call());
     let _eval1 = engine.eval(&v1);
 
     let c_id = engine
@@ -491,7 +491,7 @@ fn edit_source_donates_old_compute_node_warm_state_to_warm_pool_with_cost() {
 
     // edit_source(v2): drops the @optimized call → ComputeNode is removed,
     // step-(9b) donates the cache's warm state + cost to the pool.
-    let v2 = parse_and_compile_with_stdlib(cost_marker_source_without_call());
+    let v2 = bootstrap_parse_and_compile_with_stdlib(cost_marker_source_without_call());
     engine
         .edit_source(&v2)
         .expect("edit_source(v2) must succeed");

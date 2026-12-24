@@ -254,7 +254,7 @@ fn duplicate_param_name_panics_in_debug() {
 #[test]
 fn snapshot_from_compiled_module_propagates_auto_type_substitution_to_graph() {
     use reify_eval::snapshot::Snapshot;
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
     let example_path = reify_test_support::examples_corpus::examples_dir().join("bearing_auto_seal.ri");
 
@@ -266,7 +266,7 @@ fn snapshot_from_compiled_module_propagates_auto_type_substitution_to_graph() {
     // The resolved variant is a cheap clone with the substitution injected
     // (bypasses the still-absent `auto:` parser — field is populated here
     // the same way a future parser-lowering task would populate it).
-    let module_baseline = parse_and_compile_with_stdlib(&source);
+    let module_baseline = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut module_resolved = module_baseline.clone();
     module_resolved.auto_type_substitution =
         AutoTypeSubstitution::new(vec![("T".into(), "ORingSeal".into())]);
@@ -308,13 +308,13 @@ fn multi_param_resolution_outcome_substitution_drives_topology_fingerprint() {
     use reify_compiler::auto_type_param::{AutoTypeParam, resolve_auto_type_params};
     use reify_compiler::{CompiledTrait, TopologyTemplate};
     use reify_core::SourceSpan;
-    use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+    use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
     let example_path = reify_test_support::examples_corpus::examples_dir().join("bearing_auto_seal.ri");
 
     let source =
         std::fs::read_to_string(&example_path).expect("examples/bearing_auto_seal.ri should exist");
-    let module = parse_and_compile_with_stdlib(&source);
+    let module = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Build registries (mirrors auto_type_param_determinism_tests.rs::build_registries).
     let template_registry: HashMap<String, &TopologyTemplate> = module

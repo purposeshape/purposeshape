@@ -9,7 +9,7 @@ use reify_eval_instances::{CoreReport, Host, HostAnswer, MemberKinds, Settings};
 
 use crate::corpus_tree::{EntryId, Problem};
 use crate::scenario_builders::{compiled, in_entry, path};
-use crate::solving::{Solver, load};
+use crate::solving::{Solving, host_and_kinds, load};
 
 /// One problem per report of the core, each naming `entry`, the path and
 /// what the core found.
@@ -52,11 +52,12 @@ fn report_text(report: &CoreReport) -> String {
 const SOURCE: &str = "structure def A { param t : Length = 1mm  let u = t * 2 }\n";
 
 /// Each way the runner builds a core, by what builds it: every corpus
-/// flow's, by each solver an entry loads on, and every scenario test's.
-fn runners_hosts() -> [(&'static str, (Host, MemberKinds)); 3] {
+/// flow's and every solve scenario's, on the solve crate's kinds
+/// (`solving::solve_host`, which `host_and_kinds` builds on and is the one
+/// solve host of the runner), and every other scenario test's.
+fn runners_hosts() -> [(&'static str, (Host, MemberKinds)); 2] {
     [
-        ("Solver::TestSolver", Solver::TestSolver.host_and_kinds()),
-        ("Solver::SolveCrate", Solver::SolveCrate.host_and_kinds()),
+        ("solving::host_and_kinds", host_and_kinds()),
         ("Host::debugging", (Host::debugging(), MemberKinds::built())),
     ]
 }
@@ -70,7 +71,7 @@ fn asks_a_value(host: &mut Host, kinds: &MemberKinds, built_by: &str) {
         kinds,
         &[in_entry("A")],
         &Settings::default(),
-        None,
+        &Solving::default(),
     );
     let answer = host
         .answer(&loaded, &path("A.u"))

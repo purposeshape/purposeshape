@@ -17,7 +17,7 @@ use reify_eval::{Engine, SolverPosture};
 use reify_ir::{ResolutionProfile, Satisfaction};
 use reify_mcp::tools::language_chunks::get_chunk;
 use reify_test_support::{
-    cell_value, collect_errors, compile_source_with_stdlib, parse_and_compile_with_stdlib,
+    cell_value, collect_errors, bootstrap_compile_source_with_stdlib, bootstrap_parse_and_compile_with_stdlib,
 };
 
 use crate::chunk_io::chunk_label;
@@ -36,7 +36,7 @@ fn solving_engine() -> Engine {
 
 /// Why `fence` does not fully resolve on a solving engine, or `None` if it does.
 fn resolution_failures(fence: &str) -> Option<Vec<String>> {
-    let compiled = compile_source_with_stdlib(fence);
+    let compiled = bootstrap_compile_source_with_stdlib(fence);
     let compile_errors = collect_errors(&compiled.diagnostics);
     if !compile_errors.is_empty() {
         return Some(vec![format!("compile errors: {compile_errors:?}")]);
@@ -116,7 +116,7 @@ structure def Assembly {
 /// re-evaluated at the solved value.
 #[test]
 fn the_sub_instance_caveat_the_solving_chunk_documents_still_holds() {
-    let compiled = parse_and_compile_with_stdlib(SUB_INSTANCE_CAVEAT_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SUB_INSTANCE_CAVEAT_SOURCE);
     let result = solving_engine().eval(&compiled);
 
     let length = cell_value(&result, "Assembly.x", "length").as_f64();
@@ -173,7 +173,7 @@ fn shim_source(auto: &str, bounds: &str, objective: &str) -> String {
 
 /// Why `source` does not show `expected` on a solving engine, or `None` if it does.
 fn objective_outcome_mismatch(source: &str, expected: ObjectiveOutcome) -> Option<String> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let result = solving_engine().eval(&compiled);
     let thickness = cell_value(&result, OBJECTIVE_STRUCTURE, "thickness");
     let at_least = |severity: Severity| -> Vec<_> {

@@ -4,7 +4,7 @@
 //! Task 267: @test compiler support.
 
 use reify_compiler::find_template;
-use reify_test_support::{compile_source, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, errors_only, warnings_only};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -42,7 +42,7 @@ fn parse_first_constraint_def(source: &str) -> reify_ast::ConstraintDef {
 
 #[test]
 fn template_marked_is_test_when_test_annotation_present() {
-    let module = compile_source("@test structure S { param x : Real }");
+    let module = bootstrap_compile_source("@test structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -59,7 +59,7 @@ fn template_marked_is_test_when_test_annotation_present() {
 
 #[test]
 fn template_not_marked_is_test_when_no_annotation() {
-    let module = compile_source("structure S { param x : Real }");
+    let module = bootstrap_compile_source("structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -74,7 +74,7 @@ fn template_not_marked_is_test_when_no_annotation() {
 
 #[test]
 fn occurrence_marked_is_test_when_test_annotation_present() {
-    let module = compile_source("@test occurrence Heat { param temp : Real }");
+    let module = bootstrap_compile_source("@test occurrence Heat { param temp : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -117,7 +117,7 @@ fn constraint_def_is_test_returns_false_without_annotation() {
 
 #[test]
 fn unknown_annotation_on_constraint_def_emits_warning() {
-    let module = compile_source("@unknownfoo constraint def C { param x : Length\n x > 0 }");
+    let module = bootstrap_compile_source("@unknownfoo constraint def C { param x : Length\n x > 0 }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -140,7 +140,7 @@ fn unknown_annotation_on_constraint_def_emits_warning() {
 
 #[test]
 fn unknown_pragma_on_constraint_def_emits_warning() {
-    let module = compile_source("constraint def C { #unknownfoo\n param x : Length\n x > 0 }");
+    let module = bootstrap_compile_source("constraint def C { #unknownfoo\n param x : Length\n x > 0 }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -163,7 +163,7 @@ fn unknown_pragma_on_constraint_def_emits_warning() {
 
 #[test]
 fn test_annotation_on_constraint_def_emits_no_invalid_context_warning() {
-    let module = compile_source("@test constraint def C { param x : Length\n x > 0 }");
+    let module = bootstrap_compile_source("@test constraint def C { param x : Length\n x > 0 }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -185,7 +185,7 @@ fn test_annotation_on_constraint_def_emits_no_invalid_context_warning() {
 #[test]
 fn test_annotation_on_field_still_warns_invalid_context() {
     let module =
-        compile_source("@test field def f : Point3 -> Real { source = analytical { |p| 0.0 } }");
+        bootstrap_compile_source("@test field def f : Point3 -> Real { source = analytical { |p| 0.0 } }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -215,7 +215,7 @@ fn compiled_module_test_templates_returns_only_marked() {
         structure B { param y : Real }
         @test occurrence H { param z : Real }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -255,7 +255,7 @@ fn filter_helpers_return_iterators() {
         @test fn tested() -> Real { 1.0 }
         fn normal() -> Real { 2.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -300,7 +300,7 @@ fn compiled_module_test_constraint_defs_returns_only_marked() {
             y > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -320,7 +320,7 @@ fn compiled_module_test_constraint_defs_returns_only_marked() {
 
 #[test]
 fn multiple_annotations_with_test_marks_template() {
-    let module = compile_source(r#"@test @deprecated("old") structure S { param x : Real }"#);
+    let module = bootstrap_compile_source(r#"@test @deprecated("old") structure S { param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -374,7 +374,7 @@ fn topology_template_is_test_method_matches_annotation() {
         @test structure TestS { param x : Real }
         structure NormalS { param y : Real }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -402,7 +402,7 @@ fn compiled_function_is_test_returns_correct_values() {
         @test fn tested() -> Real { 1.0 }
         fn normal() -> Real { 2.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -438,7 +438,7 @@ fn compiled_module_function_filter_helpers() {
         @test fn tested() -> Real { 1.0 }
         fn normal() -> Real { 2.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -452,7 +452,7 @@ fn compiled_module_function_filter_helpers() {
     assert!(module.non_test_functions().any(|f| f.name == "normal"));
 
     // Edge case: module with no functions at all
-    let no_fns = compile_source("structure A { param x : Real }");
+    let no_fns = bootstrap_compile_source("structure A { param x : Real }");
     assert_eq!(no_fns.test_functions().count(), 0);
     assert_eq!(no_fns.non_test_functions().count(), 0);
 }

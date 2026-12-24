@@ -44,7 +44,10 @@
 //! - **Fixture D** — 5×5 indefinite diagonal pair (K = diag(−2, −0.5, 1, 3, 4),
 //!   B = I), spectrum = K's diagonal. n=5, so **dense path only**. A and C are
 //!   both positive-definite, and a positive-definite pencil cannot reach the
-//!   negative half of the contract at all; D exists for exactly that half.
+//!   negative half of the contract at all; D exists for exactly that half,
+//!   including C5's far side of zero from σ (#7508). Its negation,
+//!   **Fixture D mirrored**, puts the first mode on the positive side for a
+//!   negative σ.
 //! - **Fixture E** — 80-DOF 1D Laplacian again (K = tridiag(-1,2,-1)) but with
 //!   B = I **plus** symmetric corner entries at (0,79)/(79,0), so B's sparsity
 //!   pattern is NOT a subset of K's. n=80, so **Lanczos**, enforced the same way
@@ -144,15 +147,24 @@ fn fixture_c() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
 /// Fixture D: K = diag(−2, −0.5, 1, 3, 4), B = I (5×5). Dense path only.
 ///
 /// The INDEFINITE fixture. A and C are both strictly positive-definite pencils,
-/// so neither can reach the negative-λ half of the contract: the `sigma < λ < 0`
-/// disjunct of the C5 predicate, and C3's absolute-value order (which only
-/// differs from a signed order when both signs are present). B = I makes the
-/// pencil's eigenvalues exactly K's diagonal, so the arithmetic stays closed-form.
+/// so neither can reach the negative-λ half of the contract: a skipped mode on
+/// the negative side of zero, a first mode on the far side of zero from σ (C5,
+/// as amended by #7508), and C3's absolute-value order (which only differs from
+/// a signed order when both signs are present). B = I makes the pencil's
+/// eigenvalues exactly K's diagonal, so the arithmetic stays closed-form.
 ///
-/// Not hypothetical: `buckling_kernel` assembles a `neg_sigma` geometric
-/// stiffness for the reversed-load case, which is precisely an indefinite pencil.
+/// Not hypothetical: `buckling_kernel` assembles B = −K_g from the negated
+/// pre-stress (`neg_sigma`) for EVERY buckling solve, and that B is indefinite
+/// whenever the pre-stress mixes tension and compression, so the buckling
+/// spectrum has both signs.
 fn fixture_d() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    let diag = fixture_d_spectrum();
+    diagonal_pencil_with_identity_b(&fixture_d_spectrum())
+}
+
+/// K = diag(`diag`), B = I: a pencil whose spectrum is exactly `diag`.
+fn diagonal_pencil_with_identity_b(
+    diag: &[f64],
+) -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
     let n = diag.len();
     let k_trips: Vec<Triplet<usize, usize, f64>> = diag
         .iter()
@@ -169,6 +181,22 @@ fn fixture_d() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
 /// Fixture D's spectrum, in the diagonal's own order (NOT a contract order).
 fn fixture_d_spectrum() -> [f64; 5] {
     [-2.0, -0.5, 1.0, 3.0, 4.0]
+}
+
+/// Fixture D mirrored: K = diag(2, 0.5, −1, −3, −4), B = I (5×5). Dense path
+/// only.
+///
+/// Fixture D negated. Its first mode in |λ| order (+0.5) lies on the POSITIVE
+/// side of zero, so a NEGATIVE σ can leave it on the far side of zero — the
+/// direction Fixture D, whose first mode is −0.5, cannot show for σ < 0.
+fn fixture_d_mirrored() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
+    diagonal_pencil_with_identity_b(&fixture_d_mirrored_spectrum())
+}
+
+/// Fixture D mirrored's spectrum, in the diagonal's own order (NOT a contract
+/// order).
+fn fixture_d_mirrored_spectrum() -> [f64; 5] {
+    fixture_d_spectrum().map(|lam| -lam)
 }
 
 /// Fixture E: K = tridiag(-1,2,-1) (80×80), B = I **plus corner entries** at
@@ -341,8 +369,7 @@ fn assert_matches_closed_form(got: &[f64], expected: &[f64], tol: f64, ctx: &str
 ///
 /// Both implementations must also report `shift == 0.0` and
 /// `shift_skipped_modes == false` — and at σ=0 that `false` is **established**,
-/// not assumed: the open interval strictly between 0 and 0 is empty, so no
-/// eigenvalue can lie in it.
+/// not assumed: at σ=0 C2 selects by |λ|, so nothing nearer zero can be absent.
 #[test]
 fn sigma_zero_is_the_identity_on_both_implementations() {
     let opts_5 = EigenSolverOptions {
@@ -365,8 +392,8 @@ fn sigma_zero_is_the_identity_on_both_implementations() {
     assert_eq!(dense_a.shift, 0.0, "BT1 fixture A dense: shift must be 0.0");
     assert!(
         !dense_a.shift_skipped_modes,
-        "BT1 fixture A dense: at σ=0 nothing can be skipped — the interval strictly \
-         between 0 and 0 is empty",
+        "BT1 fixture A dense: at σ=0 nothing can be skipped — C2 selects by |λ|, so \
+         nothing nearer zero can be absent",
     );
 
     // Fixture C — both paths (n=80 > 64, so Lanczos genuinely runs).
@@ -408,8 +435,8 @@ fn sigma_zero_is_the_identity_on_both_implementations() {
         assert_eq!(res.shift, 0.0, "BT1 fixture C {label}: shift must be 0.0");
         assert!(
             !res.shift_skipped_modes,
-            "BT1 fixture C {label}: at σ=0 nothing can be skipped — the interval \
-             strictly between 0 and 0 is empty",
+            "BT1 fixture C {label}: at σ=0 nothing can be skipped — C2 selects by |λ|, \
+             so nothing nearer zero can be absent",
         );
     }
 
@@ -650,8 +677,9 @@ fn shift_at_an_eigenvalue_is_not_a_failure_on_the_dense_path() {
 // BT4 — provenance is honest in BOTH directions (C5)
 //
 // All three cases are on Fixture A, on the dense path, where the answer is
-// EXACT: `gevd_real` yields the whole spectrum, so "does an eigenvalue lie
-// strictly between 0 and σ and fail to come back?" is decidable, not estimated.
+// EXACT: `gevd_real` yields the whole spectrum, so "does an eigenvalue with |λ|
+// below every returned one exist?" (C5, as amended by #7508) is decidable, not
+// estimated.
 // ---------------------------------------------------------------------------
 
 /// **BT4(a).** σ below λ₁ ⟹ nothing was skipped, and `modes[0]` is still the
@@ -785,9 +813,10 @@ fn provenance_counts_absence_not_position() {
 // BT4(d)/(e) + C3 — the negative half of the contract, on Fixture D
 //
 // Fixtures A and C are strictly positive pencils, so between them they cannot
-// execute the `sigma < λ < 0` disjunct of the C5 predicate at all, and cannot
-// tell C3's absolute-value order apart from a signed one. Both claims are made
-// explicitly in the implementation's own rustdoc, so both are pinned here.
+// skip a mode on the negative side of zero, cannot leave the first mode on the
+// far side of zero from σ (C5, as amended by #7508), and cannot tell C3's
+// absolute-value order apart from a signed one. Fixture D and its mirror pin
+// all three here.
 // ---------------------------------------------------------------------------
 
 /// **C3 on an indefinite pencil.** Presentation order is ascending `|λ|`, which
@@ -837,10 +866,8 @@ fn order_is_by_absolute_value_not_signed_value() {
 /// −0.5 lie strictly between σ=−2.5 and 0, and −0.5 did NOT come back — so
 /// `shift_skipped_modes` must be `true`.
 ///
-/// This is the only case in the suite that executes the `sigma < λ < 0` half of
-/// the C5 predicate. Without it that branch is dead code under test, while the
-/// helper's rustdoc claims a negative shift on the reversed-load buckling side
-/// is handled by the same rule.
+/// The skipped mode here lies on the SAME side of zero as a negative σ;
+/// BT4(f)/(g) below cover a first mode on the far side.
 #[test]
 fn provenance_reports_skipped_on_the_negative_side_of_zero() {
     let (k, b) = fixture_d();
@@ -875,9 +902,8 @@ fn provenance_reports_skipped_on_the_negative_side_of_zero() {
 ///
 /// Fixture D, n_modes=2, σ=−0.25. Distances are
 /// {−0.5: 0.25, 1: 1.25, −2: 1.75, 3: 3.25, 4: 4.25}, so C2 selects {−0.5, 1},
-/// presented as `[−0.5, 1]`. The open interval (−0.25, 0) contains no eigenvalue
-/// at all — −0.5 is outside it, on the far side of σ — so nothing can have been
-/// skipped.
+/// presented as `[−0.5, 1]`. −0.5 is the first mode in |λ| order and it is
+/// returned, so nothing nearer zero can have been skipped.
 #[test]
 fn provenance_reports_nothing_skipped_for_a_negative_shift_above_lambda_one() {
     let (k, b) = fixture_d();
@@ -905,9 +931,82 @@ fn provenance_reports_nothing_skipped_for_a_negative_shift_above_lambda_one() {
     );
     assert!(
         !result.shift_skipped_modes,
-        "BT4(e): C5 violated — the open interval (−0.25, 0) contains no eigenvalue of \
-         {:?}, so nothing can have been skipped; got true",
+        "BT4(e): C5 violated — the first mode −0.5 of {:?} is returned, so nothing \
+         nearer zero can have been skipped; got true",
         fixture_d_spectrum(),
+    );
+}
+
+/// **BT4(f).** A POSITIVE σ whose window misses the first mode on the far
+/// (negative) side of zero ⟹ skipped.
+///
+/// Fixture D, n_modes=1, σ=0.9. Distances are
+/// {1: 0.1, −0.5: 1.4, 3: 2.1, −2: 2.9, 4: 3.1}, so C2 selects {1}. The first
+/// mode in C3's |λ| order is −0.5 (|λ| = 0.5 < 1), and it is absent. The open
+/// interval (0, 0.9) holds no eigenvalue at all, which is why the pre-#7508
+/// interval rule answered `false` here — the unconservative direction, since a
+/// first-mode helper would read 1 as the first mode. PRD §6 C5 amendment
+/// (#7508), counterexample 1.
+#[test]
+fn provenance_reports_a_far_side_first_mode_skipped_above_zero() {
+    let (k, b) = fixture_d();
+    let result = solve_eigen_dense(
+        &k,
+        &b,
+        EigenSolverOptions {
+            n_modes: 1,
+            tol: 1e-12,
+            max_iters: 1000,
+            sigma: 0.9,
+        },
+    );
+
+    assert_matches_closed_form(&result.eigenvalues, &[1.0], 1e-12, "BT4(f) at σ=0.9");
+    assert_eq!(
+        result.shift, 0.9,
+        "BT4(f): the σ used must be reported as 0.9"
+    );
+    assert!(
+        result.shift_skipped_modes,
+        "BT4(f): C5 violated — λ=−0.5 has |λ| = 0.5, smaller than every |λ| in the \
+         returned set {:?}, and is absent from it, so the first mode was skipped; got \
+         false, which means the predicate ignores the far side of zero from σ",
+        result.eigenvalues,
+    );
+}
+
+/// **BT4(g).** A NEGATIVE σ whose window misses the first mode on the far
+/// (positive) side of zero ⟹ skipped. BT4(f) mirrored.
+///
+/// Fixture D mirrored, n_modes=1, σ=−0.9. C2 selects {−1}. The first mode in
+/// C3's |λ| order is +0.5, and it is absent. The open interval (−0.9, 0) holds
+/// no eigenvalue, so a predicate that looks only between σ and zero answers
+/// `false`.
+#[test]
+fn provenance_reports_a_far_side_first_mode_skipped_below_zero() {
+    let (k, b) = fixture_d_mirrored();
+    let result = solve_eigen_dense(
+        &k,
+        &b,
+        EigenSolverOptions {
+            n_modes: 1,
+            tol: 1e-12,
+            max_iters: 1000,
+            sigma: -0.9,
+        },
+    );
+
+    assert_matches_closed_form(&result.eigenvalues, &[-1.0], 1e-12, "BT4(g) at σ=−0.9");
+    assert_eq!(
+        result.shift, -0.9,
+        "BT4(g): the σ used must be reported as −0.9"
+    );
+    assert!(
+        result.shift_skipped_modes,
+        "BT4(g): C5 violated — λ=+0.5 has |λ| = 0.5, smaller than every |λ| in the \
+         returned set {:?}, and is absent from it, so the first mode was skipped; got \
+         false, which means the predicate ignores the far side of zero from σ",
+        result.eigenvalues,
     );
 }
 
@@ -1088,14 +1187,16 @@ fn sigma_zero_factors_k_itself_not_k_minus_zero_b() {
     }
 
     // Provenance is part of the identity: σ=0 reports the σ it used and an
-    // ESTABLISHED `false` (the open interval strictly between 0 and 0 is empty).
+    // ESTABLISHED `false` (at σ=0 C2 selects by |λ|, so nothing nearer zero can
+    // be absent).
     assert_eq!(
         via_entry_point.shift, 0.0,
         "C1: a σ=0 solve must report shift == 0.0",
     );
     assert!(
         !via_entry_point.shift_skipped_modes,
-        "C1: at σ=0 nothing can be skipped — the interval strictly between 0 and 0 is empty",
+        "C1: at σ=0 nothing can be skipped — C2 selects by |λ|, so nothing nearer zero \
+         can be absent",
     );
 }
 
@@ -1220,9 +1321,10 @@ fn lanczos_selects_the_nearest_set_and_back_shifts_at_nonzero_sigma() {
 
 /// σ below λ₁ of fixture C: half the first eigenvalue.
 ///
-/// `K − σB` is still positive definite here, so the shifted Cholesky succeeds
-/// and its success ESTABLISHES `shift_skipped_modes == false` by Sylvester's law
-/// of inertia — the evidence C5 requires, rather than an assumption.
+/// `K − σB` is still positive definite here, so the shifted Cholesky succeeds,
+/// and so does the reflected-bound Cholesky at −λ₁; together they ESTABLISH
+/// `shift_skipped_modes == false` by Sylvester's law of inertia — the evidence
+/// C5 requires, rather than an assumption.
 fn sigma_below_lambda_1() -> f64 {
     0.5 * fixture_c_lambda(1)
 }
@@ -1266,7 +1368,8 @@ fn lanczos_provenance_distinguishes_below_and_above_lambda_one() {
         !below.shift_skipped_modes,
         "BT4(a) Lanczos: C5 violated — σ = {} lies below λ₁ = {}, so K − σB is positive \
          definite, its Cholesky succeeds, and by Sylvester's law of inertia no eigenvalue \
-         lies between 0 and σ. `false` is ESTABLISHED here, not assumed; got true",
+         lies between 0 and σ (nor, by the reflected-bound Cholesky, on the far side). \
+         `false` is ESTABLISHED here, not assumed; got true",
         sigma_below_lambda_1(),
         fixture_c_lambda(1),
     );
@@ -1317,17 +1420,19 @@ fn lanczos_provenance_distinguishes_below_and_above_lambda_one() {
 /// The two paths decide `shift_skipped_modes` by different means, and
 /// [`assert_implementations_agree`] compares the answers:
 ///
-/// - **Dense is ABSENCE-based.** It has the whole spectrum, so it asks "does
-///   some eigenvalue lie between 0 and σ *and not come back*?"
-/// - **Lanczos is POSITION-based.** It has no spectrum, only which
-///   factorization succeeded, so by Sylvester it asks "does some eigenvalue lie
-///   between 0 and σ?" — with no absence clause available to it.
+/// - **Dense is EXACT.** It has the whole spectrum, so it asks "does some
+///   eigenvalue have |λ| below the smallest returned |λ|?" (C5, as amended by
+///   #7508).
+/// - **Lanczos reads factorizations.** It has no spectrum, only which
+///   factorizations succeeded, so by Sylvester it asks "does the Cholesky of
+///   `K − σB` succeed (no eigenvalue between 0 and σ), and is the far side of
+///   zero covered (the returned minimum is there, or a reflected-bound Cholesky
+///   succeeds)?" — with no absence clause available for the first half.
 ///
-/// Cholesky SUCCESS implies nothing lies in the interval, which implies the
-/// absence-based answer is also `false`, so the two always coincide below λ₁.
-/// Cholesky FAILURE only implies something lies in the interval; that something
-/// may still have been RETURNED, and in that configuration dense says `false`
-/// while Lanczos says `true`. Lanczos OVER-reports, which is the conservative
+/// Both factorizations SUCCEEDING implies nothing nearer zero is absent, so the
+/// two always coincide below λ₁. Cholesky FAILURE at σ only implies something
+/// lies between 0 and σ; that something may still have been RETURNED, and in
+/// that configuration dense says `false` while Lanczos says `true`. Lanczos OVER-reports, which is the conservative
 /// direction C5 permits ("`false` only when established") — a fixture-design
 /// constraint on this test, **not a defect in either side, and not something to
 /// be "fixed" by weakening one of them.** `provenance_counts_absence_not_position`
@@ -1878,6 +1983,139 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
             unshifted.eigenvalues[0],
         );
     }
+}
+
+/// **BT4, indefinite pencil, far side of zero (#7508).** The Lanczos C5 answer
+/// must count an eigenvalue on the far side of zero from σ, and must agree with
+/// the dense path's exact answer.
+///
+/// `indefinite_b_pencil(136)` has eigenvalues of both signs; its smallest
+/// positive λ (≈ 6.46e-4) has smaller |λ| than its negative eigenvalue nearest
+/// zero (≈ −1.76e-2), both derived from the dense spectrum below. A σ between
+/// them leaves `K − σB` SPD, so Cholesky at σ succeeds whichever side σ is on.
+///
+/// - **(i)** σ = 0.95·λ_neg, n_modes = 1 → C2 returns {λ_neg}; λ_pos has smaller
+///   |λ| and is absent → `true`. This is the buckling-shaped counterexample to
+///   PRD §5.4's pre-amendment "Cholesky succeeds ⟹ `modes[0]` is the first
+///   mode" (PRD §6 C5 amendment, #7508).
+/// - **(ii)** same σ, n_modes = 2 → {λ_neg, λ_pos}; the first mode is present →
+///   `false`. The window already reaches across zero, so the reflected bound
+///   would sit ON λ_pos; this arm pins that Lanczos does not over-report there.
+///   It pins the OUTCOME only: with the far-side shortcut removed, the Cholesky
+///   of `K − λ_pos·B` is singular to rounding and was measured to succeed on this
+///   fixture, so this arm alone does not distinguish the shortcut from a lucky
+///   factorization. The shortcut itself is pinned by factorization count in
+///   `eigensolve_try_shift_invert.rs`.
+/// - **(iii)** σ = 0.5·λ_pos, n_modes = 1 → {λ_pos}; λ_neg is absent but has
+///   LARGER |λ| → `false`. This pins a reflected-bound check rather than an "any
+///   far-side eigenvalue is absent" rule.
+#[test]
+fn lanczos_provenance_counts_the_far_side_of_zero_on_an_indefinite_pencil() {
+    let (k, b) = indefinite_b_pencil(136);
+    let spectrum = solve_eigen_dense(&k, &b, non_identity_opts(k.nrows(), 0.0)).eigenvalues;
+    let lambda_pos = spectrum
+        .iter()
+        .copied()
+        .filter(|&lam| lam > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let lambda_neg = spectrum
+        .iter()
+        .copied()
+        .filter(|&lam| lam < 0.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        lambda_pos.is_finite() && lambda_neg.is_finite(),
+        "fixture premise: the indefinite pencil has eigenvalues of both signs; got \
+         λ_pos = {lambda_pos}, λ_neg = {lambda_neg}",
+    );
+    assert!(
+        lambda_pos < lambda_neg.abs(),
+        "fixture premise: the smallest positive λ = {lambda_pos:.6e} must have smaller |λ| \
+         than the negative λ nearest zero = {lambda_neg:.6e}",
+    );
+
+    for (sigma, n_modes, expected, arm) in [
+        (
+            0.95 * lambda_neg,
+            1,
+            true,
+            "(i) first mode on the far side, skipped",
+        ),
+        (
+            0.95 * lambda_neg,
+            2,
+            false,
+            "(ii) window reaches across zero",
+        ),
+        (
+            0.5 * lambda_pos,
+            1,
+            false,
+            "(iii) far-side mode absent but larger |λ|",
+        ),
+    ] {
+        let ctx = format!("BT4 indefinite {arm}, σ = {sigma:.6e}, n_modes = {n_modes}");
+        let dense = solve_eigen_dense(&k, &b, non_identity_opts(n_modes, sigma));
+        let lanczos = solve_eigen_shift_invert(&k, &b, non_identity_opts(n_modes, sigma));
+        assert!(
+            lanczos.n_converged > 0,
+            "{ctx}: must exercise Lanczos (n_converged > 0)",
+        );
+        assert_multiset_within_mixed_bound(&lanczos.eigenvalues, &dense.eigenvalues, sigma, &ctx);
+        assert_eq!(
+            dense.shift_skipped_modes, expected,
+            "{ctx}: dense C5 — returned {:?} against λ_pos = {lambda_pos:.6e}, \
+             λ_neg = {lambda_neg:.6e}",
+            dense.eigenvalues,
+        );
+        assert_eq!(
+            lanczos.shift_skipped_modes, expected,
+            "{ctx}: Lanczos C5 — returned {:?} against λ_pos = {lambda_pos:.6e}, \
+             λ_neg = {lambda_neg:.6e}",
+            lanczos.eigenvalues,
+        );
+    }
+}
+
+/// **BT4, indefinite pencil, C2 precondition (#7508).** The Lanczos `false`
+/// leans on C2 being COMPLETE for the returned set, since no factorization
+/// brackets the gap between σ and a same-side min-|λ| mode. So a NON-converged
+/// σ≠0 result must report `true` even where the first mode is present: the
+/// over-report C5 permits (PRD §6 C5 amendment, item 3).
+///
+/// One restart (`max_iters = 1`) starves the Krylov budget: at σ = 3e-4 with 30
+/// modes, 29 were measured to return. σ lies below the first mode, so both
+/// factorizations succeed and only `converged` separates `true` from `false`.
+#[test]
+fn a_non_converged_lanczos_result_does_not_establish_nothing_skipped() {
+    let (k, b) = indefinite_b_pencil(136);
+    let sigma = 3e-4;
+    let opts = EigenSolverOptions {
+        max_iters: 1,
+        ..non_identity_opts(30, sigma)
+    };
+    let dense = solve_eigen_dense(&k, &b, opts.clone());
+    let lanczos = solve_eigen_shift_invert(&k, &b, opts);
+    assert!(
+        !lanczos.converged && !lanczos.eigenvalues.is_empty(),
+        "fixture premise: one restart must leave a PARTIAL result; got {} of 30 modes, \
+         converged = {}",
+        lanczos.eigenvalues.len(),
+        lanczos.converged,
+    );
+    assert!(
+        !dense.shift_skipped_modes
+            && within_mixed_bound(lanczos.eigenvalues[0], dense.eigenvalues[0], sigma),
+        "fixture premise: σ = {sigma} is below the first mode, which the partial result \
+         still holds; dense first {:.15}, Lanczos first {:.15}",
+        dense.eigenvalues[0],
+        lanczos.eigenvalues[0],
+    );
+    assert!(
+        lanczos.shift_skipped_modes,
+        "a non-converged σ≠0 Lanczos result does not establish C2, so it must not report \
+         nothing skipped",
+    );
 }
 
 /// A shift below every mode makes `K − σB` SPD, and that arm needs NO factor of

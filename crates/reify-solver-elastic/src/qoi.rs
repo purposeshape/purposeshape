@@ -36,6 +36,7 @@ use faer::sparse::SparseRowMat;
 use crate::assembly::tet::tet_p1_centroid;
 use crate::boundary::dirichlet::DirichletBc;
 use crate::constitutive::IsotropicElastic;
+use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::interpolation::point_in_tet_p1;
 use crate::result::{element_stress_p1, tet_volume_p1};
 use crate::solver::{CgResult, CgSolverOptions, SolverMode, solve_cg};
@@ -191,6 +192,20 @@ impl fmt::Display for QoiError {
 }
 
 impl std::error::Error for QoiError {}
+
+/// What [`solve_dual_cg`] hands back: the dual CG iterate and the cap
+/// verdict on that run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DualSolution {
+    /// The dual CG iterate. It is the adjoint `z_h` when `cap` is `None`.
+    pub z_h: CgResult,
+    /// [`cg_cap_failure`]'s verdict on the run that produced `z_h`. When it
+    /// is `Some`, the iterate is still handed back:
+    /// docs/prds/v0_6/goal-oriented-error-estimation.md §5.3 and §5.7 make
+    /// dual non-convergence `W_QoiDualNotConverged` with the estimate still
+    /// reported, and leaf γ #7453 mints that warning from this field.
+    pub cap: Option<CgCapExhausted>,
+}
 
 /// A bounded linear functional of the displacement field, re-resolvable on
 /// any mesh.
@@ -720,12 +735,12 @@ impl QuantityOfInterest for LocalNormalStressQoi {
 /// arrives already row-eliminated, so those columns are already gone, and
 /// applying the correction a second time would corrupt `g`.
 ///
-/// # A non-converged dual is the caller's diagnostic
+/// # A capped dual is the caller's warning
 ///
-/// The returned [`CgResult`] carries `converged`; this function does not
-/// treat `false` as an error. The estimate built from a partially-converged
-/// `z_h` is still worth reporting alongside a warning — refusing to report
-/// one would turn a quality signal into a hard failure.
+/// A dual solve that exhausts `opts.max_iter` without reaching
+/// `opts.tolerance` still comes back `Ok`, with the capped iterate in
+/// [`DualSolution::z_h`] and [`cg_cap_failure`]'s verdict in
+/// [`DualSolution::cap`], following PRD §5.3 and §5.7.
 ///
 /// # No warm start across meshes
 ///
@@ -756,6 +771,7 @@ impl QuantityOfInterest for LocalNormalStressQoi {
 /// solving with a zero `g` would return the zero field and report an error
 /// estimate of exactly zero — convergence.
 #[allow(clippy::too_many_arguments)]
+// G-allow: goal-oriented error-estimation surface (PRD docs/prds/v0_6/goal-oriented-error-estimation.md); its eval-side wiring is leaf γ #7453, and reify-eval's elastic_static builds AdaptiveEstimate with qoi: None until it lands
 pub fn solve_dual_cg(
     k: &SparseRowMat<usize, f64>,
     qoi: &dyn QuantityOfInterest,
@@ -765,7 +781,7 @@ pub fn solve_dual_cg(
     bcs: &[DirichletBc],
     opts: CgSolverOptions,
     mode: SolverMode,
-) -> Result<CgResult, QoiError> {
+) -> Result<DualSolution, QoiError> {
     assert_eq!(
         k.nrows(),
         3 * mesh.coords.len(),
@@ -791,5 +807,7 @@ pub fn solve_dual_cg(
     for bc in bcs {
         g[bc.dof] = 0.0;
     }
-    Ok(solve_cg(k, &g, opts, mode))
+    let z_h = solve_cg(k, &g, opts, mode);
+    let cap = cg_cap_failure(&z_h, &opts);
+    Ok(DualSolution { z_h, cap })
 }

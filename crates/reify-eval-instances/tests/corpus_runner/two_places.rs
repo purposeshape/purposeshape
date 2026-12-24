@@ -16,10 +16,10 @@
 //! two-places test offered to every crate that writes kinds
 //! (`reify_eval_kind_checks::same_evaluation`).
 //!
-//! An entry is loaded as evaluate_step loads it, on its solver
-//! (`solving::Solver`), the test solver with its `[candidates]`; a solve
-//! asks its candidates by content, not by path, so the second place needs
-//! none of its own. An entry is eligible
+//! An entry is loaded as evaluate_step loads it, on the solve crate's kinds
+//! (solving.rs) with its `[candidates]` for the reference (leaf ε₂,
+//! #11840); a solve asks its candidates by its unknown's step, not by
+//! path, so the second place needs none of its own. An entry is eligible
 //! when it has a path under a declared root, no compile-error row and no
 //! `[settings]`, and each held root is a definition of the entry module
 //! whose evaluated cells all have a unit, or are unknowns: a cell with
@@ -78,7 +78,7 @@ use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
 use crate::ready::{ReadyEntry, ready_entries};
-use crate::solving::{Solver, entry_candidates, load};
+use crate::solving::{SOLVE_KIND, Solving, host_and_kinds, load};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
@@ -165,13 +165,12 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
             ));
         }
     };
-    let solver = Solver::of(entry);
-    let candidates = match entry_candidates(entry, solver) {
-        Ok(candidates) => candidates,
+    let solving = match Solving::of_entry(entry) {
+        Ok(solving) => solving,
         Err(refused) => return Some((Checked::default(), vec![refused])),
     };
 
-    let (mut host, kinds) = solver.host_and_kinds();
+    let (mut host, kinds) = host_and_kinds();
     let loaded_roots: Vec<DefinitionName> = declared
         .into_iter()
         .chain(held.iter().map(|held| held.holder.clone()))
@@ -182,7 +181,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         &kinds,
         &loaded_roots,
         &Settings::default(),
-        candidates.as_ref(),
+        &solving,
     );
     let at_root: Vec<(&InstancePath, Asked)> = paths
         .iter()
@@ -215,7 +214,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         let _ = host.answer(&loaded, &held_of(cell).second_place(cell));
     }
     let ring_runs = host.body_runs().since(&before);
-    checked.ring_through_a_solve = ring_runs.of_kind(solver.solve_kind()) != 0;
+    checked.ring_through_a_solve = ring_runs.of_kind(SOLVE_KIND) != 0;
     if !checked.ring_through_a_solve && ring_runs.total() != ring.len() as u64 {
         problems.push(problem(format!(
             "the {} ring cells cost {} body runs at the second place, {ring_runs:?}, where \
@@ -257,7 +256,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
             let again = host.answer(&loaded, second);
             (again, host.body_runs().since(&before))
         },
-        |runs| counted_runs(runs, solver) == 0,
+        |runs| counted_runs(runs) == 0,
     );
     for mismatch in found.err().into_iter().flatten() {
         problems.push(problem(match mismatch {
@@ -279,9 +278,9 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
 }
 
 /// The body runs of `runs` that a counted path may not cost: all but a
-/// solve's own, by `solver`.
-fn counted_runs(runs: &BodyRuns, solver: Solver) -> u64 {
-    runs.total() - runs.of_kind(solver.solve_kind())
+/// solve's own.
+fn counted_runs(runs: &BodyRuns) -> u64 {
+    runs.total() - runs.of_kind(SOLVE_KIND)
 }
 
 /// The `problem` of the instance at `instance`.

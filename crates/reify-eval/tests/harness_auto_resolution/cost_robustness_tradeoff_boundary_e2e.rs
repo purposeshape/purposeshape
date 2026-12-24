@@ -21,7 +21,7 @@ use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::{ConstraintNodeId, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{Satisfaction, Value};
-use reify_test_support::{collect_errors, compile_source_with_stdlib};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib};
 
 /// Mirrors `reify-constraints/tests/cost_robustness_tradeoff_blend.rs::ANCHOR_TOL_M`,
 /// so both layers of the λ-anchor contract quote one epsilon.
@@ -91,7 +91,7 @@ fn engine() -> Engine {
 }
 
 fn compiled_fixture() -> reify_compiler::CompiledModule {
-    let compiled = compile_source_with_stdlib(monotone_tradeoff_source());
+    let compiled = bootstrap_compile_source_with_stdlib(monotone_tradeoff_source());
     let compile_errors = collect_errors(&compiled.diagnostics);
     assert!(
         compile_errors.is_empty(),

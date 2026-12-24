@@ -10,7 +10,7 @@
 //!
 //! **The map.** The same path on both sides, except for the unknown itself:
 //! unnamed it is `Asm/auto[a.len]`, named it is `Asm.n`. The candidates the
-//! test solver tries are listed at whichever of the two the program has.
+//! reference tries are listed at whichever of the two the program has.
 //!
 //! **Left out.** `/problem`, which lists the unknown where it is written.
 //!
@@ -22,8 +22,8 @@
 //! has no answer. A constraint of the owner that agrees with the child's
 //! bounds, contradicts them, or is absent. Whether the owner is the root or
 //! a sub whose parent's constraint only checks. The unknown has the same
-//! owner on both sides, so the same constraints bear; the test solver takes
-//! the first candidate that breaks none of them.
+//! owner on both sides, so the same constraints bear; the reference tries
+//! every candidate against them, on both sides alike.
 //!
 //! **Out of reach.** How a real solver chooses among several feasible
 //! values (the solve plan, docs/prds/solve-on-the-core.md).

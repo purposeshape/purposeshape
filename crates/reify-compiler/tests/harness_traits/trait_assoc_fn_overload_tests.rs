@@ -2,7 +2,7 @@
 //! multi-trait same-name disambiguation).
 //!
 //! These tests drive the full compile pipeline via
-//! `reify_test_support::compile_source` and inspect
+//! `reify_test_support::bootstrap_compile_source` and inspect
 //! `TopologyTemplate.assoc_fns` for lossless overload survival.
 //!
 //! ## Step-1 (RED) — assoc-fn overload SURVIVAL through merge+conformance
@@ -24,7 +24,7 @@
 //!
 //! ## Step-7 (eval) — end-to-end eval distinguishes overloaded bodies
 //!
-//! Uses `parse_and_compile_with_stdlib + make_simple_engine` to assert that
+//! Uses `bootstrap_parse_and_compile_with_stdlib + make_simple_engine` to assert that
 //! each dispatched call selects the CORRECT body at runtime (distinct `Value`
 //! results), proving the full pipeline (merge → conformance → registration →
 //! dispatch resolution → eval find_matching) round-trips correctly.
@@ -36,7 +36,7 @@
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExprKind, Value};
 use reify_test_support::{
-    compile_source, errors_only, get_let_expr_in, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_compile_source, errors_only, get_let_expr_in, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ── (a) Intra-trait overload survival ────────────────────────────────────────
@@ -61,7 +61,7 @@ trait T {
 structure def C : T {
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Conformance must be clean (no missing-fn or sig-mismatch errors).
     let errors = errors_only(&module);
@@ -135,7 +135,7 @@ trait Sliding {
 structure def C : Spinning + Sliding {
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Conformance must be clean.
     let errors = errors_only(&module);
@@ -205,7 +205,7 @@ trait Derived : Base {
 structure def C : Derived {
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let mismatch: Vec<_> = module
         .diagnostics
@@ -244,7 +244,7 @@ trait Derived : Base {
 structure def C : Derived {
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let mismatch: Vec<_> = module
         .diagnostics
@@ -298,7 +298,7 @@ structure def Assembly {
     let b = c.(T::f)(30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (4) No error diagnostics.
     let err = errors_only(&module);
@@ -407,7 +407,7 @@ structure def Assembly {
     let bad = c.(T::f)(5mm)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (1) Exactly one AmbiguousCall error.
     let ambig: Vec<_> = module
@@ -499,7 +499,7 @@ structure def Assembly {
     let b = c.(T::f)(30deg)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -572,7 +572,7 @@ structure def Assembly {
     let lr = c.(Sliding::rate)()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -639,7 +639,7 @@ structure def Assembly {
     let bad = c.(T::f)(nonexistentSymbol)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let all_errors: Vec<_> = module
         .diagnostics
@@ -700,7 +700,7 @@ trait T {
 
 structure def C : T {}
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Conformance must be clean (no errors): both overloads are defaults, no
     // override sig-lock fires.
@@ -751,7 +751,7 @@ fn assert_dispatch_resolves_without_site_diagnostic(
     member: &str,
     expected_result_type: Type,
 ) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let site_diagnostics: Vec<_> = module
         .diagnostics
@@ -839,7 +839,7 @@ structure def Assembly {
     let bad = c.(T::f)(30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unknown: Vec<_> = module
         .diagnostics

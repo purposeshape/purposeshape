@@ -37,7 +37,7 @@ module mirror_bare_origin_purpose
 //
 // Before leaf β the stderr did NOT contain "failed to compile geometry
 // operation" at all.  After it, the error appears exactly once.  `check` exits
-// non-zero because `check_gating_error` gates on every Severity::Error in the
+// non-zero because `has_error_diagnostic` gates on every Severity::Error in the
 // merged set (#5403), and nothing excuses the plane_yz producer rejection or
 // the geometry-compile family — deliberately: they are genuine design errors,
 // as `reify eval` agrees.

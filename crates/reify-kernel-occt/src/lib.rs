@@ -41,8 +41,11 @@ mod step_transfer_status_ffi_tests;
 mod export_step_empty_input_ffi_tests;
 #[cfg(test)]
 mod occt_messages_tests;
+#[cfg(test)]
+mod runtime_version_tests;
 mod ffi_fault;
 mod occt_messages;
+mod runtime_version;
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
@@ -86,7 +89,7 @@ pub fn boolean_pass_count() -> u64 {
 }
 
 /// The OCCT SONAME version this build links (`libTKernel.so.<version>`, e.g.
-/// `"7.8"`), as build.rs pinned it.
+/// `"7.9.3"`), as build.rs pinned it.
 pub fn occt_soname() -> &'static str {
     env!("REIFY_OCCT_SONAME")
 }
@@ -116,6 +119,8 @@ mod topological_weld;
 #[doc(hidden)]
 pub use step_document::xstep_cascade_unit_for_test;
 pub use step_document::{StepBodyError, StepDocument, StepReadError};
+// The error `StepReadError::OcctRuntime` carries, and the version type it names.
+pub use runtime_version::{OcctRuntimeVersionError, OcctVersion};
 // Re-export the result type so callers using the test-fixture wrapper below
 // can name it without reaching into the private bridge module.
 pub use ffi::ffi::RevolveSynthesisPostSortResult;
@@ -216,6 +221,9 @@ impl OcctKernel {
         // Keep OCCT's messenger off stdout before this kernel's first op; a
         // no-op after the first call in the process.
         occt_messages::route_occt_messages_to_tracing();
+        // Panics, naming expected and found, if the wrapper's OCCT calls bind
+        // into an OCCT of another major.minor; checked once per process.
+        runtime_version::require_compiled_occt();
         Self {
             store: ShapeStore::new(),
         }
@@ -1275,7 +1283,7 @@ impl OcctKernel {
     /// This reports both, from the same single arm-selection site, so the two
     /// agree bit-for-bit.
     ///
-    /// `tessellation_fallback == true` reads NARROWLY today: on OCCT 7.8 every
+    /// `tessellation_fallback == true` reads NARROWLY today: on OCCT 7.8 and 7.9.3 every
     /// shape measured to reach that arm is a face-less compound, whose exact
     /// integral and tessellation arm both sum nothing, so the flag means "this
     /// shape has no measurable volume" rather than "an approximation was

@@ -26,7 +26,7 @@ use reify_core::Severity;
 use reify_eval::cache::NodeId;
 use reify_eval::{CancellationHandle, SolverProgressSink, SolverProgressUpdate};
 use reify_ir::Freshness;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── fixture ───────────────────────────────────────────────────────────────────
 
@@ -61,7 +61,7 @@ impl SolverProgressSink for RecordingSolverProgressSink {
 /// context → 0 updates recorded.
 #[test]
 fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
-    let compiled = parse_and_compile_with_stdlib(cantilever_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(cantilever_source());
 
     let updates: Arc<Mutex<Vec<(String, u32, f64)>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::new(RecordingSolverProgressSink {
@@ -194,7 +194,7 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
 /// context → the VC ends up `Freshness::Final`.
 #[test]
 fn pre_cancelled_handle_leaves_elastic_static_vc_pending() {
-    let compiled = parse_and_compile_with_stdlib(cantilever_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(cantilever_source());
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

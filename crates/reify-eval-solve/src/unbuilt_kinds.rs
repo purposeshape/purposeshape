@@ -3,10 +3,14 @@
 //! answers from declarations alone: an unknown marked by the presence
 //! relation (structure another unknown of the same solve controls) and
 //! pose unknowns. "Pose and real" is judged on the group, as PRD 12.5
-//! states, since only ε₂ splits a group into parts. Leaves ζ/μ₂ add several
-//! tied unknowns and ε₂ the part-level kinds, each in this one function.
+//! states, since only ε₂ splits a group into parts. The kinds of a part,
+//! which the solve answers once it has split its group (ε₂, #11840), are
+//! [`unbuilt_part`]'s: a part with an unknown that no candidates are listed
+//! for. A used objective is no kind of its own since leaf ζ (#11842) built
+//! the objectives' ranks, and several tied real unknowns are judged with the
+//! part's answer (`answers`), since only its candidates show them.
 
-use reify_eval_instances::UnbuiltSolve;
+use reify_eval_instances::{UnbuiltSolve, UnknownSort};
 
 /// The facts about one unknown of a group that decide its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,11 +39,38 @@ pub(crate) fn unbuilt(unknowns: &[GroupMember]) -> Option<UnbuiltSolve> {
     }
 }
 
+/// The facts about one unknown of a part that decide the part's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PartMember {
+    pub(crate) sort: UnknownSort,
+    /// Candidates are listed for it.
+    pub(crate) listed: bool,
+}
+
+/// The kind of problem a part with these unknowns is not solved for yet,
+/// or none where the reference can solve it: where any unknown has no
+/// listed candidates, the search that would derive them: the real one
+/// (λ, #11848) for a part all of whose unknowns are real, the discrete one
+/// (κ₂, #11847) for a part none of whose are, and both in one part (ξ,
+/// #11851) for a part holding both sorts.
+pub(crate) fn unbuilt_part(unknowns: &[PartMember]) -> Option<UnbuiltSolve> {
+    if unknowns.iter().all(|u| u.listed) {
+        return None;
+    }
+    let any_real = unknowns.iter().any(|u| u.sort == UnknownSort::Real);
+    let any_discrete = unknowns.iter().any(|u| u.sort != UnknownSort::Real);
+    Some(match (any_real, any_discrete) {
+        (true, true) => UnbuiltSolve::DiscreteAndRealInOnePart,
+        (true, false) => UnbuiltSolve::RealSearch,
+        (false, _) => UnbuiltSolve::DiscreteSearch,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use reify_eval_instances::UnbuiltSolve;
+    use reify_eval_instances::{UnbuiltSolve, UnknownSort};
 
-    use super::{GroupMember, unbuilt};
+    use super::{GroupMember, PartMember, unbuilt, unbuilt_part};
 
     const MARKED: GroupMember = GroupMember {
         marked: true,
@@ -100,6 +131,87 @@ mod tests {
             unbuilt(&[POSE, POSE, MARKED_POSE]),
             Some(UnbuiltSolve::StructureControlledBySameSolve)
         );
+    }
+
+    const LISTED_REAL: PartMember = PartMember {
+        sort: UnknownSort::Real,
+        listed: true,
+    };
+    const UNLISTED_REAL: PartMember = PartMember {
+        sort: UnknownSort::Real,
+        listed: false,
+    };
+    const LISTED_DISCRETE: PartMember = PartMember {
+        sort: UnknownSort::Discrete,
+        listed: true,
+    };
+    const UNLISTED_DISCRETE: PartMember = PartMember {
+        sort: UnknownSort::Discrete,
+        listed: false,
+    };
+    const UNLISTED_OTHER: PartMember = PartMember {
+        sort: UnknownSort::Other,
+        listed: false,
+    };
+
+    #[test]
+    fn a_part_whose_unknowns_are_all_listed_answers_no_kind_of_its_own() {
+        assert_eq!(unbuilt_part(&[LISTED_REAL, LISTED_DISCRETE]), None);
+        assert_eq!(unbuilt_part(&[LISTED_REAL]), None);
+    }
+
+    /// A part some unknown of which no candidates are listed for is the
+    /// kind of the search that would derive them, by the part's sorts.
+    #[test]
+    fn a_part_with_an_unlisted_unknown_names_the_search_that_would_derive_its_candidates() {
+        for (part, kind, task) in [
+            (&[UNLISTED_REAL][..], UnbuiltSolve::RealSearch, 11848),
+            (
+                &[LISTED_REAL, UNLISTED_REAL],
+                UnbuiltSolve::RealSearch,
+                11848,
+            ),
+            (&[UNLISTED_DISCRETE], UnbuiltSolve::DiscreteSearch, 11847),
+            (&[UNLISTED_OTHER], UnbuiltSolve::DiscreteSearch, 11847),
+            (
+                &[LISTED_DISCRETE, UNLISTED_OTHER],
+                UnbuiltSolve::DiscreteSearch,
+                11847,
+            ),
+            (
+                &[LISTED_REAL, UNLISTED_DISCRETE],
+                UnbuiltSolve::DiscreteAndRealInOnePart,
+                11851,
+            ),
+            (
+                &[UNLISTED_REAL, LISTED_DISCRETE],
+                UnbuiltSolve::DiscreteAndRealInOnePart,
+                11851,
+            ),
+        ] {
+            assert_eq!(unbuilt_part(part), Some(kind), "{part:?}");
+            assert_eq!(kind.task(), task, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_part_s_answer_does_not_depend_on_the_order_of_its_unknowns() {
+        let parts: [&[PartMember]; 5] = [
+            &[LISTED_REAL, UNLISTED_DISCRETE, LISTED_DISCRETE],
+            &[UNLISTED_OTHER, LISTED_DISCRETE, UNLISTED_DISCRETE],
+            &[UNLISTED_REAL, LISTED_REAL, UNLISTED_REAL],
+            &[UNLISTED_REAL, LISTED_DISCRETE, LISTED_REAL],
+            &[LISTED_DISCRETE, LISTED_REAL],
+        ];
+        for part in parts {
+            let forward = unbuilt_part(part);
+            let mut reversed = part.to_vec();
+            reversed.reverse();
+            assert_eq!(unbuilt_part(&reversed), forward, "{part:?}");
+            let mut rotated = part.to_vec();
+            rotated.rotate_left(1);
+            assert_eq!(unbuilt_part(&rotated), forward, "{part:?}");
+        }
     }
 
     #[test]

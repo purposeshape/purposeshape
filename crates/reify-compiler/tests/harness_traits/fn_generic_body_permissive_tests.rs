@@ -11,7 +11,7 @@
 //! not through user-function overload resolution.
 
 use reify_core::Severity;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ── (a) RED — arg-wildcard: TypeParam arg passed to concrete-param fn ────────
 
@@ -31,7 +31,7 @@ fn generic_body_type_param_arg_to_concrete_param_no_error() {
         fn use_it<T>(x: T) -> Real { sink(x) }
         structure S { let v = use_it(5mm) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -62,7 +62,7 @@ fn generic_body_type_param_arg_to_trait_param_no_conformance_error() {
         fn use2<T>(x: T) -> Real { need_movable(x) }
         structure S2 { let v = use2(5mm) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -88,7 +88,7 @@ fn generic_body_builtin_clamp_already_permissive() {
         fn use_clamp<T>(x: T) -> T { clamp(x, x, x) }
         structure S3 { let v = use_clamp(5mm) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -123,7 +123,7 @@ fn generic_body_type_param_arg_multi_overload_no_spurious_conformance_error() {
         fn use_sink<T>(x: T) -> Real { sink(x) }
         structure S { let v = use_sink(5mm) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No conformance or bound-violation error must be emitted by the post-pass.
     // The call site may have its own "ambiguous overload" diagnostic — we do not

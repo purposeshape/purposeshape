@@ -12,7 +12,7 @@
 
 use reify_core::{Severity, ValueCellId};
 use reify_ir::{FieldSourceKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -58,7 +58,7 @@ fn extract_sampled_field_data(result: &Value, field: &str) -> Vec<f64> {
 #[test]
 fn multi_load_bracket_evals_to_typed_loadcases() {
     let src = include_str!("../../../examples/multi_load_bracket.ri");
-    let compiled = parse_and_compile_with_stdlib(src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(src);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -149,7 +149,7 @@ fn assert_loadcase_supports_type(case: &Value, index: usize, expected_type: &str
 #[test]
 fn fea_cantilever_smoke_live_solves_direct_material() {
     let src = include_str!("../../../examples/fea_cantilever_smoke.ri");
-    let compiled = parse_and_compile_with_stdlib(src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(src);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -187,7 +187,7 @@ fn fea_cantilever_smoke_live_solves_direct_material() {
 #[test]
 fn fea_multi_case_fixture_typechecks_mixed_loadcase() {
     let src = include_str!("../../../examples/fea_multi_case_smoke.ri");
-    let compiled = parse_and_compile_with_stdlib(src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(src);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -275,7 +275,7 @@ fn fea_multi_case_fixture_typechecks_mixed_loadcase() {
 #[test]
 fn fea_multi_case_fixture_gravity_self_weight_downward() {
     let src = include_str!("../../../examples/fea_multi_case_smoke.ri");
-    let compiled = parse_and_compile_with_stdlib(src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(src);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

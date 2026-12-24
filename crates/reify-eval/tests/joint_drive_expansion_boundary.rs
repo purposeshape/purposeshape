@@ -13,7 +13,7 @@
 //! after elaboration + expansion without exposing the private
 //! `build_solver_problem` / `build_merged_solver_problem` builders.
 //!
-//! BT-3 uses a real `parse_and_compile_with_stdlib` source fixture because it
+//! BT-3 uses a real `bootstrap_parse_and_compile_with_stdlib` source fixture because it
 //! needs the genuine compiler `cost(self.descendants)` `FunctionCall` shape,
 //! the stdlib `Costed` trait, and descendants enumeration — only the real
 //! compile path produces those.
@@ -33,8 +33,8 @@ use reify_ir::{
 };
 use reify_test_support::{
     CompiledModuleBuilder, MockConstraintChecker, SpyConstraintSolver, TopologyTemplateBuilder,
-    binop, collect_errors, compile_source_with_stdlib, gt, literal, mm,
-    parse_and_compile_with_stdlib, value_ref, value_ref_typed,
+    binop, collect_errors, bootstrap_compile_source_with_stdlib, gt, literal, mm,
+    bootstrap_parse_and_compile_with_stdlib, value_ref, value_ref_typed,
 };
 
 // ---------------------------------------------------------------------------
@@ -215,7 +215,7 @@ structure Rig {{
 "#
     );
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let budget = ValueCellId::new("Rig", "budget");
     let mut solved = std::collections::HashMap::new();
@@ -419,6 +419,7 @@ fn dependent_cells_holds_coupled_lets_excludes_auto_and_is_topologically_ordered
 /// inlines/falls back, it does not abort eval).
 fn optimized_length_fn(name: &str, target: &str) -> CompiledFunction {
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -436,14 +437,14 @@ fn optimized_length_fn(name: &str, target: &str) -> CompiledFunction {
     }
 }
 
-/// A `UserFunctionCall(function_name, [arg])` `CompiledExpr` with a `length`
+/// A `UserFunctionCall` of `function_name(x: Length)` with one `arg` and a `length`
 /// result type — the default_expr shape of an `@optimized` coupled cell. The
 /// single `arg` (a `ValueRef` to the auto) is what makes the cell transitively
 /// read the auto: `extract_value_deps` walks `UserFunctionCall` args.
 fn user_call(function_name: &str, arg: CompiledExpr) -> CompiledExpr {
     CompiledExpr {
         kind: CompiledExprKind::UserFunctionCall {
-            function_name: function_name.to_string(),
+            callee: reify_test_support::builders::test_fn_ref(function_name, vec![Type::length()]),
             args: vec![arg],
         },
         result_type: Type::length(),
@@ -866,7 +867,7 @@ fn joint_drive_example_path() -> std::path::PathBuf {
 /// the plain test engine wires NO solver, so every auto would stay `Undef` and
 /// both halves of BT-5 would compare `Undef` to `Undef`.
 fn eval_ri_with_real_solver(src: &str, what: &str) -> EvalResult {
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -1486,7 +1487,7 @@ structure CyclicLetWithAuto {
 }
 ";
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

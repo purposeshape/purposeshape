@@ -18,6 +18,8 @@
 //! entry is unreachable either way), so the helper's choice is one of fidelity,
 //! not behaviour. These tests pin the helper's own unfiltered shape.
 
+// bootstrap-rung:allow — contract tests of prelude_backed_functions, defined over the bootstrap_compile_source_with_stdlib module shape
+
 use reify_ir::CompiledFunction;
 
 /// Total number of functions across every module `load_stdlib()` returns.
@@ -48,7 +50,7 @@ fn sig(f: &CompiledFunction) -> (String, Vec<reify_core::Type>) {
 /// why `reify_eval::DefEnv::function_table` keeps precedence order too.
 #[test]
 fn user_functions_come_first_in_original_order() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "fn user_a(x: Length) -> Length { x }\n\
          fn user_b(y: Length) -> Length { y }\n\
          structure S { let v = user_a(1mm) }",
@@ -89,7 +91,7 @@ fn user_functions_come_first_in_original_order() {
 /// the colliding prelude entry out and so produces a table one entry short.
 #[test]
 fn colliding_prelude_entry_is_appended_not_filtered() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "fn through<T>(x: T) -> T { x }\n\
          structure S { let v = through(1mm) }",
     );
@@ -153,7 +155,7 @@ fn colliding_prelude_entry_is_appended_not_filtered() {
 /// would make this test fail on every unrelated stdlib addition.
 #[test]
 fn table_contains_the_guarded_stdlib_combinators() {
-    let module = reify_test_support::compile_source_with_stdlib("structure S { let v = 1mm }");
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib("structure S { let v = 1mm }");
     let table = reify_test_support::prelude_backed_functions(&module);
 
     assert_eq!(

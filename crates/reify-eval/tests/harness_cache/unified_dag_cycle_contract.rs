@@ -20,7 +20,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::ExportFormat;
-use reify_test_support::{MockGeometryKernel, compile_source};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 /// One diagnostic projected to the `(code, message, severity)` triple the
 /// byte-preserving / code-presence assertions compare over.
@@ -33,7 +33,7 @@ type DiagTriple = (Option<DiagnosticCode>, String, Severity);
 /// populates `eval_state.trace_map`); a second build on the same engine would
 /// hit the `eval_cached` path and is irrelevant here.
 fn build_under(source: &str, scheduler: BuildScheduler) -> Vec<DiagTriple> {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),

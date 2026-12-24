@@ -23,6 +23,18 @@ sys.path.insert(0, str(INFRA_DIR))
 import adoption_ratchet as ar  # noqa: E402
 
 DISCOVERY_ROW = "inline-discovery-loop"
+# β #8681 rows over the run_all runner; δ #8689 re-globbed all three to
+# RUN_ALL_FILES_GLOB so a construct moved into a lib the runner sources still
+# counts.
+MEMBER_SPAWN_ROW = "member-spawn-site"
+RESULT_FAIL_ROW = "result-fail-recorder"
+RUN_ALL_FILES_GLOB = "tests/infra/run_all*.sh"
+# One code line of each run_all row's construct, as a moved lib would spell it.
+RUN_ALL_ROW_CONSTRUCTS = {
+    DISCOVERY_ROW: 'for x in "$INFRA_DIR"/test_*.sh; do :; done',
+    MEMBER_SPAWN_ROW: '    env bash "$INFRA_DIR/$1"',
+    RESULT_FAIL_ROW: '    echo "  RESULT: FAIL ($_name)"',
+}
 RAW_CAPTURE_ROW = "raw-print-plan-capture"
 UNPIPED_CAPTURE_ROW = "unpiped-print-plan-capture"
 KERNEL_DOUBLE_EVAL_ROW = "bespoke-kernel-double-eval"
@@ -31,6 +43,21 @@ KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
 EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
 SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
 Q_HOLDER_COPY_ROW = "q-holder-copy"
+# λ #8712: the tasks-table test schema's one home is
+# crates/reify-audit/tests/fixtures/tasks_db_schema.sql. One ERE, two rows: the
+# shell members and the Python members, this file included. So every DDL
+# fixture below spells the table name through TASKS_TABLE, never inline, or the
+# Python row would count this file's own fixtures.
+TASKS_SCHEMA_ROW = "inline-tasks-schema"
+TASKS_SCHEMA_PY_ROW = "inline-tasks-schema-py"
+TASKS_SCHEMA_ROW_GLOBS = {
+    TASKS_SCHEMA_ROW: "tests/infra/*.sh",
+    TASKS_SCHEMA_PY_ROW: "tests/infra/*.py",
+}
+TASKS_TABLE = "tasks"
+# λ #8712: every PTODO hard-gate run reaches reify-audit through run_audit.
+PTODO_RAW_AUDIT_CALL_ROW = "ptodo-raw-audit-call"
+PTODO_TEST = "tests/infra/test_reify_audit_ptodo.sh"
 # selector-resolution-factoring α (#8747): PRD
 # docs/prds/v0_6/selector-resolution-factoring.md §5 rows 1-3.
 SET_COMPOSITION_ROW = "selector-resolution-set-composition"
@@ -236,10 +263,26 @@ class RealManifest(TempRoot):
     def unpiped_capture_row(self):
         return self.real_row(UNPIPED_CAPTURE_ROW)
 
-    def test_discovery_row_holds_run_all_at_zero(self):
+    def test_discovery_row_holds_every_run_all_file_at_zero(self):
         row = self.discovery_row()
-        self.assertEqual(row.path_glob, "tests/infra/run_all.sh")
+        self.assertEqual(row.path_glob, RUN_ALL_FILES_GLOB)
         self.assertEqual(row.ceiling, 0)
+
+    def test_spawn_and_fail_recorder_rows_hold_every_run_all_file_at_one(self):
+        for pattern_id in (MEMBER_SPAWN_ROW, RESULT_FAIL_ROW):
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.assertEqual(row.path_glob, RUN_ALL_FILES_GLOB)
+                self.assertEqual(row.ceiling, 1)
+
+    def test_run_all_rows_count_a_construct_moved_into_a_lib(self):
+        self.write("tests/infra/run_all.sh", "")
+        for pattern_id, construct in RUN_ALL_ROW_CONSTRUCTS.items():
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.write("tests/infra/run_all_moved_lib.sh", construct + "\n")
+                (result,) = ar.evaluate((row,), self.root)
+                self.assertEqual(result.count, 1)
 
     def test_discovery_row_matches_every_historical_loop_shape(self):
         pattern = self.discovery_row().pattern
@@ -426,6 +469,131 @@ class RealManifest(TempRoot):
         pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
         self.assertIsNone(pattern.search(
             '    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &'))
+
+    def test_tasks_schema_rows_hold_every_infra_shell_and_python_file_at_zero(self):
+        rows = {pattern_id: self.real_row(pattern_id) for pattern_id in TASKS_SCHEMA_ROW_GLOBS}
+        for pattern_id, path_glob in TASKS_SCHEMA_ROW_GLOBS.items():
+            with self.subTest(pattern_id):
+                self.assertEqual(rows[pattern_id].path_glob, path_glob)
+                self.assertEqual(rows[pattern_id].ceiling, 0)
+        self.assertEqual(len({row.pattern.pattern for row in rows.values()}), 1)
+
+    def test_tasks_schema_py_row_scans_this_file(self):
+        (result,) = ar.evaluate((self.real_row(TASKS_SCHEMA_PY_ROW),), REPO_ROOT)
+        self.assertIn("tests/infra/test_infra_adoption_ratchet.py", result.files)
+        self.assertEqual(result.count, 0)
+
+    def test_tasks_schema_row_matches_every_historical_copy(self):
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        for shape in (f'CREATE TABLE {TASKS_TABLE} (',
+                      f'    "CREATE TABLE {TASKS_TABLE} (tag TEXT NOT NULL, id INTEGER NOT NULL, "'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_tasks_schema_row_matches_every_other_ddl_spelling(self):
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        for shape in (f'create table {TASKS_TABLE} (tag text);',
+                      f'CREATE  TABLE   {TASKS_TABLE} (',
+                      f'CREATE TABLE IF NOT EXISTS {TASKS_TABLE} (',
+                      f'create table if not exists "{TASKS_TABLE}" (',
+                      f"CREATE TABLE '{TASKS_TABLE}'(",
+                      f'CREATE TABLE `{TASKS_TABLE}` (',
+                      f'CREATE TABLE {TASKS_TABLE.upper()} (',
+                      f'CREATE TABLE {TASKS_TABLE}',
+                      f'    con.execute("CREATE TABLE {TASKS_TABLE} (id INTEGER)")'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_tasks_schema_row_ignores_seeding_and_other_tables(self):
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        for line in ('con.executescript(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))',
+                     f'CREATE TABLE {TASKS_TABLE}_archive (',
+                     "        echo 'create table symbols(id text primary key, file text, name text);'"):
+            with self.subTest(line):
+                self.assertIsNone(pattern.search(line))
+
+    def test_tasks_schema_row_leaves_the_escaped_production_schema_uncounted(self):
+        # Known blind spot, pinned so it cannot change silently: the
+        # backslash-escaped production-verbatim schema in
+        # test_task_branch_contamination_sweep.sh. Task #8923 owns giving it a
+        # home, widening the ERE and flipping this to assertIsNotNone.
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        self.assertIsNone(pattern.search(rf'CREATE TABLE IF NOT EXISTS \"{TASKS_TABLE}\" ('))
+
+    def test_inline_copy_in_a_new_infra_shell_member_reds_the_tasks_schema_row(self):
+        row = self.real_row(TASKS_SCHEMA_ROW)
+        self.write("tests/infra/test_some_new_member.sh",
+                   f'sqlite3 "$db" "create table if not exists {TASKS_TABLE} (id INTEGER);"\n')
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.count, 1)
+        self.assertIsNotNone(result.violation)
+
+    def test_inline_copy_in_a_new_infra_python_member_reds_the_tasks_schema_py_row(self):
+        row = self.real_row(TASKS_SCHEMA_PY_ROW)
+        self.write("tests/infra/test_some_new_member.py",
+                   'import sqlite3\n'
+                   'con = sqlite3.connect(db)\n'
+                   f'con.execute("CREATE TABLE {TASKS_TABLE} (id INTEGER, status TEXT)")\n')
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.hits, ("tests/infra/test_some_new_member.py:3",))
+        self.assertIsNotNone(result.violation)
+
+    def test_ptodo_raw_audit_call_row_holds_the_ptodo_test_to_run_audits_one_call(self):
+        row = self.real_row(PTODO_RAW_AUDIT_CALL_ROW)
+        self.assertEqual(row.path_glob, PTODO_TEST)
+        self.assertEqual(row.ceiling, 1)
+
+    def test_ptodo_raw_audit_call_row_matches_every_raw_invocation_shape(self):
+        pattern = self.real_row(PTODO_RAW_AUDIT_CALL_ROW).pattern
+        for shape in ('    "$REIFY_AUDIT_BIN" \\',
+                      'out="$("$REIFY_AUDIT_BIN" --pattern PTODO)"',
+                      'env -u FOO "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'set +e; "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      '        "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?',
+                      # The braced and unquoted spellings of the variable.
+                      '"${REIFY_AUDIT_BIN}" --pattern PTODO',
+                      'out="$("${REIFY_AUDIT_BIN}" --pattern PTODO)"',
+                      '$REIFY_AUDIT_BIN --pattern PTODO',
+                      '${REIFY_AUDIT_BIN} --pattern PTODO',
+                      '"${REIFY_AUDIT_BIN:-/opt/reify-audit}" --pattern PTODO',
+                      # Behind a compound-command or negation keyword.
+                      'if "$REIFY_AUDIT_BIN" --pattern PTODO; then',
+                      '    if ! "$REIFY_AUDIT_BIN" --pattern PTODO; then',
+                      'elif "$REIFY_AUDIT_BIN" --pattern PTODO; then',
+                      '! "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'while "$REIFY_AUDIT_BIN" --pattern PTODO; do :; done',
+                      'until "${REIFY_AUDIT_BIN}" --pattern PTODO; do :; done',
+                      # Behind a wrapper command.
+                      'timeout 60 "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'command "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'exec "$REIFY_AUDIT_BIN" --pattern PTODO'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_ptodo_raw_audit_call_row_ignores_non_invocations(self):
+        pattern = self.real_row(PTODO_RAW_AUDIT_CALL_ROW).pattern
+        for line in ('if [ -x "$REIFY_AUDIT_BIN" ]; then',
+                     'if [ ! -x "${REIFY_AUDIT_BIN}" ]; then',
+                     'if [ "$a" != "$REIFY_AUDIT_BIN" ]; then',
+                     'REIFY_AUDIT_BIN="${REIFY_AUDIT_BIN:-$REPO_ROOT/target/release/reify-audit}"',
+                     'reify_audit_guard "$REIFY_AUDIT_BIN" rebuild-budget-safe "$REPO_ROOT" 2>&1',
+                     'if "$REIFY_AUDIT_BIN_OLD" --pattern PTODO; then',
+                     'command -v "$REIFY_AUDIT_BIN" >/dev/null',
+                     "    echo \"reify-audit binary absent at '$REIFY_AUDIT_BIN' — hard gate could not run\" >&2"):
+            with self.subTest(line):
+                self.assertIsNone(pattern.search(line))
+
+    def test_re_adding_a_raw_audit_call_reds_the_ptodo_row(self):
+        row = self.real_row(PTODO_RAW_AUDIT_CALL_ROW)
+        target = self.root / PTODO_TEST
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / PTODO_TEST, target)
+        (before,) = ar.evaluate((row,), self.root)
+        with target.open("a") as fh:
+            fh.write('"$REIFY_AUDIT_BIN" --pattern PTODO --project-root "$FIX_X" >/dev/null 2>/dev/null\n')
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.count, before.count + 1)
+        self.assertIsNotNone(result.violation)
 
     def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
         rows = self.kernel_double_rows()

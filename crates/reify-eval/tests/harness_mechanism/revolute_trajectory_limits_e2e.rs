@@ -49,7 +49,7 @@ use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_eval::EvalResult;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::Value;
-use reify_test_support::{compile_source_with_stdlib, make_simple_engine};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_simple_engine};
 
 // ── Inline fixtures, one per joint kind ─────────────────────────────────────────
 
@@ -139,7 +139,7 @@ fn angular_acceleration_vector() -> DimensionVector {
 /// here rather than in each test so a fixture can never be "green" merely by
 /// virtue of nobody having checked its diagnostics.
 fn compile_and_eval_clean(source: &str, what: &str) -> EvalResult {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics

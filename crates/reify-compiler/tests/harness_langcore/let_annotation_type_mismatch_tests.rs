@@ -8,7 +8,8 @@
 
 use reify_core::DiagnosticCode;
 use reify_test_support::{
-    assert_single_declaration_error, compile_source, compile_source_with_stdlib, errors_only,
+    assert_single_declaration_error, bootstrap_compile_source,
+    bootstrap_compile_source_with_stdlib, errors_only,
 };
 
 // ─── Step-1 tests ─────────────────────────────────────────────────────────────
@@ -77,7 +78,7 @@ structure S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // No error should carry both "declared" and "initializer" in its message.
@@ -193,7 +194,7 @@ structure S {
     let a : Length = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // Must have exactly one error.
@@ -237,7 +238,7 @@ structure S {
     let xs : List<Length> = [1N]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let let_mismatch = errors
@@ -262,7 +263,7 @@ structure S {
     let a : Bogus = 5
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // There may be an UnresolvedType error, but there must be NO LetAnnotationTypeMismatch.
@@ -319,7 +320,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let let_mismatch = errors
@@ -348,7 +349,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // There may be other errors (e.g. UnresolvedType), but LetAnnotationTypeMismatch
@@ -389,7 +390,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let let_mismatch = errors
@@ -436,7 +437,7 @@ const ENERGY_AT_TORQUE_HINT: &str = "; torque in Reify carries an angle divisor 
 /// exactly one Error-severity `LetAnnotationTypeMismatch`; returns its message.
 #[track_caller]
 fn assert_single_let_annotation_mismatch(source: &str) -> String {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let messages: Vec<String> = errors_only(&module)
         .into_iter()
         .filter(|d| d.code == Some(DiagnosticCode::LetAnnotationTypeMismatch))
@@ -495,7 +496,7 @@ fn torque_and_energy_let_spellings_the_hints_teach_compile_clean() {
         "structure def S { let e : Energy = 5N*m }",
         "structure def S { let e : Energy = 5J }",
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errors: Vec<_> = errors_only(&module)
             .iter()
             .map(|d| (d.message.clone(), d.code))

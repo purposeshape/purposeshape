@@ -21,7 +21,7 @@
 //! holds both before and after wiring.
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, get_let_expr};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_let_expr};
 
 /// Wrap `members` in a minimal `structure S { … }` and compile with the full
 /// stdlib prelude (so dimensioned literals like `5mm` / `30deg` resolve). The
@@ -29,7 +29,7 @@ use reify_test_support::{compile_source_with_stdlib, get_let_expr};
 /// arm), not stdlib `.ri` definitions.
 fn compile_structure(members: &str) -> reify_compiler::CompiledModule {
     let source = format!("structure S {{\n{members}\n}}");
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
 }
 
 // ── (1) Relation calls type-check to Type::Relation ──────────────────────────
@@ -205,7 +205,7 @@ fn drive_angle<Q: Dimension>(a: Axis, b: Axis, theta: Scalar<Q>) -> Relation { a
 fn drive_distance<Q: Dimension>(p1: Point3<Length>, p2: Point3<Length>, d: Scalar<Q>) -> Relation { distance(p1, p2, d) }
 fn drive_offset<Q: Dimension>(pa: Plane, pb: Plane, d: Scalar<Q>) -> Relation { offset(pa, pb, d) }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let mismatches: Vec<_> = module
         .diagnostics
@@ -264,7 +264,7 @@ fn scalar_param_tangent_radius_in_generic_fn_emits_no_arg_type_mismatch() {
 fn drive_tangent_cyl_plane<Q: Dimension>(a: Axis, p: Plane, r: Scalar<Q>) -> Relation { tangent(a, p, r) }
 fn drive_tangent_cyl_cyl<Q: Dimension>(a: Axis, b: Axis, r1: Scalar<Q>, r2: Scalar<Q>) -> Relation { tangent(a, b, r1, r2) }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let bad: Vec<_> = module
         .diagnostics

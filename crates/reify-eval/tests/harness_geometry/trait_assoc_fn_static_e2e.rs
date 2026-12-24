@@ -18,7 +18,7 @@
 
 use reify_core::{Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 fn source() -> &'static str {
     include_str!("../../../../examples/trait_assoc_fn_static.ri")
@@ -26,7 +26,7 @@ fn source() -> &'static str {
 
 #[test]
 fn trait_static_fn_dispatch_end_to_end() {
-    let compiled = parse_and_compile_with_stdlib(source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source());
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 

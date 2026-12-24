@@ -15,7 +15,7 @@ use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval::{BuildResult, Engine};
 use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, compile_source, parse_and_compile,
+    MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source, bootstrap_parse_and_compile,
 };
 
 const PROFILE: &str = "rectangle(20mm, 10mm)";
@@ -47,7 +47,7 @@ fn build(compiled: &reify_compiler::CompiledModule) -> (Vec<Diagnostic>, Vec<Geo
 /// The single revolve op `call` emits, built from strict-compiled source with
 /// no Error diagnostics.
 fn the_revolve_op(call: &str) -> GeometryOp {
-    let (diagnostics, ops) = build(&parse_and_compile(&structure_source(&format!(
+    let (diagnostics, ops) = build(&bootstrap_parse_and_compile(&structure_source(&format!(
         "    let g = {call}"
     ))));
     let errors: Vec<_> = diagnostics
@@ -113,7 +113,7 @@ fn revolve_full_direction_form_emits_a_tau_revolve() {
 }
 
 fn assert_degenerate_direction_drops_the_revolve(lets: &str) {
-    let (diagnostics, ops) = build(&compile_source(&structure_source(lets)));
+    let (diagnostics, ops) = build(&bootstrap_compile_source(&structure_source(lets)));
     assert!(
         diagnostics
             .iter()

@@ -4,6 +4,11 @@
 //! told pending at and still demands, whose final answer it is owed once
 //! its snapshot has one (a second relation, seen from both ends; contract
 //! 9, as ruled, esc-10574-4).
+//!
+//! The wait relation holds the nodes some live request wants as roots of
+//! demand (`Mark::Wanted`). Each change here that makes a node wanted by
+//! a first request, or by none any more, tells it so, and hands back what
+//! that loosened.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +18,7 @@ use crate::event::RequestId;
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::index::{NodeKey, StateId};
 use crate::snapshot::SnapshotId;
+use crate::waits::{Loosened, Mark, Waits};
 
 /// The host's handle on a request, given back to end it.
 #[derive(Debug)]
@@ -158,24 +164,45 @@ impl Requests {
 
     /// Replaces what the live request `id` demands with `demand`; it no
     /// longer wants a node it no longer demands, nor is owed its final
-    /// answer where it was told it pending. What that dropped and added;
-    /// none if the request is not live.
-    pub fn replace_demand(&mut self, id: RequestId, demand: BTreeSet<NodeKey>) -> Option<Replaced> {
+    /// answer where it was told it pending. Each node no request wants any
+    /// more stops being a root of demand in `waits`, as one cut. What that
+    /// dropped, added and loosened; none if the request is not live.
+    #[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
+    pub fn replace_demand(
+        &mut self,
+        id: RequestId,
+        demand: BTreeSet<NodeKey>,
+        waits: &mut Waits,
+    ) -> Option<Replaced> {
         let demanded = self.demands.get_mut(&id)?;
         let dropped: BTreeSet<_> = demanded.difference(&demand).copied().collect();
         let added = demand.difference(demanded).copied().collect();
         *demanded = demand;
+        let mut unwanted = Vec::new();
         for key in &dropped {
-            self.unwant(id, *key);
+            if self.unwant(id, *key) {
+                unwanted.push(*key);
+            }
             self.unowe(id, *key);
         }
-        Some(Replaced { dropped, added })
+        let loosened = waits.unmark(Mark::Wanted, unwanted);
+        Some(Replaced {
+            dropped,
+            added,
+            loosened,
+        })
     }
 
-    pub fn want(&mut self, request: RequestId, key: NodeKey) {
+    /// The live request `request` wants `key`; where no request did, `key`
+    /// becomes a root of demand in `waits`.
+    pub fn want(&mut self, request: RequestId, key: NodeKey, waits: &mut Waits) {
         if let Some(wanted) = self.wants.get_mut(&request) {
             wanted.insert(key);
-            self.wanted_by.entry(key).or_default().insert(request);
+            let wanting = self.wanted_by.entry(key).or_default();
+            if wanting.is_empty() {
+                waits.mark(Mark::Wanted, [key]);
+            }
+            wanting.insert(request);
         }
     }
 
@@ -190,15 +217,18 @@ impl Requests {
     }
 
     /// The live requests that wanted `key`, which has now been answered, so
-    /// none of them wants it any more.
-    pub fn settle(&mut self, key: &NodeKey) -> BTreeSet<RequestId> {
-        let wanting = self.wanted_by.remove(key).unwrap_or_default();
+    /// none of them wants it any more and it stops being a root of demand
+    /// in `waits`; and what that loosened.
+    pub fn settle(&mut self, key: &NodeKey, waits: &mut Waits) -> (BTreeSet<RequestId>, Loosened) {
+        let Some(wanting) = self.wanted_by.remove(key) else {
+            return (BTreeSet::new(), Loosened::default());
+        };
         for request in &wanting {
             if let Some(wanted) = self.wants.get_mut(request) {
                 wanted.remove(key);
             }
         }
-        wanting
+        (wanting, waits.unmark(Mark::Wanted, [*key]))
     }
 
     /// Whether the live request `request` is owed the final answer at
@@ -263,16 +293,18 @@ impl Requests {
             .collect()
     }
 
-    /// Ends `request`, giving back what it demanded.
-    pub fn end(&mut self, request: Request) -> BTreeSet<NodeKey> {
-        self.end_id(request.id)
+    /// Ends `request`, as `end_id` does.
+    pub fn end(&mut self, request: Request, waits: &mut Waits) -> (BTreeSet<NodeKey>, Loosened) {
+        self.end_id(request.id, waits)
     }
 
     /// Ends the request `id`, for the core's own use, giving back what it
-    /// demanded; ending it again does nothing and gives back nothing.
-    pub fn end_id(&mut self, id: RequestId) -> BTreeSet<NodeKey> {
+    /// demanded; ending it again does nothing and gives back nothing. Each
+    /// node no request wants any more stops being a root of demand in
+    /// `waits`, as one cut, and what that loosened is given back too.
+    pub fn end_id(&mut self, id: RequestId, waits: &mut Waits) -> (BTreeSet<NodeKey>, Loosened) {
         let Some(snapshot) = self.on.remove(&id) else {
-            return BTreeSet::new();
+            return (BTreeSet::new(), Loosened::default());
         };
         self.live_on.remove(snapshot);
         let allowance = self
@@ -282,26 +314,34 @@ impl Requests {
         if allowance.bounds_paths() {
             self.bounded_on.remove(snapshot);
         }
+        let mut unwanted = Vec::new();
         for key in self.wants.remove(&id).unwrap_or_default() {
-            self.unwant(id, key);
+            if self.unwant(id, key) {
+                unwanted.push(key);
+            }
         }
         for key in self.told_pending.remove(&id).unwrap_or_default() {
             self.unowe(id, key);
         }
-        self.demands.remove(&id).unwrap_or_default()
+        let loosened = waits.unmark(Mark::Wanted, unwanted);
+        (self.demands.remove(&id).unwrap_or_default(), loosened)
     }
 
-    /// The request `id` no longer wants `key`, seen from either end.
-    fn unwant(&mut self, id: RequestId, key: NodeKey) {
+    /// The request `id` no longer wants `key`, seen from either end;
+    /// whether that leaves no request wanting it.
+    fn unwant(&mut self, id: RequestId, key: NodeKey) -> bool {
         if let Some(wanted) = self.wants.get_mut(&id) {
             wanted.remove(&key);
         }
-        if let Some(wanting) = self.wanted_by.get_mut(&key) {
-            wanting.remove(&id);
-            if wanting.is_empty() {
-                self.wanted_by.remove(&key);
-            }
+        let Some(wanting) = self.wanted_by.get_mut(&key) else {
+            return false;
+        };
+        wanting.remove(&id);
+        if !wanting.is_empty() {
+            return false;
         }
+        self.wanted_by.remove(&key);
+        true
     }
 
     /// The request `id` is no longer owed the final answer at `key`, seen
@@ -320,10 +360,13 @@ impl Requests {
 }
 
 /// What replacing a request's demand changed: the nodes it no longer
-/// demands, and those it newly demands.
+/// demands, those it newly demands, and what the nodes it no longer wants
+/// loosened in the wait relation.
+#[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
 pub(crate) struct Replaced {
     pub dropped: BTreeSet<NodeKey>,
     pub added: BTreeSet<NodeKey>,
+    pub loosened: Loosened,
 }
 
 /// A count of live requests on each snapshot that has one.

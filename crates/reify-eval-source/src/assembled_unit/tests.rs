@@ -135,8 +135,7 @@ fn measure_unit(definition: &Definition, k: usize) -> &Unit {
         .unwrap_or_else(|| panic!("constraint {k} has a unit"));
     let measure = definition
         .members
-        .reads()
-        .search
+        .search()
         .measure_of(constraint)
         .unwrap_or_else(|| panic!("constraint {k} has a measure"));
     definition.units.get(measure.unit)

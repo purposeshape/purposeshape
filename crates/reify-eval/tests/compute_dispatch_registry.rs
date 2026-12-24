@@ -13,7 +13,7 @@ use reify_eval::{
     RealizedContent,
 };
 use reify_ir::{OpaqueState, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── step-9: RED — public seam API-surface pin ─────────────────────────────────
 // Compile-time test that coerces a concrete fn to `reify_eval::ComputeFn`,
@@ -126,7 +126,7 @@ fn e2e_optimized_zero_arg_call_invokes_trampoline_with_empty_inputs() {
             let result = zero_arg_compute()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", identity_fn as ComputeFn);
@@ -318,7 +318,7 @@ fn compute_identity_source() -> &'static str {
 #[test]
 fn e2e_optimized_fn_lowers_to_compute_node_and_evaluates() {
     let source = compute_identity_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", identity_fn as ComputeFn);
@@ -400,7 +400,7 @@ fn e2e_optimized_fn_lowers_to_compute_node_and_evaluates() {
 fn e2e_unregistered_optimized_target_emits_diagnostic_and_inlines() {
     // Use compute_identity.ri but register NO trampoline for "test::identity".
     let source = compute_identity_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     // Deliberately no register_compute_fn — "test::identity" is unregistered,
@@ -506,7 +506,7 @@ fn e2e_unregistered_optimized_target_emits_diagnostic_and_inlines() {
 #[test]
 fn e2e_unregistered_optimized_target_on_a_nonempty_registry_stays_an_error() {
     let source = compute_identity_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     // A target that exists nowhere else in the workspace: `register_compute_fn`
@@ -606,7 +606,7 @@ fn e2e_two_optimized_calls_in_same_entity_yield_distinct_compute_nodes() {
             let result2 = identity_compute_test(input2)
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", identity_fn as ComputeFn);
@@ -677,7 +677,7 @@ fn e2e_two_optimized_calls_in_same_entity_yield_distinct_compute_nodes() {
 #[test]
 fn e2e_compute_node_value_inputs_does_not_include_output_cell() {
     let source = compute_identity_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", identity_fn as ComputeFn);
@@ -757,7 +757,7 @@ fn e2e_registered_failed_trampoline_does_not_silently_body_inline() {
             let result = failing_compute_test(input)
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::failing", failing_fn as ComputeFn);
@@ -837,7 +837,7 @@ fn e2e_optimized_non_valueref_arg_yields_empty_value_inputs() {
             let result = identity_compute_test(2 + input)
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", identity_fn as ComputeFn);
@@ -938,7 +938,7 @@ fn instance_scope_optimized_cell_equals_template_dispatched_value() {
             sub inner = Inner()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::const777", const777_fn as ComputeFn);
@@ -1009,7 +1009,7 @@ fn nested_sub_instance_optimized_cell_and_phase15_scratch_agree() {
             sub mid = Mid()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::const777", const777_fn as ComputeFn);
@@ -1087,7 +1087,7 @@ fn phase15_scratch_let_optimized_value_matches_phase2_commit() {
             sub mid = Mid2()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::const777", const777_fn as ComputeFn);
@@ -1142,7 +1142,7 @@ fn instance_scope_optimized_param_default_equals_template_dispatched_value() {
             sub dp = DefaultedParam()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::const777", const777_fn as ComputeFn);
@@ -1240,7 +1240,7 @@ fn instance_scope_optimized_cell_declines_reuse_when_ctor_args_differ() {
             sub b = Inner2(x: 10)
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::double", double_fn as ComputeFn);
@@ -1359,7 +1359,7 @@ fn instance_scope_optimized_unregistered_target_reuses_silently() {
             sub overridden = InnerV(x: 10)
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // NO register_compute_fn — this is reify-lsp's empty-registry shape.
     let mut engine = make_simple_engine();
@@ -1482,7 +1482,7 @@ fn instance_scope_optimized_decline_warning_does_not_scale_with_instance_count()
             constraint bolts.count == 4
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::double_multi", double_fn as ComputeFn);
@@ -1597,7 +1597,7 @@ fn instance_scope_optimized_decline_dedupe_is_per_cell_not_per_prefix() {
             sub a = InnerPC(x: 10)
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     // Reuse `double_fn` under a fixture-private target name: its
@@ -1709,7 +1709,7 @@ fn instance_scope_optimized_param_default_decline_is_silent_while_template_scope
             sub b = InnerPD(seed: 10)
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::double_pd", double_fn as ComputeFn);
@@ -1777,7 +1777,7 @@ fn instance_scope_optimized_param_default_decline_is_silent_while_template_scope
 #[test]
 fn instance_scope_optimized_param_default_reading_a_later_sibling_is_silent() {
     // `p` and `q` both read `seed`, which is declared AFTER them — the ordering
-    // the decline is contingent on. `parse_and_compile_with_stdlib` asserts a
+    // the decline is contingent on. `bootstrap_parse_and_compile_with_stdlib` asserts a
     // clean compile, so this also pins that the shape is expressible at all.
     let source = r#"
         @optimized("test::double_fwd")
@@ -1799,7 +1799,7 @@ fn instance_scope_optimized_param_default_reading_a_later_sibling_is_silent() {
             sub a = InnerFwd()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // A REGISTERED trampoline, so the registered-target gate is the only thing
     // keeping this quiet — an unregistered target would make the test vacuous.
@@ -1904,7 +1904,7 @@ fn instance_scope_optimized_let_over_a_guarded_template_let_reuses_the_dispatch_
             constraint items.count == k
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::const777", const777_fn as ComputeFn);
@@ -2021,7 +2021,7 @@ fn phase15_phase2_parity_deepest_expressible_cross_sub_read() {
             sub mid = Mid3()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::double_deep", double_fn as ComputeFn);
@@ -2115,7 +2115,7 @@ fn instance_scope_failed_trampoline_declines_without_the_prelude_wording() {
             sub inner = FailingInner()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::failing_in_sub", failing_fn as ComputeFn);
@@ -2264,7 +2264,7 @@ fn two_level_cross_sub_read_is_rejected_by_the_compiler() {
             let computed = dbl_deep2(self.leaf.ix)
         }
     "#;
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
 
     // (a) THE LOAD-BEARING ASSERTION — structural, not prose. What the parity

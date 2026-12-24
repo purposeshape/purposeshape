@@ -31,7 +31,7 @@ use reify_core::ty::SelectorKind;
 use reify_eval::{Engine, selector_resolve};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{EdgeCurveKind, ExportFormat, FaceSurfaceKind, GeometryOp, Value};
-use reify_test_support::{assert_selector_leaf, errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{assert_selector_leaf, errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 fn fixture_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("selectors/selector_vocabulary_v2_leaves.ri")
@@ -60,7 +60,7 @@ fn selector_vocabulary_v2_leaves_compile_and_mint_typed_selectors() {
     // ── Layer 1: fixture exists and compiles cleanly (unconditional) ──────────
     let source = std::fs::read_to_string(fixture_path())
         .expect("examples/selectors/selector_vocabulary_v2_leaves.ri should exist (task 3523)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "selector_vocabulary_v2_leaves.ri should compile with no error diagnostics, got:\n{:#?}",

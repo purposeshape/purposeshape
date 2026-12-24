@@ -18,7 +18,7 @@
 
 use reify_core::{Severity, ValueCellId};
 use reify_ir::{FieldSourceKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -114,7 +114,7 @@ fn extract_sampled_field_data(result: &Value, field: &str) -> Vec<f64> {
 /// Compile, eval, assert no errors, and return the `displacement` Sampled field
 /// data (stride-3 [ux, uy, uz]) from `<struct_name>.result`.
 fn eval_gravity_displacement(source: &str, struct_name: &str) -> Vec<f64> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

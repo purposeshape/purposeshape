@@ -12,7 +12,7 @@
 
 use reify_compiler::{ValueCellKind, find_template};
 use reify_core::{Type, ValueCellId};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── LET site (steps 1–2) ──────────────────────────────────────────────────────
 
@@ -22,7 +22,7 @@ use reify_test_support::{compile_source_with_stdlib, errors_only};
 #[test]
 fn let_auto_strict_emits_auto_value_cell() {
     let source = "structure E { let m : Length = auto }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -71,7 +71,7 @@ fn let_auto_strict_emits_auto_value_cell() {
 #[test]
 fn let_auto_free_emits_auto_free_cell() {
     let source = "structure E { let m : Length = auto(free) }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -127,7 +127,7 @@ fn let_auto_without_type_emits_diagnostic() {
     // allowed in the grammar), but semantically invalid when the value is `auto`
     // because the solver needs a declared type to set up the cell.
     let source = "structure E { let m = auto }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&module);
     assert!(
@@ -151,7 +151,7 @@ fn let_auto_without_type_emits_diagnostic() {
 fn construction_named_arg_auto_emits_scoped_auto_cell() {
     let source = "structure Bolt { param length : Length = 5mm }  \
          structure E { sub bolt = Bolt(length: auto) }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -201,7 +201,7 @@ fn construction_named_arg_auto_emits_scoped_auto_cell() {
 fn construction_named_arg_auto_free_emits_scoped_auto_free_cell() {
     let source = "structure Bolt { param length : Length = 5mm }  \
          structure E { sub bolt = Bolt(length: auto(free)) }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -252,7 +252,7 @@ fn construction_named_arg_auto_free_emits_scoped_auto_free_cell() {
 fn construction_named_arg_auto_unknown_member_emits_error() {
     let source = "structure Bolt { param length : Length = 5mm }  \
          structure E { sub bolt = Bolt(nope: auto) }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&module);
     assert!(
@@ -293,7 +293,7 @@ structure E {
     connect a -> b : ConnType { gain = auto }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -353,7 +353,7 @@ structure E {
     connect a -> b : ConnType { gain = auto(free) }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -420,7 +420,7 @@ structure Conn7 {
     param gain : Length = 5mm
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -483,7 +483,7 @@ structure Conn7 {
     param gain : Length = 5mm
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&module);
     assert!(
@@ -520,7 +520,7 @@ structure E {
     connect a -> b : Nonexistent { gain = auto }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&module);
     assert!(

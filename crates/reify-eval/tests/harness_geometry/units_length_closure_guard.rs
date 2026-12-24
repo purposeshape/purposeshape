@@ -1737,7 +1737,7 @@ fn compile_call(
     source: &str,
     template: TargetTemplate,
 ) -> Option<reify_compiler::CompiledGeometryOp> {
-    let compiled = reify_test_support::compile_source(source);
+    let compiled = reify_test_support::bootstrap_compile_source(source);
     let mut ops: Vec<reify_compiler::CompiledGeometryOp> = compiled
         .templates
         .iter()

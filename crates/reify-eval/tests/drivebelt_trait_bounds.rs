@@ -3,7 +3,7 @@
 //! Exercises the composed-bound integration (ElasticallyDeformable + ImpactResistant +
 //! Damping) and the §6.3-§6.6 gap-fill sample structures (CeramicLiner, Copper,
 //! BorosilicateGlass, TitaniumImplant) through the full pipeline:
-//!   parse_and_compile_with_stdlib → make_simple_engine → eval → check → verify.
+//!   bootstrap_parse_and_compile_with_stdlib → make_simple_engine → eval → check → verify.
 //!
 //! Mirrors the eval-integration pattern from `m9_trait_conformance.rs` and
 //! `stress_trait_hierarchy.rs`.  The example is also auto-discovered by
@@ -14,7 +14,7 @@
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{CompiledExprKind, Satisfaction, Value};
 use reify_test_support::{
-    assert_no_eval_errors, make_simple_engine, parse_and_compile_with_stdlib,
+    assert_no_eval_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Absolute path to the example file.
@@ -38,7 +38,7 @@ fn compile_and_eval() -> (
     let source = std::fs::read_to_string(example_path())
         .unwrap_or_else(|e| panic!("examples/drivebelt_trait_bounds.ri should exist: {}", e));
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics

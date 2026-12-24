@@ -10,7 +10,7 @@
 //! reorder the calls and every existing test would still pass.
 
 use super::{
-    check_gating_error, dedup_diagnostics, drop_falsified_constraint_diagnostics,
+    dedup_diagnostics, drop_falsified_constraint_diagnostics, has_error_diagnostic,
     merge_build_diagnostics, merge_post_build_verdicts, strip_diagnostics_reproduced_by,
 };
 use reify_core::{
@@ -405,19 +405,18 @@ fn gate_reads_the_merged_set_not_checks_own_list() {
          through the merged, REPORTED set"
     );
     assert!(
-        check_gating_error(&check_diags).is_none(),
+        !has_error_diagnostic(&check_diags),
         "check()'s own list carries no Error at all here — so a gate \
          reading it would let this module exit 0"
     );
     assert!(
-        check_gating_error(&merged).is_some(),
+        has_error_diagnostic(&merged),
         "the merged set must gate. If this ever stops holding, the harvest \
          error stopped reaching the reported set and the D2 precondition \
          above is the assertion to trust"
     );
     assert!(
-        check_gating_error(&merge_build_diagnostics(&check_diags, &[harvest_warning]))
-            .is_none(),
+        !has_error_diagnostic(&merge_build_diagnostics(&check_diags, &[harvest_warning])),
         "a W_DFM_ warning in the same harvest must NOT gate on either list \
          (C1: graceful degradation never invents a failure)"
     );
@@ -638,7 +637,7 @@ fn empty_build_diags_short_circuits_regardless_of_verdicts() {
 /// matching coded `ConstraintViolated` Error.  The verdict axis is locked by
 /// `never_regresses_a_definite_check_verdict`; this locks the DIAGNOSTIC
 /// axis: the stale Error is dropped by the outward filter, so stdout's `OK`
-/// and stderr agree, and `check_gating_error` (which reads this merged set)
+/// and stderr agree, and `has_error_diagnostic` (which reads this merged set)
 /// cannot move the exit code against the `Satisfied` verdict.
 #[test]
 fn stale_build_side_violation_is_dropped_when_check_says_satisfied() {
@@ -678,7 +677,7 @@ fn stale_build_side_violation_is_dropped_when_check_says_satisfied() {
         merged.iter().map(key).collect::<Vec<_>>()
     );
     assert!(
-        check_gating_error(&merged).is_none(),
+        !has_error_diagnostic(&merged),
         "with the stale violation dropped, nothing gates check's exit against \
          its own Satisfied verdict"
     );

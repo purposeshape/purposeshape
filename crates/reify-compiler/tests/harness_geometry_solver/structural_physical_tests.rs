@@ -7,7 +7,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -25,7 +25,7 @@ fn load_stdlib_module() -> &'static CompiledModule {
 /// Parse and compile `source` against the full stdlib prelude, asserting no
 /// parse or compile errors. Returns the `CompiledModule` for further inspection.
 fn compile_structure(source: &str) -> CompiledModule {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "compile errors: {:?}", errors);
     compiled
@@ -377,7 +377,7 @@ structure def Bracket : Physical {
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -697,7 +697,7 @@ structure def Rubber : ElasticallyDeformable {
     param max_elastic_strain : Real = 5.0
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -749,7 +749,7 @@ structure def Block : Physical {
     param material : Material = Material(name: "block", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -792,7 +792,7 @@ structure def Incomplete : Physical {
     param material : Material = Material(name: "no geometry", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -1119,7 +1119,7 @@ structure def Beam : Rigid {
     // moment_of_inertia is now auto-derived from geometry (task 4229 Option A).
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -1360,7 +1360,7 @@ structure def AutoRigid : Rigid {
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -1426,7 +1426,7 @@ structure def AutoRigid2 : Rigid {
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -1544,7 +1544,7 @@ fn structural_traits_dimensioned_example_conforms_clean() {
             e
         )
     });
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -1566,7 +1566,7 @@ fn structural_traits_dimensioned_example_conforms_clean() {
 /// fresh RED. The example-reader test above is the RED that drives step-4.)
 #[test]
 fn wrong_dimension_member_rejected() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure def BadSeal : Sealed {
     param seal_pressure_rating : Length = 5.0 * 1m

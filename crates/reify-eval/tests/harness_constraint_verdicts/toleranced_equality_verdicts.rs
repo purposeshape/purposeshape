@@ -9,14 +9,14 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::{CheckResult, Engine};
 use reify_ir::{Satisfaction, Value};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Compile `source` (asserting it is compile-clean) and check it on a
 /// `SolverPosture::Solve` engine (the production solver registry, the wiring
 /// `reify-cli` uses) with the real
 /// [`SimpleConstraintChecker`] verdict fold.
 fn check_with_production_solver(source: &str) -> CheckResult {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<&Diagnostic> = compiled
         .diagnostics
         .iter()

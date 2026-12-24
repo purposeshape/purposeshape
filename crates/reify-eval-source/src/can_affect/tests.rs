@@ -291,6 +291,44 @@ fn a_constructor_auto_reaches_what_reads_the_member_it_gives() {
     assert_eq!(input_names(g), vec!["t"]);
 }
 
+/// A constructor `auto` inside an expression that is not the call itself
+/// (`or-operand-constructor-call-makes-instance`'s `f3`,
+/// `two-autos-in-one-expression-two-unknowns`' `both`) is a source of what
+/// the member makes: the pass sees no constructor at the member's root, so
+/// it reaches every instance at or below the member whole, and the made
+/// plate's constraints count for it.
+#[test]
+fn a_constructor_auto_inside_an_expression_reaches_the_members_instances_whole() {
+    let output = accepted(
+        "structure def Plate { param t : Length   constraint t >= 3mm   \
+         pub let ok = t >= 3mm }\n\
+         structure def Lo { param t : Length   constraint t >= 1mm }\n\
+         structure def Asm { param quick : Bool = true   \
+         let f3 = quick or Plate(t: auto).ok   \
+         let both = Lo(t: auto).t + Lo(t: auto).t }\n",
+    );
+    let asm = affects(&output, "Asm");
+    let site = |anchor: &str, call: u64| {
+        auto(
+            anchored_at(anchor),
+            vec![
+                AutoSiteSegment::Chain(CallChain::new(vec![call]).expect("a chain")),
+                AutoSiteSegment::Argument(name("t")),
+            ],
+        )
+    };
+    let f3 = reach(asm, &site("f3", 0));
+    assert_eq!(below(f3, &[step("f3")]), Some(&Reached::Whole), "{f3:#?}");
+    for call in [0, 1] {
+        let both = reach(asm, &site("both", call));
+        assert_eq!(
+            below(both, &[step("both")]),
+            Some(&Reached::Whole),
+            "{both:#?}"
+        );
+    }
+}
+
 // The deep summaries a problem cannot read from its children (step-9):
 // what an unknown's own solve is given, the ties among a definition's
 // inputs at any depth, each objective's terms and what it reads directly,

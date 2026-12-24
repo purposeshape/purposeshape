@@ -1,0 +1,5 @@
+structure def Block {
+    param w : Length = 10mm
+    let body = box(w, w, w)
+    let vol = volume(body)
+}

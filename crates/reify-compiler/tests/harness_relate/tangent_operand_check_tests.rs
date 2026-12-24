@@ -55,14 +55,14 @@
 //! `relate_block_check_tests.rs`'s header).
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Wrap `members` in a minimal `structure S { … }` and compile with the full
 /// stdlib prelude (so dimensioned literals like `5mm` / `30deg` resolve),
 /// mirroring `relation_check_tests.rs`'s helper.
 fn compile_structure(members: &str) -> reify_compiler::CompiledModule {
     let source = format!("structure S {{\n{members}\n}}");
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
 }
 
 /// The error-severity `TangentOperandsUnsupported` diagnostics emitted while

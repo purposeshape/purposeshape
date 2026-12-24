@@ -49,6 +49,7 @@ pub mod pprdstatus;
 pub mod plinecite;
 pub mod plinecite_baseline;
 pub mod poldcore;
+pub mod pspec;
 pub mod pattern_flag;
 /// A task's status, parsed once at load, and the classifications the
 /// detectors read from it.

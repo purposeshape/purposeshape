@@ -18,7 +18,7 @@ use reify_core::{RealizationNodeId, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::Freshness;
-use reify_test_support::{compile_source, MockGeometryKernel};
+use reify_test_support::{bootstrap_compile_source, MockGeometryKernel};
 
 /// step-9 (RED until step-10): a warm `tessellate_snapshot` under selective
 /// demand flips the hidden body's cell to `Pending` while preserving its
@@ -31,7 +31,7 @@ use reify_test_support::{compile_source, MockGeometryKernel};
 #[test]
 fn warm_tessellate_snapshot_marks_hidden_body_cell_pending_and_preserves_last_value() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
 
     // Realization roots: `let a = box(..)` → realization[0] (visible),
     //                    `let b = box(..)` → realization[1] (hidden).

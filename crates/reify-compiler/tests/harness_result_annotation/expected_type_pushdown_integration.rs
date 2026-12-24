@@ -16,7 +16,7 @@
 
 use reify_core::{DiagnosticCode, Type};
 use reify_test_support::{
-    compile_source, errors_only, get_let_expr, get_value_cell, warnings_only,
+    bootstrap_compile_source, errors_only, get_let_expr, get_value_cell, warnings_only,
 };
 
 // ── §7#1: consumer-let list resolve ──────────────────────────────────────────
@@ -33,7 +33,7 @@ structure S {
     let xs : List<Length> = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "§7#1: expected no errors for `let xs : List<Length> = []`, got: {:?}",
@@ -64,7 +64,7 @@ structure S {
     let s : Set<Length> = set {}
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "§7#2 set: expected no errors for `let s : Set<Length> = set {{}}`, got: {:?}",
@@ -95,7 +95,7 @@ structure S {
     let m : Map<String, Length> = map {}
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "§7#2 map: expected no errors for `let m : Map<String, Length> = map {{}}`, got: {:?}",
@@ -128,7 +128,7 @@ structure S {
     let xss : List<List<Length>> = [[]]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "§7#3: expected no errors for `let xss : List<List<Length>> = [[]]`, got: {:?}",
@@ -164,7 +164,7 @@ structure S {
     let xs = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     // cell_type must still be List<Real> (the wrong-default that proves the
     // unannotated path is unchanged).
     assert_eq!(
@@ -206,7 +206,7 @@ structure S {
     let xs : List<Length> = [1N]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     // Must NOT emit CollectionLiteralKindMismatch (kind matches; element
     // conformance is out of scope, PRD §11).
     let has_kind_mismatch = errors_only(&module)
@@ -235,7 +235,7 @@ structure S {
 fn integration_arg_list_push_down_resolves_empty_literal() {
     let source = "fn firstlen(xs: List<Length>) -> Int { xs.count } \
                   structure S { let n = firstlen([]) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No errors.
     assert!(
@@ -260,11 +260,11 @@ fn integration_arg_list_push_down_resolves_empty_literal() {
     // Expression kind is UserFunctionCall with correct name and arg type.
     match &n_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
             assert_eq!(
-                function_name, "firstlen",
+                function_name.name(), "firstlen",
                 "§7#5: expected UserFunctionCall for firstlen, got name={function_name:?}"
             );
             assert_eq!(
@@ -290,7 +290,7 @@ fn integration_arg_list_push_down_resolves_empty_literal() {
 fn integration_arg_unbound_type_param_emits_type_undetermined() {
     let source = "fn ident<T>(xs: List<T>) -> Int { xs.count } \
                   structure S { let n = ident([]) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let has_type_undetermined = errors_only(&module)
         .iter()
@@ -316,7 +316,7 @@ structure S {
     let a : Length = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let has_kind_mismatch = errors_only(&module)
         .iter()
         .any(|d| d.code == Some(DiagnosticCode::CollectionLiteralKindMismatch));
@@ -341,7 +341,7 @@ structure S {
     let xs : Set<Length> = [1mm]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let has_kind_mismatch = errors_only(&module)
         .iter()
         .any(|d| d.code == Some(DiagnosticCode::CollectionLiteralKindMismatch));

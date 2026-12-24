@@ -27,8 +27,7 @@
 //        - `kernel.extract_faces(BODY_HANDLE)` → [TOP_FACE, BOTTOM_FACE, SIDE_FACE]
 //        - `resolve_unique_by_attribute(table, candidates,
 //              AttributeQuery {
-//                  user_label: Some("top"),
-//                  role_and_index: cap_kind_translation("top")
+//                  role_and_index: role_keyword("top")
 //                               = Some((Cap(Top), 0)),
 //                  feature_id: None })` → `Resolved(TOP_FACE_HANDLE)`
 //        - `kernel.query(Centroid(TOP_FACE_HANDLE))` → Frame origin (Point3)
@@ -37,19 +36,21 @@
 //
 //   5. The cell is patched from `Undef` to `Frame` in the values map.
 //
-// `cap_kind_translation` (geometry_ops.rs) provides the canonical-name map:
+// `role_keyword` (topology_attribute_resolver.rs) is the role-keyword
+// dictionary, the one map shared by `@face` / `@edge` and `face(b, "top")`:
 //   "top"    → (Role::Cap(CapKind::Top),    0)
 //   "bottom" → (Role::Cap(CapKind::Bottom), 0)
 //   "start"  → (Role::Cap(CapKind::Start),  0)
 //   "end"    → (Role::Cap(CapKind::End),    0)
-//   other    → None (relies on user_label; Unresolves if none seeded)
+//   "side"   → (Role::Side,                 0)
+//   other    → None (not a role keyword; string names select no region)
 //
 // Coverage:
 //   crates/reify-eval/tests/ad_hoc_selector_smoke_tests.rs::
 //     face_selector_ri_example_compiles_and_evaluates_to_frame   ← active
 //
-// See also: `resolve_unique_by_attribute` (reify-eval topology_attribute_resolver.rs)
-//           and `cap_kind_translation` (geometry_ops.rs).
+// See also: `resolve_unique_by_attribute` and `role_keyword`
+//           (reify-eval topology_attribute_resolver.rs).
 
 structure def TopCapBracket {
     param radius : Length = 25mm
@@ -61,14 +62,14 @@ structure def TopCapBracket {
     // ── Ad-hoc face selectors (@face("name") → Value::Frame) ──────────────────
     //
     // `@face("top")` resolves to the top-cap face of the cylinder.
-    // `cap_kind_translation("top")` provides the role-fallback
-    // `(Role::Cap(CapKind::Top), 0)` so the resolver matches the seeded
-    // top-cap attribute entry without requiring a `name = "..."` annotation
-    // on the face (user-label authoring syntax is deferred per the PRD).
+    // `role_keyword("top")` provides the role
+    // `(Role::Cap(CapKind::Top), 0)`, so the resolver matches the seeded
+    // top-cap attribute entry. Faces carry no user-assigned names; to name a
+    // region, bind a selector with `let`.
     let top_frame    = body @ face("top")
 
     // `@face("bottom")` resolves to the bottom-cap face of the cylinder
-    // via `cap_kind_translation("bottom")` → `(Role::Cap(CapKind::Bottom), 0)`.
+    // via `role_keyword("bottom")` → `(Role::Cap(CapKind::Bottom), 0)`.
     let bottom_frame = body @ face("bottom")
 
     // ── Frame-derived transform ────────────────────────────────────────────────

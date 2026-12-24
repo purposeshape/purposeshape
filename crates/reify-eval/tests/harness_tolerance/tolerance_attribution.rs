@@ -12,7 +12,7 @@
 //! geometry backend. Case D measures the user-visible consequence on a real
 //! OCCT mesh.
 
-use reify_test_support::{MockConstraintChecker, MockGeometryKernel, parse_and_compile};
+use reify_test_support::{MockConstraintChecker, MockGeometryKernel, bootstrap_parse_and_compile};
 
 const SPHERE_REALIZATION: &str = "Sphere#realization[0]";
 
@@ -82,7 +82,7 @@ fn pragma_deflection(compiled: &reify_compiler::CompiledModule) -> f64 {
 
 #[test]
 fn a_bound_about_another_structure_does_not_override_the_declaring_structures_precision() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         r#"
 #precision(0.3mm)
 structure Peer {
@@ -108,7 +108,7 @@ structure Sphere {
 
 #[test]
 fn a_bound_about_the_declaring_structure_itself_still_drives_its_deflection() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         r#"
 #precision(0.3mm)
 structure Sphere {
@@ -133,7 +133,7 @@ structure Sphere {
 
 #[test]
 fn a_sibling_checkers_bound_does_not_drive_its_subjects_deflection() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         r#"
 #precision(0.3mm)
 structure Sphere {
@@ -161,7 +161,7 @@ structure SphereCheck {
 /// its own bound, never at the tighter one meant for the other structure.
 #[test]
 fn a_self_bound_does_not_pull_in_a_tighter_bound_about_another_structure() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         r#"
 #precision(0.3mm)
 structure Peer {
@@ -211,7 +211,7 @@ fn the_measured_repro_meshes_the_declaring_structure_like_its_identical_peer() {
         );
         return;
     }
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         r#"
 #precision(0.1mm)
 structure Peer {

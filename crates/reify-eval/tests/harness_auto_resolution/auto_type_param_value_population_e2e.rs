@@ -17,7 +17,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Helper: get a field from a StructureInstance's fields map by name.
 fn field<'a>(m: &'a PersistentMap<String, Value>, k: &str) -> Option<&'a Value> {
@@ -65,7 +65,7 @@ structure def BearingResolved {
 /// what is actually asserted: StructureInstance shape, not member access.
 #[test]
 fn auto_resolved_param_produces_structure_instance() {
-    let compiled = parse_and_compile_with_stdlib(BEARING_RESOLVED_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(BEARING_RESOLVED_SOURCE);
 
     // Zero error diagnostics — single GasketSeal candidate → Selected → no Error.
     let errors = collect_errors(&compiled.diagnostics);
@@ -199,7 +199,7 @@ structure def AssemblyExplicit {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
 
     // Zero error diagnostics — single GasketSeal candidate → Selected → no Error.
     let errors = collect_errors(&compiled.diagnostics);

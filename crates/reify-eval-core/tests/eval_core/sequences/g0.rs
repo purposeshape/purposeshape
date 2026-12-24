@@ -17,7 +17,10 @@
 //! view's own substitution, a probe met inside another's trials included,
 //! and a probe over unknowns that read it, whose reads through its view
 //! reach a count and a guard on trial and a supposed place below an absent
-//! parent or of another type, drawn by `on_trial_draws`, and warm nodes,
+//! parent or of another type, drawn by `on_trial_draws`, and a root of its
+//! own holding a probe over a count whose element is a nested group of
+//! solves, so that views open three deep, drawn by `three_level_draws`, and
+//! warm nodes,
 //! which start from what was there last time and may return last time's
 //! result again, with cells reading them, drawn by `warm_draws`, and
 //! solves met inside no trial started from last time's solution, edited
@@ -46,11 +49,19 @@
 //! pass check 1 (each warm answer the core told, a warm node's or a
 //! warm-started solve's, handed to the reference within its node's
 //! tolerance, and an answer reading such a node told nothing in its
-//! snapshot not compared), check 2, check 3
-//! (the debug mode re-derives every final
-//! answer told from its snapshot's index and agrees), the order check and
-//! the budget check, and the edited-snapshot comparison, run on every
-//! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
+//! snapshot not compared), check 2 and the order check, which leave out,
+//! and count, each answer worked out from an answer no store can carry (a
+//! warm-started solve whose run is filed nowhere, and what depended on
+//! it: `filed_nowhere`), every one of which check 1 compares, the session
+//! asking the core for each such solve a demanded path is worked out from
+//! (`filed_nowhere::unstored_solves_worked_out_into`; contract 6, "When
+//! nothing is filed"; Leo's ruling of 2026-12-17 on esc-11997-3), check 3
+//! (the debug mode re-derives every final answer told from its snapshot's
+//! index and agrees), the budget check, and the edited-snapshot
+//! comparison, run on every probe's first answer on each snapshot ahead of
+//! check 1: the probe's trials and the trials nested in them, compared
+//! with edited snapshots in which what an opener took in before its view
+//! stays at its answer (`edited_trials`, catalogue C14),
 //! comparing final answers only: an intermediate answer is recorded, never
 //! compared, and must come before the request's final or pending answer at
 //! its path (contract 9); a pending answer is recorded, never compared, its
@@ -115,10 +126,12 @@ const FRESHNESS: [Shape; 9] = [
 ];
 
 /// `case`, failing with `mismatch`, shrunk while the honest core fails it
-/// the same way and printed as a named regression to paste in and fix.
+/// alike (`Mismatch::alike`: an accepted-trial mismatch at the same read
+/// with the same values, any other of the same kind) and printed as a
+/// named regression to paste in and fix.
 fn regression(seed: u64, case: Case, mismatch: &Mismatch) -> String {
-    let kind = mismatch.kind();
-    let fails_alike = |case: &Case| check(case, &toy_core).is_err_and(|found| found.kind() == kind);
+    let fails_alike =
+        |case: &Case| check(case, &toy_core).is_err_and(|found| mismatch.alike(&found));
     let shrunk = shrink(case, candidates, size, fails_alike);
     let name = format!("g0_case_from_seed_{seed}");
     let printed = print_test(&shrunk, seed, &name, Expectation::PassesWithToyKinds);
@@ -149,7 +162,16 @@ fn random_sequences_with_edits_over_every_toy_kind_satisfy_g0() {
             .map(|shape| format!("{shape:?} {}", reach.count(*shape)))
             .collect();
         println!("G0 wide run, freshness reached: {}", reached.join(", "));
+        println!(
+            "G0 wide run, answers compared by no check: {}",
+            reach.compared_by_no_check()
+        );
     }
+    assert_eq!(
+        reach.compared_by_no_check(),
+        0,
+        "answers check 1 skipped and check 2 left out, compared by no check: {reach:?}"
+    );
     assert_eq!(
         reach.missing(),
         [],

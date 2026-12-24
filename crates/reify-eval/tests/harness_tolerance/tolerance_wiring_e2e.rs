@@ -7,7 +7,7 @@
 //! several follow-up tasks — each test's doc names its own.
 //!
 //! Imports use the established test fixture surface
-//! (`reify_test_support::{make_engine, step_input_template, step_output_template,
+//! (`reify_test_support::{bootstrap_make_engine, step_input_template, step_output_template,
 //! my_design_template, manufacturing_purpose}` + `CompiledModuleBuilder`).
 
 #[allow(unused_imports)]
@@ -25,7 +25,7 @@ use reify_ir::{
 use reify_test_support::builders::{CompiledModuleBuilder, TopologyTemplateBuilder};
 #[allow(unused_imports)]
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, make_engine, manufacturing_purpose, mm,
+    MockConstraintChecker, MockGeometryKernel, bootstrap_make_engine, manufacturing_purpose, mm,
     my_design_template, step_input_template, step_output_template,
 };
 #[allow(unused_imports)]
@@ -59,7 +59,7 @@ fn build_emits_imported_tolerance_promise_insufficient_warning_when_demand_stric
     .compiled_purpose(manufacturing_purpose("manufacturing", 1e-6))
     .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let _eval = engine.eval(&module);
     engine.activate_purpose("manufacturing", "MyDesign");
 
@@ -125,7 +125,7 @@ fn build_emits_input_tolerance_promise_is_zero_warning_when_promise_zero_and_dem
     .compiled_purpose(manufacturing_purpose("manufacturing", 1e-6))
     .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let _eval = engine.eval(&module);
     engine.activate_purpose("manufacturing", "MyDesign");
 
@@ -560,7 +560,7 @@ fn cache_lookup_misses_when_purpose_changes_demanded_tolerance() {
 /// demand)`.
 #[test]
 fn per_stage_tolerance_for_plan_governs_tolerance_budget_for_two_stage_dispatch_chain() {
-    let engine = make_engine();
+    let engine = bootstrap_make_engine();
 
     // ── Part (i): single-kernel registry, 0-conversion plan, pass-through ──
 

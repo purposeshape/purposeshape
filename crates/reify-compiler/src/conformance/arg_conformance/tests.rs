@@ -46,7 +46,7 @@ fn minimal_template(name: &str, cells: Vec<ValueCellDecl>) -> TopologyTemplate {
 ///
 /// `ReflectiveCellList` is produced exclusively at activation time by
 /// `expand_purpose_reflective_placeholders` (reify-eval), *after* compile-time
-/// conformance has already run — there is no `compile_source(...)` string that
+/// conformance has already run — there is no `bootstrap_compile_source(...)` string that
 /// routes an RCL node into `check_trait_arg_conformance`. The fixture must be
 /// hand-built, which requires `pub(crate)` access to
 /// `check_trait_arg_conformance`.

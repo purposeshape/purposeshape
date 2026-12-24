@@ -60,14 +60,22 @@ fn workspace_docs(docs: &[(Url, &str)]) -> Vec<(Url, String)> {
         .collect()
 }
 
-/// Build a mock `resolve_import` closure mapping an import dot-path
-/// (e.g. `"parts"`) to its `(target_uri, target_source)`, mirroring
-/// goto_def tests' `mock_resolver`. Returns `None` for an unknown path.
+/// Build a mock locator mapping an import dot-path (e.g. `"parts"`) to its
+/// `(target_uri, target_source)`, mirroring goto_def tests' `mock_locator`.
+/// Returns `None` for an unknown path.
+fn mock_locator(map: HashMap<String, (Url, String)>) -> impl Fn(&str) -> Option<(Url, String)> {
+    move |path: &str| map.get(path).cloned()
+}
+
+/// Build a mock `resolve_import` closure that follows every import through
+/// [`mock_locator`], keyed on the import's path, mirroring goto_def tests'
+/// `mock_resolver`.
 #[allow(dead_code)]
 fn mock_resolver(
     map: HashMap<String, (Url, String)>,
-) -> impl Fn(&str) -> Option<(Url, String)> {
-    move |path: &str| map.get(path).cloned()
+) -> impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)> {
+    let locate = mock_locator(map);
+    move |import: &reify_ast::ImportDecl| locate(&import.path)
 }
 
 /// The canonical two-file workspace: `parts.ri` + `main.ri` as a
@@ -78,7 +86,10 @@ fn mock_resolver(
 // test helper; the `impl Fn` closure can't live in a type alias, so the
 // tuple-with-resolver return shape stays inline behind an allow.
 #[allow(clippy::type_complexity)]
-fn canonical_workspace() -> (Vec<(Url, String)>, impl Fn(&str) -> Option<(Url, String)>) {
+fn canonical_workspace() -> (
+    Vec<(Url, String)>,
+    impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
+) {
     let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), MAIN_SRC)]);
     let mut map = HashMap::new();
     map.insert("parts".to_string(), (parts_uri(), PARTS_SRC.to_string()));
@@ -1005,7 +1016,7 @@ fn cross_file_path_agrees_with_same_file_on_a_purpose_nested_structure() {
     let uri = Url::parse("file:///proj/nested.ri").unwrap();
     // The fixture imports nothing; a resolver that resolves nothing keeps
     // the cross-file machinery on its single-document path.
-    let resolver = |_: &str| -> Option<(Url, String)> { None };
+    let resolver = |_: &reify_ast::ImportDecl| -> Option<(Url, String)> { None };
     let decl_pos = offset_to_position(SRC, decl as u32);
 
     // (a) The cross-file oracle locates the name token — and locates the
@@ -1277,7 +1288,7 @@ fn cross_file_producers_refuse_a_declaration_name_inside_a_comment() {
     let in_comment = crate::test_fixtures::word_occurrences(source, "Bolt")[1];
     let pos = offset_to_position(source, in_comment as u32);
     let uri = Url::parse("file:///test.ri").unwrap();
-    let no_import = |_: &str| -> Option<(Url, String)> { None };
+    let no_import = |_: &reify_ast::ImportDecl| -> Option<(Url, String)> { None };
     assert_eq!(
         prepare_rename_cross_file(source, &parsed, &uri, pos, &no_import),
         None
@@ -1395,5 +1406,124 @@ fn cross_file_rename_starts_on_a_member_continuation_row() {
         prepare_rename_cross_file(source, &parsed, &main_uri(), pos, &resolver),
         single_file,
         "the cross-file path admits it too, at the same token"
+    );
+}
+
+// --- cfg-gated imports: only the import the session cfg keeps is followed ---
+
+fn parts_a_uri() -> Url {
+    Url::parse("file:///proj/parts_a.ri").unwrap()
+}
+
+fn parts_b_uri() -> Url {
+    Url::parse("file:///proj/parts_b.ri").unwrap()
+}
+
+/// Import path → `(target_uri, target_source)`, the map a mock locator serves.
+type ImportTargets = HashMap<String, (Url, String)>;
+
+/// The entry, `parts_a.ri` and `parts_b.ri` as a workspace, paired with the
+/// import targets a mock locator serves for them.
+fn cfg_gated_pair_workspace() -> (Vec<(Url, String)>, ImportTargets) {
+    use crate::multi_file_fixtures::{CFG_GATED_PAIR_ENTRY, PARTS_A_PULLEY, PARTS_B_PULLEY};
+    let docs = workspace_docs(&[
+        (main_uri(), CFG_GATED_PAIR_ENTRY),
+        (parts_a_uri(), PARTS_A_PULLEY),
+        (parts_b_uri(), PARTS_B_PULLEY),
+    ]);
+    let map = HashMap::from([
+        (
+            "parts_a".to_string(),
+            (parts_a_uri(), PARTS_A_PULLEY.to_string()),
+        ),
+        (
+            "parts_b".to_string(),
+            (parts_b_uri(), PARTS_B_PULLEY.to_string()),
+        ),
+    ]);
+    (docs, map)
+}
+
+#[test]
+fn cross_file_references_follow_only_the_cfg_active_import() {
+    use crate::multi_file_fixtures::{CFG_GATED_PAIR_ENTRY, PARTS_B_PULLEY, feature_b_cfg};
+    let source = CFG_GATED_PAIR_ENTRY;
+    let (docs, map) = cfg_gated_pair_workspace();
+    let cfg = feature_b_cfg();
+    let resolver = crate::workspace::cfg_gated_import_resolver(&cfg, mock_locator(map));
+    let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+    let use_site = *occurrences(source, "Pulley")
+        .last()
+        .expect("the entry uses `Pulley`");
+
+    let locations = compute_references_cross_file(
+        source,
+        &parsed,
+        &main_uri(),
+        offset_to_position(source, use_site as u32),
+        true,
+        &docs,
+        &resolver,
+    )
+    .expect("references on `Pulley` must resolve through the feature-b import");
+
+    let b_decl = loc_at(
+        parts_b_uri(),
+        PARTS_B_PULLEY,
+        occurrences(PARTS_B_PULLEY, "Pulley")[0],
+        "Pulley",
+    );
+    assert!(
+        locations.contains(&b_decl),
+        "under feature=b the set must hold parts_b's `Pulley` declaration, got {locations:?}"
+    );
+    assert!(
+        locations.iter().all(|loc| loc.uri != parts_a_uri()),
+        "the feature-a import is gated off, so no parts_a location may appear, got \
+         {locations:?}"
+    );
+}
+
+#[test]
+fn cross_file_rename_follows_only_the_cfg_active_import() {
+    use crate::multi_file_fixtures::{CFG_GATED_PAIR_ENTRY, PARTS_B_PULLEY, feature_b_cfg};
+    let source = CFG_GATED_PAIR_ENTRY;
+    let (docs, map) = cfg_gated_pair_workspace();
+    let cfg = feature_b_cfg();
+    let resolver = crate::workspace::cfg_gated_import_resolver(&cfg, mock_locator(map));
+    let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+    let use_site = *occurrences(source, "Pulley")
+        .last()
+        .expect("the entry uses `Pulley`");
+    let pos = offset_to_position(source, use_site as u32);
+
+    assert!(
+        prepare_rename_cross_file(source, &parsed, &main_uri(), pos, &resolver).is_some(),
+        "prepare-rename must accept the `Pulley` use site under feature=b"
+    );
+    let edit = compute_rename_cross_file(
+        source,
+        &parsed,
+        &main_uri(),
+        pos,
+        "Sheave",
+        &docs,
+        &resolver,
+    )
+    .expect("renaming `Pulley` under feature=b yields a WorkspaceEdit");
+    let changes = edit.changes.expect("changes present");
+
+    let b_edits = changes
+        .get(&parts_b_uri())
+        .expect("the rename must edit parts_b.ri, the feature-b home");
+    assert_eq!(
+        apply_edits(PARTS_B_PULLEY, b_edits),
+        PARTS_B_PULLEY.replace("Pulley", "Sheave"),
+        "parts_b's `Pulley` declaration is renamed"
+    );
+    assert!(
+        !changes.contains_key(&parts_a_uri()),
+        "the feature-a import is gated off, so parts_a.ri must be left untouched, got \
+         {changes:?}"
     );
 }

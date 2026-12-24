@@ -13,7 +13,7 @@
 //! `mechanism_modal_analysis` is declared in std.modal.analysis (modal_analysis.ri).
 
 use reify_core::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// `mechanism_modal_analysis(mech, ModalOptions())` must compile without errors
 /// and the result cell must type as `Type::StructureRef("ModalResult")`.
@@ -34,7 +34,7 @@ structure def Probe {
     let result = mechanism_modal_analysis(mech, ModalOptions())
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

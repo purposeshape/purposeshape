@@ -38,7 +38,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::Engine;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Fixture source: a structure with two geometry consumer cells.
 ///
@@ -76,7 +76,7 @@ const CONSUMER_SRC: &str = r#"structure def ConsumerTest {
 /// `eval()`.  Currently both consumer cells stay at `Value::Undef` silently.
 #[test]
 fn eval_emits_eval_unresolved_for_consumer_cells() {
-    let compiled = parse_and_compile_with_stdlib(CONSUMER_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CONSUMER_SRC);
 
     // The fixture must compile cleanly — no Error-severity compile diagnostics.
     let compile_errors = errors_only(&compiled);
@@ -147,7 +147,7 @@ fn eval_emits_eval_unresolved_for_consumer_cells() {
 /// eval() internally, so wiring eval() is sufficient).
 #[test]
 fn check_surfaces_eval_unresolved_for_consumer_cells() {
-    let compiled = parse_and_compile_with_stdlib(CONSUMER_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CONSUMER_SRC);
     assert!(
         errors_only(&compiled).is_empty(),
         "CONSUMER_SRC must compile cleanly"
@@ -185,7 +185,7 @@ fn check_surfaces_eval_unresolved_for_consumer_cells() {
 fn eval_cached_emits_eval_unresolved_parity_with_eval() {
     use reify_core::VersionId;
 
-    let compiled = parse_and_compile_with_stdlib(CONSUMER_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CONSUMER_SRC);
     assert!(errors_only(&compiled).is_empty(), "CONSUMER_SRC must compile cleanly");
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -232,7 +232,7 @@ const CONSTRUCTION_ONLY_SRC: &str = r#"structure def ConstructionOnly {
 fn eval_no_unresolved_error_for_construction_only_source() {
     use reify_core::VersionId;
 
-    let compiled = parse_and_compile_with_stdlib(CONSTRUCTION_ONLY_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CONSTRUCTION_ONLY_SRC);
     assert!(
         errors_only(&compiled).is_empty(),
         "CONSTRUCTION_ONLY_SRC must compile cleanly"
@@ -305,7 +305,7 @@ fn eval_no_unresolved_error_for_construction_only_source() {
 /// already covers.
 #[test]
 fn build_path_emits_no_additional_eval_unresolved_beyond_eval() {
-    let compiled = parse_and_compile_with_stdlib(CONSUMER_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CONSUMER_SRC);
     assert!(errors_only(&compiled).is_empty(), "CONSUMER_SRC must compile cleanly");
 
     // Reference: how many EvalUnresolved errors the eval-surface detector emits

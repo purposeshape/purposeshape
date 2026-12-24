@@ -8,12 +8,12 @@
 //! (expr.rs `resolve_function_overload` → `type_compat::unify` →
 //! `substitute_type_params`); no new resolver code is introduced.
 //!
-//! Tests use `reify_test_support::compile_source_with_stdlib` — NOT the bare
-//! `compile_source` — because the combinators live in a stdlib module and are
+//! Tests use `reify_test_support::bootstrap_compile_source_with_stdlib` — NOT the bare
+//! `bootstrap_compile_source` — because the combinators live in a stdlib module and are
 //! only prelude-callable via `compile_with_stdlib`.
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, get_let_expr};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_let_expr};
 
 // ── (a) module loads clean ───────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ structure S {
     let v = unwrap_or(o, 6mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -100,7 +100,7 @@ structure S {
     let b = is_some(o)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -136,7 +136,7 @@ structure S {
     let w = or_else(o, o)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -176,7 +176,7 @@ structure S {
     let v = get_or(m, "key", 0mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -219,7 +219,7 @@ structure S {
     let v = unwrap_or(o, "x")
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -270,7 +270,7 @@ structure S {
     let v = or_default(o, 6mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -306,7 +306,7 @@ structure S {
     let v = fallback(o, 6mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -343,7 +343,7 @@ structure S {
     let b = is_none(o)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -382,7 +382,7 @@ structure S {
     let v = or_default(o, "x")
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -422,7 +422,7 @@ structure S {
     let v = fallback(o, "x")
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -468,7 +468,7 @@ structure S {
     let v = get_or(m, "k", "x")
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -607,7 +607,7 @@ structure S {
     let v = map_or(o, 6mm, |x: Length| x)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics

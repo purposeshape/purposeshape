@@ -14,7 +14,7 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -32,11 +32,11 @@ fn load_stdlib_module() -> &'static CompiledModule {
         .expect("stdlib should contain std/materials/chemical module")
 }
 
-/// Compile `source` via `compile_source_with_stdlib` and assert the full
+/// Compile `source` via `bootstrap_compile_source_with_stdlib` and assert the full
 /// TitaniumImplant contract: zero error diagnostics, both trait bounds present,
 /// and enum-typed `biocompatibility_class` / `corrosion_class` value cells.
 fn assert_titanium_implant_compiles_correctly(source: &str) {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

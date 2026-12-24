@@ -255,7 +255,7 @@ fn corpus() -> Vec<Case> {
         ),
         case(
             "user_function_call",
-            CompiledExpr::user_function_call("f".to_string(), vec![r("a"), r("b")], scalar()),
+            CompiledExpr::user_function_call(reify_ir::FnRef::new(reify_core::DefRef::new(reify_core::ModulePath::single("test"), "f"), vec![scalar(), scalar()]), vec![r("a"), r("b")], scalar()),
             cells(&["a", "b"]),
         ),
         case("lambda", lambda_capturing_a_b(), cells(&["a", "b"])),

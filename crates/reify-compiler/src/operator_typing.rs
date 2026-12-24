@@ -221,6 +221,48 @@ pub(crate) fn is_syntactic_zero_literal(expr: &reify_ast::Expr) -> bool {
     }
 }
 
+/// The signed integer a `^` exponent is written as, or `None` when it is not
+/// an integer literal: an `is_real: false` `NumberLiteral`, or a unary `-`
+/// over one. `^` binds tighter than unary `-`, so `5mm ^ -2` parses as
+/// `5mm ^ (-2)` and its exponent arrives as `UnOp{"-", NumberLiteral{2}}`.
+///
+/// Shared by the two `^` refinements in the binary-operator arm of
+/// `expr.rs::compile_expr_guarded_with_expected_inner`: the concrete
+/// dimensioned-Scalar base and the `Scalar<Q>` base
+/// ([`scalar_param_pow_result`]).
+pub(crate) fn integer_literal_exponent(expr: &reify_ast::Expr) -> Option<i32> {
+    match &expr.kind {
+        reify_ast::ExprKind::NumberLiteral {
+            value,
+            is_real: false,
+        } => Some(*value as i32),
+        reify_ast::ExprKind::UnOp { op, operand } if op.as_str() == "-" => match &operand.kind {
+            reify_ast::ExprKind::NumberLiteral {
+                value,
+                is_real: false,
+            } => Some(-(*value as i32)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The static type of `x ^ exponent` for `x : Scalar<param>` (a
+/// `Type::ScalarParam`), or `None` when the result needs a compound dimension
+/// of the parameter (Qⁿ for n ∉ {0, 1}, or an exponent that is not an integer
+/// literal), which `Scalar<Q>` cannot express.
+///
+/// `x ^ 1` is `Scalar<Q>` and `x ^ 0` is dimensionless at every binding of Q
+/// (`Real`, matching the concrete arm's dimensionless collapse). The caller
+/// poisons a `None` with `DiagnosticCode::DimParamCompound`.
+pub(crate) fn scalar_param_pow_result(param: &str, exponent: Option<i32>) -> Option<Type> {
+    match exponent {
+        Some(1) => Some(Type::ScalarParam(param.to_string())),
+        Some(0) => Some(Type::dimensionless_scalar()),
+        _ => None,
+    }
+}
+
 /// Parse a string unary operator into a `UnOp`.
 pub(crate) fn resolve_unop(op: &str) -> Option<UnOp> {
     match op {
@@ -246,7 +288,10 @@ fn is_mul_div_scalar_like(ty: &Type) -> bool {
 /// (e.g. `Scalar<Length>`) must NOT widen against a dimensionless `Complex`
 /// (the runtime has no arm for it — `eval_add`/`eval_sub` in reify-expr only
 /// promote `Value::Real`/`Value::Int`, never `Value::Scalar`, against
-/// `Value::Complex`; see `is_dimensionless_complex`'s doc).
+/// `Value::Complex`; see `is_dimensionless_complex`'s doc). Also the
+/// dimension-preserving partner of `infer_mul_div_result`'s `ScalarParam`
+/// arms: `Scalar<Q>` times or divided by one of these, and one of these times
+/// `Scalar<Q>`, stays `Scalar<Q>`.
 fn is_dimensionless_numeric(ty: &Type) -> bool {
     matches!(ty, Type::Int)
         || matches!(ty, Type::Scalar { dimension } if dimension.is_dimensionless())
@@ -353,7 +398,16 @@ pub(crate) fn add_sub_dimensioned_complex_reject(left: &Type, right: &Type) -> b
 /// `Rational`; the caller poisons and emits
 /// `DiagnosticCode::DimensionExponentOverflow`, and the runtime arm yields
 /// `Undef`. Unlike divide-by-zero, overflow is a static TYPE question: the
-/// operand dimensions alone decide it.
+/// operand dimensions alone decide it. `Err(CompoundDimensionParam)` — the
+/// pairing is runtime-legal at every binding of a dimension parameter, but
+/// its result needs a compound dimension of that parameter (Q², Q·Length,
+/// Q⁻¹, Q·P, Q/P) that `Scalar<Q>` cannot express; the caller poisons and
+/// emits `DiagnosticCode::DimParamCompound`. That refusal is never
+/// gradual-skipped, although `Type::ScalarParam` is a gradual operand
+/// ([`is_gradual_operand`]): the skip defers what a binding of Q could still
+/// make legal, and a compound result is compound at every binding. `^` on a
+/// `Scalar<Q>` base follows the same rule through [`scalar_param_pow_result`].
+/// This doc and spec §3.9.1 are the rule's home.
 ///
 /// Pinned row-for-row against the frozen runtime characterization suite:
 /// `crates/reify-expr/tests/mul_div_runtime_truth_table.rs` (β1, task 5052).
@@ -413,60 +467,26 @@ pub(crate) fn infer_mul_div_result(
             },
         }),
 
-        // ── ScalarParam(Q) — dimension-kinded generic fn params ──────────────
-        // `Type::ScalarParam(name)` (`Scalar<Q>` inside a `fn f<Q: Dimension>`
-        // body, before call-site substitution binds Q) is a genuine,
-        // well-formed scalar whose dimension is merely unresolved — the same
-        // treatment `emit_comparison_operand_diagnostics` (expr.rs) already
-        // gives it for Cmp ops: accepted directly by the predicate, NOT
-        // skipped via the `Type::Error`/`Type::TypeParam` gradualism early-
-        // return. Mirrors the `Scalar ⊗ Int` / `Scalar ⊗ Scalar` arms above
-        // for the two cases whose result IS representable without inventing
-        // compound dimension-expression algebra:
-        //
-        // - `ScalarParam(Q) ⊗ Int`: Int carries no dimension → preserve Q
-        //   (both ops; Int⊗Scalar precedent above).
-        // - `ScalarParam(Q) ⊗ Scalar{DIMENSIONLESS}` (i.e. `Scalar<Q> * Real`,
-        //   the `scale_q<Q: Dimension>(x: Scalar<Q>, k: Real) -> Scalar<Q> {
-        //   x * k }` pattern pinned by
-        //   `fn_generic_call_inference_tests::dim_param_scale_q_resolves_at_two_dimensions`
-        //   and `examples/generics/dim_param.ri`): DIMENSIONLESS is the
-        //   multiplicative identity for dimension algebra → preserve Q.
-        //
-        // `ScalarParam ⊗ ScalarParam` and `ScalarParam ⊗` a NON-dimensionless
-        // concrete `Scalar` are deliberately left unhandled (fall through to
-        // `Err(OperandKinds)` below): the combined dimension (e.g. "Q²" or "Q*Length")
-        // is not representable by `ScalarParam`'s bare-name form. Extending
-        // `ScalarParam` to carry a compound dimension expression is out of
-        // scope for this fix.
-        //
-        // Unlike this function's OTHER `Err(OperandKinds)` pairings (genuine runtime-
-        // unsupported operand kinds), this is a static REPRESENTATIONAL gap
-        // only: the combination is always runtime-legal once `Q` is
-        // substituted with a concrete dimension (e.g.
-        // `fn area<Q: Dimension>(x: Scalar<Q>) { x * x }` computes a valid
-        // `Q²`-dimensioned value at every call site). So the `expr.rs`
-        // operand-kind guard's gradualism skip DOES bypass a bare
-        // `Type::ScalarParam` operand for exactly this reason (task
-        // compiler-type-hygiene β2 amendment round 3) — mirrors its
-        // `TypeParam`/`Projection` skips; see the guard's doc comment for the
-        // full rationale. `infer_binop_type`'s `Mul`/`Div` arm correspondingly
-        // propagates the `ScalarParam` itself (not `Type::Int`) for this
-        // `Err(OperandKinds)` case via `mul_div_result_or_placeholder` below, mirroring its
-        // `Type::Projection` propagation, so the unresolved dimension
-        // survives follow-on arithmetic instead of leaking as a spuriously-
-        // concrete `Int`.
-        (Type::ScalarParam(name), Type::Int) => Ok(Type::ScalarParam(name.clone())),
-        (Type::Int, Type::ScalarParam(name)) if op == BinOp::Mul => {
-            Ok(Type::ScalarParam(name.clone()))
+        // ── ScalarParam(Q) — a dimension-generic fn's `Scalar<Q>` ────────────
+        // Q is bound per call site and erased before evaluation (spec §3.9.1),
+        // so a result is typeable only when it needs no compound dimension of Q:
+        // - `Q ⊗ Int/Real` (both ops) and `Int/Real * Q` keep Q;
+        // - `Q / Q` over ONE param is dimensionless at every binding of Q;
+        // - every other pairing with an Int, Scalar or ScalarParam needs Q²,
+        //   Q·Length, Q⁻¹, Q·P or Q/P, which `Scalar<Q>` cannot express
+        //   (generic-user-functions PRD §11): `Err(CompoundDimensionParam)`.
+        (Type::ScalarParam(q), other) if is_dimensionless_numeric(other) => {
+            Ok(Type::ScalarParam(q.clone()))
         }
-        (Type::ScalarParam(name), Type::Scalar { dimension }) if dimension.is_dimensionless() => {
-            Ok(Type::ScalarParam(name.clone()))
+        (other, Type::ScalarParam(q)) if op == BinOp::Mul && is_dimensionless_numeric(other) => {
+            Ok(Type::ScalarParam(q.clone()))
         }
-        (Type::Scalar { dimension }, Type::ScalarParam(name))
-            if op == BinOp::Mul && dimension.is_dimensionless() =>
-        {
-            Ok(Type::ScalarParam(name.clone()))
+        (Type::ScalarParam(l), Type::ScalarParam(r)) if op == BinOp::Div && l == r => {
+            Ok(Type::dimensionless_scalar())
+        }
+        (Type::ScalarParam(_), Type::Int | Type::Scalar { .. } | Type::ScalarParam(_))
+        | (Type::Int | Type::Scalar { .. }, Type::ScalarParam(_)) => {
+            Err(MulDivRefusal::CompoundDimensionParam)
         }
 
         // ── Aggregate scale: Vector/Point/Tensor ⊗ scalar-like ───────────────
@@ -603,6 +623,8 @@ pub(crate) enum MulDivRefusal {
     OperandKinds,
     /// The combined dimension has an exponent that does not fit `Rational`.
     DimensionOverflow,
+    /// The result needs a compound dimension of a dimension parameter.
+    CompoundDimensionParam,
 }
 
 /// The dimension of `l op r` for `*`/`/`, or `DimensionOverflow` when an
@@ -734,11 +756,11 @@ pub(crate) fn infer_binop_type(op: BinOp, left: &Type, right: &Type) -> Type {
 ///   other base either normalizes to a concrete type or poisons to
 ///   `Type::Error` first.
 /// - `Type::ScalarParam(_)` — a dimension-kinded generic param (`Scalar<Q>`
-///   before `Q` substitutes). Unlike the other three this is a STATIC
-///   REPRESENTATIONAL gap, not a runtime-unsupported one: `ScalarParam ⊗
-///   ScalarParam` is always runtime-legal once substituted, `ScalarParam`
-///   just can't represent the combined dimension yet (see
-///   `infer_mul_div_result`'s `ScalarParam` arms for the full rationale).
+///   before `Q` substitutes). It defers only against partners
+///   `infer_mul_div_result` cannot type: aggregates, `Complex` and
+///   non-numeric kinds. Against an Int, Scalar or ScalarParam the pairing is
+///   decided there, and a compound result is `Err(CompoundDimensionParam)`,
+///   which no consumer gradual-skips.
 ///
 /// `Type::Applied`/`Type::StructureRef`/`Type::Union` are deliberately NOT in
 /// this set: they are concrete nominal/structural types the runtime has no
@@ -756,8 +778,9 @@ pub(crate) fn is_gradual_operand(ty: &Type) -> bool {
 /// via `expr.rs::compile_binop` calling this function directly, as the input
 /// to the operand-kind guard's poison decision.
 ///
-/// `Ok(ty)` passes through unchanged. `Err(DimensionOverflow)` is
-/// `Type::Error`. `Err(OperandKinds)` collapses to the pre-β2
+/// `Ok(ty)` passes through unchanged. `Err(DimensionOverflow)` and
+/// `Err(CompoundDimensionParam)` are `Type::Error`. `Err(OperandKinds)`
+/// collapses to the pre-β2
 /// `Type::Int` placeholder (which the `expr.rs` guard then poisons to
 /// `Type::Error`), EXCEPT when an operand matches `is_gradual_operand`
 /// above — then that operand's own type propagates unchanged instead, so an
@@ -769,8 +792,8 @@ pub(crate) fn is_gradual_operand(ty: &Type) -> bool {
 /// Regression pins in `operator_typing/tests.rs`:
 /// `mul_div_result_or_placeholder_error_propagates_not_int`,
 /// `_int_times_error_propagates_not_int`, `_type_param_propagates_not_int`,
-/// `_int_times_type_param_propagates_not_int`, plus the `Projection`/
-/// `ScalarParam` pins beside them. Integration-level symptom of the gap this
+/// `_int_times_type_param_propagates_not_int`, the `Projection` pins beside
+/// them, and `_compound_dimension_param_is_error`. Integration-level symptom of the gap this
 /// closes: `undef_literal_compile_tests::binary_with_undef_emits_no_unresolved_name_diagnostic`.
 pub(crate) fn mul_div_result_or_placeholder(
     inferred: Result<Type, MulDivRefusal>,
@@ -779,7 +802,9 @@ pub(crate) fn mul_div_result_or_placeholder(
 ) -> Type {
     match inferred {
         Ok(ty) => ty,
-        Err(MulDivRefusal::DimensionOverflow) => Type::Error,
+        Err(MulDivRefusal::DimensionOverflow | MulDivRefusal::CompoundDimensionParam) => {
+            Type::Error
+        }
         Err(MulDivRefusal::OperandKinds) => {
             if left.is_error() || right.is_error() {
                 Type::Error

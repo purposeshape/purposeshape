@@ -12,7 +12,7 @@
 
 use reify_core::{DiagnosticCode, Type};
 use reify_ir::CompiledExprKind;
-use reify_test_support::{compile_source_with_stdlib, errors_only, get_function_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_function_in};
 
 /// Every Error-severity diagnostic message in `module`, in source order.
 fn errors(module: &reify_compiler::CompiledModule) -> Vec<&str> {
@@ -43,7 +43,7 @@ fn no_matching_overload_naming<'m>(
 
 #[test]
 fn fn_body_zero_arg_stdlib_fn_is_typed_from_its_signature() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn wrap_bolts() -> List<Length> { standard_bolt_lengths() }
     "#,
@@ -60,7 +60,7 @@ fn fn_body_zero_arg_stdlib_fn_is_typed_from_its_signature() {
 
 #[test]
 fn fn_body_generic_field_stdlib_fn_is_typed_from_its_signature() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn above(f: Field<Real, Real>, v: Real) -> Field<Real, Bool> { threshold(f, v) }
     "#,
@@ -83,7 +83,7 @@ fn fn_body_generic_field_stdlib_fn_is_typed_from_its_signature() {
 /// them apart.
 #[test]
 fn fn_body_pointwise_min_lowers_to_a_stdlib_fn_call() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn lower(a: Field<Real, Real>, b: Field<Real, Real>) -> Field<Real, Real> {
             pointwise_min(a, b)
@@ -95,8 +95,8 @@ fn fn_body_pointwise_min_lowers_to_a_stdlib_fn_call() {
     assert!(
         matches!(
             &body.kind,
-            CompiledExprKind::UserFunctionCall { function_name, .. }
-                if function_name == "pointwise_min"
+            CompiledExprKind::UserFunctionCall { callee: function_name, .. }
+                if function_name.name() == "pointwise_min"
         ),
         "expected a UserFunctionCall of pointwise_min, got {:?}",
         body.kind
@@ -106,7 +106,7 @@ fn fn_body_pointwise_min_lowers_to_a_stdlib_fn_call() {
 /// A user fn's PARAM DEFAULT resolves a stdlib call the same way its body does.
 #[test]
 fn fn_param_default_stdlib_call_is_typed_from_its_signature() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn pick(xs: List<Length> = standard_bolt_lengths()) -> Length { xs[0] }
     "#,
@@ -120,7 +120,7 @@ fn fn_param_default_stdlib_call_is_typed_from_its_signature() {
 
 #[test]
 fn fn_body_mis_arity_stdlib_call_reports_no_matching_overload_like_top_level() {
-    let top_level = compile_source_with_stdlib(
+    let top_level = bootstrap_compile_source_with_stdlib(
         r#"
         structure def S { let x = standard_bolt_lengths(1.0) }
     "#,
@@ -132,7 +132,7 @@ fn fn_body_mis_arity_stdlib_call_reports_no_matching_overload_like_top_level() {
         top_level.diagnostics
     );
 
-    let in_body = compile_source_with_stdlib(
+    let in_body = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn bad() -> Real { standard_bolt_lengths(1.0) }
     "#,
@@ -150,7 +150,7 @@ fn fn_body_mis_arity_stdlib_call_reports_no_matching_overload_like_top_level() {
 /// concatenated user and prelude fns would make this call `Ambiguous`.
 #[test]
 fn earlier_declared_user_fn_shadows_stdlib_fn_in_a_later_body() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn standard_bolt_lengths() -> Length { 5mm }
         pub fn wrap() -> Length { standard_bolt_lengths() }
@@ -172,7 +172,7 @@ fn earlier_declared_user_fn_shadows_stdlib_fn_in_a_later_body() {
 /// stay unresolved (`functions_phase`'s contract and #6014's business).
 #[test]
 fn fn_body_call_to_a_later_declared_overload_of_a_stdlib_name_is_no_matching_overload() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         pub fn early(x: Real) -> Real { standard_bolt_lengths(x) }
         pub fn standard_bolt_lengths(x: Real) -> Real { x * 2.0 }
@@ -194,7 +194,7 @@ fn fn_body_call_to_a_later_declared_overload_of_a_stdlib_name_is_no_matching_ove
 /// registered `Trait::method` symbol, and resolves stdlib calls the same way.
 #[test]
 fn trait_static_fn_body_stdlib_call_is_typed_from_its_signature() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
         trait Stock { fn bolts() -> List<Length> { standard_bolt_lengths() } }
     "#,

@@ -12,7 +12,7 @@
 use std::fs;
 
 use reify_compiler::PatternKind;
-use reify_test_support::{assert_no_eval_errors, compile_source_named, errors_only, make_engine};
+use reify_test_support::{assert_no_eval_errors, bootstrap_compile_source_named, errors_only, bootstrap_make_engine};
 
 /// Absolute path to the fixture file.
 fn fixture_path() -> std::path::PathBuf {
@@ -26,10 +26,10 @@ fn fixture_path() -> std::path::PathBuf {
 fn eval_ri_file(path: &std::path::Path, module_name: &str) -> reify_eval::EvalResult {
     let source =
         fs::read_to_string(path).unwrap_or_else(|e| panic!("{} should exist: {}", path.display(), e));
-    let compiled = compile_source_named(&source, module_name);
+    let compiled = bootstrap_compile_source_named(&source, module_name);
     let errs = errors_only(&compiled);
     assert!(errs.is_empty(), "compile errors in {}: {:?}", path.display(), errs);
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     // Note: assert_no_eval_errors omits the file path from the panic message;
     // the path is visible via `path` in the backtrace when this assertion fails.
@@ -41,7 +41,7 @@ fn eval_ri_file(path: &std::path::Path, module_name: &str) -> reify_eval::EvalRe
 fn compile_ri_file(path: &std::path::Path, module_name: &str) -> reify_compiler::CompiledModule {
     let source =
         fs::read_to_string(path).unwrap_or_else(|e| panic!("{} should exist: {}", path.display(), e));
-    compile_source_named(&source, module_name)
+    bootstrap_compile_source_named(&source, module_name)
 }
 
 // ── step-1: smoke test ────────────────────────────────────────────────────────

@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 /// use guarded_groups::ten_bool_guarded_groups;
 ///
 /// let src = ten_bool_guarded_groups("u3");
-/// let module = parse_and_compile(&src);
+/// let module = bootstrap_parse_and_compile(&src);
 /// ```
 pub fn ten_bool_guarded_groups(group3_guard_expr: &str) -> String {
     let mut s = String::from("structure S {\n");

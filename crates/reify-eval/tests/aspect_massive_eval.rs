@@ -11,13 +11,13 @@
 //! Test-function names contain `aspect_massive` so the
 //! `cargo test -p reify-eval -- aspect_massive` filter picks them up.
 //!
-//! Uses `parse_and_compile_with_stdlib` + `make_simple_engine` (the pattern
+//! Uses `bootstrap_parse_and_compile_with_stdlib` + `make_simple_engine` (the pattern
 //! from `crates/reify-eval/tests/cost_aggregation_eval.rs`) because the
 //! source depends on stdlib-defined `Costed`, `Massive`, `USD`, `kg`, and `h`.
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the canonical two-aspect aggregation example fixture.
 /// Mirrors the examples-path pattern from
@@ -44,7 +44,7 @@ structure def MassSumProbe {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result
@@ -103,7 +103,7 @@ fn aspect_massive_example_evaluates_total_cost_and_total_mass_to_expected_values
     let source = std::fs::read_to_string(example_path())
         .unwrap_or_else(|e| panic!("failed to read examples/aspect_massive.ri: {}", e));
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result

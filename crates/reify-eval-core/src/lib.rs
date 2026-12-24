@@ -87,7 +87,7 @@ pub use demand::Demand;
 pub use description::Description;
 pub use event::{ClaimFailure, Event, Rederived, RequestError, RequestId};
 pub use executor::Turn;
-pub use failure::{Failure, OutsideFailure, ResourceDeath};
+pub use failure::{BesideBody, Failure, OutsideFailure, ResourceDeath};
 pub use fingerprint::Fingerprint;
 pub use hash::Hash128;
 pub use held::{Held, Release};

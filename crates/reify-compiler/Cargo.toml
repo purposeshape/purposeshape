@@ -7,10 +7,12 @@ description = "Name resolution and elaboration from ParsedModule to CompiledModu
 autotests = false
 
 [features]
-# Exposes src/lib.rs's `#[doc(hidden)]` test-support shims to this crate's own
-# integration tests. Activated automatically by this crate's own
-# [dev-dependencies] self-pull below — never reaches downstream crates or
-# production builds.
+# Carries the test-only surface: src/lib.rs's `#[doc(hidden)]` shims and the
+# @test_eval SCHEMAS entry (src/annotations/schema.rs). Enabled only through
+# dev-dependencies (this crate's self-pull below, and dependents'
+# [dev-dependencies]), so it never reaches a non-test build;
+# tests/infra/test_release_build_omits_test_eval.sh reds on any normal or
+# build dependency in the workspace that enables it.
 test-support = []
 
 [dependencies]

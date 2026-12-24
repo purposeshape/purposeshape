@@ -16,7 +16,7 @@
 
 use crate::common::{assert_eq_rel, assert_simple_unit, stdlib_param_si_value};
 use reify_core::{DimensionVector, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── step-1/2: Nm — Torque, case-distinct from nm/NM/nM ──────────────────────
 
@@ -36,13 +36,13 @@ fn nm_torque_is_case_distinct_from_nm_nanometre() {
     // `M` is an SI *prefix* (1e6, si_units.rs's `SI_PREFIXES` table) but no
     // base or derived unit is *named* `M`, and `N` is not a prefix at all —
     // so si_units.rs's `<prefix><name>` concatenation can never produce
-    // either spelling. Use `compile_source_with_stdlib` directly here (not
+    // either spelling. Use `bootstrap_compile_source_with_stdlib` directly here (not
     // `stdlib_param_si_value`, which panics on any error diagnostic and so
     // cannot express a negative).
 
     // (c) NEGATIVE: `5NM` must remain an unknown unit naming "NM".
     let source = "structure def S { param x : Torque = 5NM }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -60,7 +60,7 @@ fn nm_torque_is_case_distinct_from_nm_nanometre() {
 
     // (d) NEGATIVE: `5nM` must remain an unknown unit naming "nM".
     let source = "structure def S { param x : Torque = 5nM }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -131,7 +131,7 @@ fn prd_gate_fixture_unit_nm_torque_immediate_compiles_clean() {
     let src = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", path.display(), e));
 
-    let module = compile_source_with_stdlib(&src);
+    let module = bootstrap_compile_source_with_stdlib(&src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()

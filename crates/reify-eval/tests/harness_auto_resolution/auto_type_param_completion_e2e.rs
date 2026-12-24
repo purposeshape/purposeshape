@@ -81,7 +81,7 @@ fn read_fixture(path: &std::path::Path) -> String {
 /// Compile `src` under the REAL `SimpleConstraintChecker` — the exact entry
 /// the CLI (`reify-cli/src/main.rs:173`) and GUI (`engine.rs:730`) binaries use.
 ///
-/// **Do NOT use** `parse_and_compile_with_stdlib` or `compile_source_with_stdlib`
+/// **Do NOT use** `bootstrap_parse_and_compile_with_stdlib` or `bootstrap_compile_source_with_stdlib`
 /// here: those helpers route through `compile_with_stdlib` (the stub checker)
 /// and panic on any Error diagnostic, which would mask the deliberate Errors
 /// that several ζ fixtures are designed to produce.

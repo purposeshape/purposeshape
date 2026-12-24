@@ -19,7 +19,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::{BuildResult, BuildScheduler, Engine};
 use reify_ir::{ExportFormat, Satisfaction};
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 #[test]
 fn dfm_fits_build_volume_4275_e2e() {
@@ -73,13 +73,13 @@ fn dfm_fits_build_volume_4275_e2e() {
 /// Build `source` template through stdlib + `UnifiedDag` + real OCCT kernel.
 ///
 /// Compiles with the stdlib prelude (so `import std.process` / `FitsBuildVolume` /
-/// `Adding` resolve) — `parse_and_compile_with_stdlib` panics internally on any
+/// `Adding` resolve) — `bootstrap_parse_and_compile_with_stdlib` panics internally on any
 /// error-severity diagnostic. Runs on a fresh `Engine` with
 /// `set_build_scheduler(UnifiedDag)` and returns the full `BuildResult`.
 fn build_occt_unified(source: &str) -> BuildResult {
-    // parse_and_compile_with_stdlib already asserts (panics) on error-severity
+    // bootstrap_parse_and_compile_with_stdlib already asserts (panics) on error-severity
     // diagnostics internally — a second assert! here is dead code (can never fire).
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),

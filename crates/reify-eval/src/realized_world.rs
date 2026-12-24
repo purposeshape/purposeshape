@@ -341,23 +341,24 @@ fn resolve_datum_member(
     world: &RealizedWorld<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> RealizedAnswer {
-    let mut kernel = world.kernel.borrow_mut();
-    let value = match args {
+    match args {
         [
             Value::GeometryHandle {
                 kernel_handle: Some(id),
                 ..
             },
-        ] => resolve_feature_datum(*id, member, &mut **kernel, world.swept_kinds, diagnostics),
-        [Value::Selector(sv)] => {
-            eval_selector_feature_datum(sv, member, &mut **kernel, world.swept_kinds, diagnostics)
+        ] => {
+            let mut kernel = world.kernel.borrow_mut();
+            let value =
+                resolve_feature_datum(*id, member, &mut **kernel, world.swept_kinds, diagnostics);
+            if value.is_undef() {
+                RealizedAnswer::Failed(datum_failure())
+            } else {
+                RealizedAnswer::Value(value)
+            }
         }
-        _ => Value::Undef,
-    };
-    if value.is_undef() {
-        RealizedAnswer::Failed(datum_failure())
-    } else {
-        RealizedAnswer::Value(value)
+        [Value::Selector(sv)] => eval_selector_feature_datum(sv, member, world, diagnostics),
+        _ => RealizedAnswer::Failed(datum_failure()),
     }
 }
 
@@ -424,6 +425,15 @@ fn selector_failure() -> UndefCause {
 fn datum_failure() -> UndefCause {
     UndefCause::OpContractFailed {
         code: DiagnosticCode::FeatureDatumAmbiguous,
+        span: SourceSpan::empty(0),
+    }
+}
+
+/// The cause a selector datum the repr gate refused carries. The span is a
+/// placeholder, as for [`datum_failure`].
+fn repr_refusal() -> UndefCause {
+    UndefCause::OpContractFailed {
+        code: DiagnosticCode::QueryNotSupportedOnRepr,
         span: SourceSpan::empty(0),
     }
 }
@@ -530,11 +540,13 @@ impl GatedLeaf<'_> {
 
 /// Every gated leaf of `sv` in left-most order (all `Union`/`Intersect`
 /// children; a `Difference`'s `a` before its `b`), one [`GatedLeaf`] per leaf
-/// whose capability class is `Some`. `Named` leaves are un-gated and omitted.
+/// whose capability class is `Some`. A Face `Named` leaf whose label is a role
+/// keyword is BRep-only; every other `Named` leaf (a non-keyword label, or a
+/// role keyword on an Edge, Vertex or Body leaf) is un-gated and omitted.
 pub(crate) fn region_gated_leaves(sv: &SelectorValue) -> Vec<GatedLeaf<'_>> {
     let mut out = Vec::new();
     for_each_leaf(sv.kind, &sv.node, &mut |kind, target, query| {
-        if let Some(capability) = crate::selector_resolve::region_query_capability(query) {
+        if let Some(capability) = crate::selector_resolve::region_query_capability(kind, query) {
             out.push(GatedLeaf {
                 capability,
                 target,
@@ -751,39 +763,64 @@ pub(crate) fn route_capability(
     }
 }
 
-/// Resolve a hydrated `Value::Selector` to its sub-handle ids via
-/// [`crate::selector_resolve::resolve`], build a per-handle
-/// [`crate::feature_datum::FeatureDatumBundle`] for each, union the four groups
-/// across all handles, re-dedup the union at the confusion-floor tolerance
-/// (so coaxial/coplanar/coincident datums from different sub-handles collapse to
-/// one), and finally project via [`crate::feature_datum::feature_datum_projection`]
-/// — the same select-one-or-diagnose refinement the `GeometryHandle` arm uses.
+/// The feature datum of a hydrated `Value::Selector`, behind the same per-leaf
+/// repr gate as [`resolve_selector_value_to_list`] ([`region_gate_refuses`]):
+/// a refused leaf answers [`repr_refusal`] without touching the kernel, so a
+/// selector's datum and its geometry give one answer on every repr.
 ///
-/// On `selector_resolve::resolve` returning `Err`, pushes a `Severity::Warning`
-/// and returns `Value::Undef`, as [`resolve_selector_value_to_list`] does.
-pub(crate) fn eval_selector_feature_datum(
+/// Otherwise resolves the selector to its sub-handle ids via
+/// [`crate::selector_resolve::resolve_with_attributes`] with the world's
+/// topology-attribute table (so a role-keyword `Named` leaf or a `ByRole` leaf
+/// reads the body's recorded construction history, as the geometry coercion
+/// does), builds a per-handle [`crate::feature_datum::FeatureDatumBundle`] for
+/// each, unions the four groups across all handles, re-dedups the union at
+/// the confusion-floor tolerance (so coaxial/coplanar/coincident datums from
+/// different sub-handles collapse to one), and finally projects via
+/// [`crate::feature_datum::feature_datum_projection`] — the same
+/// select-one-or-diagnose refinement the `GeometryHandle` arm uses. A
+/// projection that yields `Undef` answers [`datum_failure`].
+///
+/// On `resolve_with_attributes` returning `Err`, pushes a `Severity::Warning`
+/// and answers [`datum_failure`], as [`resolve_selector_value_to_list`] leaves
+/// its cell at `Undef`.
+fn eval_selector_feature_datum(
     sv: &reify_ir::value::SelectorValue,
     member: FeatureDatumMember,
-    kernel: &mut dyn reify_ir::GeometryKernel,
-    swept_kinds: &crate::sweep_classifier::SweptKindTable,
+    world: &RealizedWorld<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> reify_ir::Value {
-    // (a) Resolve the selector to a list of sub-handle ids.
-    let ids = match crate::selector_resolve::resolve(sv, kernel, diagnostics) {
+) -> RealizedAnswer {
+    // (0) The per-leaf fail-closed repr gate, shared with the geometry
+    // coercion: a refused leaf never reaches the kernel.
+    if region_gate_refuses(sv, world.realized_reprs, diagnostics) {
+        return RealizedAnswer::Failed(repr_refusal());
+    }
+
+    let mut kernel = world.kernel.borrow_mut();
+    let kernel: &mut dyn reify_ir::GeometryKernel = &mut **kernel;
+
+    // (a) Resolve the selector to a list of sub-handle ids, threading the
+    // world's attribute table.
+    let ids = match crate::selector_resolve::resolve_with_attributes(
+        sv,
+        kernel,
+        world.topology_attributes,
+        diagnostics,
+    ) {
         Ok(ids) => ids,
         Err(err) => {
             diagnostics.push(Diagnostic::warning(format!(
                 "feature→datum projection over selector: kernel error resolving selector: \
                  {err}; cell left at Undef"
             )));
-            return reify_ir::Value::Undef;
+            return RealizedAnswer::Failed(datum_failure());
         }
     };
 
     // (b) Union per-handle FeatureDatumBundles into one combined bundle.
     let mut combined = crate::feature_datum::FeatureDatumBundle::default();
     for id in ids {
-        let b = crate::feature_datum::feature_datum_bundle(id, kernel, swept_kinds.lookup(id));
+        let b =
+            crate::feature_datum::feature_datum_bundle(id, kernel, world.swept_kinds.lookup(id));
         combined.axes.extend(b.axes);
         combined.planes.extend(b.planes);
         combined.points.extend(b.points);
@@ -815,15 +852,52 @@ pub(crate) fn eval_selector_feature_datum(
     combined.directions = crate::feature_datum::dedup_datums(combined.directions, tol);
 
     // (d) Project: unique → datum Value; zero/many → FeatureDatumAmbiguous + Undef.
-    crate::feature_datum::feature_datum_projection(&combined, member, diagnostics)
+    let value = crate::feature_datum::feature_datum_projection(&combined, member, diagnostics);
+    if value.is_undef() {
+        RealizedAnswer::Failed(datum_failure())
+    } else {
+        RealizedAnswer::Value(value)
+    }
 }
 
-/// Resolve the selector `sv` via `selector_resolve::resolve`, and wrap the canonical-order handle ids as a
-/// `Value::List` of `Value::GeometryHandle` sub-handles.
+/// The per-leaf fail-closed capability gate (task #4812, P0β; per-leaf since
+/// #12409) every realized selector consumer runs before resolving: `true`
+/// when some leaf of `sv` cannot resolve on its target's realized repr.
+///
+/// Every gated leaf is gated against ITS OWN target's realized repr: the
+/// capability class, the diagnostic name and the repr checked all come from
+/// that one leaf ([`region_gated_leaves`]), so a composite such as
+/// `union(faces_by_normal(b), mid_surface(b))` on a Mesh body is refused,
+/// naming the BRep-only leaf. Leaves are visited left-most first and the
+/// first refused leaf ends the gate: [`route_capability`] has already pushed
+/// exactly one structured QueryNotSupportedOnRepr Error, so the caller
+/// answers its refusal without calling the kernel. Only a Named leaf that is
+/// not a Face role keyword (a non-keyword label, or a role keyword on an
+/// Edge, Vertex or Body leaf) is un-gated: it never reads geometry. A leaf
+/// whose target repr is unknown (absent from `realized_reprs`) is skipped
+/// (fail-open per leaf: preserves today's behavior for symbolic/unrealized
+/// handles).
+fn region_gate_refuses(
+    sv: &SelectorValue,
+    realized_reprs: &HashMap<RealizationNodeId, ReprKind>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    region_gated_leaves(sv).into_iter().any(|leaf| {
+        realized_reprs
+            .get(&leaf.target.realization_ref)
+            .is_some_and(|&repr| {
+                route_capability(leaf.capability, repr, &leaf.display_name(), diagnostics)
+                    == CapabilityRoute::Unsupported
+            })
+    })
+}
+
+/// Resolve the selector `sv` via `selector_resolve::resolve_with_attributes`, and wrap the
+/// canonical-order handle ids as a `Value::List` of `Value::GeometryHandle` sub-handles.
 ///
 /// Returns `None` when the selector has no leaf target (so the caller skips
-/// the cell); `Some(Value::Undef)` + a Warning when `resolve()` fails at the
-/// kernel.
+/// the cell); `Some(Value::Undef)` + a Warning when `resolve_with_attributes`
+/// fails at the kernel.
 ///
 /// NOTE (sub-handle indexing): the resolved ids are enumerated by FILTERED
 /// position, so a predicate leaf's `[i]` does not preserve the parent's canonical
@@ -850,25 +924,12 @@ pub(crate) fn resolve_selector_value_to_list(
     let parent_rr = target.realization_ref.clone();
     let parent_hash = target.upstream_values_hash;
 
-    // (1b) Fail-closed capability gate (task #4812, P0β; per-leaf since #12409).
-    // Every non-Named leaf is gated against ITS OWN target's realized repr: the
-    // capability class, the diagnostic name and the repr checked all come from
-    // that one leaf (`region_gated_leaves`), so a composite such as
-    // `union(faces_by_normal(b), mid_surface(b))` on a Mesh body is refused,
-    // naming the BRep-only leaf. Leaves are visited left-most first and the
-    // first refused leaf ends the gate: `route_capability` has already pushed
-    // exactly one structured QueryNotSupportedOnRepr Error, so return Undef
-    // without calling the kernel. Named leaves are un-gated (PRD §7). A leaf
-    // whose target repr is unknown (absent from realized_reprs) is skipped
-    // (fail-open per leaf: preserves today's behavior for symbolic/unrealized
-    // handles). `first_leaf_target` above is only the sub-handle parent identity.
-    for leaf in region_gated_leaves(sv) {
-        if let Some(&repr) = realized_reprs.get(&leaf.target.realization_ref)
-            && route_capability(leaf.capability, repr, &leaf.display_name(), diagnostics)
-                == CapabilityRoute::Unsupported
-        {
-            return Some(reify_ir::Value::Undef);
-        }
+    // (1b) The per-leaf fail-closed capability gate (`region_gate_refuses`):
+    // a refused leaf has pushed its one QueryNotSupportedOnRepr Error, so
+    // return Undef without calling the kernel. `first_leaf_target` above is
+    // only the sub-handle parent identity.
+    if region_gate_refuses(sv, realized_reprs, diagnostics) {
+        return Some(reify_ir::Value::Undef);
     }
 
     // (2) Resolve via the single executor — the kernel-bearing query happens HERE,

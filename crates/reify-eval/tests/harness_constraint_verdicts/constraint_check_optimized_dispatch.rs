@@ -26,7 +26,7 @@ use reify_ir::{
     ComputeFailureKind, IndeterminateReason, OpaqueState, Satisfaction, TransientReason, Value,
     ValueMap,
 };
-use reify_test_support::{collect_errors, compile_source_with_stdlib};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib};
 
 const SOURCE: &str = r#"
 structure def CheckProbeReading {
@@ -121,7 +121,7 @@ fn check_panicking_fn(
 }
 
 fn compile_probe() -> CompiledModule {
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

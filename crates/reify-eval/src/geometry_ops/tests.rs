@@ -15012,28 +15012,6 @@
         );
     }
 
-    #[test]
-    fn cap_kind_translation_maps_all_canonical_labels_and_returns_none_for_unknown() {
-        use reify_ir::{CapKind, Role};
-        let cases: &[(&str, Option<(Role, u32)>)] = &[
-            ("top", Some((Role::Cap(CapKind::Top), 0))),
-            ("bottom", Some((Role::Cap(CapKind::Bottom), 0))),
-            ("start", Some((Role::Cap(CapKind::Start), 0))),
-            ("end", Some((Role::Cap(CapKind::End), 0))),
-            ("side", Some((Role::Side, 0))),
-            ("nonexistent", None),
-        ];
-        for (label, expected) in cases {
-            assert_eq!(
-                cap_kind_translation(label),
-                *expected,
-                "label {:?} should map to {:?}",
-                label,
-                expected
-            );
-        }
-    }
-
     // ── try_eval_topology_selector `geo_equiv` unit tests (task 3613, KGQ-δ) ──
     //
     // These tests pin the `geo_equiv(left, right, tol) -> Bool` dispatch
@@ -16582,9 +16560,9 @@
     // for an unresolvable name.  RED until step-10 adds the face/edge/solid_body
     // arms to try_eval_topology_selector.
     //
-    // BT8: resolving a face(b,"nope") Named leaf (no matching tag) returns []
-    // and pushes EXACTLY ONE DiagnosticCode::TopologyTagStale — exercising the
-    // already-landed resolve_leaf Named interim now reachable from the .ri surface.
+    // BT8: resolving a face(b,"nope") Named leaf returns [] and pushes EXACTLY
+    // ONE DiagnosticCode::TopologyTagStale: "nope" is not a role keyword (top,
+    // bottom, start, end, side), and string names do not select regions.
 
     /// Build a two-arg `face`/`edge`/`solid_body` FunctionCall: arg[0] is a
     /// ValueRef to the parent geometry cell, arg[1] is a string Literal.
@@ -17309,7 +17287,6 @@
             feature_id: reify_ir::FeatureId::realization("body", 0),
             role,
             local_index,
-            user_label: None,
             mod_history: vec![],
         };
         let mut table = reify_ir::TopologyAttributeTable::default();
@@ -17435,7 +17412,6 @@
                 feature_id: reify_ir::FeatureId::realization("body", 0),
                 role: reify_ir::Role::Side,
                 local_index: 0,
-                user_label: None,
                 mod_history: vec![],
             },
         );
@@ -17524,7 +17500,6 @@
                 feature_id: other_fid,
                 role: reify_ir::Role::Side,
                 local_index: 0,
-                user_label: None,
                 mod_history: vec![],
             },
         );
@@ -17605,7 +17580,6 @@
                 feature_id: fid_other,
                 role: reify_ir::Role::MidSurfaceFace,
                 local_index: 0,
-                user_label: None,
                 mod_history: vec![],
             },
         );
@@ -17714,7 +17688,6 @@
             feature_id: reify_ir::FeatureId::realization(feature, 0),
             role: reify_ir::Role::MidSurfaceFace,
             local_index,
-            user_label: None,
             mod_history: vec![],
         };
         let mut table = reify_ir::TopologyAttributeTable::default();
@@ -17941,9 +17914,9 @@
         );
     }
 
-    /// BT8: resolving `face(b, "nope")` (unknown name) returns the empty list
-    /// and pushes exactly ONE `DiagnosticCode::TopologyTagStale` warning — the
-    /// already-landed resolve_leaf Named interim, now reachable from .ri surface.
+    /// BT8: resolving `face(b, "nope")` returns the empty list and pushes
+    /// exactly ONE `DiagnosticCode::TopologyTagStale` warning: "nope" is not a
+    /// role keyword, and string names do not select regions.
     /// RED until step-10 wires the face arm; the resolve assertion is only
     /// reachable once construction succeeds.
     #[test]
@@ -18004,7 +17977,7 @@
         assert_eq!(
             resolved,
             vec![],
-            "Named(\"nope\"): resolve must return empty list (D8 interim)"
+            "Named(\"nope\"): a non-keyword label must resolve to the empty list"
         );
         let stale_count = diagnostics
             .iter()
@@ -22937,9 +22910,9 @@
     fn vertices_ctor_e2e_pipeline_builds_vertex_all_selector() {
         use reify_ir::value::{LeafQuery, SelectorNode};
         use reify_ir::{ExportFormat, Value};
-        use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+        use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
-        let compiled = parse_and_compile_with_stdlib(
+        let compiled = bootstrap_parse_and_compile_with_stdlib(
             "structure def T {\n    \
              let b = box(10mm, 10mm, 10mm)\n    \
              let vs = vertices(b)\n}",
@@ -22990,9 +22963,9 @@
     fn vertex_named_ctor_e2e_pipeline_builds_vertex_named_selector() {
         use reify_ir::value::{LeafQuery, SelectorNode};
         use reify_ir::{ExportFormat, Value};
-        use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+        use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
-        let compiled = parse_and_compile_with_stdlib(
+        let compiled = bootstrap_parse_and_compile_with_stdlib(
             "structure def T {\n    \
              let b = box(10mm, 10mm, 10mm)\n    \
              let v = vertex(b, \"tip\")\n}",
@@ -24816,12 +24789,13 @@
         assert_eq!(diagnostics[0].severity, Severity::Error);
     }
 
-    #[test]
-    fn gate_open_named_over_sdf_preserves_topology_tag_stale_not_qns() {
-        // Named leaf → region_query_capability returns None → gate skipped.
-        // Existing TopologyTagStale warning path is preserved; NO QNS error.
+    /// Resolve `face(b, "<label>")` — a Named-leaf ctor — over a body whose
+    /// realized repr is `Sdf`, returning the cell value and the diagnostics.
+    fn resolve_named_face_over_sdf(
+        label: &str,
+    ) -> (Option<reify_ir::Value>, Vec<reify_core::Diagnostic>) {
+        use reify_core::ValueCellId;
         use reify_core::identity::RealizationNodeId;
-        use reify_core::{DiagnosticCode, ValueCellId};
         use reify_ir::ReprKind;
         use reify_test_support::mocks::MockGeometryKernel;
 
@@ -24841,8 +24815,13 @@
             },
         );
 
-        // Build: face(b, "top") — Named-leaf ctor.
-        let inner = named_selector_call("face", "GateBodyNamed", "b", reify_core::ty::SelectorKind::Face, "top");
+        let inner = named_selector_call(
+            "face",
+            "GateBodyNamed",
+            "b",
+            reify_core::ty::SelectorKind::Face,
+            label,
+        );
         let expr = reify_ir::CompiledExpr::resolve_selector(inner);
 
         let table = reify_ir::TopologyAttributeTable::default();
@@ -24860,20 +24839,56 @@
             &realized_reprs,
             &mut diagnostics,
         );
+        (result, diagnostics)
+    }
 
-        // Named over Sdf → gate skips → existing TopologyTagStale path fires (empty list).
-        // Must NOT be Some(Value::Undef) from the gate; must NOT have QNS code.
+    #[test]
+    fn gate_named_role_keyword_over_sdf_fails_closed_qns() {
+        // A role keyword reads construction history → BRepOnly → fails
+        // closed on Sdf, exactly like mid_surface over Mesh.
+        use reify_core::{DiagnosticCode, Severity};
+
+        let (result, diagnostics) = resolve_named_face_over_sdf("top");
+
+        assert_eq!(
+            result,
+            Some(reify_ir::Value::Undef),
+            "face(b, \"top\") over Sdf must fail closed (BRepOnly)"
+        );
+        assert_eq!(diagnostics.len(), 1, "exactly one QNS error; got {diagnostics:?}");
+        assert_eq!(diagnostics[0].code, Some(DiagnosticCode::QueryNotSupportedOnRepr));
+        assert_eq!(diagnostics[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn gate_open_named_non_keyword_over_sdf_is_empty_with_tag_stale() {
+        // A non-keyword label is un-gated: it never reads geometry, so the
+        // TopologyTagStale + empty path holds on every repr and no QNS fires.
+        use reify_core::DiagnosticCode;
+
+        let (result, diagnostics) = resolve_named_face_over_sdf("x_min");
+
         assert!(
             !diagnostics.iter().any(|d| d.code == Some(DiagnosticCode::QueryNotSupportedOnRepr)),
-            "Named selector must never emit QNS regardless of repr; got {diagnostics:?}"
+            "a non-keyword Named selector must not emit QNS; got {diagnostics:?}"
         );
-        // The existing Named arm yields an empty list (interim D8 contract) + TopologyTagStale.
         match result {
             Some(reify_ir::Value::List(elems)) => {
-                assert!(elems.is_empty(), "Named arm must return empty list (interim D8 contract)");
+                assert!(elems.is_empty(), "a non-keyword Named leaf selects nothing");
             }
-            other => panic!("Named over Sdf must yield Some(Value::List([])); got {other:?}; diags: {diagnostics:?}"),
+            other => panic!(
+                "non-keyword Named over Sdf must yield Some(Value::List([])); got {other:?}; \
+                 diags: {diagnostics:?}"
+            ),
         }
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|d| d.code == Some(DiagnosticCode::TopologyTagStale))
+                .count(),
+            1,
+            "exactly one TopologyTagStale; got {diagnostics:?}"
+        );
     }
 
     #[test]

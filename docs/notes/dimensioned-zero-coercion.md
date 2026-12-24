@@ -4,7 +4,7 @@
 
 Operational digest for the syntactic-zero operand coercion landed by **task-4485/β**.
 Implementation authority is `coerce_zero_operand`'s rustdoc in
-`crates/reify-compiler/src/expr.rs` (with `type_compat::is_syntactic_zero_literal`); design
+`crates/reify-compiler/src/expr.rs` (with `operator_typing::is_syntactic_zero_literal`); design
 authority is `docs/prds/v0_6/type-hygiene.md` §3 decision 4 (§7.2 keeps the as-authored
 contract, superseded by decision 4). This note exists so the stdlib `.ri` comments that lean on
 the mechanism can point at a **stable path** rather than at one structure's constraint comment —
@@ -22,16 +22,20 @@ dimensionless, and rewrites it according to the sibling's compiled type:
 
 - `Type::Scalar{D}` with non-dimensionless `D` → the dimensioned literal `Scalar<D>(0.0)`;
 - `Type::TypeParam` (a generic purpose subject's member such as `subject.width`, or a generic fn
-  param), whose kind is known only at run time → `sibling * 0`, i.e. whatever zero the existing
-  `eval_mul` makes of the sibling's runtime value: `Scalar<m>(0)` for a Length, `Int(0)` for an
-  Int; a zero aggregate for a Vector, Point, Tensor, Direction or Complex; Undef for any other
-  value (a String, Bool, Enum or structure instance);
+  param), whose kind is known only at run time, or `Type::ScalarParam` (a dimension-generic fn's
+  `x : Scalar<Q>`), whose dimension is known only at run time → `sibling * 0`, i.e. whatever zero
+  the existing `eval_mul` makes of the sibling's runtime value: `Scalar<m>(0)` for a Length,
+  `Int(0)` for an Int; a zero aggregate for a Vector, Point, Tensor, Direction or Complex; Undef
+  for any other value (a String, Bool, Enum or structure instance). A `Scalar<Q>` sibling always
+  yields `Scalar<D>(0)` in the argument's dimension D, so `x > 0` decides as in the monomorphic
+  twin;
 - any other type → the zero is left unchanged.
 
-The `TypeParam` arm is task #10398's fix, option (a): a compile-time rewrite. The value layer is
-untouched because type-hygiene PRD §3 decision 4 bounds the polymorphic zero to a compile-time
-rewrite, so `eval_cmp` / `eval_eq` and `dimensions_incomparable` (the single comparability rule
-since task 10027) are unchanged. Its consequences:
+The run-time-sibling arm is task #10398's fix, option (a): a compile-time rewrite, widened from
+`TypeParam` to `ScalarParam` by task #7837. The value layer is untouched because type-hygiene PRD
+§3 decision 4 bounds the polymorphic zero to a compile-time rewrite, so `eval_cmp` / `eval_eq` and
+`dimensions_incomparable` (the single comparability rule since task 10027) are unchanged. Its
+consequences:
 
 - the sibling subtree is evaluated twice (evaluation is pure);
 - a non-numeric `TypeParam` sibling compared with `0` still has no verdict, and its refusal names
@@ -48,7 +52,7 @@ symbols behind them:
 - in a comparison the operand-kind guard is `emit_comparison_operand_diagnostics`;
 - in additive position the only Add/Sub operand-kind guards in `compile_binop` are
   `direction_operators::add_sub_direction_reject` and
-  `type_compat::add_sub_dimensioned_complex_reject`; past them, `infer_binop_type`'s Add/Sub arm
+  `operator_typing::add_sub_dimensioned_complex_reject`; past them, `infer_binop_type`'s Add/Sub arm
   types the result as the left operand, except that a dimensionless `Complex` beside a bare
   number widens the result to that `Complex`;
 - at run time `eval_add`/`eval_sub` have no aggregate-vs-Int arm (no Vector, Point, Tensor or
@@ -87,9 +91,6 @@ rewrite *cannot* fire. A site that merely declines to depend on the rewrite is a
   `param phase : Angle = 0` is rejected (`ParamDefaultTypeMismatch`), and the diagnostic does not
   rewrite the stored dimensionless default. `= 0deg` is the spelling — see the `HarmonicForce.phase : Angle = 0deg` note in
   `modal_analysis.ri`.
-- **`Type::ScalarParam` siblings.** A dimension-generic fn param (`x : Scalar<Q>`) is neither a
-  concrete `Scalar` nor a `TypeParam`, so `x > 0` inside such a body keeps a dimensionless zero.
-  Owned by #7837.
 
 ## Sites that deliberately do not rely on it
 
@@ -139,11 +140,12 @@ constraint instead.
 |---|---|---|
 | Compile | `crates/reify-compiler/tests/harness_type_checking/polymorphic_zero_tests.rs` | operand/operator/dimension/shape breadth, including trait-body-with-conformer and both `IndexAccess` forms — `member_access_lhs_gt_zero_no_error` and `index_access_subscript_gt_zero_no_error` — each with its `*_mismatched_non_zero_still_errors` non-vacuity guard |
 | Compile (`TypeParam` siblings) | `crates/reify-compiler/tests/harness_type_checking/polymorphic_zero_tests.rs`, section "TypeParam siblings (task 10398)" | evaluates the compiled purpose constraint: `subject.width > 0`, `0 < subject.width`, `== 0` and `+ 0` decide in the member's dimension; `subject.label > 0` against a String stays Undef |
+| Compile (`ScalarParam` siblings) | `crates/reify-compiler/tests/harness_traits/fn_generic_dim_param_body_tests.rs` | evaluates a dimension-generic fn body: `x > 0` and `0 < x` decide in the argument's dimension (Length and Mass), and `x + 0` is the argument |
 | Compile (chained) | same file, section "Chained comparisons" | `0 < len < 10mm` compiles clean, with `1 < len < 10mm` erroring as its non-vacuity guard; `0 < subject.width < 10mm` evaluates in the member's dimension |
 | Compile (vacuity carve-out) | `crates/reify-compiler/tests/harness_traits/trait_body_deferred_check_tests.rs` | `trait_body_without_conformer_is_not_dimension_checked` — the conformer-less carve-out pin, paired with its conformed non-vacuity guard and a fires-on-the-defect control |
 | Compile (negatives) | `crates/reify-compiler/tests/harness_type_checking/comparison_operand_guard_tests.rs` | the guards that make a clean compile meaningful |
 | Eval | `crates/reify-eval/tests/polymorphic_zero_eval.rs` | `Satisfaction::Satisfied` at runtime, incl. compound dimensions |
-| CLI | `crates/reify-cli/tests/harness_cli_surface/cli_check_operation_refused.rs`, `bare_zero_*` | a bare `0` against a purpose subject's member (single and chained) or a generic fn param reports OK (exit 0) and, for a negative width, VIOLATED: checked, not refused |
+| CLI | `crates/reify-cli/tests/harness_cli_surface/cli_check_operation_refused.rs`, `bare_zero_*` | a bare `0` against a purpose subject's member (single and chained), a generic fn param or a dimension-generic fn param (`Scalar<Q>`) reports OK (exit 0) and, for a negative width, VIOLATED: checked, not refused |
 | Eval (trait bodies) | `crates/reify-eval/tests/harness_engine/polymorphic_zero_trait_eval.rs` | the runtime satisfaction signal for the two trait-body stdlib sites — `Satisfied` vs `Violated`, which no compile pin can express |
 
 ## Stdlib sites pointing here

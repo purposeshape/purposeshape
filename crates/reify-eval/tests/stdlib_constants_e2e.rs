@@ -6,14 +6,14 @@
 use reify_core::ValueCellId;
 use reify_ir::Value;
 use reify_test_support::{
-    assert_no_eval_errors, eval_source, make_engine, parse_and_compile_with_stdlib,
+    assert_no_eval_errors, bootstrap_eval_source, bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─── step-9: pi and tau evaluate to correct Real values ─────────────────────
 
 #[test]
 fn pi_evaluates_to_real_pi() {
-    let result = eval_source("structure S { let angle = pi }");
+    let result = bootstrap_eval_source("structure S { let angle = pi }");
     let id = ValueCellId::new("S", "angle");
     let val = result
         .values
@@ -34,7 +34,7 @@ fn pi_evaluates_to_real_pi() {
 
 #[test]
 fn tau_evaluates_to_real_tau() {
-    let result = eval_source("structure S { let angle = tau }");
+    let result = bootstrap_eval_source("structure S { let angle = tau }");
     let id = ValueCellId::new("S", "angle");
     let val = result
         .values
@@ -57,8 +57,8 @@ fn tau_evaluates_to_real_tau() {
 
 /// Helper: compile with stdlib, eval, assert no errors.
 fn eval_with_stdlib(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     assert_no_eval_errors(&result);
     result
@@ -102,7 +102,7 @@ fn cos_tau_is_approximately_one() {
 
 #[test]
 fn two_pi_equals_tau() {
-    let result = eval_source("structure S {\n  let x = 2 * pi\n  let y = tau\n}");
+    let result = bootstrap_eval_source("structure S {\n  let x = 2 * pi\n  let y = tau\n}");
     let x_id = ValueCellId::new("S", "x");
     let y_id = ValueCellId::new("S", "y");
     let x_val = result

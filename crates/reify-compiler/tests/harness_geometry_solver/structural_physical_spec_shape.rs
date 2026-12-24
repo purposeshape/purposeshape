@@ -16,7 +16,7 @@
 //! See `docs/prds/v0_3/geometry-handle-runtime.md` §1 + §8.
 
 use reify_core::{DimensionVector, Severity, Type};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// `volume(my_box)` where `my_box : Solid` typechecks to `Scalar<Volume>`.
 ///
@@ -32,7 +32,7 @@ structure def MyBox {
     let v = volume(my_box)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -75,7 +75,7 @@ structure def MyBox {
     let c = centroid(my_box)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -135,7 +135,7 @@ structure def Bracket : Physical {
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -219,7 +219,7 @@ structure def StringHolder {
     let measured = length(raw)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

@@ -1902,6 +1902,9 @@ async fn open_source_refresh_helper_keeps_baseline_fresh() {
 // reaches the fixtures above. ──
 mod write_tools;
 
+// ── Task 12441: the read-only `cell_declaration` tool. ──
+mod cell_declaration;
+
 // ── Task 6752: the wait/status/view/image tools' params are advertised
 // under the names their parsers read. ──
 mod advertised_params;

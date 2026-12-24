@@ -10,7 +10,7 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{FieldSourceKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Fixture sources ───────────────────────────────────────────────────────────
 
@@ -85,7 +85,7 @@ fn extract_sampled_field_data(result: &Value, field: &str) -> Vec<f64> {
 #[test]
 fn e2e_pressure_box_produces_nontrivial_fields() {
     let source = pressure_smoke_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -171,7 +171,7 @@ fn e2e_pressure_box_produces_nontrivial_fields() {
 #[allow(clippy::mutable_key_type)] // Value contains AtomicBool; map is read-only after construction
 #[test]
 fn e2e_pressure_flows_through_multi_case() {
-    let compiled = parse_and_compile_with_stdlib(PRESSURE_MULTI_CASE_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(PRESSURE_MULTI_CASE_SOURCE);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -281,7 +281,7 @@ structure def LetBoundPressureBeam {
 
 /// Eval `source`; return every eval diagnostic and `<entity>.result`.
 fn eval_solve_result(source: &str, entity: &str) -> (Vec<Diagnostic>, Value) {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let mut eval_result = engine.eval(&compiled);
@@ -338,7 +338,7 @@ fn pressure_face_unresolved_source() -> &'static str {
 
 /// Eval `source`; return every eval diagnostic and `<entity>.result`, if any.
 fn eval_diagnostics_and_result(source: &str, entity: &str) -> (Vec<Diagnostic>, Option<Value>) {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let mut eval_result = engine.eval(&compiled);

@@ -22,7 +22,7 @@
 //! against the missing variant, the established RED-by-missing-symbol convention.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// The error-severity `RelateExpectsRelation` diagnostics emitted while
 /// compiling `module` — the δ relate-block enforcement signal.
@@ -46,7 +46,7 @@ fn relate_errors(module: &reify_compiler::CompiledModule) -> Vec<&Diagnostic> {
 /// Relation-check is wired (the `MemberDecl::Relate` arm is a no-op in step-12).
 #[test]
 fn member_relate_block_rejects_bool_member() {
-    let module = compile_source_with_stdlib("structure S {\n    relate { true }\n}");
+    let module = bootstrap_compile_source_with_stdlib("structure S {\n    relate { true }\n}");
     let errs = relate_errors(&module);
     assert!(
         !errs.is_empty(),
@@ -64,7 +64,7 @@ fn member_relate_block_rejects_bool_member() {
 /// block is a misuse, caught by the single Relation type-check.
 #[test]
 fn member_relate_block_rejects_metric_query_member() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    param p1 : Point3<Length>\n    param p2 : Point3<Length>\n    \
          relate { distance(p1, p2) }\n}",
     );
@@ -82,7 +82,7 @@ fn member_relate_block_rejects_metric_query_member() {
 /// `E_RELATE_EXPECTS_RELATION` diagnostic.
 #[test]
 fn member_relate_block_accepts_relation_member() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    param a : Axis\n    param b : Axis\n    \
          relate { concentric(a, b) }\n}",
     );
@@ -104,7 +104,7 @@ fn member_relate_block_accepts_relation_member() {
 /// rejected with `E_RELATE_EXPECTS_RELATION`, exactly as the member-level home.
 #[test]
 fn inline_where_relate_block_rejects_bool_member() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure Child {\n    param h : Length = 10mm\n}\n\
          structure Parent {\n    sub plate : Child at auto where { true }\n}",
     );
@@ -121,7 +121,7 @@ fn inline_where_relate_block_rejects_bool_member() {
 /// is accepted — NO `E_RELATE_EXPECTS_RELATION` diagnostic.
 #[test]
 fn inline_where_relate_block_accepts_relation_member() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure Child {\n    param h : Length = 10mm\n}\n\
          structure Parent {\n    param a : Axis\n    param b : Axis\n    \
          sub plate : Child at auto where { concentric(a, b) }\n}",
@@ -164,7 +164,7 @@ fn constraint_relation_rejections(module: &reify_compiler::CompiledModule) -> Ve
 /// loudly nor mentions `relate` — so no Error+`relate` diagnostic exists yet.
 #[test]
 fn constraint_rejects_relation_expression() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    param a : Axis\n    param b : Axis\n    \
          constraint concentric(a, b)\n}",
     );
@@ -181,7 +181,7 @@ fn constraint_rejects_relation_expression() {
 /// constraint→Relation rejection. Holds both before and after step-16.
 #[test]
 fn constraint_accepts_bool_expression() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure S {\n    param a_len : Length\n    constraint a_len > 0mm\n}",
     );
     let rejections = constraint_relation_rejections(&module);

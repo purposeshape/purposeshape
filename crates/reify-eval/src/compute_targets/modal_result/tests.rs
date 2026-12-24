@@ -143,7 +143,7 @@ fn built_modal_results_write_exactly_the_declared_fields() {
 /// entry beside the builder.
 #[test]
 fn the_topology_undeclared_write_is_admitted_only_by_its_registry_entry() {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     let registry = engine.structure_registry();
     let result = build_modal_result(fea_result_parts());
     let mismatch = key_set_parity(registry, &result, &[])

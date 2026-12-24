@@ -3,8 +3,8 @@ use reify_core::Severity;
 use reify_eval::run_tests;
 use reify_ir::Satisfaction;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile;
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 /// Inline `@test structure` using `solve_elastic_static` (direct-pass material form).
 /// Mirrors `CANTILEVER_DETERMINISTIC_SRC` in `solve_elastic_static_e2e.rs` but wraps
@@ -30,7 +30,7 @@ const FEA_CANTILEVER_TEST_SRC: &str = r#"
 
 #[test]
 fn run_tests_on_module_with_no_tests_returns_empty_vec() {
-    let compiled = parse_and_compile("structure def B { param y : Real\n constraint y > 0 }");
+    let compiled = bootstrap_parse_and_compile("structure def B { param y : Real\n constraint y > 0 }");
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert!(
         results.is_empty(),
@@ -43,7 +43,7 @@ fn run_tests_on_module_with_no_tests_returns_empty_vec() {
 #[test]
 fn run_tests_with_single_passing_structure_returns_pass() {
     let compiled =
-        parse_and_compile("@test structure TestA { param x : Length = 5mm\n constraint x > 0mm }");
+        bootstrap_parse_and_compile("@test structure TestA { param x : Length = 5mm\n constraint x > 0mm }");
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1, "expected 1 test result");
     assert_eq!(results[0].name, "TestA");
@@ -65,7 +65,7 @@ fn run_tests_with_single_passing_structure_returns_pass() {
 #[test]
 fn run_tests_with_single_violated_structure_returns_fail() {
     let compiled =
-        parse_and_compile("@test structure TestA { param x : Length = -3mm\n constraint x > 0mm }");
+        bootstrap_parse_and_compile("@test structure TestA { param x : Length = -3mm\n constraint x > 0mm }");
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "TestA");
@@ -83,7 +83,7 @@ fn run_tests_with_single_violated_structure_returns_fail() {
 #[test]
 fn run_tests_with_indeterminate_constraint_returns_indeterminate() {
     let compiled =
-        parse_and_compile("@test structure TestA { param x : Length = 1mm\n constraint x > 0mm }");
+        bootstrap_parse_and_compile("@test structure TestA { param x : Length = 1mm\n constraint x > 0mm }");
     let results = run_tests(&compiled, || {
         Box::new(MockConstraintChecker::new().with_default(Satisfaction::Indeterminate))
     });
@@ -95,7 +95,7 @@ fn run_tests_with_indeterminate_constraint_returns_indeterminate() {
 #[test]
 fn run_tests_with_multiple_tests_returns_mixed_results() {
     let source = "@test structure TestPass { param x : Length = 5mm\n constraint x > 0mm }\n@test structure TestFail { param y : Length = -3mm\n constraint y > 0mm }\nstructure Prod { param z : Length = 1mm\n constraint z > 0mm }";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(
         results.len(),
@@ -120,7 +120,7 @@ fn run_tests_ignores_nontest_template_constraint_failures() {
     // Broken has a violated constraint (y = -10mm, y > 0mm), TestA has a passing constraint.
     // TestA's result should be Pass regardless of Broken's violation.
     let source = "@test structure TestA { param x : Length = 5mm\n constraint x > 0mm }\nstructure Broken { param y : Length = -10mm\n constraint y > 0mm }";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "TestA");
@@ -141,7 +141,7 @@ fn run_tests_ignores_nontest_template_constraint_failures() {
 #[test]
 fn run_tests_isolates_engine_state_between_tests() {
     let source = "@test structure TestFail { param x : Length = -1mm\n constraint x > 0mm }\n@test structure TestPass { param y : Length = 5mm\n constraint y > 0mm }";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 2);
     let by_name: std::collections::HashMap<&str, reify_eval::TestStatus> = results
@@ -160,7 +160,7 @@ fn run_tests_isolates_engine_state_between_tests() {
 #[test]
 fn run_tests_propagates_violation_diagnostics() {
     let source = "constraint def Positive { param v : Length\n v > 0mm }\n@test structure TestA { param x : Length = -1mm\n constraint Positive(v: x) }";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "TestA");
@@ -190,7 +190,7 @@ fn run_tests_propagates_violation_diagnostics() {
 #[test]
 fn run_tests_supports_subcomponent_references_to_nontest_templates() {
     let source = "structure Widget { param size : Length = 10mm }\n@test structure TestWidgetFits {\n  sub w = Widget()\n  constraint self.w.size > 0mm\n}";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "TestWidgetFits");
@@ -205,7 +205,7 @@ fn run_tests_supports_subcomponent_references_to_nontest_templates() {
 #[test]
 fn run_tests_with_constraint_def_reference_satisfied_returns_pass() {
     let source = "constraint def Positive { param v : Length\n v > 0mm }\n@test structure TestPos { param x : Length = 5mm\n constraint Positive(v: x) }";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1, "expected 1 test result");
     assert_eq!(results[0].name, "TestPos");
@@ -232,7 +232,7 @@ fn run_tests_with_constraint_def_reference_satisfied_returns_pass() {
 #[test]
 fn run_tests_with_constraint_def_reference_violated_returns_fail() {
     let source = "constraint def Positive { param v : Length\n v > 0mm }\n@test structure TestNeg { param x : Length = -1mm\n constraint Positive(v: x) }";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "TestNeg");
@@ -254,7 +254,7 @@ fn run_tests_with_constraint_def_reference_violated_returns_fail() {
 // constraint reading it gets a real verdict instead of Indeterminate.
 #[test]
 fn run_tests_resolves_a_two_sided_auto_to_a_real_verdict() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         "@test structure TestAuto { param x : Length = auto\n constraint x > 0 && x < 1m }",
     );
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
@@ -284,7 +284,7 @@ fn run_tests_resolves_a_two_sided_auto_to_a_real_verdict() {
 // solve can change: solving autos must not turn this Indeterminate into Pass.
 #[test]
 fn run_tests_keeps_a_run_dependent_undef_indeterminate() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         "@test structure TestUndef { param divisor : Int = 0\n let tolerance = 1mm / divisor\n constraint tolerance > 0.1mm && tolerance < 1mm }",
     );
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
@@ -336,7 +336,7 @@ fn test_result_fails_run_truth_table() {
 // @allow_indeterminate.
 #[test]
 fn run_tests_carries_allow_indeterminate_from_the_annotation() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         "@test @allow_indeterminate structure TestTolerated { param divisor : Int = 0\n let w = 10mm / divisor\n constraint w > 0mm && w < 10mm }\n\
          @test structure TestUntolerated { param divisor : Int = 0\n let w = 10mm / divisor\n constraint w > 0mm && w < 10mm }",
     );
@@ -369,7 +369,7 @@ fn run_tests_carries_allow_indeterminate_from_the_annotation() {
 // constraint it checked is Satisfied.
 #[test]
 fn run_tests_fails_a_test_whose_error_diagnostic_sits_beside_satisfied_constraints() {
-    let compiled = parse_and_compile(
+    let compiled = bootstrap_parse_and_compile(
         "@test structure TestErrorBesideSatisfied { param x : Real = 1\n let a = b + 1\n let b = a + 1\n constraint x > 0 }",
     );
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
@@ -399,7 +399,7 @@ fn run_tests_fails_a_test_whose_error_diagnostic_sits_beside_satisfied_constrain
 // FEA solve. GREEN on current main; RED (Indeterminate) only on a pre-4468 tree.
 #[test]
 fn run_tests_fea_constraint_not_indeterminate() {
-    let compiled = parse_and_compile_with_stdlib(FEA_CANTILEVER_TEST_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(FEA_CANTILEVER_TEST_SRC);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
 
     assert_eq!(results.len(), 1, "expected exactly one @test result");
@@ -442,7 +442,7 @@ fn run_tests_fea_constraint_not_indeterminate() {
 #[test]
 fn run_tests_with_multiple_sub_structures_returns_pass() {
     let source = "structure def Widget { param size : Length = 10mm }\nstructure def Gadget { param weight : Length = 2mm }\n@test structure TestAssembly {\n  sub w = Widget()\n  sub g = Gadget()\n  constraint self.w.size > 0mm\n  constraint self.g.weight > 0\n}";
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "TestAssembly");

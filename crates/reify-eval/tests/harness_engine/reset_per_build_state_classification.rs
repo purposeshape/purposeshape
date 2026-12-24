@@ -24,7 +24,7 @@ use reify_core::Severity;
 use reify_core::identity::ValueCellId;
 use reify_eval::Engine;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, compile_source};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 /// Geometry-bearing fixture: `geometry` is a `Solid` realization reading a
 /// scalar param, so `build()` populates `realization_handles` with its
@@ -52,7 +52,7 @@ fn dispatch_lockstep(engine: &Engine) {
 /// combined-constraint arm relies on; a full-union reset would break it.
 #[test]
 fn tessellate_preserves_realization_handles_populated_by_build() {
-    let compiled = compile_source(WIDGET_SRC);
+    let compiled = bootstrap_compile_source(WIDGET_SRC);
     let compile_errs: Vec<_> = compiled
         .diagnostics
         .iter()

@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 
 use reify_compiler::CompiledModule;
 use reify_ir::CompiledExprKind;
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 /// Find a stdlib `CompiledFunction` by name across every loaded stdlib module.
 /// `load_stdlib` returns a `&'static` cached slice, so the borrow is `'static`.
@@ -165,12 +165,12 @@ structure def TrajPiSurface {
 "#;
 
 /// Parse + compile the surface snippet under the stdlib prelude, caching the
-/// result. `parse_and_compile_with_stdlib` asserts zero compile errors
+/// result. `bootstrap_parse_and_compile_with_stdlib` asserts zero compile errors
 /// internally, so a regression that breaks the `input_shape` / accessor surface
 /// panics here with the diagnostics.
 fn compiled_surface() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(SURFACE_SNIPPET))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(SURFACE_SNIPPET))
 }
 
 /// Assert that `TrajPiSurface.<member>`'s initializer is a
@@ -192,10 +192,10 @@ fn assert_user_call(compiled: &CompiledModule, member: &str, function_name: &str
         .unwrap_or_else(|| panic!("TrajPiSurface.{member} should have a default_expr"));
     match &init_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name: fname,
+            callee: fname,
             ..
         } => assert_eq!(
-            fname, function_name,
+            fname.name(), function_name,
             "TrajPiSurface.{member} should call {function_name:?} as a UserFunctionCall"
         ),
         other => panic!(

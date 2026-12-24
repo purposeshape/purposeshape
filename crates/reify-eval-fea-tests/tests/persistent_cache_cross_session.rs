@@ -97,7 +97,7 @@ use reify_eval::persistent_cache::{
     ENGINE_VERSION_HASH, WithDiagnostics, backdate_mtime, read_entry,
 };
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Cantilever smoke source (compile-time include for binary/source sync).
 fn cantilever_source() -> &'static str {
@@ -280,7 +280,7 @@ fn cross_session_hit_returns_byte_identical_entry_and_does_not_rewrite_it() {
     engine_a.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_a);
 
-    let compiled_a = parse_and_compile_with_stdlib(source);
+    let compiled_a = bootstrap_parse_and_compile_with_stdlib(source);
     let result_a = engine_a.eval(&compiled_a);
 
     let errors_a: Vec<_> = result_a
@@ -331,7 +331,7 @@ fn cross_session_hit_returns_byte_identical_entry_and_does_not_rewrite_it() {
     engine_b.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_b);
 
-    let compiled_b = parse_and_compile_with_stdlib(source);
+    let compiled_b = bootstrap_parse_and_compile_with_stdlib(source);
     let result_b = engine_b.eval(&compiled_b);
 
     let errors_b: Vec<_> = result_b
@@ -470,7 +470,7 @@ fn engine_version_bump_misses_cold_solves_and_leaves_old_subdir_until_sweep_prun
     let mut engine_a = make_simple_engine();
     engine_a.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_a);
-    let compiled_a = parse_and_compile_with_stdlib(source);
+    let compiled_a = bootstrap_parse_and_compile_with_stdlib(source);
     let diags_a = engine_a.eval(&compiled_a);
     assert!(
         !diags_a
@@ -500,7 +500,7 @@ fn engine_version_bump_misses_cold_solves_and_leaves_old_subdir_until_sweep_prun
     let mut engine_b = make_simple_engine();
     engine_b.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_b);
-    let compiled_b = parse_and_compile_with_stdlib(source);
+    let compiled_b = bootstrap_parse_and_compile_with_stdlib(source);
     let diags_b = engine_b.eval(&compiled_b);
     assert!(
         !diags_b
@@ -897,7 +897,7 @@ fn cross_session_hit_replays_the_shell_too_thick_warning() {
     engine_a.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_a);
 
-    let compiled_a = parse_and_compile_with_stdlib(source);
+    let compiled_a = bootstrap_parse_and_compile_with_stdlib(source);
     let result_a = engine_a.eval(&compiled_a);
 
     let errors_a: Vec<_> = result_a
@@ -926,7 +926,7 @@ fn cross_session_hit_replays_the_shell_too_thick_warning() {
     engine_b.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
     reify_eval::compute_targets::register_compute_fns(&mut engine_b);
 
-    let compiled_b = parse_and_compile_with_stdlib(source);
+    let compiled_b = bootstrap_parse_and_compile_with_stdlib(source);
     let result_b = engine_b.eval(&compiled_b);
 
     let errors_b: Vec<_> = result_b

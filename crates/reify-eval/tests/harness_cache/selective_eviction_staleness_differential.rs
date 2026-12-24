@@ -76,7 +76,7 @@ use reify_ir::{
 };
 use reify_test_support::builders::{CompiledModuleBuilder, TopologyTemplateBuilder};
 use reify_test_support::mocks::GeometryOpRecord;
-use reify_test_support::{MockGeometryKernel, compile_source, manufacturing_purpose, mm};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source, manufacturing_purpose, mm};
 
 type OpLog = Arc<Mutex<Vec<GeometryOpRecord>>>;
 
@@ -485,7 +485,7 @@ pub structure U {
     let b = box(7mm, 5mm, 5mm)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(SRC),
+        bootstrap_compile_source(SRC),
         &[("mfg_g", "G", 1e-6), ("mfg_u", "U", 1e-6)],
     );
     pair.assert_resident(&["G", "U"]);
@@ -515,7 +515,7 @@ pub structure Bystander {
     let b = box(7mm, 5mm, 5mm)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(SRC),
+        bootstrap_compile_source(SRC),
         &[("mfg_r", "Rack", 1e-6), ("mfg_b", "Bystander", 1e-6)],
     );
     pair.assert_resident(&["Rack", "Bystander"]);
@@ -558,7 +558,7 @@ pub structure Shrink {
     let a = box(3mm, 3mm, 3mm)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(V1),
+        bootstrap_compile_source(V1),
         &[
             ("mfg_m", "Morph", 1e-6),
             ("mfg_k", "Keep", 1e-6),
@@ -567,7 +567,7 @@ pub structure Shrink {
     );
     pair.assert_resident(&["Morph", "Keep", "Shrink"]);
 
-    pair.edit_source(&compile_source(V2));
+    pair.edit_source(&bootstrap_compile_source(V2));
     assert_eq!(
         pair.selective.terminal_handle("Shrink", 1e-6),
         None,
@@ -648,7 +648,7 @@ pub structure C {
     let v = volume(combined)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(SRC),
+        bootstrap_compile_source(SRC),
         &[
             ("mfg_a", "A", 1e-6),
             ("mfg_b", "B", 1e-6),
@@ -706,7 +706,7 @@ pub structure Placed {
     let placed = union(self.s.shell, self.s.shell)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(SRC),
+        bootstrap_compile_source(SRC),
         &[
             ("mfg_a", "A", 1e-6),
             ("mfg_s", "S", 1e-6),
@@ -764,7 +764,7 @@ pub structure S {
     let shell = cylinder(5mm, 10mm)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(SRC),
+        bootstrap_compile_source(SRC),
         &[
             ("mfg_a", "A", 1e-6),
             ("mfg_b", "B", 1e-6),
@@ -809,7 +809,7 @@ pub structure Bystander {
     let shell = cylinder(5mm, 10mm)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(SRC),
+        bootstrap_compile_source(SRC),
         &[
             ("mfg_p", "P", 1e-6),
             ("mfg_asm", "Asm", 1e-6),
@@ -866,7 +866,7 @@ pub structure S {
     let shell = cylinder(5mm, 10mm)
 }"#;
     let mut pair = RegimePair::new(
-        compile_source(SRC),
+        bootstrap_compile_source(SRC),
         &[
             ("mfg_a", "A", 1e-6),
             ("mfg_ring", "Ring", 1e-6),
@@ -903,7 +903,7 @@ fn a_realization_reading_a_build_refreshed_let_is_changed_by_an_unrelated_edit()
     let a = box(sa, sa, sa)
     let b = box(sb, sb, sb)
 }"#;
-    let compiled = compile_source(SRC);
+    let compiled = bootstrap_compile_source(SRC);
     let body_a = NodeId::Realization(RealizationNodeId::new("Refreshed", 0));
     let rid_b = RealizationNodeId::new("Refreshed", 1);
     let body_b = NodeId::Realization(rid_b.clone());

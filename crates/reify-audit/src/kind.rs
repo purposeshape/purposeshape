@@ -328,6 +328,10 @@ enum_with_all! {
         /// POLDCORE — the old-core hold. The [`poldcore`](crate::poldcore) module doc is the
         /// canonical definition.
         POldCoreHold,
+        /// PSPEC — the language-spec conformance suite's anchor cites, spec
+        /// coverage and divergence-baseline owners. The [`pspec`](crate::pspec)
+        /// module doc is the canonical definition.
+        PSpec,
     }
 }
 
@@ -458,6 +462,19 @@ token_kinds! {
     }
 }
 
+token_kinds! {
+    /// PSPEC's kinds.
+    pub enum PspecKind {
+        DanglingAnchorCite => "dangling-anchor-cite",
+        TombstonedAnchorCite => "tombstoned-anchor-cite",
+        UncoveredAnchor => "uncovered-anchor",
+        UnanchoredSections => "unanchored-sections",
+        CoverageWaiverInvalid => "coverage-waiver-invalid",
+        BaselineOwnerNotLive => "baseline-owner-not-live",
+        SpecUnreadable => "spec-unreadable",
+    }
+}
+
 /// The kind of a finding: one variant per [`Pattern`], carrying the
 /// detector's own kind where a pattern has several, plus
 /// [`Kind::Unexamined`], the one variant every pattern shares except those
@@ -485,6 +502,7 @@ pub enum Kind {
     PPrdStatus(PprdStatusKind),
     PLineCite(PlineCiteKind),
     POldCoreHold(PoldCoreKind),
+    PSpec(PspecKind),
     /// This pattern's detector left some or all of its input unexamined:
     /// either the dispatcher could not run it at all (a failed tree
     /// enumeration, High), or a git question it asked went unanswered, so the
@@ -540,7 +558,8 @@ impl Kind {
             | Kind::PManifestCite(_)
             | Kind::PPrdStatus(_)
             | Kind::PLineCite(_)
-            | Kind::POldCoreHold(_) => false,
+            | Kind::POldCoreHold(_)
+            | Kind::PSpec(_) => false,
         }
     }
 
@@ -573,6 +592,7 @@ impl Kind {
             Pattern::PPrdStatus => each(PprdStatusKind::ALL, Kind::PPrdStatus),
             Pattern::PLineCite => each(PlineCiteKind::ALL, Kind::PLineCite),
             Pattern::POldCoreHold => each(PoldCoreKind::ALL, Kind::POldCoreHold),
+            Pattern::PSpec => each(PspecKind::ALL, Kind::PSpec),
         }
     }
 
@@ -599,6 +619,7 @@ impl Kind {
             Kind::PPrdStatus(_) => Pattern::PPrdStatus,
             Kind::PLineCite(_) => Pattern::PLineCite,
             Kind::POldCoreHold(_) => Pattern::POldCoreHold,
+            Kind::PSpec(_) => Pattern::PSpec,
             Kind::Unexamined { pattern } => pattern,
         }
     }
@@ -628,6 +649,7 @@ impl Kind {
             Kind::PPrdStatus(kind) => kind.token(),
             Kind::PLineCite(kind) => kind.token(),
             Kind::POldCoreHold(kind) => kind.token(),
+            Kind::PSpec(kind) => kind.token(),
             Kind::Unexamined { .. } => "unexamined",
         }
     }
@@ -696,6 +718,15 @@ impl Kind {
                 | PoldCoreKind::HolderState => Task,
                 PoldCoreKind::HoldListInvalid => Path,
             },
+            Kind::PSpec(kind) => match kind {
+                PspecKind::DanglingAnchorCite
+                | PspecKind::TombstonedAnchorCite
+                | PspecKind::UncoveredAnchor
+                | PspecKind::BaselineOwnerNotLive => Line,
+                PspecKind::UnanchoredSections
+                | PspecKind::CoverageWaiverInvalid
+                | PspecKind::SpecUnreadable => Path,
+            },
         }
     }
 
@@ -722,6 +753,7 @@ impl Kind {
             | Kind::PPrdStatus(_)
             | Kind::PLineCite(_)
             | Kind::POldCoreHold(_)
+            | Kind::PSpec(_)
             | Kind::Unexamined { .. } => PREFIXED,
             Kind::PDsSentinel => PREFIXED_LINE,
             Kind::PTodo(_) => Layout::Prefixed {
@@ -1042,6 +1074,55 @@ mod tests {
                 PREFIXED,
             ),
             (
+                Kind::PSpec(PspecKind::DanglingAnchorCite),
+                P::PSpec,
+                "dangling-anchor-cite",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::TombstonedAnchorCite),
+                P::PSpec,
+                "tombstoned-anchor-cite",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::UncoveredAnchor),
+                P::PSpec,
+                "uncovered-anchor",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::UnanchoredSections),
+                P::PSpec,
+                "unanchored-sections",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::CoverageWaiverInvalid),
+                P::PSpec,
+                "coverage-waiver-invalid",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::BaselineOwnerNotLive),
+                P::PSpec,
+                "baseline-owner-not-live",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::SpecUnreadable),
+                P::PSpec,
+                "spec-unreadable",
+                Path,
+                PREFIXED,
+            ),
+            (
                 Kind::P1ProducerOrphan,
                 P::P1ProducerOrphan,
                 "producer-orphan",
@@ -1201,6 +1282,7 @@ mod tests {
             set(PoldCoreKind::ALL, Kind::POldCoreHold),
             rows_of(Pattern::POldCoreHold)
         );
+        assert_eq!(set(PspecKind::ALL, Kind::PSpec), rows_of(Pattern::PSpec));
         assert_eq!(
             set(UnexaminedScope::ALL, Kind::P1TaskUnexamined),
             rows_of(Pattern::P1TaskUnexamined),
@@ -1218,7 +1300,7 @@ mod tests {
         for pattern in Pattern::ALL {
             assert!(covered.contains(pattern), "no Kind has pattern {pattern:?}");
         }
-        assert_eq!(Pattern::ALL.len(), 21);
+        assert_eq!(Pattern::ALL.len(), 22);
     }
 
     /// A summary numbers its line only when the finding is about a line.

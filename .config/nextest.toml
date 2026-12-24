@@ -322,7 +322,8 @@ priority = 100
 # main-tip cadence sweep — runs `--profile both --scope all` outside verify.sh's
 # task|merge heavy-exclusion and so runs every member that is not #[ignore]d
 # too (the store_validity_wider, snapshot_function_wider and trial_truth_wider
-# tests are, and only offline passes --run-ignored all). The claim this
+# tests are, and so is counts_pass's wider walk, and only offline passes
+# --run-ignored all). The claim this
 # comment carried until task 7552, that offline "is the only path that runs these
 # binaries — no gate path does", was false, and the 43200s ceiling it justified
 # was 12x background's binding 3600s debug wall: a hang there degraded to a bare
@@ -443,6 +444,19 @@ slow-timeout = { period = "120s", terminate-after = 18 }
 # The wider trial-truth walks: TEST-scoped on eval_core for the same reason.
 [[profile.default.overrides]]
 filter = 'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The wider walk of the counts pass: TEST-scoped on counts_pass, whose gate
+# walks run on the gate.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-instances) & binary(counts_pass) & test(/^wider::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The spec-conformance suite's heavy tiers (task 6909): WHOLE-binary, because the
+# heavy_tier binary holds the kernel and geometry tiers and nothing else; the
+# fast tier lives in the separate real_corpus binary, which takes no override.
+[[profile.default.overrides]]
+filter = 'package(reify-spec-conformance) & binary(heavy_tier)'
 slow-timeout = { period = "120s", terminate-after = 18 }
 
 # The reduce gate shards: TEST-scoped, same eval_core binary. Unlike the wider

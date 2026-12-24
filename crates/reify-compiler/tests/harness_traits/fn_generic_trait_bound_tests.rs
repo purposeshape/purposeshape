@@ -9,7 +9,7 @@
 //! exercising the post-pass path (NOT compile_function threading).
 
 use reify_core::Severity;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ── (a) Bound violation: non-conforming arg ────────────────────────────────
 
@@ -26,7 +26,7 @@ fn fn_bound_violation_non_conforming_arg() {
         fn f<T: Rigid>(x: T) -> T { x }
         structure S { let bad = f(Widget()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -61,7 +61,7 @@ fn fn_bound_valid_conforming_arg_no_error() {
         fn f<T: Rigid>(x: T) -> T { x }
         structure Sok { let ok = f(Bolt()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let bound_errors: Vec<_> = module
         .diagnostics
@@ -91,7 +91,7 @@ fn fn_bound_transitive_refinement_satisfied() {
         fn f<T: Rigid>(x: T) -> T { x }
         structure Strans { let v = f(Steel()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let bound_errors: Vec<_> = module
         .diagnostics
@@ -120,7 +120,7 @@ fn fn_bound_unbound_type_param_not_checked() {
         fn h<T: Rigid>() -> Int { 0 }
         structure Su { let v = h() }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No Error-severity diagnostics at all expected.
     let errors: Vec<_> = module
@@ -153,7 +153,7 @@ fn fn_bound_multiple_call_sites_only_bad_errors() {
         structure Sok { let ok = f(Bolt()) }
         structure Sbad { let bad = f(Widget()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // There must be at least one bound-violation error mentioning Widget+Rigid.
     let errors: Vec<_> = module
@@ -207,7 +207,7 @@ fn fn_bound_unbounded_forwarded_to_bounded_no_eager_error() {
         fn g<U>(x: U) -> U { f(x) }
         structure Sfw { let v = g(Widget()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No eager bound-violation error: TypeParam("U") is a forwarded type-param
     // and check_type_param_bounds skips it (type_arg_bounds.rs).
@@ -241,7 +241,7 @@ fn fn_bound_multi_bound_partial_violation() {
         fn dual<T: HasMass + HasWidth>(x: T) -> T { x }
         structure S { let bad = dual(Bolt()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -274,7 +274,7 @@ fn fn_bound_multi_bound_both_satisfied_no_error() {
         fn dual<T: HasMass + HasWidth>(x: T) -> T { x }
         structure Sok { let ok = dual(Full()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let bound_errors: Vec<_> = module
         .diagnostics
@@ -313,7 +313,7 @@ fn fn_bound_nested_list_constructor_violation() {
         structure Sok  { let ok  = wrap(single(Bolt())) }
         structure Sbad { let bad = wrap(single(Widget())) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Must have exactly one bound error — for Widget, not Bolt.
     let errors: Vec<_> = module
@@ -355,7 +355,7 @@ fn fn_no_bound_on_type_param_no_check() {
         fn id<T>(x: T) -> T { x }
         structure Sid { let v = id(Bolt()) }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let bound_errors: Vec<_> = module
         .diagnostics

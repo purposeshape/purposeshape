@@ -1,0 +1,18 @@
+module frames
+
+// Task 5390 fixture (design-health manifest): the imported module of a
+// composed, multi-level, multi-module design. `Gantry` contains two `Rail`s,
+// the right one placed 50 mm along +Y, so the manifest's census attributes
+// `Gantry` and `Rail` to module `frames` and its world-frame bboxes show the
+// placement offset.
+
+pub structure def Rail {
+    param length : Length = 100mm
+    let body = box(length, 10mm, 10mm)
+}
+
+pub structure def Gantry {
+    sub left : Rail
+    sub right : Rail at transform3(orient_identity(), vec3(0mm, 50mm, 0mm))
+    let plate = box(100mm, 60mm, 5mm)
+}

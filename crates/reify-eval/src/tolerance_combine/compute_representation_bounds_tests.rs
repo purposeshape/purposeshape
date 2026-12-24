@@ -1,7 +1,7 @@
 //! Unit tests for the C-BOUND bound pre-pass `compute_representation_bounds`
 //! (task β, #6167 — PRD `docs/prds/v0_6/precision-nominal-representation-guarantee.md` §5).
 //!
-//! Fixtures are real compiled IR built with `reify_test_support::parse_and_compile`
+//! Fixtures are real compiled IR built with `reify_test_support::bootstrap_parse_and_compile`
 //! (the no-stdlib variant, mirroring reify-cli's
 //! `module_has_representation_within_detects_assertion_vs_plain` — `mm` is a
 //! built-in length unit). No kernel, no tessellation, no measurement: every case
@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use reify_test_support::{parse_and_compile, parse_and_compile_with_stdlib};
+use reify_test_support::{bootstrap_parse_and_compile, bootstrap_parse_and_compile_with_stdlib};
 
 use super::compute_representation_bounds;
 
@@ -43,7 +43,7 @@ structure Checker {
 /// explicitly.
 #[test]
 fn bounds_single_direct_constraint_keys_on_subject_struct_name() {
-    let module = parse_and_compile(CHECKER_SRC);
+    let module = bootstrap_parse_and_compile(CHECKER_SRC);
     let bounds = compute_representation_bounds(&module);
 
     assert_eq!(
@@ -78,7 +78,7 @@ fn bounds_single_direct_constraint_keys_on_subject_struct_name() {
 /// `CheckerC` bounds a different geometry structure `Other` at 5mm → its own key.
 #[test]
 fn bounds_min_fold_duplicates_and_separate_keys_per_struct() {
-    let module = parse_and_compile(
+    let module = bootstrap_parse_and_compile(
         r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -167,7 +167,7 @@ structure CheckerC {
 /// silently degrading a real Satisfied/Violated verdict to Indeterminate.
 #[test]
 fn bounds_empty_for_module_with_no_representation_within() {
-    let plain = parse_and_compile(
+    let plain = bootstrap_parse_and_compile(
         r#"
 structure Plain {
     param x : Real = 1.0
@@ -181,7 +181,7 @@ structure Plain {
          emptiness is F's scoping predicate"
     );
 
-    let assertion = parse_and_compile(CHECKER_SRC);
+    let assertion = bootstrap_parse_and_compile(CHECKER_SRC);
     assert!(
         !compute_representation_bounds(&assertion).is_empty(),
         "the other direction: a module that DOES declare a bound must yield a \
@@ -199,13 +199,13 @@ structure Plain {
 /// * Gate 4a — the tolerance literal is not a LENGTH
 ///   (`RepresentationWithin(subject, 1kg)`).
 ///
-/// Both source forms do compile under `parse_and_compile` (verified while
+/// Both source forms do compile under `bootstrap_parse_and_compile` (verified while
 /// authoring this step), so the skip happens in the matcher rather than in the
 /// compiler. That keeps the table in lockstep with reify-cli's routing gate,
 /// which delegates to the same matcher and would likewise report `false`.
 #[test]
 fn bounds_silently_skip_gate_failures() {
-    let non_struct_subject = parse_and_compile(
+    let non_struct_subject = bootstrap_parse_and_compile(
         r#"
 structure BadSubject {
     param x : Real = 1.0
@@ -218,7 +218,7 @@ structure BadSubject {
         "Gate 3 failure (arg0.result_type is Scalar, not StructureRef) → no key, no panic"
     );
 
-    let non_length_tolerance = parse_and_compile(
+    let non_length_tolerance = bootstrap_parse_and_compile(
         r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -242,11 +242,11 @@ structure BadTol {
 /// `UserFunctionCall` (synthetic/test-built expressions) and
 /// `FunctionCall { function: ResolvedFunction { name: "RepresentationWithin", .. } }`
 /// (compiler-resolved stdlib calls). This case compiles case (a)'s source with
-/// `parse_and_compile_with_stdlib` so the stdlib-resolved path is pinned
+/// `bootstrap_parse_and_compile_with_stdlib` so the stdlib-resolved path is pinned
 /// explicitly.
 ///
 /// Measured while authoring this step (task β pre-1 probe): in this repo state
-/// BOTH `parse_and_compile` and `parse_and_compile_with_stdlib` already lower
+/// BOTH `bootstrap_parse_and_compile` and `bootstrap_parse_and_compile_with_stdlib` already lower
 /// `RepresentationWithin` to
 /// `FunctionCall { ResolvedFunction { qualified_name: "std::RepresentationWithin" } }`
 /// — the plain helper does NOT produce `UserFunctionCall` for this call. So this
@@ -256,7 +256,7 @@ structure BadTol {
 /// tolerance_combine's own recognizer tests, which build that IR shape directly.
 #[test]
 fn bounds_recognize_stdlib_resolved_function_call_variant() {
-    let module = parse_and_compile_with_stdlib(CHECKER_SRC);
+    let module = bootstrap_parse_and_compile_with_stdlib(CHECKER_SRC);
     assert_eq!(
         compute_representation_bounds(&module),
         BTreeMap::from([("MyGeom".to_string(), 1e-3)]),
@@ -285,7 +285,7 @@ fn bounds_recognize_stdlib_resolved_function_call_variant() {
 /// its fixture and stays independent of that example file.
 #[test]
 fn bounds_member_access_subject_keys_on_member_struct_not_base() {
-    let module = parse_and_compile(
+    let module = bootstrap_parse_and_compile(
         r#"
 structure FeaFace {
     param area : Real = 1.0
@@ -341,7 +341,7 @@ structure FeaCheck {
 /// with both vectors non-empty, and the shared matcher recognises both.
 #[test]
 fn bounds_cover_guarded_group_true_and_else_branches() {
-    let module = parse_and_compile(
+    let module = bootstrap_parse_and_compile(
         r#"
 structure MyGeom {
     param x : Real = 1.0

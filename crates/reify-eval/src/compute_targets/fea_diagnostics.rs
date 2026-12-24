@@ -37,7 +37,7 @@ pub fn fea_diagnostic_to_core(failure: &FeaFailure, span: Option<SourceSpan>) ->
     let code = match failure {
         FeaFailure::UnderConstrained { .. } => DiagnosticCode::FeaUnderConstrained,
         FeaFailure::SingularStiffness(_) => DiagnosticCode::FeaSingularStiffness,
-        FeaFailure::CgCapExhausted { .. } => DiagnosticCode::FeaCgCapExhausted,
+        FeaFailure::CgCapExhausted(_) => DiagnosticCode::FeaCgCapExhausted,
         FeaFailure::NoLoads => DiagnosticCode::FeaNoLoads,
         FeaFailure::LoadOnInterior { .. } => DiagnosticCode::FeaLoadOnInterior,
         FeaFailure::SelectorNoMatch { .. } => DiagnosticCode::FeaSelectorNoMatch,
@@ -151,12 +151,12 @@ mod tests {
 
 
     fn cg_cap_exhausted() -> FeaFailure {
-        FeaFailure::CgCapExhausted {
+        FeaFailure::CgCapExhausted(reify_solver_elastic::CgCapExhausted {
             iterations: 50,
             max_iter: 50,
             relative_residual: 3.25e-4,
             tolerance: 1e-6,
-        }
+        })
     }
 
     #[test]

@@ -23,7 +23,7 @@ use reify_core::identity::ValueCellId;
 use reify_core::VersionId;
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, Engine, RealizationReadHandle};
 use reify_ir::{OpaqueState, Value, ValueMap};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Fixture: Widget with a NAMED `body` param (Solid = box) + let-bound dir/tol
 /// + topology selector `loc = faces_by_normal(body, up, tol)` + downstream
@@ -64,7 +64,7 @@ fn assert_no_compile_errors(compiled: &reify_compiler::CompiledModule) {
 /// is never re-evaluated.
 #[test]
 fn value_eval_consumer_reads_minted_selector_finite_eval() {
-    let compiled = compile_source_with_stdlib(WIDGET_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(WIDGET_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -87,7 +87,7 @@ fn value_eval_consumer_reads_minted_selector_finite_eval() {
 /// walk (distinct from `evaluate_params_and_lets_unified`).
 #[test]
 fn value_eval_consumer_reads_minted_selector_finite_eval_cached() {
-    let compiled = compile_source_with_stdlib(WIDGET_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(WIDGET_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -109,7 +109,7 @@ fn value_eval_consumer_reads_minted_selector_finite_eval_cached() {
 /// **RED** until step-6 wires the interleave into the engine_edit reeval walk.
 #[test]
 fn value_eval_consumer_reads_minted_selector_finite_after_edit() {
-    let compiled = compile_source_with_stdlib(WIDGET_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(WIDGET_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -196,7 +196,7 @@ const TRACK_FIXTURE_PROBE_SRC: &str = concat!(
 /// `assert_peak_resolved`.
 #[test]
 fn end_effector_track_fixture_peak_differs_per_location() {
-    let compiled = compile_source_with_stdlib(TRACK_FIXTURE_PROBE_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(TRACK_FIXTURE_PROBE_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -310,7 +310,7 @@ fn assert_peak_resolved(values: &ValueMap, structure_name: &str, context: &str) 
 /// fires.
 #[test]
 fn value_eval_template_consumer_reads_minted_selector_finite_eval() {
-    let compiled = compile_source_with_stdlib(R3E_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(R3E_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -335,7 +335,7 @@ fn value_eval_template_consumer_reads_minted_selector_finite_eval() {
 /// split), so step-2's fix does not cover this call site.
 #[test]
 fn value_eval_template_consumer_reads_minted_selector_finite_eval_cached() {
-    let compiled = compile_source_with_stdlib(R3E_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(R3E_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -373,7 +373,7 @@ fn value_eval_template_consumer_reads_minted_selector_finite_eval_cached() {
 /// which diffs across two DIFFERENT compiled modules.
 #[test]
 fn value_eval_template_consumer_reads_minted_selector_finite_after_edit() {
-    let compiled = compile_source_with_stdlib(R3E_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(R3E_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -462,7 +462,7 @@ structure def R3fWidget {
 /// never enters the R3e in-walk-only `minted_in_walk` set.
 #[test]
 fn value_eval_geometry_let_consumer_reads_minted_selector_finite_eval() {
-    let compiled = compile_source_with_stdlib(R3F_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(R3F_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -487,7 +487,7 @@ fn value_eval_geometry_let_consumer_reads_minted_selector_finite_eval() {
 /// — a distinct call site from `eval()`'s.
 #[test]
 fn value_eval_geometry_let_consumer_reads_minted_selector_finite_eval_cached() {
-    let compiled = compile_source_with_stdlib(R3F_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(R3F_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -540,9 +540,9 @@ const R3F_EDIT_BASELINE_SRC: &str = r#"structure def R3fEditBaseline {
 /// unchanged-hash) and must be resolved by `edit_source` itself.
 #[test]
 fn value_eval_geometry_let_consumer_reads_minted_selector_finite_after_source_edit() {
-    let baseline = compile_source_with_stdlib(R3F_EDIT_BASELINE_SRC);
+    let baseline = bootstrap_compile_source_with_stdlib(R3F_EDIT_BASELINE_SRC);
     assert_no_compile_errors(&baseline);
-    let compiled = compile_source_with_stdlib(R3F_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(R3F_SRC);
     assert_no_compile_errors(&compiled);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);

@@ -626,7 +626,7 @@ fn survey_corpus_orders_sites_deterministically() {
 /// [`rust_fixture_scan::InlineSnippet::host_line`] is the host line of the
 /// snippet's line 1, which makes that mapping uniform.
 ///
-/// # Not `reify_test_support::compile_source_with_stdlib`
+/// # Not `reify_test_support::bootstrap_compile_source_with_stdlib`
 ///
 /// That helper PANICS on parse errors. Recording them is the whole point of the
 /// coverage accounting here — inline fixtures include deliberately-unparseable

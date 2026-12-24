@@ -22,7 +22,7 @@ use reify_eval::Engine;
 use reify_eval::cache::{CachedResult, NodeId};
 use reify_eval::journal::{CacheLegKind, CommitTag, EventKind, TraceSource};
 use reify_ir::{DeterminacyState, ErrorRef, Freshness, Value};
-use reify_test_support::{make_engine, mm, parse_and_compile, parse_and_compile_with_stdlib};
+use reify_test_support::{bootstrap_make_engine, mm, bootstrap_parse_and_compile, bootstrap_parse_and_compile_with_stdlib};
 
 /// The commit tag of the FIRST `EventKind::Started` event recorded for `id`
 /// in `engine`'s journal — `None` if there is no `Started` event for `id`, or
@@ -232,8 +232,8 @@ const PARITY_FIXTURE_SRC: &str = r#"
 /// (test-7 reuses this exact scenario).
 #[test]
 fn guarded_group_param_provenance_and_determinacy() {
-    let module = parse_and_compile(GUARDED_GROUP_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(GUARDED_GROUP_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let x_rejected_id = ValueCellId::new("S", "x_rejected");
     // Store an incompatible-type-kind override BEFORE eval so the
@@ -314,13 +314,13 @@ fn guarded_group_param_provenance_and_determinacy() {
 /// also names a secondary "wave-2" cone-reeval site (post-solver downstream
 /// let re-eval), guarded by reachability — omitted here because reaching it
 /// needs a solver-backed engine (`with_solver(..)`), a fixture shape this
-/// file's `make_engine()`-only scaffolding doesn't build, and wave-2 shares
+/// file's `bootstrap_make_engine()`-only scaffolding doesn't build, and wave-2 shares
 /// the exact `commit_cell_result`/`cell_eval_ctx` call shape already
 /// exercised by this test and by test-2's `reeval_cone_cell` coverage.
 #[test]
 fn eval_cached_let_miss_provenance_and_determinacy() {
-    let module = parse_and_compile(PLAIN_LET_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(PLAIN_LET_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let result = engine.eval_cached(&module, VersionId(1));
 
@@ -412,8 +412,8 @@ fn last_started_commit(engine: &Engine, id: &ValueCellId) -> Option<CommitTag> {
 /// matching the pre-migration code's hardcoded `DeterminacyState::Determined`.
 #[test]
 fn structural_query_post_pass_cache_skip_audit() {
-    let module = parse_and_compile(STRUCTURAL_QUERY_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(STRUCTURAL_QUERY_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let result = engine.eval(&module);
 
@@ -493,8 +493,8 @@ fn structural_query_post_pass_cache_skip_audit() {
 /// the cache therefore both see the Plane.
 #[test]
 fn self_datum_projection_commits_once_in_the_main_pass() {
-    let module = parse_and_compile(SELF_DATUM_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(SELF_DATUM_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let result = engine.eval(&module);
 
@@ -574,8 +574,8 @@ fn self_datum_projection_commits_once_in_the_main_pass() {
 /// instance + overlay assertions already fully characterize the value.
 #[test]
 fn annotation_args_materialization_success_cache_skip_audit() {
-    let module = parse_and_compile(ANNOTATION_ARGS_SUCCESS_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(ANNOTATION_ARGS_SUCCESS_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let result = engine.eval(&module);
 
@@ -658,8 +658,8 @@ fn annotation_args_materialization_success_cache_skip_audit() {
 /// cell's value is replaced with `Value::Undef` (characterization guard).
 #[test]
 fn annotation_args_materialization_failure_cache_skip_audit() {
-    let module = parse_and_compile(ANNOTATION_ARGS_FAILURE_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(ANNOTATION_ARGS_FAILURE_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let result = engine.eval(&module);
 
@@ -776,17 +776,17 @@ fn annotation_args_materialization_failure_cache_skip_audit() {
 #[test]
 fn acceptance_parity_fixture_and_consolidated_cache_skip_audit() {
     // ── B2: determinacy identical cold-vs-warm ──────────────────────────
-    let module = parse_and_compile(PARITY_FIXTURE_SRC);
+    let module = bootstrap_parse_and_compile(PARITY_FIXTURE_SRC);
     let x_rejected_id = ValueCellId::new("S", "x_rejected");
     let dp_id = ValueCellId::new("S", "dp");
     let s_det_id = ValueCellId::new("S", "s_det");
     let ro_det_id = ValueCellId::new("S", "ro_det");
 
-    let mut cold_engine = make_engine();
+    let mut cold_engine = bootstrap_make_engine();
     cold_engine.set_param_and_invalidate(&x_rejected_id, mm(5.0));
     let cold_result = cold_engine.eval(&module);
 
-    let mut warm_engine = make_engine();
+    let mut warm_engine = bootstrap_make_engine();
     warm_engine.set_param_and_invalidate(&x_rejected_id, mm(5.0));
     let warm_result = warm_engine.eval_cached(&module, VersionId(1));
 
@@ -880,8 +880,8 @@ fn acceptance_parity_fixture_and_consolidated_cache_skip_audit() {
 
     // structural-query post-pass (impl-4).
     {
-        let module = parse_and_compile(STRUCTURAL_QUERY_SRC);
-        let mut engine = make_engine();
+        let module = bootstrap_parse_and_compile(STRUCTURAL_QUERY_SRC);
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         let ms_id = ValueCellId::new("S", "ms");
         assert_eq!(
@@ -909,8 +909,8 @@ fn acceptance_parity_fixture_and_consolidated_cache_skip_audit() {
 
     // annotation-args materialization post-pass, success arm (impl-6).
     {
-        let module = parse_and_compile(ANNOTATION_ARGS_SUCCESS_SRC);
-        let mut engine = make_engine();
+        let module = bootstrap_parse_and_compile(ANNOTATION_ARGS_SUCCESS_SRC);
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         let it_id = ValueCellId::new("S", "it");
         assert_eq!(
@@ -972,8 +972,8 @@ fn acceptance_parity_fixture_and_consolidated_cache_skip_audit() {
 /// `determined(y)` stays `Bool(true)` (`UnconditionalDetermined` preserved).
 #[test]
 fn params_and_lets_main_let_provenance_and_freshness() {
-    let module = parse_and_compile(PLAIN_LET_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(PLAIN_LET_SRC);
+    let mut engine = bootstrap_make_engine();
 
     // Cold eval reaches evaluate_params_and_lets_unified (NOT eval_cached).
     let result = engine.eval(&module);
@@ -1062,8 +1062,8 @@ fn params_and_lets_main_let_provenance_and_freshness() {
 /// still fires.
 #[test]
 fn eval_cached_let_reserve_preserves_freshness_and_commits() {
-    let module = parse_and_compile(PLAIN_LET_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(PLAIN_LET_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let y_id = ValueCellId::new("S", "y");
     let y_det_id = ValueCellId::new("S", "y_det");
@@ -1226,8 +1226,8 @@ const PLAIN_PARAM_SRC: &str = r#"
 /// `last_substantive` is derived internally.
 #[test]
 fn eval_cached_param_reserve_commits_and_preserves() {
-    let module = parse_and_compile(PLAIN_PARAM_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(PLAIN_PARAM_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let w_id = ValueCellId::new("S", "w");
     let w_det_id = ValueCellId::new("S", "w_det");
@@ -1399,8 +1399,8 @@ fn cached_determinacy(engine: &Engine, node: &NodeId) -> Option<DeterminacyState
 /// the determinacy assertion a genuine guard rather than a pass-by-absence.
 #[test]
 fn let_reserve_preserves_undetermined_determinacy() {
-    let module = parse_and_compile_with_stdlib(UNDETERMINED_LET_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile_with_stdlib(UNDETERMINED_LET_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let top_face_id = ValueCellId::new("ConstructionOnly", "top_face");
     let top_face_node = NodeId::Value(top_face_id.clone());
@@ -1521,8 +1521,8 @@ fn assert_started_terminal_pairing(engine: &Engine, id: &ValueCellId, label: &st
 /// `["Started", "Completed", "Failed"]`.
 #[test]
 fn non_migrated_let_subpaths_emit_paired_started_events() {
-    let module = parse_and_compile(PAIRING_CHAIN_SRC);
-    let mut engine = make_engine();
+    let module = bootstrap_parse_and_compile(PAIRING_CHAIN_SRC);
+    let mut engine = bootstrap_make_engine();
 
     let a_id = ValueCellId::new("S", "a");
     let b_id = ValueCellId::new("S", "b");

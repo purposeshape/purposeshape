@@ -8,3 +8,10 @@ description = "The meshing service's request, error and size-policy types, share
 [dependencies]
 workspace-feature-union.workspace = true
 reify-ir.workspace = true
+serde = { workspace = true, features = ["derive"] }
+bincode.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+reify-test-support.workspace = true
+tempfile.workspace = true

@@ -507,7 +507,7 @@ fn display_label_diagnostic_quoted_in_the_chunk_is_what_the_compiler_prints() {
 /// next to `geometry_chunk_smoke.rs::MINIMUM_FN_CITES`, not repeated here.
 const MINIMUM_FN_CITES: usize = 26;
 const MINIMUM_RS_FILES: usize = 17;
-const MINIMUM_RI_FILES: usize = 3;
+const MINIMUM_RI_FILES: usize = 4;
 
 /// Every test units.md cites as PINNING a claim must still exist.
 ///

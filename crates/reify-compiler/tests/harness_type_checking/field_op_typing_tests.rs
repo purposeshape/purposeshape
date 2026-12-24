@@ -14,7 +14,7 @@
 //! same first-arg fallback instead of resolving to `Real` (the codomain).
 
 use reify_core::{DimensionVector, Type};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 #[test]
 fn field_op_sample_types_as_codomain_not_field() {
@@ -26,7 +26,7 @@ fn field_op_sample_types_as_codomain_not_field() {
             let s = sample(fn_field(|p| 2.0 * p), 3.0)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let host = compiled
         .templates
@@ -105,7 +105,7 @@ fn max_of_scalar_field_types_as_scalar_not_field() {
             let peak = max(f)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let host = compiled
         .templates
@@ -237,7 +237,7 @@ fn envelope_von_mises_types_as_field_point3_pressure() {
             let envelope  = envelope_von_mises(results)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let got = cell_result_type(&compiled, "EnvVonMisesTypingTest", "envelope");
     assert_eq!(
         got,
@@ -262,7 +262,7 @@ fn envelope_max_principal_types_as_field_point3_pressure() {
             let envelope_mp = envelope_max_principal(results)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let got = cell_result_type(&compiled, "EnvMaxPrincipalTypingTest", "envelope_mp");
     assert_eq!(
         got,
@@ -286,7 +286,7 @@ fn envelope_displacement_magnitude_types_as_field_point3_length() {
             let envelope_d = envelope_displacement_magnitude(results)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let got = cell_result_type(&compiled, "EnvDispMagTypingTest", "envelope_d");
     assert_eq!(
         got,
@@ -329,7 +329,7 @@ fn pointwise_max_types_as_field_with_same_domain_and_codomain() {
             let pmax = pointwise_max(f, g)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let got = cell_result_type(&compiled, "PointwiseMaxTypingTest", "pmax");
     assert_eq!(
         got,
@@ -354,7 +354,7 @@ fn pointwise_min_types_as_field_with_same_domain_and_codomain() {
             let pmin = pointwise_min(f, g)
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let got = cell_result_type(&compiled, "PointwiseMinTypingTest", "pmin");
     assert_eq!(
         got,

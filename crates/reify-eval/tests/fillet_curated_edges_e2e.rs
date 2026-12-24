@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryOp};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 use kernel_recording::{recording_kernel, volume};
 
@@ -390,7 +390,7 @@ struct RecordedBuild {
 
 impl RecordedBuild {
     fn of(source: &str) -> Self {
-        let compiled = compile_source_with_stdlib(source);
+        let compiled = bootstrap_compile_source_with_stdlib(source);
         let compile_errors = errors_only(&compiled);
         assert!(
             compile_errors.is_empty(),

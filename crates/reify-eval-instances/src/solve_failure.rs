@@ -25,7 +25,10 @@ pub enum SolveFailure {
 /// A kind of problem a solve answers "not built yet" for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnbuiltSolve {
-    /// Every solve, before the reference is built (#11840).
+    /// Every solve, before the reference was built. Retired: no body
+    /// answers it since the reference (introduced by #11840). It stays only
+    /// because a unit test of `host/core_calls.rs`, a file another task
+    /// holds, names it.
     Solve,
     /// An unknown inside structure that another unknown of the same solve
     /// controls (#11864).
@@ -41,12 +44,16 @@ pub enum UnbuiltSolve {
     SeveralTiedRealUnknowns,
     /// The report for a loop, where a solve answered "cycle" (#11843).
     LoopReport,
-    /// A written objective, or the default, over real unknowns (#11842).
-    WrittenObjectiveOrDefault,
     /// The default over real numbers (#11849).
     DefaultOverRealNumbers,
     /// Discrete and real unknowns in one part (#11851).
     DiscreteAndRealInOnePart,
+    /// A part of discrete unknowns for which no candidates are listed: the
+    /// discrete search would derive them (#11847).
+    DiscreteSearch,
+    /// A part of real unknowns for which no candidates are listed: the real
+    /// search would derive them (#11848).
+    RealSearch,
 }
 
 impl SolveFailure {
@@ -70,17 +77,49 @@ impl SolveFailure {
         content_of(self)
     }
 
-    /// Whether `failure` is a solve's own, which a node reading the solve
-    /// answers as its own rather than blocked by it: the core's cycle, or a
-    /// failure a solve described as a `SolveFailure`. The one home of the
-    /// rule, for this crate's unknown cell and the solve crate's nodes.
-    pub fn is_solves_own(failure: &Failure) -> bool {
-        match failure {
-            Failure::Cycle => true,
-            Failure::Described { description, .. } => description.read::<SolveFailure>().is_some(),
-            _ => false,
+    /// The failure as the solve of an instance above would name it, where
+    /// `instance` is the typed steps, below that outer instance, of the
+    /// instance whose solve answered it: a `Blocked`'s steps prefixed by
+    /// `instance`, since they are below the solving instance; every other
+    /// failure unchanged. The one home of the rule, for the trial walk
+    /// ([`crate::trial_walk`]), which alone knows the solving instance
+    /// where it reads an inner solve's own failure (C4).
+    pub(crate) fn below(self, instance: &[PathStep]) -> SolveFailure {
+        match self {
+            SolveFailure::Blocked { by } => SolveFailure::Blocked {
+                by: instance.iter().cloned().chain(by).collect(),
+            },
+            not_built @ SolveFailure::NotBuiltYet { .. } => not_built,
         }
     }
+
+    /// `failure` as a solve's own, which a node reading the solve answers
+    /// as its own rather than blocked by it: the core's cycle, or a failure
+    /// a solve described as a `SolveFailure`; none for every other failure.
+    /// The one home of the rule, for this crate's unknown cell and trial
+    /// walk ([`crate::trial_walk`]) and the solve crate's nodes.
+    pub(crate) fn own_of(failure: &Failure) -> Option<SolvesOwn> {
+        match failure {
+            Failure::Cycle => Some(SolvesOwn::Cycle),
+            Failure::Described { description, .. } => description
+                .read::<SolveFailure>()
+                .map(|failure| SolvesOwn::Solve(failure.clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether `failure` is a solve's own ([`SolveFailure::own_of`]).
+    pub fn is_solves_own(failure: &Failure) -> bool {
+        Self::own_of(failure).is_some()
+    }
+}
+
+/// A solve's own failure ([`SolveFailure::own_of`]): the core's cycle,
+/// kept apart, or one a solve described.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SolvesOwn {
+    Cycle,
+    Solve(SolveFailure),
 }
 
 impl UnbuiltSolve {
@@ -106,9 +145,10 @@ impl UnbuiltSolve {
                 "several tied real unknowns that no objective reads"
             }
             UnbuiltSolve::LoopReport => "the report for a loop",
-            UnbuiltSolve::WrittenObjectiveOrDefault => "a written objective or the default",
             UnbuiltSolve::DefaultOverRealNumbers => "the default over real numbers",
             UnbuiltSolve::DiscreteAndRealInOnePart => "discrete and real unknowns in one part",
+            UnbuiltSolve::DiscreteSearch => "the search over discrete unknowns",
+            UnbuiltSolve::RealSearch => "the search over real unknowns",
         }
     }
 
@@ -122,9 +162,10 @@ impl UnbuiltSolve {
             UnbuiltSolve::PoseUnknowns => 11860,
             UnbuiltSolve::SeveralTiedRealUnknowns => 12086,
             UnbuiltSolve::LoopReport => 11843,
-            UnbuiltSolve::WrittenObjectiveOrDefault => 11842,
             UnbuiltSolve::DefaultOverRealNumbers => 11849,
             UnbuiltSolve::DiscreteAndRealInOnePart => 11851,
+            UnbuiltSolve::DiscreteSearch => 11847,
+            UnbuiltSolve::RealSearch => 11848,
         }
     }
 }
@@ -141,10 +182,29 @@ mod tests {
     #[test]
     fn a_solve_not_built_yet_names_the_task_of_its_kind() {
         let failure = SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         };
         assert_eq!(failure.code(), "not-built-yet");
-        assert_eq!(failure.task(), Some(11840));
+        assert_eq!(failure.task(), Some(11848));
+    }
+
+    /// A part for which no candidates are listed waits for the search that
+    /// would derive them: a discrete search (κ₂) or a real search (λ); a
+    /// part holding both sorts waits for ξ.
+    #[test]
+    fn a_part_with_no_candidates_listed_names_the_search_that_would_derive_them() {
+        for (kind, task) in [
+            (UnbuiltSolve::DiscreteSearch, 11847),
+            (UnbuiltSolve::RealSearch, 11848),
+            (UnbuiltSolve::DiscreteAndRealInOnePart, 11851),
+        ] {
+            assert_eq!(kind.task(), task, "{kind:?}");
+            assert!(!kind.text().is_empty(), "{kind:?} has a text");
+        }
+        assert_ne!(
+            UnbuiltSolve::DiscreteSearch.text(),
+            UnbuiltSolve::RealSearch.text()
+        );
     }
 
     /// The three kinds the corpus pins, each with its text exactly as the
@@ -193,7 +253,7 @@ mod tests {
             by: vec![PathStep::Constraint(k)],
         };
         let failures = [
-            not_built(UnbuiltSolve::Solve),
+            not_built(UnbuiltSolve::RealSearch),
             not_built(UnbuiltSolve::SeveralTiedRealUnknowns),
             not_built(UnbuiltSolve::StructureControlledBySameSolve),
             not_built(UnbuiltSolve::PresenceAffectedInGroup),
@@ -211,6 +271,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn name(text: &str) -> PathStep {
+        PathStep::Member(PathName::new(text).expect("a test name is a name"))
+    }
+
+    /// An inner solve's `Blocked` re-answered by an outer solve names its
+    /// steps below the outer instance: the solving instance's steps first.
+    #[test]
+    fn a_blocked_failure_below_an_instance_is_prefixed_by_its_steps() {
+        let blocked = SolveFailure::Blocked {
+            by: vec![name("blank")],
+        };
+        assert_eq!(
+            blocked.below(&[name("a"), name("b")]),
+            SolveFailure::Blocked {
+                by: vec![name("a"), name("b"), name("blank")],
+            }
+        );
+    }
+
+    /// "Not built yet" names a kind, not a place: below any instance it is
+    /// the same failure.
+    #[test]
+    fn a_not_built_yet_below_an_instance_is_unchanged() {
+        let not_built = SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::RealSearch,
+        };
+        assert_eq!(not_built.clone().below(&[name("a")]), not_built);
+    }
+
+    /// Below no steps, the outer instance is the solving one: nothing
+    /// changes.
+    #[test]
+    fn a_failure_below_no_steps_is_unchanged() {
+        let blocked = SolveFailure::Blocked {
+            by: vec![name("blank")],
+        };
+        assert_eq!(blocked.clone().below(&[]), blocked);
     }
 
     /// The report for a loop is not built yet, and leaf η builds it.
@@ -233,7 +332,7 @@ mod tests {
     #[test]
     fn a_solve_s_own_failure_is_a_cycle_or_a_described_solve_failure() {
         let solve_s = SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         };
         assert!(SolveFailure::is_solves_own(&Failure::Cycle));
         assert!(SolveFailure::is_solves_own(&described(Description::of(

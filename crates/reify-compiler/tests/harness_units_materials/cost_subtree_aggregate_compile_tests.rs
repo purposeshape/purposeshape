@@ -14,7 +14,7 @@
 
 use reify_core::{DimensionVector, Severity, Type};
 use reify_ir::CompiledExprKind;
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 // ─── (a) cost(self.descendants) compiles clean + types Scalar<MONEY> ───
 
@@ -43,7 +43,7 @@ fn cost_over_descendants_compiles_clean_and_types_money_function_call() {
         }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (a) Zero Error diagnostics — no "no matching overload for cost" /
     // unresolved-function poison.
@@ -131,7 +131,7 @@ fn cost_user_defined_fn_suppresses_builtin_intercept() {
         }
     "#;
 
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -162,9 +162,9 @@ fn cost_user_defined_fn_suppresses_builtin_intercept() {
         .expect("total has default_expr");
 
     match &default_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "cost",
+                function_name.name(), "cost",
                 "expected UserFunctionCall named 'cost', got {:?}",
                 function_name
             );

@@ -14,7 +14,7 @@ use reify_compiler::CompiledModule;
 use reify_core::diagnostics::DiagnosticCode;
 use reify_core::{Diagnostic, Severity};
 use reify_test_support::{
-    compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only, is_ctor_conformance_code,
+    bootstrap_compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only, is_ctor_conformance_code,
 };
 
 fn ctor_conformance_diags(module: &CompiledModule) -> Vec<&Diagnostic> {
@@ -82,7 +82,7 @@ structure def Plate {
 /// D7). This pin stops that half-change from landing silently.
 #[test]
 fn list_of_geometry_field_rejects_a_bare_selector_at_construction_sites() {
-    let module = compile_source_with_stdlib(SOURCE_LIST_OF_GEOMETRY_GIVEN_SELECTOR);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_LIST_OF_GEOMETRY_GIVEN_SELECTOR);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -118,7 +118,7 @@ structure def Plate {
 
 #[test]
 fn kind_agnostic_selector_field_accepts_every_selector_kind() {
-    let module = compile_source_with_stdlib(SOURCE_KIND_AGNOSTIC_SELECTOR_FIELD);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_KIND_AGNOSTIC_SELECTOR_FIELD);
     assert_clean(&module, "Selector field given face/edge selectors");
 }
 
@@ -133,7 +133,7 @@ structure def Plate {
 
 #[test]
 fn single_kind_selector_field_rejects_a_kind_agnostic_selector_value() {
-    let module = compile_source_with_stdlib(SOURCE_SINGLE_KIND_FIELD_GIVEN_KIND_AGNOSTIC);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_SINGLE_KIND_FIELD_GIVEN_KIND_AGNOSTIC);
     let d = assert_single_error(
         &module,
         DiagnosticCode::SelectorKindMismatch,
@@ -161,7 +161,7 @@ structure def Plate {
 
 #[test]
 fn option_field_accepts_none_and_an_implicit_some_bare_value() {
-    let module = compile_source_with_stdlib(SOURCE_OPTION_NONE_AND_IMPLICIT_SOME);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_OPTION_NONE_AND_IMPLICIT_SOME);
     assert_clean(&module, "Option fields given none and a bare inner value");
 }
 
@@ -175,7 +175,7 @@ structure def Root { let w = W("ok", 42) }
 
 #[test]
 fn positional_argument_is_checked_like_a_named_one() {
-    let module = compile_source_with_stdlib(SOURCE_POSITIONAL_ARG_CHECKED);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_POSITIONAL_ARG_CHECKED);
     let d = assert_single_error(
         &module,
         DiagnosticCode::ArgTypeMismatch,

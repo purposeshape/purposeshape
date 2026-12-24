@@ -105,7 +105,10 @@ fn scenario_g3() {
         }
     }
 
-    let unsupplied = answers(Host::new(), &MemberKinds::built(), &[OPENED_BODY]);
+    // The geometry member row is emptied in this test's own setup
+    // (geometry-on-the-core 5.1, D26).
+    let emptied = MemberKinds::built().without_row(MemberKind::GeometryMember);
+    let unsupplied = answers(Host::new(), &emptied, &[OPENED_BODY]);
     let no_kind_supplied = InstanceFailure::NoKindSupplied {
         member: MemberKind::GeometryMember,
         under_guard: false,

@@ -2,13 +2,13 @@
 
 use reify_core::Type;
 use reify_ir::{CompiledExprKind, Value, ValueMap};
-use reify_test_support::{get_let_expr, parse_and_compile};
+use reify_test_support::{get_let_expr, bootstrap_parse_and_compile};
 
 // ─── step-29: List, Set, Map, IndexAccess compilation ───
 
 #[test]
 fn compile_list_literal() {
-    let compiled = parse_and_compile("structure S { let x = [1, 2, 3] }");
+    let compiled = bootstrap_parse_and_compile("structure S { let x = [1, 2, 3] }");
     let expr = get_let_expr(&compiled, "x");
     match &expr.kind {
         CompiledExprKind::ListLiteral(elems) => {
@@ -35,7 +35,7 @@ fn compile_list_literal() {
 
 #[test]
 fn compile_list_literal_empty() {
-    let compiled = parse_and_compile("structure S { let x = [] }");
+    let compiled = bootstrap_parse_and_compile("structure S { let x = [] }");
     let expr = get_let_expr(&compiled, "x");
     match &expr.kind {
         CompiledExprKind::ListLiteral(elems) => {
@@ -47,7 +47,7 @@ fn compile_list_literal_empty() {
 
 #[test]
 fn compile_set_literal() {
-    let compiled = parse_and_compile("structure S { let x = set{1, 2} }");
+    let compiled = bootstrap_parse_and_compile("structure S { let x = set{1, 2} }");
     let expr = get_let_expr(&compiled, "x");
     match &expr.kind {
         CompiledExprKind::SetLiteral(elems) => {
@@ -69,7 +69,7 @@ fn compile_set_literal() {
 
 #[test]
 fn compile_map_literal() {
-    let compiled = parse_and_compile(r#"structure S { let x = map{"a" => 1} }"#);
+    let compiled = bootstrap_parse_and_compile(r#"structure S { let x = map{"a" => 1} }"#);
     let expr = get_let_expr(&compiled, "x");
     match &expr.kind {
         CompiledExprKind::MapLiteral(entries) => {
@@ -94,7 +94,7 @@ fn compile_map_literal() {
 
 #[test]
 fn compile_index_access() {
-    let compiled = parse_and_compile("structure S { let items = [10, 20, 30]  let x = items[0] }");
+    let compiled = bootstrap_parse_and_compile("structure S { let items = [10, 20, 30]  let x = items[0] }");
     let expr = get_let_expr(&compiled, "x");
     match &expr.kind {
         CompiledExprKind::IndexAccess { object, index } => {
@@ -120,7 +120,7 @@ fn compile_index_access() {
 #[test]
 fn compile_member_access_count() {
     // items.count should compile to MethodCall { method: "count", args: [] }
-    let compiled = parse_and_compile("structure S { let items = [1, 2, 3]  let n = items.count }");
+    let compiled = bootstrap_parse_and_compile("structure S { let items = [1, 2, 3]  let n = items.count }");
     let expr = get_let_expr(&compiled, "n");
     match &expr.kind {
         CompiledExprKind::MethodCall {
@@ -142,7 +142,7 @@ fn compile_member_access_count() {
 
 #[test]
 fn compile_member_access_sum() {
-    let compiled = parse_and_compile("structure S { let items = [1, 2, 3]  let s = items.sum }");
+    let compiled = bootstrap_parse_and_compile("structure S { let items = [1, 2, 3]  let s = items.sum }");
     let expr = get_let_expr(&compiled, "s");
     match &expr.kind {
         CompiledExprKind::MethodCall {
@@ -164,7 +164,7 @@ fn compile_member_access_sum() {
 
 #[test]
 fn compile_member_access_keys() {
-    let compiled = parse_and_compile(r#"structure S { let m = map{"a" => 1}  let k = m.keys }"#);
+    let compiled = bootstrap_parse_and_compile(r#"structure S { let m = map{"a" => 1}  let k = m.keys }"#);
     let expr = get_let_expr(&compiled, "k");
     match &expr.kind {
         CompiledExprKind::MethodCall {
@@ -186,7 +186,7 @@ fn compile_member_access_keys() {
 
 #[test]
 fn compile_member_access_values() {
-    let compiled = parse_and_compile(r#"structure S { let m = map{"a" => 1}  let v = m.values }"#);
+    let compiled = bootstrap_parse_and_compile(r#"structure S { let m = map{"a" => 1}  let v = m.values }"#);
     let expr = get_let_expr(&compiled, "v");
     match &expr.kind {
         CompiledExprKind::MethodCall {
@@ -210,7 +210,7 @@ fn compile_member_access_values() {
 
 #[test]
 fn e2e_list_literal() {
-    let compiled = parse_and_compile("structure S { let x = [1, 2, 3] }");
+    let compiled = bootstrap_parse_and_compile("structure S { let x = [1, 2, 3] }");
     let expr = get_let_expr(&compiled, "x");
     let values = ValueMap::new();
     let result = reify_expr::eval_expr(expr, &reify_expr::EvalContext::simple(&values));
@@ -227,7 +227,7 @@ fn e2e_list_literal() {
 
 #[test]
 fn e2e_set_literal() {
-    let compiled = parse_and_compile("structure S { let x = set{1, 2, 3} }");
+    let compiled = bootstrap_parse_and_compile("structure S { let x = set{1, 2, 3} }");
     let expr = get_let_expr(&compiled, "x");
     let values = ValueMap::new();
     let result = reify_expr::eval_expr(expr, &reify_expr::EvalContext::simple(&values));
@@ -244,7 +244,7 @@ fn e2e_set_literal() {
 
 #[test]
 fn e2e_map_literal() {
-    let compiled = parse_and_compile(r#"structure S { let x = map{"a" => 1, "b" => 2} }"#);
+    let compiled = bootstrap_parse_and_compile(r#"structure S { let x = map{"a" => 1, "b" => 2} }"#);
     let expr = get_let_expr(&compiled, "x");
     let values = ValueMap::new();
     let result = reify_expr::eval_expr(expr, &reify_expr::EvalContext::simple(&values));
@@ -266,7 +266,7 @@ fn e2e_map_literal() {
 
 #[test]
 fn e2e_empty_list() {
-    let compiled = parse_and_compile("structure S { let x = [] }");
+    let compiled = bootstrap_parse_and_compile("structure S { let x = [] }");
     let expr = get_let_expr(&compiled, "x");
     let values = ValueMap::new();
     let result = reify_expr::eval_expr(expr, &reify_expr::EvalContext::simple(&values));
@@ -282,7 +282,7 @@ fn e2e_empty_list() {
 
 #[test]
 fn e2e_list_count() {
-    let compiled = parse_and_compile("structure S { let items = [1, 2, 3]  let n = items.count }");
+    let compiled = bootstrap_parse_and_compile("structure S { let items = [1, 2, 3]  let n = items.count }");
     // First evaluate 'items' to populate the ValueMap, then evaluate 'n'
     let items_expr = get_let_expr(&compiled, "items");
     let n_expr = get_let_expr(&compiled, "n");
@@ -298,7 +298,7 @@ fn e2e_list_count() {
 
 #[test]
 fn e2e_list_index_access() {
-    let compiled = parse_and_compile("structure S { let items = [10, 20, 30]  let x = items[1] }");
+    let compiled = bootstrap_parse_and_compile("structure S { let items = [10, 20, 30]  let x = items[1] }");
     let items_expr = get_let_expr(&compiled, "items");
     let x_expr = get_let_expr(&compiled, "x");
 
@@ -314,7 +314,7 @@ fn e2e_list_index_access() {
 #[test]
 fn e2e_map_index_access() {
     let compiled =
-        parse_and_compile(r#"structure S { let m = map{"a" => 10, "b" => 20}  let x = m["a"] }"#);
+        bootstrap_parse_and_compile(r#"structure S { let m = map{"a" => 10, "b" => 20}  let x = m["a"] }"#);
     let m_expr = get_let_expr(&compiled, "m");
     let x_expr = get_let_expr(&compiled, "x");
 
@@ -329,7 +329,7 @@ fn e2e_map_index_access() {
 
 #[test]
 fn e2e_list_sum() {
-    let compiled = parse_and_compile("structure S { let items = [1, 2, 3]  let s = items.sum }");
+    let compiled = bootstrap_parse_and_compile("structure S { let items = [1, 2, 3]  let s = items.sum }");
     let items_expr = get_let_expr(&compiled, "items");
     let s_expr = get_let_expr(&compiled, "s");
 
@@ -350,7 +350,7 @@ fn e2e_list_sum() {
 /// the list to its element type.
 #[test]
 fn compile_single_infers_element_type() {
-    let compiled = parse_and_compile("structure S { let top = single([42]) }");
+    let compiled = bootstrap_parse_and_compile("structure S { let top = single([42]) }");
     let expr = get_let_expr(&compiled, "top");
     assert_eq!(
         expr.result_type,
@@ -366,7 +366,7 @@ fn compile_single_infers_element_type() {
 /// `List<Int>` (which would happen via the first-arg fallback).
 #[test]
 fn compile_flat_map_infers_lambda_return_type_bool() {
-    let compiled = parse_and_compile("structure S { let xs = flat_map([1, 2, 3], |x| [x > 0]) }");
+    let compiled = bootstrap_parse_and_compile("structure S { let xs = flat_map([1, 2, 3], |x| [x > 0]) }");
     let expr = get_let_expr(&compiled, "xs");
     assert_eq!(
         expr.result_type,
@@ -386,7 +386,7 @@ fn compile_flat_map_infers_lambda_return_type_bool() {
 /// out-of-scope for task 2698 per the design decisions.)
 #[test]
 fn compile_flat_map_infers_lambda_return_type_real() {
-    let compiled = parse_and_compile("structure S { let xs = flat_map([1, 2, 3], |x| [x, x]) }");
+    let compiled = bootstrap_parse_and_compile("structure S { let xs = flat_map([1, 2, 3], |x| [x, x]) }");
     let expr = get_let_expr(&compiled, "xs");
     assert_eq!(
         expr.result_type,
@@ -417,7 +417,7 @@ fn compile_flat_map_infers_lambda_return_type_real() {
 /// anti-cascade contract.
 #[test]
 fn compile_single_non_list_arg_falls_back_to_first_arg_type() {
-    let compiled = parse_and_compile("structure S { let bad = single(42) }");
+    let compiled = bootstrap_parse_and_compile("structure S { let bad = single(42) }");
     let expr = get_let_expr(&compiled, "bad");
     assert_eq!(
         expr.result_type,
@@ -432,7 +432,7 @@ fn compile_single_non_list_arg_falls_back_to_first_arg_type() {
 /// becomes the input list's type (List<Int> here).
 #[test]
 fn compile_flat_map_non_function_second_arg_falls_back_to_first_arg_type() {
-    let compiled = parse_and_compile("structure S { let bad = flat_map([1, 2], 7) }");
+    let compiled = bootstrap_parse_and_compile("structure S { let bad = flat_map([1, 2], 7) }");
     let expr = get_let_expr(&compiled, "bad");
     assert_eq!(
         expr.result_type,
@@ -453,7 +453,7 @@ fn compile_flat_map_non_function_second_arg_falls_back_to_first_arg_type() {
 /// silent-Undef convention.
 #[test]
 fn compile_flat_map_non_list_lambda_body_falls_back_to_first_arg_type() {
-    let compiled = parse_and_compile("structure S { let bad = flat_map([1, 2], |x| x) }");
+    let compiled = bootstrap_parse_and_compile("structure S { let bad = flat_map([1, 2], |x| x) }");
     let expr = get_let_expr(&compiled, "bad");
     assert_eq!(
         expr.result_type,

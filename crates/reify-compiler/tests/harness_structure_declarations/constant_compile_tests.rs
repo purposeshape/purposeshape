@@ -3,14 +3,14 @@
 use reify_core::Type;
 use reify_ir::{BinOp, CompiledExprKind, Value};
 use reify_test_support::{
-    compile_source, errors_only, get_let_expr, get_let_expr_in, parse_and_compile,
+    bootstrap_compile_source, errors_only, get_let_expr, get_let_expr_in, bootstrap_parse_and_compile,
 };
 
 // ─── step-1: pi and tau resolve to literal Real constants ────────────────────
 
 #[test]
 fn pi_compiles_to_literal_real() {
-    let compiled = compile_source("structure S { let x = pi }");
+    let compiled = bootstrap_compile_source("structure S { let x = pi }");
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "x");
@@ -28,7 +28,7 @@ fn pi_compiles_to_literal_real() {
 
 #[test]
 fn tau_compiles_to_literal_real() {
-    let compiled = compile_source("structure S { let x = tau }");
+    let compiled = bootstrap_compile_source("structure S { let x = tau }");
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "x");
@@ -48,7 +48,7 @@ fn tau_compiles_to_literal_real() {
 
 #[test]
 fn pi_in_multiplication() {
-    let compiled = compile_source("structure S { let y = 2 * pi }");
+    let compiled = bootstrap_compile_source("structure S { let y = 2 * pi }");
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "y");
@@ -62,7 +62,7 @@ fn pi_in_multiplication() {
 
 #[test]
 fn pi_in_division() {
-    let compiled = compile_source("structure S { let z = pi / 2 }");
+    let compiled = bootstrap_compile_source("structure S { let z = pi / 2 }");
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "z");
@@ -76,7 +76,7 @@ fn pi_in_division() {
 
 #[test]
 fn pi_plus_tau_expression() {
-    let compiled = compile_source("structure S { let w = pi + tau }");
+    let compiled = bootstrap_compile_source("structure S { let w = pi + tau }");
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "w");
@@ -93,7 +93,7 @@ fn pi_plus_tau_expression() {
 #[test]
 fn user_let_pi_shadows_builtin() {
     let src = "structure S {\n  let pi = 42\n  let x = pi\n}";
-    let compiled = compile_source(src);
+    let compiled = bootstrap_compile_source(src);
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "x");
@@ -127,7 +127,7 @@ fn user_param_pi_shadows_builtin() {
     // unambiguously non-integer-valued too, so the assertion below stays robust even if a
     // future value-based special case were ever introduced.
     let src = "structure S {\n  param pi: Real = 1.5\n  let x = pi\n}";
-    let compiled = compile_source(src);
+    let compiled = bootstrap_compile_source(src);
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "x");
@@ -180,7 +180,7 @@ structure S {
   constraint pi.count == 2
   let x = pi
 }";
-    let compiled = parse_and_compile(src);
+    let compiled = bootstrap_parse_and_compile(src);
     // Two templates here (PiPart and S), so target S explicitly rather than relying on
     // `get_let_expr`'s first-template resolution.
     let expr = get_let_expr_in(&compiled, "S", "x");
@@ -219,7 +219,7 @@ structure S {
 /// boilerplate and make adding new case variants (e.g. "pI", "tAu") trivial.
 fn assert_suggests_hint(input: &str, expected_hint: &str) {
     let src = format!("structure S {{ let x = {} }}", input);
-    let compiled = compile_source(&src);
+    let compiled = bootstrap_compile_source(&src);
     let errors = errors_only(&compiled);
     assert!(
         !errors.is_empty(),
@@ -269,7 +269,7 @@ fn tau_all_caps_suggests_tau() {
 
 #[test]
 fn unrelated_name_no_did_you_mean_hint() {
-    let compiled = compile_source("structure S { let x = Foo }");
+    let compiled = bootstrap_compile_source("structure S { let x = Foo }");
     let errors = errors_only(&compiled);
     assert!(!errors.is_empty(), "expected a compile error for 'Foo'");
     assert!(
@@ -291,7 +291,7 @@ fn lowercase_pi_no_hint() {
     // Verifies that the exact spelling resolves successfully — no hint emitted.
     // (A non-empty errors Vec after this assert would be a false pass, so the
     // redundant "did you mean" iteration guard has been removed.)
-    let compiled = compile_source("structure S { let x = pi }");
+    let compiled = bootstrap_compile_source("structure S { let x = pi }");
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -303,7 +303,7 @@ fn lowercase_pi_no_hint() {
 #[test]
 fn lowercase_tau_no_hint() {
     // Same as above for tau.
-    let compiled = compile_source("structure S { let x = tau }");
+    let compiled = bootstrap_compile_source("structure S { let x = tau }");
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -320,7 +320,7 @@ fn user_defined_pi_caps_in_scope_no_hint() {
     // the subsequent "did you mean" scan over an empty Vec is a no-op.
     // Pattern follows lowercase_pi_no_hint and lowercase_tau_no_hint.
     let src = "structure S {\n  let Pi = 42\n  let x = Pi\n}";
-    let compiled = compile_source(src);
+    let compiled = bootstrap_compile_source(src);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -333,7 +333,7 @@ fn user_defined_pi_caps_in_scope_no_hint() {
 
 #[test]
 fn e_compiles_to_literal_real() {
-    let compiled = compile_source("structure S { let x = e }");
+    let compiled = bootstrap_compile_source("structure S { let x = e }");
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "x");
@@ -357,7 +357,7 @@ fn e_uppercase_suggests_e() {
 #[test]
 fn lowercase_e_no_hint() {
     // Verifies that the exact spelling resolves successfully — no hint emitted.
-    let compiled = compile_source("structure S { let x = e }");
+    let compiled = bootstrap_compile_source("structure S { let x = e }");
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -371,7 +371,7 @@ fn user_let_e_shadows_builtin() {
     // Documents that single-letter builtins like `e` are shadowable — a user-defined
     // `let e` takes precedence over the builtin Euler's number, mirroring user_let_pi_shadows_builtin.
     let src = "structure S {\n  let e = 42\n  let x = e\n}";
-    let compiled = compile_source(src);
+    let compiled = bootstrap_compile_source(src);
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     let expr = get_let_expr(&compiled, "x");
@@ -400,7 +400,7 @@ fn user_let_e_shadows_builtin() {
 
 #[test]
 fn pi_works_under_no_prelude() {
-    let compiled = compile_source("#no_prelude\nstructure S { let x = pi }");
+    let compiled = bootstrap_compile_source("#no_prelude\nstructure S { let x = pi }");
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),

@@ -18,4 +18,4 @@ pub use fresh::{Answered, FreshMismatch, Order, fresh_check, order_check};
 pub use one_per_request::{At, OnePerRequest};
 pub use place::{Place, PlaceMembers, place};
 pub use second_place::{Placed, SecondPlaceMismatch, fresh_evaluation, same_evaluation};
-pub use two_places::{Entry, Mismatch, Unrelated, check, same_as};
+pub use two_places::{Diverged, Entry, Mismatch, Unrelated, check, same_as};

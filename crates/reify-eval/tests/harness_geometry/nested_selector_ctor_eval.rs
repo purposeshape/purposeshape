@@ -11,7 +11,7 @@ use reify_core::identity::ValueCellId;
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, Severity, Type, VersionId};
 use reify_ir::{CompiledExprKind, Value, ValueMap};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 const SOURCE: &str = r#"
 structure def MySup {
@@ -74,7 +74,7 @@ fn assert_selector(label: &str, v: &Value) {
 }
 
 fn eval_probe() -> ValueMap {
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     make_simple_engine().eval(&compiled).values
 }
 
@@ -131,7 +131,7 @@ fn all_leaf_ctor_nested_in_fn_call_arg_equals_let_bound() {
 
 #[test]
 fn nested_forms_stay_equal_after_edit_param() {
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     engine.eval(&compiled);
     let edited = engine
@@ -149,7 +149,7 @@ fn nested_forms_stay_equal_after_edit_param() {
 
 #[test]
 fn nested_forms_equal_on_eval_cached() {
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let values = make_simple_engine()
         .eval_cached(&compiled, VersionId(1))
         .eval_result
@@ -163,7 +163,7 @@ fn nested_forms_equal_on_eval_cached() {
 /// mixed-kind source form (`E_SELECTOR_KIND_MISMATCH`), so the valid all-faces form
 /// is compiled and its second operand re-kinded to `edges`.
 fn compile_nested_mixed_kind_union() -> reify_compiler::CompiledModule {
-    let mut compiled = parse_and_compile_with_stdlib(
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(
         r#"
 structure def Probe {
     param length : Length = 100mm

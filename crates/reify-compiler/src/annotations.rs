@@ -49,7 +49,7 @@ pub(crate) fn lower_annotations(
                         // Non-literal expression: preserve it unevaluated as `Expr`
                         // (task 3555 / annotation-args δ). Previously this warned and
                         // dropped the arg; now it is carried through so schemas that
-                        // declare `eval_time = AtMaterialization` can evaluate it at
+                        // declare it in `materialization_args` can evaluate it at
                         // structure-instance materialization (annotation-args PRD §4).
                         // Schemas that do not accept an Expr still reject it at
                         // validation (e.g. @shell's non-numeric-thickness diagnostic),
@@ -546,6 +546,7 @@ mod tests {
         let scope = CompilationScope::new("Test");
         let params: Vec<(String, Type)> = vec![];
         let stub_fn = reify_ir::CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "fn_collection".to_string(),
             doc: None,
             is_pub: false,

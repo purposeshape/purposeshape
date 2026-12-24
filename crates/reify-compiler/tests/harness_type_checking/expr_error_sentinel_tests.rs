@@ -39,7 +39,7 @@
 //! poison-policy documentation, including intentional Category-B non-Error fallbacks.
 
 use reify_core::Type;
-use reify_test_support::{assert_no_type_cascade, compile_source, get_let_expr, get_let_expr_in};
+use reify_test_support::{assert_no_type_cascade, bootstrap_compile_source, get_let_expr, get_let_expr_in};
 
 // ── steps 1/2: baseline contract (pre-existing unknown-member producer) ──────
 
@@ -63,7 +63,7 @@ structure S {
     let broken = self.unknown_field + 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "broken");
     assert_eq!(
@@ -90,7 +90,7 @@ structure S {
     let broken = nonexistent_name + 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr(&module, "broken");
 
     assert_eq!(
@@ -121,7 +121,7 @@ structure S {
     let broken = p.nonexistent + 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // The let-binding is on the S template; search all templates
     // since the compiler may produce both a MechPort template and S.
@@ -154,7 +154,7 @@ structure Outer {
     let broken = self.s.nonexistent + 5.0
 }
 "#;
-    let module_wrap = compile_source(source);
+    let module_wrap = bootstrap_compile_source(source);
     let expr = get_let_expr_in(&module_wrap, "Outer", "broken");
 
     assert_eq!(
@@ -181,7 +181,7 @@ fn f(x: Int) -> Int { x }
 fn f(x: Int) -> Real { x + 0.0 }
 structure S { let broken = f(3) + 5.0 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr_in(&module, "S", "broken");
 
     assert_eq!(
@@ -209,7 +209,7 @@ fn no_match_overload_no_cascade() {
 fn f(x: Real) -> Real { x }
 structure S { let broken = f(3) + 5.0 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr_in(&module, "S", "broken");
 
     assert_eq!(
@@ -232,7 +232,7 @@ fn some_wrong_arity_no_cascade() {
     let source = r#"
 structure S { let broken = some() + 5.0 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "broken");
     assert_eq!(
@@ -271,7 +271,7 @@ fn enum_colon_colon_syntax_routes_to_qualified_access_no_cascade() {
     let source = r#"
 structure S { let broken = UnknownEnum::Variant + 5.0 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "broken");
     assert_eq!(
@@ -301,7 +301,7 @@ structure S {
     let broken = p @ bogus("arg")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let expr = get_let_expr_in(&module, "S", "broken");
 
     assert_eq!(
@@ -323,7 +323,7 @@ fn qualified_unknown_trait_no_cascade() {
     let source = r#"
 structure S { let broken = UnknownTrait::member + 5.0 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "broken");
     assert_eq!(
@@ -345,7 +345,7 @@ fn instance_qualified_unknown_sub_no_cascade() {
     let source = r#"
 structure S { let broken = nonexistent_sub.(SomeTrait::x) + 5.0 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr(&module, "broken");
     assert_eq!(
@@ -377,7 +377,7 @@ fn lambda_param_unresolved_type_no_cascade() {
     let source = r#"
 structure S { let f = |x: UnknownType| x + 1.0 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert_no_type_cascade(&module.diagnostics, &["unresolved type in lambda param"]);
 
@@ -416,7 +416,7 @@ structure S {
     let broken = bolts[0].nonexistent + 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Multi-structure module: find the S template explicitly (get_let_expr only
     // looks at templates.first(), which would be Inner here).
@@ -451,7 +451,7 @@ structure S {
     let broken = self.insts[0].nonexistent + 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr_in(&module, "S", "broken");
     assert_eq!(
@@ -489,7 +489,7 @@ structure Outer {
     let broken = self.bolts.nonexistent + 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr_in(&module, "Outer", "broken");
 
@@ -543,7 +543,7 @@ structure Outer {
     let broken = self.bolts.count + 5
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expr = get_let_expr_in(&module, "Outer", "broken");
 
@@ -596,7 +596,7 @@ structure Outer {{
 }}
 "#
         );
-        let module = compile_source(&source);
+        let module = bootstrap_compile_source(&source);
 
         let expr = get_let_expr_in(&module, "Outer", "broken");
 

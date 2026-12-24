@@ -773,6 +773,7 @@ mod tests {
     /// A user fn shadowing a builtin name; only its `name` matters here.
     fn user_fn(name: &str) -> CompiledFunction {
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: name.to_string(),
             doc: None,
             is_pub: false,

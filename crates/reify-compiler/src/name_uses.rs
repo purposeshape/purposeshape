@@ -1,7 +1,11 @@
-//! The syntactic half of import-header derivation: every name a parsed module
-//! WRITES, tagged with the position it is written in and where it is first
-//! written, plus the names the module itself binds. No resolution happens
-//! here; imports `reify_ast` and `reify_core`'s span type only.
+//! Every name a parsed module WRITES, tagged with the position it is written
+//! in and where it is first written, plus the names the module itself binds.
+//! It is the syntactic half of import-header derivation
+//! (`crate::import_headers`) and the source of
+//! `compile_builder::pass_schedule`'s read edges, which rely on this walk
+//! being total: a name it skips is a read edge the compile schedule misses.
+//! No resolution happens here; imports `reify_ast` and `reify_core`'s span
+//! type only.
 //!
 //! Every match is wildcard-free and every struct pattern names all its fields,
 //! so a new AST variant or field is a compile error here rather than a
@@ -1197,3 +1201,6 @@ impl Collector {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

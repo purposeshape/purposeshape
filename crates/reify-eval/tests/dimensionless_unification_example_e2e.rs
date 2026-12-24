@@ -16,14 +16,14 @@
 //!     - Explicit Invariant-T canonical-form anchor for Type::dimensionless_scalar()
 //!
 //! Model: crates/reify-eval/tests/compose_example_smoke.rs (path const +
-//! parse_and_compile_with_stdlib + Engine::eval pattern) and
+//! bootstrap_parse_and_compile_with_stdlib + Engine::eval pattern) and
 //! crates/reify-eval/tests/dimensionless_real_arithmetic_e2e.rs (Value match
 //! + ValueCellId extraction pattern).
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the example fixture.
 fn example_path() -> std::path::PathBuf {
@@ -52,7 +52,7 @@ fn eval_example() -> reify_eval::EvalResult {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/dimensionless_unification.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "expected no compile errors in dimensionless_unification.ri, got: {:?}",

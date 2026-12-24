@@ -6,8 +6,14 @@
 //! same batch of events; the reference takes one only within the node's
 //! tolerance. An answer whose reads reach a warm node or a warm-started
 //! solve with nothing handed in its snapshot (its request ended or left
-//! unfinished before the core told the node) is not compared; checks 2 and
-//! 3 still apply to it.
+//! unfinished before the core told the node) is not compared; check 3
+//! still applies to it, and check 2 and the order check do unless it is
+//! worked out from an answer no store can carry (`filed_nowhere`). The
+//! session asks the core for each such solve a demanded path is worked out
+//! from (`filed_nowhere::unstored_solves_worked_out_into`), so check 1
+//! compares the answers worked out from it, and the gate holds
+//! at zero the count of answers no check compares (Leo's ruling of
+//! 2026-12-17 on esc-11997-3).
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,6 +203,8 @@ fn told_solution(answer: &Answer<Erased>) -> Option<Expect> {
         let parts = solution.0.iter().map(|part| match part {
             toy::Part::Int(value) => Part::Int(*value),
             toy::Part::Flag(value) => Part::Flag(*value),
+            toy::Part::Absent => Part::Absent,
+            toy::Part::Unassigned => Part::Unassigned,
         });
         Some(Expect::Value(Out::Solution(parts.collect())))
     })

@@ -35,7 +35,7 @@ use reify_core::{RealizationNodeId, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{compile_source, MockGeometryKernel};
+use reify_test_support::{bootstrap_compile_source, MockGeometryKernel};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // step-1 (RED until step-2): the NEW non-gated per-realization dispatch tally
@@ -62,7 +62,7 @@ use reify_test_support::{compile_source, MockGeometryKernel};
 #[test]
 fn cold_tessellate_per_realization_tally_matches_aggregate() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
 
     // Realization roots: `let a = box(..)` → realization[0],
     //                    `let b = box(..)` → realization[1].
@@ -154,7 +154,7 @@ fn cold_tessellate_per_realization_tally_matches_aggregate() {
 #[test]
 fn per_tick_reset_hidden_body_stays_zero_ops() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
 
     let body_a_rid = RealizationNodeId::new(e, 0);
     let body_b_rid = RealizationNodeId::new(e, 1);
@@ -286,7 +286,7 @@ fn row1_all_visible_selective_matches_full_scope_both_schedulers() {
     // `assert_realization_pruned`). Mirrors the row6 session shape minus the hide.
     let body_a_rid = RealizationNodeId::new(e, 0);
     let body_b_rid = RealizationNodeId::new(e, 1);
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
@@ -336,7 +336,7 @@ fn row1_all_visible_selective_matches_full_scope_both_schedulers() {
 #[test]
 fn row5_collection_grow_prunes_hidden_realizes_visible() {
     let e = "GrowMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
 
     let body_a_rid = RealizationNodeId::new(e, 0);
     let body_b_rid = RealizationNodeId::new(e, 1);
@@ -415,7 +415,7 @@ fn row5_collection_grow_prunes_hidden_realizes_visible() {
 #[test]
 fn row6_cold_full_scope_reincludes_warm_pruned_hidden_body() {
     let e = "GrowMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
 
     let body_a_rid = RealizationNodeId::new(e, 0);
     let body_b_rid = RealizationNodeId::new(e, 1);

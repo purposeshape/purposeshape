@@ -26,7 +26,7 @@ use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::{Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{DeterminacyState, Value};
-use reify_test_support::{parse_and_compile_with_stdlib, scalar_si, underdetermined_diags};
+use reify_test_support::{bootstrap_parse_and_compile_with_stdlib, scalar_si, underdetermined_diags};
 
 /// Build an Engine backed by `SimpleConstraintChecker` + `DimensionalSolver`.
 fn engine_with_solver() -> Engine {
@@ -113,7 +113,7 @@ structure E {
     constraint self.m == 10mm
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -177,7 +177,7 @@ structure ELet {
     constraint self.m == 10mm
 }
 "#;
-    let compiled_let = parse_and_compile_with_stdlib(source_let);
+    let compiled_let = bootstrap_parse_and_compile_with_stdlib(source_let);
     let mut engine_let = engine_with_solver();
     let result_let = engine_let.eval(&compiled_let);
 
@@ -204,7 +204,7 @@ structure EParam {
     constraint self.m == 10mm
 }
 "#;
-    let compiled_param = parse_and_compile_with_stdlib(source_param);
+    let compiled_param = bootstrap_parse_and_compile_with_stdlib(source_param);
     let mut engine_param = engine_with_solver();
     let result_param = engine_param.eval(&compiled_param);
 
@@ -257,7 +257,7 @@ structure E {
     constraint self.bolt.length == 10mm
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -335,7 +335,7 @@ structure E {
     connect a -> b : ConnType { gain = auto(free) }
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -411,7 +411,7 @@ structure E {
     // no constraint — auto cannot be uniquely determined
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -458,7 +458,7 @@ structure E {
     // no constraint — auto(free) may be non-unique
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -526,7 +526,7 @@ fn example_auto_binding_sites_ri_all_four_resolve() {
     let source = std::fs::read_to_string(auto_binding_sites_path())
         .expect("examples/auto_binding_sites.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -701,7 +701,7 @@ structure Parent {
     connect a -> b : Conn7 { gain = auto }
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -793,7 +793,7 @@ structure Parent {
     connect a -> b : Conn7 { gain = auto }
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
         compile_errors.is_empty(),
@@ -872,7 +872,7 @@ structure Parent {
 /// but with declaration order FLIPPED: `Parent` (which connects to `Conn7`) is built at
 /// `module.templates` index 0, `Conn7` at index 1.
 ///
-/// Builder-constructed (NOT `parse_and_compile_with_stdlib`): the DSL frontend cannot
+/// Builder-constructed (NOT `bootstrap_parse_and_compile_with_stdlib`): the DSL frontend cannot
 /// express this scenario today — `connect.rs`'s connect-param `auto` type lookup
 /// (`ctx.scope.template_registry.get(conn_type)`) is eager and requires the connector
 /// structure to already be compiled, so `structure Parent { ... connect a -> b : Conn7

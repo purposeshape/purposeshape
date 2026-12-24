@@ -1,0 +1,10 @@
+structure def Peg {
+    param w : Length = 10mm
+    pub let body = box(w, w, w)
+}
+structure def Pair {
+    sub a : Peg
+    sub b : Peg at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))
+    let ua = self.a.body
+    let ub = self.b.body
+}

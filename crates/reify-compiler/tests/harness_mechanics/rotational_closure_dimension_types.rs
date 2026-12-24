@@ -15,7 +15,7 @@ use crate::common;
 use reify_compiler::{CompiledModule, TopologyTemplate, ValueCellDecl, find_template};
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
 use reify_test_support::examples_corpus::examples_dir;
-use reify_test_support::strict_compile::compile_entry_file;
+use reify_test_support::strict_compile::bootstrap_compile_entry_file;
 
 /// `2rad/s^2` folds to si_value 2 on the rad·s⁻² vector.
 #[test]
@@ -36,7 +36,7 @@ fn angular_acceleration_param_resolves_and_folds() {
 #[test]
 fn rotational_closure_example_closes_every_typed_pin() {
     let path = examples_dir().join("dynamics/rotational_closure.ri");
-    let program = compile_entry_file(&path)
+    let program = bootstrap_compile_entry_file(&path)
         .unwrap_or_else(|errs| panic!("{} failed to parse: {errs:?}", path.display()));
     let module = program.entry();
     assert_compiles_clean(&path, module);
@@ -88,7 +88,7 @@ fn rotational_closure_example_closes_every_typed_pin() {
 #[test]
 fn rotational_closure_mistakes_are_each_a_param_dimension_mismatch() {
     let path = examples_dir().join("dynamics/rotational_closure_mistakes.ri");
-    let program = compile_entry_file(&path)
+    let program = bootstrap_compile_entry_file(&path)
         .unwrap_or_else(|errs| panic!("{} failed to parse: {errs:?}", path.display()));
     let errors: Vec<_> = program
         .entry()

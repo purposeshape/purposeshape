@@ -52,6 +52,7 @@ use reify_test_support::mesh_fixtures::{
     self, prismatic_box_mesh, tessellated_cylinder_mesh, tessellated_cylinder_volume,
     unwelded_prismatic_box_mesh,
 };
+use reify_test_support::validated;
 
 // ---------------------------------------------------------------------------
 // Shared assertion body
@@ -420,7 +421,7 @@ fn production_composition_unwelded_plus_repair_is_completely_tetrahedralized() {
     let kernel = GmshKernel::new();
     let volume = reify_ir::kernel_calls::mesh_surface_to_volume(
         &kernel as &dyn GeometryKernel,
-        &surface,
+        &validated(surface.clone()),
         ElementOrderTag::P1,
     )
     .expect("kernel_calls::mesh_surface_to_volume failed");

@@ -1,7 +1,7 @@
 //! Integration tests for task 3941 ζ (trait associated-function INSTANCE
 //! dispatch): the `obj.(Trait::method)(args)` lowering and per-conformer
 //! registration driven through the full compile pipeline via
-//! `reify_test_support::compile_source`.
+//! `reify_test_support::bootstrap_compile_source`.
 //!
 //! These tests pin the dispatch-site contract that ζ builds on top of δ's
 //! per-conformer `TopologyTemplate.assoc_fns` table:
@@ -24,8 +24,8 @@
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 use reify_test_support::{
-    cell_value, compile_source, compile_source_with_stdlib, get_let_expr_in, get_value_cell_in,
-    make_simple_engine, parse_and_compile_with_stdlib,
+    cell_value, bootstrap_compile_source, bootstrap_compile_source_with_stdlib, get_let_expr_in, get_value_cell_in,
+    make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Shared fixture: a `Cylindrical` trait with a default-providing instance fn
@@ -60,7 +60,7 @@ structure def Assembly {
 /// fires.
 #[test]
 fn instance_dispatch_lowers_to_user_function_call() {
-    let module = compile_source(CYLINDER_SRC);
+    let module = bootstrap_compile_source(CYLINDER_SRC);
 
     // (a) The poison-stub "not yet supported" error must be gone.
     let not_supported: Vec<_> = module
@@ -126,7 +126,7 @@ structure def Assembly {
     let bad = pin.(Cylindrical::nope)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unknown: Vec<_> = module
         .diagnostics
@@ -233,7 +233,7 @@ fn assoc_fn_result_expr<'m>(
 /// body's leaves are poison literals — no `IndexAccess` keys.
 #[test]
 fn assoc_fn_body_bare_member_desugars_to_self_index_access() {
-    let module = compile_source(CYLINDER_SRC);
+    let module = bootstrap_compile_source(CYLINDER_SRC);
 
     // (a) No UnresolvedName error naming the conformer members.
     let unresolved_members: Vec<_> = module
@@ -281,7 +281,7 @@ structure def Pin : Cylindrical {
     param length : Length = 40mm
 }
 "#;
-    let module = compile_source(SRC);
+    let module = bootstrap_compile_source(SRC);
 
     let body = assoc_fn_result_expr(&module, "Pin", "Cylindrical", "lateral_area");
     let mut keys = Vec::new();
@@ -309,7 +309,7 @@ structure def Pin : Cylindrical {
 /// lookup below finds nothing.
 #[test]
 fn instance_assoc_fn_registered_in_module_function_table() {
-    let module = compile_source(CYLINDER_SRC);
+    let module = bootstrap_compile_source(CYLINDER_SRC);
 
     // The registration-pass symbol mirrors `instance_assoc_fn_symbol(conformer,
     // trait, method)` == `"{conformer}::{trait}::{method}"`.
@@ -366,7 +366,7 @@ fn instance_assoc_fn_registered_in_module_function_table() {
 /// `Value::Undef`.
 #[test]
 fn instance_dispatch_evaluates_to_scalar_not_undef() {
-    let compiled = parse_and_compile_with_stdlib(CYLINDER_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CYLINDER_SRC);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -419,7 +419,7 @@ structure def Assembly {
     let bad = plain.(Cylindrical::lateral_area)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let not_impl: Vec<_> = module
         .diagnostics
@@ -458,7 +458,7 @@ structure def Assembly {
     let bad = holder.(Cylindrical::lateral_area)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let rejected: Vec<_> = module
         .diagnostics
@@ -499,7 +499,7 @@ structure def Assembly {
     let got = bx.(Boxed::unwrap)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved = diagnostics_with_code(&module, DiagnosticCode::FnTypeArgUnresolved);
     assert_eq!(
@@ -571,7 +571,7 @@ structure def Assembly {
 /// the return type instantiated against the argument types.
 #[test]
 fn instance_dispatch_fn_generic_call_types_from_instantiated_return() {
-    let module = compile_source(IDT_SRC);
+    let module = bootstrap_compile_source(IDT_SRC);
 
     let site_diagnostics: Vec<_> = module
         .diagnostics
@@ -603,7 +603,7 @@ fn instance_dispatch_fn_generic_call_types_from_instantiated_return() {
 /// A fn-level generic instance assoc fn call evaluates to its argument.
 #[test]
 fn instance_dispatch_fn_generic_call_evaluates_to_its_argument() {
-    let compiled = compile_source_with_stdlib(IDT_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(IDT_SRC);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -634,7 +634,7 @@ structure def Assembly {
     let gen = c.(P::f)(30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert_lowers_to_call_typed(&module, "exact", Type::dimensionless_scalar());
     assert_lowers_to_call_typed(&module, "gen", Type::angle());
@@ -654,7 +654,7 @@ structure def Assembly {
     let got = i.(Two::both)(5mm, 30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conflicts = diagnostics_with_code(&module, DiagnosticCode::FnTypeArgConflict);
     assert_eq!(
@@ -687,7 +687,7 @@ structure def Assembly {
     let got = i.(Mk2::mk)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved = diagnostics_with_code(&module, DiagnosticCode::FnTypeArgUnresolved);
     assert_eq!(
@@ -716,7 +716,7 @@ structure def Assembly {
     let got = bx.(Boxed::put)(30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     for code in [
         DiagnosticCode::TraitMethodUnknown,
@@ -730,4 +730,123 @@ structure def Assembly {
         );
     }
     assert_lowers_to_call_typed(&module, "got", Type::angle());
+}
+
+// ── The instance call's key equals the registered function's `fn_ref()`
+// (PRD cross-module-lexical-scoping C-I4, Q7; task #11484) ──────────────────
+
+fn callee_of(expr: &CompiledExpr) -> &reify_ir::FnRef {
+    match &expr.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => callee,
+        other => panic!("expected a UserFunctionCall, got: {other:?}"),
+    }
+}
+
+fn registered<'m>(
+    module: &'m reify_compiler::CompiledModule,
+    symbol: &str,
+) -> &'m reify_ir::CompiledFunction {
+    module
+        .functions
+        .iter()
+        .find(|f| f.name == symbol)
+        .unwrap_or_else(|| {
+            panic!(
+                "no registered {symbol}; functions: {:?}",
+                module.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+            )
+        })
+}
+
+fn assert_key_is_registered_fn(source: &str) {
+    let module = bootstrap_compile_source(source);
+    let errors: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let func = registered(&module, "Pad::Tr::f");
+    assert_eq!(func.module, module.path);
+    assert_eq!(
+        func.fn_ref().params.first(),
+        Some(&Type::StructureRef("Pad".to_string())),
+        "the key's params lead with `self`"
+    );
+    assert_eq!(callee_of(get_let_expr_in(&module, "Entry", "w")), &func.fn_ref());
+}
+
+/// (i) A local conformer declared above the call.
+#[test]
+fn an_instance_call_key_equals_the_registered_fn_for_a_conformer_above() {
+    assert_key_is_registered_fn(
+        "trait Tr { fn f(self) -> Real { 0.0 } }\n\
+         structure def Pad : Tr { fn f(self) -> Real { 7.0 } }\n\
+         structure def Entry {\n    sub q : Pad\n    let w = q.(Tr::f)()\n}\n",
+    );
+}
+
+/// (ii) A local conformer declared below the call.
+#[test]
+fn an_instance_call_key_equals_the_registered_fn_for_a_conformer_below() {
+    assert_key_is_registered_fn(
+        "trait Tr { fn f(self) -> Real { 0.0 } }\n\
+         structure def Entry {\n    sub q : Pad\n    let w = q.(Tr::f)()\n}\n\
+         structure def Pad : Tr { fn f(self) -> Real { 7.0 } }\n",
+    );
+}
+
+/// (iii) A conformer in an imported module, conforming to a trait of a third
+/// module: the key names the conformer's module, where its instance method is
+/// compiled and registered.
+#[test]
+fn an_instance_call_key_names_an_imported_conformers_module() {
+    use reify_compiler::cfg::CfgSet;
+    use reify_compiler::module_dag::ModuleResolver;
+    use reify_compiler::program::compile_program;
+    use reify_core::ModulePath;
+    use reify_ir::Satisfaction;
+    use reify_test_support::mocks::MockConstraintChecker;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("traitmod.ri"),
+        "module traitmod\npub trait Tr {\n    fn f(self) -> Real { 0.0 }\n}\n",
+    )
+    .expect("write traitmod.ri");
+    std::fs::write(
+        dir.path().join("nmod.ri"),
+        "module nmod\nimport traitmod\n\
+         pub structure def Pad : Tr {\n    fn f(self) -> Real { 7.0 }\n}\n",
+    )
+    .expect("write nmod.ri");
+    let main_src = "module main\nimport nmod\nimport traitmod\n\
+                    structure def Entry {\n    sub q : Pad\n    let w = q.(Tr::f)()\n}\n";
+    let main_path = dir.path().join("main.ri");
+    std::fs::write(&main_path, main_src).expect("write main.ri");
+    let program = compile_program(
+        &main_path,
+        main_src,
+        &ModuleResolver::new(dir.path()),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    let errors: Vec<_> = program
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let nmod = program
+        .imports
+        .iter()
+        .find(|u| u.import_path == "nmod")
+        .expect("nmod import unit");
+    let func = registered(&nmod.module, "Pad::Tr::f");
+    assert_eq!(func.module, ModulePath::single("nmod"));
+    assert_eq!(
+        callee_of(get_let_expr_in(program.entry(), "Entry", "w")),
+        &func.fn_ref()
+    );
 }

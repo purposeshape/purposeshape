@@ -27,7 +27,8 @@
 //! `extract_boolean_history` chokepoint, and `fuse_shape_list`) route through
 //! it.
 //!
-//! # Measured OCCT 7.8 baseline (architect probe, this worktree)
+//! # Measured OCCT 7.8 baseline (architect probe, this worktree; the module
+//! re-validated on 7.9.3 by #8269)
 //!
 //! Numbers below are direct measurements, not estimates — they are what makes
 //! RED distinguishable from GREEN without re-deriving anything:

@@ -19,7 +19,7 @@
 
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_ir::{StructureInstanceData, Value};
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Fixture paths ─────────────────────────────────────────────────────────────
 
@@ -49,7 +49,7 @@ fn eval_annotation_smoke_attaches_overlay() {
         )
     });
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "unexpected compile errors: {:?}",
@@ -135,7 +135,7 @@ fn eval_annotation_fail_ri_emits_failed_diagnostic_and_undef_cell() {
         )
     });
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "unexpected compile errors: {:?}",
@@ -198,7 +198,7 @@ structure def TMH {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     assert!(
         errors_only(&compiled).is_empty(),
         "unexpected compile errors: {:?}",

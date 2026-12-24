@@ -8,7 +8,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, Severity, diagnostics::DiagnosticCode};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 fn bound_errors(module: &CompiledModule) -> Vec<&Diagnostic> {
     module
@@ -51,7 +51,7 @@ const SEAL_HOUSING: &str = r#"
 #[test]
 fn sub_builtin_bool_arg_violates_trait_bound() {
     let source = format!("{SEAL_HOUSING}\nstructure def Root {{ sub g = Housing<Bool>() }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errs = bound_errors(&module);
     assert_eq!(
         errs.len(),
@@ -77,7 +77,7 @@ fn sub_builtin_bool_arg_violates_trait_bound() {
 #[test]
 fn sub_builtin_scalar_arg_violates_trait_bound() {
     let source = format!("{SEAL_HOUSING}\nstructure def Root {{ sub h = Housing<Length>() }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errs = bound_errors(&module);
     assert_eq!(
         errs.len(),
@@ -110,7 +110,7 @@ fn task_fixture_emits_one_bound_error_per_sub() {
             sub g = Housing<Bool>()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = bound_errors(&module);
     assert_eq!(
         errs.len(),
@@ -130,7 +130,7 @@ fn trait_conformance_builtin_arg_violates_trait_bound() {
         trait Container<T: Rigid> { param count : Int }
         structure def Crate : Container<Bool> { param count : Int = 5 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = bound_errors(&module);
     assert_eq!(
         errs.len(),
@@ -158,7 +158,7 @@ fn trait_conformance_builtin_arg_violates_trait_bound() {
 #[test]
 fn dim_param_example_still_checks_clean() {
     const DIM_PARAM: &str = include_str!("../../../../examples/generics/dim_param.ri");
-    let module = compile_source_with_stdlib(DIM_PARAM);
+    let module = bootstrap_compile_source_with_stdlib(DIM_PARAM);
     let errs = errors(&module);
     assert!(
         errs.is_empty(),
@@ -176,7 +176,7 @@ fn fn_path_geometry_arg_to_geometry_trait_bound_stays_clean() {
         fn f<T: Solid>(x: T) -> T { x }
         structure def S { let a = f(box(10mm, 10mm, 10mm)) }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors(&module).is_empty(),
         "expected a clean compile, got: {:#?}",
@@ -192,7 +192,7 @@ fn written_builtin_arg_against_dimension_kind_bound_stays_clean() {
         structure def Box2<T: Dimension> { param x : Real = 1.0 }
         structure def Root { sub b = Box2<Length>() }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors(&module);
     assert!(errs.is_empty(), "expected a clean compile, got: {errs:#?}");
 }
@@ -203,7 +203,7 @@ fn written_geometry_arg_against_geometry_trait_stays_clean() {
         structure def Holder<T: Geometry> { param n : Real = 1.0 }
         structure def Root { sub h = Holder<Solid>() }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors(&module).is_empty(),
         "expected a clean compile, got: {:#?}",
@@ -216,7 +216,7 @@ fn written_geometry_arg_against_geometry_trait_stays_clean() {
 #[test]
 fn malformed_type_arg_does_not_cascade_into_bound_error() {
     let source = format!("{SEAL_HOUSING}\nstructure def Root {{ sub g = Housing<2>() }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert!(
         module.diagnostics.iter().any(|d| d
             .message
@@ -236,7 +236,7 @@ fn malformed_type_arg_does_not_cascade_into_bound_error() {
 #[test]
 fn applied_annotation_builtin_arg_violates_trait_bound() {
     let source = format!("{SEAL_HOUSING}\nstructure def Bad {{ param c : Housing<Bool> }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let coded: Vec<&Diagnostic> = module
         .diagnostics
         .iter()
@@ -278,7 +278,7 @@ fn applied_annotation_builtin_arg_against_dimension_kind_bound_stays_clean() {
         structure def Box2<T: Dimension> { param x : Real = 1.0 }
         structure def Ok { param c : Box2<Length> }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors(&module).is_empty(),
         "expected a clean compile, got: {:#?}",
@@ -315,7 +315,7 @@ fn generic_fn_return_substitution_placeholder_stays_clean() {
         fn mk<T: Solid>(x: T) -> List<Holder<T>> { [] }
         structure def S { let h = mk(box(10mm, 10mm, 10mm)) }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors(&module).is_empty(),
         "expected a clean compile, got: {:#?}",
@@ -335,7 +335,7 @@ fn inferred_let_builtin_arg_violates_each_bound() {
             let c = couple(a, 2.0)
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let coded = type_arg_bound_diagnostics(&module);
     assert_eq!(
         coded.len(),
@@ -361,7 +361,7 @@ fn written_geometric_builtin_arg_violates_geometry_marker_trait_bound() {
         structure def Mover<T: Transformable> { param n : Real = 1.0 }
         structure def Root { sub m = Mover<Plane>() }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = bound_errors(&module);
     assert_eq!(
         errs.len(),

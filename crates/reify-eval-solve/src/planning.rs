@@ -19,7 +19,7 @@ pub(crate) struct PlanningKind;
 impl Kind for PlanningKind {
     type Out = Planning;
     const ID: KindId = kind_ids::PLANNING;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<Planning> {
         match before_trial::problem(cx).await {

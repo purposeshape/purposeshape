@@ -12,9 +12,9 @@ use reify_core::{Diagnostic, DiagnosticCode};
 /// The template's optional count is omitted, which is correct on every path.
 pub(crate) fn shift_skipped_modes_warning(sigma: f64) -> Diagnostic {
     Diagnostic::warning(format!(
-        "W_ShiftSkippedModes: the shift sigma = {sigma} skipped mode(s) below \
-         it; the result is a window around sigma, not the bottom of the \
-         spectrum"
+        "W_ShiftSkippedModes: the shift sigma = {sigma} skipped mode(s) nearer \
+         zero than the window it returned; the result is a window around \
+         sigma, not the bottom of the spectrum"
     ))
     .with_code(DiagnosticCode::ShiftSkippedModes)
 }

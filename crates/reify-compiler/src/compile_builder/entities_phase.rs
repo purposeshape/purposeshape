@@ -58,7 +58,6 @@ use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto, compile_entit
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::name_env;
-use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
@@ -245,6 +244,7 @@ pub(crate) fn phase_entities(
         ),
         ctx.local_structure_def_names(),
         &ctx.unit_registry,
+        &ctx.module,
     );
 
     // The order the loop compiles in: entities after the local entities they
@@ -281,6 +281,7 @@ pub(crate) fn phase_entities(
                     &mut ctx.templates,
                     &mut rejected_param_defaults,
                     &prelude_registries,
+                    &ctx.module,
                 );
                 continue;
             }
@@ -857,6 +858,8 @@ fn compile_entity_decl(
     // `types::PreludeRegistries` for why they travel as one named-field value
     // rather than as adjacent same-typed positional parameters.
     prelude_registries: &PreludeRegistries<'_, '_>,
+    // The module being compiled (C-I4, C-I7).
+    module: &reify_core::ModulePath,
 ) {
     let (template, rejected) = compile_entity(
         &entity_ref,
@@ -877,6 +880,7 @@ fn compile_entity_decl(
         diagnostics,
         templates,
         prelude_registries,
+        module,
     );
     templates.push(template);
     rejected_param_defaults.absorb(rejected);
@@ -1572,7 +1576,8 @@ pub(crate) fn phase_fn_arg_conformance(
 }
 
 /// Walk a single `CompiledExpr` tree and, for each `UserFunctionCall` node,
-/// resolve the overload **once** then perform two checks from the shared result:
+/// look its callee up **exactly** (module, name and parameter types; C-I7) then
+/// perform two checks from the found function:
 ///
 /// 1. **Trait-object arg conformance** (D4, task-4232 γ): for every param whose
 ///    type carries a trait object, verify the arg's concrete type conforms,
@@ -1582,13 +1587,13 @@ pub(crate) fn phase_fn_arg_conformance(
 ///    true and the resolved fn has ≥1 bounded type-param, re-derive the type-arg
 ///    substitution via [`unify`] and call [`check_type_param_bounds`].
 ///
-/// Using a single walk with one `resolve_function_overload` call per node avoids
-/// the O(2×|fns|) overhead of two separate walks (reviewer_comprehensive
-/// performance/code_duplication notes, task-4232 amendment pass).
+/// Using a single walk with one lookup per node avoids the O(2×|fns|) overhead
+/// of two separate walks (reviewer_comprehensive performance/code_duplication
+/// notes, task-4232 amendment pass).
 ///
-/// Only `OverloadResolution::Resolved` is acted upon; `NoMatch`, `Ambiguous`,
-/// and `NoUserFunctions` are skipped (each has its own diagnostic or is an
-/// eval-builtin that carries no user-fn semantics).
+/// A callee absent from `functions` is skipped: it is not one of this module's
+/// functions (e.g. a library's private helper inlined through a constructor
+/// default) and was checked where it was compiled.
 ///
 /// Reuses the structure-side bound diagnostic message (no new `DiagnosticCode`
 /// — PRD §7.3).  The caller (`phase_fn_arg_conformance`) already owns the
@@ -1604,21 +1609,15 @@ fn check_expr_fn_calls(
     diagnostics: &mut Vec<reify_core::Diagnostic>,
 ) {
     expr.walk(&mut |node: &CompiledExpr| {
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &node.kind
-        else {
+        let CompiledExprKind::UserFunctionCall { callee, args } = &node.kind else {
             return;
         };
 
-        // Re-resolve the overload once using the args' result_types.
-        // This disambiguates same-name overloads and skips eval-builtins
-        // (NoUserFunctions) and already-diagnosed failures (NoMatch / Ambiguous).
-        let arg_result_types: Vec<Type> = args.iter().map(|a| a.result_type.clone()).collect();
-        let f = match resolve_function_overload(function_name, &arg_result_types, functions) {
-            OverloadResolution::Resolved(f) => f,
-            _ => return,
+        // The callee the compiler matched, looked up exactly (C-I7). A callee
+        // not among this module's functions (e.g. a library's private helper
+        // inlined through a constructor default) is skipped.
+        let Some(f) = functions.iter().find(|f| f.is(callee)) else {
+            return;
         };
 
         // ── Check 1: trait-object arg conformance ──────────────────────────
@@ -1683,7 +1682,7 @@ fn check_expr_fn_calls(
             check_type_param_bounds(
                 &f.type_params,
                 &type_args,
-                function_name,
+                callee.name(),
                 BuiltinBinding::MayBePlaceholder,
                 TypeArgBoundRegistries {
                     templates: registries.templates,

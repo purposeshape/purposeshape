@@ -12,7 +12,7 @@ use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::{
     ModuleDag, ModuleResolver, compile_project_with_entry_source_cfg,
 };
-use reify_test_support::{compile_source, warnings_only};
+use reify_test_support::{bootstrap_compile_source, warnings_only};
 
 // ── S5: DAG gating ───────────────────────────────────────────────────────────
 
@@ -410,7 +410,7 @@ fn warnings_containing<'a>(
 #[test]
 fn cfg_before_structure_emits_w_cfg_no_import() {
     let src = "#cfg(linux)\nstructure S { param x: Real }";
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let warns = warnings_containing(&module, "W_CFG_NO_IMPORT");
     assert_eq!(
         warns.len(),
@@ -424,7 +424,7 @@ fn cfg_before_structure_emits_w_cfg_no_import() {
 #[test]
 fn cfg_at_eof_emits_w_cfg_no_import() {
     let src = "#cfg(linux)";
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let warns = warnings_containing(&module, "W_CFG_NO_IMPORT");
     assert_eq!(
         warns.len(),
@@ -438,7 +438,7 @@ fn cfg_at_eof_emits_w_cfg_no_import() {
 #[test]
 fn cfg_before_import_does_not_emit_w_cfg_no_import() {
     let src = "#cfg(linux)\nimport a.b";
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let warns = warnings_containing(&module, "W_CFG_NO_IMPORT");
     assert!(
         warns.is_empty(),
@@ -451,7 +451,7 @@ fn cfg_before_import_does_not_emit_w_cfg_no_import() {
 #[test]
 fn no_cfg_no_w_cfg_no_import() {
     let src = "structure S { param x: Real }";
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let warns = warnings_containing(&module, "W_CFG_NO_IMPORT");
     assert!(
         warns.is_empty(),

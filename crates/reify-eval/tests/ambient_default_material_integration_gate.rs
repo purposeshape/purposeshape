@@ -30,7 +30,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Path constant ─────────────────────────────────────────────────────────────
 
@@ -106,7 +106,7 @@ fn ci_example_compiles_clean_and_evaluates_steel() {
 
     // Compile with stdlib — panics on any Error-severity diagnostic; that's the
     // primary green signal (auto-gated by examples_smoke.rs too).
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Skip OCCT-dependent eval assertions on runners without OCCT.
     if !reify_kernel_occt::OCCT_AVAILABLE {
@@ -214,10 +214,10 @@ fn line_removed_errors_naming_mechanism() {
     // Strip the file-level `default Material = ...` line.
     let stripped = strip_default_line(&source);
 
-    // compile_source_with_stdlib (non-panicking): line removal intentionally
+    // bootstrap_compile_source_with_stdlib (non-panicking): line removal intentionally
     // produces Errors (MissingRequiredMember for each Physical structure that
     // loses its injected `material` member).
-    let compiled = reify_test_support::compile_source_with_stdlib(&stripped);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&stripped);
 
     let missing_errors: Vec<_> = compiled
         .diagnostics
@@ -306,7 +306,7 @@ structure def BmpNoAmbient {
 "#;
 
     // No compile errors expected (body_mass_props signature is valid without material).
-    let compiled = parse_and_compile_with_stdlib(SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SRC);
 
     // Build with MockGeometryKernel — kernel-independent (density ladder runs
     // before any geometry query).

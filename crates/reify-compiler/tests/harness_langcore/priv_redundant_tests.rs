@@ -21,7 +21,7 @@
 //! - `priv sub a = Inner()` inside an outer structure — valid use of `priv`.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -49,7 +49,7 @@ structure S {
     priv let x = 5
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let redundant = priv_redundant_errors(&errors);
 
@@ -92,7 +92,7 @@ structure S {
     priv constraint t > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let redundant = priv_redundant_errors(&errors);
 
@@ -132,7 +132,7 @@ structure S {
     let x = 5
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let redundant = priv_redundant_errors(&errors);
 
@@ -153,7 +153,7 @@ structure S {
     constraint t > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let redundant = priv_redundant_errors(&errors);
 
@@ -174,7 +174,7 @@ structure S {
     priv param p : Real = 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let redundant = priv_redundant_errors(&errors);
 
@@ -196,7 +196,7 @@ structure Outer {
     priv sub a = Inner()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let redundant = priv_redundant_errors(&errors);
 

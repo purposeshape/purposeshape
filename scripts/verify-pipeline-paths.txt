@@ -252,3 +252,9 @@ scripts/canon-bin/guard/sccache
 #   and an edit to either changes what that gate checks.
 crates/reify-build-utils/native-deps.toml
 scripts/native_deps_table.py
+#
+# scripts/occt_closure.py (task #7440): the OCCT closure walker, which the
+#   emitted gate scripts/check-manifold-deps.sh runs as its closure arm (and
+#   which owns the interim gmsh OCCT pin). An edit to it changes what that
+#   gate checks.
+scripts/occt_closure.py

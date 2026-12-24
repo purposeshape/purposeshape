@@ -4,7 +4,7 @@
 //! Helpers are `pub` so they are visible after `use common::{...}`.
 //!
 //! Most helpers have migrated to `reify_test_support`. This module retains:
-//! - `compile_with_stdlib_helper` — delegates to `reify_test_support::compile_source_with_stdlib`
+//! - `compile_with_stdlib_helper` — delegates to `reify_test_support::bootstrap_compile_source_with_stdlib`
 //! - `compile_errors` — compile a project and return Error-severity diagnostics
 //! - `assert_prelude_collision_labels` — specific to unit collision diagnostic tests
 //! - `expect_scalar` / `expect_binop` — unwrap a `CompiledExpr` into its `Scalar` or `BinOp` shape
@@ -26,12 +26,12 @@ use reify_core::{Diagnostic, DimensionVector, Severity, SourceSpan};
 /// Parse `source` and compile it with the full stdlib prelude seeded into the
 /// unit registry.  Panics if the parser returns any errors.
 ///
-/// Delegates to [`reify_test_support::compile_source_with_stdlib`]; kept as a
+/// Delegates to [`reify_test_support::bootstrap_compile_source_with_stdlib`]; kept as a
 /// thin wrapper so that `imperial_units_tests.rs` (outside this task's scope)
 /// can continue importing via `mod common`.
 #[allow(dead_code)] // used by some, but not all, test binaries that include this module
 pub fn compile_with_stdlib_helper(source: &str) -> reify_compiler::CompiledModule {
-    reify_test_support::compile_source_with_stdlib(source)
+    reify_test_support::bootstrap_compile_source_with_stdlib(source)
 }
 
 /// Compile the named entry file within `dir` and return the Error-severity
@@ -207,8 +207,8 @@ pub fn stdlib_param_si_value(param_type: &str, literal: &str) -> (f64, Dimension
 ///
 /// Source compiled: `structure def S { let x = <quantity> }`
 ///
-/// Uses `compile_source_with_stdlib_allow_parse_errors` rather than the plain
-/// `compile_source_with_stdlib` helper, which panics on a parse error before
+/// Uses `bootstrap_compile_source_with_stdlib_allow_parse_errors` rather than the plain
+/// `bootstrap_compile_source_with_stdlib` helper, which panics on a parse error before
 /// this function's own error assertion can report which probe was bad.
 #[allow(dead_code)] // used by some, but not all, test binaries that include this module
 #[track_caller]
@@ -216,7 +216,7 @@ pub fn stdlib_let_si_value(quantity: &str) -> (f64, DimensionVector) {
     let source = format!("structure def S {{ let x = {quantity} }}");
     single_cell_si_value(
         &source,
-        reify_test_support::compile_source_with_stdlib_allow_parse_errors,
+        reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors,
         "x",
     )
 }

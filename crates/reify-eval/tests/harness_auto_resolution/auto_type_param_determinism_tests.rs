@@ -38,11 +38,11 @@ use reify_compiler::{CompiledModule, CompiledTrait, TopologyTemplate};
 use reify_core::{DiagnosticCode, Severity, SourceSpan};
 use reify_ir::Satisfaction;
 use reify_test_support::examples_corpus::{
-    discover_ri_files, examples_dir, filter_skipped, relative_to_examples_dir,
+    examples_dir, filter_skipped, relative_to_examples_dir, tracked_ri_files,
 };
 use reify_test_support::{
-    MockConstraintChecker, check_source_with_stdlib, missing_paths_under,
-    parse_and_compile_with_stdlib,
+    MockConstraintChecker, bootstrap_check_source_with_stdlib, missing_paths_under,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -60,7 +60,7 @@ fn example_path() -> std::path::PathBuf {
 ///
 /// Deliberately NOT relative to paths.len() (e.g. `paths.len() -
 /// skip.len()`, or a fraction like `paths.len() / 2`): a
-/// discover_ri_files() regression shrinks paths.len() and exercised.len()
+/// tracked_ri_files() regression shrinks paths.len() and exercised.len()
 /// in lockstep, so any floor derived from paths.len() — subtractive or
 /// proportional — still passes and misses exactly the regression this
 /// check exists to catch.
@@ -78,7 +78,7 @@ const MIN_EXERCISED_RI_FILES: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SkipKind {
     /// The file emits Error-severity diagnostics, so
-    /// `check_source_with_stdlib` would PANIC in the corpus walk (see its
+    /// `bootstrap_check_source_with_stdlib` would PANIC in the corpus walk (see its
     /// `# Panics` docs in `crates/reify-test-support/src/eval_helpers.rs`).
     /// Verified automatically by
     /// `compile_correctness_skips_still_fail_to_compile`.
@@ -99,7 +99,7 @@ enum SkipKind {
 /// that sibling set is correctness-only (its own header describes it as
 /// "reserved for files that do not yet compile"), while this set mixes
 /// `SkipKind::CompileError` entries (needed because
-/// `check_source_with_stdlib` panics on a parse or compile error — see its
+/// `bootstrap_check_source_with_stdlib` panics on a parse or compile error — see its
 /// `# Panics` docs in `crates/reify-test-support/src/eval_helpers.rs`) with
 /// `SkipKind::PerfBudget` entries that compile clean but exceed
 /// `PER_FILE_BUDGET` and are deliberately not mirrored into
@@ -165,7 +165,7 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
         "ζ negative fixture: strict `auto: Seal` with TWO candidates that BOTH violate the \
          member constraint `seal.thickness < bore_radius=3mm` (ThickSeal=5mm, HugeSeal=8mm). \
          Emits an Error under any checker (NoCandidate under real checker, Ambiguous under stub) \
-         — check_source_with_stdlib panics on compile errors. Exercised by task ζ's reify-eval \
+         — bootstrap_check_source_with_stdlib panics on compile errors. Exercised by task ζ's reify-eval \
          auto_type_param_completion_e2e harness (bearing_unsat_emits_no_candidate_naming_constraint). \
          Mirrored from examples_smoke.rs::SKIP_SET (task 4437 ζ).",
     ),
@@ -177,7 +177,7 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
          The literal-only seeder skips `clearance`, so the constraint `seal.thickness < \
          clearance` evaluates to Indeterminate for every candidate. Under any checker \
          (stub or real) both ThinSeal and ThickSeal are feasible → ≥2 feasible → \
-         E_AUTO_TYPE_PARAM_AMBIGUOUS Error — check_source_with_stdlib panics on compile errors. \
+         E_AUTO_TYPE_PARAM_AMBIGUOUS Error — bootstrap_check_source_with_stdlib panics on compile errors. \
          Exercised by task #4616's reify-eval e2e regression gate \
          (gap_c_computed_default_unevaluated_emits_warning_literal_does_not). \
          Mirrored from examples_smoke.rs::SKIP_SET (task #4616).",
@@ -188,8 +188,8 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
         "Multi-file cfg-gated entry: `param p : Platform` in type position resolves only \
          through the #cfg(target)-gated import (platform_linux or platform_wasm), using the \
          reify check cfg DAG (program::compile_program_with_parsed_entry). The single-file \
-         check_source_with_stdlib path cannot follow gated imports, so `Platform` is an \
-         unresolved-type Error — check_source_with_stdlib panics on compile errors. \
+         bootstrap_check_source_with_stdlib path cannot follow gated imports, so `Platform` is an \
+         unresolved-type Error — bootstrap_check_source_with_stdlib panics on compile errors. \
          The two-way symmetric behaviour (both --cfg target=linux and --cfg target=wasm \
          exit 0, each resolving the platform-correct Platform variant) is exercised \
          end-to-end by crates/reify-cli/tests/harness_cli_check/cli_check_cfg_example.rs. \
@@ -201,7 +201,7 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
         "module_visibility/consumer.ri",
         SkipKind::CompileError,
         "Cross-module consumer that fails the single-file smoke for two independent reasons: \
-         (1) its `import producer` edge cannot be followed by check_source_with_stdlib (Motor is \
+         (1) its `import producer` edge cannot be followed by bootstrap_check_source_with_stdlib (Motor is \
          unresolved → unresolved-type Error on `sub m = Motor()`); \
          (2) the `let hidden = m.rated_torque` dot-access is a by-design E_PRIV_MEMBER_ACCESS \
          Error (rated_torque is priv on Motor). The priv-param-hidden / visible-param-resolves \
@@ -218,7 +218,7 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
          E_OBJECTIVE_MIXED_DIMENSION (ObjectiveDimensionIncoherent) at compile: two \
          same-sense minimize decls over incommensurable dimensions (Money cost, Mass \
          mass) lower to a 2-term WeightedSum that fails α's units-coherence guard — \
-         check_source_with_stdlib panics on compile errors. Positive (coherent) \
+         bootstrap_check_source_with_stdlib panics on compile errors. Positive (coherent) \
          coverage lives in the sibling multi_aspect_objective.ri (NOT skipped) and \
          both are exercised end-to-end by \
          crates/reify-eval/tests/harness_fea_solver_e2e/multi_aspect_objective_example_e2e.rs. \
@@ -229,7 +229,7 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
         SkipKind::CompileError,
         "angle-dimension-completion δ (#6182) non-vacuity twin of \
          dynamics/rotational_closure.ri: every typed pin in it is a deliberate \
-         ParamDefaultTypeMismatch Error — check_source_with_stdlib panics on compile \
+         ParamDefaultTypeMismatch Error — bootstrap_check_source_with_stdlib panics on compile \
          errors. Its exact rejection set is gated by \
          crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs. \
          The clean sibling rotational_closure.ri is NOT skipped. \
@@ -253,14 +253,14 @@ fn source() -> &'static str {
 /// Returns a `&'static CompiledModule` — no clone on subsequent calls.
 fn compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(source()))
 }
 
 /// Parse and compile (with stdlib) the fixture WITHOUT caching.
 /// Two independent calls exercise HashMap re-randomization between
 /// separate module-build invocations (the snapshot-hash determinism test).
 fn compile_fresh() -> CompiledModule {
-    parse_and_compile_with_stdlib(source())
+    bootstrap_parse_and_compile_with_stdlib(source())
 }
 
 /// Build the `(template_registry, trait_registry)` pair from a compiled module.
@@ -381,7 +381,7 @@ fn exercised_paths(paths: &[PathBuf]) -> Vec<(&PathBuf, String)> {
 
 // ─── step-1: fixture compiles with three Seal candidates ─────────────────────
 
-/// Load `bearing_auto_seal.ri` via `parse_and_compile_with_stdlib`, assert no
+/// Load `bearing_auto_seal.ri` via `bootstrap_parse_and_compile_with_stdlib`, assert no
 /// error-severity diagnostics, build the registry pair, and assert
 /// `enumerate_candidates(&["Seal"])` returns the three Seal-conformant
 /// structures in alphabetical order (NOT source declaration order).
@@ -393,7 +393,7 @@ fn exercised_paths(paths: &[PathBuf]) -> Vec<(&PathBuf, String)> {
 fn bearing_auto_seal_fixture_compiles_with_three_seal_candidates() {
     let module = compiled();
 
-    // parse_and_compile_with_stdlib already panics on errors, but assert
+    // bootstrap_parse_and_compile_with_stdlib already panics on errors, but assert
     // explicitly for documentation.
     let errors: Vec<_> = module
         .diagnostics
@@ -444,7 +444,7 @@ fn bearing_auto_seal_fixture_compiles_with_three_seal_candidates() {
 /// Scope: this exercises only per-iteration registry-HashMap re-randomization
 /// (the cached `compiled()` module's templates Vec is identical in source
 /// order across iterations). Broader cross-compilation determinism — where
-/// independent `parse_and_compile_with_stdlib` calls produce identical output
+/// independent `bootstrap_parse_and_compile_with_stdlib` calls produce identical output
 /// — is covered by `pipeline_output_is_stable_across_two_independent_compilations`.
 #[test]
 fn enumerate_candidates_pipeline_is_byte_stable_across_50_iterations() {
@@ -483,7 +483,7 @@ fn enumerate_candidates_pipeline_is_byte_stable_across_50_iterations() {
 /// Note: both invocations share the same `compiled()` module, so this test
 /// exercises algorithm-level determinism (HashMap re-randomization in
 /// freshly-built registries). Cross-compilation determinism — where two
-/// independent `parse_and_compile_with_stdlib` calls produce the same output —
+/// independent `bootstrap_parse_and_compile_with_stdlib` calls produce the same output —
 /// is covered by `pipeline_output_is_stable_across_two_independent_compilations`.
 #[test]
 fn full_pipeline_is_byte_stable_across_two_invocations_on_same_module() {
@@ -507,7 +507,7 @@ fn full_pipeline_is_byte_stable_across_two_invocations_on_same_module() {
 /// PRD task 7, implemented as direct tuple equality (the all-derive-`Eq` tuple
 /// produces an actionable diff on failure, unlike an opaque hash comparison).
 /// The two independent compilations exercise HashMap re-randomization between
-/// separate `parse_and_compile_with_stdlib` calls.
+/// separate `bootstrap_parse_and_compile_with_stdlib` calls.
 #[test]
 fn pipeline_output_is_stable_across_two_independent_compilations() {
     let tuple_1 = run_pipeline(&compile_fresh());
@@ -581,14 +581,14 @@ fn per_file_violations(
 }
 
 /// Walk `examples/*.ri` recursively, skipping SKIP_SET entries, and for each
-/// file time `check_source_with_stdlib` (which internally calls
-/// `parse_and_compile_with_stdlib`, so the measurement covers the full
+/// file time `bootstrap_check_source_with_stdlib` (which internally calls
+/// `bootstrap_parse_and_compile_with_stdlib`, so the measurement covers the full
 /// parse+compile+check pipeline exactly once per file).
 /// Asserts every per-file duration <= 10s (strict `>` boundary) via
 /// `per_file_violations`.
 ///
 /// On failure, prints a `(path, duration)` table sorted alphabetically by
-/// file name at print time (independent of `discover_ri_files`'s internal
+/// file name at print time (independent of `tracked_ri_files`'s internal
 /// order), so the offending file can be located by name. Pinned by PRD
 /// acceptance criterion 12.
 ///
@@ -603,11 +603,11 @@ fn per_file_violations(
 fn v0_1_example_corpus_compile_and_check_time_is_bounded() {
     const PER_FILE_BUDGET: Duration = Duration::from_secs(10);
 
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
 
     // Resolve the skip-filtered candidate list — and fail fast on the
     // discovery-floor check below — before paying for the per-file
-    // compile+check loop. Otherwise a misconfigured discover_ri_files()/
+    // compile+check loop. Otherwise a misconfigured tracked_ri_files()/
     // SKIP_SET would still burn time compiling whatever few files it found
     // before reporting the regression.
     let exercised = exercised_paths(&paths);
@@ -615,8 +615,8 @@ fn v0_1_example_corpus_compile_and_check_time_is_bounded() {
     assert!(
         exercised.len() >= MIN_EXERCISED_RI_FILES,
         "corpus discovery found only {} .ri file(s) (expected >= {}) — \
-         raw discover_ri_files() count: {}, SKIP_SET size: {} — \
-         discover_ri_files()/SKIP_SET may be misconfigured (e.g. examples dir \
+         raw tracked_ri_files() count: {}, SKIP_SET size: {} — \
+         tracked_ri_files()/SKIP_SET may be misconfigured (e.g. examples dir \
          moved or most entries skipped), which would silently narrow this \
          perf gate's coverage. If this is instead an intentional corpus \
          reduction, lower MIN_EXERCISED_RI_FILES to match. The raw/SKIP_SET counts \
@@ -635,7 +635,7 @@ fn v0_1_example_corpus_compile_and_check_time_is_bounded() {
             .unwrap_or_else(|e| panic!("cannot read {}: {}", path.display(), e));
 
         let t = Instant::now();
-        let _ = check_source_with_stdlib(&src);
+        let _ = bootstrap_check_source_with_stdlib(&src);
         let elapsed = t.elapsed();
 
         measurements.push((rel.clone(), elapsed));
@@ -703,7 +703,7 @@ fn per_file_gate_violation_contract() {
 /// least one Error-severity diagnostic when compiled with stdlib — that is
 /// the premise that justifies skipping it in
 /// `v0_1_example_corpus_compile_and_check_time_is_bounded`, whose
-/// `check_source_with_stdlib` call PANICS on a compile error (see its
+/// `bootstrap_check_source_with_stdlib` call PANICS on a compile error (see its
 /// `# Panics` docs in `crates/reify-test-support/src/eval_helpers.rs`). If a fix
 /// lands elsewhere and the file starts compiling clean, this guard catches
 /// the resulting stale skip mechanically instead of letting it silently
@@ -713,8 +713,8 @@ fn per_file_gate_violation_contract() {
 /// compiling them would re-pay the ~13-15s the skip exists to avoid, which
 /// would defeat its purpose and materially slow this test file.
 ///
-/// Uses `compile_source_with_stdlib_allow_parse_errors` rather than
-/// `compile_source_with_stdlib`: the latter PANICS on a parse error (see its
+/// Uses `bootstrap_compile_source_with_stdlib_allow_parse_errors` rather than
+/// `bootstrap_compile_source_with_stdlib`: the latter PANICS on a parse error (see its
 /// own `# Panics` docs), which would abort this loop before every later
 /// entry is checked and defeat the report-everything design below. The
 /// `_allow_parse_errors` variant instead folds parse-layer diagnostics into
@@ -744,7 +744,7 @@ fn compile_correctness_skips_still_fail_to_compile() {
         let src = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {}", path.display(), e));
 
-        let module = reify_test_support::compile_source_with_stdlib_allow_parse_errors(&src);
+        let module = reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors(&src);
         if reify_test_support::errors_only(&module).is_empty() {
             stale.push(rel.to_string());
         }
@@ -857,18 +857,18 @@ fn missing_skip_set_paths_contract() {
 
 // ─── step-13: fixture is included in corpus ───────────────────────────────────
 
-/// Assert that `bearing_auto_seal.ri` is discovered by the corpus walker.
+/// Assert that `bearing_auto_seal.ri` is in the tracked corpus listing.
 /// Pins the contract: the determinism fixture also participates in the
 /// corpus perf regression guard — a future move out of `examples/` would
 /// silently lose this cross-coverage.
 #[test]
 fn v0_1_corpus_includes_bearing_auto_seal_fixture() {
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
     let rel_paths: Vec<String> = paths.iter().map(|p| relative_to_examples_dir(p)).collect();
 
     assert!(
         rel_paths.iter().any(|r| r == "bearing_auto_seal.ri"),
-        "bearing_auto_seal.ri must be in the examples/ corpus discovered by discover_ri_files(); \
+        "bearing_auto_seal.ri must be in the examples/ corpus listed by tracked_ri_files(); \
          found: {rel_paths:#?}"
     );
 }
@@ -885,9 +885,9 @@ fn v0_1_corpus_includes_bearing_auto_seal_fixture() {
 /// the assertion message for the current bound.
 ///
 /// Measures `exercised` via the same [`exercised_paths`] helper that the
-/// gate calls (not the raw [`discover_ri_files`] count), so this ratchet
-/// can never disagree with the gate it tracks. Directory walk only — no
-/// `check_source_with_stdlib` — so it adds no measurable time to this
+/// gate calls (not the raw [`tracked_ri_files`] count), so this ratchet
+/// can never disagree with the gate it tracks. Git index listing only — no
+/// `bootstrap_check_source_with_stdlib` — so it adds no measurable time to this
 /// binary.
 ///
 /// Also asserts that `exercised_paths` excluded exactly `SKIP_SET.len()`
@@ -899,7 +899,7 @@ fn v0_1_corpus_includes_bearing_auto_seal_fixture() {
 /// that the key string equals the one `exercised_paths` filters on.
 #[test]
 fn discovery_floor_tracks_the_live_corpus() {
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
     let total = paths.len();
     let exercised = exercised_paths(&paths).len();
 

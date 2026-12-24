@@ -8,7 +8,7 @@
 //!   - A user-declared `param children` shadows the built-in accessor.
 
 use reify_core::{Severity, Type};
-use reify_test_support::{compile_source, parse_and_compile};
+use reify_test_support::{bootstrap_compile_source, bootstrap_parse_and_compile};
 
 /// Helper: assert `ty` is `List(StructureRef("Structure"))`.
 fn assert_list_of_entity_ref(ty: &Type, label: &str) {
@@ -50,7 +50,7 @@ fn self_structural_accessors_resolve_to_list_of_entity_ref() {
         }
     "#;
 
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) Zero Error diagnostics.
     let errors: Vec<_> = compiled
@@ -141,7 +141,7 @@ fn bogus_accessor_still_errors() {
             let x = self.grandchildren
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -170,8 +170,8 @@ fn user_declared_member_shadows_accessor() {
         }
     "#;
 
-    // parse_and_compile panics on any Error diagnostic — confirms zero errors.
-    let compiled = parse_and_compile(source);
+    // bootstrap_parse_and_compile panics on any Error diagnostic — confirms zero errors.
+    let compiled = bootstrap_parse_and_compile(source);
 
     let s_template = compiled
         .templates
@@ -226,7 +226,7 @@ fn count_of_self_children_compiles_clean() {
             let n = count(self.children)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) Zero Error diagnostics.
     let errors: Vec<_> = compiled

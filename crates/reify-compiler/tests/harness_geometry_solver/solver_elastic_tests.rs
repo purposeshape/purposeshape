@@ -1543,7 +1543,7 @@ fn a_ri_reading_result_warm_started_type_checks() {
         &original[..close],
         &original[close..]
     );
-    let compiled = reify_test_support::strict_compile::compile_entry_source(&path, &source)
+    let compiled = reify_test_support::strict_compile::bootstrap_compile_entry_source(&path, &source)
         .unwrap_or_else(|errors| panic!("the probed source must parse: {errors:?}"));
     let errors: Vec<_> = compiled
         .entry()

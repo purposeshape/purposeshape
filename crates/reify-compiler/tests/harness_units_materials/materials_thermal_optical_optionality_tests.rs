@@ -21,7 +21,7 @@
 
 use reify_core::Severity;
 use reify_ir::Satisfaction;
-use reify_test_support::{check_source_with_stdlib, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_check_source_with_stdlib, bootstrap_compile_source_with_stdlib};
 
 // ─── §6.3 thermal: omit optional params ──────────────────────────────────────
 
@@ -44,7 +44,7 @@ structure def ThermalOmit : ThermallyCharacterized {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -87,7 +87,7 @@ structure RefractoryOmit : Refractory {
 }
 "#;
 
-    let check_result = check_source_with_stdlib(source);
+    let check_result = bootstrap_check_source_with_stdlib(source);
 
     // No Error-severity check diagnostics.
     let check_errors: Vec<_> = check_result
@@ -160,7 +160,7 @@ structure def OpticalOmit : OpticallyCharacterized {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

@@ -7,7 +7,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{Satisfaction, Value};
-use reify_test_support::{check_source, eval_source};
+use reify_test_support::{bootstrap_check_source, bootstrap_eval_source};
 
 // ─── step-9: self.param eval produces correct value ───
 
@@ -15,7 +15,7 @@ use reify_test_support::{check_source, eval_source};
 fn self_param_eval_produces_correct_value() {
     // `self.thickness` should evaluate to the same value as `thickness`.
     // 5mm = 0.005 in SI (meters).
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"structure S {
     param thickness : Length = 5mm
     let mirror = self.thickness
@@ -66,7 +66,7 @@ fn self_param_eval_produces_correct_value() {
 #[test]
 fn self_in_let_arithmetic_eval() {
     // `self.a + self.b` should evaluate to the sum: 3mm + 7mm = 10mm = 0.010 SI.
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"structure S {
     param a : Length = 3mm
     param b : Length = 7mm
@@ -97,7 +97,7 @@ fn self_in_let_arithmetic_eval() {
 #[test]
 fn self_in_constraint_eval_satisfied() {
     // `constraint self.x > 2mm` with x = 5mm should be satisfied.
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"structure S {
     param x : Length = 5mm
     constraint self.x > 2mm
@@ -141,7 +141,7 @@ fn self_in_constraint_eval_satisfied() {
 #[test]
 fn self_in_constraint_eval_violated() {
     // `constraint self.x > 2mm` with x = 1mm should be violated.
-    let result = check_source(
+    let result = bootstrap_check_source(
         r#"structure S {
     param x : Length = 1mm
     constraint self.x > 2mm

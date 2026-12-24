@@ -21,7 +21,7 @@ use reify_core::{DiagnosticCode, RealizationNodeId};
 use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::ExportFormat;
-use reify_test_support::{compile_source, MockGeometryKernel};
+use reify_test_support::{bootstrap_compile_source, MockGeometryKernel};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // step-1 (RED until step-2): warm tessellate_snapshot prunes a hidden body's
@@ -51,7 +51,7 @@ use reify_test_support::{compile_source, MockGeometryKernel};
 #[test]
 fn warm_tessellate_snapshot_prunes_hidden_body_geometry_dispatch() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
 
     // Realization roots: `let a = box(..)` → realization[0],
     //                    `let b = box(..)` → realization[1].
@@ -204,7 +204,7 @@ fn warm_tessellate_snapshot_prunes_hidden_body_geometry_dispatch() {
 #[test]
 fn build_preserves_eval_cycle_diagnostic_under_unified_dag() {
     let source = "structure S {\n    let a = b + 1.0\n    let b = a + 1.0\n}";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
@@ -239,7 +239,7 @@ fn build_preserves_eval_cycle_diagnostic_under_unified_dag() {
 #[test]
 fn build_ignores_selective_demand_and_realizes_all_bodies() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
 
     let body_a = NodeId::Realization(RealizationNodeId::new(e, 0));
 
@@ -303,7 +303,7 @@ fn build_ignores_selective_demand_and_realizes_all_bodies() {
 #[test]
 fn all_visible_selective_tessellate_snapshot_matches_full_scope_dispatch() {
     let e = "SelectiveMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
 
     let body_a = NodeId::Realization(RealizationNodeId::new(e, 0));
     let body_b = NodeId::Realization(RealizationNodeId::new(e, 1));

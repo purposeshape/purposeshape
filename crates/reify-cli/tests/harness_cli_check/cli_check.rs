@@ -182,7 +182,7 @@ fn check_all_indeterminate_exits_success() {
 fn check_drivebelt_trait_bounds_resolves_stdlib_enums() {
     // Regression guard for task 2525: `examples/drivebelt_trait_bounds.ri` references
     // stdlib enums (`CorrosionClass.C5`, `BiocompatibilityClass.USP_Class_VI`) WITHOUT
-    // inline redeclarations. The CLI's `parse_and_compile` must use prelude-aware parsing
+    // inline redeclarations. The CLI's `bootstrap_parse_and_compile` must use prelude-aware parsing
     // so the parser disambiguates these as `EnumAccess` (not `MemberAccess`), letting
     // `compile_with_stdlib` resolve them against the stdlib `PreludeContext`.
     let (status, stdout, stderr) =
@@ -1303,7 +1303,7 @@ fn check_purpose_surfaces_geometry_compile_error() {
         &common::fixture_path("mirror_bare_origin_purpose.ri"),
     ]);
 
-    // POST-γ (#5403): the identical `check_gating_error` gate now runs on this
+    // POST-γ (#5403): the identical `has_error_diagnostic` gate now runs on this
     // path too, over the same already-merged, already-reported `diagnostics`
     // list. This fixture's `mirror: ox argument expects Length` /
     // `failed to compile geometry operation: …` errors are `Severity::Error`, so
@@ -1478,7 +1478,7 @@ fn check_purpose_gate_matches_the_no_purpose_gate() {
     assert_eq!(
         plain_status.code(),
         purpose_status.code(),
-        "both paths run the identical `check_gating_error` gate over their own \
+        "both paths run the identical `has_error_diagnostic` gate over their own \
          already-reported diagnostic list, so their exit codes must agree \
          exactly.\nno-purpose stderr: {plain_stderr}\n--purpose stderr: {purpose_stderr}"
     );
@@ -1498,7 +1498,7 @@ fn check_purpose_gate_matches_the_no_purpose_gate() {
 /// design — it is a FALSE error, and precisely the class of untruthful output
 /// PRD `check-diagnostic-truthfulness.md` exists to remove.
 ///
-/// It is also a false EXIT: `check_gating_error` exits non-zero on any
+/// It is also a false EXIT: `has_error_diagnostic` exits non-zero on any
 /// `Severity::Error` in exactly this merged set, and nothing excuses the
 /// export-walk messages (nor should anything — they are
 /// output `check` must never produce at all). So the `realize_for_check`

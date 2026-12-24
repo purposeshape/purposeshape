@@ -17,7 +17,7 @@ use reify_compiler::{CompiledField, CompiledModule, TopologyTemplate};
 use reify_core::{Diagnostic, Severity, Type, ValueCellId};
 use reify_eval::{DefEnv, Engine, EvalResult, LoadedProgram, SolverPosture};
 use reify_ir::{CompiledFunction, EnumDef, Satisfaction, Value};
-use reify_test_support::make_engine;
+use reify_test_support::bootstrap_make_engine;
 use reify_test_support::mocks::MockConstraintChecker;
 
 /// A template only the stdlib declares (std.io).
@@ -137,7 +137,7 @@ fn is_close(value: Option<&Value>, expected: f64) -> bool {
 fn load_returns_the_entry_with_the_programs_user_templates() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_rig(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
 
     let module = engine.load(Arc::clone(&program));
 
@@ -187,7 +187,7 @@ fn field_names(fields: &[&CompiledField]) -> Vec<String> {
 fn an_imported_pub_field_evaluates_in_the_importer() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_fielded(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let result = engine.eval(&module);
@@ -212,7 +212,7 @@ fn an_imported_pub_field_evaluates_in_the_importer() {
 fn an_imported_structure_reads_its_own_modules_private_field() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_fielded(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let result = engine.eval(&module);
@@ -233,7 +233,7 @@ fn an_imported_structure_reads_its_own_modules_private_field() {
 fn an_importers_composed_field_over_an_imported_field_evaluates() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_fielded(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let result = engine.eval(&module);
@@ -251,7 +251,7 @@ fn an_importers_composed_field_over_an_imported_field_evaluates() {
 fn a_sub_instance_of_an_imported_structure_reads_its_modules_fields() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_fielded(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let result = engine.eval(&module);
@@ -306,7 +306,7 @@ fn a_composed_field_over_a_later_listed_imports_field_evaluates() {
         ["top", "base"],
         "precondition: the tier lists top first"
     );
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let result = engine.eval(&module);
@@ -322,7 +322,7 @@ fn a_composed_field_over_a_later_listed_imports_field_evaluates() {
 fn the_loaded_module_carries_the_programs_evaluated_fields() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_fielded(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
 
     let module = engine.load(Arc::clone(&program));
 
@@ -338,7 +338,7 @@ fn the_loaded_module_carries_the_programs_evaluated_fields() {
 fn the_loaded_module_evaluates_through_the_loaded_program() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_rig(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let result = engine.eval(&module);
@@ -362,7 +362,7 @@ fn the_loaded_module_evaluates_through_the_loaded_program() {
 fn a_prepared_program_loads_as_the_module_it_carries() {
     let dir = tempfile::tempdir().unwrap();
     let prepared = LoadedProgram::new(compile_rig(dir.path()));
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
 
     let module = engine.load(prepared.clone());
 
@@ -379,7 +379,7 @@ fn a_prepared_program_loads_as_the_module_it_carries() {
 fn the_loaded_module_resolves_in_the_loaded_programs_environment() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_rig(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let scope = engine.env_of(&module);
@@ -395,7 +395,7 @@ fn the_loaded_module_resolves_in_the_loaded_programs_environment() {
 fn a_copy_of_the_loaded_module_resolves_in_its_own_environment() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_rig(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
     let copy = CompiledModule::clone(&module);
 
@@ -414,7 +414,7 @@ fn an_unloaded_engine_resolves_a_module_in_its_own_environment() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_colliding(dir.path());
     let twice_types = param_types(function_in(&program, 0, "twice"));
-    let engine = make_engine();
+    let engine = bootstrap_make_engine();
 
     let scope = engine.env_of(program.entry());
     let env = scope.env();
@@ -428,7 +428,7 @@ fn an_unloaded_engine_resolves_a_module_in_its_own_environment() {
 fn the_loaded_environment_resolves_through_the_loaded_program() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_colliding(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
     let scope = engine.env_of(&module);
     let env = scope.env();
@@ -487,7 +487,7 @@ fn a_second_load_replaces_the_first() {
     let first = compile_colliding(first_dir.path());
     let second = compile_other(second_dir.path());
     let twice_types = param_types(function_in(&first, 0, "twice"));
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let first_module = engine.load(Arc::clone(&first));
     let second_module = engine.load(Arc::clone(&second));
 
@@ -546,7 +546,7 @@ fn compile_kit(dir: &Path) -> Arc<CompiledProgram> {
 fn an_imported_trait_refinement_makes_a_bom_line() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_kit(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
     let result = engine.eval(&module);
 
@@ -561,7 +561,7 @@ fn an_imported_trait_refinement_makes_a_bom_line() {
 fn an_imported_trait_refinement_passes_a_structural_query_filter() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_kit(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
 
     let result = engine.eval(&module);
@@ -589,7 +589,7 @@ fn same_binding<D>(a: Option<&D>, b: Option<&D>) -> bool {
 fn the_loaded_environment_binds_as_the_loaded_program_does() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_rig(dir.path());
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let module = engine.load(Arc::clone(&program));
     let scope = engine.env_of(&module);
     let env = scope.env();
@@ -632,4 +632,56 @@ fn the_loaded_environment_binds_as_the_loaded_program_does() {
         "a's Pulley is not main's own declaration (I7)"
     );
     assert!(env.resolve_template_in("main", "Rig").is_some());
+}
+
+/// INV-SF-1, C-I8: a cell whose call names a callee absent from the evaluated
+/// function table is undef WITH a recorded cause,
+/// `OpContractFailed { UnboundCallee }`, and no other function is called in
+/// its place. The program is `Probe.w = dbl(1.0)` with its callee re-keyed to
+/// `dbl` of a module that declares no function: the miss a call into a
+/// structure two imports away records until #11485 lets the compiler name its
+/// module. (No `reify eval` source reaches that miss today: the old engine
+/// cannot instantiate a structure two imports away, so the cell is undef for
+/// that reason first.)
+#[test]
+fn a_cell_whose_callee_is_absent_is_undef_with_an_unbound_callee_cause() {
+    let mut compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
+        "fn dbl(x: Real) -> Real { x * 2.0 }\nstructure def Probe {\n    let w = dbl(1.0)\n}\n",
+    );
+    let cell = compiled
+        .templates
+        .iter_mut()
+        .find(|t| t.name == "Probe")
+        .and_then(|t| t.value_cells.iter_mut().find(|c| c.id.member == "w"))
+        .expect("Probe.w");
+    let call = cell.default_expr.take().expect("Probe.w has an expression");
+    let reify_ir::CompiledExprKind::UserFunctionCall { callee, args } = call.kind else {
+        panic!("Probe.w must compile to a user-function call; got {:?}", call.kind);
+    };
+    let absent = reify_ir::FnRef::new(
+        reify_core::DefRef::new(reify_core::ModulePath::single("elsewhere"), callee.name()),
+        callee.params.clone(),
+    );
+    cell.default_expr = Some(reify_ir::CompiledExpr::user_function_call(
+        absent,
+        args,
+        call.result_type,
+    ));
+
+    let mut engine = reify_test_support::make_simple_engine();
+    engine.set_capture_undef_causes(true);
+    let result = engine.eval(&compiled);
+    let id = ValueCellId::new("Probe", "w");
+    assert_eq!(result.values.get(&id), Some(&Value::Undef));
+    assert!(
+        matches!(
+            engine.undef_causes().get(&id),
+            Some(reify_ir::UndefCause::OpContractFailed {
+                code: reify_core::DiagnosticCode::UnboundCallee,
+                ..
+            })
+        ),
+        "Probe.w must carry OpContractFailed {{ UnboundCallee }}; got {:?}",
+        engine.undef_causes().get(&id)
+    );
 }

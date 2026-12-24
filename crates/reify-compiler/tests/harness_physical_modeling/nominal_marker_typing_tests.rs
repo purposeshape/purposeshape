@@ -18,7 +18,7 @@
 //! registers `nominal` it must type as `Type::Geometry` with no warning.
 
 use reify_core::{Severity, Type};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// The zero-arg-fallback warning string emitted by `expr.rs::infer_type` when a
 /// zero-arg call reaches the final `else` arm without a registered result type.
@@ -33,7 +33,7 @@ fn nominal_call_types_as_geometry_with_no_zero_arg_warning() {
             let g = nominal()
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let host = compiled
         .templates
@@ -82,7 +82,7 @@ fn constraint_def_param_actual_geometry_default_nominal_type_checks() {
             a > 0mm
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors: Vec<&reify_core::Diagnostic> = compiled
         .diagnostics

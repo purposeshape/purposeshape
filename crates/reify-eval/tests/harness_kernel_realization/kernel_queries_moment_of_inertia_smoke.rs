@@ -32,7 +32,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_parse_and_compile_with_stdlib};
 
 use super::fixture_scaffolding::{build_source_with_occt, compile_and_build_with_occt};
 
@@ -176,8 +176,8 @@ structure def MomentOfInertiaInline {
 }
 "#;
 
-    // (1) `parse_and_compile_with_stdlib` panics on any error-severity diagnostic.
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    // (1) `bootstrap_parse_and_compile_with_stdlib` panics on any error-severity diagnostic.
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
 
     // (2) No density-arg Warning on ANY runner — build with a MockGeometryKernel
     //     so the post-process density resolution runs without OCCT.

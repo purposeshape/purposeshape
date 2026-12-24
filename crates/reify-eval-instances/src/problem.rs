@@ -8,10 +8,11 @@
 //! (contract 5.4).
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
+use reify_core::{AutoSite, DefinitionName, PathKey, PathName, Type};
 use reify_eval_core::{Hash128, InputKey, Step};
-use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense, WrittenAuto};
+use reify_eval_source::{Argument, BranchCondition, DeclaredType, MemberTable, Sense, WrittenAuto};
 
 use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
@@ -35,6 +36,25 @@ pub(crate) struct Problem {
     /// What its unknowns and inputs can affect, for the arguments and braces
     /// its instance was given (PRD solve-on-the-core 5.3).
     pub(crate) relation: ProblemRelation,
+    /// Each of its own constraints listed under a guard, with the unknowns
+    /// that can affect its guards: what a solve reads before its first
+    /// trial to split a group by its absent links
+    /// ([`crate::before_trial::link_presence`]).
+    pub(crate) links: Vec<LinkGuards>,
+}
+
+/// A constraint of the problem's own listed under guards, and the unknowns
+/// of the problem that can affect any of those guards.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct LinkGuards {
+    /// The constraint's step below the instance.
+    pub(crate) at: Step,
+    /// Its guards, outermost first.
+    pub(crate) guards: Vec<GuardAt>,
+    /// The unknowns that can affect a guard of it, in the problem's order;
+    /// `None` where the second output records nothing of one of them, so
+    /// that whatever might affect it is not known.
+    pub(crate) affected_by: Option<Vec<UnknownName>>,
 }
 
 impl Problem {
@@ -104,6 +124,51 @@ pub(crate) struct ProblemUnknown {
     /// For a sub's placement written `at auto`, how that `auto` is written;
     /// `None` for every other unknown.
     pub(crate) placement: Option<PlacementAuto>,
+    /// What it is solved as, from its declared type.
+    pub(crate) sort: UnknownSort,
+}
+
+/// What an unknown is solved as, from its declared type (PRD
+/// solve-on-the-core 5.5): it says which search derives the candidates of a
+/// part none are listed for, and whether the best candidates differing in
+/// it is the default's to choose (leaf ζ, #11842).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnknownSort {
+    /// A scalar of any dimension, `Real` included.
+    Real,
+    /// An integer, a boolean or an enumeration.
+    Discrete,
+    /// Anything else: text, a structure, a collection, and a sub's
+    /// placement.
+    Other,
+}
+
+impl UnknownSort {
+    /// The sort of an unknown declared of type `ty`.
+    pub(crate) fn of(ty: &Type) -> Self {
+        match ty {
+            Type::Scalar { .. } => UnknownSort::Real,
+            Type::Int | Type::Bool | Type::Enum(_) => UnknownSort::Discrete,
+            _ => UnknownSort::Other,
+        }
+    }
+
+    /// The sort of an `auto` written as an argument, a sub's or a
+    /// constructor call's, whose receiving parameter is declared of type
+    /// `parameter_type`: by that type, other where it is not known. The one
+    /// rule for both kinds of argument `auto`.
+    pub(crate) fn received_as(parameter_type: Option<&Type>) -> Self {
+        parameter_type.map_or(UnknownSort::Other, UnknownSort::of)
+    }
+
+    /// The sort of an unknown declared as `declared`: a value's by its
+    /// type, anything else other.
+    pub(crate) fn declared(declared: &DeclaredType) -> Self {
+        match declared {
+            DeclaredType::Value(ty) => UnknownSort::of(ty),
+            _ => UnknownSort::Other,
+        }
+    }
 }
 
 /// How a placement's `auto` is written (PRD solve-on-the-core 5.3 item 4):
@@ -194,6 +259,11 @@ pub(crate) enum ConstraintShape {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProblemObjective {
     pub(crate) sense: Sense,
+    /// The line as written: the sense's word and the expression's text.
+    pub(crate) line: Arc<str>,
+    /// Whether the instance's declarer wrote it in the instance's braces,
+    /// so that its writer is the declarer.
+    pub(crate) in_braces: bool,
     /// The key of the objective's expression: of the definition's own
     /// units, or of the writer's for one written in braces.
     pub(crate) unit: InputKey,

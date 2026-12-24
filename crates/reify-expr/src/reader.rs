@@ -10,7 +10,8 @@
 //!   It also holds what making an instance needs (`crate::making`): the chain
 //!   of call sites the walk is in, and the read log behind each argument's
 //!   origin (`crate::argument_origin`). The same chain names where a member
-//!   read opens a value (`crate::opening`).
+//!   read opens a value (`crate::opening`), and where a built-in call given
+//!   a shape asks for its answer (`crate::calling`).
 
 use std::cell::Cell;
 
@@ -55,6 +56,12 @@ pub trait PendingReader {
     /// walk cannot evaluate the call; a store that answers not here yet
     /// refuses it.
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead;
+
+    /// The answer for the built-in call `request` asks, one given a shape
+    /// that a child kind answers (geometry-on-the-core 5.5): its value, or
+    /// not here yet while it has none. No default: a store that cannot
+    /// answer a call must say so, never answer `Undef` silently.
+    fn call(&self, request: &CallRequest) -> CellRead;
 }
 
 /// Why the walk cannot enter a call of a function written in source.
@@ -63,9 +70,9 @@ pub enum UncalledFunction {
     /// The unit's function table holds no function of the name: a lambda
     /// another cell made calls a function only that cell's unit reaches.
     NotInTable,
-    /// The table holds functions of the name, but none takes the call's
-    /// compiled argument types: a call relying on a parameter default of
-    /// `undef`, whose filled-in literal is typed `Error`.
+    /// The table holds functions of the name, but none is the call's
+    /// callee: none has its module and parameter types (PRD
+    /// cross-module-lexical-scoping C-I8).
     NoOverloadMatches,
 }
 
@@ -93,6 +100,21 @@ pub struct OpenRequest<'r> {
     /// Where the read opens the value: the chain of sites and iteration
     /// links from the unit's tree to the read, then the read's number among
     /// the member reads of its tree, or why no chain can.
+    pub at: &'r MadeAt,
+}
+
+/// What the walk asks its store at one built-in call given a shape: a call
+/// the evaluator cannot compute, which a child kind of the asking cell
+/// answers.
+#[derive(Debug)]
+pub struct CallRequest<'r> {
+    /// The called built-in's name.
+    pub name: &'r str,
+    /// The call's evaluated arguments, in order.
+    pub arguments: &'r [Value],
+    /// Where the call asks: the chain of sites and iteration links from the
+    /// unit's tree to the call, then the call's number among the built-in
+    /// calls of its tree, or why no chain can.
     pub at: &'r MadeAt,
 }
 
@@ -181,6 +203,12 @@ impl<'r> RoundReader<'r> {
     /// read is.
     pub(crate) fn open(&self, request: &OpenRequest) -> Value {
         self.answer(self.store.open(request))
+    }
+
+    /// The value of the built-in call `request` asks. One not here yet reads
+    /// `Value::Undef` and is counted, as a read is.
+    pub(crate) fn call(&self, request: &CallRequest) -> Value {
+        self.answer(self.store.call(request))
     }
 
     /// The value of a call of `function`, which the walk cannot enter.

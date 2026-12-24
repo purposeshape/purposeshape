@@ -17,7 +17,7 @@
 //!       also trigger `EnumUnknownTypeParam` — single root-cause, no double-report.
 //!   (E) A generic enum's payload field referencing a PRELUDE generic enum with
 //!       type args (e.g. `Result<T, T>`) resolves cleanly — no false positive
-//!       (uses `compile_source_with_stdlib` so the stdlib prelude is in scope).
+//!       (uses `bootstrap_compile_source_with_stdlib` so the stdlib prelude is in scope).
 //!   (F) An unresolvable identifier referenced WITH type args (e.g.
 //!       `Nope<T>`, not just a bare name as in (A)) still emits
 //!       `EnumUnknownTypeParam` — the with-args resolution arm falls through
@@ -34,13 +34,13 @@
 //!       pins the current silent behavior so a future reader does not assume
 //!       `Bad` is also flagged.
 //!
-//! All tests use `compile_source` (no stdlib) — none of the sources below need
-//! prelude symbols — EXCEPT (E) and (H), which use `compile_source_with_stdlib`
+//! All tests use `bootstrap_compile_source` (no stdlib) — none of the sources below need
+//! prelude symbols — EXCEPT (E) and (H), which use `bootstrap_compile_source_with_stdlib`
 //! since they specifically exercise resolution against the stdlib prelude's
 //! `Result<T, E>` enum.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 // ────────────────────────────────────────────────────────────────────────────
 // (A) PRIMARY RED — undeclared/out-of-scope identifier in a generic enum payload
@@ -59,7 +59,7 @@ fn generic_enum_undeclared_payload_type_emits_enum_unknown_type_param() {
             Wrap { value: Nonexistent },
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let matches: Vec<_> = module
         .diagnostics
@@ -107,7 +107,7 @@ fn nongeneric_enum_unknown_payload_type_is_unresolved() {
             Circle { radius: Nonexistent },
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -150,7 +150,7 @@ fn generic_enum_valid_payload_types_emit_no_diagnostics() {
             H { s: Sib },
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let enum_unknown = module
         .diagnostics
@@ -202,7 +202,7 @@ fn generic_enum_bare_scalar_payload_emits_only_bare_scalar_type() {
         }}
     "#
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let bare_scalar: Vec<_> = module
         .diagnostics
@@ -251,7 +251,7 @@ fn generic_enum_prelude_generic_enum_with_args_payload_emits_no_diagnostics() {
             W { inner: Result<T, T> },
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let enum_unknown = module
         .diagnostics
@@ -294,7 +294,7 @@ fn generic_enum_unknown_payload_type_with_type_args_emits_enum_unknown_type_para
             Wrap { value: Nope<T> },
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let matches: Vec<_> = module
         .diagnostics
@@ -349,7 +349,7 @@ fn generic_enum_sibling_module_local_generic_enum_with_args_payload_emits_no_dia
             H { b: Box<U> },
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let enum_unknown = module
         .diagnostics
@@ -397,7 +397,7 @@ fn generic_enum_prelude_generic_enum_unknown_inner_arg_stays_silent() {
             W { inner: Result<Bad, T> },
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let enum_unknown = module
         .diagnostics

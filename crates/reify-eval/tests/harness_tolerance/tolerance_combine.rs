@@ -11,7 +11,7 @@
 use reify_core::ModulePath;
 use reify_test_support::builders::CompiledModuleBuilder;
 use reify_test_support::{
-    make_engine, manufacturing_purpose, my_design_template, step_output_template,
+    bootstrap_make_engine, manufacturing_purpose, my_design_template, step_output_template,
     step_output_template_without_rep_within,
 };
 
@@ -34,7 +34,7 @@ fn engine_demanded_tolerance_for_output_handles_partial_inputs() {
                 .template(step_output_template(1e-6))
                 .template(my_design_template())
                 .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         // No `activate_purpose` call — purpose-side contributes None.
         assert_eq!(
@@ -55,7 +55,7 @@ fn engine_demanded_tolerance_for_output_handles_partial_inputs() {
                 .template(my_design_template())
                 .compiled_purpose(manufacturing_purpose("manufacturing", 50e-6))
                 .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         engine.activate_purpose("manufacturing", "MyDesign");
         assert_eq!(
@@ -74,7 +74,7 @@ fn engine_demanded_tolerance_for_output_handles_partial_inputs() {
         let module = CompiledModuleBuilder::new(ModulePath::new(vec!["test_neither".to_string()]))
             .template(my_design_template())
             .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         // No `activate_purpose` call — both contributors are None.
         assert_eq!(
@@ -104,7 +104,7 @@ fn engine_demanded_tolerance_for_output_handles_partial_inputs() {
         .template(my_design_template())
         .compiled_purpose(manufacturing_purpose("manufacturing", 50e-6))
         .build();
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(&module);
         engine.activate_purpose("manufacturing", "MyDesign");
         assert_eq!(
@@ -131,7 +131,7 @@ fn engine_demanded_tolerance_for_output_combines_via_min_when_both_active() {
         .compiled_purpose(manufacturing_purpose("manufacturing", 50e-6))
         .build();
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
     engine.activate_purpose("manufacturing", "MyDesign");
 

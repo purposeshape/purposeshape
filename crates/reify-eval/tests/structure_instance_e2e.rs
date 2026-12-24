@@ -23,7 +23,7 @@ use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadH
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 use reify_test_support::values::direction_val;
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// `PersistentMap<String, Value>::get` is keyed by `&String`; this lets the
@@ -102,7 +102,7 @@ structure def PointLoadFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -139,7 +139,7 @@ structure def FlatPart {
     let steel = Steel_AISI_1045()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -183,7 +183,7 @@ structure def NestedAssembly {
     let primary_E = self.primary.material.youngs_modulus
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -239,7 +239,7 @@ structure def UseBeam {
     let e = self.b.mat.youngs_modulus
 }
 "#;
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -273,7 +273,7 @@ structure def MapVsStruct {
     let s = Steel_AISI_1045()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -315,7 +315,7 @@ structure def BadAsm {
     sub b = BeamN(mat: PointLoad(point: vertex(body, "tip")))
 }
 "#;
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     // Ctor-site trait conformance (the `sub =` path) emits at the
     // CTOR_FIELD_CONFORMANCE_SEVERITY knob. Task 5302 α downgraded that knob to
     // Warning and this filter moved off `collect_errors` to match; task 5306 δ
@@ -415,7 +415,7 @@ structure def RestartFixture {
 "#;
     let id = ValueCellId::new("RestartFixture", "steel");
 
-    let compiled_a = parse_and_compile_with_stdlib(SOURCE);
+    let compiled_a = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine_a = make_simple_engine();
     let result_a = engine_a.eval(&compiled_a);
     let hash_a = result_a
@@ -426,7 +426,7 @@ structure def RestartFixture {
         .0;
     drop(engine_a);
 
-    let compiled_b = parse_and_compile_with_stdlib(SOURCE);
+    let compiled_b = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine_b = make_simple_engine();
     let result_b = engine_b.eval(&compiled_b);
     let hash_b = result_b
@@ -469,7 +469,7 @@ structure def StructInstanceTrampolineFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", identity_fn as ComputeFn);
     // Reset before eval so any prior (re-)run of this test in the same process
@@ -579,7 +579,7 @@ structure def NonPsdFixture {
     )
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -628,7 +628,7 @@ structure def DirectionFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let direction_of = |cell: &str| match result
@@ -679,7 +679,7 @@ structure def PsdFixture {
     )
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -739,7 +739,7 @@ structure def NamedArgFixture {
     let beam = Beam(material: Aluminium_6061_T6())
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -817,7 +817,7 @@ structure def ProbeHolder {
     let k_read = self.p.k
 }
 "#;
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

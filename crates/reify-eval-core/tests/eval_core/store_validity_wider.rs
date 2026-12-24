@@ -1,7 +1,6 @@
 //! The wider walk of the store-validity check (`store_validity`): each
-//! family walked over every session of up to three asks, the store walk at
-//! every setting of how many alternative records the store keeps. It costs
-//! too much for the task and merge gates, so it runs in the offline
+//! family walked over every session of up to three asks. It costs too
+//! much for the task and merge gates, so it runs in the offline
 //! deep-test lane, whose heavy filterset names this module
 //! (scripts/heavy-test-filter-lib.sh), and by hand with `--ignored`. It is
 //! a module of its own at the top of the binary so that one test-scoped
@@ -21,7 +20,7 @@ use crate::store_validity::families::{
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
 };
-use crate::store_validity::gate::{Extent, walked, walked_across_a_version_bump};
+use crate::store_validity::gate_walk::{Extent, walked, walked_across_a_version_bump};
 
 #[test]
 #[ignore = "wider store-validity walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]

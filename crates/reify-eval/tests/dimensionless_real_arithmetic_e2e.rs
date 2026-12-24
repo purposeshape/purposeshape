@@ -16,12 +16,12 @@
 
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::eval_source;
+use reify_test_support::bootstrap_eval_source;
 
 const EPSILON: f64 = 1e-9;
 
 fn get_f64(source: &str, binding: &str) -> f64 {
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("T", binding);
     let val = result
         .values
@@ -84,7 +84,7 @@ fn dscalar_plus_real_then_times_length_yields_scalar_length() {
     // (100mm / 4mm) = 25.0 (dimensionless); 25.0 + 4.0 = 29.0 (Real);
     // 7mm * 29.0 = 203mm = 0.203 m (SI), dimension LENGTH.
     let source = "structure T { let d = 100mm / 4mm   let r = 7mm * (d + 4.0) }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("T", "r");
     let val = result
         .values
@@ -111,7 +111,7 @@ fn dscalar_plus_real_then_times_length_yields_scalar_length() {
 fn dscalar_gt_real_is_true() {
     // Locks the already-correct comparison path so it cannot regress.
     let source = "structure T { let d = 100mm / 4mm   let r = d > 4.0 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("T", "r");
     let val = result
         .values

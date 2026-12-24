@@ -25,6 +25,12 @@
 //!
 //! An edit may redraw a problem, move an int input by one within the
 //! range it is drawn from, or move the offset of one of the call's sites.
+//!
+//! The outer probe's problem at times tries a third candidate, last, that
+//! leaves n absent or unassigned (contract 8), so its trial supposes
+//! absent or the failure `toy::unassigned()` at n; whether it does, and
+//! which, is drawn from a stream of its own, so every other draw stays as
+//! it was.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -42,6 +48,10 @@ use crate::toy;
 /// What the probe stream's seed is the case seed mixed with: apart from
 /// every other feature's stream.
 const PROBE_STREAM: u64 = 0x9B0B_E5EE_D9B0_BE5D;
+
+/// What the seed of the stream that draws whether the outer probe tries a
+/// candidate leaving n absent or unassigned is the case seed mixed with.
+const UNASSIGNED_STREAM: u64 = 0xAB5E_0A55_19ED_9B0B;
 
 /// What every input the probe feature makes is named from.
 const PREFIX: &str = "probe.";
@@ -90,6 +100,9 @@ enum Candidates {
 /// its root is drawn.
 pub struct ProbeDraws {
     rng: XorShift64Star,
+    /// Draws whether, and with which part, the outer probe's problem tries
+    /// a candidate leaving n absent or unassigned.
+    unassigned: XorShift64Star,
     parts: Parts,
     named: usize,
     /// The inputs it made, which the generator's other edits leave.
@@ -110,6 +123,7 @@ impl ProbeDraws {
     pub fn new(seed: u64, parts: Parts) -> Self {
         Self {
             rng: XorShift64Star::new(seed ^ PROBE_STREAM),
+            unassigned: XorShift64Star::new(seed ^ UNASSIGNED_STREAM),
             parts,
             named: 0,
             inputs: BTreeSet::new(),
@@ -339,7 +353,9 @@ impl ProbeDraws {
     }
 
     /// A problem of int candidates from zero to `MOST`, as many as
-    /// `candidates` says, against `constraints` constraints.
+    /// `candidates` says, against `constraints` constraints. The outer
+    /// probe's at times tries last a candidate leaving n absent or
+    /// unassigned, drawn from its own stream.
     fn problem_value(&mut self, candidates: Candidates, constraints: u64) -> Val {
         let count = match candidates {
             Candidates::Outer => 2,
@@ -350,10 +366,12 @@ impl ProbeDraws {
             let at = self.rng.below(count);
             ints[at] = 1 + self.rng.below(MOST as usize) as i64;
         }
-        problem(
-            ints.into_iter().map(|int| vec![Part::Int(int)]),
-            constraints,
-        )
+        let mut drawn: Vec<Vec<Part>> = ints.into_iter().map(|int| vec![Part::Int(int)]).collect();
+        if matches!(candidates, Candidates::Outer) && self.unassigned.chance(1, 2) {
+            let left = *self.unassigned.choose(&[Part::Absent, Part::Unassigned]);
+            drawn.push(vec![left]);
+        }
+        problem(drawn, constraints)
     }
 
     /// One of the ints from zero to `MOST`.
@@ -401,9 +419,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::super::case::{Case, HostEvent};
-    use super::super::design::{Bind, Decl, Key, ModelPath, Val, path, root, step};
+    use super::super::design::{
+        Bind, Decl, Key, ModelPath, Part, Problem, Val, named, path, root, step,
+    };
     use super::super::generator::{Features, GATE_EVENTS, gate_cases, generate};
-    use super::{PROBE_ROOT, is_probe_root};
+    use super::{AT_ROOT, PROBE_ROOT, is_probe_root};
 
     /// The outer probe, at the probe root.
     fn outer_probe() -> ModelPath {
@@ -555,6 +575,42 @@ mod tests {
             })
             .collect();
         Case { inputs, events }
+    }
+
+    /// Each problem `case` sets, initially or by an edit, at the input the
+    /// outer probe's "problem" names.
+    fn outer_problems(case: &Case) -> Vec<&Problem> {
+        let Some(Val::Members(held)) = case.inputs.get(&named(AT_ROOT)) else {
+            panic!("the probe root's members are an input")
+        };
+        let Some(Bind::Input(name)) = held[&step("probe")].bindings.get("problem") else {
+            panic!("the outer probe's problem is an input")
+        };
+        let at = named(name);
+        set_values(case)
+            .into_iter()
+            .filter_map(|(key, value)| match value {
+                Val::Problem(problem) if *key == at => Some(problem),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn some_gate_case_s_outer_probe_tries_a_candidate_leaving_n_absent_and_one_unassigned() {
+        let cases: Vec<_> = gate_cases().collect();
+        let tried = |part: Part| {
+            cases.iter().any(|(_, case)| {
+                outer_problems(case)
+                    .iter()
+                    .any(|problem| problem.candidates.contains(&vec![part]))
+            })
+        };
+        assert!(tried(Part::Absent), "no outer problem tries [Absent]");
+        assert!(
+            tried(Part::Unassigned),
+            "no outer problem tries [Unassigned]"
+        );
     }
 
     /// The probe feature draws from a stream of its own, under a root of

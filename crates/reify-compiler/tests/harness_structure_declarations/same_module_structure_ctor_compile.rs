@@ -35,12 +35,12 @@ pub fn make_widget_partial() -> Widget { Widget(5.5) }
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
 fn load_widget_module() -> reify_compiler::CompiledModule {
-    reify_test_support::compile_source_with_stdlib(WIDGET_SRC)
+    reify_test_support::bootstrap_compile_source_with_stdlib(WIDGET_SRC)
 }
 
 /// Compile `source` with the stdlib/prelude in scope and evaluate it end-to-end.
 fn eval_source_with_stdlib(source: &str) -> reify_eval::EvalResult {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(reify_test_support::mocks::MockConstraintChecker::new()),
@@ -114,8 +114,9 @@ fn make_widget_body_is_structure_instance_ctor() {
 fn eval_make_widget_returns_struct_with_defaults() {
     let module = load_widget_module();
 
-    let call_expr = CompiledExpr::user_function_call(
-        "make_widget".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "make_widget",
         vec![],
         Type::StructureRef("Widget".to_string()),
     );
@@ -187,8 +188,9 @@ fn eval_make_widget_returns_struct_with_defaults() {
 fn eval_make_widget_partial_covers_first_param() {
     let module = load_widget_module();
 
-    let call_expr = CompiledExpr::user_function_call(
-        "make_widget_partial".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "make_widget_partial",
         vec![],
         Type::StructureRef("Widget".to_string()),
     );
@@ -247,7 +249,7 @@ structure App {
     let py = p.y
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
 
     // Zero errors.
     let errors: Vec<_> = module
@@ -311,7 +313,7 @@ pub fn make_tol() -> Tol { Tol(5.0, 0.02) }
 /// whose let expr is NOT poison (result_type != Type::Error).
 #[test]
 fn fn_returned_struct_ctor_carries_non_poison_lets() {
-    let module = reify_test_support::compile_source_with_stdlib(TOL_SRC);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(TOL_SRC);
 
     // The module must compile without errors.
     let errors: Vec<_> = module
@@ -393,7 +395,7 @@ pub fn make_g() -> G { G(5.0, 0.02, true) }
 
 #[test]
 fn fn_returned_struct_ctor_excludes_guarded_lets() {
-    let module = reify_test_support::compile_source_with_stdlib(GUARDED_LET_SRC);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(GUARDED_LET_SRC);
 
     // (a) Zero errors.
     let errors: Vec<_> = module
@@ -473,7 +475,7 @@ pub fn make_h() -> H { H(1mm, 2.0) }
 
 #[test]
 fn fn_returned_struct_ctor_excludes_geometry_let_alias() {
-    let module = reify_test_support::compile_source_with_stdlib(GEOMETRY_ALIAS_SRC);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(GEOMETRY_ALIAS_SRC);
 
     // (a) Zero errors.
     let errors: Vec<_> = module
@@ -563,7 +565,7 @@ structure def Holder {
 /// args, while the geometry let itself stays out of `lets`.
 #[test]
 fn let_constructed_ctor_carries_template_geometry_let() {
-    let module = reify_test_support::parse_and_compile_with_stdlib(GEOMETRY_LET_CTOR_SRC);
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(GEOMETRY_LET_CTOR_SRC);
     let template = |name: &str| {
         module
             .templates
@@ -631,7 +633,7 @@ structure def Shelf {
 /// carries no `CtorGeometryLet` for it: only the single geometry let `body`.
 #[test]
 fn let_constructed_ctor_carries_no_geometry_list_let() {
-    let module = reify_test_support::parse_and_compile_with_stdlib(GEOMETRY_LIST_LET_CTOR_SRC);
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(GEOMETRY_LIST_LET_CTOR_SRC);
     let template = |name: &str| {
         module
             .templates
@@ -688,7 +690,7 @@ structure def Asm {
 /// alias names, so a let-constructed ctor carries no `CtorGeometryLet` for it.
 #[test]
 fn let_constructed_ctor_carries_no_geometry_alias() {
-    let module = reify_test_support::parse_and_compile_with_stdlib(GEOMETRY_ALIAS_LET_CTOR_SRC);
+    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(GEOMETRY_ALIAS_LET_CTOR_SRC);
     let template = |name: &str| {
         module
             .templates
@@ -757,7 +759,7 @@ structure App {
 "#;
 
     // (a) No compile-time errors — the whole fixture is correctly source-ordered.
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -813,7 +815,7 @@ structure App {
 }
 "#;
 
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -900,7 +902,7 @@ module test.fwd
 pub fn make_it() -> Thing { Thing() }
 structure def Thing { param a : Real = 1.0 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1000,7 +1002,7 @@ structure def GuardHost {
 "#,
         ),
     ] {
-        let module = reify_test_support::compile_source_with_stdlib(src);
+        let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
         let ordering: Vec<_> = module
             .diagnostics
             .iter()
@@ -1153,7 +1155,7 @@ fn fn_body_call_of_non_structure_def_name_draws_no_ordering_error() {
         ),
     ] {
         let src = callee.fixture(module_name);
-        let module = reify_test_support::compile_source_with_stdlib(&src);
+        let module = reify_test_support::bootstrap_compile_source_with_stdlib(&src);
         assert!(
             ordering_diags(&module).is_empty(),
             "{what}: must draw no declaration-order diagnostic; all diagnostics: {:#?}",
@@ -1198,7 +1200,7 @@ purpose Explore() {
 }
 structure App { let t = mk() }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let ordering: Vec<_> = module
         .diagnostics
         .iter()
@@ -1237,7 +1239,7 @@ purpose Explore() {
     }
 }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let ordering: Vec<_> = module
         .diagnostics
         .iter()
@@ -1271,7 +1273,7 @@ purpose Explore() {
 pub fn mk() -> InP { InP() }
 structure App { let t = mk() }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -1390,7 +1392,7 @@ pub fn before_beta() -> Beta { Beta() }
 structure def Beta { param b : Real = 2.0 }
 pub fn after_beta() -> Beta { Beta() }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
 
     let ordering = ordering_diags(&module);
     assert_eq!(
@@ -1457,7 +1459,7 @@ purpose Explore() {
 }
 pub fn after_inp() -> InP { InP() }
 "#;
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
 
     let ordering = ordering_diags(&module);
     assert_eq!(

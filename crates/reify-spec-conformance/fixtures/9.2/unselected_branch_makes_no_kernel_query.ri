@@ -1,0 +1,29 @@
+//@ anchors: sc-aea083, sc-ce53a8, sc-1c448a
+//@ tier: kernel
+//@ driver: eval
+//@ mode: accept
+//
+// Spec 9.2.4 and 9.2.5 effects: only the selected branch or arm is
+// evaluated. With `use_side` false and `side` `Side.Base`, the unselected
+// `slab.plane` (ambiguous among the box's six faces) makes no kernel query
+// and raises no ambiguity error, while `slab`, which only those unselected
+// branches read, is still realized (scheduling is not lazy). The design is
+// accepted.
+
+module unselected_branch_makes_no_kernel_query
+
+enum Side {
+    Top,
+    Base,
+}
+
+structure def GuardedPlaneRead {
+    param use_side : Bool = false
+    param side : Side = Side.Base
+    let slab = box(40mm, 40mm, 5mm)
+    let by_if : Plane = if use_side then slab.plane else plane_yz(0mm)
+    let by_match : Plane = match side {
+        Top => slab.plane,
+        Base => plane_yz(0mm)
+    }
+}

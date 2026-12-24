@@ -4,8 +4,8 @@
 //! rather than falling through the `NoUserFunctions` result-type ladder's
 //! first-arg (`String`) fallback.
 //!
-//! Uses `reify_test_support::compile_source_with_stdlib` (NOT the bare
-//! `compile_source`) because `parse_length_r`'s result type is the PRELUDE
+//! Uses `reify_test_support::bootstrap_compile_source_with_stdlib` (NOT the bare
+//! `bootstrap_compile_source`) because `parse_length_r`'s result type is the PRELUDE
 //! `Result<T,E>` (dependency task #4035, `stdlib/result.ri`), so the PRELUDE
 //! Result enum must be in scope.
 //!
@@ -19,14 +19,14 @@
 //! through the registry path today.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, error_codes};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, error_codes};
 
 /// Locate the compiled default_expr's result_type of the named value cell
 /// within the named template — mirrors `affine_algebra_typing_tests.rs`'s
 /// `find_cell_type`, but compiles WITH stdlib so the PRELUDE `Result<T,E>`
 /// is in scope.
 fn find_cell_type(source: &str, template_name: &str, cell_name: &str) -> Type {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let template = compiled
         .templates
         .iter()
@@ -121,7 +121,7 @@ fn result_param_from_parse_length_r_source(value_ty: &str) -> String {
 /// `getar_parse_length_r_arg_mismatch.ri`, inlined here).
 #[test]
 fn parse_length_r_into_result_of_force_param_is_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(&result_param_from_parse_length_r_source("Force"));
+    let module = bootstrap_compile_source_with_stdlib(&result_param_from_parse_length_r_source("Force"));
     let produced = Type::applied("Result", vec![Type::length(), Type::String]);
     let declared = Type::applied(
         "Result",
@@ -162,7 +162,7 @@ fn parse_length_r_into_result_of_force_param_is_arg_type_mismatch() {
 /// `parse_length_r(...)` with no Error diagnostic.
 #[test]
 fn parse_length_r_into_result_of_length_param_is_clean() {
-    let module = compile_source_with_stdlib(&result_param_from_parse_length_r_source("Length"));
+    let module = bootstrap_compile_source_with_stdlib(&result_param_from_parse_length_r_source("Length"));
     assert!(
         error_codes(&module).is_empty(),
         "param r : Result<Length, String> = parse_length_r(\"3mm\") must compile with no Error \
@@ -206,7 +206,7 @@ fn direct_match_on_parse_length_r_binds_a_length_payload() {
             }
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         error_codes(&module).is_empty(),
         "let bore : Length = match parse_length_r(raw) {{ .. }} must compile with no Error \

@@ -38,7 +38,7 @@ use std::sync::OnceLock;
 use reify_compiler::CompiledModule;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Inline source ───────────────────────────────────────────────────────────────
 
@@ -72,13 +72,13 @@ structure def InputShapeE2E {
 "#;
 
 /// Parse + compile the snippet under the stdlib prelude, caching the result.
-/// `parse_and_compile_with_stdlib` asserts zero compile errors internally (so a
+/// `bootstrap_parse_and_compile_with_stdlib` asserts zero compile errors internally (so a
 /// regression that breaks the `input_shape` surface panics here with the
 /// diagnostics), and is prelude-aware so `SplineKind.CubicSpline` resolves as
 /// an `EnumAccess`.
 fn compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(SNIPPET))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(SNIPPET))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -175,9 +175,9 @@ fn input_shape_dispatch_ir_contract() {
         .expect("InputShapeE2E.shaped should have a default_expr (let binding)");
 
     match &init_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "input_shape",
+                function_name.name(), "input_shape",
                 "InputShapeE2E.shaped should call 'input_shape' as a UserFunctionCall \
                  — if this fails the .ri declaration may have been removed or the \
                  resolver changed to prefer builtins"
@@ -280,7 +280,7 @@ structure def InputShapeTOTSE2E {
 /// result. Panics with diagnostics on any compile error (regression guard).
 fn compiled_tots() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(TOTS_SNIPPET))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(TOTS_SNIPPET))
 }
 
 /// `InputShapeTOTSE2E.shaped` must evaluate to a `Value::StructureInstance`

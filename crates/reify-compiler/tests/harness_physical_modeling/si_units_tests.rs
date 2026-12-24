@@ -4,13 +4,13 @@
 use crate::common::stdlib_param_si_value;
 use reify_compiler::{CompiledUnit, compile, si_units};
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath};
-use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
 /// Compile a unit declaration and look up its `dimension` field.
 fn unit_dim(source: &str, unit_name: &str) -> DimensionVector {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "unexpected errors: {:?}", errs);
     let u = module
@@ -521,7 +521,7 @@ fn unknown_unit_still_produces_parse_error() {
     // arbitrary identifiers. An unknown unit after a number literal should
     // yield an Error coded `UnknownUnit` whose message names the unit.
     let source = "structure def S { param x : Length = 5xyz123 }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         !errs.is_empty(),

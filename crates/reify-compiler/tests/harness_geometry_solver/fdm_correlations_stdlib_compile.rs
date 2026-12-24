@@ -20,7 +20,7 @@ use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
 use reify_test_support::{
-    compile_source_with_stdlib, get_let_expr_in_template, get_value_cell_in_template,
+    bootstrap_compile_source_with_stdlib, get_let_expr_in_template, get_value_cell_in_template,
 };
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -330,7 +330,7 @@ structure def TestCoupon {
     )
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

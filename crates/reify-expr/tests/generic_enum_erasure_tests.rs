@@ -12,11 +12,11 @@
 //! generic-FN INV-2 pin, task 4233 δ). If either ever goes RED, it signals an
 //! erasure regression in a dependency, not a gap in this crate.
 //!
-//! Uses the same compile_source + get_let_expr + eval_expr pattern as that file.
+//! Uses the same bootstrap_compile_source + get_let_expr + eval_expr pattern as that file.
 
 use reify_core::DimensionVector;
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{compile_source, get_let_expr};
+use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
 // ── test (a): erased payload is byte-identical to a non-generic analogue ────
 
@@ -31,7 +31,7 @@ fn generic_enum_value_payload_identical_to_non_generic() {
     let source = "enum Result<T, E> { Ok { value: T }, Err { error: E } } \
                   enum OkLen { OkL { value: Length } } \
                   structure S { let g = Ok { value: 5mm }  let m = OkL { value: 5mm } }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let values = ValueMap::new();
     let ctx = reify_expr::EvalContext::new(&values, &module.functions);
@@ -88,7 +88,7 @@ fn match_eval_on_generic_enum_is_type_arg_agnostic() {
     let source = "enum Result<T, E> { Ok { value: T }, Err { error: E } } \
                   structure S { let bore = match (Ok { value: 5mm }) { \
                   Ok { value: v } => v, Err { error: m } => 6mm } }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let values = ValueMap::new();
     let ctx = reify_expr::EvalContext::new(&values, &module.functions);

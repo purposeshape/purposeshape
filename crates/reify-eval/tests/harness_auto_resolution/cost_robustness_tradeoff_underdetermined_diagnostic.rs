@@ -17,7 +17,7 @@
 //! `verify_uniqueness`' γ branch MEASURES exactly that, and the diagnostic
 //! must carry the measurement through to the user.
 //!
-//! Harness (`compile_source_with_stdlib` / `MockConstraintChecker` /
+//! Harness (`bootstrap_compile_source_with_stdlib` / `MockConstraintChecker` /
 //! `collect_errors` / an `examples_dir()`-relative path fn) mirrors
 //! `cost_robustness_tradeoff_example_e2e.rs`, so both γ eval-layer tests read
 //! the same way.
@@ -25,7 +25,7 @@
 use reify_constraints::DimensionalSolver;
 use reify_core::DiagnosticCode;
 use reify_eval::Engine;
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib};
 
 /// The prd-gate fixture, resolved relative to this crate's manifest directory
 /// (mirrors `cost_robustness_tradeoff_example_e2e.rs::EXAMPLE_PATH`).
@@ -62,7 +62,7 @@ fn underdetermined_gamma_model_names_param_side_and_fallback_bound() {
     let src = std::fs::read_to_string(fixture_path())
         .unwrap_or_else(|e| panic!("could not read {}: {e}", fixture_path().display()));
 
-    let compiled = compile_source_with_stdlib(&src);
+    let compiled = bootstrap_compile_source_with_stdlib(&src);
     let compile_errors = collect_errors(&compiled.diagnostics);
     assert!(
         compile_errors.is_empty(),

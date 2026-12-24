@@ -46,7 +46,7 @@
 //! avoids any name-collision ambiguity.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -72,7 +72,7 @@ const DEFAULTABLE_TRAIT: &str = "trait Defaultable { fn make_default(x: Real) ->
 #[test]
 fn function_call_strict_auto_emits_auto_not_at_binding_site() {
     let source = format!("{CLAMP_FN}  structure S {{ let y = clamp(x: auto) }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -118,7 +118,7 @@ fn function_call_strict_auto_emits_auto_not_at_binding_site() {
 #[test]
 fn function_call_free_auto_emits_auto_not_at_binding_site() {
     let source = format!("{CLAMP_FN}  structure S {{ let y = clamp(x: auto(free)) }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -163,7 +163,7 @@ fn function_call_free_auto_emits_auto_not_at_binding_site() {
 #[test]
 fn structure_construction_auto_is_not_rejected() {
     let source = format!("{BOLT_STRUCTURE}  structure S {{ let y = Bolt(length: auto) }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let gate_errors: Vec<_> = module
         .diagnostics
@@ -186,7 +186,7 @@ fn structure_construction_auto_is_not_rejected() {
 #[test]
 fn non_auto_function_call_produces_no_gate_error() {
     let source = format!("{CLAMP_FN}  structure S {{ let y = clamp(x: 5mm) }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let gate_errors: Vec<_> = module
         .diagnostics
@@ -218,7 +218,7 @@ fn function_call_multi_auto_reports_only_first_arg() {
     let source = "fn two_auto(a: Length, b: Length) -> Length = a  \
          structure S { let y = two_auto(a: auto, b: auto) }"
         .to_string();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -270,7 +270,7 @@ fn trait_static_call_strict_auto_emits_auto_not_at_binding_site() {
     let source = format!(
         "{DEFAULTABLE_TRAIT}  structure S {{ let y = Defaultable::make_default(x: auto) }}"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -320,7 +320,7 @@ fn trait_static_call_free_auto_emits_auto_not_at_binding_site() {
     let source = format!(
         "{DEFAULTABLE_TRAIT}  structure S {{ let y = Defaultable::make_default(x: auto(free)) }}"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -364,7 +364,7 @@ fn trait_static_call_free_auto_emits_auto_not_at_binding_site() {
 fn non_auto_trait_static_call_produces_no_gate_error() {
     let source =
         format!("{DEFAULTABLE_TRAIT}  structure S {{ let y = Defaultable::make_default(x: 1.0) }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let gate_errors: Vec<_> = module
         .diagnostics
@@ -397,7 +397,7 @@ fn non_auto_trait_static_call_produces_no_gate_error() {
 #[test]
 fn ad_hoc_selector_strict_auto_emits_auto_not_at_binding_site() {
     let source = "structure S { let p = 5mm  let y = p @ face(x: auto) }".to_string();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -445,7 +445,7 @@ fn ad_hoc_selector_strict_auto_emits_auto_not_at_binding_site() {
 #[test]
 fn ad_hoc_selector_free_auto_emits_auto_not_at_binding_site() {
     let source = "structure S { let p = 5mm  let y = p @ face(x: auto(free)) }".to_string();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -488,7 +488,7 @@ fn ad_hoc_selector_free_auto_emits_auto_not_at_binding_site() {
 #[test]
 fn non_auto_ad_hoc_selector_produces_no_gate_error() {
     let source = "structure S { let p = 5mm  let y = p @ face(\"top\") }".to_string();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let gate_errors: Vec<_> = module
         .diagnostics
@@ -541,7 +541,7 @@ fn non_auto_ad_hoc_selector_produces_no_gate_error() {
 #[test]
 fn positional_auto_seed_emits_auto_not_at_binding_site() {
     let source = format!("{CLAMP_FN}  structure S {{ let y = clamp(auto(5mm)) }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     let gate_errors: Vec<_> = errors
@@ -582,7 +582,7 @@ fn positional_auto_seed_emits_auto_not_at_binding_site() {
 #[test]
 fn positional_auto_seed_label_points_at_the_auto_operand() {
     let source = format!("{CLAMP_FN}  structure S {{ let y = clamp(auto(5mm)) }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let gate_errors: Vec<_> = errors_only(&module)
         .into_iter()
@@ -615,7 +615,7 @@ fn positional_auto_seed_reports_only_the_first_offending_arg() {
     let source = "fn span2(a: Length, b: Length) -> Length = a  \
          structure S { let y = span2(auto(5mm), auto(7mm)) }"
         .to_string();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let gate_errors: Vec<_> = errors_only(&module)
         .into_iter()

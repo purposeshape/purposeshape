@@ -5,7 +5,7 @@
 //!
 //! Task 4436 ε — Deliverable (2): activate / characterize M-007 backjumping
 //! using actual candidate structures parsed from inline `.ri` source (via
-//! `parse_and_compile`) instead of a scripted `MockConstraintChecker` call queue.
+//! `bootstrap_parse_and_compile`) instead of a scripted `MockConstraintChecker` call queue.
 //!
 //! The production behavior was delivered by prerequisite γ (task 4434), which
 //! landed per-candidate value seeding inside `dfs_search` via
@@ -68,7 +68,7 @@ use reify_ir::{
     CompiledExpr, CompiledFunction, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
     ConstraintResult, Satisfaction, Value,
 };
-use reify_test_support::{TopologyTemplateBuilder, parse_and_compile};
+use reify_test_support::{TopologyTemplateBuilder, bootstrap_parse_and_compile};
 
 // ─── Source ─────────────────────────────────────────────────────────────────
 
@@ -252,7 +252,7 @@ impl ConstraintChecker for CountingRealChecker {
 /// `5 < 8` ⟹ a sub-tree was pruned ⟹ blame was non-empty ⟹ `BackjumpTo` fired.
 #[test]
 fn real_source_backjump_blame_t_prunes_oringen_subtree() {
-    let module = parse_and_compile(REAL_SOURCE);
+    let module = bootstrap_parse_and_compile(REAL_SOURCE);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template A: cell `Coupling.field_t : TypeParam("T")` + one constraint
@@ -363,7 +363,7 @@ fn real_source_backjump_blame_t_prunes_oringen_subtree() {
 /// reduction to 5 is attributable solely to the blame-driven `BackjumpTo`.
 #[test]
 fn no_blame_with_violations_visits_full_cross_product() {
-    let module = parse_and_compile(REAL_SOURCE);
+    let module = bootstrap_parse_and_compile(REAL_SOURCE);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template B: two cells —

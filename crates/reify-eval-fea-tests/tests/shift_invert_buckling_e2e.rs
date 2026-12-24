@@ -23,7 +23,7 @@ mod fixture_pair;
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 fn unshifted_source() -> &'static str {
     include_str!("../../../tests/prd-gate/fixtures/shift_invert_buckling_unshifted.ri")
@@ -62,7 +62,7 @@ impl BucklingRun {
 /// Compile + eval one fixture and collect its `lam0`/`lam1`/`conv` cells and
 /// diagnostics.
 fn run_buckling_fixture(source: &str, structure: &str) -> BucklingRun {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

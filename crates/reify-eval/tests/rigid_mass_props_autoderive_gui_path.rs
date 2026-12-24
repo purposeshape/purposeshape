@@ -24,7 +24,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, GeometryHandleId, Value};
-use reify_test_support::{MockGeometryKernel, errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Inline mirror of `examples/rigid_mass_props_smoke.ri`: a single-`box` `: Rigid`
 /// body whose geometry realizes to a deterministic `GeometryHandleId(1)` under
@@ -44,7 +44,7 @@ structure def RigidMassSmoke : Rigid {
 #[test]
 fn rigid_mass_props_auto_derive_to_determined_via_build_occt_free() {
     // ── compile-time assertion (unconditional) ────────────────────────────────
-    let compiled = parse_and_compile_with_stdlib(RIGID_MASS_SMOKE_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(RIGID_MASS_SMOKE_SRC);
     assert!(
         errors_only(&compiled).is_empty(),
         "task-5194: RigidMassSmoke should compile with no error-severity \

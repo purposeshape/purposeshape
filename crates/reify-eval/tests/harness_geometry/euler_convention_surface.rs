@@ -21,14 +21,14 @@
 //!
 //! Assertions here follow house style: the compile-surface tests assert on the
 //! ABSENCE of `Severity::Error` diagnostics rather than pinning message
-//! substrings, and `compile_source_with_stdlib` is used (not
-//! `parse_and_compile_with_stdlib`, which asserts `errors.is_empty()` itself
+//! substrings, and `bootstrap_compile_source_with_stdlib` is used (not
+//! `bootstrap_parse_and_compile_with_stdlib`, which asserts `errors.is_empty()` itself
 //! and would panic before the assertion could report which variants failed).
 
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::Value;
 use reify_test_support::{
-    compile_source_with_stdlib, errors_only, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_compile_source_with_stdlib, errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// The twelve rotation-sequence conventions implemented by eval: six Tait-Bryan
@@ -59,7 +59,7 @@ fn twelve_variant_source() -> String {
 /// produce an Error ("unknown variant '<V>' on enum 'EulerConvention'").
 #[test]
 fn all_twelve_euler_conventions_resolve_at_compile_time() {
-    let module = compile_source_with_stdlib(&twelve_variant_source());
+    let module = bootstrap_compile_source_with_stdlib(&twelve_variant_source());
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -79,7 +79,7 @@ fn each_euler_convention_variant_resolves_individually() {
         let source = format!(
             "structure def EulerOne {{\n    let q = orient_euler(EulerConvention.{variant}, 0.1, 0.2, 0.3)\n}}\n"
         );
-        let module = compile_source_with_stdlib(&source);
+        let module = bootstrap_compile_source_with_stdlib(&source);
         let errors = errors_only(&module);
         assert!(
             errors.is_empty(),
@@ -110,7 +110,7 @@ structure def EulerDecompose {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

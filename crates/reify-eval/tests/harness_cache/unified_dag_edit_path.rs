@@ -30,7 +30,7 @@ use reify_ir::{CompiledExpr, ConstraintSolver, GeometryKernel, SolveResult, Valu
 use reify_test_support::builders::{and, gt, literal, value_ref};
 use reify_test_support::{
     CompiledModuleBuilder, MockGeometryKernel, SequencedMockConstraintSolver, TopologyTemplateBuilder,
-    compile_source, mm, value_ref_typed,
+    bootstrap_compile_source, mm, value_ref_typed,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -167,7 +167,7 @@ fn edit_param_revaluates_in_driver_schedule_order() {
 
     // (2) Ordering — the Started-event sequence over the eval_set must equal the
     // driver's Kahn order [a, b, c, z], NOT legacy level order [a, z, b, c].
-    let compiled = compile_source(DRIVER_ORDER_P1_SRC);
+    let compiled = bootstrap_compile_source(DRIVER_ORDER_P1_SRC);
     let mut engine = fresh_engine(BuildScheduler::LegacyMultiPass);
     engine.eval(&compiled);
 
@@ -268,7 +268,7 @@ const GUARD_FLIP_FALSE_SRC: &str = r#"structure GuardFlip {
 /// guards against cold regression independently of the warm edit path.
 #[test]
 fn cold_guard_flip_false_downstream_convergence() {
-    let compiled = compile_source(GUARD_FLIP_FALSE_SRC);
+    let compiled = bootstrap_compile_source(GUARD_FLIP_FALSE_SRC);
     let mut engine = fresh_engine(BuildScheduler::LegacyMultiPass);
     let result = engine.eval(&compiled);
 
@@ -835,8 +835,8 @@ fn edit_param_guard_flip_then_revert_counts_single_phase() {
 fn edit_source_revaluates_in_driver_schedule_order() {
     let v = |field: &str| NodeId::Value(ValueCellId::new("DriverOrder", field));
 
-    let pre_compiled = compile_source(DRIVER_ORDER_P1_SRC);
-    let post_compiled = compile_source(DRIVER_ORDER_P2_SRC);
+    let pre_compiled = bootstrap_compile_source(DRIVER_ORDER_P1_SRC);
+    let post_compiled = bootstrap_compile_source(DRIVER_ORDER_P2_SRC);
 
     // Scheduler does not affect edit_source's value loop; LegacyMultiPass is
     // sufficient to distinguish level-order from driver-order.
@@ -892,7 +892,7 @@ fn edit_source_value_parity_with_cold() {
 #[test]
 fn edit_check_values_match_edit_param() {
     let p = ValueCellId::new("DriverOrder", "p");
-    let pre_compiled = compile_source(DRIVER_ORDER_P1_SRC);
+    let pre_compiled = bootstrap_compile_source(DRIVER_ORDER_P1_SRC);
 
     // Engine 1: edit_param(p, 2.0).
     let mut engine_param = fresh_engine(BuildScheduler::LegacyMultiPass);
@@ -972,7 +972,7 @@ fn edit_param_p0_latency_gate_bracket_width() {
     let exported = kernel.exported_handles_ref();
     let compounds = kernel.compound_members_ref();
 
-    let compiled = compile_source(BRACKET_EDIT_SRC);
+    let compiled = bootstrap_compile_source(BRACKET_EDIT_SRC);
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),

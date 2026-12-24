@@ -92,6 +92,9 @@ angle can appear. `sin(2.5)` is still accepted (see the honest-scope note under 
 into an Angle" in the `units` chunk), and so is a bare angle in `orient_axis_angle` and `orient_euler`, which read
 it as radians. Write the unit there anyway: it says what you mean.
 
+Rotating a part by an angle, worked and compile-gated:
+`examples/best_practices/angles_and_torque.ri`.
+
 <!-- SYNC: which claim in this section is pinned by an executable test, and which is prose.
      Same format as the units chunk's SYNC notes: every cite WHOLE on ONE line as `<path>::<fn_name>`,
      resolved by angles_chunk_smoke.rs::cited_test_paths_in_the_angles_chunk_resolve.
@@ -124,8 +127,8 @@ Angle is the 8th base dimension, not dimensionless. That is what keeps a torque 
 energy: both are a force times a length, and a torque is that per radian of turn. Trig functions
 are typed the same way: `sin : Angle → Dimensionless`.
 
-**How to write a torque:** `5Nm` or `5N*m/rad`, which are the same value. `Nm` is case-distinct
-from `nm`, so `5nm` is five nanometres, a Length.
+**How to write a torque**, such as a motor's torque rating: `5Nm` or `5N*m/rad`, which are the same
+value. `Nm` is case-distinct from `nm`, so `5nm` is five nanometres, a Length.
 
 **Why `5N*m` is not a torque.** Work is `tau * theta`, and `theta` carries `rad`, so `tau` must
 carry `rad^-1` for the product to be an Energy. `5N*m` has no angle divisor, so it IS an Energy,
@@ -164,6 +167,8 @@ structure def Motor {
     let lift : Energy = 5J
 }
 ```
+
+Rating a torque, worked and compile-gated: `examples/best_practices/angles_and_torque.ri`.
 
 <!-- SYNC: which claim in this section is pinned by an executable test, and which is prose.
      Same format as the SYNC note above: every cite WHOLE on ONE line as `<path>::<fn_name>`.

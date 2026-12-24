@@ -2,10 +2,10 @@
 
 use reify_core::DiagnosticCode;
 
-use crate::compile::compile_source;
+use crate::compile::bootstrap_compile_source;
 use crate::diagnostics::errors_only;
 
-/// Compile `source` (stdlib-less [`compile_source`]) and assert it yields exactly one
+/// Compile `source` (stdlib-less [`bootstrap_compile_source`]) and assert it yields exactly one
 /// Error-severity diagnostic. That diagnostic must carry `code`, its message must quote
 /// `'name'`, and its first label must cover `<keyword> <name>`. Returns the message for
 /// callers that pin rendered types.
@@ -19,7 +19,7 @@ pub fn assert_single_declaration_error(
     keyword: &str,
     name: &str,
 ) -> String {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let shapes: Vec<_> = errors.iter().map(|d| (&d.message, &d.code)).collect();
     let declaration = format!("{keyword} {name}");

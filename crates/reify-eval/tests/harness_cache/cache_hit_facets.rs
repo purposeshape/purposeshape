@@ -8,7 +8,7 @@ use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, manufacturing_purpose, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, manufacturing_purpose, bootstrap_parse_and_compile_with_stdlib};
 
 /// Compile `source` cleanly and return a real-OCCT engine that has evaluated
 /// it and activated a 1e-6 manufacturing purpose on `entity`, so every build
@@ -18,7 +18,7 @@ fn occt_engine_with_demanded_tolerance(
     source: &str,
     entity: &str,
 ) -> Option<(CompiledModule, Engine)> {
-    let mut compiled = parse_and_compile_with_stdlib(source);
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",

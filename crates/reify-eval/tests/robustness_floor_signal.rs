@@ -2,7 +2,7 @@
 //! (slack_i ≥ m) for Money-dimensioned objectives.
 //!
 //! These tests exercise the full Engine → DimensionalSolver pipeline via
-//! `compile_source_with_stdlib` → `engine.eval`, asserting user-observable
+//! `bootstrap_compile_source_with_stdlib` → `engine.eval`, asserting user-observable
 //! signal at the eval boundary.  Solver-level assertions live in
 //! `crates/reify-constraints/tests/robustness_floor.rs`.
 //!
@@ -34,7 +34,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::Value;
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib};
 
 fn floor_fixture_source() -> &'static str {
     include_str!("fixtures/cost_min_robustness_floor.ri")
@@ -71,7 +71,7 @@ fn weighted_fixture_source() -> &'static str {
 /// diagnostic emission; the convergence assertion is a free second signal.
 #[test]
 fn money_floor_resolves_off_boundary_and_emits_info() {
-    let compiled = compile_source_with_stdlib(floor_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(floor_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
@@ -138,7 +138,7 @@ fn money_floor_resolves_off_boundary_and_emits_info() {
 /// emits no RobustnessFloorApplied diagnostic and resolves to the correct corner.
 #[test]
 fn non_money_objective_emits_no_floor_diagnostic() {
-    let compiled = compile_source_with_stdlib(weighted_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(weighted_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
@@ -202,7 +202,7 @@ fn non_money_objective_emits_no_floor_diagnostic() {
 /// pushes the required region to [10.2mm, ~10.094mm] which is empty.
 #[test]
 fn floor_infeasible_surfaces_distinct_diagnostic() {
-    let compiled = compile_source_with_stdlib(floor_infeasible_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(floor_infeasible_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
@@ -271,7 +271,7 @@ fn floor_infeasible_surfaces_distinct_diagnostic() {
 /// `reify-constraints/tests/robustness_floor.rs::steep_objective_margin_only_infeasibility_names_the_margin`.
 #[test]
 fn floor_infeasible_message_names_the_margin_not_an_empty_region() {
-    let compiled = compile_source_with_stdlib(floor_infeasible_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(floor_infeasible_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(

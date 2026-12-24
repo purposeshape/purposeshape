@@ -8,13 +8,13 @@
 //! lists children, and it reads its own unknowns' cells through its trial,
 //! which is what the tests of the trial's content compare.
 //!
-//! Its decision nodes are its own ([`ProbeDecisionKind`]), not the test
-//! solver's, so the seam's tests outlive the test solver, which leaf ε₃
-//! (#11841) deletes.
+//! Its decision nodes are its own ([`ProbeDecisionKind`]), so the seam's
+//! tests need no solver's kinds; they outlived the test solver, which leaf
+//! ε₃ (#11841) deleted.
 //!
 //! The gap probe ([`GapProbeKind`], γ₂ #11837) reads only the same seam. It
-//! opens one trial per own unknown and candidate, its candidates its own
-//! and not the test solver's, and walks the part made of that unknown
+//! opens one trial per own unknown and candidate, its candidates its own,
+//! and walks the part made of that unknown
 //! ([`trial_walk::walk_part`]) to the end, but for an unknown named
 //! `stopped…`, whose walk it stops at the first verdict read.
 //!
@@ -22,6 +22,13 @@
 //! too, but for its instance's cell `total`, read through its trial. It
 //! opens two trials of all its own unknowns and walks the part made of
 //! them, asked for measures and terms ([`trial_walk::Asks`]).
+//!
+//! The deciding probe ([`DecidingProbeKind`]) reads what a body reads before
+//! its first trial and decides each own unknown by its name, walking
+//! nothing, so a test can read what a decided unknown's readers answer in
+//! an instance with subs. A sub's placement written `at auto` is one such
+//! reader: on the solve crate's kinds its unknown answers "not built yet"
+//! naming leaf φ (#11860), so no corpus runner scenario sees it decided.
 
 use reify_core::PathStep;
 use reify_eval_core::{
@@ -31,20 +38,21 @@ use reify_ir::Value;
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{PlaceName, TermName, TermValue, UnknownName};
+use crate::constraint_name::{PlaceName, TermValue, UnknownName};
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
-use crate::decision::{Decision, Supposed};
+use crate::decision::{Decision, SettledBy, Supposed};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
 use crate::step_map;
 use crate::trial_walk::{
-    self, Asks, InnerDecision, Measure, Reading, Seen, Trial, VerdictSeen, Walked,
+    self, Asks, Fate, InnerDecision, Measure, Reading, Seen, Structure, StructureSeen, TermSeen,
+    Trial, VerdictSeen, Walked,
 };
 
-/// A solve that is not built yet: it reads nothing and answers that
-/// failure.
+/// A solve whose kind of problem is not built yet: it reads nothing and
+/// answers that failure, for the real search's kind.
 pub(crate) struct NotBuiltSolveKind;
 
 impl Kind for NotBuiltSolveKind {
@@ -56,7 +64,7 @@ impl Kind for NotBuiltSolveKind {
         core_seam::solve_failed(
             Self::ID,
             &SolveFailure::NotBuiltYet {
-                kind: UnbuiltSolve::Solve,
+                kind: UnbuiltSolve::RealSearch,
             },
         )
     }
@@ -295,7 +303,7 @@ pub(crate) fn decision_for(name: &str) -> Decision {
             inner: None,
         })
     } else {
-        Decision::decided(Value::Int(DECIDED))
+        Decision::decided(Value::Int(DECIDED), SettledBy::Pinned)
     }
 }
 
@@ -325,6 +333,9 @@ pub(crate) struct GapTrial {
     pub(crate) stopped: bool,
     /// Each verdict the walk of that unknown's part read, in order.
     pub(crate) verdicts: Vec<GapVerdict>,
+    /// Each structure read the walk of that unknown's part made that gave
+    /// no value, in order.
+    pub(crate) structures: Vec<GapStructure>,
     /// The decisions of the unknowns of the instances it visited.
     pub(crate) inner: Vec<InnerDecision>,
     /// The places its gaps reached that the relation does not list.
@@ -344,6 +355,19 @@ pub(crate) struct GapVerdict {
     pub(crate) measured: bool,
 }
 
+/// A structure read the gap probe's walk made that gave no value: where it
+/// was made, typed below the probe's instance, what it read and what it
+/// gave, and where that starts, each start with whether the part can affect
+/// it: its gap's for undetermined presence, its failure's for a failed
+/// read, none for an absent one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GapStructure {
+    pub(crate) at: Vec<PathStep>,
+    pub(crate) read: Structure,
+    pub(crate) fate: Fate,
+    pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
+}
+
 /// A solve that reads what a body reads before its first trial, then, for
 /// each own unknown and each of its candidates ([`candidates`]), walks the
 /// part made of that unknown under a trial supposing it decided there. An
@@ -360,7 +384,8 @@ impl Kind for GapProbeKind {
 
     async fn run(cx: &Cx) -> Produced<GapProbeAnswer> {
         match gap_probed(cx).await {
-            Ok(answer) => core_seam::value(answer),
+            Ok(Ok(answer)) => core_seam::value(answer),
+            Ok(Err(own)) => core_seam::solve_failed(Self::ID, &own),
             Err(failed) => core_seam::blocked_by(failed.at().clone()),
         }
     }
@@ -383,8 +408,19 @@ impl Kind for GapProbeKind {
     }
 }
 
-async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
+/// The gap probe's answer; a solve's own failure, "not built yet", where
+/// its instance has an unknown named `fails…`, so a test can have an inner
+/// solve that fails as its own.
+async fn gap_probed(cx: &Cx) -> Result<Result<GapProbeAnswer, SolveFailure>, ReadFailed> {
     let problem = before_trial::problem(cx).await?;
+    if problem
+        .unknowns()
+        .any(|unknown| member_name(&unknown).starts_with("fails"))
+    {
+        return Ok(Err(SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::DiscreteSearch,
+        }));
+    }
     before_trial::given(cx, &problem).await?;
     let mut own = Vec::new();
     for unknown in problem.unknowns() {
@@ -401,7 +437,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
             trials.push(gap_trial(cx, &problem, unknown, candidate).await);
         }
     }
-    Ok(GapProbeAnswer {
+    Ok(Ok(GapProbeAnswer {
         trials,
         decisions: ProbeDecisions(
             decided
@@ -409,7 +445,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
                 .map(|unknown| (unknown.step(), decision_for(&member_name(unknown))))
                 .collect(),
         ),
-    })
+    }))
 }
 
 /// The candidates the gap probe tries for an unknown named `name`: those
@@ -432,7 +468,7 @@ async fn gap_trial(
     unknown: OwnUnknown<'_>,
     candidate: Value,
 ) -> GapTrial {
-    let supposed = Supposed::Decision(Decision::decided(candidate.clone()));
+    let supposed = Supposed::Candidate(candidate.clone());
     let trial = Trial::supposing(cx, [(unknown, supposed)]);
     let stops = member_name(&unknown).starts_with("stopped");
     let walked = trial_walk::walk_part(&trial, problem, &[unknown], Asks::NOTHING, |reading| {
@@ -452,6 +488,16 @@ async fn gap_trial(
                 Reading::Structure(_) => None,
             })
             .collect(),
+        structures: walked
+            .readings()
+            .iter()
+            .filter_map(|reading| match reading {
+                Reading::Structure(read) if read.fate != Fate::Read => {
+                    Some(gap_structure(&walked, read))
+                }
+                Reading::Structure(_) | Reading::Verdict(_) => None,
+            })
+            .collect(),
         inner,
         unlisted: walked.unlisted().iter().map(PlaceName::typed).collect(),
     }
@@ -460,15 +506,11 @@ async fn gap_trial(
 /// `verdict` as the gap probe answers it, each place of its gap with
 /// whether the part `walked` walked can affect it.
 fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
-    let asked = |places: &[PlaceName]| {
-        places
-            .iter()
-            .map(|place| (place.typed(), walked.part_can_affect(place)))
-            .collect()
-    };
-    let (first_hop, starts) = match &verdict.gap {
-        Some(gap) => (asked(gap.first_hop()), asked(gap.starts())),
-        None => (Vec::new(), Vec::new()),
+    let asked = |places: &[PlaceName]| asked(walked, places);
+    let (first_hop, starts) = match (&verdict.gap, &verdict.seen) {
+        (Some(gap), _) => (asked(gap.first_hop()), asked(gap.starts())),
+        (None, Seen::Failed(failed)) => (Vec::new(), asked(failed.starts())),
+        (None, _) => (Vec::new(), Vec::new()),
     };
     GapVerdict {
         constraint: verdict.constraint.typed(),
@@ -477,6 +519,31 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
         starts,
         measured: verdict.measure.is_some(),
     }
+}
+
+/// `read`, a structure read that gave no value, as the gap probe answers
+/// it, each start with whether the part `walked` walked can affect it.
+fn gap_structure(walked: &Walked, read: &StructureSeen) -> GapStructure {
+    let starts = match (&read.gap, &read.fate) {
+        (Some(gap), _) => asked(walked, gap.starts()),
+        (None, Fate::Failed(failed)) => asked(walked, failed.starts()),
+        (None, _) => Vec::new(),
+    };
+    GapStructure {
+        at: read.at.typed(),
+        read: read.read,
+        fate: read.fate.clone(),
+        starts,
+    }
+}
+
+/// Each of `places`, typed, with whether the part `walked` walked can
+/// affect it.
+fn asked(walked: &Walked, places: &[PlaceName]) -> Vec<(Vec<PathStep>, bool)> {
+    places
+        .iter()
+        .map(|place| (place.typed(), walked.part_can_affect(place)))
+        .collect()
 }
 
 /// What the term probe answers: each of its two trials, in order.
@@ -489,8 +556,13 @@ pub(crate) struct TermProbeAnswer {
 /// terms, read, and its instance's cell `total` read through the trial.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TermTrial {
-    /// Each term the walk read, in order.
-    pub(crate) terms: Vec<(TermName, TermValue)>,
+    /// Each term the walk read, in order, as the walk saw it.
+    pub(crate) terms: Vec<TermSeen>,
+    /// For each term, whether the part can affect each start of its gap
+    /// ([`Walked::part_can_affect`]); empty for a term with no gap.
+    pub(crate) term_affects: Vec<Vec<bool>>,
+    /// The part's unknowns, typed below the probe's instance, in order.
+    pub(crate) part: Vec<Vec<PathStep>>,
     /// Each verdict the walk read, typed below the probe's instance, with
     /// what it was and its measure.
     pub(crate) verdicts: Vec<(Vec<PathStep>, Seen, Option<Measure>)>,
@@ -530,9 +602,7 @@ impl Kind for TermProbeKind {
 /// each of its two trials: `rail` 4 mm, then nothing assigned; `post` 6
 /// mm, then 2 mm; any other 5 mm in both.
 fn term_trials(name: &str) -> [Supposed; 2] {
-    let decided = |millimetres: f64| {
-        Supposed::Decision(Decision::decided(Value::length(millimetres / 1000.0)))
-    };
+    let decided = |millimetres: f64| Supposed::Candidate(Value::length(millimetres / 1000.0));
     match name {
         "rail" => [decided(4.0), Supposed::NotAssigned],
         "post" => [decided(6.0), decided(2.0)],
@@ -568,11 +638,19 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
             .await
             .0;
         trials.push(TermTrial {
-            terms: walked
+            terms: walked.terms().to_vec(),
+            term_affects: walked
                 .terms()
                 .iter()
-                .map(|seen| (seen.term.clone(), seen.value.clone()))
+                .map(|seen| {
+                    seen.gap
+                        .iter()
+                        .flat_map(|gap| gap.starts())
+                        .map(|start| walked.part_can_affect(start))
+                        .collect()
+                })
                 .collect(),
+            part: own.iter().map(|unknown| unknown.name().typed()).collect(),
             verdicts: walked
                 .readings()
                 .iter()
@@ -591,14 +669,62 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
     Ok(TermProbeAnswer { trials })
 }
 
+/// A solve that reads what a body reads before its first trial, then
+/// decides each of its own unknowns by its name ([`decision_for`]), whether
+/// or not its problem lists children, and walks nothing.
+pub(crate) struct DecidingProbeKind;
+
+impl Kind for DecidingProbeKind {
+    type Out = ProbeDecisions;
+    const ID: KindId = KindId("instances.test.deciding-probe");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<ProbeDecisions> {
+        match decided_by_name(cx).await {
+            Ok(decisions) => core_seam::value(decisions),
+            Err(failed) => core_seam::blocked_by(failed.at().clone()),
+        }
+    }
+
+    fn content(out: &ProbeDecisions) -> Option<Hash128> {
+        Some(content_of(&format!("{out:?}")))
+    }
+
+    fn declares(out: &ProbeDecisions, step: &Step) -> Option<Declaration> {
+        out.declares(step)
+    }
+
+    fn steps(out: &ProbeDecisions) -> impl Iterator<Item = Step> {
+        out.steps().collect::<Vec<_>>().into_iter()
+    }
+
+    fn size(out: &ProbeDecisions) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
+async fn decided_by_name(cx: &Cx) -> Result<ProbeDecisions, ReadFailed> {
+    let problem = before_trial::problem(cx).await?;
+    before_trial::given(cx, &problem).await?;
+    let mut decisions = Vec::new();
+    for unknown in problem.unknowns() {
+        if before_trial::presence(cx, unknown).await == Presence::Own {
+            decisions.push((unknown.step(), decision_for(&member_name(&unknown))));
+        }
+    }
+    Ok(ProbeDecisions(decisions))
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
 
     use reify_core::InstancePath;
     use reify_eval_core::Kind;
+    use reify_ir::Value;
 
-    use super::NotBuiltSolveKind;
+    use super::{DECIDED, DecidingProbeKind, NotBuiltSolveKind, ProbeDecisionKind};
     use crate::host::{AnswerFailure, Host, HostAnswer, Loaded, Registration, Settings, Totals};
     use crate::member_kinds::MemberKinds;
     use crate::solve_failure::{SolveFailure, UnbuiltSolve};
@@ -627,12 +753,12 @@ mod tests {
 
     fn not_built_yet() -> HostAnswer {
         HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         }))
     }
 
     /// The solve's own failure is its unknown's, whichever is asked first,
-    /// and names the task that builds the solve.
+    /// and names the task that builds its kind.
     #[test]
     fn an_unknown_answers_its_solve_s_own_failure() {
         let kinds = MemberKinds::built().with_solves(NotBuiltSolveKind::ID);
@@ -650,7 +776,7 @@ mod tests {
         let HostAnswer::Failed(AnswerFailure::Solve(failure)) = not_built_yet() else {
             unreachable!("a solve's failure")
         };
-        assert_eq!(failure.task(), Some(11840), "leaf ε₂ builds the solve");
+        assert_eq!(failure.task(), Some(11848), "leaf λ builds its kind");
     }
 
     /// Only the unknown is the solve's: what reads it is blocked by it, and
@@ -698,5 +824,45 @@ mod tests {
             answer(&mut host, &loaded, "Asm.x"),
             HostAnswer::Failed(AnswerFailure::Blocked)
         );
+    }
+
+    /// A sub placed `at auto` under a guard that holds.
+    const PLACED_AT_AUTO: &str = "structure def Beam { param len : Length = 1mm }\nstructure def \
+                                  Asm { param on : Bool = true   sub b : Beam where on at auto }\n";
+
+    /// A sub's placement written `at auto` reads the instance's own unknown
+    /// at `/auto[name/at]`, so once a solve decides that unknown the
+    /// placement answers the decided value, whichever is asked first. The
+    /// corpus runner's `at auto` scenario asserted this on the test solver;
+    /// on the solve crate's kinds the unknown answers "not built yet" naming
+    /// leaf φ (#11860), so this probe decides it in its place.
+    #[test]
+    fn a_placement_written_at_auto_answers_its_unknown_s_decision() {
+        let kinds = MemberKinds::built().with_solves(DecidingProbeKind::ID);
+        let decided = HostAnswer::Value(Value::Int(DECIDED));
+        for order in [
+            ["Asm/auto[b/at]", "Asm/at[b]"],
+            ["Asm/at[b]", "Asm/auto[b/at]"],
+        ] {
+            let mut host = Host::debugging_with(
+                Registration::new()
+                    .kind::<DecidingProbeKind>()
+                    .kind::<ProbeDecisionKind>(),
+            );
+            let loaded = host.load(
+                &compiled(PLACED_AT_AUTO),
+                &kinds,
+                &[in_entry("Asm")],
+                &Settings::default(),
+            );
+            for at in order {
+                assert_eq!(
+                    answer(&mut host, &loaded, at),
+                    decided,
+                    "{at}, asked in the order {order:?}"
+                );
+            }
+            assert!(host.take_reports().is_empty());
+        }
     }
 }

@@ -514,13 +514,20 @@ assert "E3: ... positioned between the timeout and the bash it wraps" \
 
 # ---------------------------------------------------------------------------
 # Arm F — RUNNER CONTRACT (run_all.sh): EVERY member spawn, and every one of
-# run_all.sh's OWN repo-targeting git calls, carries the scrub.
+# the runner's OWN repo-targeting git calls (run_all.sh and the libs it
+# sources), carries the scrub.
 #
 # COUNTING assertions, deliberately not a list of today's line numbers, which
 # rot on the next edit above them: a NEW unscrubbed site added later must fail
 # these guards.
 #
-# TWO normalizations are applied to run_all.sh's source before counting, in
+# The runner's files are an EXPLICIT list (_F_RUNNER_FILES): run_all.sh and
+# the libs it sources whose code makes the runner's spawns and git calls (task
+# 8689 moved the git calls into them). Explicit rather than a run_all*.sh glob,
+# which would also sweep the test-side libs (run_all_test_preamble_lib.sh,
+# run_all_ambient_isolation_lib.sh) into a production-scrub census.
+#
+# TWO normalizations are applied to each file's source before counting, in
 # this order, and each is load-bearing:
 #
 #   1. FOLD LINE CONTINUATIONS — so a spawn whose scrub sits on a preceding
@@ -546,22 +553,31 @@ assert "E3: ... positioned between the timeout and the bash it wraps" \
 # (a reshaped invocation the pattern no longer matches) must.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- F: every run_all.sh member spawn and own git call carries the scrub ---"
+echo "--- F: every runner member spawn and own git call carries the scrub ---"
 
 RUN_ALL="$SCRIPT_DIR/run_all.sh"
+_F_RUNNER_FILES=(
+    "$RUN_ALL"
+    "$SCRIPT_DIR/run_all_output_lib.sh"
+    "$SCRIPT_DIR/run_all_flaky_ledger_lib.sh"
+    "$SCRIPT_DIR/run_all_content_skip_lib.sh"
+)
 _F_SPAWN_FLOOR=1
-_F_GIT_FLOOR=7
+_F_GIT_FLOOR=6
 
-_F_LOGICAL="$(sed -e :a -e '/\\$/N; s/\\\n//; ta' "$RUN_ALL" \
-    | grep -v '^[[:blank:]]*#' || true)"
+# Folded per file, so no continuation joins the last line of one file to the
+# first of the next.
+_F_LOGICAL="$(for _f_file in "${_F_RUNNER_FILES[@]}"; do
+        sed -e :a -e '/\\$/N; s/\\\n//; ta' "$_f_file"
+    done | grep -v '^[[:blank:]]*#' || true)"
 _F_SPAWNS="$(printf '%s\n' "$_F_LOGICAL" \
     | grep -E 'bash "\$INFRA_DIR/|bash "\$test_file"' || true)"
 _F_TOTAL="$(printf '%s\n' "$_F_SPAWNS" | grep -c . || true)"
 _F_SCRUBBED="$(printf '%s\n' "$_F_SPAWNS" | grep -c 'reify_git_env_scrub' || true)"
 
-assert "F1: run_all.sh member-spawn sites found >= $_F_SPAWN_FLOOR (pattern still sees them; got $_F_TOTAL)" \
+assert "F1: the runner's own member-spawn sites (run_all.sh and the libs it sources) found >= $_F_SPAWN_FLOOR (pattern still sees them; got $_F_TOTAL)" \
     bash -c '[ "${1:-0}" -ge "$2" ]' _ "$_F_TOTAL" "$_F_SPAWN_FLOOR"
-assert "F2: EVERY member spawn is wrapped in reify_git_env_scrub ($_F_SCRUBBED of $_F_TOTAL)" \
+assert "F2: EVERY one of the runner's own member spawns (run_all.sh and the libs it sources) is wrapped in reify_git_env_scrub ($_F_SCRUBBED of $_F_TOTAL)" \
     bash -c '[ "${1:-0}" -eq "${2:-0}" ]' _ "$_F_SCRUBBED" "$_F_TOTAL"
 # F3 is the END-TO-END proof the two counting arms above cannot give: run the
 # real run_all.sh over a one-member fixture INFRA_DIR under a hook-shaped
@@ -605,8 +621,8 @@ assert "F3a: the fixture member actually ran under run_all.sh (guard is not vacu
 assert "F3b: NO scrubbed variable reached the member (got: ${_F3_REPORT_TEXT//$'\n'/ | })" \
     bash -c '! printf "%s\n" "$1" | grep -q "^LEAK "' _ "$_F3_REPORT_TEXT"
 
-# F4/F5 — run_all.sh's OWN repo-targeting git calls, not just the members it
-# spawns.  These run IN the run_all.sh process, so no member-spawn scrub reaches
+# F4/F5 — the runner's OWN repo-targeting git calls (run_all.sh and the libs it
+# sources), not just the members it spawns.  These run IN the run_all.sh process, so no member-spawn scrub reaches
 # them, and the content-skip engine that makes five of them is gated on
 # `_RA_INBOUND_ROLE = merge` — i.e. it executes ONLY under the hook environment
 # that actually exports GIT_INDEX_FILE.  `git status` there both READS and
@@ -617,7 +633,7 @@ assert "F3b: NO scrubbed variable reached the member (got: ${_F3_REPORT_TEXT//$'
 # `git commit --only` GIT_INDEX_FILE names a TEMPORARY index; see
 # crates/reify-git-env/src/lib.rs's own analysis).
 #
-# The capture is ANY `git` word, not the `git -C "` shape the seven sites happen
+# The capture is ANY `git` word, not the `git -C "` shape the six sites happen
 # to use today.  A narrower pattern would be blind in the DANGEROUS direction: a
 # later `git rev-parse HEAD` that relies on CWD, or a `git -C $dir` without
 # quotes, is exactly as exposed to a leaked GIT_INDEX_FILE, yet would be invisible
@@ -633,9 +649,9 @@ _F_GIT_TOTAL="$(printf '%s\n' "$_F_GIT_CALLS" | grep -c . || true)"
 _F_GIT_SCRUBBED="$(printf '%s\n' "$_F_GIT_CALLS" \
     | grep -cE 'reify_git_env_scrub git[[:space:]]' || true)"
 
-assert "F4: run_all.sh's own git call sites found >= $_F_GIT_FLOOR (pattern still sees them; got $_F_GIT_TOTAL)" \
+assert "F4: the runner's own git call sites (run_all.sh and the libs it sources) found >= $_F_GIT_FLOOR (pattern still sees them; got $_F_GIT_TOTAL)" \
     bash -c '[ "${1:-0}" -ge "$2" ]' _ "$_F_GIT_TOTAL" "$_F_GIT_FLOOR"
-assert "F5: EVERY one of them is wrapped in reify_git_env_scrub ($_F_GIT_SCRUBBED of $_F_GIT_TOTAL)" \
+assert "F5: EVERY one of the runner's own git calls (run_all.sh and the libs it sources) is wrapped in reify_git_env_scrub ($_F_GIT_SCRUBBED of $_F_GIT_TOTAL)" \
     bash -c '[ "${1:-0}" -eq "${2:-0}" ]' _ "$_F_GIT_SCRUBBED" "$_F_GIT_TOTAL"
 
 # ---------------------------------------------------------------------------

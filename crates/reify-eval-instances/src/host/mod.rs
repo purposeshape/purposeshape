@@ -22,11 +22,12 @@ use reify_eval_core::{Input, InputKey, Path, Snapshot};
 use reify_eval_source::DefinitionList;
 
 pub use answer::{
-    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer, GapAnswer,
-    GroupAnswer, GroupCounts, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
-    LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer,
-    ProblemAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals,
-    UnknownAnswer, VerdictAnswer,
+    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer,
+    DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer, GroupCounts, HostAnswer, ImpliedState,
+    InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer,
+    OutsideReadsAnswer, PartRanksAnswer, PlacementAnswer, PlanningAnswer, ProblemAnswer,
+    ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals, UnknownAnswer,
+    VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
 pub use core_calls::Registration;
@@ -41,9 +42,9 @@ use crate::constraint_name::PlaceName;
 use crate::core_seam::Read;
 use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
+use crate::planning_layout;
+use crate::solve_results::Planning;
 use crate::step_map;
-#[cfg(any(test, feature = "test-solver"))]
-use crate::test_solver::TestCandidates;
 use crate::verdict::Verdict;
 use core_calls::OnCore;
 
@@ -66,7 +67,6 @@ pub struct Loaded {
 /// settings, say, which a kind registered from outside this crate reads
 /// through a `Binding::Input` of a declaration it builds (PRD
 /// solve-on-the-core 5.1).
-// G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotInputs {
     inputs: load::Inputs,
@@ -74,7 +74,6 @@ pub struct SnapshotInputs {
 
 impl SnapshotInputs {
     /// None.
-    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
     pub fn new() -> Self {
         Self::default()
     }
@@ -84,7 +83,6 @@ impl SnapshotInputs {
     /// # Panics
     ///
     /// If `key` is already set, naming it.
-    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
     pub fn with(mut self, key: InputKey, input: Input) -> Self {
         load::insert_once(&mut self.inputs, key, input);
         self
@@ -134,7 +132,7 @@ impl Host {
 
     /// A host in plain mode whose core also evaluates the kinds, and holds
     /// the resources, of `registration`.
-    // G-allow: reify-eval-solve's kinds are registered through it (#11840)
+    // G-allow: the host's interface; its production caller is the session layer (#10551), and this crate's trial-walk tests build their hosts with it until then
     pub fn with_registration(registration: Registration) -> Self {
         Self {
             on_core: OnCore::with_registration(registration),
@@ -143,21 +141,10 @@ impl Host {
 
     /// A host in the debug mode `debugging` sets, whose core also evaluates
     /// the kinds, and holds the resources, of `registration`.
-    // G-allow: the corpus runner builds its hosts with reify-eval-solve's kinds (#11840), each in the debug mode
+    // G-allow: the corpus runner builds its hosts with reify-eval-solve's kinds, each in the debug mode
     pub fn debugging_with(registration: Registration) -> Self {
         Self {
             on_core: OnCore::debugging_with(registration),
-        }
-    }
-
-    /// A host in the debug mode `debugging` sets, whose core also evaluates
-    /// the test solver of decision D8, which a table of member kinds filled
-    /// `with_test_solver` names.
-    // G-allow: the corpus runner loads its entries on it (decision D8), each in the debug mode
-    #[cfg(any(test, feature = "test-solver"))]
-    pub fn debugging_with_test_solver() -> Self {
-        Self {
-            on_core: OnCore::debugging_with_test_solver(),
         }
     }
 
@@ -187,7 +174,7 @@ impl Host {
     /// # Panics
     ///
     /// If a key of `inputs` is one the program sets, naming it.
-    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs, and the corpus runner loads them
     pub fn load_with_inputs(
         &mut self,
         definitions: &DefinitionList,
@@ -202,28 +189,6 @@ impl Host {
             roots,
             settings,
             inputs.inputs.clone(),
-        )
-    }
-
-    /// The program `load` loads, with `candidates` for the test solver
-    /// to try.
-    // G-allow: the corpus runner loads its entries with their candidates (decision D8)
-    #[cfg(any(test, feature = "test-solver"))]
-    pub fn load_solving(
-        &mut self,
-        definitions: &DefinitionList,
-        member_kinds: &MemberKinds,
-        roots: &[DefinitionName],
-        settings: &Settings,
-        candidates: &TestCandidates,
-    ) -> Loaded {
-        let (key, input) = candidates.input();
-        self.load_with_inputs(
-            definitions,
-            member_kinds,
-            roots,
-            settings,
-            &SnapshotInputs::new().with(key, input),
         )
     }
 
@@ -368,6 +333,48 @@ impl Host {
             Read::Absent => MeasureAnswer::NoVerdict,
             Read::PresenceUndetermined(class) => MeasureAnswer::PresenceUndetermined(class),
             Read::Failed => MeasureAnswer::Failed(self.failure_at(loaded, at)),
+        })
+    }
+
+    /// The solve of the group holding the unknown at `unknown` of the
+    /// program `loaded`, read through its instance's planning node (leaf ζ
+    /// #11842): no typed step names a group's solve (PRD 5.4), so it is
+    /// found as the planning node lays it out
+    /// ([`planning_layout::solve_step`]). Where the planning node is no
+    /// planning, its answer: the failure it is; absent where no group holds
+    /// the unknown, or `unknown`'s last step names none.
+    // G-allow: the corpus runner reads a part's ranks with it (PRD solve-on-the-core 12.1), as reify-eval-solve's tests do
+    pub fn solve(
+        &mut self,
+        loaded: &Loaded,
+        unknown: &InstancePath,
+    ) -> Result<HostAnswer, DemandError> {
+        demand::core_path(unknown)?;
+        let Some((last, above)) = unknown.steps().split_last() else {
+            return Ok(HostAnswer::Absent);
+        };
+        let Some(step) = planning_layout::unknown_step(last) else {
+            return Ok(HostAnswer::Absent);
+        };
+        let instance = InstancePath::from_steps(unknown.root().clone(), above.to_vec())
+            .unwrap_or_else(|error| unreachable!("a prefix of {unknown} is a path: {error:?}"));
+        let solves = demand::core_path(&instance)?.child(step_map::solves());
+        let snapshot = &loaded.snapshot;
+        let Read::Value(planning) = self.on_core.read_at::<Planning>(snapshot, solves.clone())
+        else {
+            return Ok(self.on_core.answer(snapshot, solves));
+        };
+        let group = planning.groups.iter().find(|group| {
+            group
+                .unknowns
+                .iter()
+                .any(|listed| planning_layout::decision_step(listed) == step)
+        });
+        Ok(match group {
+            Some(group) => self
+                .on_core
+                .answer(snapshot, solves.child(planning_layout::solve_step(group))),
+            None => HostAnswer::Absent,
         })
     }
 
@@ -559,7 +566,7 @@ mod tests {
     }
 
     /// A kind at `solves` that declares a child bound to the probe's
-    /// snapshot input, as the test solver declares its candidates' node,
+    /// snapshot input, as a solve may declare a node of what it is given,
     /// and answers the child's value.
     struct InputSolveKind;
 
@@ -664,5 +671,29 @@ mod tests {
         let _ = SnapshotInputs::new()
             .with(probe_key(), probe(1))
             .with(probe_key(), probe(2));
+    }
+
+    /// The solve of an unknown is read through its instance's planning node
+    /// (leaf ζ #11842); where that node fails, the solve is answered with
+    /// its failure: loaded with no kind at `solves`, `Asm`'s planning node
+    /// has none, and neither has the solve of `Asm.x`. The solve crate's
+    /// tests read a solve the planning node finds.
+    #[test]
+    fn the_solve_of_an_unknown_whose_planning_node_fails_is_answered_with_that_failure() {
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(ONE_UNKNOWN),
+            &MemberKinds::built(),
+            &[in_entry("Asm")],
+            &Settings::default(),
+        );
+        let planning = answer(&mut host, &loaded, "Asm/solves");
+        assert!(matches!(planning, HostAnswer::Failed(_)), "{planning:?}");
+        assert_eq!(
+            host.solve(&loaded, &path("Asm.x"))
+                .expect("an unknown's path can be asked"),
+            planning
+        );
+        assert!(host.take_reports().is_empty());
     }
 }

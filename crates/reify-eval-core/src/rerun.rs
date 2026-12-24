@@ -118,13 +118,15 @@ impl Transcript {
 }
 
 /// A finished run, which the debug mode may re-run: its node, its kind,
-/// the key it was filed at, what it returned, what it stands by, and last
-/// time's outcome where it was handed it.
+/// the key it was filed at, what it returned, the content its kind hashes
+/// that by (`Content::leaf_of`), what it stands by, and last time's
+/// outcome where it was handed it.
 pub(crate) struct First<'a> {
     pub node: NodeKey,
     pub kind: KindId,
     pub key: Hash128,
     pub outcome: &'a Outcome<Erased>,
+    pub leaf: Option<Hash128>,
     pub claim: Claim,
     pub given: Option<&'a Outcome<Erased>>,
 }
@@ -244,7 +246,7 @@ impl Reruns {
         let check = match applies {
             Applies::Claim => Check::Claim {
                 key: first.key,
-                content: Content::of_deterministic(first.outcome, kind, first.key),
+                content: Content::of_deterministic(first.outcome, first.leaf, first.key),
             },
             Applies::ReturnedAgain(again) => Check::ReturnedAgain {
                 again: Arc::clone(again),
@@ -514,7 +516,9 @@ impl Rerun {
         Replayed::Ended(self.check.other_request(self.made))
     }
 
-    /// What the re-run's end shows of its first run.
+    /// What the re-run's end shows of its first run. A claim's re-run whose
+    /// value its kind's `content` panics on ended outside the inputs, as
+    /// one whose body panics does (contract 5.6, 9; esc-12076-3).
     fn ended(&mut self, produced: Produced<Erased>, kind: &dyn ErasedKind) -> Judged {
         let claimed = match produced.claimed() {
             Ok(claimed) => claimed,
@@ -528,21 +532,10 @@ impl Rerun {
             Check::ReturnedAgain { again } => {
                 let (cold, _) = claimed;
                 let read = ReadAnswers::new(plain_reads(&self.exchanges));
-                let said = catch_unwind(AssertUnwindSafe(|| {
-                    kind.within_tolerance(&**again, &cold, &read)
-                }));
-                match said {
-                    Ok(Some(true)) => Judged::held(),
-                    Ok(Some(false)) => Judged::failed(ClaimFailure::BeyondTolerance),
-                    Ok(None) => Judged::in_part(),
-                    Err(payload) => {
-                        // A kind that panics when asked cannot say (contract
-                        // Part C, esc-11889-4, choice (c)). Its payload is
-                        // dropped as `discard` drops a re-run, so that a
-                        // panic while dropping it cannot escape the core.
-                        let _ = catch_unwind(AssertUnwindSafe(move || drop(payload)));
-                        Judged::in_part()
-                    }
+                match kind.within_tolerance(&**again, &cold, &read) {
+                    Some(true) => Judged::held(),
+                    Some(false) => Judged::failed(ClaimFailure::BeyondTolerance),
+                    None => Judged::in_part(),
                 }
             }
         }
@@ -590,11 +583,12 @@ fn ended_by_claim(
     if claim == Claim::NotDeterministic {
         return Judged::failed(ClaimFailure::OtherClaim);
     }
-    let rerun = Content::of_deterministic(&outcome, kind, key);
-    let requests_alone = matches!(
-        &outcome,
-        Outcome::Value(value) if kind.content(&**value).is_none()
-    );
+    let leaf = match Content::leaf_of(&outcome, kind) {
+        Ok(leaf) => leaf,
+        Err(panicked) => return Judged::failed(ClaimFailure::EndedOutside(panicked.into())),
+    };
+    let rerun = Content::of_deterministic(&outcome, leaf, key);
+    let requests_alone = matches!(&outcome, Outcome::Value(_)) && leaf.is_none();
     Judged {
         failure: (rerun != *content).then_some(ClaimFailure::OtherContent),
         in_part: requests_alone,

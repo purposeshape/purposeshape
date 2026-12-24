@@ -5,7 +5,6 @@
 
 use crate::content::Content;
 use crate::dependence::Dependence;
-use crate::failure::Failure;
 use crate::index::{Entry, Index, Indexes, NodeKey, StateId};
 use crate::input::InputKey;
 use crate::kinds::Kinds;
@@ -272,8 +271,8 @@ pub(crate) fn declared_by_independent_run(
 /// lookup produced it. An answer that the trials took, computed or found
 /// under them, makes the opener's result not deterministic (contract
 /// 5.6) where it is not claimed deterministic, or where the run that
-/// produced it asked for last time, given something or not (as ruled,
-/// esc-10573-3, R2); one above the opener, as in its own state, is read
+/// produced it asked for last time, given something or not (contract
+/// 5.6, second bullet); one above the opener, as in its own state, is read
 /// outside its views and does not.
 pub(crate) fn answered(
     key: NodeKey,
@@ -284,10 +283,8 @@ pub(crate) fn answered(
     records: &mut impl Records,
 ) {
     let about_paths = matches!(
-        entry.outcome,
-        Outcome::Failure(
-            Failure::TooDeep { .. } | Failure::TooManyChildren { .. } | Failure::Cycle
-        )
+        &entry.outcome,
+        Outcome::Failure(failure) if failure.is_given_in_index_only()
     );
     if let Some(recording) = of(key.state, indexes, records) {
         let index = indexes.of(key.state);

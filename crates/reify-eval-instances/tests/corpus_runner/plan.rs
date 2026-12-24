@@ -1,6 +1,6 @@
-//! The plans that share the corpus (docs/prds/instances-on-the-core.md and
-//! docs/prds/solve-on-the-core.md), each of which owns some of its words
-//! and disputes.
+//! The plans that share the corpus (docs/prds/instances-on-the-core.md,
+//! docs/prds/solve-on-the-core.md and docs/prds/geometry-on-the-core.md),
+//! each of which owns some of its words and disputes.
 
 use std::fmt;
 
@@ -13,15 +13,17 @@ use serde::Deserialize;
 pub enum Plan {
     Instance,
     Solve,
+    Geometry,
 }
 
 impl Plan {
-    pub const ALL: &'static [Plan] = &[Plan::Instance, Plan::Solve];
+    pub const ALL: &'static [Plan] = &[Plan::Instance, Plan::Solve, Plan::Geometry];
 
     pub fn name(self) -> &'static str {
         match self {
             Plan::Instance => "instances-on-the-core",
             Plan::Solve => "solve-on-the-core",
+            Plan::Geometry => "geometry-on-the-core",
         }
     }
 }
@@ -65,4 +67,13 @@ fn each_plan_round_trips_through_its_name_and_an_unknown_name_is_refused_naming_
                 .all(|plan| refusal.contains(&format!("`{plan}`"))),
         "an unknown plan is refused naming it and every plan sharing the corpus, got: {refusal}"
     );
+}
+
+#[test]
+fn the_geometry_plan_is_named_by_its_prd_stem_and_shares_the_corpus() {
+    assert_eq!(
+        Plan::try_from("geometry-on-the-core".to_string()),
+        Ok(Plan::Geometry)
+    );
+    assert!(Plan::ALL.contains(&Plan::Geometry));
 }

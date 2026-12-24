@@ -7,7 +7,7 @@ use std::path::Path;
 
 use reify_ir::{Value, decode_direction, frame_basis};
 use reify_test_support::{
-    assert_no_eval_errors, cell_value, compile_source_named, errors_only, make_engine,
+    assert_no_eval_errors, cell_value, bootstrap_compile_source_named, errors_only, bootstrap_make_engine,
     workspace_root::workspace_root,
 };
 
@@ -28,10 +28,10 @@ fn evaluate(fixture: &str) -> reify_eval::EvalResult {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .expect("fixture paths end in a UTF-8 <name>.ri");
-    let compiled = compile_source_named(&source, stem);
+    let compiled = bootstrap_compile_source_named(&source, stem);
     let errors = errors_only(&compiled);
     assert!(errors.is_empty(), "{fixture} must compile: {errors:?}");
-    let result = make_engine().eval(&compiled);
+    let result = bootstrap_make_engine().eval(&compiled);
     assert_no_eval_errors(&result);
     result
 }

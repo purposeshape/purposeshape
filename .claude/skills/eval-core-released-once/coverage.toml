@@ -48,15 +48,21 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
 `waiting_on` (a note or a partial reaches only the run that waits on its
-section), `trim`, `prune`, `end` and `drop_work_not_awaited` as far as they
-let a holder go, `take_events`, `into_store`, `selected_store`; that
-`resources` is the last field of `Executor`, so every other holder is dropped
-before the resources are stopped'''
+section), `trim`, `prune`, `end`, `drop_unawaited_work` and `drop_loose_work`
+(since #11524, in place of `drop_work_not_awaited`; which nodes they withdraw
+is decided by `Waits::is_demanded`, in `waits.rs` and `waits/demanded.rs`) as
+far as they let a holder go, and, since Leo's ruling of 2026-12-20 on
+esc-11524-8, `hand_in` (F), `settled` (S) and `state_fingerprint`'s
+description of `loose` (C), which only add a node key to `loose`, take one out
+or read it, and let no holder go; `take_events`, `into_store`,
+`selected_store`;
+that `resources` is the last field of `Executor`, so every other holder is
+dropped before the resources are stopped'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
@@ -67,7 +73,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
-blob = '1cc5f7aef70298ce4670a79ca9f453b0c59804f6'
+blob = '445c0a90921035c4320ad5d6a772f602cc944893'
 what = '''
 `Reruns::deliver`, as far as a re-run of either check (a claim's, or a result
 returned again) is given no other run's product'''
@@ -83,7 +89,7 @@ an absent result while an entry of an open index was answered from its key,
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
 what = '''
 `Store::remove_results`, `selected`, `clear`'''
 
@@ -96,15 +102,33 @@ request until its index is pruned)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
-blob = 'bc30c86e20590049e5855af17aa7076f26772504'
+blob = '7a2dcd86e37591a1d95cdacc3b4e4b5e780a6b16'
 what = '''
 `Intermediates::forget`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
+blob = '1b48ca54c3b50627a2acc3ce2a06f7eea1b1f1e0'
 what = '''
-that `Request` has no `Drop`'''
+that `Request` has no `Drop`, and that the mutators of `Requests`, which since
+#11524 put the roots of demand on and off in `Waits` (`Mark::Wanted`) and hand
+back what that loosened, let no holder go themselves'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits.rs'
+blob = '83b0c0a0aeaee670a67bc9e37638f6d348d93802'
+what = '''
+since #11524: `Waits::is_demanded`, which decides which nodes
+`drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
+as they let a holder go'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = '8816e5fed5989e96c8616576e9559fd480fdcaf3'
+what = '''
+since #11524: `Waits::is_demanded`, which decides which nodes
+`drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
+as they let a holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/past_core.rs'
@@ -125,7 +149,7 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = 'b3315a27cc9fff20799929339b28d2cfec2efafb'
+blob = '04b0286fbe9d6bf2919c47276370a040613df712'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),
@@ -171,14 +195,18 @@ and drops the core'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/released.rs'
-blob = 'ff04950e33c24433f2b708335849b5f56f46572f'
+blob = '0a8c14462d914ea5603bb6e335e22e16686c6c4f'
 what = '''
 the rules of T10 judged inside the random-sequence test, on the session's
-world after every host event and at the end'''
+world after every host event and at the end, over the session core's
+resources and, since #11251, those of the accepted-trial check's fresh
+cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '6744bbdc2bdb2195a6096195afa7c0ef801cea09'
+blob = '5131ec126fbc33dfe9de270f1162705d4707b054'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
-judges the rules of T10 after each host event, and its closing sequence'''
+judges the rules of T10 after each host event, and its closing sequence;
+since #11251 `accepted_trial_census`, which builds a fresh core in the
+session's world and drops it before the session goes on'''

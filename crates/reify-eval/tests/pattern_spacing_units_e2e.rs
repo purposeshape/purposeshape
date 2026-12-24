@@ -28,21 +28,21 @@
 use reify_core::Severity;
 use reify_ir::GeometryOp;
 use reify_test_support::{
-    build_against_mock_kernel, compile_expecting_only_arg_type_mismatch, parse_and_compile,
+    build_against_mock_kernel, bootstrap_compile_expecting_only_arg_type_mismatch, bootstrap_parse_and_compile,
 };
 
 /// Compile a source whose pattern spacing is deliberately BARE.
 ///
 /// Task 5652 added a compile-LAYER `ArgTypeMismatch` Error for bare pattern
-/// spacing, so these sources no longer compile clean and `parse_and_compile`
+/// spacing, so these sources no longer compile clean and `bootstrap_parse_and_compile`
 /// (which hard-asserts zero Error diagnostics) would panic before eval ever
 /// runs. Delegates to the shared
-/// `reify_test_support::compile_expecting_only_arg_type_mismatch`, whose
-/// lenient `compile_source` keeps this file testing what it exists to test:
+/// `reify_test_support::bootstrap_compile_expecting_only_arg_type_mismatch`, whose
+/// lenient `bootstrap_compile_source` keeps this file testing what it exists to test:
 /// task 5214's EVAL-layer gate.
 ///
 /// That shared helper's two assertions are what make the switch a TIGHTENING
-/// rather than a loosening — they keep BOTH halves of what `parse_and_compile`
+/// rather than a loosening — they keep BOTH halves of what `bootstrap_parse_and_compile`
 /// used to give for free:
 ///
 /// 1. The expected compile-layer `ArgTypeMismatch` really is emitted, so this
@@ -59,7 +59,7 @@ use reify_test_support::{
 /// is still emitted and must still be DROPPED at eval.
 #[track_caller]
 fn compile_bare_spacing(source: &str) -> reify_compiler::CompiledModule {
-    compile_expecting_only_arg_type_mismatch(source, "pattern spacing")
+    bootstrap_compile_expecting_only_arg_type_mismatch(source, "pattern spacing")
 }
 
 /// BARE `20` spacings on `linear_pattern_2d` → the op is dropped: at least one
@@ -154,11 +154,11 @@ fn linear_pattern_1d_bare_spacing_drops_op_dimensioned_builds() {
          20 SI-metre spacing; emitted LinearPattern ops: {bare_ops}"
     );
 
-    // The dimensioned control keeps the STRICT `parse_and_compile`: it must
+    // The dimensioned control keeps the STRICT `bootstrap_parse_and_compile`: it must
     // still compile with zero Error diagnostics, which is what proves the new
     // compile-layer slot does not fire on valid code.
     let (dim_errors, dim_ops) = build_and_count(
-        parse_and_compile(
+        bootstrap_parse_and_compile(
             r#"
         structure def DimSpacingRow {
             let row = linear_pattern(box(10mm, 10mm, 10mm), dir(1, 0, 0), 3, 20mm)
@@ -195,7 +195,7 @@ fn linear_pattern_2d_dimensioned_spacing_builds_op() {
         }
     "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
     let error_diags: Vec<_> = diagnostics
@@ -255,10 +255,10 @@ fn unresolved_spacing_diagnostic_names_the_dsl_builtin_not_the_variant_nickname(
         }
     "#;
 
-    // STRICT `parse_and_compile`: an unbound param is legal `.ri`, so this
+    // STRICT `bootstrap_parse_and_compile`: an unbound param is legal `.ri`, so this
     // fixture must compile with zero Error diagnostics. That is what keeps the
     // assertions below from passing because compilation broke.
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
@@ -374,14 +374,14 @@ struct IsoBuild {
 
 /// Build `source` against a mock kernel and collect the three.
 ///
-/// STRICT `parse_and_compile` (which hard-asserts zero compile Error
+/// STRICT `bootstrap_parse_and_compile` (which hard-asserts zero compile Error
 /// diagnostics) is what keeps the rejection cases below from passing
 /// vacuously: `isosurface` has no `builtin_arg_slots` row, so every source
 /// here — bare `iso` included — must compile clean, and a dropped op can then
 /// only mean the EVAL gate dropped it, never that lowering broke.
 #[track_caller]
 fn build_isosurface(source: &str) -> IsoBuild {
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     let (diagnostics, ops) = build_against_mock_kernel(compiled);
 

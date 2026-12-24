@@ -128,10 +128,7 @@ pub(crate) fn match_representation_within_shape(
     // Both variants carry the same args vector and are matched identically
     // by this gate; only the name field location differs.
     let (function_name, args) = match &expr.kind {
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => (function_name.as_str(), args),
+        CompiledExprKind::UserFunctionCall { callee, args } => (callee.name(), args),
         CompiledExprKind::FunctionCall { function, args } => (function.name.as_str(), args),
         _ => return None,
     };
@@ -921,7 +918,7 @@ pub fn extract_output_export_spec(instance: &Value) -> Option<OutputExportSpec> 
 //
 // The C-BOUND bound pre-pass: tightest declared `RepresentationWithin` bound
 // per SUBJECT structure name. Fixtures are real compiled IR via
-// `reify_test_support::parse_and_compile`; the assertions cover the key
+// `reify_test_support::bootstrap_parse_and_compile`; the assertions cover the key
 // (subject struct, not declaring template), the min-fold, the member-access
 // subject shape, the silent-skip posture, the stdlib-resolved IR variant, and
 // — load-bearing — that `bounds.is_empty()` is exactly F's scoping predicate.
@@ -963,8 +960,8 @@ mod tests {
             },
             Type::Scalar { dimension },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1083,8 +1080,8 @@ mod tests {
         let (id_i, data_i) = constraint_node_with(
             "STEPOutput",
             7,
-            CompiledExpr::user_function_call(
-                "RepresentationWithin".to_string(),
+            reify_test_support::builders::user_fn_call(
+                "RepresentationWithin",
                 vec![CompiledExpr::value_ref(
                     ValueCellId::new("subject", "self"),
                     Type::StructureRef("Structure".to_string()),
@@ -1101,8 +1098,8 @@ mod tests {
         let (id_j, data_j) = constraint_node_with(
             "STEPOutput",
             8,
-            CompiledExpr::user_function_call(
-                "RepresentationWithin".to_string(),
+            reify_test_support::builders::user_fn_call(
+                "RepresentationWithin",
                 vec![
                     CompiledExpr::value_ref(
                         ValueCellId::new("subject", "self"),
@@ -1267,8 +1264,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         )
@@ -1320,8 +1317,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationBetween".to_string(), // wrong name
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationBetween", // wrong name
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1339,8 +1336,8 @@ mod tests {
             ValueCellId::new("subject", "self"),
             Type::StructureRef("Curved".to_string()),
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg], // arity 1 — wrong
             Type::Bool,
         );
@@ -1365,8 +1362,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![literal_arg, tol_arg],
             Type::Bool,
         );
@@ -1394,8 +1391,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1422,8 +1419,8 @@ mod tests {
                 dimension: DimensionVector::DIMENSIONLESS,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1450,8 +1447,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1478,8 +1475,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1506,8 +1503,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1552,8 +1549,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1595,8 +1592,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         )
@@ -1919,8 +1916,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![arg0, tol_arg],
             Type::Bool,
         )
@@ -1958,8 +1955,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![arg0, tol_arg],
             Type::Bool,
         )
@@ -2479,7 +2476,7 @@ mod tests {
     /// bound-carrying fixture on main declares the constraint at template level.
     #[test]
     fn module_declares_representation_within_detects_direct_template_constraint() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -2508,7 +2505,7 @@ structure Checker {
     /// unguarded bounds would still silently ship the guarded case.
     #[test]
     fn module_declares_representation_within_detects_guarded_true_branch() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -2534,7 +2531,7 @@ structure GuardedTrue {
     /// detected — the `else_constraints` half of the same chained walk.
     #[test]
     fn module_declares_representation_within_detects_guarded_else_branch() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -2566,7 +2563,7 @@ structure GuardedElse {
     /// detector that over-fires here would refuse every export in the repo.
     #[test]
     fn module_declares_representation_within_rejects_plain_module() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure Plain {
     param x : Real = 1.0
@@ -2609,7 +2606,7 @@ structure Plain {
     /// turns this diagnostic into a non-zero exit (PRD INV-SF-2).
     #[test]
     fn unenforced_representation_bound_diagnostic_returns_error_for_direct_bound() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -2665,7 +2662,7 @@ structure Checker {
     /// refuse every export in the repo.
     #[test]
     fn unenforced_representation_bound_diagnostic_returns_none_for_plain_module() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure Plain {
     param x : Real = 1.0
@@ -2688,7 +2685,7 @@ structure Plain {
     /// static reading is conservative in both branches.
     #[test]
     fn unenforced_representation_bound_diagnostic_detects_guarded_else_branch() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -2725,7 +2722,7 @@ structure GuardedElse {
     /// real rather than a second traversal that happens to agree today.
     #[test]
     fn unenforced_representation_bound_diagnostic_reports_the_tightest_bound_per_subject() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure MyGeom {
     param x : Real = 1.0
@@ -2769,7 +2766,7 @@ structure TightSecond {
     #[test]
     fn unenforced_representation_bound_diagnostic_names_every_bounded_subject_in_deterministic_order()
     {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure Alpha {
     param x : Real = 1.0
@@ -2841,7 +2838,7 @@ structure AlphaChecker {
     /// cause rather than something else in the module.
     #[test]
     fn unenforced_representation_bound_diagnostic_refuses_a_bound_declared_in_a_test_template() {
-        let compiled = reify_test_support::parse_and_compile_with_stdlib(
+        let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure def D {
     param width : Length = 10mm
@@ -2887,7 +2884,7 @@ structure def D {
 
         // Two-sided: the SAME module with the `@test` template deleted is not
         // refused, so the `@test` declaration is what caused the refusal above.
-        let without = reify_test_support::parse_and_compile_with_stdlib(
+        let without = reify_test_support::bootstrap_parse_and_compile_with_stdlib(
             r#"
 structure def D {
     param width : Length = 10mm

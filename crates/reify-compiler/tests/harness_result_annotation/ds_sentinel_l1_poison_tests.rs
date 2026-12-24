@@ -21,16 +21,16 @@
 //! The parse-unreachable Tier-2 field arms + pub(crate)-only assoc-fn sites are
 //! tested by direct producer construction inside the crate (functions.rs /
 //! traits.rs `#[cfg(test)] mod tests`); this file covers only the
-//! surface-reachable unknown-NAME fixtures via `compile_source`.
+//! surface-reachable unknown-NAME fixtures via `bootstrap_compile_source`.
 
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// functions.rs compile_function return-type position (site :202): an unresolved
 /// return-type NAME `Bogus` must make the compiled function's `return_type`
 /// poison (`Type::Error`), not a silent dimensionless `Real`.
 #[test]
 fn fn_return_unresolved_name_resolves_to_error() {
-    let module = compile_source("module m\nfn f() -> Bogus { 0 }");
+    let module = bootstrap_compile_source("module m\nfn f() -> Bogus { 0 }");
     let func = module
         .functions
         .iter()
@@ -48,7 +48,7 @@ fn fn_return_unresolved_name_resolves_to_error() {
 /// not a silent dimensionless `Real`.
 #[test]
 fn fn_param_unresolved_name_resolves_to_error() {
-    let module = compile_source("module m\nfn g(x : Bogus) -> Real { 0.0 }");
+    let module = bootstrap_compile_source("module m\nfn g(x : Bogus) -> Real { 0.0 }");
     let func = module
         .functions
         .iter()
@@ -72,7 +72,7 @@ fn fn_param_unresolved_name_resolves_to_error() {
 #[test]
 fn trait_member_unresolved_name_resolves_to_error() {
     use reify_compiler::RequirementKind;
-    let module = compile_source("module m\ntrait T { param x : Bogus }");
+    let module = bootstrap_compile_source("module m\ntrait T { param x : Bogus }");
     let t = module
         .trait_defs
         .iter()
@@ -110,7 +110,7 @@ fn unresolved_fn_return_use_does_not_cascade() {
     use reify_core::Type;
     use reify_test_support::{assert_no_type_cascade, collect_errors, get_let_expr_in};
 
-    let module = compile_source("fn f() -> Bogus { 0 }\nstructure S { let broken = f() + 5mm }");
+    let module = bootstrap_compile_source("fn f() -> Bogus { 0 }\nstructure S { let broken = f() + 5mm }");
 
     // (a) The consumer BinOp short-circuits to Type::Error once the poisoned call
     // result flows in — direct proof the poison propagated rather than leaking a
@@ -163,7 +163,7 @@ fn unresolved_fn_return_use_does_not_cascade() {
 fn field_arrow_codomain_resolves_to_error_no_cascade() {
     use reify_test_support::{assert_no_type_cascade, collect_errors};
 
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "field def f : Point3 -> (Real) -> Real { source = analytical { |p| 1.0m } }",
     );
     let field = &module.fields[0];
@@ -202,7 +202,7 @@ fn field_arrow_codomain_resolves_to_error_no_cascade() {
 fn field_arrow_domain_resolves_to_error() {
     use reify_test_support::{assert_no_type_cascade, collect_errors};
 
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "field def g : (Real) -> Real -> Length { source = analytical { |p| 1.0m } }",
     );
     let field = &module.fields[0];

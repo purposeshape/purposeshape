@@ -23,7 +23,7 @@ use reify_stdlib::loop_closure_solver::{
     solve_loop_closure_with_diagnostics,
 };
 use reify_stdlib::loop_closure_value::JointValue;
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Six free prismatic-x joints (chain_b) plus a single prismatic-x
 /// reference (chain_a) — all on the same +X axis with range 0..1000mm.
@@ -52,7 +52,7 @@ fn get_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 #[test]
 fn kinematic_diagnostics_e2e_reports_singularity_for_rank_one_six_dof_chain() {
     // Compile + eval the joint Maps.
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors = collect_errors(&result.diagnostics);

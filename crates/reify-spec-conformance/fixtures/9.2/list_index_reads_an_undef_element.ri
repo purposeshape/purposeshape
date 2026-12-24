@@ -1,0 +1,17 @@
+//@ anchors: sc-ed61c2
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.6: `list[i]` at a valid index of a determined list is the element
+// value, which may be undef.
+
+module list_index_reads_an_undef_element
+
+structure def IndexOfUndefElement {
+    param a : Length
+    let xs : List<Length> = [a, 2mm]
+    let r : Bool = xs[0] == 2mm
+}

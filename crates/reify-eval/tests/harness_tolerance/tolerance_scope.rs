@@ -12,7 +12,7 @@ use reify_test_support::builders::{
     CompiledModuleBuilder, CompiledPurposeBuilder, TopologyTemplateBuilder,
 };
 use reify_test_support::{
-    make_engine, manufacturing_purpose_with_inner_name, my_design_template_with_subs,
+    bootstrap_make_engine, manufacturing_purpose_with_inner_name, my_design_template_with_subs,
 };
 
 /// Build a minimal CompiledModule with templates `MyDesign` (sub `head: Head`)
@@ -62,8 +62,8 @@ fn rep_within(param_name: &str, inner_kind: &str, tol: f64) -> CompiledExpr {
             dimension: DimensionVector::LENGTH,
         },
     );
-    CompiledExpr::user_function_call(
-        "RepresentationWithin".to_string(),
+    reify_test_support::builders::user_fn_call(
+        "RepresentationWithin",
         vec![subject_arg, tol_arg],
         Type::Bool,
     )
@@ -122,7 +122,7 @@ fn build_module_with_two_param_purpose(
 fn engine_active_tolerance_for_returns_some_after_activate_purpose_with_representation_within() {
     let module = build_module_with_manufacturing_purpose("manufacturing", 1e-6);
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     // Activate the purpose against the top-level entity ref ("MyDesign"),
@@ -153,7 +153,7 @@ fn engine_active_tolerance_for_returns_some_after_activate_purpose_with_represen
 fn engine_active_tolerance_for_drops_after_deactivate_purpose() {
     let module = build_module_with_manufacturing_purpose("manufacturing", 1e-6);
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     // Activate, then verify the tolerance is set (precondition — if this
@@ -244,7 +244,7 @@ fn engine_active_tolerance_for_takes_minimum_across_overlapping_purposes() {
     // `MyDesign.tail` retains the looser 50e-6 contributed by `loose`.
     let module = build_module_with_overlapping_purposes("loose", 50e-6, "tight", 1e-6);
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     engine.activate_purpose("loose", "MyDesign");
@@ -317,7 +317,7 @@ fn engine_active_tolerance_for_takes_minimum_across_overlapping_purposes() {
 fn multi_param_purpose_contributes_per_param_tolerance_scope() {
     let module = build_module_with_two_param_purpose("fits", 1e-6, 5e-6);
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     engine
@@ -368,7 +368,7 @@ fn multi_param_purpose_contributes_per_param_tolerance_scope() {
 fn multi_param_purpose_survives_eval_round_trip() {
     let module = build_module_with_two_param_purpose("fits", 1e-6, 5e-6);
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     engine

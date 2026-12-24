@@ -50,7 +50,10 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # test-scoped -- the wider store-validity walk} + reify-eval-core
 # {eval_core::snapshot_function_wider, test-scoped -- the wider
 # snapshot-function walk} + reify-eval-core {eval_core::trial_truth_wider,
-# test-scoped -- the wider trial-truth walks}.
+# test-scoped -- the wider trial-truth walks} + reify-eval-instances
+# {counts_pass::wider, test-scoped -- the wider walk of the counts pass} +
+# reify-spec-conformance {heavy_tier, whole-binary -- task 6909, the
+# conformance suite's kernel and geometry tiers}.
 # Positive expression only — scripts/reify_verify/render.py derives the
 # negated view `not ($REIFY_HEAVY_NEXTEST_FILTER)`, so this is the one place
 # membership can ever change.
@@ -129,4 +132,24 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # runs them. They sit in the top-level module
 # crates/reify-eval-core/tests/eval_core/trial_truth_wider.rs, so a one-step
 # stem names them, as the 9th's and 10th's do.
-export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/))'
+#
+# The 12th atom is the wider walk of the check of the compiler pass that says
+# which constraints an unknown can affect
+# (.claude/skills/counts-pass-against-trials/SKILL.md): every family of
+# designs over more values for each unknown. Its tests are #[ignore]d, so only
+# this lane's `--run-ignored all` release pass runs them. They sit in the
+# top-level module crates/reify-eval-instances/tests/counts_pass/wider.rs of
+# the directory binary counts_pass, so a one-step stem names them.
+#
+# The 13th atom (task 6909) is the spec-conformance suite's heavy tiers
+# (docs/prds/v0_6/spec-conformance-suite.md): crates/reify-spec-conformance/
+# tests/heavy_tier.rs runs every kernel- and geometry-tier fixture that
+# manifest.json selects. It is a WHOLE-binary atom with no test() clause,
+# because the binary holds the heavy tiers and nothing else; the suite's fast
+# tier lives in the separate real_corpus binary, which no atom names, so the
+# merge gate's negated pass still runs it. tests/infra/
+# test_spec_conformance_suite.py probes both halves. While no heavy runner
+# exists the binary is a cheap manifest query whose cases are UNPROVABLE with
+# a reason; it is the template each later conformance wave copies for its own
+# heavy atom.
+export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/)) | (package(reify-eval-instances) & binary(counts_pass) & test(/^wider::/)) | (package(reify-spec-conformance) & binary(heavy_tier))'

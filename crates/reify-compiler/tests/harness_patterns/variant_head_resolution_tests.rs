@@ -17,7 +17,7 @@ use reify_compiler::CompiledModule;
 use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only, get_value_cell_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_value_cell_in};
 
 /// The expression `Widget.<cell>` defaults to.
 fn widget_default<'a>(module: &'a CompiledModule, cell: &str) -> &'a CompiledExpr {
@@ -91,7 +91,7 @@ fn local_converged_variant_wins_over_prelude_convergence_status() {
          let r = Converged {{ x: 1mm }}\n    \
          let s : ConvergenceStatus = Converged {{ final_indicator: 0.5 }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -117,7 +117,7 @@ fn local_ok_variant_wins_over_prelude_result_under_local_annotation() {
          let r : Mine = Ok {{ value: 3mm }}\n    \
          let v = match r {{ Ok {{ value: v }} => v, Other => 0mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -136,7 +136,7 @@ fn local_ok_variant_wins_over_prelude_result_unannotated() {
          let r = Ok {{ value: 3mm }}\n    \
          let v = match r {{ Ok {{ value: v }} => v, Other => 0mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -153,7 +153,7 @@ fn prelude_variant_the_local_enum_does_not_declare_stays_reachable() {
     let source = format!(
         "{MINE_WITH_OK}\nstructure def Widget {{\n    let e = Err {{ error: \"bad\" }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -177,7 +177,7 @@ fn result_annotation_selects_prelude_ok_over_local_ok() {
         "{MINE_WITH_OK}\nstructure def Widget {{\n    \
          param r : Result<Length, String> = Ok {{ value: 3mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -196,7 +196,7 @@ fn param_annotation_selects_the_second_of_two_local_enums() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    param p : B = V {{ x: 1mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -212,7 +212,7 @@ fn let_annotation_selects_the_second_of_two_local_enums() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    let p : B = V {{ x: 1mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -229,7 +229,7 @@ fn list_element_annotation_selects_the_second_of_two_local_enums() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    let xs : List<B> = [V {{ x: 1mm }}]\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -248,7 +248,7 @@ fn unannotated_same_tier_collision_keeps_first_declared_enum() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    let p = V {{ x: 1mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert!(
@@ -300,7 +300,7 @@ fn let_annotation_naming_an_enum_without_the_variant_is_an_error() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT}\nstructure def Widget {{\n    let p : A = W {{ x: 1mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert_only_error_is_variant_not_in_annotated_enum(&module, "W", "A");
 }
@@ -312,7 +312,7 @@ fn param_annotation_naming_an_enum_without_the_variant_is_one_error() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT}\nstructure def Widget {{\n    param p : A = W {{ x: 1mm }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert_only_error_is_variant_not_in_annotated_enum(&module, "W", "A");
 }
@@ -324,7 +324,7 @@ fn list_element_annotation_naming_an_enum_without_the_variant_is_one_error() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT}\nstructure def Widget {{\n    let xs : List<A> = [W {{ x: 1mm }}]\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert_only_error_is_variant_not_in_annotated_enum(&module, "W", "A");
 }
@@ -336,7 +336,7 @@ fn local_annotation_rejects_a_prelude_only_variant() {
     let source = format!(
         "{MINE_WITH_OK}\nstructure def Widget {{\n    let r : Mine = Err {{ error: \"x\" }}\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert_only_error_is_variant_not_in_annotated_enum(&module, "Err", "Mine");
 }

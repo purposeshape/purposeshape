@@ -25,7 +25,7 @@
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// `rectangle(20mm, 20mm)` in m² — the swept section of every spine rung.
 const PROFILE_AREA_M2: f64 = 0.020 * 0.020;
@@ -81,7 +81,7 @@ fn rung(source: &str) -> Option<Rung> {
         return None;
     }
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors = messages(&compiled.diagnostics);
 
     let checker = reify_constraints::SimpleConstraintChecker;

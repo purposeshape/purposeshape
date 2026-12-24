@@ -129,7 +129,7 @@ std::unique_ptr<OcctShape> make_empty_compound_for_test() {
     // member the tessellation arm also iterates zero faces, so both arms return
     // 0.0 and the reported volume is the same either way.
     //
-    // MEASURED on OCCT 7.8.1 for the empty compound: Mass() == 0.0 bitwise,
+    // MEASURED on OCCT 7.8.1 (re-validated on 7.9.3 by #8269) for the empty compound: Mass() == 0.0 bitwise,
     // IsNull() == false, CentreOfMass == the origin, MatrixOfInertia all-zero,
     // and BRepMesh_IncrementalMesh completes with 0 faces (so mesh_based_volume
     // sums nothing and returns 0.0).

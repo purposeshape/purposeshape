@@ -11,14 +11,14 @@
 //! resolve `fallback` calls whose subject is `Result`-typed; no new resolver
 //! code is introduced.
 //!
-//! Tests use `reify_test_support::compile_source_with_stdlib` — NOT the bare
-//! `compile_source` — because the combinators live in a stdlib module and are
+//! Tests use `reify_test_support::bootstrap_compile_source_with_stdlib` — NOT the bare
+//! `bootstrap_compile_source` — because the combinators live in a stdlib module and are
 //! only prelude-callable via `compile_with_stdlib`. Mirrors
 //! `result_combinator_resolution_tests.rs` (task γ #4037) and
 //! `option_recovery_resolution_tests.rs`'s fallback cases (task α).
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, get_let_expr};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_let_expr};
 
 // ── (a) fallback over an Ok-subject Result literal resolves T ───────────────
 
@@ -37,7 +37,7 @@ structure S {
     let v = fallback(Ok { value: 5mm }, 0mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -74,7 +74,7 @@ structure S {
     let v = fallback(Err { error: "bad" }, 0mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -117,7 +117,7 @@ structure S {
     let v = fallback(r, "y")
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -171,7 +171,7 @@ structure S {
     let v = fallback(some(5mm), 0mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics

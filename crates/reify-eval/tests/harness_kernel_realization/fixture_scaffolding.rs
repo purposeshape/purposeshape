@@ -58,7 +58,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// Parses+compiles `source` against the stdlib, asserting it compiles cleanly.
 /// The compile core shared by every entry point below, so the assert-clean
@@ -67,8 +67,8 @@ use reify_test_support::{compile_source_with_stdlib, errors_only};
 ///
 /// `what` is the caller-facing label used in the failure message.
 ///
-/// Deliberately builds on the NON-asserting `compile_source_with_stdlib` rather
-/// than its `parse_and_compile_with_stdlib` sibling. The sibling already runs
+/// Deliberately builds on the NON-asserting `bootstrap_compile_source_with_stdlib` rather
+/// than its `bootstrap_parse_and_compile_with_stdlib` sibling. The sibling already runs
 /// this same emptiness check internally — the
 /// `assert!(errors.is_empty(), "compile errors: {:?}", errors)` in
 /// `reify-test-support/src/compile.rs` — and panics with an unlabelled
@@ -80,7 +80,7 @@ use reify_test_support::{compile_source_with_stdlib, errors_only};
 fn compile_source_fixture(source: &str, what: &str) -> reify_compiler::CompiledModule {
     // Validate fixture compilation unconditionally — a grammar/compile regression
     // should fail on every runner.
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "{what} should compile with no error-severity diagnostics, got:\n{:#?}",
