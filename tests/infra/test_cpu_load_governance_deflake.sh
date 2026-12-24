@@ -12,7 +12,7 @@
 #   A4  the drive emits the host-governance SKIP marker of all six live cycles.
 #   A5  the drive short-circuited at the seam: the SUT printed no `Results:` line.
 #   A6  GATES_ONLY without the REIFY_GOVTEST_TEST_MODE arming key is refused
-#       loudly, and the suite runs on to Cycle SELF.
+#       loudly, and the suite runs on to Cycle CLEANUP-CLONE.
 #   A7  each live cycle is headed `if [!] live_cycle_gate NAME; then`, and only
 #       live_cycle_gate calls host_supports_governance; fixtures prove it flags.
 #   A8  NON-VACUOUS: the stall guard TERMs a command gone quiet together with
@@ -296,7 +296,7 @@ _gates_only_refused_without_arming() {
     pid=$!
 
     until grep -q 'GATES_ONLY=1 IGNORED' "$_DISARM_OUT" 2>/dev/null \
-        && grep -q 'Cycle SELF' "$_DISARM_OUT" 2>/dev/null; do
+        && grep -q 'Cycle CLEANUP-CLONE' "$_DISARM_OUT" 2>/dev/null; do
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done
@@ -309,8 +309,8 @@ _gates_only_refused_without_arming() {
         head -n 20 "$_DISARM_OUT" 2>/dev/null || true
         return 1
     fi
-    if ! grep -q 'Cycle SELF' "$_DISARM_OUT" 2>/dev/null; then
-        echo "unarmed GATES_ONLY short-circuited anyway — the suite never reached Cycle SELF:"
+    if ! grep -q 'Cycle CLEANUP-CLONE' "$_DISARM_OUT" 2>/dev/null; then
+        echo "unarmed GATES_ONLY short-circuited anyway — the suite never reached Cycle CLEANUP-CLONE:"
         head -n 20 "$_DISARM_OUT" 2>/dev/null || true
         return 1
     fi
