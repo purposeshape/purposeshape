@@ -717,5 +717,100 @@ class Row1VerdictCli(unittest.TestCase):
         proc = run_verb(*[a if a != "--usage-after=6000000 3000000" else "--usage-after=4000000 3000000" for a in args])
         self.assertTrue(proc.stdout.startswith("FAIL "), proc.stdout)
 
+
+class UsageDelta(unittest.TestCase):
+    def test_cases(self):
+        self.assertEqual(cgi.usage_delta(100, 350), 250)
+        self.assertEqual(cgi.usage_delta(500, 100), 0)  # counter wrap clamps to 0
+        self.assertIsNone(cgi.usage_delta(None, 100))
+        self.assertIsNone(cgi.usage_delta(100, None))
+
+
+class DilutionCorridor(unittest.TestCase):
+    """The open corridor (fair share + tol, floor - tol) at W 300/100, tol 0.10:
+    (0.60, 0.65)."""
+
+    def test_inside_the_corridor(self):
+        self.assertIs(cgi.dilution_corridor(10367459, 5945387, 300, 100, 0.10), True)  # 0.6355
+
+    def test_at_or_above_the_floor_is_outside(self):
+        self.assertIs(cgi.dilution_corridor(11214247, 4615047, 300, 100, 0.10), False)  # 0.7084
+
+    def test_the_lower_edge_is_strict(self):
+        self.assertIs(cgi.dilution_corridor(8918081, 5945387, 300, 100, 0.10), True)
+        self.assertIs(cgi.dilution_corridor(8918080, 5945387, 300, 100, 0.10), False)
+
+    def test_an_empty_measurement_is_outside(self):
+        self.assertIs(cgi.dilution_corridor(0, 0, 300, 100, 0.10), False)
+
+
+class ShareAtRow4Weights(unittest.TestCase):
+    """Ports CONFINE-VACUITY-1/2: share_ge_proportional at ROW4-1's (300, 100, 0.10)."""
+
+    def test_equal_usage_is_rejected(self):
+        self.assertIs(cgi.share_ge_proportional(50, 50, 300, 100, 0.10), False)
+
+    def test_three_to_one_is_accepted(self):
+        self.assertIs(cgi.share_ge_proportional(75, 25, 300, 100, 0.10), True)
+
+
+def row4(merge_delta, task_delta, hot, task_before="0", merge_before="0"):
+    return cgi.row4_verdict(task_before, str(task_delta), merge_before, str(merge_delta), 300, 100, 0.10, hot)
+
+
+class Row4Verdict(unittest.TestCase):
+    def assertVerdict(self, verdict, outcome, reason=None):
+        self.assertIs(verdict.outcome, outcome, verdict.line())
+        if reason is not None:
+            self.assertIs(verdict.reason, reason, verdict.line())
+
+    def test_an_unreadable_side_skips_never_passes(self):
+        """Ports QUIET-VACUITY-6/7."""
+        for merge, task in (("unavailable", "5945387"), ("10367459", "unavailable")):
+            with self.subTest(merge=merge, task=task):
+                self.assertVerdict(row4(merge, task, True), cgi.Outcome.SKIP, cgi.Reason.READ_FAILED)
+        self.assertVerdict(
+            row4("10367459", "5945387", True, task_before="unavailable"), cgi.Outcome.SKIP, cgi.Reason.READ_FAILED
+        )
+
+    def test_both_deltas_zero_skips(self):
+        self.assertVerdict(row4(0, 0, True), cgi.Outcome.SKIP, cgi.Reason.ZERO_DELTAS)
+
+    def test_quiet_vacuity_replays(self):
+        """Ports QUIET-VACUITY-1/2/3."""
+        self.assertVerdict(row4(10367459, 5945387, True), cgi.Outcome.SKIP, cgi.Reason.DILUTION_CORRIDOR)
+        self.assertVerdict(row4(10367459, 5945387, False), cgi.Outcome.FAIL)
+        self.assertVerdict(row4(11214247, 4615047, True), cgi.Outcome.PASS)
+
+    def test_corridor_vacuity_replays_on_a_hot_box(self):
+        """Ports CORRIDOR-VACUITY-1/2/3/3b."""
+        self.assertVerdict(row4(5948000, 5945387, True), cgi.Outcome.FAIL)  # 0.500110
+        self.assertVerdict(row4(0, 5945387, True), cgi.Outcome.FAIL)  # starved merge slice
+        self.assertVerdict(row4(8918081, 5945387, True), cgi.Outcome.SKIP, cgi.Reason.DILUTION_CORRIDOR)
+        self.assertVerdict(row4(8918080, 5945387, True), cgi.Outcome.FAIL)
+
+    def test_deltas_are_after_minus_before(self):
+        self.assertVerdict(
+            row4(11214247 + 1000, 4615047 + 1000, False, task_before="1000", merge_before="1000"), cgi.Outcome.PASS
+        )
+
+
+class Row4VerdictCli(unittest.TestCase):
+    def test_row4_verb_on_a_hot_box(self):
+        proc = run_verb(
+            "row4-verdict",
+            "--task-before=0",
+            "--task-after=5945387",
+            "--merge-before=0",
+            "--merge-after=10367459",
+            "--w-merge=300",
+            "--w-task=100",
+            "--tol=0.10",
+            "--hot=1",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("SKIP "), proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

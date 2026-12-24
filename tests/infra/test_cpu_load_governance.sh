@@ -3568,27 +3568,25 @@ else
     assert "ROW4-1-QUIET-VACUITY-3: hot box but SATURATING share (Δmerge=11214247 Δtask=4615047 => 0.7084 >= floor 0.65) => NOT inconclusive (a passing measurement still PASSES; the guard never suppresses a green)" \
         test "$_row4_quiet_vacuity3_rc" -ne 0
 
-    # (4) FAIL-SAFE on an unmeasurable box: sub-floor share, but the host PSI
-    # sample is the literal "unavailable" sentinel (/proc/pressure/cpu
-    # unreadable). quiet_box_met deliberately fails OPEN on that input, so
-    # "cannot measure the box" must read as "box was quiet" => NOT
-    # inconclusive. An unmeasurable box must never mask a genuine governance
-    # regression behind a SKIP. Mirrors band_inconclusive's and
-    # _row1_measurement_inactive's unavailable fail-safe convention.
-    _row4_quiet_vacuity4_rc=0
-    _row4_share_inconclusive 10367459 5945387 300 100 0.10 unavailable 20 \
-        || _row4_quiet_vacuity4_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-4: FAIL-SAFE -- sub-floor share but host PSI unreadable (avg10=unavailable) => NOT inconclusive (an unmeasurable box never masks a genuine break)" \
-        test "$_row4_quiet_vacuity4_rc" -ne 0
+    # (4)/(5) FAIL-SAFE on an unmeasurable box, through the bash composer
+    # _row4_share_verdict <task_before> <task_after> <merge_before>
+    # <merge_after> <host_avg10>, which turns quiet_box_met's hot/quiet
+    # decision into row4-verdict's --hot.  These pin that composition, which
+    # no Python test can see: quiet_box_met fails OPEN on an "unavailable" or
+    # non-numeric avg10, so "cannot measure the box" reads as "box was quiet"
+    # and the sub-floor share stays a FAIL, never a SKIP.  The recorded
+    # false-RED deltas (Δmerge=10367459, Δtask=5945387 => 0.6355) at the
+    # default W 300/100, tol 0.10 and ceiling 20, pinned in the subshell.
+    # Captures are `|| true`; the FIRST token is compared exactly.
+    _row4_quiet_vacuity4="$(_ROW4_W_MERGE=300 _ROW4_W_TASK=100 _ROW4_TOL=0.10 _ROW4_QUIET_CEILING=20; \
+        _row4_share_verdict 0 5945387 0 10367459 unavailable 2>/dev/null || true)"
+    assert "ROW4-1-QUIET-VACUITY-4: FAIL-SAFE -- sub-floor share but host PSI unreadable (avg10=unavailable) => FAIL, never SKIP (got '${_row4_quiet_vacuity4}')" \
+        test "${_row4_quiet_vacuity4%% *}" = "FAIL"
 
-    # (5) Same fail-safe for a non-numeric (garbage) PSI sample — a truncated
-    # or malformed /proc read must take the same never-mask path as an absent
-    # one, not fall through to a SKIP.
-    _row4_quiet_vacuity5_rc=0
-    _row4_share_inconclusive 10367459 5945387 300 100 0.10 nan-ish 20 \
-        || _row4_quiet_vacuity5_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-5: FAIL-SAFE -- sub-floor share but non-numeric PSI sample (avg10='nan-ish') => NOT inconclusive (malformed read takes the same never-mask path as an absent one)" \
-        test "$_row4_quiet_vacuity5_rc" -ne 0
+    _row4_quiet_vacuity5="$(_ROW4_W_MERGE=300 _ROW4_W_TASK=100 _ROW4_TOL=0.10 _ROW4_QUIET_CEILING=20; \
+        _row4_share_verdict 0 5945387 0 10367459 nan-ish 2>/dev/null || true)"
+    assert "ROW4-1-QUIET-VACUITY-5: FAIL-SAFE -- sub-floor share but non-numeric PSI sample (avg10='nan-ish') => FAIL, never SKIP (got '${_row4_quiet_vacuity5}')" \
+        test "${_row4_quiet_vacuity5%% *}" = "FAIL"
 
     # (6)/(7) FAIL-SAFE on an unusable cpu.stat delta. "unavailable" is the
     # exact shape `cpu_gov_instrument.py cgroup-usage` emits when a slice read
@@ -3731,12 +3729,13 @@ else
     assert "ROW4-1-SAMPLE-VACUITY-2: nonexistent PSI path => 'unavailable' (never '' or 0, which would read as a maximally QUIET box) (got '${_row4_sampled_missing}')" \
         test "$_row4_sampled_missing" = "unavailable"
 
-    # (c) END-TO-END: drive the sampled-from-fixture value straight into the
-    # predicate with the real measured false-RED deltas, proving sampler and
-    # predicate compose through the REIFY_CPU_GOV_TEST_PROC_PATH seam that
-    # step-12 wires into the live ROW4-1 branch.
-    assert "ROW4-1-QUIET-VACUITY-8: END-TO-END -- avg10 sampled from a HOT fixture ('${_row4_sampled_hot}' >= ceiling=20) + the measured false-RED deltas => inconclusive (sampler and predicate compose)" \
-        _row4_share_inconclusive 10367459 5945387 300 100 0.10 "$_row4_sampled_hot" 20
+    # (c) END-TO-END: drive the sampled-from-fixture value through the same
+    # composer with the recorded false-RED deltas, proving sampler, quiet_box_met
+    # and row4-verdict compose as the live ROW4-1 branch wires them.
+    _row4_quiet_vacuity8="$(_ROW4_W_MERGE=300 _ROW4_W_TASK=100 _ROW4_TOL=0.10 _ROW4_QUIET_CEILING=20; \
+        _row4_share_verdict 0 5945387 0 10367459 "$_row4_sampled_hot" 2>/dev/null || true)"
+    assert "ROW4-1-QUIET-VACUITY-8: END-TO-END -- avg10 sampled from a HOT fixture ('${_row4_sampled_hot}' >= ceiling=20) + the recorded false-RED deltas => SKIP (got '${_row4_quiet_vacuity8}')" \
+        test "${_row4_quiet_vacuity8%% *}" = "SKIP"
 fi
 
 if ! live_cycle_gate ROW4; then
