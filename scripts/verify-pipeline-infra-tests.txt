@@ -1142,6 +1142,8 @@ scripts/warm-lane-degenerate-ref-check.sh    tests/infra/test_lib_task_status.sh
 # audit, whose suites cover it (Block U, the resident walk, the stash repo).
 scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_audit.sh
 scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_sizing_lifecycle.sh
+# The first-party oracle, whose header now names lib_task_status.sh as the consumer contract.
+scripts/lane-task-status.sh            tests/infra/test_lane_task_status.sh
 
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
 # core.hooksPath re-pinning helper had no row anywhere in this map, so a
