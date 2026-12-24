@@ -442,7 +442,7 @@ describe('Editor lspGateRef prop', () => {
     expect('whenLspCurrent' in window.__REIFY_DEBUG__!).toBe(false);
   });
 
-  it("an unmounting editor leaves a later editor's gate registered", () => {
+  it("an unmounting editor leaves a later editor's view and gate registered", () => {
     window.__REIFY_DEBUG__ = {} as NonNullable<typeof window.__REIFY_DEBUG__>;
     onTestFinished(() => {
       delete window.__REIFY_DEBUG__;
@@ -453,7 +453,7 @@ describe('Editor lspGateRef prop', () => {
 
     const first = render(() => <Editor store={firstStore} />);
     let secondGate: WhenServerIsCurrent | undefined;
-    render(() => (
+    const second = render(() => (
       <Editor
         store={secondStore}
         lspGateRef={(g) => {
@@ -461,11 +461,14 @@ describe('Editor lspGateRef prop', () => {
         }}
       />
     ));
+    const secondView = getEditorView(second.container);
     expect(secondGate).toBeDefined();
     expect(window.__REIFY_DEBUG__!.whenLspCurrent).toBe(secondGate);
+    expect(window.__REIFY_DEBUG__!.editorView).toBe(secondView);
 
     first.unmount();
     expect(window.__REIFY_DEBUG__!.whenLspCurrent).toBe(secondGate);
+    expect(window.__REIFY_DEBUG__!.editorView).toBe(secondView);
   });
 });
 

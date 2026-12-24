@@ -913,8 +913,10 @@ export function Editor(props: EditorProps) {
     fileStates.clear();
     void lspSession?.dispose();
     if (window.__REIFY_DEBUG__) {
-      delete window.__REIFY_DEBUG__.editorView;
-      // Only this editor's gate: a later editor may have registered its own.
+      // Only this editor's view and gate: a later editor may have registered its own.
+      if (window.__REIFY_DEBUG__.editorView === view) {
+        delete window.__REIFY_DEBUG__.editorView;
+      }
       if (lspSession && window.__REIFY_DEBUG__.whenLspCurrent === lspSession.whenCurrent) {
         delete window.__REIFY_DEBUG__.whenLspCurrent;
       }
