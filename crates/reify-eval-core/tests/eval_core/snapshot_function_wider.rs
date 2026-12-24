@@ -49,6 +49,7 @@ use crate::snapshot_function::gate::{
     two_cells_one_reading_the_other_as_requests, two_cells_one_reading_the_other_branching,
     two_cells_one_reading_the_other_edited_alone,
     two_cells_one_reading_the_other_four_snapshots_deep,
+    two_cells_one_reading_the_other_narrowed_on_siblings,
     two_solves_on_a_ring_while_g_is_present_as_a_chain,
 };
 use crate::snapshot_function::gate_runs::{
@@ -238,6 +239,22 @@ fn two_cells_one_reading_the_other_walked_with_edits_alone() {
     wider.walk.alphabet.name = "edits alone, in three snapshots, the oldest request ended";
     wider.walk.alphabet.most_snapshots -= 1;
     wider.walk.alphabet.ends = Ends::Oldest;
+    wider.walked();
+}
+
+/// The gate's siblings walk one move longer, ending only the oldest
+/// request where the gate's ends any. It leaves out every session that
+/// ends a request other than the oldest: the gate walk plays those of up
+/// to four moves, and those of five, one move past the gate, no test
+/// walks. So it stays within the heavy tier's false-kill floor, and the
+/// file within B_wider (DA6 of docs/prds/offline-deep-test-lane.md).
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_one_reading_the_other_walked_narrowed_on_siblings() {
+    let mut wider = two_cells_one_reading_the_other_narrowed_on_siblings().one_longer();
+    wider.walk.alphabet.name = "branches, siblings, three live, the oldest request ended";
+    wider.walk.alphabet.ends = Ends::Oldest;
+    wider.walk.alphabet.most_live = 3;
     wider.walked();
 }
 
