@@ -13,13 +13,16 @@ count before the send); `ThingsMade`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resource.rs'
-blob = '44b981aa74bee5a89a023a9b8c3e67d07b1776f3'
+blob = '78eb8f1bdb89aae5f43acf277001e27d923a22fe'
 what = '''
 `Resources::add` and `start` (the thread and the count a section's things go
 home to), `mark_dead`, `pending_releases`, `acknowledge_release`; `serve` (a
-section, a release, a stop; a dead resource drops both unrun and still
-reports; the thread serves past its core until all it made is released);
-`Drop for Resources` (stop, wait, untaken reports, `join_unless_held`)'''
+section, a release, a stop; a dead resource drops both unrun and still reports;
+the thread serves past its core until all it made is released); `Drop for
+Resources` (stop, wait, untaken reports, `join_unless_held`); since #12077
+`add` waits for the make, which `serve` runs first and whose outside engine
+(none where it panicked) it sends back before serving any job, and keeps that
+engine'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/reach.rs'
@@ -48,7 +51,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
+blob = 'c4bcf9bc14f6f834b11b62a33fae893ad34edaf4'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -57,19 +60,21 @@ section), `trim`, `prune`, `end`, `drop_unawaited_work` and `drop_loose_work`
 (since #11524, in place of `drop_work_not_awaited`; which nodes they withdraw
 is decided by `Waits::is_demanded`, in `waits.rs` and `waits/demanded.rs`) as
 far as they let a holder go, and, since Leo's ruling of 2026-12-20 on
-esc-11524-8, `hand_in` (F), `settled` (S) and `state_fingerprint`'s
-description of `loose` (C), which only add a node key to `loose`, take one out
-or read it, and let no holder go; `take_events`, `into_store`,
-`selected_store`;
-that `resources` is the last field of `Executor`, so every other holder is
-dropped before the resources are stopped'''
+esc-11524-8, `hand_in` (F), `settled` (S) and `state_fingerprint`'s description
+of `loose` (C), which only add a node key to `loose`, take one out or read it,
+and let no holder go; `take_events`, `into_store`, `selected_store`; that
+`resources` is the last field of `Executor`, so every other holder is dropped
+before the resources are stopped; since #12077 the `Ask::Exclusive` arm of
+`advance` takes the run's section step and notes it (`note_request`) before it
+starts the section, which can drop the run there as at a read request,
+releasing what it holds as any drop does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+blob = '72fc6c0feaf23334110fccbc8880eacd145e1e6a'
 what = '''
-`Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`,
-`take_poll`'''
+`Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`, `take_poll`;
+since #12077 `Task::ran_section`, which lets no holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
@@ -88,16 +93,18 @@ an absent result while an entry of an open index was answered from its key,
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
+blob = '6541dbb76e4bc7ca2db5a445f25d0d19d751d67c'
 what = '''
-`Store::remove_results`, `selected`, `clear`'''
+`Store::remove_results`, `selected`, `clear`; since #12077 `Stored::Next` holds
+a section step too, which holds no thing'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+blob = 'c78a884bddf4e539b5e78762b9ac2809c5aef4cf'
 what = '''
 `Indexes::prune` and `Index::unkeep` (a settled entry survives the end of its
-request until its index is pruned)'''
+request until its index is pruned); since #12077 `Entry::engines`, which holds
+no thing'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
@@ -148,11 +155,12 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '04b0286fbe9d6bf2919c47276370a040613df712'
+blob = '71db0623e8169cd8e428bcf169a43f8c14a19075'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),
-`ungated_holding_releases_in`, `ToyKernel::die` and `Dies`'''
+`ungated_holding_releases_in`, `ToyKernel::die` and `Dies`; since #12077 the
+kernel's make returns it with the outside engine `toy.kernel` at version 1'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/logged.rs'

@@ -5,31 +5,38 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
+blob = '6541dbb76e4bc7ca2db5a445f25d0d19d751d67c'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
 `StoredResult::deterministic`, and its value borrowed for the call that shows
 it, none for a failure or an absent outcome, `StoredResult::value`, since
-#12292), what `selected` keeps; the result `file` and
-`file_rested_on` keep at a key and return, the first filed there, with that key
-(`Answering::At`, since #11996), or the run's own result returned unfiled where
-the key holds a request or records, or where `file_rested_on` files nothing
-(`Answering::Unfiled`); every record `file_rested_on` keeps at a key that
-differs from those there, none displaced (since #11997), so a record leaves
-only when a trim removes its result'''
+#12292), what `selected` keeps; the result `file` and `file_rested_on` keep at
+a key and return, the first filed there, with that key (`Answering::At`, since
+#11996), or the run's own result returned unfiled where the key holds a request
+or records, or where `file_rested_on` files nothing (`Answering::Unfiled`);
+every record `file_rested_on` keeps at a key that differs from those there,
+none displaced (since #11997), so a record leaves only when a trim removes its
+result; since #12077 the request `Stored::Next` holds at a key is a read or a
+section on a resource by its type (`key::Next`), filed by `file_passed` as the
+chain passed it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
+blob = 'b8d2829fdeead20a207ed1926d8871aae179fddb'
 what = '''
 `Key::then`, `Key::through_view` (each item with its content and whether it
 depended on the view; each asserts one content, and one flag, per item);
 `Chain::filed_at`, the key a run stands at: where its chain ends, or its first
-read through a view'''
+read through a view; since #12077 `Next` (a read request, or a section on a
+resource by its type), `Key::after_section` (the key past a section, over the
+outside engine's name and version, never the resource's type), `Chain::section`
+(before the run's first read through a view a step lookups follow, its key
+returned; after it the chain's key moves on and none is returned, so the engine
+enters the run's record instead) and `Chain::engines`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+blob = 'e0fdc11d9718c6c07bb38bdd83625c8049ea25d3'
 what = '''
 `Lookup`, `Check`, `CheckStep`; the entry `Lookup::found` makes, with its
 `run_declarers`, its record of the children declared, with their declarations
@@ -39,11 +46,13 @@ beside the members of the record that held, each named at the lookup's place
 `Recording` a `Check` owns); the claim of the result it found, which the entry
 carries (`Entry::claim`, since #10571); the key it found the result at, which
 the entry carries too (`Entry::stored_at`, since #11996: `follow`'s key, or the
-key after the record that held)'''
+key after the record that held); since #12077 `Lookup::advance_section`, the
+key past a stored section step with the engine the lookup's own core states,
+and `Lookup::engines`, which the entry `found` makes carries (`Entry::engines`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rested_on.rs'
-blob = 'e99b2a36d2ae366b71b987e55b7d233756452130'
+blob = 'fbd4ec5eeb8b7322c453ef06b688a7ce8184ecf2'
 what = '''
 `Frame::holds` (with the recipes of the nodes that depended), `Frame::encode`
 (the recipes), `Member::read_from`, `RestedOn`, `Recording::answered` and
@@ -60,7 +69,13 @@ the place type of the outside set and of the kept relation, apart from `Read`,
 the place type of members and own reads; `Recording::took_nondeterministic` and
 `trials_took_nondeterministic`, the note that the trials took an answer not
 claimed deterministic, which survives `refuse` and enters no record, frame or
-key (since #10571, Leo's ruling of esc-10571-3)'''
+key (since #10571, Leo's ruling of esc-10571-3); since #12077 the frame's
+outside engines: `Frame::holds` requires the core's resource of each recorded
+engine's type to state that engine (`Engines::states`), `Frame::encode` hashes
+them, `Recording::answered` and `Recording::dropped` take the engines of a node
+that depended, `Recording::ran_section` is the one place an engine enters the
+frame (called by `answered` and by `Task::ran_section`), and
+`Recording::finish` frames the record against the core's engines'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kinds.rs'
@@ -70,15 +85,35 @@ what = '''
 `Kinds::recipe_of`'''
 
 [[file]]
+path = 'crates/reify-eval-core/src/engine.rs'
+blob = '0952be46bc2f9ab27d3bfcfd6bbbcfa543a44b8e'
+what = '''
+`OutsideEngine` (a name and a version; `OutsideEngine::encode`, which
+`Key::after_section` and `Frame::encode` hash), `EngineUse` (a section's
+resource type and the engine it stated), `Engines::states`, the one check of a
+recorded engine, and `Engines::get`, which `follow`, the `Ask::Exclusive` arm
+and debug re-derivation read (since #12077)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/resource.rs'
+blob = '78eb8f1bdb89aae5f43acf277001e27d923a22fe'
+what = '''
+`Resources::add`, which waits for the make and keeps the outside engine it
+states (none where it panicked), and `Resources::engines`, the engines each
+core's lookups and records are judged against (since #12077)'''
+
+[[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+blob = '72fc6c0feaf23334110fccbc8880eacd145e1e6a'
 what = '''
 `Task::answer_read`: the dependence flags of a read through a view, hashed into
-the chain; `Task::filed_at`'''
+the chain; `Task::filed_at`; since #12077 `Task::ran_section` (the step its
+chain takes at a section request, or, past its first read through a view, the
+engine noted in its own recording) and `Task::engines`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = '7bb148757de92036fb26a5ac6232bc3b7bfb4062'
+blob = 'dbea5d606e974f5d4611f29e383ea88ecaadf910'
 what = '''
 `InProgress`, the runs in flight as the part of the store's tree of keys not
 filed yet: the request each run made at each key, which a lookup at a key where
@@ -86,11 +121,14 @@ nothing is filed follows as it would a stored one (`asked`); the runs that
 stand at a key with no request outstanding, from the key their lookup missed at
 (`stands`), which such a lookup joins (`joinable`, never a run that waits on
 it, `Waits::reaches`); a joiner released as its run makes its request there or
-ends, however it ends (`asks`, `ended`), to resume its own lookup'''
+ends, however it ends (`asks`, `ended`), to resume its own lookup; since #12077
+the request a run made at a key is a read or a section (`key::Next`), so a
+lookup follows a run's section request as a stored one (`asked`), and a joiner
+is released at it (`asks`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/recorder.rs'
-blob = '19a54bd9b09e7a59429806b38f343cbee67293d4'
+blob = '1cebb96262ec3a635acb748388ca0b6778fbf8f1'
 what = '''
 what a run's reads become; `recorder::answered`, which looks up the recipe of a
 node's kind under a record, and gives `answered_as_in_own_state` the record of
@@ -103,7 +141,10 @@ opener's record, unless the node answers as in the opener's own state (since
 since #10573); `recorder::answered`'s test of an answer that is a fact about
 paths, which makes a record that depended on it unfileable, by
 `Failure::is_given_in_index_only` (a cycle, a limit failure, and since #12076 a
-panic beside the body on a stored result, `Failure::FunctionPanicked`)'''
+panic beside the body on a stored result, `Failure::FunctionPanicked`); since
+#12077 `recorder::answered` and `recorder::dropped` hand the engines of a
+node's sections (`Entry::engines`, `Executor::engines_so_far`) to its opener's
+`Recording`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/record.rs'
@@ -119,7 +160,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '37a1ae1f720e336d52391b34bb92fafff774c049'
+blob = 'd1d99f5d53d08fb85d42890fd960a54b9138e6d8'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -141,7 +182,9 @@ where comparing the kept result meets a panic in the kind's `content`
 place of the held result, from no key and with no claim reported false (Leo's
 ruling of 2026-12-20, esc-12076-3). The walk's families are deterministic and
 no kind of theirs panics, so they reach neither the report, the demotion nor
-that failure'''
+that failure. Since #12077 `Place::engines`, the core's engines the record is
+framed against at `Recording::finish`, and `Entry::engines`, the engines of the
+run's sections (`Chain::engines`), which `filed` puts in the answer'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -203,7 +246,7 @@ filtered as stalled, and changes no step'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+blob = 'c78a884bddf4e539b5e78762b9ac2809c5aef4cf'
 what = '''
 what is kept and inherited: `Indexes::inherit`, `Entry::is_inheritable` (a
 declarer is inherited, and so is what lies at and under its children; a
@@ -223,7 +266,10 @@ before and whose members `Entry::rested_on` gives; `Index::reads` and `readers`
 walks judge them, P9); `Entry::stored_at`, the key of the stored result an
 answer is, none for one no body produced (since #11996), which
 `Indexes::failure_and_absent_keys` hands a trim: no walk of this check trims
-(SKILL.md, "Not covered")'''
+(SKILL.md, "Not covered"); `Entry::engines` (since #12077), the engines of the
+sections the run that produced an entry asked for or the lookup that found it
+passed, which `recorder::answered` hands to an opener's record where the node
+depended'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
@@ -242,7 +288,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
+blob = 'c4bcf9bc14f6f834b11b62a33fae893ad34edaf4'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -259,10 +305,10 @@ which takes a node in only while it is in progress and no demanded path waits
 on it; `start` and `defer` hand their node in too, by `note_started`, and a
 node answered or failed outside the inputs leaves `loose`, by `settled` (S):
 `loose` decides which work is withdrawn, never what is kept, filed or found),
-`remove_reader` and `release_joined`, which release a
-run's joiners however it ends, the `Ask::Read` arm of `advance`, which releases
-them at the run's request, and drops the run there when nothing else waits on
-it (`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
+`remove_reader` and `release_joined`, which release a run's joiners however it
+ends, the `Ask::Read` arm of `advance`, which releases them at the run's
+request, and drops the run there when nothing else waits on it
+(`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
 `open_view` (what a substitution's refs walked through),
 `work_out_declared_by_run`, `selected_store`; `evaluate`, `end` and
 `replace_demand` as they inherit, keep and let go (`node_keys`, which interns a
@@ -270,16 +316,23 @@ demand's paths for `evaluate` and `replace_demand`; since #11524 `end` and
 `replace_demand` drop by `drop_unawaited_work`, which withdraws the work no
 demanded path waits on from `loose`, at the events and of the nodes where
 `drop_unwanted_work` did; since #11524's review, with debug assertions on,
-`check_loose` and `check_wanted_marks` panic where `loose` or the wanted
-roots disagree with the work in progress or the requests, moving no counter
-and keeping nothing), `recheck`,
-`step_confirmer`, `answer_again`, `walk_on_snapshot`, which drive `Confirming`;
-`redeclare`, `take_up_declared`, `recheck_as_declared`, and the
-`Stepped::Declares` arm of `step_confirmer` and the
-`WalkOn::RecheckingDeclared` arm of `walk_on_snapshot`; `defer` (of a lookup as
-of a body, one of which it asserts is held) and `pass_on`'s follow arm, which
-call `recorder::deferred`; `Executor::reads` and `readers` (since #10576; no
-walk of this check calls them)'''
+`check_loose` and `check_wanted_marks` panic where `loose` or the wanted roots
+disagree with the work in progress or the requests, moving no counter and
+keeping nothing), `recheck`, `step_confirmer`, `answer_again`,
+`walk_on_snapshot`, which drive `Confirming`; `redeclare`, `take_up_declared`,
+`recheck_as_declared`, and the `Stepped::Declares` arm of `step_confirmer` and
+the `WalkOn::RecheckingDeclared` arm of `walk_on_snapshot`; `defer` (of a
+lookup as of a body, one of which it asserts is held) and `pass_on`'s follow
+arm, which call `recorder::deferred`; `Executor::reads` and `readers` (since
+#10576; no walk of this check calls them); since #12077 `follow`'s section arm
+(a stored or in-flight section step taken with the engine this core's resource
+of that type states, a miss where it states none), `note_request` (the
+in-progress note of a read or a section request, which releases the joiners
+there and drops the run where nothing else waits on it), the `Ask::Exclusive`
+arm of `advance` (the run's section step, `Task::ran_section`, where its core
+states an engine for the resource), `engines_so_far`, which `withdraw` hands
+`recorder::dropped`, and `open_check` and `finish` with the core's engines
+(`Resources::engines`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor/openers.rs'
@@ -289,17 +342,21 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/builder.rs'
-blob = 'de73fc1dfeef141fbd1f6e432e928a5f1b221cb4'
+blob = '98e6d7b75e7a2fba6f8d31ca225114b2081b6161'
 what = '''
-`Builder::on_store`'''
+`Builder::on_store`, whose store's results are found only where this core's
+resource of a section's type states the engine the other core's did (since
+#12077)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'a169bc295872f3210e635682a880e77c343d6cb5'
+blob = '2f1c2f1e3c45a71165182c1d036cbb0ae0a37864'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a
 thing inside a resource is handed only where a resource reaches it, since
 #10571; the core enforces it where a section reads a held thing through its
 `Held`, in `reach.rs`, which this record does not cover, since #11548),
-`Core::replace_demand`'''
+`Core::replace_demand`; `Core::add_resource` and `add_resource_in` (since
+#12077: the make returns the resource with the outside engine it states, and
+the call returns once the make has)'''
