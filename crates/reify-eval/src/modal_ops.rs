@@ -70,6 +70,7 @@ use crate::compute_targets::stdlib_inputs::{
     positional, read_direction, read_list, read_positional, required_direction, required_field,
     required_value, structure_fields, support_structure_name,
 };
+use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 // ---------------------------------------------------------------------------
@@ -87,19 +88,21 @@ pub(crate) struct BeamMesh {
     pub(crate) tets: Vec<[usize; 4]>,
 }
 
-/// Build a Freudenthal hex-split P1-tet beam mesh with shear-locking-aware `nx`
-/// scaling.
+/// Build the Freudenthal hex-split P1-tet beam mesh over `[0, L] × [0, W] ×
+/// [0, H]` at the grid counts `(nx, ny, nz)`.
 ///
-/// `nz = 6` fixed; `nx ∝ nz·(L/h)` (rounded, clamped ≥ 1) keeps the bending-plane
-/// (XZ) elements near-cubic so the P1 constant-strain tets do not lock in
-/// bending; `ny = 1` (bending is about Y). This mirrors `solve_cantilever_fea`'s
-/// meshing so the modal mesh matches the validated elastic-static pattern.
+/// The counts are the caller's: [`run_modal_analysis`] takes them from
+/// `compute_targets::synthetic_grid` (C8, ζ #8252), the rule
+/// `solve_cantilever_fea` meshes too — the legacy `nz = 6`, near-cubic
+/// `nx ∝ nz·(L/h)`, `ny = 1` box without a coordinate kind, y resolved with
+/// one. The node and tet order mirror `solve_cantilever_fea`'s mesher.
 // G-allow: modal::free_vibration ComputeFn pipeline (task #4066, done) — beam-mesh builder reached only via the fn-pointer registered in compute_targets::register_compute_fns (mod.rs:140), which the orphan audit cannot trace. Wired + tested in this file.
-pub(crate) fn build_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh {
-    let nz: usize = 6;
-    // Clamp to ≥ 1 to handle degenerate geometry (height ≈ or ≫ length).
-    let nx: usize = ((length / height * nz as f64).round() as usize).max(1);
-    let ny: usize = 1;
+pub(crate) fn build_beam_mesh(
+    length: f64,
+    width: f64,
+    height: f64,
+    (nx, ny, nz): (usize, usize, usize),
+) -> BeamMesh {
     let nx1 = nx + 1;
     let ny1 = ny + 1;
     let nz1 = nz + 1;
@@ -1475,12 +1478,23 @@ pub(crate) fn run_modal_analysis(
         Ok(dims) => dims,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
     };
-    // Build the beam mesh once and share it between the BC realization (4) and
-    // the eigensolve (5); both index DOFs against the same node numbering.
-    let mesh = build_beam_mesh(length, width, height);
-
     // ── (4) ModalOptions: eigen knobs, excitation direction, damping, BCs ────
+    // Partitioned BEFORE the mesh build: a point support selects the C8 grid.
     let PartitionedSupports { faces, points } = partition_supports(options.boundary_conditions);
+    let element_order = options.element_order;
+    // The one grid this solve meshes (C8, ζ #8252): legacy without a point,
+    // y resolved (or the thin-P2 quadratic rule) with one. Build the beam mesh
+    // once and share it between the BC realization (4) and the eigensolve (5);
+    // both index DOFs against the same node numbering.
+    let grid = synthetic_grid(
+        [length, width, height],
+        !points.is_empty(),
+        element_order,
+        SyntheticSolve::Modal,
+    );
+    let mesh = build_beam_mesh(length, width, height, grid.counts);
+    // A capped grid's Warning leads every outcome below that carries notes.
+    let grid_diagnostics: Vec<Diagnostic> = grid.capped_warning().into_iter().collect();
     let supports = match support_targets(&faces) {
         Ok(supports) => supports,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
@@ -1488,7 +1502,6 @@ pub(crate) fn run_modal_analysis(
     // Task #6878: `plan` / `damping_diagnostics` are already resolved at (1b)
     // above — genuinely above the mesh build, not merely above the assembly —
     // because the planner's rejection arm must short-circuit before any of it.
-    let element_order = options.element_order;
     // Map the order to the cache-key discriminant from the SAME source that picks
     // the ModalMesh below, so the key and the assembled (K, M) can never disagree
     // (task 4066: P1 and P2 assemble distinct matrices and node counts).
@@ -1521,8 +1534,10 @@ pub(crate) fn run_modal_analysis(
         let h_max = node_patch::max_tet_edge_length(&mesh.nodes, &mesh.tets);
         let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
         if !off_body.is_empty() {
+            let mut diagnostics = grid_diagnostics;
+            diagnostics.extend(off_body);
             return ModalTrampolineRun {
-                outcome: modal_failure(off_body),
+                outcome: modal_failure(diagnostics),
                 reused_assembly: false,
             };
         }
@@ -1594,7 +1609,10 @@ pub(crate) fn run_modal_analysis(
     // whereas `core.diagnostics` reports what the SOLVE then found. Ordering is
     // deterministic by construction — all three are plain appends, none depends
     // on iteration order.
-    let mut diagnostics = bc_diagnostics;
+    // The grid cap Warning, when the ceiling bound, leads them all: it says
+    // what mesh the realization ran on.
+    let mut diagnostics = grid_diagnostics;
+    diagnostics.extend(bc_diagnostics);
     diagnostics.extend(damping_diagnostics);
     diagnostics.extend(core.diagnostics);
 
@@ -4094,6 +4112,21 @@ mod tests {
 
     use std::collections::HashSet;
 
+    use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+
+    /// The modal solve's legacy beam mesh (no coordinate kind): what
+    /// `run_modal_analysis` meshes for a model without a point support.
+    fn legacy_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh {
+        let counts = synthetic_grid(
+            [length, width, height],
+            false,
+            reify_solver_elastic::ElementOrder::P1,
+            SyntheticSolve::Modal,
+        )
+        .counts;
+        build_beam_mesh(length, width, height, counts)
+    }
+
     use super::{
         BeamMesh, DENSE_FALLBACK_MAX_DIM, DampingKind, DirichletRealization, FaceCompany,
         FaceRealization,
@@ -4227,7 +4260,7 @@ mod tests {
         let width = 0.05_f64; // Y — width
         let height = 0.1_f64; // Z — bending axis
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, constrained_dofs) = clamp_x_min_face(&mesh.nodes);
         assert!(
             !constrained_dofs.is_empty(),
@@ -4331,7 +4364,7 @@ mod tests {
         let width = 0.05_f64; // Y — width
         let height = 0.1_f64; // Z — bending axis
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, _) = clamp_x_min_face(&mesh.nodes);
         let reference_direction = [0.0, 0.0, 1.0];
 
@@ -4538,7 +4571,7 @@ mod tests {
     #[test]
     fn free_vibration_without_supports_above_the_dense_ceiling_fails() {
         assert!(
-            3 * build_beam_mesh(0.5, 0.05, 0.05).nodes.len() > DENSE_FALLBACK_MAX_DIM,
+            3 * legacy_beam_mesh(0.5, 0.05, 0.05).nodes.len() > DENSE_FALLBACK_MAX_DIM,
             "premise: the fixture beam's free DOF count must exceed the dense-fallback ceiling"
         );
         let diagnostics = assert_failed_with_code(
@@ -4936,7 +4969,7 @@ mod tests {
         let width = 0.05_f64; // Y — width
         let height = 0.1_f64; // Z — bending axis
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
 
         // Promote once with the shared helper; the SAME promoted mesh is handed to
         // solve_modal_core (as ModalMesh::P2) AND used to build the BCs, so the BC
@@ -5050,7 +5083,7 @@ mod tests {
         let width = 0.05_f64;
         let height = 0.1_f64;
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, _constrained) = clamp_x_min_face(&mesh.nodes);
         let eigen_opts = EigenSolverOptions {
             n_modes: 3,
@@ -5120,7 +5153,7 @@ mod tests {
         // exact total Z-translational mass of the free DOFs.
         let reference_direction = [0.0_f64, 0.0, 1.0];
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, constrained_dofs) = clamp_x_min_face(&mesh.nodes);
         let n_dofs = 3 * mesh.nodes.len();
         let n_free = n_dofs - constrained_dofs.len();
@@ -5201,7 +5234,7 @@ mod tests {
         let width = 0.05_f64;
         let height = 0.1_f64;
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let n_free = 3 * mesh.nodes.len(); // empty BCs → all DOFs free
         // n_modes ≥ n_free/2 forces solve_generalized_eigen's dense regime
         // (n ≤ max(64, 2·n_modes)), avoiding the shift-invert Cholesky panic on
@@ -5258,7 +5291,7 @@ mod tests {
         let width = 0.05_f64;
         let height = 0.1_f64;
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, constrained) = clamp_x_min_face(&mesh.nodes);
         let n_free = 3 * mesh.nodes.len() - constrained.len();
 
@@ -5374,7 +5407,7 @@ mod tests {
         let length = 0.02_f64;
         let width = 0.05_f64;
         let height = 0.1_f64;
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         assert!(
             3 * mesh.nodes.len() > 64,
             "fixture must exceed the dense-regime threshold to exercise the guard",
@@ -5441,7 +5474,7 @@ mod tests {
     ///      regression that re-densified while still emitting the right text
     ///      would be caught here.
     fn over_ceiling_mesh() -> BeamMesh {
-        build_beam_mesh(1.0_f64, 0.05_f64, 0.1_f64)
+        legacy_beam_mesh(1.0_f64, 0.05_f64, 0.1_f64)
     }
 
     /// See [`over_ceiling_mesh`] for what this asserts and why. `label` names the
@@ -5614,7 +5647,7 @@ mod tests {
     /// unreachable. The set is bit-identical either way.
     #[test]
     fn pinned_only_single_face_does_not_panic() {
-        let mesh = build_beam_mesh(0.02_f64, 0.05_f64, 0.1_f64);
+        let mesh = legacy_beam_mesh(0.02_f64, 0.05_f64, 0.1_f64);
 
         let bcs = z_only_x_min_bcs(&mesh);
         assert!(
@@ -7070,7 +7103,7 @@ mod tests {
             let width = 0.05_f64;
             let height = 0.1_f64;
             Self {
-                mesh: build_beam_mesh(length, width, height),
+                mesh: legacy_beam_mesh(length, width, height),
                 length,
                 width,
                 height,
@@ -9386,7 +9419,7 @@ mod tests {
         // generalized regime, which handles the singular `K_free` without the
         // shift-invert Cholesky panic.
         let (length, width, height) = (0.02_f64, 0.05_f64, 0.1_f64);
-        let n_free = 3 * build_beam_mesh(length, width, height).nodes.len();
+        let n_free = 3 * legacy_beam_mesh(length, width, height).nodes.len();
 
         let value_inputs = vec![
             damped_material(ETA),
@@ -9752,7 +9785,7 @@ mod tests {
         };
         assert!(!modes.is_empty(), "happy-path solve must return ≥ 1 mode");
 
-        let mesh = build_beam_mesh(0.02, 0.05, 0.1);
+        let mesh = legacy_beam_mesh(0.02, 0.05, 0.1);
         let n_nodes = mesh.nodes.len();
 
         for (i, mode) in modes.iter().enumerate() {
@@ -9831,7 +9864,7 @@ mod tests {
         let height = 0.1_f64;
 
         // Oracle: direct solve_modal_core call with the same inputs the trampoline uses.
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, _) = clamp_x_min_face(&mesh.nodes);
         let eigen_opts = EigenSolverOptions {
             n_modes: 3,
@@ -9941,7 +9974,7 @@ mod tests {
         // Expected node counts, via the SAME shared helpers the trampoline /
         // solve_modal_core use, so they track any mesh change: P1 = the beam-mesh
         // node count; P2 = the promoted (edge-midpoint-inserted) node count.
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let n_nodes_p1 = mesh.nodes.len();
         let (nodes_p2, _tets_p2) = promote_tets_to_p2(&mesh.nodes, &mesh.tets);
         let n_nodes_p2 = nodes_p2.len();

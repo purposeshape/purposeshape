@@ -561,7 +561,14 @@ fn frequency(eval: &EvalResult, structure: &str, name: &str) -> f64 {
 /// Both members of each pair pin transverse displacement on the neutral axis
 /// and leave the bending rotation free, so Euler–Bernoulli gives them one f1;
 /// the residual is local support compliance, ≈ (H/L)³ ≈ 1e-3 of bending at
-/// L/H = 20, far inside 5%. Both share one P1 mesh, so locking cancels.
+/// L/H = 20, far inside 5%. Since ζ #8252 the point members mesh C8's
+/// 120 × 12 × 6 grid and the face members the legacy 120 × 1 × 6. P1 bending
+/// locking is set by dx/dz, equal (1.667 mm) on both meshes, and ny only
+/// refines the width, which a one-element-wide box over-stiffens; so the
+/// point members read slightly lower but locking still cancels in the ratio.
+/// Release `reify eval`, pre-ζ → ζ (face members unchanged, 621.91 and
+/// 966.59 Hz): point pinned 624.82 → 608.11 Hz (+0.47% → −2.2% of face),
+/// point propped 969.23 → 948.98 Hz (+0.27% → −1.8%).
 /// Propped / pinned = 15.418 / 9.870 = 1.56; a demoted clamp would read ≈ 1.
 #[cfg_attr(debug_assertions, ignore = "heavy modal solve; release-only")]
 #[test]

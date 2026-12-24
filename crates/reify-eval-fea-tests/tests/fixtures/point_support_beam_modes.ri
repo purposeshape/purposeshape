@@ -1,8 +1,11 @@
 // PointSupport modal fixture (task 7189): point and face realizations of the
 // same Euler–Bernoulli end conditions, on one beam, in one eval.
 //
-// Steel beam L = 200 mm, W = 20 mm, H = 10 mm (modal mesh 120 × 1 × 6, P1).
-// Each pair pins transverse displacement on the neutral axis and leaves the
+// Steel beam L = 200 mm, W = 20 mm, H = 10 mm, P1. The face realizations
+// mesh the legacy 120 × 1 × 6 box; the point realizations mesh the C8 grid
+// 120 × 12 × 6 (coordinate-target-fea C8, ζ #8252: a PointSupport resolves y
+// at the x spacing; before ζ they shared the 120 × 1 × 6 box too). dx and dz
+// are 1.667 mm on both meshes. Each pair pins transverse displacement on the neutral axis and leaves the
 // bending rotation free, so beam theory gives the pair one fundamental:
 //
 //   face_pinned   [PinnedSupport x_min, PinnedSupport x_max]
