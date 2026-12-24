@@ -441,6 +441,37 @@ class McpSessionTests(unittest.TestCase):
         self.assertEqual(stub.methods(), [*self.INITIALIZE_PAIR, "tools/call", "tools/call"])
         self.assertEqual([request["session"] for request in stub.requests], [None] * 4)
 
+    def test_an_identity_is_sent_on_every_post_including_a_reinitialize(self):
+        stub = self._stub()
+        session = escalation_mcp.McpSession(stub.url, "t", call_timeout_seconds=10,
+                                            identity="interactive")
+        self.assertEqual(self._call(session), self.PAYLOAD)
+        stub.forget_sessions()
+        with self.assertRaises(OSError):
+            self._call(session)
+        self.assertEqual(self._call(session), self.PAYLOAD)
+        self.assertEqual(stub.methods(), [*self.INITIALIZE_PAIR, "tools/call", "tools/call",
+                                          *self.INITIALIZE_PAIR, "tools/call"])
+        self.assertEqual([request["identity"] for request in stub.requests],
+                         ["interactive"] * len(stub.requests))
+
+    def test_no_identity_sends_no_identity_header(self):
+        stub = self._stub()
+        session = self._session(stub.url)
+        self.assertEqual([self._call(session), self._call(session)], [self.PAYLOAD, self.PAYLOAD])
+        self.assertEqual(stub.methods(), [*self.INITIALIZE_PAIR, "tools/call", "tools/call"])
+        self.assertEqual([request["identity"] for request in stub.requests], [None] * 4)
+
+    def test_a_blank_identity_is_a_construction_error(self):
+        stub = self._stub()
+        for value in ("", " ", "\t"):
+            with self.subTest(identity=value):
+                with self.assertRaises(ValueError) as caught:
+                    escalation_mcp.McpSession(stub.url, "t", identity=value)
+                self.assertIn("X-Escalation-Identity", str(caught.exception))
+                self.assertIn(repr(value), str(caught.exception))
+        self.assertEqual(stub.requests, [])
+
     def test_an_error_key_payload_is_a_refusal(self):
         refusal = {"error": "At least one of request_id, branch, or task_id is required"}
         stub = self._stub(payloads={"merge_status": refusal})
