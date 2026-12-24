@@ -27,7 +27,9 @@ by ONE function here, which takes the raw captured samples (bash strings)
 plus the resolved knobs and returns a Verdict (PASS / FAIL / SKIP, a Reason,
 and a one-line detail). The bash cycle only decides whether a measurement
 window exists at all, then reports the verdict line.
-  row3_verdict(...)  ROW3-1, slowdown of a governed probe under the mix
+  row2_1_verdict(...)  ROW2-1, the task slice's avg10 under the mix
+  row2_2_verdict(...)  ROW2-2, the mix sources' completion count
+  row3_verdict(...)    ROW3-1, slowdown of a governed probe under the mix
 
 CLI subcommands (used by the bash harness; unit-tested by
 tests/infra/test_cpu_gov_instrument.py):
@@ -36,7 +38,8 @@ tests/infra/test_cpu_gov_instrument.py):
   psi-some-total [proc_path]    print some-line total int or "unavailable"
   cgroup-usage <path>           print usage_usec integer from cpu.stat
   cgroup-usage-stamped <path>   print "usage_usec monotonic_usec" (stamp taken at the read)
-  row3-verdict --opt=value ...  print ROW3-1's verdict line "<OUTCOME> <reason> <detail>"
+  row2-1-verdict, row2-2-verdict, row3-verdict --opt=value ...
+                                print that row's verdict line "<OUTCOME> <reason> <detail>"
 """
 
 import argparse
@@ -424,6 +427,13 @@ class Reason(enum.Enum):
     WITHIN_BOUND = "within-bound"
     FOREIGN_LOAD = "foreign-load"
     ABOVE_BOUND = "above-bound"
+    AVG10_NON_NUMERIC = "avg10-non-numeric"
+    AVG10_CONTENDED = "avg10-contended"
+    BAND_FOREIGN_LOAD = "band-foreign-load"
+    BELOW_THRESHOLD = "below-threshold"
+    ABOVE_THRESHOLD = "above-threshold"
+    PROGRESSED = "progressed"
+    NOT_PROGRESSED = "not-progressed"
 
 
 @dataclass(frozen=True)
@@ -522,6 +532,121 @@ def row3_verdict(
     )
 
 
+def band_inconclusive(
+    avg10: float,
+    threshold: float,
+    usage_fraction: float | None,
+    stall_before: int | None,
+    stall_after: int | None,
+    window_us: int | None,
+    saturation_floor: float,
+    stall_threshold: float,
+) -> bool:
+    """True iff an in-band ROW2-1 avg10 reading is foreign load, not a verdict.
+
+    All of: threshold <= avg10 < CONTENDED_AVG10 (in band); the slice is
+    STARVED (usage_fraction strictly below saturation_floor); and the windowed
+    stall over the measured window is contended (stall_fraction_contended).
+    A slice saturating its own budget is a genuine regression, so it stays a
+    FAIL; a missing usage fraction, stall sample or window is no evidence.
+    Gating on stall alone would SKIP the whole band: in-band avg10 and the
+    windowed stall are the same signal at the same cgroup scope.
+    """
+    if usage_fraction is None or stall_before is None or stall_after is None or window_us is None:
+        return False
+    if not threshold <= avg10 < CONTENDED_AVG10:
+        return False
+    if not usage_fraction < saturation_floor:
+        return False
+    return stall_fraction_contended(stall_before, stall_after, window_us, stall_threshold)
+
+
+def row2_1_verdict(
+    avg10: str,
+    threshold: float,
+    usage_before: str,
+    usage_after: str,
+    cores: str | int,
+    stall_before: str,
+    stall_after: str,
+    saturation_floor: float,
+    stall_threshold: float,
+) -> Verdict:
+    """ROW2-1: after warm-up the task slice's own avg10 is below the admission
+    threshold (psi_below_band).
+
+    SKIP when avg10 is not a number (PSI transiently unreadable), when it is
+    contended (avg10_contended), or when an in-band reading is foreign load
+    (band_inconclusive, over the measured window). Otherwise PASS below the
+    threshold, FAIL at or above it. An unreadable usage or stall sample never
+    licenses the band SKIP.
+    """
+    value = parse_decimal(avg10)
+    if value is None:
+        return Verdict(
+            Outcome.SKIP,
+            Reason.AVG10_NON_NUMERIC,
+            f"avg10 sample non-numeric ({avg10!s}) — PSI transiently unreadable mid-run",
+        )
+    if avg10_contended(value):
+        return Verdict(
+            Outcome.SKIP,
+            Reason.AVG10_CONTENDED,
+            f"contention-inflated avg10 ({avg10} >= {_fmt(CONTENDED_AVG10)} on the task "
+            "slice's own cpu.pressure) — likely foreign load on the pinned CPUs, inconclusive",
+        )
+    window = measure_window(usage_before, usage_after, cores)
+    usage_fraction = None if window is None else window.saturation
+    window_us = None if window is None else window.window_us
+    measured = (
+        f"avg10={avg10}, threshold={_fmt(threshold)}, usage_fraction={_fmt(usage_fraction)}, "
+        f"window={'unavailable' if window_us is None else window_us}us, "
+        f"stall {stall_before}->{stall_after}"
+    )
+    if band_inconclusive(
+        value,
+        threshold,
+        usage_fraction,
+        parse_count(stall_before),
+        parse_count(stall_after),
+        window_us,
+        saturation_floor,
+        stall_threshold,
+    ):
+        return Verdict(
+            Outcome.SKIP,
+            Reason.BAND_FOREIGN_LOAD,
+            f"{measured}: in the [{_fmt(threshold)},{_fmt(CONTENDED_AVG10)}) band with the "
+            f"slice starved (< {_fmt(saturation_floor)}) and the windowed stall contended — "
+            "foreign load on the pinned CPUs, not a governance failure",
+        )
+    if psi_below_band(value, threshold):
+        return Verdict(Outcome.PASS, Reason.BELOW_THRESHOLD, f"{measured}: below the threshold (subtree-relative)")
+    return Verdict(Outcome.FAIL, Reason.ABOVE_THRESHOLD, f"{measured}: at or above the threshold (subtree-relative)")
+
+
+def row2_2_verdict(done: str, active: int, avg10: str) -> Verdict:
+    """ROW2-2: at least ceil(0.9 * active) confined sources completed.
+
+    PASS when enough progressed; a shortfall SKIPs only under a contended
+    avg10 (foreign load on the pinned CPUs), else FAILs. A done count that is
+    not an integer counts as not progressed.
+    """
+    needed = (active * 9 + 9) // 10
+    count = parse_count(done)
+    measured = f"needs >= 90% ({needed}/{active}) of sources completed, done={done!r}"
+    if count is not None and count >= needed:
+        return Verdict(Outcome.PASS, Reason.PROGRESSED, f"{measured} — none starved")
+    if avg10_contended(parse_decimal(avg10)):
+        return Verdict(
+            Outcome.SKIP,
+            Reason.FOREIGN_LOAD,
+            f"{measured}: short under detected foreign load (avg10={avg10}) — inconclusive, "
+            "not a governance failure",
+        )
+    return Verdict(Outcome.FAIL, Reason.NOT_PROGRESSED, f"{measured}: short with no foreign-load reading (avg10={avg10})")
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # CLI dispatch
 # ──────────────────────────────────────────────────────────────────────────────
@@ -555,10 +680,33 @@ def _verdict_parser() -> argparse.ArgumentParser:
             a.k, a.avg10, a.avg10_rc, a.usage_before, a.usage_after, a.saturation_floor,
         )
     )
+
+    row2_1 = verbs.add_parser("row2-1-verdict", help="ROW2-1's verdict line", allow_abbrev=False)
+    row2_1.add_argument("--avg10", required=True)
+    row2_1.add_argument("--threshold", required=True, type=float)
+    row2_1.add_argument("--usage-before", required=True)
+    row2_1.add_argument("--usage-after", required=True)
+    row2_1.add_argument("--cores", required=True, type=int)
+    row2_1.add_argument("--stall-before", required=True)
+    row2_1.add_argument("--stall-after", required=True)
+    row2_1.add_argument("--saturation-floor", required=True, type=float)
+    row2_1.add_argument("--stall-threshold", required=True, type=float)
+    row2_1.set_defaults(
+        decide=lambda a: row2_1_verdict(
+            a.avg10, a.threshold, a.usage_before, a.usage_after, a.cores,
+            a.stall_before, a.stall_after, a.saturation_floor, a.stall_threshold,
+        )
+    )
+
+    row2_2 = verbs.add_parser("row2-2-verdict", help="ROW2-2's verdict line", allow_abbrev=False)
+    row2_2.add_argument("--done", required=True)
+    row2_2.add_argument("--active", required=True, type=int)
+    row2_2.add_argument("--avg10", required=True)
+    row2_2.set_defaults(decide=lambda a: row2_2_verdict(a.done, a.active, a.avg10))
     return parser
 
 
-_VERDICT_VERBS = ("row3-verdict",)
+_VERDICT_VERBS = ("row2-1-verdict", "row2-2-verdict", "row3-verdict")
 
 
 def _verdict_main(argv: list[str]) -> int:
@@ -578,7 +726,8 @@ def _usage() -> None:
         "  psi-some-total [proc_path] print some-line total int or 'unavailable'\n"
         "  cgroup-usage <path>        print usage_usec from cpu.stat (cgroup rel or abs)\n"
         "  cgroup-usage-stamped <path> print 'usage_usec monotonic_usec' (stamp taken at the read)\n"
-        "  row3-verdict --opt=value ... print ROW3-1's verdict line\n",
+        "  row2-1-verdict / row2-2-verdict / row3-verdict --opt=value ...\n"
+        "                             print that row's verdict line\n",
         file=sys.stderr,
     )
     sys.exit(64)

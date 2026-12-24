@@ -27,31 +27,16 @@
 # §8 rows map to Cycles ROW1/ROW2_3/ROW4, each individually skipped when
 # the host precondition is unmet — never false-fails on a hot shared host.
 #
-# ROW2-1 three-band decision (task 4970, esc-4959-53): the TASK SLICE's own
-# avg10 sample (after warm-up) splits into three bands instead of a single
-# threshold:
+# ROW2-1 three-band decision (task 4970, esc-4959-53), decided by
+# cpu_gov_instrument.py's row2_1_verdict on the TASK SLICE's own avg10:
 #   avg10 <  AGENT_THRESHOLD (50)   → PASS (governance holds).
-#   AGENT_THRESHOLD <= avg10 < 90   → SKIP-inconclusive IFF the slice is
-#                                     STARVED (usage_fraction <
-#                                     REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR)
-#                                     AND windowed-stall-contended
-#                                     (_row1_stall_contended) — i.e. foreign
-#                                     load co-resident on the pinned CPUs.
-#                                     Otherwise the slice is SATURATING its
-#                                     own budget → hard FAIL (genuine
-#                                     quiet-box governance regression; the
-#                                     non-vacuity crux — see
-#                                     _row2_band_inconclusive below).
-#   avg10 >= 90                     → SKIP contention-inflated (unchanged).
-#   non-numeric sample              → SKIP (unchanged).
-# The band discriminator deliberately reuses ROW1-1's usage-fraction
-# saturation machinery and _row1_stall_contended rather than gating on a
-# slice-relative stall signal alone: avg10 (some.pressure) and the windowed
-# some.total stall-fraction are the SAME signal at the SAME cgroup scope, so
-# gating purely on stall would make the ENTIRE band SKIP unconditionally
-# (vacuous — forbidden). No new host-baked constant is introduced: the band
-# edges (50/90) and the saturation floor (0.85) are the existing knobs,
-# just read together.
+#   AGENT_THRESHOLD <= avg10 < 90   → SKIP iff the slice is STARVED (usage
+#                                     fraction below the ROW1 saturation
+#                                     floor) AND the windowed stall is
+#                                     contended (band_inconclusive);
+#                                     a slice saturating its own budget FAILs.
+#   avg10 >= 90                     → SKIP contention-inflated.
+#   non-numeric sample              → SKIP.
 #
 # ROW3-1 (task 5999): the slowdown = T_mix/T_base verdict, its probe-usability
 # SKIP and its foreign-load hedge are decided by cpu_gov_instrument.py's
@@ -2267,6 +2252,9 @@ _ROW1_SATURATION_FLOOR="${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85}"
 # derived from the observed never-joined-scope residual (~0.001-0.003) plus
 # margin — see _row1_measurement_inactive below and the header knob doc.
 _ROW1_INACTIVE_FRACTION="${REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION:-0.02}"
+# Windowed-stall contention threshold (task 4967 / esc-4031-154), shared by
+# ROW1-1 and ROW2-1's band decision.
+_ROW1_STALL_SKIP_FRACTION="${REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION:-0.5}"
 
 # _row1_stall_contended <total_before> <total_after> <window_us>
 #   Windowed-stall measurement-integrity predicate (task 4967 / esc-4031-154):
@@ -2342,56 +2330,6 @@ _row1_measure_window() {
         window = a[2] - b[2]
         printf "%d %d %.6f\n", delta, window, delta / (cores * window)
     }'
-}
-
-# _row2_band_inconclusive <avg10> <threshold> <usage_fraction> <stall_before>
-#   <stall_after> <window_us>
-#   ROW2-1 band-decision predicate (task 4970, esc-4959-53): decides whether
-#   an in-band [threshold, 90) avg10 sample should SKIP as inconclusive
-#   (foreign load co-resident on the pinned CPUs) rather than fall through to
-#   the caller's existing hard FAIL. Reads the starvation floor internally
-#   from REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR (default 0.85 — the same
-#   knob ROW1-1 uses for its saturation check, read INVERTED here: a slice
-#   usage_fraction below the floor means the slice is STARVED rather than
-#   saturating its own confine-cores budget), mirroring how
-#   _row1_stall_contended reads its own threshold knob fresh at call time.
-#   Returns 0 (inconclusive -> caller SKIPs) IFF ALL hold: avg10 is numeric
-#   AND threshold <= avg10 < 90 (in-band; the < 90 keeps this predicate
-#   self-contained even though the caller's own >=90 branch already guards
-#   it) AND usage_fraction is numeric AND usage_fraction < floor (slice
-#   STARVED, not saturating its own budget — a genuine quiet-box regression
-#   would instead saturate it, the non-vacuity crux) AND
-#   _row1_stall_contended reports the windowed some.total stall as contended.
-#   Returns 1 (NOT inconclusive -> caller's hard assert stays reachable)
-#   otherwise, including any non-numeric/"unavailable" avg10 or
-#   usage_fraction — fail-safe, parity with _row1_stall_contended's /
-#   _row1_measurement_inactive's own unavailable handling: an unreadable
-#   sample must never mask a genuine break.
-_row2_band_inconclusive() {
-    local avg10="$1" threshold="$2" usage_fraction="$3"
-    local stall_before="$4" stall_after="$5" window_us="$6"
-    local floor="${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85}"
-
-    case "$avg10" in ''|*[!0-9.]*) return 1 ;; esac
-    case "$usage_fraction" in ''|*[!0-9.]*) return 1 ;; esac
-
-    awk -v a="$avg10" -v t="$threshold" \
-        'BEGIN{ exit !((a+0) >= (t+0) && (a+0) < 90) }' || return 1
-
-    awk -v u="$usage_fraction" -v f="$floor" \
-        'BEGIN{ exit !((u+0) < (f+0)) }' || return 1
-
-    _row1_stall_contended "$stall_before" "$stall_after" "$window_us"
-}
-
-# _row2_band_window <before_sample> <after_sample> <cores>
-#   Samples as in _row1_measure_window.  Prints "<usage_fraction> <window_us>" from the
-#   MEASURED window, or exactly "unavailable unavailable"; returns 0 on every path.
-_row2_band_window() {
-    local measured
-    measured="$(_row1_measure_window "$1" "$2" "$3" || true)"
-    awk 'NF == 3 { print $3, $2; found = 1 }
-         END { if (!found) print "unavailable unavailable" }' <<< "$measured"
 }
 
 # Non-vacuity guard (always-on, no cgroup needed): proves the saturation
@@ -2532,136 +2470,6 @@ assert "ROW1-1-WINDOW-VACUITY-8c: cores with trailing garbage ('2x') => 'unavail
 _row1_window_vacuity8b="$(_row1_measure_window "1000000 5000000" "7000000 8600000" 0 || true)"
 assert "ROW1-1-WINDOW-VACUITY-8b: zero cores => 'unavailable' (got '${_row1_window_vacuity8b}'); never a divide-by-zero" \
     test "$_row1_window_vacuity8b" = "unavailable"
-
-# Non-vacuity guard for the NEW ROW2-1 band-decision predicate (task 4970,
-# esc-4959-53/esc-4959-57): closes the 50-90 avg10 gap in Cycle ROW2_3's
-# ROW2-1 assertion, where an in-band [AGENT_THRESHOLD, 90) avg10 sample falls
-# through to a hard FAIL today even when it is caused by foreign load
-# co-resident on the pinned CPUs. _row2_band_inconclusive
-# <avg10> <threshold> <usage_fraction> <stall_before> <stall_after>
-# <window_us> decides SKIP (rc 0, inconclusive) vs. NOT-inconclusive (rc != 0,
-# the caller's existing hard assert stays reachable).
-#
-# A slice-relative stall signal ALONE cannot gate this without making ROW2-1
-# vacuous: avg10 (some.pressure) and the windowed some.total stall-fraction
-# are the SAME signal at the SAME cgroup scope (avg10 ~= 100*stall-fraction
-# at steady state), so avg10>=50 implies windowed stall-fraction gtrsim 0.5
-# implies _row1_stall_contended fires across the ENTIRE band -- gating on
-# stall alone would make the FAIL branch unreachable. The discriminator that
-# separates a genuine quiet-box regression from foreign load is the slice's
-# OWN usage-fraction, reusing the existing ROW1-1 saturation floor (default
-# 0.85) read inverted: usage_fraction < floor => starved => foreign;
-# usage_fraction >= floor => saturating => genuine regression (case 2 below
-# is the non-vacuity crux this guards). Gated on python3 (case 1 exercises
-# _row1_stall_contended); pure synthetic inputs, no cgroup/PSI needed.
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP ROW2-1-BAND-VACUITY: python3 not on PATH"
-else
-    # (1) FOREIGN / esc-4959-53 replay: in-band avg10=57 (threshold=50),
-    # slice STARVED (usage_fraction=0.30 < floor 0.85), windowed stall high
-    # (before=0 after=900000 window=1000000) => INCONCLUSIVE (rc 0 => SKIP).
-    assert "ROW2-1-BAND-VACUITY-1: FOREIGN replay (avg10=57 threshold=50 usage_fraction=0.30 starved, stall high) => inconclusive (SKIP)" \
-        _row2_band_inconclusive 57 50 0.30 0 900000 1000000
-
-    # (2) NON-VACUITY CRUX / quiet-box governance break: SAME in-band avg10
-    # and SAME high stall as (1), but the slice's OWN usage is SATURATING
-    # (0.95 >= floor 0.85) => a genuine governance regression, NOT foreign
-    # load => NOT inconclusive (rc != 0 => the caller's hard assert/FAIL
-    # stays reachable). Forbids gating the SKIP on stall/avg10 alone.
-    _row2_band_vacuity2_rc=0
-    _row2_band_inconclusive 57 50 0.95 0 900000 1000000 || _row2_band_vacuity2_rc=$?
-    assert "ROW2-1-BAND-VACUITY-2: NON-VACUITY CRUX -- same in-band avg10+stall but SATURATING usage (0.95 >= floor) => NOT inconclusive (FAIL stays reachable)" \
-        test "$_row2_band_vacuity2_rc" -ne 0
-
-    # (3) BELOW BAND: avg10=30 < threshold=50 => not this predicate's job (the
-    # caller's own < threshold pass-branch handles it) => NOT inconclusive.
-    _row2_band_vacuity3_rc=0
-    _row2_band_inconclusive 30 50 0.30 0 900000 1000000 || _row2_band_vacuity3_rc=$?
-    assert "ROW2-1-BAND-VACUITY-3: below band (avg10=30 < threshold=50) => NOT inconclusive" \
-        test "$_row2_band_vacuity3_rc" -ne 0
-
-    # (4) AT/ABOVE 90: avg10=95 => the existing _ROW23_CONTENDED (>=90) branch's
-    # job, not this predicate's => NOT inconclusive. Keeps the predicate
-    # self-contained/correct even called without the caller's own >=90 guard.
-    _row2_band_vacuity4_rc=0
-    _row2_band_inconclusive 95 50 0.30 0 900000 1000000 || _row2_band_vacuity4_rc=$?
-    assert "ROW2-1-BAND-VACUITY-4: at/above 90 (avg10=95) => NOT inconclusive (other branch's job)" \
-        test "$_row2_band_vacuity4_rc" -ne 0
-
-    # (5) FAIL-SAFE: usage_fraction unavailable (in-band avg10=57) => never
-    # mask a genuine break => NOT inconclusive, parity with
-    # _row1_stall_contended's/_row1_measurement_inactive's own unavailable
-    # handling.
-    _row2_band_vacuity5_rc=0
-    _row2_band_inconclusive 57 50 unavailable 0 900000 1000000 || _row2_band_vacuity5_rc=$?
-    assert "ROW2-1-BAND-VACUITY-5: FAIL-SAFE -- usage_fraction unavailable (avg10=57) => NOT inconclusive (never mask a genuine break)" \
-        test "$_row2_band_vacuity5_rc" -ne 0
-fi
-
-# ROW2-1-BAND-WINDOW-VACUITY (task 10025): ROW2_3's ROW2-1 sizes its usage
-# fraction and its stall window from the interval MEASURED between two
-# cgroup-usage-stamped reads, never from a nominal warm-up budget.
-# _row2_band_window <before_sample> <after_sample> <cores> takes two
-# "<usage_usec> <stamp_us>" samples (or "unavailable") and prints
-# "<usage_fraction> <window_us>", or exactly "unavailable unavailable".
-# Cases 1-5 are pure awk: always-on.  Cases 6-8 feed the two fields into
-# _row2_band_inconclusive as the live cycle does, which reaches python3 through
-# _row1_stall_contended: gated on _PYTHON_AVAILABLE like ROW2-1-BAND-VACUITY.
-# Every capture is `$(helper ... || true)`, never `|| echo <sentinel>`: an
-# undefined helper must leave an EMPTY capture, which FAILs.  Outputs compare by
-# exact string and rcs by exact value, never `-ne 0`.
-_row2_band_window1="$(_row2_band_window "0 0" "14000000 10000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-1: NON-VACUITY CRUX -- 14.0 CPU-s over a MEASURED 10 s window on 2 cores => '0.700000 10000000' (got '${_row2_band_window1}'); a nominal 8 s budget would have read 0.875000, i.e. saturating, and hidden the starvation" \
-    test "$_row2_band_window1" = "0.700000 10000000"
-
-_row2_band_window2="$(_row2_band_window unavailable "14000000 10000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-2: unavailable BEFORE sample => 'unavailable unavailable' (got '${_row2_band_window2}')" \
-    test "$_row2_band_window2" = "unavailable unavailable"
-
-_row2_band_window3="$(_row2_band_window "0 0" unavailable 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-3: unavailable AFTER sample => 'unavailable unavailable' (got '${_row2_band_window3}')" \
-    test "$_row2_band_window3" = "unavailable unavailable"
-
-_row2_band_window4="$(_row2_band_window "100 5000000" "200 5000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-4: non-advancing stamp (before=after=5000000) => 'unavailable unavailable' (got '${_row2_band_window4}'); never a divide-by-zero, never a nominal-window fallback" \
-    test "$_row2_band_window4" = "unavailable unavailable"
-
-_row2_band_window5="$(_row2_band_window "9000000 1000000" "100 4000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-5: counter wrap (after usage < before usage) => '0.000000 3000000' (got '${_row2_band_window5}'); delta clamps to 0, never a negative fraction" \
-    test "$_row2_band_window5" = "0.000000 3000000"
-
-# _row2_band_window_verdict_is <expected_capture> <expected_rc> <before_sample>
-#   <after_sample> <stall_after>
-#   Test-side composition of ROW2-1's band decision on 2 cores (avg10 57 against
-#   threshold 50, stall 0 -> <stall_after>).  Passes iff _row2_band_window's
-#   capture equals <expected_capture> AND _row2_band_inconclusive's rc equals
-#   <expected_rc>, both exactly, so an empty capture cannot pass by yielding rc 1.
-_row2_band_window_verdict_is() {
-    local expected_capture="$1" expected_rc="$2" before="$3" after="$4" stall_after="$5"
-    local capture usage_fraction window_us rc=0
-    capture="$(_row2_band_window "$before" "$after" 2 || true)"
-    if [ "$capture" != "$expected_capture" ]; then
-        echo "capture '${capture}' != expected '${expected_capture}'"
-        return 1
-    fi
-    read -r usage_fraction window_us <<< "$capture"
-    _row2_band_inconclusive 57 50 "$usage_fraction" 0 "$stall_after" "$window_us" || rc=$?
-    if [ "$rc" -ne "$expected_rc" ]; then
-        echo "band decision rc ${rc} != expected ${expected_rc}"
-        return 1
-    fi
-}
-
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP ROW2-1-BAND-WINDOW-VACUITY-6..8: python3 not on PATH"
-else
-    assert "ROW2-1-BAND-WINDOW-VACUITY-6: USAGE CRUX -- measured usage 0.70 is starved (< floor 0.85) and stall 0->6000000 over the 10 s window is contended (0.6) => '0.700000 10000000' and inconclusive (rc 0); a nominal 8 s budget reads 0.875, saturating, and would leave the hard assert reachable" \
-        _row2_band_window_verdict_is "0.700000 10000000" 0 "0 0" "14000000 10000000" 6000000
-    assert "ROW2-1-BAND-WINDOW-VACUITY-7: STALL-WINDOW CRUX -- stall 0->4500000 over the MEASURED 10 s window is 0.45, not contended => '0.700000 10000000' and NOT inconclusive (rc 1, the hard assert stays reachable); a nominal 8 s window would read 0.5625 and SKIP" \
-        _row2_band_window_verdict_is "0.700000 10000000" 1 "0 0" "14000000 10000000" 4500000
-    assert "ROW2-1-BAND-WINDOW-VACUITY-8: END-TO-END FAIL-SAFE -- an unavailable sample (avg10=57 in-band, stall 0->6000000) => 'unavailable unavailable' and NOT inconclusive (rc 1, never masks a genuine regression)" \
-        _row2_band_window_verdict_is "unavailable unavailable" 1 unavailable "14000000 10000000" 6000000
-fi
 
 if ! live_cycle_gate ROW1-1; then
     :
@@ -2831,8 +2639,9 @@ fi
 #      slice's OWN cpu.pressure avg10 (per-cgroup, not global).  When every
 #      source reported ready, the mix is stopped right after T_mix.
 #
-# §8 Row 2 assertions: subtree avg10 < REIFY_CPU_ADMIT_AGENT_THRESHOLD; all
-#   confined+pinned sources completed.
+# §8 Row 2 assertions: subtree avg10 < REIFY_CPU_ADMIT_AGENT_THRESHOLD
+#   (row2_1_verdict); >= 90% of confined+pinned sources completed
+#   (row2_2_verdict).
 # §8 Row 3 assertion (ROW3-1, task 5999): once the mix reported ready, the
 #   slowdown = T_mix/T_base verdict is ONE cpu_gov_instrument.py row3-verdict
 #   call (row3_verdict), in order:
@@ -3088,10 +2897,13 @@ _row23_window_fixture() {
         > "$1/cpu.pressure"
 }
 
-# _row23_window_advanced <before_sample> <after_sample>: both are stamped samples and the stamp advanced.
+# _row23_window_advanced <before_sample> <after_sample>: both are stamped samples and the stamp advanced (cpu_gov_instrument.py's measure_window).
 _row23_window_advanced() {
-    local window_re='^[0-9.]+ [0-9]+$'
-    [[ "$(_row2_band_window "$1" "$2" 1 || true)" =~ $window_re ]]
+    PYTHONPATH="$SCRIPT_DIR" python3 -c '
+import sys
+import cpu_gov_instrument as cgi
+sys.exit(0 if cgi.measure_window(sys.argv[1], sys.argv[2], 1) is not None else 1)
+' "$1" "$2"
 }
 
 if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
@@ -3377,14 +3189,6 @@ PROBE_PY
     _row23_sample_window "$_ROW23_READY_DEADLINE_S" "$_ROW23_WARMUP_S" \
         "$_ROW23_TASK_SLICE_REL" "$_ROW23_TASK_PRESSURE_PATH" $_ROW23_READY_FILES
 
-    # Usage fraction and stall window over the MEASURED read-to-read window
-    # (task 4970 review-amendment): _row2_band_window PROPAGATES the
-    # "unavailable" sentinel when either bracket is unreadable instead of
-    # collapsing to a numeric "0.000000" — an unreadable bracket must never
-    # read as maximally STARVED and mask a genuine over-admission regression.
-    read -r _ROW23_USAGE_FRACTION _ROW23_WINDOW_US <<< "$(_row2_band_window \
-        "$_ROW23_SAMPLE_BEFORE" "$_ROW23_SAMPLE_AFTER" "$_ROW4_CONFINE_CORES")"
-
     # (d) Timed work-based probe under the mix, CONFINED+PINNED → T_mix
     #     (Row 3 slowdown), captured exactly like T_base: raw stdout plus exit
     #     status, judged by the same row3_verdict usability rule.  Not run
@@ -3415,66 +3219,38 @@ PROBE_PY
 
     # (f) Progress accounting: count done-markers.
     _ROW23_DONE_COUNT="$(ls "$_ROW23_MARKER_DIR"/done_* 2>/dev/null | wc -l || echo 0)"
-    # ceil(0.9 * ACTIVE_SOURCES) — at least 90% must complete.
-    _ROW23_THRESHOLD=$(( (_ACTIVE_SOURCES * 9 + 9) / 10 ))
-    _ROW23_ALL_PROGRESSED=0
-    if [ "$_ROW23_DONE_COUNT" -ge "$_ROW23_THRESHOLD" ]; then
-        _ROW23_ALL_PROGRESSED=1
-    fi
-
-    # Foreign-contention signal (H5): a numeric avg10 far beyond cpu-admit's
-    # own admission ceiling suggests the pinned CPUs are contended by
-    # something OUTSIDE this subtree's control (e.g. a concurrent pool run
-    # sharing the deterministically-derived pin list, esc-4926-3) — never a
-    # governance failure, so it gates the SKIP fallbacks below.
-    _ROW23_CONTENDED=0
-    if awk -v a="${_ROW23_AVG10:-unavailable}" 'BEGIN{
-            if (a == "unavailable") { exit 1 }
-            exit !(a+0 >= 90)
-        }' 2>/dev/null; then
-        _ROW23_CONTENDED=1
-    fi
 
     # ── Row 2 assertions ──
     # ROW2-1: after warm-up, the TASK SLICE's OWN cpu.pressure avg10 (H5:
-    # per-cgroup, not global) < AGENT_THRESHOLD.
-    # Guard: psi-avg10 CLI returns exit 0 even when printing "unavailable" (when
-    # the subtree's cpu.pressure is transiently unreadable mid-run), so a
-    # non-numeric sample SKIPs rather than raising a confusing python
-    # ValueError.  A numeric-but-far-beyond-ceiling sample SKIPs too
-    # (contention-inflated, not a governance failure).  No window to measure
-    # when the mix never reported ready: SKIP before looking at the sample.
+    # per-cgroup, not global) < AGENT_THRESHOLD.  No window to measure when
+    # the mix never reported ready; otherwise one row2-1-verdict call decides
+    # (non-numeric or contended avg10, the in-band foreign-load SKIP over the
+    # MEASURED window, then psi_below_band).  An avg10 >= 90 suggests foreign
+    # contention on the pinned CPUs (e.g. a concurrent pool run sharing the
+    # derived pin list, esc-4926-3), never a governance failure.
     if [ "$_ROW23_READY" -eq 0 ]; then
         echo "  SKIP ROW2-1: mix did not report ready within ROW2_3's ${_ROW23_READY_DEADLINE_S}s readiness bound — no window to measure"
-    elif ! python3 -c "float('${_ROW23_AVG10}')" 2>/dev/null; then
-        echo "  SKIP ROW2-1: avg10 sample non-numeric (${_ROW23_AVG10}) — PSI transiently unreadable mid-run"
-    elif [ "$_ROW23_CONTENDED" -eq 1 ]; then
-        echo "  SKIP ROW2-1: contention-inflated avg10 (${_ROW23_AVG10} >= 90 on the task slice's own cpu.pressure) — likely foreign load on the pinned CPUs, inconclusive"
-    elif _row2_band_inconclusive "$_ROW23_AVG10" "$_ADMIT_THRESHOLD" "$_ROW23_USAGE_FRACTION" "$_ROW23_STALL_BEFORE" "$_ROW23_STALL_AFTER" "$_ROW23_WINDOW_US"; then
-        echo "  SKIP ROW2-1: inconclusive — foreign load on the pinned CPUs (avg10=${_ROW23_AVG10} in the [${_ADMIT_THRESHOLD},90) band, slice starved: usage_fraction=${_ROW23_USAGE_FRACTION} < floor=${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85} + windowed stall contended) — not a governance failure"
     else
-        assert "ROW2-1: avg10 after warm-up < AGENT_THRESHOLD=${_ADMIT_THRESHOLD} (avg10=${_ROW23_AVG10}, subtree-relative; usage_fraction=${_ROW23_USAGE_FRACTION}, window=${_ROW23_WINDOW_US}us)" \
-            python3 -c "
-import sys
-v = float('${_ROW23_AVG10}')
-t = float('${_ADMIT_THRESHOLD}')
-sys.exit(0 if v < t else 1)
-"
+        _ROW21_VERDICT="$(python3 "$INSTRUMENT" row2-1-verdict \
+            --avg10="$_ROW23_AVG10" --threshold="$_ADMIT_THRESHOLD" \
+            --usage-before="$_ROW23_SAMPLE_BEFORE" --usage-after="$_ROW23_SAMPLE_AFTER" \
+            --cores="$_ROW4_CONFINE_CORES" \
+            --stall-before="$_ROW23_STALL_BEFORE" --stall-after="$_ROW23_STALL_AFTER" \
+            --saturation-floor="$_ROW1_SATURATION_FLOOR" \
+            --stall-threshold="$_ROW1_STALL_SKIP_FRACTION" || true)"
+        _cpu_gov_report_verdict ROW2-1 "$_ROW21_VERDICT"
     fi
-    # ROW2-2: >= 90% of confined+pinned sources completed (none starved).
-    # Assert >= 90% completion (not strict equality) — serialized cpu-admit admission
-    # under oversubscription can SIGTERM the slowest sources before their outer timeout,
-    # making strict equality unreliable even when governance is correct.  SKIP (not
-    # FAIL) when sub-90% AND foreign contention was detected — inconclusive.
+    # ROW2-2: >= 90% of confined+pinned sources completed (none starved), as
+    # one row2-2-verdict call.  >= 90% rather than all: serialized cpu-admit
+    # admission under oversubscription can SIGTERM the slowest sources before
+    # their outer timeout even when governance is correct.  A shortfall SKIPs
+    # only under a contended avg10 (foreign load).
     # A source not started _ROW23_LAUNCH_SLACK_S after launch is killed by its outer timeout
     # before its marker.  The post-T_mix stop runs only when every source reported within the
     # readiness bound, which never exceeds that slack, so the stop never rescues a starved source.
-    if [ "$_ROW23_ALL_PROGRESSED" -eq 0 ] && [ "$_ROW23_CONTENDED" -eq 1 ]; then
-        echo "  SKIP ROW2-2: sub-90% completion (${_ROW23_DONE_COUNT}/${_ACTIVE_SOURCES}) under detected foreign load on the pinned CPUs — inconclusive, not a governance failure"
-    else
-        assert "ROW2-2: >= 90% (${_ROW23_THRESHOLD}/${_ACTIVE_SOURCES}) confined+pinned sources completed — none starved (done=${_ROW23_DONE_COUNT}; launch slack ${_ROW23_LAUNCH_SLACK_S}s)" \
-            test "${_ROW23_ALL_PROGRESSED}" -eq 1
-    fi
+    _ROW22_VERDICT="$(python3 "$INSTRUMENT" row2-2-verdict \
+        --done="$_ROW23_DONE_COUNT" --active="$_ACTIVE_SOURCES" --avg10="$_ROW23_AVG10" || true)"
+    _cpu_gov_report_verdict ROW2-2 "$_ROW22_VERDICT" " [confined+pinned; launch slack ${_ROW23_LAUNCH_SLACK_S}s]"
 
     # ── Row 3 assertion ──
     # ROW3-1: one row3-verdict call decides the whole measurement (probe
@@ -3597,8 +3373,8 @@ _ROW4_QUIET_CEILING="${REIFY_CPU_GOV_TEST_QUIET_CEILING:-20}"
 #
 #   Deterministic on its arguments — it reads NO ambient host state, so it
 #   stays hermetically testable with synthetic literals like
-#   _row2_band_inconclusive and _row1_measurement_inactive above.  But unlike
-#   those two (which are awk-only) it is NOT I/O-free: it forks python3 and
+#   _row1_measurement_inactive above.  But unlike that one (which is
+#   awk-only) it is NOT I/O-free: it forks python3 and
 #   reads the global $SCRIPT_DIR to import share_ge_proportional.  That is
 #   deliberate — importing the live assertion's own floor function is what
 #   keeps the corridor bounds from drifting from the floor they bracket — and
@@ -4037,7 +3813,7 @@ else
     # unreadable). quiet_box_met deliberately fails OPEN on that input, so
     # "cannot measure the box" must read as "box was quiet" => NOT
     # inconclusive. An unmeasurable box must never mask a genuine governance
-    # regression behind a SKIP. Mirrors ROW2-1-BAND-VACUITY-5 and
+    # regression behind a SKIP. Mirrors band_inconclusive's and
     # _row1_measurement_inactive's unavailable fail-safe convention.
     _row4_quiet_vacuity4_rc=0
     _row4_share_inconclusive 10367459 5945387 300 100 0.10 unavailable 20 \
@@ -4198,8 +3974,7 @@ else
     # (c) END-TO-END: drive the sampled-from-fixture value straight into the
     # predicate with the real measured false-RED deltas, proving sampler and
     # predicate compose through the REIFY_CPU_GOV_TEST_PROC_PATH seam that
-    # step-12 wires into the live ROW4-1 branch. Mirrors
-    # ROW2-1-BAND-WINDOW-VACUITY-8's END-TO-END idiom.
+    # step-12 wires into the live ROW4-1 branch.
     assert "ROW4-1-QUIET-VACUITY-8: END-TO-END -- avg10 sampled from a HOT fixture ('${_row4_sampled_hot}' >= ceiling=20) + the measured false-RED deltas => inconclusive (sampler and predicate compose)" \
         _row4_share_inconclusive 10367459 5945387 300 100 0.10 "$_row4_sampled_hot" 20
 fi
@@ -4391,7 +4166,7 @@ else
     # read byte-indistinguishable from a genuinely STARVED merge slice: both
     # arrive as Δmerge=0, but the first is a measurement failure that must SKIP
     # and the second is a real governance break that must go RED.  Propagating
-    # the sentinel — the same shape _row2_band_window adopted for the same
+    # the sentinel — the same shape measure_window adopted for the same
     # reason — lets the guard chain below tell them apart, and makes
     # _row4_share_inconclusive's string guard (ROW4-1-QUIET-VACUITY-6/7) a real
     # second line of defence on the wired path rather than a contract on an
