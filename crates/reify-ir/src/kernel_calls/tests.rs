@@ -1,4 +1,5 @@
 use crate::dense_sdf::{DenseSdfGrid, ImplicitOptions};
+use crate::geometry::{MeshContractMode, ValidatedMesh};
 use crate::kernel_calls;
 use crate::{
     BRepKind, ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle,
@@ -375,6 +376,23 @@ fn triangle() -> Mesh {
     }
 }
 
+/// The closed, outward-wound unit tetrahedron: satisfies every mesh-contract
+/// obligation.
+fn closed_tetra() -> Mesh {
+    Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        indices: vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+        normals: None,
+    }
+}
+
+/// [`closed_tetra`] minted as the witness the mesh-consuming methods take.
+fn validated_tetra() -> ValidatedMesh {
+    closed_tetra()
+        .into_validated(0.0, MeshContractMode::Enforce)
+        .expect("the closed tetra satisfies every mesh-contract obligation")
+}
+
 fn split_op(target: GeometryHandleId) -> GeometryOp {
     GeometryOp::Split {
         target,
@@ -658,9 +676,14 @@ fn volume_meshing_calls_route_to_the_served_volume_meshing() {
             .vertices,
         vec![12.0]
     );
+    let surface = validated_tetra();
     let produced =
-        kernel_calls::mesh_surface_to_volume(&kernel, &triangle(), ElementOrderTag::P2).unwrap();
-    assert_eq!(produced.vertices, triangle().vertices);
+        kernel_calls::mesh_surface_to_volume(&kernel, &surface, ElementOrderTag::P2).unwrap();
+    assert_eq!(
+        produced.vertices,
+        surface.mesh().vertices,
+        "the serving impl must receive the witness's mesh"
+    );
     assert_eq!(produced.element_order(), Some(ElementOrderTag::P2));
 
     let anchors = [
@@ -669,7 +692,7 @@ fn volume_meshing_calls_route_to_the_served_volume_meshing() {
     ];
     let attributed = kernel_calls::mesh_surface_to_volume_attributed(
         &kernel,
-        &triangle(),
+        &surface,
         ElementOrderTag::P1,
         &anchors,
         0.5,
@@ -732,13 +755,13 @@ fn mesh_voxel_and_volume_calls_without_the_capability_answer_the_absent_error() 
         "volume_mesh not supported by this kernel",
     );
     assert_operation_failed(
-        kernel_calls::mesh_surface_to_volume(&kernel, &triangle(), ElementOrderTag::P1),
+        kernel_calls::mesh_surface_to_volume(&kernel, &validated_tetra(), ElementOrderTag::P1),
         "mesh_surface_to_volume not supported by this kernel",
     );
     assert_operation_failed(
         kernel_calls::mesh_surface_to_volume_attributed(
             &kernel,
-            &triangle(),
+            &validated_tetra(),
             ElementOrderTag::P1,
             &[],
             0.1,
