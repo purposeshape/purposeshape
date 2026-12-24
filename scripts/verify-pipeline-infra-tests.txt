@@ -1308,6 +1308,11 @@ tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_content_skip_lib.sh
 # Task 8707: the governance instrument and its unit tests select the instrument's wrapper.
 tests/infra/cpu_gov_instrument.py    tests/infra/test_cpu_gov_instrument.sh
 tests/infra/test_cpu_gov_instrument.py    tests/infra/test_cpu_gov_instrument.sh
+# Task 8707: the governance cycle lib and its unit tests select the lib's wrapper; Block F of
+# test_govtest_slice_reaper.sh drives the lib's lifecycle through the real governance suite.
+tests/infra/cpu_gov_cycle_lib.sh    tests/infra/test_cpu_gov_cycle_lib.sh
+tests/infra/test_cpu_gov_cycle_lib.py    tests/infra/test_cpu_gov_cycle_lib.sh
+tests/infra/cpu_gov_cycle_lib.sh    tests/infra/test_govtest_slice_reaper.sh
 scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh

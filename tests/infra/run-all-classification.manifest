@@ -125,6 +125,8 @@ test_compiler_namespace_ratchet.sh pool
 test_compute_trampoline_registration_wired.sh pool
 test_copy_list_preflight.sh pool
 test_cpu_admit.sh pool
+# pool: sources cpu_gov_cycle_lib.sh in scrubbed bash subprocesses with a logging systemctl stub; no real unit, no CPU burn.
+test_cpu_gov_cycle_lib.sh pool
 # pool: stdlib unittest of cpu_gov_instrument.py over tempfile fixtures; no live PSI/cgroup read, no CPU burn.
 test_cpu_gov_instrument.sh pool
 test_cpu_governance_config.sh pool
