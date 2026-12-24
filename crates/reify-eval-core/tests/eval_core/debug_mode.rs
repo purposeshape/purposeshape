@@ -16,6 +16,7 @@ use reify_eval_core::{
 };
 
 use crate::toy::{self, Contented, Part, Solution, Watch};
+use crate::versioned::{self, EngineCell};
 
 /// Members of root scope "root" of every structural kind: cells, one
 /// reading another; a scope; a guard that is absent and one that is
@@ -761,6 +762,77 @@ fn a_rerun_whose_section_returns_otherwise_is_reported() {
         claims_failed(&events),
         [(t, Ticking::ID, ClaimFailure::OtherContent)],
         "the re-run's section returns 2"
+    );
+    core.drain();
+}
+
+/// Root scope "root" with e, an engine cell over the input "x" = 3, which
+/// runs a section on its `Versioned`, beside the input "unrelated", which
+/// nothing reads: a snapshot is named by its inputs.
+fn an_engine_cell_beside(unrelated: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("x", 3_i64), toy::named("unrelated", unrelated)];
+    let e = versioned::engine_cell_over([toy::input("x")]);
+    inputs.extend(toy::root_scope("root", toy::members([("e", e)])));
+    inputs
+}
+
+/// `builder` with the engine cell, built, its `Versioned` at version "1".
+fn with_an_engine_cell(builder: Builder) -> Core {
+    let builder = builder.kind::<EngineCell>();
+    let mut core = builder.expect("the engine cell's id is its own").build();
+    versioned::add_versioned(&mut core, "1");
+    core
+}
+
+/// The chain of an engine cell holds a section step (proposed contract
+/// 5.1): re-deriving its answer follows that step with the engine this
+/// core's resource states, whether the answer was run or found.
+#[test]
+fn the_debug_mode_rederives_an_answer_whose_chain_holds_a_section_step_and_agrees() {
+    let mut core = with_an_engine_cell(toy::with_scope().debug_mode());
+    let e = toy::member("e");
+    let (mut finals, mut disagreed) = (0, Vec::new());
+    for unrelated in [0, 1] {
+        let snapshot = core.snapshot(an_engine_cell_beside(unrelated));
+        let (request, told) = toy::evaluate_to_rest(&mut core, &snapshot, &[&e]);
+        let answers = toy::answers(&told, request.id());
+        finals += answers
+            .iter()
+            .filter(|(_, answer)| matches!(answer, Answer::Final(_)))
+            .count();
+        let disagreements = told
+            .iter()
+            .filter(|event| matches!(event, Event::Disagreed { .. }));
+        disagreed.extend(disagreements.map(|event| format!("{event:?}")));
+        core.end(request);
+    }
+    assert_eq!(disagreed, Vec::<String>::new(), "no disagreement");
+    assert_eq!(finals, 2, "e is told on each snapshot");
+    assert_eq!(
+        core.counters().body_runs(EngineCell::ID),
+        1,
+        "the second snapshot finds e in the store"
+    );
+    assert_eq!(
+        core.counters().answers_rederived(),
+        2,
+        "each answer told is re-derived, through its section step"
+    );
+}
+
+/// Task 12077 item 7: the debug mode's re-run of a body that ran a section
+/// still agrees with its first run.
+#[test]
+fn the_debug_mode_reruns_a_body_that_ran_a_section_and_agrees() {
+    let mut core = with_an_engine_cell(rerunning_every_claim(toy::with_scope()));
+    let snapshot = core.snapshot(an_engine_cell_beside(0));
+    let e = toy::member("e");
+    let (value, events) = told_running_sections(&mut core, &snapshot, &e);
+    assert_eq!(value, 3, "version 1 gives the value");
+    assert!(claims_failed(&events).is_empty(), "{events:?}");
+    assert!(
+        core.counters().determinism_reruns() >= 1,
+        "the engine cell's run is re-run"
     );
     core.drain();
 }
