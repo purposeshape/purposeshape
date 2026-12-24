@@ -800,3 +800,167 @@ fn build_stl_exports_the_manifold_union_body() {
         );
     }
 }
+
+// ── Item 7: the batch difference on the production wiring (task 5317) ───────
+//
+// `reify build -o <x>.stl` builds its engine with the SINGULAR
+// `Engine::with_registered_kernel` and, for a module its static gate accepts,
+// acquires Manifold lazily with `ensure_manifold_kernel`. These tests drive
+// exactly that wiring, never the plural `with_registered_kernels`.
+
+/// The examples/perforated_plate.ri plate as its realization in
+/// `realization_kernel_provenance()`.
+fn perforated_plate_provenance(
+    engine: &reify_eval::Engine,
+) -> reify_eval::RealizationKernelProvenance {
+    let provenance = engine.realization_kernel_provenance();
+    let mut plates = provenance
+        .iter()
+        .filter(|p| p.realization.contains("PerforatedPlate"));
+    let plate = plates
+        .next()
+        .unwrap_or_else(|| panic!("no PerforatedPlate realization in {provenance:?}"));
+    assert!(
+        plates.next().is_none(),
+        "PerforatedPlate has one realization; got {provenance:?}"
+    );
+    plate.clone()
+}
+
+fn compile_perforated_plate() -> reify_compiler::CompiledModule {
+    let compiled =
+        bootstrap_parse_and_compile_with_stdlib(include_str!("../../../examples/perforated_plate.ri"));
+    let errors = errors_only(&compiled);
+    assert!(errors.is_empty(), "perforated_plate.ri must compile cleanly: {errors:?}");
+    compiled
+}
+
+fn assert_no_build_errors(diagnostics: &[reify_core::Diagnostic], what: &str) {
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| matches!(d.severity, Severity::Error))
+        .collect();
+    assert!(errors.is_empty(), "{what} must not emit errors; got: {errors:?}");
+}
+
+/// `ensure_manifold_kernel` adds Manifold to a singular-constructor engine
+/// once, and leaves the default kernel alone.
+#[test]
+fn ensure_manifold_kernel_acquires_manifold_once_and_keeps_the_default() {
+    // Linker anchor: see engine_routes_overlapping_box_union_to_manifold_mesh.
+    let anchor = reify_kernel_manifold::register::manifold_capability_descriptor();
+    assert!(!anchor.supports.is_empty());
+
+    let mut engine = reify_eval::Engine::with_registered_kernel(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+    );
+    let default_before = engine.default_kernel_name().map(str::to_string);
+    let count_before = engine.kernel_count();
+
+    assert!(engine.ensure_manifold_kernel(), "Manifold is registered in this binary");
+    let count_after = engine.kernel_count();
+    assert!(
+        engine.registered_kernel_names().any(|n| n == "manifold"),
+        "the engine must hold \"manifold\"; has {:?}",
+        engine.registered_kernel_names().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        count_after,
+        count_before + 1,
+        "the singular constructor holds one kernel, so the acquire adds exactly one"
+    );
+
+    assert!(engine.ensure_manifold_kernel(), "a second acquire still reports Manifold present");
+    assert_eq!(engine.kernel_count(), count_after, "a second acquire adds no second entry");
+    assert_eq!(
+        engine.default_kernel_name().map(str::to_string),
+        default_before,
+        "the acquire must not change the default kernel"
+    );
+}
+
+/// The shipped STL route: on the singular constructor plus the lazy acquire,
+/// examples/perforated_plate.ri's `difference(box, union_all(grid, grid))`
+/// realizes on Manifold as one closed 40 × 40 × 4 mm body with 13 holes.
+///
+/// Volume window: V_exact = 40·40·4 − 13·π·2²·4 mm³ ≈ 5746.55 mm³. OCCT's
+/// BRepMesh places nodes ON the surface, so each hole polygon is inscribed and
+/// smaller than its circle, giving V ≥ V_exact up to f32 STL rounding (~1e-6
+/// relative). Its chord sagitta s ≤ 0.1 mm (DEFAULT_TESSELLATION_TOLERANCE), so
+/// cos θ = 1 − s/r = 0.95 and each hole loses at most 1 − sin 2θ / 2θ = 6.59 %
+/// of its area: ≤ 43.1 mm³ of the 653.45 mm³ of holes, ≤ 0.75 % of V_exact.
+#[test]
+fn perforated_plate_stl_build_routes_the_batch_difference_to_manifold() {
+    use reify_test_support::stl_bytes::{
+        binary_stl_aabb, binary_stl_edge_topology, binary_stl_enclosed_volume,
+    };
+
+    // Linker anchor: see engine_routes_overlapping_box_union_to_manifold_mesh.
+    let anchor = reify_kernel_manifold::register::manifold_capability_descriptor();
+    assert!(!anchor.supports.is_empty());
+
+    let compiled = compile_perforated_plate();
+    let mut engine = reify_eval::Engine::with_registered_kernel(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+    );
+    assert!(engine.ensure_manifold_kernel(), "Manifold is registered in this binary");
+    let build = engine.build(&compiled, ExportFormat::Stl);
+    assert_no_build_errors(&build.diagnostics, "the perforated-plate STL build");
+
+    let plate = perforated_plate_provenance(&engine);
+    assert_eq!(
+        (plate.kernel, plate.repr),
+        (KernelId::Manifold, ReprKind::Mesh),
+        "the batch difference must realize on Manifold as a Mesh; got {plate:?}"
+    );
+
+    let stl = build
+        .geometry_output
+        .expect("an STL build of the plate must produce geometry output");
+    let aabb = binary_stl_aabb(&stl);
+    for (axis, (extent, want)) in aabb.extent().into_iter().zip([40.0_f32, 40.0, 4.0]).enumerate() {
+        assert!(
+            (extent - want).abs() <= 1e-3,
+            "axis {axis}: the plate must export as {want} mm, got {extent} mm ({aabb:?})"
+        );
+    }
+
+    let topology = binary_stl_edge_topology(&stl);
+    assert!(
+        topology.closed_and_consistently_oriented,
+        "the plate must be a closed, consistently oriented surface; got {topology:?}"
+    );
+    assert_eq!(topology.components, 1, "the plate is one body; got {topology:?}");
+
+    let v_exact = 40.0 * 40.0 * 4.0 - 13.0 * std::f64::consts::PI * 2.0 * 2.0 * 4.0;
+    let volume = binary_stl_enclosed_volume(&stl);
+    assert!(
+        v_exact * (1.0 - 1e-5) <= volume && volume <= v_exact * 1.01,
+        "the plate must enclose {v_exact} mm³ less at most the inscribed-hole \
+         deficit, i.e. [{}, {}] mm³; got {volume} mm³",
+        v_exact * (1.0 - 1e-5),
+        v_exact * 1.01
+    );
+}
+
+/// CONTROL: without the acquire, the same plate built as STEP stays on OCCT.
+/// The BRep demand path is untouched by the Manifold route.
+#[test]
+fn perforated_plate_step_build_without_the_acquire_stays_on_occt() {
+    let compiled = compile_perforated_plate();
+    let mut engine = reify_eval::Engine::with_registered_kernel(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+    );
+    let build = engine.build(&compiled, ExportFormat::Step);
+    assert_no_build_errors(&build.diagnostics, "the perforated-plate STEP build");
+
+    let plate = perforated_plate_provenance(&engine);
+    assert_eq!(
+        plate.kernel,
+        KernelId::Occt,
+        "a STEP build with no Manifold acquire realizes on OCCT; got {plate:?}"
+    );
+}
