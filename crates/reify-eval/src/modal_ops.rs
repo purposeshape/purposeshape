@@ -8399,6 +8399,145 @@ mod tests {
         );
     }
 
+    // ── task 8252 (coordinate-target-fea ζ): the C8 grid on the modal path ──
+
+    /// `run_modal_analysis` inputs for a steel box under `supports`, two modes
+    /// along +Z, at `element_order` (P1 when `None`).
+    fn modal_point_scene(
+        [length, width, height]: [f64; 3],
+        supports: Vec<Value>,
+        element_order: Option<&str>,
+    ) -> Vec<Value> {
+        let mut inputs = modal_inputs(length, width, height, STEEL_DENSITY, 2, None);
+        let mut fields = vec![
+            ("n_modes".to_string(), Value::Int(2)),
+            ("boundary_conditions".to_string(), Value::List(supports)),
+            (
+                "reference_direction".to_string(),
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+            ),
+        ];
+        if let Some(order) = element_order {
+            fields.push((
+                "element_order".to_string(),
+                Value::enum_unit("ElementOrder", order),
+            ));
+        }
+        inputs[4] = modal_options(fields);
+        inputs
+    }
+
+    /// The per-node entry count of every returned `Mode.shape` of a Completed
+    /// modal solve: the solved mesh's node count.
+    fn mode_shape_lengths(outcome: &ComputeOutcome) -> Vec<usize> {
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("the modal solve must complete, got {outcome:?}");
+        };
+        let Value::StructureInstance(data) = result else {
+            panic!("expected a ModalResult StructureInstance, got {result:?}");
+        };
+        let Some(Value::List(modes)) = data.fields.get("modes") else {
+            panic!("ModalResult.modes must be a List: {data:?}");
+        };
+        assert!(!modes.is_empty(), "the solve must return modes");
+        modes
+            .iter()
+            .map(|mode| match mode {
+                Value::StructureInstance(m) => match m.fields.get("shape") {
+                    Some(Value::List(nodes)) => nodes.len(),
+                    other => panic!("Mode.shape must be a List, got {other:?}"),
+                },
+                other => panic!("a mode must be a Mode StructureInstance, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// A PointSupport selects the C8 linear grid: 20 × 50 × 100 mm meshes
+    /// (1, 3, 6), so every shape has (1+1)(3+1)(6+1) = 56 entries; the same
+    /// box clamped at x_min only keeps its legacy (1, 1, 6), 2·2·7 = 28 (BT10).
+    #[test]
+    fn run_modal_analysis_meshes_the_coordinate_grid_only_with_a_point_support() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let dims = [0.02, 0.05, 0.1];
+        let with_point = run_modal_analysis(
+            &modal_point_scene(
+                dims,
+                vec![
+                    fixed_support("x_min"),
+                    point_support([0.01, 0.025, 0.05], 0.0),
+                ],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let lengths = mode_shape_lengths(&with_point.outcome);
+        assert!(lengths.iter().all(|&n| n == 56), "{lengths:?}");
+
+        let face_only = run_modal_analysis(
+            &modal_point_scene(dims, vec![fixed_support("x_min")], None),
+            None,
+            &CancellationHandle::new(),
+        );
+        let lengths = mode_shape_lengths(&face_only.outcome);
+        assert!(lengths.iter().all(|&n| n == 28), "BT10: {lengths:?}");
+    }
+
+    /// A thin P2 plate (H / min(L, W) = 1.9 / 10 = 0.19 < 0.2) with a point
+    /// takes C8's quadratic rule: in-plane size ≤ 5H/2 = 4.75 mm gives (3, 3, 2),
+    /// promoted to a (2·3+1)(2·3+1)(2·2+1) = 245-node lattice.
+    #[test]
+    fn run_modal_analysis_meshes_a_thin_p2_plate_with_a_point_on_the_quadratic_grid() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let run = run_modal_analysis(
+            &modal_point_scene(
+                [0.01, 0.01, 0.0019],
+                vec![
+                    fixed_support("x_min"),
+                    point_support([0.005, 0.005, 0.00095], 0.0),
+                ],
+                Some("P2"),
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let lengths = mode_shape_lengths(&run.outcome);
+        assert!(lengths.iter().all(|&n| n == 245), "{lengths:?}");
+    }
+
+    /// A 1 m square, 10 mm plate with a point 5 m above it: the coordinate grid
+    /// caps, and the off-body point fails the solve before assembly, carrying
+    /// the cap Warning ahead of the `FeaPointOffBody` Error.
+    #[test]
+    fn run_modal_analysis_fails_an_off_body_point_on_a_capped_grid_with_the_cap_warning() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let run = run_modal_analysis(
+            &modal_point_scene(
+                [1.0, 1.0, 0.01],
+                vec![fixed_support("x_min"), point_support([0.5, 0.5, 5.0], 0.0)],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        assert!(!run.reused_assembly, "a refused solve reuses no assembly");
+        let ComputeOutcome::Failed { diagnostics, .. } = &run.outcome else {
+            panic!("an off-body PointSupport must fail, got {:?}", run.outcome);
+        };
+        let coded: Vec<_> = diagnostics.iter().map(|d| (d.severity, d.code)).collect();
+        assert_eq!(
+            coded,
+            vec![
+                (
+                    Severity::Warning,
+                    Some(DiagnosticCode::FeaSyntheticGridCapped)
+                ),
+                (Severity::Error, Some(DiagnosticCode::FeaPointOffBody)),
+            ],
+            "{diagnostics:#?}"
+        );
+    }
+
     /// Characterization guard: `[Pinned(x_min), Pinned(x_max)]` realizes Z on
     /// every end-face node plus exactly three neutral-axis anchors — X and Y at
     /// the x_min node, Y at the x_max node — the set that yields the
