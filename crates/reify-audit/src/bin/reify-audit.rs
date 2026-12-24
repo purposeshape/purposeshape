@@ -13,7 +13,8 @@ use reify_audit::cli::{
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    // The unbuffered process handles, so every line keeps its order against
+    // The process's own stdout/stderr handles (the ones println!/eprintln!
+    // use), never an extra BufWriter, so every line keeps its order against
     // the library's own direct stderr writes.
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();

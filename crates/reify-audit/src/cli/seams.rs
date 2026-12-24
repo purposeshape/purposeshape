@@ -1,6 +1,7 @@
 //! The process boundaries [`super::run`] crosses, one trait per boundary,
 //! and [`Process`], the production implementation of all three. A test hands
-//! `run` its own [`Seams`] instead. A leaf: it imports no sibling.
+//! `run` its own [`Seams`] instead. `write_line` is how the policy writes a
+//! line to either of the run's output streams. A leaf: it imports no sibling.
 //!
 //! Only network and subprocess crossings are seams. The `--tasks-file` and
 //! `--statuses-file` fixtures, the jcodemunch index directory and runs.db are
@@ -83,6 +84,15 @@ pub struct Seams<'a> {
     pub stdout: &'a mut dyn Write,
     /// Where the breadcrumbs, refusals and the findings JSON array print.
     pub stderr: &'a mut dyn Write,
+}
+
+/// Write `line` and a newline to `out`, the run's `stream` (`"stdout"` or
+/// `"stderr"`, the [`Seams`] field `out` came from). A failed write panics with
+/// the message `println!` and `eprintln!` panic with.
+pub(super) fn write_line(out: &mut dyn Write, stream: &str, line: impl std::fmt::Display) {
+    if let Err(e) = writeln!(out, "{line}") {
+        panic!("failed printing to {stream}: {e}");
+    }
 }
 
 /// The production seams: `git` subprocesses, a jcodemunch MCP session and the

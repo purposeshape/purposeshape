@@ -1,13 +1,14 @@
 //! Running a run's selected detectors over its context: [`dispatch`] and
 //! [`pre_done`], one `run_detector` per row, and the stderr reporting of a
 //! row whose run-level sources were degraded. It imports only the detector
-//! table below it, and writes every line to the run's stderr seam through
-//! [`stderr_line`].
+//! table and the seams below it, and writes every line to the run's stderr
+//! seam through [`write_line`].
 
 use std::cell::OnceCell;
 use std::io::Write;
 
 use super::detectors::{Check, DETECTORS, Detector, DetectorOutput};
+use super::seams::write_line;
 use crate::{
     AuditContext, EnumerationError, Finding, Severity, TrackedFiles,
     task_rows::{Degradation, runs_db_degraded, tasks_db_degraded},
@@ -15,14 +16,6 @@ use crate::{
     kind::{Kind, Pattern},
     p5_phantom_done, pattern_flag,
 };
-
-/// Write `line` and a newline to the run's stderr. A failed write panics, as
-/// `eprintln!` does.
-pub(super) fn stderr_line(stderr: &mut dyn Write, line: impl std::fmt::Display) {
-    if let Err(e) = writeln!(stderr, "{line}") {
-        panic!("failed printing to stderr: {e}");
-    }
-}
 
 // -----------------------------------------------------------------------
 // §6.7 amendment — the run's status source and the opt-in requirement
@@ -130,7 +123,7 @@ fn report_degradation(
     {
         return Err(tasks_db_refusal(cause));
     }
-    stderr_line(stderr, degradation_breadcrumb(source, token, degradation));
+    write_line(stderr, "stderr", degradation_breadcrumb(source, token, degradation));
     Ok(())
 }
 
@@ -171,8 +164,9 @@ pub(super) fn pre_done(
     require_tasks_db: bool,
     stderr: &mut dyn Write,
 ) -> Result<Vec<Finding>, String> {
-    stderr_line(
+    write_line(
         stderr,
+        "stderr",
         format_args!("reify-audit: pre-done posture: refusal={}", ctx.pre_done_posture()),
     );
     let p5 = DETECTORS
@@ -231,8 +225,9 @@ fn run_detector(
     stderr: &mut dyn Write,
 ) -> DetectorOutput {
     if detector.refuses_empty_task_corpus && ctx.task_metadata().is_empty() {
-        stderr_line(
+        write_line(
             stderr,
+            "stderr",
             format_args!(
                 "reify-audit: {} skipped — the task corpus is empty; \
                  this is NOT a clean bill of health",
@@ -368,7 +363,14 @@ mod tests {
             findings.iter().any(|f| f.kind() == Kind::P1ProducerOrphan),
             "P1 needs no enumeration, so it must still run: {findings:#?}"
         );
-        assert_eq!(crate::cli::ExitClass::audited(&findings).code(), 3);
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.severity() == Severity::High)
+                .count(),
+            3,
+            "only the three unexamined records are High: {findings:#?}"
+        );
     }
 
     #[test]

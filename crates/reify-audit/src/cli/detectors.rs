@@ -13,7 +13,7 @@ use crate::{
     puntested,
 };
 
-/// One detector a sweep can dispatch. Every fact the binary knows about a
+/// One detector a sweep can dispatch. Every fact `cli::run` knows about a
 /// detector is a field of its row, so selection, the jcodemunch connect
 /// decision and the check it runs cannot drift apart.
 pub(super) struct Detector {
@@ -363,7 +363,7 @@ mod tests {
         );
     }
 
-    /// `main` dispatches through `DETECTORS` alone, so this is what stops an
+    /// `cli::run` dispatches through `DETECTORS` alone, so this is what stops an
     /// accepted `--pattern` token from running nothing: one row per token, in
     /// `--help` order, and `--pattern <token>` selecting that row and no other.
     #[test]

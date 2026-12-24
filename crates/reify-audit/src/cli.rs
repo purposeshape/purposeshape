@@ -75,23 +75,18 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-// `NoopJCodemunchOps` — the inert stub this module binds, through
-// `jcodemunch_seam::Seam`, whenever a run has no live seam — lives in the
-// library, where its doc records the call sites. It used to be copy-pasted
-// into the `reify-audit` bin and both `*-baseline-gen` bins; this module and
-// `pdiag-baseline-gen` now bind the library's, while `ptodo-baseline-gen`
-// still carries its own (see that doc). The library's `MockJCodemunchOps`
-// remains test-only via the `test-support` feature.
 use self::args::{Args, TaskSource, parse_args, print_usage};
 use self::detectors::{RunSet, status_reading_tokens};
-use self::dispatch::{dispatch, pre_done, stderr_line, tasks_db_refusal};
-use self::seams::{GitSeam, JcodemunchSeam, RunGit, Seams, TaskSeam};
+use self::dispatch::{dispatch, pre_done, tasks_db_refusal};
+use self::seams::{GitSeam, JcodemunchSeam, RunGit, Seams, TaskSeam, write_line};
 use crate::{
     AuditContext, Finding, PreDonePosture, Severity, TaskMetadata,
     fused_memory_client,
     task_rows::{RunsDb, StatusSource},
     task_status::unknown_status_diagnostic,
     jcodemunch_index,
+    // A run with no live seam gets the library's inert `NoopJCodemunchOps`
+    // from `Seam::ops`; this module never names the stub.
     jcodemunch_seam::{Seam, SeamUnavailable},
 };
 
@@ -177,7 +172,7 @@ pub fn run(argv: &[String], seams: Seams<'_>) -> ExitClass {
         return ExitClass::Info;
     }
     if argv.iter().any(|a| a == "--version" || a == "-V") {
-        stdout_line(stdout, format_args!("reify-audit {}", env!("CARGO_PKG_VERSION")));
+        write_line(stdout, "stdout", format_args!("reify-audit {}", env!("CARGO_PKG_VERSION")));
         return ExitClass::Info;
     }
     if argv.is_empty() {
@@ -188,7 +183,7 @@ pub fn run(argv: &[String], seams: Seams<'_>) -> ExitClass {
     let args = match parse_args(argv) {
         Ok(a) => a,
         Err(e) => {
-            stderr_line(stderr, format_args!("reify-audit: error: {}", e));
+            write_line(stderr, "stderr", format_args!("reify-audit: error: {}", e));
             print_usage(stderr);
             return ExitClass::SetupError;
         }
@@ -199,7 +194,7 @@ pub fn run(argv: &[String], seams: Seams<'_>) -> ExitClass {
     // op. Why the derivation lives here rather than in bash, and who consumes
     // it: scripts/jcodemunch-index-reify.sh, "one derivation, not two".
     if args.print_repo_id {
-        stdout_line(stdout, args.effective_repo_id());
+        write_line(stdout, "stdout", args.effective_repo_id());
         return ExitClass::Info;
     }
 
@@ -227,8 +222,9 @@ fn audit(
     // parseable JSON on stderr: scripts/pprdstatus-escalate.py reads that as
     // "nothing was checked".
     if task_metadata.is_empty() && args.run_set.task_corpus_only() {
-        stderr_line(
+        write_line(
             stderr,
+            "stderr",
             "reify-audit: the task corpus is empty and every selected detector \
              needs it; refusing rather than reporting an unchecked run as clean \
              (check --project-root and --fused-memory-url, or --tasks-file)",
@@ -254,12 +250,12 @@ fn audit(
     let seam = match bind_jcodemunch(args, &*git, jcodemunch, &jcodemunch_repo_id) {
         Ok(seam) => seam,
         Err(refusal) => {
-            stderr_line(stderr, format_args!("reify-audit: {refusal}"));
+            write_line(stderr, "stderr", format_args!("reify-audit: {refusal}"));
             return Err(ExitClass::SetupError);
         }
     };
     if let Some(reason) = seam.unavailable() {
-        stderr_line(stderr, seam_unavailable_breadcrumb(reason, &args.run_set));
+        write_line(stderr, "stderr", seam_unavailable_breadcrumb(reason, &args.run_set));
     }
 
     let ctx = AuditContext::new(PathBuf::from(&args.project_root), &*git, seam.ops())
@@ -290,7 +286,7 @@ fn audit(
     let findings = match dispatched {
         Ok(findings) => findings,
         Err(refusal) => {
-            stderr_line(stderr, format_args!("reify-audit: {refusal}"));
+            write_line(stderr, "stderr", format_args!("reify-audit: {refusal}"));
             return Err(ExitClass::StatusesUnavailable);
         }
     };
@@ -302,19 +298,24 @@ fn audit(
 fn refuse_flag_conflicts(args: &Args, stderr: &mut dyn Write) -> Result<(), ExitClass> {
     // --pre-done requires --task.
     if args.pre_done && args.task_id.is_none() {
-        stderr_line(stderr, "reify-audit: error: --pre-done requires --task");
+        write_line(stderr, "stderr", "reify-audit: error: --pre-done requires --task");
         return Err(ExitClass::SetupError);
     }
     // --pre-done cannot be combined with --pattern.
     if args.pre_done && matches!(args.run_set, RunSet::Named(_)) {
-        stderr_line(stderr, "reify-audit: error: --pre-done cannot be combined with --pattern");
+        write_line(
+            stderr,
+            "stderr",
+            "reify-audit: error: --pre-done cannot be combined with --pattern",
+        );
         return Err(ExitClass::SetupError);
     }
 
     // A flag with no lane to guard would read as "the requirement held".
     if args.require_tasks_db && !args.reads_tasks_db() {
-        stderr_line(
+        write_line(
             stderr,
+            "stderr",
             format_args!(
                 "reify-audit: error: --require-tasks-db guards the detectors that read \
                  task statuses ({}), and this run set includes none of them",
@@ -340,7 +341,7 @@ fn open_run_status_source(
     if args.require_tasks_db
         && let Some(cause) = status_source.unavailable_cause()
     {
-        stderr_line(stderr, format_args!("reify-audit: {}", tasks_db_refusal(cause)));
+        write_line(stderr, "stderr", format_args!("reify-audit: {}", tasks_db_refusal(cause)));
         return Err(ExitClass::StatusesUnavailable);
     }
     // Every status the census could not parse, once: the lanes read an
@@ -350,7 +351,7 @@ fn open_run_status_source(
         .statuses()
         .and_then(|statuses| unknown_status_diagnostic("status census", statuses.entries()))
     {
-        stderr_line(stderr, line);
+        write_line(stderr, "stderr", line);
     }
     Ok(status_source)
 }
@@ -373,7 +374,7 @@ fn load_task_corpus(
             )
             .map(|loaded| {
                 if let Some(line) = loaded.diagnostic {
-                    stderr_line(stderr, line);
+                    write_line(stderr, "stderr", line);
                 }
                 loaded.tasks
             }),
@@ -381,7 +382,7 @@ fn load_task_corpus(
     let task_metadata = match loaded {
         Ok(m) => m,
         Err(e) => {
-            stderr_line(stderr, format_args!("reify-audit: {}", e));
+            write_line(stderr, "stderr", format_args!("reify-audit: {}", e));
             return Err(ExitClass::SetupError);
         }
     };
@@ -393,7 +394,7 @@ fn load_task_corpus(
             .iter()
             .map(|(id, task)| (id.as_str(), &task.status)),
     ) {
-        stderr_line(stderr, line);
+        write_line(stderr, "stderr", line);
     }
     Ok(task_metadata)
 }
@@ -407,7 +408,11 @@ fn emit(findings: &[Finding], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
     // Ensure a trailing newline after the JSON block.
     let _ = writeln!(stderr);
     if serialized.is_err() {
-        stderr_line(stderr, "reify-audit: error serializing findings to JSON (broken stderr?)");
+        write_line(
+            stderr,
+            "stderr",
+            "reify-audit: error serializing findings to JSON (broken stderr?)",
+        );
         return ExitClass::SetupError;
     }
 
@@ -415,14 +420,6 @@ fn emit(findings: &[Finding], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
     print_summary(findings, stdout);
 
     ExitClass::audited(findings)
-}
-
-/// Write `line` and a newline to the run's stdout. A failed write panics, as
-/// `println!` does.
-fn stdout_line(stdout: &mut dyn Write, line: impl std::fmt::Display) {
-    if let Err(e) = writeln!(stdout, "{line}") {
-        panic!("failed printing to stdout: {e}");
-    }
 }
 
 // -----------------------------------------------------------------------
@@ -521,13 +518,14 @@ fn read_statuses_file(path: &str) -> StatusSource {
 
 fn print_summary(findings: &[Finding], stdout: &mut dyn Write) {
     if findings.is_empty() {
-        stdout_line(stdout, "reify-audit: 0 findings.");
+        write_line(stdout, "stdout", "reify-audit: 0 findings.");
         return;
     }
-    stdout_line(stdout, format_args!("reify-audit: {} finding(s):", findings.len()));
+    write_line(stdout, "stdout", format_args!("reify-audit: {} finding(s):", findings.len()));
     for f in findings {
-        stdout_line(
+        write_line(
             stdout,
+            "stdout",
             format_args!(
                 "  [{:?}] {:?} task={}: {}",
                 f.severity(),
