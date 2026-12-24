@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use reify_ir::geometry::ValidatedMesh;
 use reify_ir::{ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, TessError, Value, VolumeMesh};
 
 use crate::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
@@ -528,11 +529,11 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     /// `trait_mesh_surface_to_volume_output_is_reproducible_across_repeated_calls`.
     fn mesh_surface_to_volume(
         &self,
-        surface: &Mesh,
+        surface: &ValidatedMesh,
         element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
         let report = crate::mesh_surface_to_volume_with_diagnostics(
-            surface,
+            surface.mesh(),
             &trait_producer_meshing_options(),
             element_order,
             Some(crate::repair::RepairConfig::default()),
@@ -629,7 +630,7 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     #[cfg(feature = "mesh-morph")]
     fn mesh_surface_to_volume_attributed(
         &self,
-        surface: &Mesh,
+        surface: &ValidatedMesh,
         element_order: ElementOrderTag,
         face_anchors: &[(GeometryHandleId, [f64; 3])],
         match_tolerance: f64,
@@ -641,7 +642,7 @@ impl reify_ir::VolumeMeshing for GmshKernel {
             match_tolerance,
         };
         let report = crate::mesh_surface_to_volume_with_attribution(
-            surface,
+            surface.mesh(),
             &trait_producer_meshing_options(),
             element_order,
             None,
@@ -657,7 +658,7 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     #[cfg(not(feature = "mesh-morph"))]
     fn mesh_surface_to_volume_attributed(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         _element_order: ElementOrderTag,
         _face_anchors: &[(GeometryHandleId, [f64; 3])],
         _match_tolerance: f64,

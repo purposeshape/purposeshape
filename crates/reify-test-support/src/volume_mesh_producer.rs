@@ -7,6 +7,7 @@
 
 use std::sync::Mutex;
 
+use reify_ir::geometry::ValidatedMesh;
 use reify_ir::{
     ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId,
     GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, TessError, Value, VolumeMesh,
@@ -108,7 +109,7 @@ impl reify_ir::VolumeMeshing for VolumeMeshProducerKernel {
 
     fn mesh_surface_to_volume(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         _element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
         Ok(self.output.clone())
@@ -116,7 +117,7 @@ impl reify_ir::VolumeMeshing for VolumeMeshProducerKernel {
 
     fn mesh_surface_to_volume_attributed(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         _element_order: ElementOrderTag,
         _face_anchors: &[(GeometryHandleId, [f64; 3])],
         _match_tolerance: f64,
@@ -156,12 +157,9 @@ mod tests {
         }
     }
 
-    fn triangle() -> Mesh {
-        Mesh {
-            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            indices: vec![0, 1, 2],
-            normals: None,
-        }
+    /// A valid closed surface, minted as the witness the producer takes.
+    fn surface() -> ValidatedMesh {
+        crate::validated(crate::minimal_valid_mesh(false))
     }
 
     fn assert_invalid_handle(result: Result<VolumeMesh, QueryError>, expected: GeometryHandleId) {
@@ -196,7 +194,7 @@ mod tests {
         let kernel = VolumeMeshProducerKernel::new(tet(2.0));
 
         let meshed =
-            kernel_calls::mesh_surface_to_volume(&kernel, &triangle(), ElementOrderTag::P1)
+            kernel_calls::mesh_surface_to_volume(&kernel, &surface(), ElementOrderTag::P1)
                 .expect("the producer meshes any surface");
 
         assert_eq!(meshed.vertices, tet(2.0).vertices);
@@ -259,7 +257,7 @@ mod tests {
         assert_eq!(
             operation_failed_message(kernel_calls::mesh_surface_to_volume_attributed(
                 &kernel,
-                &triangle(),
+                &surface(),
                 ElementOrderTag::P1,
                 &[(GeometryHandleId(1), [0.0, 0.0, 0.0])],
                 1e-6,

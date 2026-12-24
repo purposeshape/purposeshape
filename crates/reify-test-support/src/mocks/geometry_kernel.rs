@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use reify_core::ContentHash;
+use reify_ir::geometry::ValidatedMesh;
 use reify_ir::{
     BRepKind, ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle,
     GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh,
@@ -1452,7 +1453,7 @@ impl reify_ir::VolumeMeshing for MockGeometryKernel {
 
     fn mesh_surface_to_volume(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         _element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
         Err(GeometryError::OperationFailed(
@@ -1462,7 +1463,7 @@ impl reify_ir::VolumeMeshing for MockGeometryKernel {
 
     fn mesh_surface_to_volume_attributed(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         _element_order: ElementOrderTag,
         _face_anchors: &[(GeometryHandleId, [f64; 3])],
         _match_tolerance: f64,

@@ -17,6 +17,7 @@ use reify_ir::{
 };
 use reify_test_support::kernel_capabilities::served_capabilities;
 use reify_test_support::mocks::MockGeometryKernel;
+use reify_test_support::{minimal_valid_mesh, validated};
 
 fn triangle() -> Mesh {
     Mesh {
@@ -203,7 +204,7 @@ fn mock_volume_meshing_reads_back_its_output_and_refuses_production() {
 
     let produced = operation_failed_message(kernel_calls::mesh_surface_to_volume(
         &kernel,
-        &triangle(),
+        &validated(minimal_valid_mesh(false)),
         ElementOrderTag::P1,
     ));
     assert!(
@@ -218,7 +219,7 @@ fn mock_volume_meshing_reads_back_its_output_and_refuses_production() {
     assert_eq!(
         operation_failed_message(kernel_calls::mesh_surface_to_volume_attributed(
             &kernel,
-            &triangle(),
+            &validated(minimal_valid_mesh(false)),
             ElementOrderTag::P1,
             &[(GeometryHandleId(1), [0.0, 0.0, 0.0])],
             1e-6,

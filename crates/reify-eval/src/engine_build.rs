@@ -9736,7 +9736,7 @@ impl Engine {
                             if let Some((anchors, match_tol)) = &attributed {
                                 match kernel_calls::mesh_surface_to_volume_attributed(
                                     gmsh.as_ref(),
-                                    surface.mesh(),
+                                    &surface,
                                     ElementOrderTag::P1,
                                     anchors,
                                     *match_tol,
@@ -9802,7 +9802,7 @@ impl Engine {
                                 || {
                                     kernel_calls::mesh_surface_to_volume(
                                         gmsh.as_ref(),
-                                        surface.mesh(),
+                                        &surface,
                                         ElementOrderTag::P1,
                                     )
                                 },

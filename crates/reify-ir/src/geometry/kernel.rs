@@ -5,7 +5,7 @@ use super::capability::CapabilityDescriptor;
 use super::error::{ExportError, GeometryError, QueryError, TessError};
 use super::export::{ExportFormat, ExportOptions, ExportWarning};
 use super::handle::GeometryHandle;
-use super::mesh::Mesh;
+use super::mesh::{Mesh, ValidatedMesh};
 use super::naming::{AttributeHistory, TopologyAttributeTable};
 use super::op::GeometryOp;
 use super::query::GeometryQuery;
@@ -541,11 +541,16 @@ pub trait VolumeMeshing: Send + Sync {
     /// `volume_mesh(handle)` returns the stored clone or
     /// `Err(QueryError::InvalidHandle(handle))` for an unknown handle.
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError>;
-    /// Mesh a closed surface [`Mesh`] into a volumetric tetrahedral
-    /// [`VolumeMesh`] **value** (task 4743 — VolumeMesh realization α, the
-    /// PRODUCTION counterpart of the [`Self::volume_mesh`] read-back accessor).
+    /// Mesh a closed surface into a volumetric tetrahedral [`VolumeMesh`]
+    /// **value** (task 4743 — VolumeMesh realization α, the PRODUCTION
+    /// counterpart of the [`Self::volume_mesh`] read-back accessor).
     ///
-    /// `surface` must be a closed, outward-winding triangle boundary mesh.
+    /// `surface` is a [`ValidatedMesh`] witness minted by its caller through
+    /// the mesh contract (INV-GEO-1): Finite and IndexValid always hold, and an
+    /// implementation must not re-validate. Under the Warn posture its
+    /// [`ValidatedMesh::waiver`] may carry a waived NonDegenerate, Closed or
+    /// ConsistentWinding violation; otherwise the surface is a closed,
+    /// outward-winding triangle boundary mesh.
     /// `element_order` selects P1 (4-node) or P2 (10-node) tets. The returned
     /// `VolumeMesh` is a pure value — storage + handle minting is the separate
     /// [`Self::store_volume_mesh`] step, mirroring the engine's
@@ -567,15 +572,15 @@ pub trait VolumeMeshing: Send + Sync {
     /// interior `Mutex`).
     fn mesh_surface_to_volume(
         &self,
-        surface: &Mesh,
+        surface: &ValidatedMesh,
         element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError>;
-    /// Mesh a closed surface [`Mesh`] into a volumetric tetrahedral
-    /// [`VolumeMesh`] **with per-node B-rep attribution** (task 4092 — the
-    /// FEA face-selector boundary-condition counterpart of
-    /// [`Self::mesh_surface_to_volume`]).
+    /// Mesh a closed surface into a volumetric tetrahedral [`VolumeMesh`]
+    /// **with per-node B-rep attribution** (task 4092 — the FEA face-selector
+    /// boundary-condition counterpart of [`Self::mesh_surface_to_volume`]).
     ///
-    /// `surface` is a closed, outward-winding triangle boundary mesh and
+    /// `surface` is a minted [`ValidatedMesh`] witness exactly as in the plain
+    /// producer (an implementation must not re-validate it), and
     /// `element_order` selects P1/P2 tets exactly as in the plain producer.
     /// `face_anchors` pairs each source-body face [`GeometryHandleId`] with the
     /// face centroid `[x, y, z]`; the attribution-aware producer nearest-matches
@@ -602,7 +607,7 @@ pub trait VolumeMeshing: Send + Sync {
     /// `&self` (gmsh uses interior `Mutex`).
     fn mesh_surface_to_volume_attributed(
         &self,
-        surface: &Mesh,
+        surface: &ValidatedMesh,
         element_order: ElementOrderTag,
         face_anchors: &[(GeometryHandleId, [f64; 3])],
         match_tolerance: f64,

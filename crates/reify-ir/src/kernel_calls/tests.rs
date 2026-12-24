@@ -129,15 +129,15 @@ impl VolumeMeshing for ServingKernel {
 
     fn mesh_surface_to_volume(
         &self,
-        surface: &Mesh,
+        surface: &ValidatedMesh,
         element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
-        Ok(tagged_tet(surface.vertices.clone(), element_order))
+        Ok(tagged_tet(surface.mesh().vertices.clone(), element_order))
     }
 
     fn mesh_surface_to_volume_attributed(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         element_order: ElementOrderTag,
         face_anchors: &[(GeometryHandleId, [f64; 3])],
         match_tolerance: f64,
