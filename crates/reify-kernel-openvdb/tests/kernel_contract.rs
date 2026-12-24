@@ -19,7 +19,7 @@ fn reset_frees_every_grid_handle() {
         |k| {
             reify_ir::MeshIngest::ingest_mesh(
                 k,
-                &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+                &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
             )
             .expect("OpenVDB voxelizes the unit cube")
             .id
@@ -35,7 +35,7 @@ fn reset_frees_every_registered_mesh_handle() {
         |k| {
             reify_ir::MeshIngest::register_mesh_handle(
                 k,
-                &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+                &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
             )
             .expect("OpenVDB registers the unit cube as a mesh")
             .id

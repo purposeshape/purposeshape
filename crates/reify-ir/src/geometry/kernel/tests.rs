@@ -1,5 +1,5 @@
 use super::*;
-use crate::geometry::{BRepKind, StepSchema};
+use crate::geometry::{BRepKind, MeshContractMode, StepSchema};
 
 #[test]
 fn geometry_kernel_query_many_default_forwards_to_query() {
@@ -730,15 +730,18 @@ impl TopologyTessellation for TwoCapabilityKernel {
 }
 
 impl MeshIngest for TwoCapabilityKernel {
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn ingest_mesh(&mut self, mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
         Ok(GeometryHandle {
-            id: GeometryHandleId(1000 + mesh.indices.len() as u64),
+            id: GeometryHandleId(1000 + mesh.mesh().indices.len() as u64),
             repr: None,
         })
     }
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn register_mesh_handle(
+        &mut self,
+        mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
         Ok(GeometryHandle {
-            id: GeometryHandleId(2000 + mesh.indices.len() as u64),
+            id: GeometryHandleId(2000 + mesh.mesh().indices.len() as u64),
             repr: None,
         })
     }
@@ -758,13 +761,20 @@ fn has_capability_reports_exactly_the_accessors_a_kernel_serves() {
         BTreeSet::from([KernelCapability::TopologyTessellation, KernelCapability::MeshIngest]),
     );
 
-    let mesh = Mesh { vertices: vec![], indices: vec![0, 1, 2], normals: None };
+    // A closed tetrahedron: 4 triangles, 12 indices.
+    let mesh = Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        indices: vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+        normals: None,
+    }
+    .into_validated(0.0, MeshContractMode::Enforce)
+    .expect("the closed tetrahedron satisfies the mesh contract");
     let ingested = kernel
         .mesh_ingest()
         .expect("mesh_ingest is served")
         .ingest_mesh(&mesh)
         .expect("the served ingest answers");
-    assert_eq!(ingested.id, GeometryHandleId(1003));
+    assert_eq!(ingested.id, GeometryHandleId(1012));
 
     let tessellated = kernel
         .topology_tessellation()

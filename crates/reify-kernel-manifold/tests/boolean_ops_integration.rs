@@ -71,11 +71,11 @@ fn boolean_ops_round_trip_via_factory_and_geometry_kernel_trait_object() {
     let mut kernel = ManifoldKernel::new();
 
     let a: GeometryHandleId = kernel
-        .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.0, 0.0, 0.0])))
         .expect("unit_cube_mesh fixture must be a valid manifold")
         .id;
     let b: GeometryHandleId = kernel
-        .ingest_mesh(&unit_cube_mesh([0.5, 0.0, 0.0]))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.5, 0.0, 0.0])))
         .expect("unit_cube_mesh fixture must be a valid manifold")
         .id;
 

@@ -35,12 +35,15 @@
 //! the same index block). Spell the module path:
 //! `reify_test_support::mesh_fixtures::…`.
 //!
-//! [`mesh_aabb`] is the one exception: it was crate-root API before it moved
-//! here, so `lib.rs` re-exports it by name, and `reify_test_support::mesh_aabb`
-//! is its canonical path outside this crate.
+//! [`mesh_aabb`] and [`validated`] are the exceptions: `mesh_aabb` was
+//! crate-root API before it moved here, and `validated` is the one mint every
+//! kernel test reaches for, so `lib.rs` re-exports both by name, and
+//! `reify_test_support::mesh_aabb` / `reify_test_support::validated` are their
+//! canonical paths outside this crate.
 
 use std::collections::BTreeMap;
 
+use reify_ir::geometry::{MeshContractMode, ValidatedMesh};
 use reify_ir::{BoundaryTopology, EdgeKind, EdgePath, Mesh, TessellatedBody};
 
 // --- Shared tolerance -------------------------------------------------------
@@ -312,6 +315,35 @@ pub fn mesh_aabb(mesh: &reify_ir::Mesh) -> ([f32; 3], [f32; 3]) {
         }
     }
     (min, max)
+}
+
+/// Three distinct points, one triangle (`(0,0,0)`, `(1,0,0)`, `(0,1,0)`):
+/// finite and index-valid, but every edge is a boundary edge, so it breaks
+/// only the semantic Closed obligation. [`validated`] refuses it, and a
+/// [`MeshContractMode::Warn`] mint admits it with a Closed waiver.
+pub fn open_triangle_mesh() -> Mesh {
+    Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    }
+}
+
+/// The test fixtures' single mesh-contract mint: [`Mesh::into_validated`] at
+/// tol 0.0 under [`MeshContractMode::Enforce`], as
+/// `docs/prds/v0_6/kernel-interface-typed-seam.md` C3 requires.
+///
+/// # Panics
+/// Panics, naming the violation, if the mesh breaks any INV-GEO-1 obligation.
+#[track_caller]
+pub fn validated(mesh: Mesh) -> ValidatedMesh {
+    match mesh.into_validated(0.0, MeshContractMode::Enforce) {
+        Ok(vm) => vm,
+        Err(boxed) => {
+            let (_, violation) = *boxed;
+            panic!("validated: mesh violates the mesh contract: {violation:?}")
+        }
+    }
 }
 
 #[cfg(test)]

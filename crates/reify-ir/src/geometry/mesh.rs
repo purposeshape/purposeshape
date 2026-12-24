@@ -1,6 +1,5 @@
 //! The tessellated [`Mesh`] value and its producer contract (INV-GEO-1).
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Tessellated mesh for visualization.
@@ -76,20 +75,19 @@ impl ValidatedMesh {
 
     /// The [`MeshInvariant::NonDegenerate`] twice-area epsilon the mesh was
     /// checked under.
-    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; its &ValidatedMesh consumers land in ζ₂ #8971
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; no production reader yet, owned by #12824 (wire one or retire it)
     pub fn tol(&self) -> f64 {
         self.tol
     }
 
     /// The mint's position weld, [`Mesh::weld_remap`] of this mesh: the
     /// canonical positions and the raw-to-canonical remap.
-    // G-allow: consumer is Manifold ingest in ζ₂ #8971, replacing its own weld (kernel-interface-typed-seam.md §4.3)
     pub fn welded(&self) -> (&[[f32; 3]], &WeldRemap) {
         (&self.weld.0, &self.weld.1)
     }
 
     /// [`Mesh::weldedness`] of this mesh, read from the stored weld.
-    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; its &ValidatedMesh consumers land in ζ₂ #8971
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; no production reader yet, owned by #12824 (wire one or retire it)
     pub fn weldedness(&self) -> WeldednessReport {
         WeldednessReport::from_counts(self.weld.1.as_slice().len(), self.weld.0.len())
     }
@@ -100,7 +98,6 @@ impl ValidatedMesh {
     /// A waiver is the FIRST waivable violation found; the obligations after
     /// it were not evaluated, so `Some(NonDegenerate)` says nothing about
     /// Closed or ConsistentWinding.
-    // G-allow: consumer is admit_mesh's Warn diagnostic in ζ₂ #8971 (kernel-interface-typed-seam.md §4.3)
     pub fn waiver(&self) -> Option<&MeshContractViolation> {
         self.waiver.as_ref()
     }
@@ -112,15 +109,10 @@ impl ValidatedMesh {
 /// keying (never a caller-hand-rolled reimplementation that might, say,
 /// skip the `-0.0` normalization).
 ///
-/// Minted only by [`Mesh::weld_remap`]; there is no public constructor, so
-/// an external (cross-crate) caller cannot hand
-/// [`Mesh::check_mesh_contract_welded`] a remap whose *keying* diverges from
-/// `weld_positions`'s — the precondition that method documents becomes
-/// structurally guaranteed rather than merely caller-trusted. This does NOT
-/// prove the remap was computed from *this specific* mesh (a same-length
-/// `WeldRemap` minted for a different mesh can still be threaded in); that
-/// residual case is defended by `check_mesh_contract_welded`'s existing
-/// length/content checks, unchanged.
+/// Minted only by [`Mesh::weld_remap`]; there is no public constructor. It is
+/// the weld type a [`ValidatedMesh`] witness carries: a kernel that builds
+/// from welded topology reads its mint's weld through
+/// [`ValidatedMesh::welded`] instead of welding again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeldRemap(Vec<u32>);
 
@@ -269,12 +261,11 @@ pub struct MeshContractViolation {
 }
 
 /// Enforcement posture for the mesh contract (INV-GEO-1): which violations
-/// [`Mesh::into_validated`] may waive, and how the kernel seam wiring sites
-/// (task #5105 δ) treat a violation.
+/// [`Mesh::into_validated`] may waive.
 ///
 /// [`MeshContractMode::Enforce`] is the default and waives nothing: a
-/// violating mesh is refused, and at a wiring site the operation aborts
-/// with a structured `GeometryError::MeshContractViolation`.
+/// violating mesh is refused, and the operation that wanted it aborts with a
+/// structured `GeometryError::MeshContractViolation`.
 /// `REIFY_MESH_CONTRACT=warn` selects [`MeshContractMode::Warn`], the
 /// break-glass escape hatch. Under Warn, [`Mesh::into_validated`] waives
 /// only a NonDegenerate, Closed or ConsistentWinding violation, minting a
@@ -282,15 +273,10 @@ pub struct MeshContractViolation {
 /// are never waived (ruling R3 of
 /// `docs/prds/v0_6/kernel-interface-typed-seam.md`).
 ///
-/// The two wiring sites do not mint yet: under Warn they downgrade EVERY
-/// violation, Finite and IndexValid included, to a diagnostic and let the
-/// mesh through, until #8971 routes them through [`Mesh::into_validated`].
-///
-/// Lives in `reify-ir` — the only crate both wiring sites can share (site 1
-/// is in `reify-eval`, site 2 in `reify-kernel-manifold`, whose dependency on
-/// `reify-eval` is dev-only) — next to the rest of the mesh-contract
-/// mechanism. Reading an env var is not a kernel dependency, so the layering
-/// stays clean.
+/// The posture reaches a kernel only inside the witness: reify-eval's one
+/// front door, `admit_mesh`, mints every mesh it hands a kernel under the
+/// Engine's posture, and [`MeshContractMode::from_env`] has one production
+/// caller, Engine construction. Kernels never read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeshContractMode {
     /// Break-glass: report a violation (diagnostic / log) but let the mesh
@@ -339,7 +325,7 @@ impl MeshContractMode {
     /// that hard-codes `Enforce` and ignores the environment — no
     /// discriminating power. Pinning it honestly would need a child process
     /// with the var set. The one behavioral line here is instead covered
-    /// indirectly by the site-1/site-2 integration tests.
+    /// indirectly by `crates/reify-eval/tests/mesh_contract_handoff_diagnostic.rs`.
     pub fn from_env() -> Self {
         Self::from_env_value(std::env::var(Self::ENV_VAR).ok().as_deref())
     }
@@ -390,19 +376,16 @@ impl Mesh {
         (canon_verts, remap)
     }
 
-    /// Sealed sibling of [`Self::weld_positions`] for cross-crate callers
-    /// that intend to thread the remap into
-    /// [`Self::check_mesh_contract_welded`]: identical computation (calls
-    /// `weld_positions` directly — single source of truth for the keying),
-    /// but wraps the remap in a [`WeldRemap`] witness instead of a bare
-    /// `Vec<u32>` so that method's precondition is structurally guaranteed
-    /// rather than merely documented.
+    /// Sealed sibling of [`Self::weld_positions`]: identical computation
+    /// (calls `weld_positions` directly — single source of truth for the
+    /// keying), but wraps the remap in a [`WeldRemap`] witness instead of a
+    /// bare `Vec<u32>`.
     ///
     /// Returns `(canonical_vertices, remap)` — the same first element as
-    /// [`Self::weld_positions`]; use this when a single weld pass needs to
-    /// feed both the canonical positions AND a
-    /// `check_mesh_contract_welded`-ready remap (e.g. a kernel ingest hot
-    /// path that also needs the canonical positions for its own output).
+    /// [`Self::weld_positions`]. [`Self::into_validated`] welds through it and
+    /// stores the result in the witness; a caller that needs a known-good
+    /// mesh's weld without minting (Manifold's `test-fixtures` cube) calls it
+    /// directly.
     pub fn weld_remap(&self) -> (Vec<[f32; 3]>, WeldRemap) {
         let (canon_verts, remap) = self.weld_positions();
         (canon_verts, WeldRemap(remap))
@@ -460,7 +443,6 @@ impl Mesh {
     ///
     /// [`GeometryKernel::tessellate`]: crate::geometry::GeometryKernel::tessellate
     /// [`MeshIngest::ingest_mesh`]: crate::geometry::MeshIngest::ingest_mesh
-    // G-allow: production mint is admit_mesh in ζ₂ #8971 (kernel-interface-typed-seam.md §4.3)
     pub fn into_validated(
         self,
         tol: f64,
@@ -487,82 +469,13 @@ impl Mesh {
     /// [`ValidatedMesh`]. Use it for assertions and preflight checks that
     /// need no witness.
     ///
-    /// This is the precondition-free general entry point: unlike
-    /// [`Self::check_mesh_contract_welded`], it always (re)computes its own
-    /// weld internally, so it is safe to call on any `Mesh` regardless of
-    /// whether the caller has already welded it — the right choice for
-    /// external/cross-crate callers, and for any caller that hasn't already
-    /// computed a bit-exact position weld of this exact mesh.
+    /// It computes its own weld internally, so it is safe to call on any
+    /// `Mesh` regardless of whether the caller has already welded it.
     ///
     /// `tol` has the same [`MeshInvariant::NonDegenerate`] semantics as
     /// [`Self::into_validated`]'s `tol`.
     pub fn check_mesh_contract(&self, tol: f64) -> Result<(), MeshContractViolation> {
         self.check_contract(tol, &self.weld_positions().1)
-    }
-
-    /// Weld-threaded sibling of [`Self::check_mesh_contract`], for callers
-    /// that have already position-welded this exact mesh via
-    /// [`Self::weld_remap`] and want to avoid a redundant internal re-weld
-    /// inside the Closed/ConsistentWinding obligation.
-    ///
-    /// # Precondition
-    ///
-    /// `welded_indices` MUST have been minted by [`Self::weld_remap`] on
-    /// THIS mesh, with length `self.vertices.len() / 3`. Taking a sealed
-    /// [`WeldRemap`] (rather than a bare `&[u32]`) rules out the *keying*
-    /// half of that precondition structurally: a [`WeldRemap`] cannot be
-    /// hand-rolled by an external caller, so it can never diverge from
-    /// `weld_positions`'s bit-exact `-0.0`-normalizing keying (e.g. by
-    /// skipping that normalization). It does NOT rule out threading a
-    /// same-length [`WeldRemap`] minted for a *different* mesh — that
-    /// residual "right shape, wrong mesh" case is still only a documented
-    /// caller obligation, defended exactly as before: a length mismatch is
-    /// defended in ALL build modes (debug builds assert it loudly; release
-    /// builds silently fall back to an internal reweld instead of indexing
-    /// out of bounds, so this method never panics), while a
-    /// same-length-but-wrong-content remap is checked by content against a
-    /// freshly recomputed `weld_positions().1` via `debug_assert_eq!` (loud
-    /// in debug/test builds) but remains a silent caller bug (garbage in,
-    /// garbage out) in release. Callers that cannot guarantee the
-    /// precondition must use [`Self::check_mesh_contract`] instead, which
-    /// recomputes the weld internally.
-    pub fn check_mesh_contract_welded(
-        &self,
-        tol: f64,
-        welded_indices: &WeldRemap,
-    ) -> Result<(), MeshContractViolation> {
-        // A length mismatch would make `check_contract` index out of bounds
-        // in release builds, where `debug_assert_eq!` does not fire, so it is
-        // checked in every build mode and defended by an internal reweld:
-        // this public method never panics. The assert still fires first in
-        // debug/test builds, so the caller bug is caught loudly there.
-        //
-        // A same-length remap with the wrong content has no
-        // `MeshContractViolation` shape, so in release builds it stays
-        // garbage in, garbage out. Debug builds compare it with a freshly
-        // recomputed `weld_positions().1`, which re-runs the O(n) weld on
-        // every call and so negates this method's saving in that profile:
-        // benchmark this path with `--release`.
-        let threaded = welded_indices.as_slice();
-        let welded: Cow<'_, [u32]> = if threaded.len() == self.vertices.len() / 3 {
-            debug_assert_eq!(
-                threaded,
-                self.weld_positions().1.as_slice(),
-                "check_mesh_contract_welded: threaded weld remap content must match \
-                 self.weld_positions().1 — a same-length-but-wrong-content \
-                 remap is an undetected caller bug (GIGO) in release builds"
-            );
-            Cow::Borrowed(threaded)
-        } else {
-            debug_assert_eq!(
-                threaded.len(),
-                self.vertices.len() / 3,
-                "check_mesh_contract_welded: threaded weld remap length must equal \
-                 vertex count — falling back to an internal reweld in release builds"
-            );
-            Cow::Owned(self.weld_positions().1)
-        };
-        self.check_contract(tol, &welded)
     }
 }
 

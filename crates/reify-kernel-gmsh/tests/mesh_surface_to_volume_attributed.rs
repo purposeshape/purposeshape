@@ -24,10 +24,11 @@ use std::collections::BTreeMap;
 use reify_ir::{
     ElementOrderTag, GeometryError, GeometryHandleId, Mesh, NodeAttachment, VolumeMeshing,
 };
-use reify_ir::geometry::MeshInvariant;
+use reify_ir::geometry::{MeshContractMode, MeshInvariant};
 use reify_kernel_gmsh::{
     EntityAttribution, GmshKernel, MeshingOptions, mesh_surface_to_volume_with_attribution,
 };
+use reify_test_support::validated;
 
 fn h(n: u64) -> GeometryHandleId {
     GeometryHandleId(n)
@@ -156,7 +157,7 @@ fn mesh_surface_to_volume_attributed_welds_unwelded_surface_and_attributes() {
     let face_anchors = six_face_anchors();
 
     let vm = kernel
-        .mesh_surface_to_volume_attributed(&unwelded, ElementOrderTag::P1, &face_anchors, 0.3)
+        .mesh_surface_to_volume_attributed(&validated(unwelded), ElementOrderTag::P1, &face_anchors, 0.3)
         .expect(
             "an unwelded (per-face-exploded) cube surface must be welded and accepted by \
              the attributed producer (task ξ / #5116), not rejected",
@@ -213,7 +214,11 @@ fn unwelded_subdivided_unit_cube_surface_missing_top_face() -> Mesh {
 #[test]
 fn mesh_surface_to_volume_attributed_rejects_surface_with_genuine_hole() {
     let kernel = GmshKernel::new();
-    let holey = unwelded_subdivided_unit_cube_surface_missing_top_face();
+    // A genuine hole is a semantic (Closed) violation, so only a Warn mint can
+    // hand it to the producer; the producer's own preflight must still refuse it.
+    let holey = unwelded_subdivided_unit_cube_surface_missing_top_face()
+        .into_validated(0.0, MeshContractMode::Warn)
+        .expect("Warn waives the Closed violation of a genuine hole");
 
     // Anchors are irrelevant here — the preflight rejects before any
     // entity-attribution matching runs — but reuse the sibling tests'
@@ -262,7 +267,7 @@ fn mesh_surface_to_volume_attributed_rejects_surface_with_genuine_hole() {
 #[test]
 fn gmsh_mesh_surface_to_volume_attributed_threads_boundary_onto_volume_mesh() {
     let kernel = GmshKernel::new();
-    let surface = subdivided_unit_cube_surface();
+    let surface = validated(subdivided_unit_cube_surface());
 
     // The locus check below keys on the +Z (top) face handle.
     let h_top_z = h(102);
@@ -376,7 +381,7 @@ fn attributed_producer_output_is_reproducible_across_repeated_calls() {
     }
 
     let kernel = GmshKernel::new();
-    let surface = subdivided_unit_cube_surface();
+    let surface = validated(subdivided_unit_cube_surface());
     let face_anchors = six_face_anchors();
 
     const REPS: usize = 4;

@@ -309,7 +309,7 @@ fn voxel_boolean_rejects_mesh_handle_operand() {
     let mut kernel = OpenVdbKernel::new();
     let a = ingest(&mut kernel, OFFSET_A, H);
     let mesh = kernel
-        .register_mesh_handle(&box_mesh(1e-3, 1e-3, 1e-3))
+        .register_mesh_handle(&reify_test_support::validated(box_mesh(1e-3, 1e-3, 1e-3)))
         .expect("register_mesh_handle")
         .id;
     match kernel.execute(&GeometryOp::Union {

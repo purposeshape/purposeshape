@@ -81,7 +81,7 @@ fn kernel_with_live_mesh() -> (OpenVdbKernel, GeometryHandleId) {
     let mut kernel = OpenVdbKernel::new();
     let mesh_id = MeshIngest::register_mesh_handle(
         &mut kernel,
-        &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+        &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
     )
     .expect("unit cube registers")
     .id;

@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use reify_core::Type;
+use reify_ir::geometry::ValidatedMesh;
 use reify_ir::{DenseSdfGrid, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelId, Mesh, QueryError, SampledField, TessError, Value, VoxelResolution, unsupported_export_format, unsupported_op, unsupported_query, write_stl_binary};
 
 use crate::ffi::ffi as openvdb_ffi;
@@ -67,6 +68,17 @@ impl OpenVdbKernel {
         let id = GeometryHandleId(self.next_id);
         self.next_id += 1;
         id
+    }
+
+    /// Store `mesh` verbatim in the `mesh_handles` side-table under a fresh
+    /// id and return its handle. The trait `register_mesh_handle` stores a
+    /// witness's mesh through it; `execute_surface` and
+    /// `execute_apply_transform` store their own marching-cubes output through
+    /// it directly, because kernel source never mints a `ValidatedMesh`.
+    fn store_mesh_handle(&mut self, mesh: Mesh) -> GeometryHandle {
+        let id = self.alloc_id();
+        self.mesh_handles.insert(id, mesh);
+        GeometryHandle { id, repr: None }
     }
 
     // -----------------------------------------------------------------------
@@ -558,7 +570,7 @@ impl OpenVdbKernel {
         // and substitutes `grid` to name it BEFORE `execute_with_history`
         // reaches here. So the expected case is a cheap pass-through: the
         // real marching-cubes computation already happened. Falls back to
-        // running it here (and self-registering the mesh) so `execute()`
+        // running it here (and storing the mesh itself) so `execute()`
         // stays correct for a caller that reaches this arm with `grid`
         // naming a genuine voxel grid instead.
         if self.mesh_handles.contains_key(&grid) {
@@ -572,7 +584,7 @@ impl OpenVdbKernel {
             adaptive,
         };
         let mesh = self.realize_mesh_from_voxel_with_options(grid, &opts)?;
-        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, &mesh)
+        Ok(self.store_mesh_handle(mesh))
     }
 
     fn execute_apply_transform(
@@ -609,7 +621,7 @@ impl OpenVdbKernel {
         // from whichever table actually holds `target` and transform it.
         let source_mesh = if let Some(mesh) = self.mesh_handles.get(&target) {
             // The isosurface's own Surface result, stored verbatim by
-            // `register_mesh_handle`. Cloning releases the `&self`
+            // `store_mesh_handle`. Cloning releases the `&self`
             // borrow before the grid branch's `&mut self` call below
             // would otherwise conflict with it.
             mesh.clone()
@@ -627,7 +639,7 @@ impl OpenVdbKernel {
             return Err(GeometryError::InvalidReference(target));
         };
         let placed = apply_rigid_transform_to_mesh(&source_mesh, rotation, translation);
-        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, &placed)
+        Ok(self.store_mesh_handle(placed))
     }
 
     /// Run the level-set Boolean `csg` on two registered voxel grids and
@@ -841,14 +853,14 @@ impl reify_ir::MeshIngest for OpenVdbKernel {
     ///   `GeometryHandle` contract documented on `GeometryHandle::repr` in
     ///   `crates/reify-ir/src/geometry/handle.rs`).
     /// - `Err(GeometryError::OperationFailed(_))` for:
-    ///   - malformed flat buffers (`vertices.len()` or `indices.len()` not
-    ///     a multiple of 3) — validated before deriving options so the
-    ///     diagnostic names the actual cause (buffer layout) rather than the
-    ///     misleading "bbox extent" message the bbox pass would produce (it
-    ///     uses `chunks_exact(3)`, which drops the trailing partial triplet);
-    ///   - empty / degenerate / non-finite meshes;
+    ///   - an empty or degenerate mesh (a zero bounding-box extent);
     ///   - invalid opts or FFI failure (propagated from
     ///     `realize_voxel_from_mesh_with_options`).
+    ///
+    /// The witness's mint already guarantees well-formed flat buffers and
+    /// finite coordinates (INV-GEO-1), so this path does not re-check them;
+    /// the inherent `realize_voxel_from_mesh_with_options(&Mesh)` keeps its
+    /// own buffer-length checks for direct callers.
     ///
     /// # Single code path
     ///
@@ -856,29 +868,30 @@ impl reify_ir::MeshIngest for OpenVdbKernel {
     /// [`VoxelResolution::HonestFloor`], which `for_resolution` in turn routes
     /// verbatim to `honest_floor`. There is therefore exactly one body and no
     /// chance of the two entry points drifting apart.
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn ingest_mesh(&mut self, mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
         <Self as reify_ir::Voxelization>::ingest_mesh_at_resolution(self, mesh, VoxelResolution::HonestFloor)
     }
 
-    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle,
+    /// Register a witness's mesh directly as an honestly-Mesh-repr handle,
     /// WITHOUT re-deriving it (task 5033 Gap #2/#3). Unlike [`Self::ingest_mesh`]
     /// (which voxelizes — Mesh→Voxel, the correct behaviour for a genuine
-    /// mesh INPUT), this stores `mesh` verbatim in a side-table disjoint
+    /// mesh INPUT), this stores the mesh verbatim in a side-table disjoint
     /// from the grid `handles` table but sharing its id counter. Used by
     /// the conversion executor (engine_build.rs) exactly when a
     /// MarchingCubes conversion stage's output mesh IS the terminal
     /// `Surface` op's own desired result — voxelizing it back would be
     /// lossy and pointless.
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        let id = self.alloc_id();
-        self.mesh_handles.insert(id, mesh.clone());
-        Ok(GeometryHandle { id, repr: None })
+    fn register_mesh_handle(
+        &mut self,
+        mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
+        Ok(self.store_mesh_handle(mesh.mesh().clone()))
     }
 }
 
 impl reify_ir::Voxelization for OpenVdbKernel {
-    /// Convert a triangle-soup [`Mesh`] to a narrow-band SDF `FloatGrid` at a
-    /// caller-requested [`VoxelResolution`] (task 6560 — the v0.4-shells
+    /// Convert a minted triangle-soup [`ValidatedMesh`] to a narrow-band SDF
+    /// `FloatGrid` at a caller-requested [`VoxelResolution`] (task 6560 — the v0.4-shells
     /// `BRep→Voxel` resolution seam).
     ///
     /// This is the sole implementation; [`Self::ingest_mesh`] is the
@@ -903,25 +916,12 @@ impl reify_ir::Voxelization for OpenVdbKernel {
     /// already `&mut self`. The audit list is therefore unchanged.
     fn ingest_mesh_at_resolution(
         &mut self,
-        mesh: &Mesh,
+        mesh: &ValidatedMesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError> {
-        // Validate flat-buffer lengths first so the error message names the
-        // true cause.  The bbox pass's chunks_exact(3) silently drops a
-        // trailing partial triplet and would report the generic "bbox extent"
-        // message instead of the precise layout error below.
-        if !mesh.vertices.len().is_multiple_of(3) {
-            return Err(GeometryError::OperationFailed(format!(
-                "mesh.vertices length {} is not a multiple of 3 (expected flat xyz layout)",
-                mesh.vertices.len(),
-            )));
-        }
-        if !mesh.indices.len().is_multiple_of(3) {
-            return Err(GeometryError::OperationFailed(format!(
-                "mesh.indices length {} is not a multiple of 3 (expected flat triangle layout)",
-                mesh.indices.len(),
-            )));
-        }
+        // The mint guarantees flat-buffer lengths that are multiples of 3
+        // (IndexValid), so no layout check runs here.
+        let mesh = mesh.mesh();
         let opts = crate::MeshToVoxelOptions::for_resolution(mesh, resolution).map_err(|e| {
             GeometryError::OperationFailed(format!("OpenVdbKernel::ingest_mesh_at_resolution: {e}"))
         })?;

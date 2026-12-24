@@ -4767,6 +4767,7 @@ dependencies = [
  "reify-kernel-manifold",
  "reify-kernel-occt",
  "reify-kernel-openvdb",
+ "reify-test-support",
  "strum 0.26.3",
  "workspace-feature-union",
 ]

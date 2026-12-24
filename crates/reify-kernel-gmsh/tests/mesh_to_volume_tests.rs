@@ -8,6 +8,7 @@ mod clamp_probe;
 use reify_kernel_gmsh::{GmshKernel, MeshingOptions};
 use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError, VolumeMeshing};
 use reify_test_support::mesh_fixtures::{tessellated_cylinder_mesh, unit_cube_mesh};
+use reify_test_support::validated;
 use reify_kernel_gmsh::{ffi, init};
 
 /// Round-trip a unit cube (8 vertices, 12 outward-winding triangles)
@@ -138,7 +139,7 @@ fn trait_mesh_surface_to_volume_then_store_round_trips_through_dyn_kernel() {
 
     // (1) Produce a tet VolumeMesh VALUE via the trait method.
     let produced =
-        reify_ir::kernel_calls::mesh_surface_to_volume(kernel_ref, &cube, ElementOrderTag::P1)
+        reify_ir::kernel_calls::mesh_surface_to_volume(kernel_ref, &validated(cube), ElementOrderTag::P1)
             .expect("trait mesh_surface_to_volume must succeed for a closed unit-cube surface");
     assert_eq!(
         produced.element_order(),
@@ -200,7 +201,7 @@ fn trait_mesh_surface_to_volume_output_is_reproducible_across_repeated_calls() {
     let kernel = GmshKernel::new();
     let kernel_ref: &dyn GeometryKernel = &kernel;
     const RIM_SEGMENTS: usize = 32;
-    let surface = tessellated_cylinder_mesh(0.05, 0.2, RIM_SEGMENTS);
+    let surface = validated(tessellated_cylinder_mesh(0.05, 0.2, RIM_SEGMENTS));
 
     const REPS: usize = 3;
     let reps: Vec<(Vec<f32>, Vec<u32>)> = (0..REPS)

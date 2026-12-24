@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use reify_core::hash::ContentHash;
 use reify_geometry::SingleKernelHolder;
+use reify_ir::geometry::ValidatedMesh;
 use reify_ir::{
     AttributeHistory, BRepKind, BRepProbe, BatchQuery, BoundaryTopology, DenseSdfGrid,
     ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureId,
@@ -367,27 +368,30 @@ impl MultiBody for RecordingKernel {
 }
 
 impl MeshIngest for RecordingKernel {
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn ingest_mesh(&mut self, mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
         self.record("ingest_mesh");
-        Ok(Self::solid(30 + mesh.vertices.len() as u64))
+        Ok(Self::solid(30 + mesh.mesh().vertices.len() as u64))
     }
 
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn register_mesh_handle(
+        &mut self,
+        mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
         self.record("register_mesh_handle");
-        Ok(Self::solid(mesh.vertices.len() as u64))
+        Ok(Self::solid(mesh.mesh().vertices.len() as u64))
     }
 }
 
 impl Voxelization for RecordingKernel {
     fn ingest_mesh_at_resolution(
         &mut self,
-        mesh: &Mesh,
+        mesh: &ValidatedMesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError> {
         self.record("ingest_mesh_at_resolution");
         Err(Self::echoed(
             "ingest_mesh_at_resolution",
-            &(resolution, &mesh.vertices),
+            &(resolution, &mesh.mesh().vertices),
         ))
     }
 
@@ -440,22 +444,22 @@ impl VolumeMeshing for RecordingKernel {
 
     fn mesh_surface_to_volume(
         &self,
-        surface: &Mesh,
+        surface: &ValidatedMesh,
         element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
         self.record("mesh_surface_to_volume");
-        Ok(Self::tets(surface.vertices.clone(), element_order))
+        Ok(Self::tets(surface.mesh().vertices.clone(), element_order))
     }
 
     fn mesh_surface_to_volume_attributed(
         &self,
-        surface: &Mesh,
+        surface: &ValidatedMesh,
         element_order: ElementOrderTag,
         face_anchors: &[(GeometryHandleId, [f64; 3])],
         match_tolerance: f64,
     ) -> Result<VolumeMesh, GeometryError> {
         self.record("mesh_surface_to_volume_attributed");
-        let mut vertices = surface.vertices.clone();
+        let mut vertices = surface.mesh().vertices.clone();
         vertices.extend(face_anchors.iter().map(|(h, p)| h.0 as f32 + p[0] as f32));
         vertices.push(match_tolerance as f32);
         Ok(Self::tets(vertices, element_order))
