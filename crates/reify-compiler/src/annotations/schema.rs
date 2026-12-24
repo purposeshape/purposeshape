@@ -32,16 +32,6 @@ pub(crate) enum EvalTime {
     AtMaterialization,
 }
 
-/// Policy for extra positional arguments beyond those declared in `args`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Phase-1 scaffold; `Error` variant consumed in later phases.
-pub(crate) enum ExtraArgsPolicy {
-    /// Extra arguments are an error.
-    Error,
-    /// Extra arguments emit a warning and are ignored.
-    WarnIgnore,
-}
-
 /// Argument type for a declared annotation parameter.
 ///
 /// Phase-1 subset per PRD §4. `Field<X,Y>` is deferred to task ι.
@@ -65,8 +55,6 @@ pub(crate) struct ArgSchema {
     pub(crate) name: &'static str,
     /// 0-based positional index.
     pub(crate) positional_index: usize,
-    /// Whether this argument is required.
-    pub(crate) required: bool,
     /// Expected argument type.
     pub(crate) ty: ArgType,
     /// When this argument is evaluated.
@@ -79,7 +67,6 @@ pub(crate) struct ArgSchema {
 /// `valid_contexts` lists the `context` strings (passed to `validate_annotations`)
 /// on which this annotation is allowed.
 #[derive(Debug)]
-#[allow(dead_code)] // `args`, `flag_set`, `on_extra` are Phase-1 scaffold; used in later phases.
 pub(crate) struct AnnotationSchema {
     /// Canonical annotation name (e.g. `"test"`, `"deprecated"`).
     pub(crate) name: &'static str,
@@ -88,10 +75,6 @@ pub(crate) struct AnnotationSchema {
     /// Declared argument schemas (Phase-1 mostly empty — arg-shape rules live
     /// in per-annotation helpers until later phases migrate them here).
     pub(crate) args: &'static [ArgSchema],
-    /// Optional flag-set (e.g. for `@allow(shadowing)` in task β). `None` in Phase 1.
-    pub(crate) flag_set: Option<&'static [&'static str]>,
-    /// Policy for extra positional arguments beyond `args`.
-    pub(crate) on_extra: ExtraArgsPolicy,
     /// `@<name>` label string used in context-mismatch diagnostics.
     /// Stored as a `&'static str` literal to eliminate the `format!("@{}", name)`
     /// formatting and to pin the label to a single source of truth alongside `name`.
@@ -138,8 +121,6 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@test",
         valid_contexts: TEST_CONTEXTS,
         args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: None,
     },
     // @allow_indeterminate — valid wherever @test is (bare marker — no args)
@@ -148,8 +129,6 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@allow_indeterminate",
         valid_contexts: TEST_CONTEXTS,
         args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: Some(check_allow_indeterminate_args),
     },
     // @deprecated — valid on any context
@@ -158,8 +137,6 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@deprecated",
         valid_contexts: ALL_VALID_CONTEXTS,
         args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: None,
     },
     // @optimized — valid on structure, occurrence, constraint_def, function
@@ -168,8 +145,6 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@optimized",
         valid_contexts: &["structure", "occurrence", "constraint_def", "function"],
         args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: Some(check_optimized_args),
     },
     // @solver_hint — valid on structure, occurrence, param, let
@@ -178,8 +153,6 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@solver_hint",
         valid_contexts: &["structure", "occurrence", "param", "let"],
         args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: None,
     },
     // @shell — valid on structure, occurrence (zero or one Length-typed thickness arg)
@@ -188,8 +161,6 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@shell",
         valid_contexts: &["structure", "occurrence"],
         args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: Some(check_shell_args),
     },
     // @solid — valid on structure, occurrence (bare marker — no args)
@@ -198,18 +169,14 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@solid",
         valid_contexts: &["structure", "occurrence"],
         args: &[],
-        flag_set: None,
-        // WarnIgnore matches the Warning severity emitted by check_solid_args.
-        // Error is reserved for a future phase that intentionally upgrades severity.
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: Some(check_solid_args),
     },
     // @display("unit") — valid on param, let (the param/let subset of
     // @solver_hint's contexts). One required string-literal unit label,
     // evaluated at compile time. `check_display_args` validates the arg SHAPE
-    // (Warning severity, matching on_extra: WarnIgnore); the separate
-    // dimension-mismatch pass (annotations/display.rs) validates that the label
-    // is a rung in the binding dimension's ladder (Error severity).
+    // (Warning severity); the separate dimension-mismatch pass
+    // (annotations/display.rs) validates that the label is a rung in the
+    // binding dimension's ladder (Error severity).
     AnnotationSchema {
         name: reify_core::DISPLAY_ANNOTATION,
         label: "@display",
@@ -217,12 +184,9 @@ const SCHEMAS: &[AnnotationSchema] = &[
         args: &[ArgSchema {
             name: "unit",
             positional_index: 0,
-            required: true,
             ty: ArgType::String,
             eval_time: EvalTime::CompileConst,
         }],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: Some(check_display_args),
     },
     // @test_eval(value) — a test-only annotation that drives the
@@ -241,12 +205,9 @@ const SCHEMAS: &[AnnotationSchema] = &[
         args: &[ArgSchema {
             name: "value",
             positional_index: 0,
-            required: true,
             ty: ArgType::Real,
             eval_time: EvalTime::AtMaterialization,
         }],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: None,
     },
     // @version(N) — structure-def integer-versioning annotation (task 3540
@@ -265,8 +226,6 @@ const SCHEMAS: &[AnnotationSchema] = &[
         label: "@version",
         valid_contexts: ALL_VALID_CONTEXTS,
         args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: Some(check_version_args),
     },
 ];
@@ -339,10 +298,10 @@ fn check_shell_args(ann: &Annotation, _context: &str, diagnostics: &mut Vec<Diag
 
 /// Check @display arg shape (task 5233). Mirrors `check_shell_args`: match the
 /// arg slice and push a Warning for any shape other than a single string
-/// literal. All warnings (matching `on_extra: WarnIgnore`) — a malformed
-/// `@display` degrades to ignored. The semantic "does this label fit the
-/// binding's dimension?" check is a SEPARATE Error-severity pass
-/// (`annotations/display.rs`), because `arg_check` has no binding-type context.
+/// literal. All Warning severity — a malformed `@display` degrades to ignored.
+/// The semantic "does this label fit the binding's dimension?" check is a
+/// SEPARATE Error-severity pass (`annotations/display.rs`), because `arg_check`
+/// has no binding-type context.
 ///
 /// Only called when context is valid (param/let); the caller's `else` branch
 /// enforces the short-circuit so this never fires on wrong-context.
