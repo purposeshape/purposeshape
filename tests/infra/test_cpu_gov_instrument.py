@@ -460,5 +460,139 @@ class CliSamplers(TempDirCase):
             float(field)
 
 
+
+class BandInconclusive(unittest.TestCase):
+    """Ports ROW2-1-BAND-VACUITY-1..5: threshold 50, floor 0.85, stall threshold 0.5."""
+
+    def band(self, avg10, usage_fraction, stall_after=900000, window_us=1000000, stall_before=0):
+        return cgi.band_inconclusive(avg10, 50, usage_fraction, stall_before, stall_after, window_us, 0.85, 0.5)
+
+    def test_foreign_replay_is_inconclusive(self):
+        self.assertIs(self.band(57, 0.30), True)
+
+    def test_saturating_slice_is_not_inconclusive(self):
+        # Non-vacuity crux: same in-band avg10 and stall, but the slice
+        # saturates its own budget, so the FAIL stays reachable.
+        self.assertIs(self.band(57, 0.95), False)
+
+    def test_below_band_and_contended_are_other_branches(self):
+        self.assertIs(self.band(30, 0.30), False)
+        self.assertIs(self.band(95, 0.30), False)
+
+    def test_missing_samples_are_not_evidence(self):
+        self.assertIs(self.band(57, None), False)
+        self.assertIs(self.band(57, 0.30, stall_after=None), False)
+        self.assertIs(self.band(57, 0.30, window_us=None), False)
+
+
+# ROW2-1 defaults: threshold 50 on 2 cores, saturation floor 0.85, stall
+# threshold 0.5, a starved slice (0.3 of 2 cores over 10 s) and high stall.
+ROW2_1_DEFAULTS = dict(
+    avg10="30",
+    threshold=50,
+    usage_before="0 0",
+    usage_after="6000000 10000000",
+    cores=2,
+    stall_before="0",
+    stall_after="9000000",
+    saturation_floor=0.85,
+    stall_threshold=0.5,
+)
+
+
+def row2_1(**overrides):
+    return cgi.row2_1_verdict(**{**ROW2_1_DEFAULTS, **overrides})
+
+
+class Row2_1Verdict(unittest.TestCase):
+    def assertVerdict(self, verdict, outcome, reason=None):
+        self.assertIs(verdict.outcome, outcome, verdict.line())
+        if reason is not None:
+            self.assertIs(verdict.reason, reason, verdict.line())
+
+    def test_non_numeric_avg10_skips(self):
+        for avg10 in ("unavailable", "abc", ""):
+            with self.subTest(avg10=avg10):
+                self.assertVerdict(row2_1(avg10=avg10), cgi.Outcome.SKIP, cgi.Reason.AVG10_NON_NUMERIC)
+
+    def test_contended_avg10_skips(self):
+        self.assertVerdict(row2_1(avg10="95"), cgi.Outcome.SKIP, cgi.Reason.AVG10_CONTENDED)
+
+    def test_in_band_foreign_load_skips(self):
+        self.assertVerdict(row2_1(avg10="57"), cgi.Outcome.SKIP, cgi.Reason.BAND_FOREIGN_LOAD)
+
+    def test_below_threshold_passes(self):
+        self.assertVerdict(row2_1(avg10="30"), cgi.Outcome.PASS)
+
+    def test_in_band_with_saturating_usage_fails(self):
+        self.assertVerdict(row2_1(avg10="57", usage_after="19000000 10000000"), cgi.Outcome.FAIL)
+
+    def test_measured_window_cases(self):
+        """Ports ROW2-1-BAND-WINDOW-VACUITY-6..8: avg10 57, 0.7 of 2 cores over 10 s."""
+        window = dict(avg10="57", usage_before="0 0", usage_after="14000000 10000000")
+        self.assertVerdict(
+            row2_1(**window, stall_after="6000000"), cgi.Outcome.SKIP, cgi.Reason.BAND_FOREIGN_LOAD
+        )
+        # 0.45 over the MEASURED 10 s window is not contended.
+        self.assertVerdict(row2_1(**window, stall_after="4500000"), cgi.Outcome.FAIL)
+        # An unreadable sample never masks a regression.
+        self.assertVerdict(
+            row2_1(**{**window, "usage_before": "unavailable"}, stall_after="6000000"), cgi.Outcome.FAIL
+        )
+
+
+class Row2_2Verdict(unittest.TestCase):
+    def test_cases(self):
+        cases = [
+            (("3", 3, "30"), cgi.Outcome.PASS, None),
+            (("2", 3, "95"), cgi.Outcome.SKIP, cgi.Reason.FOREIGN_LOAD),
+            (("2", 3, "30"), cgi.Outcome.FAIL, None),
+            # A two-line count is not an integer: not progressed.
+            (("0\n0", 3, "30"), cgi.Outcome.FAIL, None),
+        ]
+        for args, outcome, reason in cases:
+            with self.subTest(args=args):
+                verdict = cgi.row2_2_verdict(*args)
+                self.assertIs(verdict.outcome, outcome, verdict.line())
+                if reason is not None:
+                    self.assertIs(verdict.reason, reason, verdict.line())
+
+    def test_threshold_is_ceil_ninety_percent(self):
+        # ceil(0.9 * 10) = 9 and ceil(0.9 * 11) = 10.
+        self.assertIs(cgi.row2_2_verdict("9", 10, "30").outcome, cgi.Outcome.PASS)
+        self.assertIs(cgi.row2_2_verdict("9", 11, "30").outcome, cgi.Outcome.FAIL)
+
+    def test_line_stays_on_one_line(self):
+        self.assertNotIn("\n", cgi.row2_2_verdict("0\n0", 3, "30").line())
+
+
+class Row2VerdictCli(unittest.TestCase):
+    def test_row2_1_verb(self):
+        args = [
+            "row2-1-verdict",
+            "--avg10=30",
+            "--threshold=50",
+            "--usage-before=0 0",
+            "--usage-after=6000000 10000000",
+            "--cores=2",
+            "--stall-before=0",
+            "--stall-after=9000000",
+            "--saturation-floor=0.85",
+            "--stall-threshold=0.5",
+        ]
+        proc = run_verb(*args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("PASS "), proc.stdout)
+        proc = run_verb(*[a if a != "--avg10=30" else "--avg10=57" for a in args])
+        self.assertTrue(proc.stdout.startswith("SKIP "), proc.stdout)
+
+    def test_row2_2_verb(self):
+        proc = run_verb("row2-2-verdict", "--done=2", "--active=3", "--avg10=30")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("FAIL "), proc.stdout)
+        proc = run_verb("row2-2-verdict", "--done=3", "--active=3", "--avg10=30")
+        self.assertTrue(proc.stdout.startswith("PASS "), proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
