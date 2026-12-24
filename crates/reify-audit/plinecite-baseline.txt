@@ -1367,7 +1367,6 @@ gui/src-tauri/src/tests/types_tests.rs :: types_tests.rs:2406
 gui/src-tauri/src/types.rs :: cache.rs:57
 gui/src-tauri/src/types.rs :: geometry_ops.rs:4875
 gui/src-tauri/src/types.rs :: journal.rs:53
-gui/src/App.tsx :: Editor.tsx:104
 gui/src/__tests__/App.navigationSelection.test.tsx :: App.tsx:180
 gui/src/__tests__/App.viewPersistence.test.tsx :: gui/src/App.tsx:124
 gui/src/__tests__/App.viewPersistence.test.tsx :: gui/src/App.tsx:195

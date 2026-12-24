@@ -721,7 +721,8 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
   // One lspClient instance shared across all three F2 probe handlers; created
   // once per buildHandlers() call and closed over by hover_at/completion_at/
   // definition_at.  createLspClient() returns a plain object, so hoisting is
-  // cost-free — this makes the comment below accurate.
+  // cost-free.  Each probe's request runs through runWhenLspCurrent, so it is
+  // answered against the text on screen.
   const lsp = createLspClient();
 
   return {
@@ -1829,13 +1830,15 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
     // --- F2 LSP probe tools (task-4304) ---
     // `lsp` is the single client instance hoisted before this return; see above.
     // It calls the in-process LSP via the Tauri lsp_request command, reusing its
-    // response normalisation (completion list→array, null-handling).
+    // response normalisation (completion list→array, null-handling). Each request
+    // waits for the editor's gate, so a probe straight after type_in_editor sees
+    // the typed text.
 
     hover_at: async (params) => {
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const hover = await lsp.hover(uri, line, col);
+      const hover = await runWhenLspCurrent(ctx, () => lsp.hover(uri, line, col));
       if (!hover) {
         return { markdown: '', markdownLength: 0, contents: null, range: null };
       }
@@ -1852,7 +1855,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const items = await lsp.completion(uri, line, col);
+      const items = await runWhenLspCurrent(ctx, () => lsp.completion(uri, line, col));
       return { items, itemCount: items.length };
     },
 
@@ -1860,7 +1863,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const loc = await lsp.gotoDefinition(uri, line, col);
+      const loc = await runWhenLspCurrent(ctx, () => lsp.gotoDefinition(uri, line, col));
       return { uri: loc?.uri ?? null, range: loc?.range ?? null, found: loc !== null };
     },
 
@@ -2167,6 +2170,15 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       return { data: cropped, ...paneDiagnostics(r) };
     },
   };
+}
+
+/**
+ * Run an LSP position request through the mounted editor's gate, so the server
+ * has the text on screen first. With no editor mounted there is no unsent
+ * typing, and the request runs at once.
+ */
+function runWhenLspCurrent<T>(ctx: ReifyDebugContext, request: () => Promise<T>): Promise<T> {
+  return ctx.whenLspCurrent ? ctx.whenLspCurrent(request) : request();
 }
 
 /**

@@ -38,6 +38,7 @@ import { KeyboardHelp } from './components/KeyboardHelp';
 import { CommandPalette } from './components/CommandPalette';
 import { useKeyboardShortcuts, paletteCommands, runCommand } from './hooks/useKeyboardShortcuts';
 import { createLspClient } from './editor/lspClient';
+import type { WhenServerIsCurrent } from './editor/lspDocumentSession';
 import { createEngineStore, createSelectiveDemandSync } from './stores/engineStore';
 import { createEditorStore } from './stores/editorStore';
 import { createSelectionStore } from './stores/selectionStore';
@@ -106,7 +107,7 @@ import { diagnosticSourceLocation } from './panels/diagnosticsView';
 import type { ExportFormat, FileData, SourceLocation, ConstraintData, ToastMessage, ToastAction, EntityTreeNode, DisplayDirective, MeshData, AppearanceDirective, DisplayStyleData } from './types';
 import { applyTheme } from './theme';
 import { errorMessage } from './utils/errorClassifier';
-import { isSameFile } from './utils/pathUtils';
+import { isSameFile, pathToUri } from './utils/pathUtils';
 import {
   messageForSaveBlocked,
   EXTERNALLY_CHANGED_SAVE_CONFLICT_PROMPT_MSG,
@@ -1021,6 +1022,9 @@ const App: Component = () => {
   // save/re-evaluate consumers read the current doc rather than the stale store
   // snapshot.  Mirrors the flyToEntityRef/fitToViewRef child→parent handle pattern.
   let getLiveEditorContent: (() => string | null) | undefined;
+  // The mounted Editor's LSP gate: runs a position request once the server has
+  // the text on screen. Undefined until an Editor mounts.
+  let whenLspCurrent: WhenServerIsCurrent | undefined;
 
   // Both the compile badge and the tessellation badge call this handler — toggle
   // problemsCollapsed. Clicking while expanded collapses; clicking while collapsed expands.
@@ -1382,17 +1386,13 @@ const App: Component = () => {
   const documentLoaded = () => isDocumentLoaded(editorStore.state);
   useKeyboardShortcuts(shortcutCallbacks, { documentLoaded });
 
-  // Palette symbol fetch — uses the same URI normalisation as Editor.tsx:104-108
-  // so the request URI matches the uri used at didOpen time.
-  function pathToUri(filePath: string): string {
-    if (filePath.startsWith('file://')) return filePath;
-    return `file://${filePath.startsWith('/') ? '' : '/'}${filePath}`;
-  }
-
+  // Palette symbol fetch, through the Editor's gate so the symbols reflect the
+  // text on screen. pathToUri is the one the Editor opens documents under.
   async function fetchPaletteSymbols() {
     const f = editorStore.state.activeFile;
     if (!f) return [];
-    return createLspClient().documentSymbol(pathToUri(f));
+    const request = () => createLspClient().documentSymbol(pathToUri(f));
+    return whenLspCurrent ? whenLspCurrent(request) : request();
   }
 
   let alive = true;
@@ -2224,7 +2224,7 @@ const App: Component = () => {
                 onFileClick={handleFileClick}
               />
               <FileTabs store={editorStore} />
-              <Editor store={editorStore} scrollToLocation={scrollToLocation} onOpen={handleOpen} onError={(msg) => showToast(msg, 'error')} onSaveConflict={(file) => showSaveConflictPrompt(file)} compileDiagnostics={engineStore.state.compileDiagnostics} liveContentRef={(fn) => { getLiveEditorContent = fn; }} onShowReferences={(results) => { setFindUsesResults(results); setFindUsesOpen(true); }} />
+              <Editor store={editorStore} scrollToLocation={scrollToLocation} onOpen={handleOpen} onError={(msg) => showToast(msg, 'error')} onSaveConflict={(file) => showSaveConflictPrompt(file)} compileDiagnostics={engineStore.state.compileDiagnostics} liveContentRef={(fn) => { getLiveEditorContent = fn; }} lspGateRef={(gate) => { whenLspCurrent = gate; }} onShowReferences={(results) => { setFindUsesResults(results); setFindUsesOpen(true); }} />
               {/* Horizontal splitter — shown only when diagnostics panel is expanded */}
               <Show when={!layoutStore.state.problemsCollapsed}>
                 <Splitter orientation="horizontal" data-testid="splitter-problems" onResize={handleProblemsResize} />

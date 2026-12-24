@@ -8,6 +8,7 @@ import type { ViewportDisplayStore } from '../stores/viewportDisplayStore';
 import type { LauncherStore } from '../stores/launcherStore';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { EditorView } from '@codemirror/view';
+import type { WhenServerIsCurrent } from '../editor/lspDocumentSession';
 import { onMount, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type { FileData, GuiState, DiagnosticInfo } from '../types';
@@ -91,6 +92,11 @@ export interface ReifyDebugContext {
   /** Multi-viewport map keyed by viewportId. Each <Viewport> registers/unregisters here. */
   viewports?: Record<string, DebugViewport>;
   editorView?: EditorView;
+  /**
+   * The mounted editor's gate for position requests (hover, completion,
+   * definition): runs a request once the LSP server has the text on screen.
+   */
+  whenLspCurrent?: WhenServerIsCurrent;
   /** Reactive accessor — true when test-mode is enabled (animations frozen). */
   testMode?: Accessor<boolean>;
   /** MenuBar registration: openMenu accessor reports which menu is currently open (null = closed). */

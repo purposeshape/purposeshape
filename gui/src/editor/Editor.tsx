@@ -24,7 +24,11 @@ import {
   type RenameUi,
   type ApplyEditFn,
 } from './rename';
-import { createLspDocumentSession, type LspDocumentSession } from './lspDocumentSession';
+import {
+  createLspDocumentSession,
+  type LspDocumentSession,
+  type WhenServerIsCurrent,
+} from './lspDocumentSession';
 import type { VersionSkewGuard } from './versionSkew';
 import { findUsesCommand, type ReferenceResult } from './references';
 import { createNavHistory } from '../hooks/useNavHistory';
@@ -75,6 +79,12 @@ export interface EditorProps {
    * not yet mounted.
    */
   liveContentRef?: (getter: () => string | null) => void;
+  /**
+   * Called once in onMount with this editor's gate for position requests: it
+   * runs a request once the LSP server has the text on screen, sending any
+   * pending didChange first. App routes its palette's documentSymbol through it.
+   */
+  lspGateRef?: (gate: WhenServerIsCurrent) => void;
   /**
    * Called when Shift+F12 (Find uses) resolves references for the symbol under
    * the cursor.  App opens the Find-uses panel with these results.  Results are
@@ -205,6 +215,7 @@ export function Editor(props: EditorProps) {
     });
     lspSession = session;
     if (activeFile) session.open(currentUri, doc);
+    props.lspGateRef?.(session.whenCurrent);
 
     // Named cross-file navigate callback shared by reifyGotoDefinition (Ctrl+Click)
     // and gotoDefinitionCommand (F12). Extracted so both handlers use identical
@@ -647,9 +658,10 @@ export function Editor(props: EditorProps) {
     // EditorView for whatever file is currently active.
     props.liveContentRef?.(() => view?.state.doc.toString() ?? null);
 
-    // Expose editor view for the debug bridge (REIFY_DEBUG=1)
+    // Expose editor view and LSP gate for the debug bridge (REIFY_DEBUG=1)
     if (window.__REIFY_DEBUG__) {
       window.__REIFY_DEBUG__.editorView = view;
+      window.__REIFY_DEBUG__.whenLspCurrent = session.whenCurrent;
     }
 
     // Listen for diagnostics events from the backend.
@@ -902,6 +914,10 @@ export function Editor(props: EditorProps) {
     void lspSession?.dispose();
     if (window.__REIFY_DEBUG__) {
       delete window.__REIFY_DEBUG__.editorView;
+      // Only this editor's gate: a later editor may have registered its own.
+      if (lspSession && window.__REIFY_DEBUG__.whenLspCurrent === lspSession.whenCurrent) {
+        delete window.__REIFY_DEBUG__.whenLspCurrent;
+      }
     }
     view?.destroy();
     view = undefined;
