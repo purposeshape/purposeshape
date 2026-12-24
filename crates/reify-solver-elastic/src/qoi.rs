@@ -756,6 +756,7 @@ impl QuantityOfInterest for LocalNormalStressQoi {
 /// solving with a zero `g` would return the zero field and report an error
 /// estimate of exactly zero — convergence.
 #[allow(clippy::too_many_arguments)]
+// G-allow: goal-oriented error-estimation surface (PRD docs/prds/v0_6/goal-oriented-error-estimation.md); its eval-side wiring is leaf γ #7453, and reify-eval's elastic_static builds AdaptiveEstimate with qoi: None until it lands
 pub fn solve_dual_cg(
     k: &SparseRowMat<usize, f64>,
     qoi: &dyn QuantityOfInterest,
