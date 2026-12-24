@@ -258,6 +258,10 @@ describe('folding', () => {
 // didChange carrying it reaches the server before the probe's own request.
 
 describe('LSP probes see the text type_in_editor just wrote', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const TYPED = FIXTURE.replace('param width = 10.0', 'param width = 12.5');
   const typedChangeIndex = (calls: LspCall[]) =>
     calls.findIndex(
@@ -279,8 +283,12 @@ describe('LSP probes see the text type_in_editor just wrote', () => {
     await flushMacrotasks(0);
     expect(harness.lspCalls.some((c) => c.method === 'textDocument/didOpen')).toBe(true);
 
+    // From here only the test advances the clock, so the editor's didChange
+    // debounce cannot elapse and send the typed text by itself: the probe's own
+    // request is the only thing that can push it out.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     expect(await dispatch('type_in_editor', { content: TYPED })).toMatchObject({ ok: true });
-    // At once: no timer has run, so the debounced didChange has not gone out by itself.
+    expect(typedChangeIndex(harness.lspCalls)).toBe(-1);
     const result = await dispatch(probe, { line: 1, col: 8 });
     expect(result).not.toHaveProperty('error');
 
