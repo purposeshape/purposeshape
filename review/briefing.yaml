@@ -519,8 +519,10 @@ subprojects:
       User-facing tools: the CLI (check, test, build, run/eval, report, doc,
       lsp, gui, gui-debug, explain, dev, cache), an LSP server
       with cross-file rename/references/goto-def and workspace-wide doc
-      indexing, an MCP server exposing read/write/navigation tools plus the
-      language-reference chunks that design agents read, the reify.toml
+      indexing, the reify-mcp crate providing the MCP tool registry
+      (read/write/navigation tools), the JSON-RPC envelope and the
+      language-reference chunks that design agents read, which the GUI's
+      endpoints host (reify-mcp no longer ships a server), the reify.toml
       manifest crate, and the doc generator (reify-doc / reify-doc-build).
 
     key_scenarios:
@@ -535,7 +537,7 @@ subprojects:
     what_working_means:
       - "check/test/build exit codes match the contract above; build produces non-empty STEP"
       - "LSP diagnostics carry correct spans; rename across files applies atomically"
-      - "MCP tools/list returns the advertised set; set_parameter is visible in subsequent get_parameters; tool errors use isError:true in the result body"
+      - "On the live reify-debug endpoint (gui debug_server handle_mcp, REIFY_DEBUG=1): tools/list returns the tool_defs() set; set_parameter is visible in subsequent get_parameters; tool errors use isError:true in the result body; a notification gets HTTP 202 with no body (rule: reify_mcp::jsonrpc::classify)"
       - "reify-config's `Manifest::from_toml_str` rejects a malformed reify.toml with a clear diagnostic (library-level only; no binary loads the file, so a CLI probe proves nothing — see docs/notes/reify-toml-schema.md)"
       - "Doc output is deterministic across re-runs"
       - "All tests pass for reify-lsp, reify-mcp, reify-cli, reify-config, reify-doc, reify-doc-build"
