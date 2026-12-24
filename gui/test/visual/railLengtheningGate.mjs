@@ -2,23 +2,10 @@
  * The decision function behind the printer_v01 Y-rail lengthening integration
  * gate (task 5098; PRD docs/prds/v0_6/ai-native-editing.md §7 leaf ζ).
  *
- * THE SCENARIO. An AI agent lengthens a printer's Y rails through
- * `reify_set_parameter`, in two edits, and the GUI must keep up:
- *
- *   1. `CoreXY.y_rail_len`   800mm -> 1100mm — the rails now overrun the frame,
- *      so the rail-span pin that ties the A-frame to the motion system flips
- *      VIOLATED.
- *   2. `AFrame.rail_span_m`  800mm -> 1100mm — the frame catches up, the pin
- *      returns to SATISFIED, and `AFrame.travel_avail` moves 510mm -> 810mm.
- *
- * WHAT "THE PINS GO GREEN AGAIN" ACTUALLY MEANS — the measured correction this
- * module exists to encode. It is true of the pin PAIR under test and false
- * globally: edit 2's travel_avail move drags the ToolDock's pinned literal
- * `yh_min_today` (145mm) off its `centre_y - travel_avail/2` target, so a
- * SECOND pin legitimately goes red at the last phase. A "zero constraints
- * violated" assertion would therefore red on correct behaviour. This gate names
- * the two pins it is about and demands each one's own status, which turns that
- * cascade into a second, free constraint-status-sync signal.
+ * THE SCENARIO: two `reify_set_parameter` edits, `CoreXY.y_rail_len` then
+ * `AFrame.rail_span_m`, each 800mm -> 1100mm, flip the rail-span pin VIOLATED
+ * and back; the ToolDock pin's cascade to VIOLATED at the last phase is
+ * REQUIRED, not tolerated. Per-row grading: PRD ai-native-editing.md §7.1 (B1).
  *
  * WHY A PIN IS NEVER SELECTED BY `node_id`. `Printer#constraint[45]` is a
  * POSITIONAL key: inserting a constraint anywhere above it in printer.ri
@@ -212,8 +199,8 @@ export const STATUS_INDETERMINATE = "indeterminate";
  * number is what makes the scenario worth gating: the envelope's build_y is
  * 800mm, so 810 is the first travel that covers it.
  *
- * The ToolDock column is the correction described in this module's header — a
- * SECOND pin goes red at the last phase, and that is required, not tolerated.
+ * The ToolDock column: a SECOND pin goes red at the last phase, and that is
+ * required, not tolerated (PRD ai-native-editing.md §7.1 B1).
  *
  * @type {Readonly<Record<string, RailGatePhase>>}
  */
@@ -513,142 +500,9 @@ export function foldPinStatus(matched) {
   return PIN_ABSENT;
 }
 
-// ─── The write path's static precondition ────────────────────────────────────
-
-/**
- * A `.ri` entity header — `pub structure Foo {`, or `structure def Foo : Bar {`.
- * The `def` form is a definition-typed structure and still opens an entity body.
- */
-const ENTITY_OPEN = /^\s*(?:pub\s+)?structure\s+(?:def\s+)?([A-Za-z_]\w*)\b/;
-
-/**
- * A member declaration: the keyword, the name, an optional `: Type` annotation,
- * and the default literal when one follows.
- *
- * `[^=]*` on the annotation run means the FIRST `=` on the line always opens the
- * default group — including one buried inside a type argument. Measured:
- * `param p : Vec<N = 3>` reads as a param whose default literal is `3>`. That is
- * the false-PASS direction for the `hasDefaultLiteral` half of the precondition,
- * and it is accepted rather than narrowed because telling the two apart means
- * parsing type arguments, and no `.ri` type syntax carries an `=` today (the
- * generic annotations in the tree — `Option<Pressure>`, `Result<Length, String>`
- * — do not). The cells this module is asked about are annotated `: Length`.
- *
- * The trailing group captures the literal TEXT — `800mm`, not just "there was
- * one" — because B2 is a unit-PRESERVING assertion: `1.1m` and `1100mm` are the
- * same length and different literals, and only the second is what
- * `reify_set_parameter` was asked to write.
- */
-const MEMBER_DECL = /^\s*(param|let)\s+([A-Za-z_]\w*)\s*(?::[^=]*)?(?:=\s*(.*?))?\s*$/;
-
-/**
- * Index every top-level `param`/`let` in a `.ri` source, keyed `Entity.member`.
- *
- * A SCAN, NOT A PARSE — and the limits are the point rather than an oversight.
- * Comments are blanked before brace counting (a `{` in prose would otherwise
- * desynchronise the depth), but a brace inside a string literal is not seen; a
- * `.ri` source carrying one would mis-scope the members after it. Only depth-1
- * declarations count, so a `let` inside a `realize` block is not a member of the
- * entity — and an entity whose opening `{` sits on the line AFTER its header
- * loses every member, because the end-of-line `depth <= 0` reset clears the
- * entity before its body ever opens. The first declaration of a name wins.
- *
- * The failure mode is benign in both directions: a member the scan misses reads
- * as `absent`, and a mis-scoped one reads under the wrong entity — either way
- * the precondition check below FAILS rather than silently passing, which is the
- * direction a gate must err in.
- *
- * @param {unknown} source
- * @returns {Map<string, {declared: string, hasDefaultLiteral: boolean, defaultLiteral: string|undefined}>}
- */
-function scanDeclarations(source) {
-  /** @type {Map<string, {declared: string, hasDefaultLiteral: boolean, defaultLiteral: string|undefined}>} */
-  const declarations = new Map();
-  if (typeof source !== "string") return declarations;
-
-  const lines = source
-    .replace(/\/\*[\s\S]*?\*\//g, (span) => span.replace(/[^\n]/g, " "))
-    .split("\n")
-    .map((line) => line.replace(/\/\/.*$/, ""));
-
-  let entity = null;
-  let depth = 0;
-  for (const line of lines) {
-    if (entity === null) {
-      const open = ENTITY_OPEN.exec(line);
-      if (open !== null) {
-        entity = open[1];
-        depth = 0;
-      }
-    } else if (depth === 1) {
-      const decl = MEMBER_DECL.exec(line);
-      if (decl !== null) {
-        const key = `${entity}.${decl[2]}`;
-        if (!declarations.has(key)) {
-          declarations.set(key, {
-            declared: /** @type {string} */ (decl[1]),
-            hasDefaultLiteral: decl[3] !== undefined,
-            defaultLiteral: decl[3],
-          });
-        }
-      }
-    }
-    // Brace accounting comes AFTER the reads above, so the entity's own opening
-    // `{` leaves the NEXT line — the first member — at depth 1.
-    for (const ch of line) {
-      if (ch === "{") depth += 1;
-      else if (ch === "}") depth -= 1;
-    }
-    if (entity !== null && depth <= 0) entity = null;
-  }
-  return declarations;
-}
-
-/**
- * @typedef {object} EditableParamRecord
- * @property {unknown} cell   The requested cell id, echoed verbatim.
- * @property {'param'|'let'|'absent'} declared  How the source declares it.
- * @property {boolean} hasDefaultLiteral  Whether the declaration carries an `=`.
- */
-
-/**
- * How `source` declares each requested cell — the precondition
- * `reify_set_parameter` imposes, checked statically.
- *
- * That tool rewrites a parameter's DEFAULT LITERAL through alpha's
- * `resolve_param_default_span`, which returns None for a cell that is not a
- * `param` with a default, and the write is then refused. A cell is writable
- * exactly when `declared === 'param' && hasDefaultLiteral`; every other
- * combination names a different reason it is not, which is what makes this
- * usable for BOTH halves of the gate — the two cells that must be editable, and
- * the derived `let` that must stay a rejection subject.
- *
- * Returns one record per request, in the order asked, so a caller can zip the
- * result against its own list. Never throws for any argument.
- *
- * @param {unknown} source
- * @param {unknown} cellNames
- * @returns {EditableParamRecord[]}
- */
-export function findEditableParams(source, cellNames) {
-  if (!Array.isArray(cellNames)) return [];
-  const declarations = scanDeclarations(source);
-  return cellNames.map((cell) => {
-    const found = typeof cell === "string" ? declarations.get(cell) : undefined;
-    if (found === undefined) return { cell, declared: "absent", hasDefaultLiteral: false };
-    return { cell, declared: found.declared, hasDefaultLiteral: found.hasDefaultLiteral };
-  });
-}
-
 // ─── The remaining PRD §7 rows ───────────────────────────────────────────────
 //
-// B4 is not here, and its absence is deliberate rather than an omission. Its
-// postcondition is about a `StateDelta`, and PRD §6.2 caveat (i) — restated on
-// `write_on_engine_and_refresh_baseline` — says the debug path DISCARDS the
-// delta and pushes the full `GuiState` instead. So no debug tool can hand a
-// delta to a predicate here, and B4 is asserted where `compute_delta` and
-// `last_state` both are, against the real write seam: `tests::debug_protocol_tests::
-// write_tools::write_helper_refreshes_the_delta_baseline`.
+// B4 is graded in Rust, not here: PRD ai-native-editing.md §7.1 B4.
 //
 // Each predicate below returns a plain failure LIST rather than a verdict, so
 // {@link checkRailLengtheningGate} can fold them all into one `{ok, failures}`
@@ -679,22 +533,52 @@ function checkSourceOnDisk(source) {
 }
 
 /**
- * PRD §7 B2 — the AI edit is canonical ON DISK (INV-GUI-3).
+ * Grade each expected cell's `cell_declaration` payload against its expected
+ * default literal. An in-band error is an `outage` (never tested); a missing or
+ * non-object payload is a `shape` record naming the cell.
  *
- * `reify_set_parameter` rewrites a param's DEFAULT LITERAL, so the assertion is
- * on the literal TEXT and is unit-preserving: `1.1m` is the same length as
- * `1100mm` and is not what the tool was asked to write. A cell that is not a
- * `param` with a default reports how it IS declared (`let`, `absent`), because
- * that names the reason the write could not have landed rather than merely
- * reporting a missing string.
+ * @param {unknown} container  `cell -> cell_declaration payload`.
+ * @param {Record<string, unknown> | null} expected
+ * @returns {RailGateFailure[]}
+ */
+function checkDeclaredLiterals(container, expected) {
+  /** @type {RailGateFailure[]} */
+  const failures = [];
+  const declarations = asObject(container);
+  if (declarations === null) {
+    return [shapeFailure("railLengtheningGate", "sourceCanonical.declarations", container, OBJECT)];
+  }
+  for (const [cell, want] of Object.entries(expected ?? {})) {
+    const payload = Object.prototype.hasOwnProperty.call(declarations, cell) ? declarations[cell] : undefined;
+    const decl = usablePayload(payload, "cell_declaration", failures, `declarations[${cell}]`);
+    if (decl === null) continue;
+    // One slot, three readings: the literal, else the kind that has none, else absent.
+    const reading =
+      typeof decl.default_literal === "string"
+        ? decl.default_literal
+        : typeof decl.kind === "string"
+          ? decl.kind
+          : PIN_ABSENT;
+    if (reading !== want) {
+      failures.push({
+        gate: "canonical",
+        tool: "cell_declaration",
+        field: `default_literal[${cell}]`,
+        observed: reading,
+        expected: want,
+      });
+    }
+  }
+  return failures;
+}
+
+/**
+ * PRD §7 B2 — each expected cell's `cell_declaration` literal, read before the
+ * save, equals the expected literal TEXT, and `reify_save_file` leaves the disk
+ * source byte-identical. PRD ai-native-editing.md §7.1 B2.
  *
- * The no-op half is asserted as source BYTE-IDENTITY either side of the save,
- * not by reading a flag: `reify_save_file`'s envelope is a bare
- * `{success: true}` (debug_protocol.rs `reify_save_file_envelope`) and carries no
- * "changed" field to read instead.
- *
- * @param {{source?: unknown, expected?: unknown, saveFile?: unknown,
- *          sourceAfterSave?: unknown}} observed
+ * @param {{source?: unknown, expected?: unknown, declarations?: unknown,
+ *          saveFile?: unknown, sourceAfterSave?: unknown}} observed
  * @returns {RailGateFailure[]}
  */
 export function checkSourceCanonical(observed) {
@@ -716,30 +600,9 @@ export function checkSourceCanonical(observed) {
     );
   }
 
-  // Compared only on a source that was read and holds text: every literal is
-  // absent from an empty file, and listing each would bury the one cause.
-  const declarations = scanDeclarations(src.source);
-  for (const [cell, want] of sourceFailures.length > 0 ? [] : Object.entries(expected ?? {})) {
-    const found = declarations.get(cell);
-    // One reading, three reasons it can differ: wrong literal, wrong keyword,
-    // or not there at all. Reporting them in the same slot keeps the record
-    // shape uniform while still naming which one happened.
-    const reading =
-      found === undefined
-        ? PIN_ABSENT
-        : found.declared !== "param" || found.defaultLiteral === undefined
-          ? found.declared
-          : found.defaultLiteral;
-    if (reading !== want) {
-      failures.push({
-        gate: "canonical",
-        tool: SUBJECT_SOURCE_ON_DISK,
-        field: `source[${cell}]`,
-        observed: reading,
-        expected: want,
-      });
-    }
-  }
+  // Compared only on a source that was read and holds text: a truncated or
+  // unread file is the one cause, and grading each literal too would bury it.
+  if (sourceFailures.length === 0) failures.push(...checkDeclaredLiterals(src.declarations, expected));
 
   const save = usablePayload(src.saveFile, "reify_save_file", failures);
   if (save !== null) {
@@ -784,14 +647,9 @@ const COVERAGE_NON_EMPTY_FIELDS = Object.freeze(["constraints", "files"]);
 const COVERAGE_MIN_ENTRIES = 1;
 
 /**
- * PRD §7 B3 — fields beyond `meshes`/`values` stay live across the AI edit
- * (INV-GUI-1).
- *
- * `stale` / `reload_error` are checked alongside the lists, and they are the
- * load-bearing half: a populated field proves nothing if the reload that would
- * have refreshed it FAILED, because then every field is the last good one and
- * a presence check passes on stale data — the same trap `LIVE_FRESHNESS` closes
- * for individual cells.
+ * PRD §7 B3 — the non-mesh `engine_state` fields are populated, and `stale` /
+ * `reload_error` say the reload behind them succeeded. PRD ai-native-editing.md
+ * §7.1 B3.
  *
  * @param {unknown} engineState  The `engine_state` payload.
  * @returns {RailGateFailure[]}
@@ -891,14 +749,8 @@ function railProjection(reading, side, failures) {
 }
 
 /**
- * PRD §7 B5 — the FS watcher's post-debounce re-read adds no churn.
- *
- * The AI write already wrote disk, so the watcher re-read must be a no-op: any
- * cell, freshness or pin that MOVES across the debounce window is a double
- * apply or a reload loop. Compares the two observations against each other
- * rather than against the phase table on purpose — B5 is about the difference
- * being empty, whatever the values are, so it still holds at a phase whose
- * expected numbers are themselves wrong.
+ * PRD §7 B5 — the post-debounce re-read moves no tracked cell or pin; the two
+ * observations are compared with each other. PRD ai-native-editing.md §7.1 B5.
  *
  * @param {{before?: unknown, after?: unknown}} observed
  * @returns {RailGateFailure[]}
@@ -928,21 +780,10 @@ export function checkIdempotentReload(observed) {
 }
 
 /**
- * PRD §7 B7 — a refused write fails structurally and mutates nothing.
- *
- * Both halves matter and they fail independently, so both are always evaluated:
- * a write that SUCCEEDED where a rejection was required is as much a B7
- * violation as one that left the source half-rewritten, and a run that did both
- * reports two records rather than the first one found.
- *
- * "Structured" is the §2a in-band `{error}` envelope carrying a non-empty
- * message — an empty one is a refusal the caller cannot act on or diagnose.
- *
- * The atomicity half needs BOTH sources to be real readings before comparing
- * them: `undefined !== undefined` is false, so a disk read that came back with
- * no `source` string graded a full B7 pass having observed the file on neither
- * side. An EMPTY string IS a reading (see {@link checkSourceOnDisk}), so a
- * refusal that emptied the file is a moved source, graded `rejection`.
+ * PRD §7 B7 — a refused write returns the §2a in-band `{error}` with a
+ * non-empty message AND leaves the disk source byte-identical; both halves are
+ * always graded, and only real readings are compared (an empty string is one).
+ * PRD ai-native-editing.md §7.1 B7.
  *
  * @param {{tool?: unknown, error?: unknown, sourceBefore?: unknown,
  *          sourceAfter?: unknown}} observed
@@ -1113,11 +954,8 @@ export function checkReadOrder(observed) {
  *
  * `observedAfter` marks a row whose action the phase's own observation comes
  * AFTER, so that phase's base-gate failures are evidence about the row as well
- * as about {@link BASE_PRD_ROW}. Only B7 is: the driver makes its refused writes
- * and then observes, so a cell or pin that moved is B7's engine half ("no
- * partial mutation of … engine"), which {@link checkRejectionAtomicity} cannot
- * see because it reads disk. B2's save comes after the observation
- * ({@link observeThenExtras}), so B2's phase readings say nothing about it.
+ * as about {@link BASE_PRD_ROW}. Only B7 is (PRD ai-native-editing.md §7.1 B7);
+ * B2's save comes after the observation ({@link observeThenExtras}).
  */
 const EXTRA_GATES = Object.freeze({
   sourceCanonical: { check: checkSourceCanonical, list: false, gate: "canonical", row: "B2", observedAfter: false },
@@ -1198,7 +1036,9 @@ export const PRD_ROW_OF_GATE = Object.freeze({
  * @property {unknown} toolDockPinStatus Folded status of {@link TOOL_DOCK_PIN}.
  * @property {unknown} [requires]           Names of {@link REQUIRABLE_ROWS} this run promises
  *                                          to exercise; a promised row with no reading fails.
- * @property {unknown} [sourceCanonical]    B2 reading — see {@link checkSourceCanonical}.
+ * @property {unknown} [sourceCanonical]    B2 reading: disk source, expected literals, the
+ *                                          `cell_declaration` payloads read before the save,
+ *                                          and the save — see {@link checkSourceCanonical}.
  * @property {unknown} [fieldCoverage]      B3 reading — see {@link checkFieldCoverage}.
  * @property {unknown} [idempotentReload]   B5 reading — see {@link checkIdempotentReload}.
  * @property {unknown} [rejectionAtomicity] B7 reading, or a list of them — see
@@ -1326,7 +1166,7 @@ export function checkRailLengtheningGate(inputs) {
   // NEVER a global "no constraints violated": printer.ri carries eleven
   // indeterminate constraints at baseline, and the last phase legitimately
   // leaves the ToolDock pin red. Both would red a global assertion on correct
-  // behaviour; see this module's header.
+  // behaviour; see PRD ai-native-editing.md §7.1 B1.
   if (phase !== undefined) {
     for (const [pin, observed, want] of /** @type {const} */ ([
       [RAIL_SPAN_PIN, src.railSpanPinStatus, phase.railSpanPinStatus],
@@ -1396,9 +1236,11 @@ export function checkRailLengtheningGate(inputs) {
  * @param {unknown} payload
  * @param {string} toolName  Debug-MCP tool name, used verbatim in failures.
  * @param {RailGateFailure[]} failures  Accumulator, mutated in place.
+ * @param {string} [field]  Names which payload of `toolName` a non-object
+ *   `shape` record is about, when one tool is read more than once.
  * @returns {Record<string, unknown> | null} The payload, or null if unusable.
  */
-function usablePayload(payload, toolName, failures) {
+function usablePayload(payload, toolName, failures, field) {
   if (isInBandError(payload)) {
     // `outage`, NOT `shape`: the tool FAILED. A caller must be able to tell that
     // apart from a wrong-shaped answer, because it means the invariant was never
@@ -1408,7 +1250,7 @@ function usablePayload(payload, toolName, failures) {
   }
   const obj = asObject(payload);
   if (obj === null) {
-    failures.push(shapeFailure(toolName, undefined, payload, OBJECT));
+    failures.push(shapeFailure(toolName, field, payload, OBJECT));
     return null;
   }
   return obj;

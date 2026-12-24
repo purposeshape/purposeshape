@@ -684,6 +684,7 @@ export const KNOWN_DEBUG_TOOL_NAMES: ReadonlySet<string> = new Set([
   "engine_status",
   "engine_state",
   "demand_dispatch",
+  "cell_declaration",
   "mesh_stats",
   "mesh_morph_stats",
   "load_fixture",

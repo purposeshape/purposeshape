@@ -28,7 +28,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticInfo, DiagnosticLabel, So
 
 use crate::types::{
     AppearanceDirective, AutoResolveConstraintProgress, AutoResolveIteration,
-    AutoResolveParameterValue, ConstraintData, DefInfo, DemandPruneMeasurementDto,
+    AutoResolveParameterValue, CellDeclaration, ConstraintData, DefInfo, DemandPruneMeasurementDto,
     DisplayDirective, DisplayStyleData, EntityIdentity, EntityTreeNode, FileData, GuiState,
     JointBinding, JointDescriptor, MechanismDescriptor, MeshData, SourceSpanInfo,
     TensegritySurfaceData, TensegrityWireData, ValueData, format_determinacy, format_freshness,
@@ -2238,6 +2238,19 @@ impl EngineSession {
         cell_id: &ValueCellId,
         cell_id_str: &str,
     ) -> Result<&reify_core::Type, String> {
+        self.resolve_known_cell(cell_id, cell_id_str)
+            .map(|vc| &vc.cell_type)
+    }
+
+    /// The compiled value cell `cell_id` names, the ONE template lookup behind
+    /// [`Self::resolve_known_cell_type`] (and so [`Self::require_known_cell`])
+    /// and [`Self::cell_declaration`]'s `kind`, so what a cell IS reads the same
+    /// to the write-back gate and to the read.
+    fn resolve_known_cell(
+        &self,
+        cell_id: &ValueCellId,
+        cell_id_str: &str,
+    ) -> Result<&reify_compiler::ValueCellDecl, String> {
         let compiled = self
             .core
             .compiled()
@@ -2246,8 +2259,48 @@ impl EngineSession {
             .templates
             .iter()
             .find_map(|t| t.value_cells.iter().find(|vc| vc.id == *cell_id))
-            .map(|vc| &vc.cell_type)
             .ok_or_else(|| format!("Unknown parameter '{}'", cell_id_str))
+    }
+
+    /// What the engine declares about one value cell: the compiled cell's kind
+    /// and, for a param, the source text of its default expression (the
+    /// `cell_declaration` debug read, task 12441).
+    ///
+    /// A pure read: no evaluation, no disk access, nothing mutated. The literal
+    /// is the IN-MEMORY entry buffer's, at the span
+    /// [`Self::apply_param_to_source`] splices, so it equals the on-disk text
+    /// only while a save would be a no-op. When it reads `None` is decided by
+    /// [`crate::param_default::param_default_literal`] and listed once, in
+    /// `docs/debug-mcp-contract.md` §0 `cell_declaration`.
+    ///
+    /// `Err` for a malformed or ambiguous cell id (the same `parse_cell_id`
+    /// refusal [`Self::preview_parameter`] gives), when no module is loaded, and
+    /// when a loaded module has no parsed entry source (a broken invariant:
+    /// `commit_state` installs all three together). The last is refused, as the
+    /// write-back refuses it, rather than read as "no rewritable default".
+    pub fn cell_declaration(&self, cell_id_str: &str) -> Result<CellDeclaration, String> {
+        let cell = parse_cell_id(cell_id_str)?;
+        if self.core.compiled().is_none() {
+            return Err("No module loaded".to_string());
+        }
+        let kind = self
+            .resolve_known_cell(&cell, cell_id_str)
+            .ok()
+            .map(|vc| cell_kind_gui_str(vc.kind).to_string());
+        let (parsed, (_, source)) = self
+            .parsed_cache
+            .as_ref()
+            .zip(self.resolve_source())
+            .ok_or_else(|| {
+                format!("cannot describe '{cell_id_str}': this session has no parsed entry source")
+            })?;
+        let default_literal =
+            crate::param_default::param_default_literal(parsed, source, &cell).map(str::to_owned);
+        Ok(CellDeclaration {
+            cell_id: cell_id_str.to_string(),
+            kind,
+            default_literal,
+        })
     }
 
     /// The existence half of [`Self::resolve_known_cell_type`]: `Ok(())` when
@@ -2547,7 +2600,7 @@ impl EngineSession {
     ///
     /// A literal in a unit the emitter cannot put back (`200mil`) is refused on
     /// the same grounds and discriminated apart from this one — see
-    /// [`unit_is_emittable_as_written`], which owns that rule.
+    /// [`crate::param_default::admit_rewritable_literal`], which owns that rule.
     pub fn apply_param_to_source(
         &mut self,
         cell_id_str: &str,
@@ -2829,7 +2882,8 @@ impl EngineSession {
     ///    is not one the emitter can put back (`200mil`, `2km`, a compound
     ///    expression). Discriminated apart from 5 because the default is not a
     ///    formula and saying so would send δ's caller looking for one. See
-    ///    [`unit_is_emittable_as_written`], which owns the rule and the reason.
+    ///    [`crate::param_default::admit_rewritable_literal`], which owns the
+    ///    rule and the reason.
     ///
     /// Every arm returns before any of the four state surfaces is touched.
     fn resolve_rewritable_default_span(
@@ -2858,7 +2912,7 @@ impl EngineSession {
         let parsed = self.parsed_cache.as_ref().ok_or_else(|| {
             format!("cannot rewrite '{cell_id_str}': this session has no parsed entry source")
         })?;
-        if !entry_declares_entity(parsed, &cell_id.entity) {
+        if crate::param_default::entity_members(parsed, &cell_id.entity).is_none() {
             return Err(format!(
                 "cannot write '{cell_id_str}' back to source: '{}' is not declared as a \
                  top-level structure or occurrence in the entry file (it is declared in an \
@@ -2878,34 +2932,28 @@ impl EngineSession {
                 )
             })?;
 
-        match &default.kind {
-            // A quantity literal is admitted only when its unit is one the
-            // emitter can WRITE BACK — see `unit_is_emittable_as_written`.
-            reify_ast::ExprKind::QuantityLiteral { unit, .. } => {
-                if unit_is_emittable_as_written(unit) {
-                    Ok(default.span)
-                } else {
-                    Err(format!(
-                        "cannot write '{cell_id_str}' back to source: its default is written \
-                         in {}, which the write-back cannot re-emit — rewriting it would \
-                         silently replace the unit you authored with a built-in one \
-                         ({}), so the existing literal is preserved instead",
-                        describe_unit_expr(unit),
-                        reify_core::units::BUILTIN_UNITS
-                            .iter()
-                            .map(|(s, ..)| *s)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                }
-            }
-            reify_ast::ExprKind::NumberLiteral { .. }
-            | reify_ast::ExprKind::StringLiteral(_)
-            | reify_ast::ExprKind::BoolLiteral(_) => Ok(default.span),
-            other => Err(format!(
+        // The admission rule (which literals may be spliced over, and which
+        // quantity units the emitter can WRITE BACK) has one home, shared with
+        // the `cell_declaration` read — see
+        // `crate::param_default::admit_rewritable_literal`.
+        match crate::param_default::admit_rewritable_literal(default) {
+            Ok(()) => Ok(default.span),
+            Err(crate::param_default::UnrewritableDefault::UnemittableUnit(unit)) => Err(format!(
+                "cannot write '{cell_id_str}' back to source: its default is written \
+                 in {}, which the write-back cannot re-emit — rewriting it would \
+                 silently replace the unit you authored with a built-in one \
+                 ({}), so the existing literal is preserved instead",
+                describe_unit_expr(unit),
+                reify_core::units::BUILTIN_UNITS
+                    .iter()
+                    .map(|(s, ..)| *s)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            Err(crate::param_default::UnrewritableDefault::NotALiteral(kind)) => Err(format!(
                 "cannot write '{cell_id_str}' back to source: its default is not a literal \
                  ({}), so the existing expression is preserved rather than overwritten",
-                expr_kind_name(other)
+                expr_kind_name(kind)
             )),
         }
     }
@@ -5020,16 +5068,9 @@ impl EngineSession {
     /// under EITHER spelling, and returning a span for its bare name would hand
     /// a caller a range it must not splice.
     ///
-    /// The entity-bearing variant set — `Structure` and `Occurrence` — is
-    /// deliberately identical to
-    /// `reify_eval::source_location::find_parsed_decl_containing_offset`, whose
-    /// own doc calls out that a single shared variant list is what keeps these
-    /// traversals from drifting when a new `Declaration` variant is added. The
-    /// OTHER two member-bearing top-level declarations, `TraitDecl` and
-    /// `PurposeDef` (which additionally nests `structures: Vec<StructureDef>`),
-    /// are deliberately out of reach, matching that same helper: neither is an
-    /// entity a `cell_id` names, so reaching into them could only produce a span
-    /// belonging to a different declaration than the caller asked about.
+    /// The entity-bearing variant set — `Structure` and `Occurrence` — and why
+    /// `TraitDecl` and `PurposeDef` are out of reach are stated once, on
+    /// [`crate::param_default::entity_members`], which this walk delegates to.
     ///
     /// Unlike [`Self::get_containing_definition`] and
     /// [`Self::get_entity_at_source_location`], this method does NOT gate on
@@ -5066,37 +5107,8 @@ impl EngineSession {
         // about what a cell_id denotes.
         let cell = parse_cell_id(cell_id_str).ok()?;
         let parsed = self.parsed_cache.as_ref()?;
-        parsed.declarations.iter().find_map(|decl| match decl {
-            reify_ast::Declaration::Structure(s) if s.name == cell.entity => {
-                reify_ast::find_param_default_expr(&s.members, &cell.member)
-            }
-            reify_ast::Declaration::Occurrence(o) if o.name == cell.entity => {
-                reify_ast::find_param_default_expr(&o.members, &cell.member)
-            }
-            _ => None,
-        })
+        crate::param_default::param_default_expr(parsed, &cell)
     }
-}
-
-/// Does the ENTRY module's parse declare `entity` as a top-level structure or
-/// occurrence?
-///
-/// The existence half of `EngineSession::resolve_param_default_expr`'s walk,
-/// separated out so `resolve_rewritable_default_span` can tell "this cell
-/// belongs to an imported module" apart from "this cell's param has no default"
-/// — two rejections with different answers for the caller, which the walk's
-/// single `Option::None` cannot distinguish.
-///
-/// The variant set is `Structure | Occurrence`, deliberately IDENTICAL to that
-/// walk's: a name this predicate accepted but the walk did not reach (or the
-/// reverse) would put `resolve_rewritable_default_span` back to reporting the
-/// wrong category, which is the whole point of splitting them.
-fn entry_declares_entity(parsed: &reify_ast::ParsedModule, entity: &str) -> bool {
-    parsed.declarations.iter().any(|decl| match decl {
-        reify_ast::Declaration::Structure(s) => s.name == entity,
-        reify_ast::Declaration::Occurrence(o) => o.name == entity,
-        _ => false,
-    })
 }
 
 // ---- GUI-state helpers -------------------------------------------------------
@@ -8192,49 +8204,9 @@ pub(crate) fn unit_hint_from_default_literal(default_slice: &str) -> Option<&str
     }
 }
 
-/// Reports whether a quantity literal's `unit` is one
-/// [`EngineSession::apply_param_to_source`] can write back WITHOUT changing the
-/// unit vocabulary the user authored — i.e. a bare symbol that
-/// [`reify_core::units::unit_symbol_to_si`] resolves.
-///
-/// The write-back's serializer, [`reify_ir::value_to_ri_literal_with_unit`],
-/// validates its `preferred_unit` hint against the BUILT-IN table only: bare
-/// `mm`/`m`/`in`/`deg`/… and nothing else. User-declared units (`unit mil :
-/// Length = 0.0000254`, or `km` and `ft` out of `std.units`) live exclusively
-/// in the compiler's per-module `UnitRegistry`, which that layer deliberately
-/// has no view of. A hint it cannot resolve is silently DROPPED and the value
-/// goes out on the canonical ladder instead — so without this gate, tweaking
-/// `param thickness: Length = 200mil` would rewrite it as `5.08mm`. The number
-/// is right; the vocabulary the user chose for their own document is gone, and
-/// nothing told them.
-///
-/// That is the same class of silent destruction the non-literal gate exists to
-/// prevent (see [`EngineSession::apply_param_to_source`]), so it gets the same
-/// answer: REFUSE, with a discriminated message δ can surface, rather than
-/// canonicalize behind the user's back. Compound unit expressions are refused
-/// too, for one of two reasons depending on the dimension. Where the emitter
-/// can spell the dimension from built-in symbols (`g/cm^3`, `mm^2`) it never
-/// consults the hint, so `5g/cm^3` would come back as `5000kg/m^3`: the same
-/// vocabulary loss. Where the dimension's spelling needs an import (`kN*m` is
-/// an Energy, `N/mm^2` a Pressure) the emitter writes nothing at all, so the
-/// edit would only be rejected one phase later with a much vaguer message.
-///
-/// This is a LIMITATION of the emitter, not a policy: the day
-/// `value_to_ri_literal_with_unit` can resolve a hint through the compiled
-/// module's `UnitRegistry`, this gate should widen to match rather than stay.
-fn unit_is_emittable_as_written(unit: &reify_ast::UnitExpr) -> bool {
-    match unit {
-        reify_ast::UnitExpr::Unit(symbol) => {
-            reify_core::units::unit_symbol_to_si(symbol).is_some()
-        }
-        reify_ast::UnitExpr::Mul(..)
-        | reify_ast::UnitExpr::Div(..)
-        | reify_ast::UnitExpr::Pow(..) => false,
-    }
-}
-
 /// Describe `unit` for the rejection [`EngineSession::resolve_rewritable_default_span`]
-/// returns when [`unit_is_emittable_as_written`] refuses it.
+/// returns when [`crate::param_default::admit_rewritable_literal`] refuses its
+/// unit.
 ///
 /// Names the offending SYMBOL for a bare unit, because that is the word the
 /// user will search their `.ri` for; a compound expression is described by

@@ -140,11 +140,15 @@ const idempotentReload = (drift: Record<string, unknown> = {}) => (inputs: Recor
   requires: ["idempotentReload"],
   idempotentReload: { before: inputs, after: { ...inputs, ...drift } },
 });
+/** B2 with the engine's `cell_declaration` of y_rail_len reading `literal`; `1100mm` is the clean read. */
 const sourceCanonical = (literal = "1100mm") => () => ({
   requires: ["sourceCanonical"],
   sourceCanonical: {
     source: SOURCE_AFTER_BOTH_EDITS,
-    expected: { [Y_RAIL_LEN_CELL]: literal },
+    expected: { [Y_RAIL_LEN_CELL]: "1100mm" },
+    declarations: {
+      [Y_RAIL_LEN_CELL]: { cell_id: Y_RAIL_LEN_CELL, kind: "Param", default_literal: literal },
+    },
     saveFile: { success: true },
     sourceAfterSave: SOURCE_AFTER_BOTH_EDITS,
   },

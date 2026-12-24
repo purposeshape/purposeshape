@@ -31,7 +31,7 @@ separately by `gui/src-tauri/src/tests/debug_boundary_tests.rs` (steps 1–2).
 ### Source of truth
 
 **`tool_defs()` in `gui/src-tauri/src/debug_protocol.rs`** is the canonical,
-authoritative list of advertised MCP tools (currently **68**).  Every `ToolDef`
+authoritative list of advertised MCP tools (currently **69**).  Every `ToolDef`
 entry there becomes visible to MCP clients via `tools/list`.
 
 Do **not** maintain a separate exhaustive list here — that list would itself be
@@ -41,7 +41,7 @@ a drift surface.  The invariant is enforced at test time (see below).
 
 | Group | Tools |
 |-------|-------|
-| Liveness / engine | `health`, `engine_status`, `engine_state`, `mesh_stats`, `mesh_morph_stats`, `load_fixture` |
+| Liveness / engine | `health`, `engine_status`, `engine_state`, `cell_declaration`, `mesh_stats`, `mesh_morph_stats`, `load_fixture` |
 | Screenshots | `screenshot`, `screenshot_window`, `element_screenshot` |
 | DOM / style / layout / window | `dom_query`, `query_selector`, `query_selector_all`, `get_computed_style`, `get_layout_metrics`, `active_element`, `list_elements`, `get_window_state`, `ui_outline` |
 | Interaction | `click_element`, `click_at`, `type_in_editor`, `keyboard`, `press_tab`, `tab_order`, `focus_element`, `scroll`, `drag`, `hover`, `hover_at`, `scrub_range_input`, `edit_text_input`, `orbit_camera`, `pan_camera`, `zoom_camera`, `resize_panes`, `set_window_size` |
@@ -170,6 +170,39 @@ starvation.
   rule), and the reply is `{saved_to, bytes, mimeType}` (plus
   `element_screenshot`'s pane diagnostics) instead of an inline image. It
   renders as a TEXT block (§2d).
+
+### `cell_declaration` (task 12441)
+
+A pure engine read: no evaluation, no disk access, nothing mutated.
+`{cell_id}` replies `{cell_id, kind, default_literal}`, every key always
+present.
+
+- `kind` is the compiled value cell's kind, `"Param"` / `"Let"` / `"Auto"`
+  (the casing `engine_state` `values[].kind` uses), or `null` when no compiled
+  template has that cell. It comes from the same lookup `reify_set_parameter`
+  gates on, so the read and the write agree about what a cell is.
+- `default_literal` is the source text of the param's default expression in
+  the IN-MEMORY entry buffer. It is `null` when there is no rewritable param
+  default: a let, an auto, a param without a default, a multiply-declared
+  param, a param declared in an imported module, a default that is not a
+  literal (a formula, a name, a call, `auto`) or a literal in a unit the
+  write-back cannot re-emit (a module-declared unit such as `200mil`). A
+  non-null value is exactly the literal `reify_set_parameter`'s source splice
+  would rewrite; the write also needs a compiled cell, which `kind` reports.
+- A malformed cell id, a session with nothing loaded, or a loaded session
+  with no parsed entry source (a broken invariant, which the write-back
+  refuses too) is a handler `Err` (§2b), never a `null` literal.
+
+The literal equals the file on disk only while a save would be a no-op. That
+is how the rail-lengthening gate's B2 uses it: it reads each cell's
+declaration BEFORE `reify_save_file`, and the save leaving the file
+byte-identical is what puts the buffer literal on disk.
+
+The name deliberately carries no `reify_` prefix:
+`gui/src-tauri/src/tests/debug_write_tool_routing_tests.rs` sweeps every
+`"reify_*" =>` dispatch arm as a WRITE tool that must route through a
+`*_and_refresh_baseline` seam, and `reify_` also names a reify-mcp tool
+identity, which this read does not have.
 
 ### AI write tools (INV-GUI-2 AI path, task 5097)
 

@@ -10,7 +10,6 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, it, expect } from "vitest";
-import { findEditableParams } from "./railLengtheningGate.mjs";
 import {
   CELL_ID,
   DEFAULT_LITERAL,
@@ -248,14 +247,10 @@ describe("the committed fixture holds every premise the live gate relies on", ()
     "utf8",
   );
 
+  // That the cell is a param with a rewritable default is pinned through the
+  // engine's own parse, in gui/src-tauri/src/tests/param_default_tests.rs.
   it("declares the default literal exactly once, so the splice is unambiguous", () => {
     expect(occurrences(FIXTURE, paramDeclaration(DEFAULT_LITERAL))).toBe(1);
-  });
-
-  it("declares the cell as a param with a default literal (the INV-GUI-3 write-back precondition)", () => {
-    expect(findEditableParams(FIXTURE, [CELL_ID])).toEqual([
-      { cell: CELL_ID, declared: "param", hasDefaultLiteral: true },
-    ]);
   });
 
   it("declares the joint range exactly once", () => {
