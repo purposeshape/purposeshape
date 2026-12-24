@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
+blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
 `StoredResult::deterministic`, and its value borrowed for the call that shows
@@ -90,7 +90,7 @@ ends, however it ends (`asks`, `ended`), to resume its own lookup'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/recorder.rs'
-blob = '9733faa62924dee9109b89feb1bc28b2956019b5'
+blob = '19a54bd9b09e7a59429806b38f343cbee67293d4'
 what = '''
 what a run's reads become; `recorder::answered`, which looks up the recipe of a
 node's kind under a record, and gives `answered_as_in_own_state` the record of
@@ -119,7 +119,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
+blob = '37a1ae1f720e336d52391b34bb92fafff774c049'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -242,7 +242,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
+blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -295,7 +295,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
+blob = 'a169bc295872f3210e635682a880e77c343d6cb5'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a

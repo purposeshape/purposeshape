@@ -13,7 +13,7 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
+blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
@@ -73,7 +73,7 @@ mutators put on and take off as nodes start and stop being wanted,
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
+blob = '37a1ae1f720e336d52391b34bb92fafff774c049'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
 a view-opener's members beside its outside set, which files nothing more; since
@@ -84,7 +84,7 @@ nothing more or less: the run's own result is dropped as before)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
+blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
 what = '''
 `Store::file`, `file_rested_on`, `probe`, `selected`'''
 
@@ -145,7 +145,7 @@ a child it declared'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = 'dbdb7ccc21a1f86109e8dbe38dd891b9289eb2f9'
+blob = '64506e9dd6d6211e3b41631de204d8b33841af42'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,
@@ -156,7 +156,7 @@ a resource's thread sent included, in whichever call takes the report in'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
+blob = 'a169bc295872f3210e635682a880e77c343d6cb5'
 what = '''
 `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so
@@ -171,7 +171,7 @@ groups'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/display.rs'
-blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+blob = '8b207ced491725149d1be2cc7e22a9f8b791fcaf'
 what = '''
 `display::publish` (since #10574): the display runs that show a reader's
 outcome, counted apart from body runs (`count_display_run`)'''

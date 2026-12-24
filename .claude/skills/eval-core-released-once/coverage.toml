@@ -48,7 +48,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
+blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -88,7 +88,7 @@ an absent result while an entry of an open index was answered from its key,
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
+blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
 what = '''
 `Store::remove_results`, `selected`, `clear`'''
 
@@ -101,7 +101,7 @@ request until its index is pruned)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
-blob = 'ebf8a78c1abd063f69bb4b76478bee828e6d07ab'
+blob = '7a2dcd86e37591a1d95cdacc3b4e4b5e780a6b16'
 what = '''
 `Intermediates::forget`'''
 

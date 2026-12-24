@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
+blob = 'a169bc295872f3210e635682a880e77c343d6cb5'
 what = '''
 `Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`,
 `wait`, `run`, `drain`, `trim`: the calls the moves make; `Core::reads` and
@@ -27,7 +27,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
+blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -162,7 +162,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
+blob = '37a1ae1f720e336d52391b34bb92fafff774c049'
 what = '''
 since #10574: `finish::failed_outside` (the requests told pending, each owed
 the final from then on, none told pending there twice) and `finish::released`
@@ -171,7 +171,7 @@ the final from then on, none told pending there twice) and `finish::released`
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
-blob = 'ebf8a78c1abd063f69bb4b76478bee828e6d07ab'
+blob = '7a2dcd86e37591a1d95cdacc3b4e4b5e780a6b16'
 what = '''
 since #10574: `Intermediates`, the outcome each node shows and its origins:
 never judged as answers (`Told::Shown`), and never what `Core::last_final`
@@ -179,7 +179,7 @@ gives (P11)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/display.rs'
-blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+blob = '8b207ced491725149d1be2cc7e22a9f8b791fcaf'
 what = '''
 since #10574: `display::publish`, the display runs that show a reader's
 outcome: never judged as answers (`Told::Shown`), and never what
@@ -215,7 +215,7 @@ content'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
+blob = '0bd68b7c47655787309ed4cd478c760a3208f1bf'
 what = '''
 since #10573: `Store::reached`, `results`, `remove_results`, `size` (the
 running total `charge.rs` keeps, in bytes, which P10 recounts), and the reach
@@ -237,7 +237,7 @@ once); the "Trimming" row of "Shown to fail" breaks `Charge::remove`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/limit_check.rs'
-blob = '595664dfc14e91889515ac2af63e48d96fb19b34'
+blob = '60ff6e365f7595094595dccbc7ce59e6091cd65c'
 what = '''
 `changed_by_settings`; `children`, which since #11996 clears `Entry::stored_at`
 where it turns an answer into `TooManyChildren`, and since #12076 does the same
@@ -301,7 +301,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = 'dbdb7ccc21a1f86109e8dbe38dd891b9289eb2f9'
+blob = '64506e9dd6d6211e3b41631de204d8b33841af42'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
 `results_trimmed`, which the work checks and counts read; `bookkeeping_steps`
@@ -431,7 +431,7 @@ needs'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/produced.rs'
-blob = '5dd6fc6d09ccab08f3b0aebd3dfe5e92beb0f444'
+blob = 'e2172b9548e3b8c9ee35b627a43c4e643a971d5c'
 what = '''
 `impl Fingerprinted for Claim`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
@@ -527,7 +527,7 @@ merging may skip'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/merging.rs'
-blob = 'ad5e967b2287034fae6959869876543b9e1ab0c5'
+blob = '3bb544bbb9de9beee9d7e3a02c6f87d641d37a09'
 what = '''
 the test bed: the soundness check, which its dev tests and their release twins
 in `snapshot_function_wider.rs` share; the walks it holds, those of every gate

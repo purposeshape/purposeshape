@@ -82,7 +82,7 @@ members of its record in a `Trials` (`Views::Opened`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
+blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -132,7 +132,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
+blob = '37a1ae1f720e336d52391b34bb92fafff774c049'
 what = '''
 `finish::filed` (the level of a finished answer, which the failure
 `Failure::FunctionPanicked` it gives in place of a held result whose `content`
