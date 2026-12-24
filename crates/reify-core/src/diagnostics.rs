@@ -4406,6 +4406,19 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaPointTargetFieldInvalid,
 
+    /// Origin: `crates/reify-eval/src/compute_targets/synthetic_grid.rs`
+    /// (ζ #8252; coordinate-target-fea C8/C9). `Severity::Warning`, emitted
+    /// once per static or modal solve whose synthetic box, refined for a
+    /// coordinate-addressed target, would exceed
+    /// `SYNTHETIC_GRID_DOF_CEILING`: the box is coarsened in-plane to a
+    /// common element size that fits, and the solve runs on it. The message
+    /// names the requested grid, the grid solved on and the ceiling.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `W_FEA_SYNTHETIC_GRID_CAPPED`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaSyntheticGridCapped,
+
 
     /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
     /// (ambient-default collection pre-pass — ambient-default-material task B).
@@ -6869,6 +6882,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::FeaPointTargetFieldInvalid,
             "E_FEA_POINT_TARGET_FIELD_INVALID",
+        ),
+        (
+            DiagnosticCode::FeaSyntheticGridCapped,
+            "W_FEA_SYNTHETIC_GRID_CAPPED",
         ),
         (
             DiagnosticCode::DuplicateAmbientDefault,
