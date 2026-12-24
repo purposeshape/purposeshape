@@ -1,5 +1,8 @@
-// direction-typing §6 B2 (task 9651): a zero, sub-floor or non-finite
-// `dir(..)` is E_DegenerateDirection and leaves its cell undef with a cause.
+// direction-typing §6 B2 (task 9651): a zero or sub-floor `dir(..)` is
+// E_DegenerateDirection and leaves its cell undef with a cause. `nan` is not
+// a NaN: `+`, `-` and `*` give undef for a non-finite result, so `big * big`
+// is undef and `not_finite` is undef with the overflow's cause, not a
+// degenerate direction.
 module direction_b02_degenerate_dir
 
 structure def B02 {

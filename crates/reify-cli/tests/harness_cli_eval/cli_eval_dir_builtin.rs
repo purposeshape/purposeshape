@@ -57,13 +57,10 @@ fn eval_dir_constructs_unit_directions() {
 
 #[test]
 fn eval_degenerate_dir_exits_nonzero_with_e_degenerate_direction() {
-    let nan = "    let big = 1e308\n    let inf = big * big\n    let nan = inf - inf\n    \
-               let d = dir(nan, 0, 0)";
-    for (lets, non_finite) in [
-        ("    let d = dir(0, 0, 0)", false),
-        ("    let d = dir(1e-13, 0, 0)", false),
-        ("    let d = dir(vec3(0.0, 0.0, 0.0))", false),
-        (nan, true),
+    for lets in [
+        "    let d = dir(0, 0, 0)",
+        "    let d = dir(1e-13, 0, 0)",
+        "    let d = dir(vec3(0.0, 0.0, 0.0))",
     ] {
         let (status, stdout, stderr) = run_source("eval", "dir_degenerate", &in_structure(lets));
         assert!(
@@ -74,13 +71,37 @@ fn eval_degenerate_dir_exits_nonzero_with_e_degenerate_direction() {
             stderr.contains("E_DegenerateDirection") && stderr.contains("dir:"),
             "stderr must name E_DegenerateDirection for {lets}\nstderr: {stderr}"
         );
-        if non_finite {
-            assert!(
-                stderr.contains("non-finite"),
-                "a NaN dir must be named non-finite\nstderr: {stderr}"
-            );
-        }
     }
+}
+
+/// `+`, `-` and `*` give undef for a non-finite result, so `.ri` cannot
+/// compute a NaN to hand `dir`: `big * big` overflows to undef, `inf - inf`
+/// reads it, and `dir` of an undef component is undef with the overflow's
+/// cause, not a degenerate direction. (`dir`'s own non-finite fault is pinned
+/// in Rust, on `UnitVec3::from_vector`.)
+#[test]
+fn eval_dir_of_an_overflowed_component_is_undef_with_the_overflow_cause() {
+    let lets = "    let big = 1e308\n    let inf = big * big\n    let nan = inf - inf\n    \
+                let d = dir(nan, 0, 0)";
+    let (status, stdout, stderr) = run_source("eval", "dir_overflow", &in_structure(lets));
+    assert!(
+        status.success(),
+        "an overflow is an undef, not an eval error;\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    for row in ["S.inf = undef", "S.nan = undef", "S.d = undef"] {
+        assert!(
+            stdout.contains(row),
+            "stdout should carry `{row}`;\nstdout: {stdout}\nstderr: {stderr}"
+        );
+    }
+    assert!(
+        stderr.contains("S.d is undef (because: op contract failed"),
+        "`S.d` must carry the overflow's cause;\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("E_DegenerateDirection"),
+        "an undef component is not a degenerate direction;\nstderr: {stderr}"
+    );
 }
 
 #[test]
