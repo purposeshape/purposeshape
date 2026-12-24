@@ -73,6 +73,8 @@ pub(crate) mod stdlib_inputs;
 /// validation) reused by the `form_find` and `tensegrity_load` trampolines.
 mod tensegrity_crack;
 pub mod tensegrity_load;
+/// Tensegrity T2: the `solver::prestress_stability` ComputeNode, introduced by #12740.
+pub mod prestress_stability;
 /// Task η (4418): the `solver::membrane_load` ComputeNode — combined membrane +
 /// bar/cable load analysis with a tension-only active set (slack cables + slack
 /// patches). PRD `docs/prds/v0_6/tensegrity-membrane.md` §5 / §10 / §11.
@@ -576,6 +578,11 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
     engine.register_compute_fn(
         "solver::form_find_free",
         form_find::solve_form_find_free_trampoline as crate::ComputeFn,
+    );
+    // Tensegrity T2: PRD §11 Q3 decision — a sibling target, not FormFindResult fields.
+    engine.register_compute_fn(
+        "solver::prestress_stability",
+        prestress_stability::solve_prestress_stability_trampoline as crate::ComputeFn,
     );
     // Tensegrity T3b (task 3798): load analysis with a tension-only active set.
     // PRD §11 Q2 decision — a DEDICATED target (disjoint input/result shapes +

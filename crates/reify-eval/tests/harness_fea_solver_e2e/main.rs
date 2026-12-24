@@ -47,4 +47,5 @@ mod tensegrity_membrane_load;
 mod tensegrity_pavilion_e2e;
 mod tensegrity_t1a_form_find;
 mod tensegrity_t1b_form_find_e2e;
+mod tensegrity_t2_stability_e2e;
 mod tensegrity_t3b_load;
