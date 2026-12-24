@@ -232,7 +232,9 @@ fn repo_root() -> std::path::PathBuf {
 /// (a) RUNTIME RESOLUTION (primary). `env -u LD_LIBRARY_PATH ldd <reify>`
 /// must resolve `libtbb.so.12` to the deps copy — canonicalized, so it
 /// tolerates the tbb-pin symlink hop (`tbb-pin/libtbb.so.12` ->
-/// `lib/libtbb.so.12` -> `lib/libtbb.so.12.18`).
+/// `lib/libtbb.so.12` -> `lib/libtbb.so.12.<N>`). The expectation is the
+/// canonicalized deps SONAME link (check-manifold-deps.sh's `DEPS_LIBTBB`),
+/// so moving tbb in environment.linux-64.lock needs no edit here.
 #[test]
 fn reify_binary_ldd_resolves_libtbb_to_deps_lib() {
     let exe = &reify_exe();
@@ -249,8 +251,8 @@ fn reify_binary_ldd_resolves_libtbb_to_deps_lib() {
     };
     let canon = std::fs::canonicalize(resolved)
         .unwrap_or_else(|e| panic!("canonicalize {resolved} (resolved by ldd for {exe}): {e}"));
-    let expected = std::fs::canonicalize("/opt/reify-deps/lib/libtbb.so.12.18")
-        .expect("deps libtbb.so.12.18 must exist alongside a materialized tbb-pin dir");
+    let expected = std::fs::canonicalize("/opt/reify-deps/lib/libtbb.so.12")
+        .expect("deps libtbb.so.12 must exist alongside a materialized tbb-pin dir");
     assert_eq!(
         canon, expected,
         "bare `env -u LD_LIBRARY_PATH ldd {exe}` resolves libtbb.so.12 to {resolved} \
