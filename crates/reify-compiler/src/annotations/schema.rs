@@ -1,21 +1,18 @@
 //! Declarative annotation schema registry for `validate_annotations`.
 //!
-//! This module defines the [`AnnotationSchema`] type, a const-initialized slice
-//! of all known annotations (`SCHEMAS`), and the [`validate_via_schema`] dispatcher
-//! that replaces the per-annotation match-arm in `annotations.rs`.
+//! `SCHEMAS` lists every annotation a build knows. Each [`AnnotationSchema`]
+//! entry gives the annotation's valid contexts, the label of its
+//! context-mismatch diagnostic, its `arg_check` (the one home of compile-time
+//! argument shape and severity), and its `materialization_args` (the arguments
+//! evaluated at instance materialization, read by materialize.rs).
+//! [`validate_via_schema`] dispatches over the table; a name it does not list
+//! is an unknown annotation.
 //!
-//! ## Phase-1 hybrid: registry + per-annotation helpers
+//! Test-only entries are compiled only into test builds (cfg(test) or the
+//! `test-support` feature), so every entry in a shipped build names an
+//! annotation a user may write.
 //!
-//! The schema struct is pure declarative data (valid contexts, staged fields for
-//! later phases). Per-annotation arg-shape rules live in three private helper
-//! functions (`check_optimized_args`, `check_shell_args`, `check_solid_args`)
-//! stored as fn-pointer fields (`arg_check`) on each schema entry and dispatched
-//! via `if let Some(check) = schema.arg_check` in [`validate_via_schema`]. This is
-//! a deliberate Phase-1 trade-off: the registry centralises cross-cutting metadata
-//! while the helpers preserve bit-for-bit wording from the legacy match-arm.
-//! Later phases (δ, ζ, η) can migrate rules into the schema struct.
-//!
-//! See `docs/prds/annotation-args.md` §4 (Phase-1 scope) for the full rationale.
+//! The original design sketch is `docs/prds/annotation-args.md` §4.
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::Annotation;
@@ -104,8 +101,8 @@ const TEST_CONTEXTS: &[&str] = &["structure", "occurrence", "function", "constra
 
 /// Const-initialized slice of all known annotation schemas.
 ///
-/// Linear scan over n=6 entries is faster than HashMap probing at this scale
-/// (no hash computation, no OnceLock barrier, cache-friendly layout). Adding a
+/// A linear scan is faster than HashMap probing at this scale (no hash
+/// computation, no OnceLock barrier, cache-friendly layout). Adding a
 /// new annotation requires only a new entry here — no separate `build_registry`
 /// edit needed.
 const SCHEMAS: &[AnnotationSchema] = &[
@@ -221,8 +218,8 @@ const SCHEMAS: &[AnnotationSchema] = &[
 /// Look up the schema for a known annotation by its canonical name.
 ///
 /// Returns `None` for names that are not registered (i.e. unknown annotations).
-/// Linear scan over the 6-entry `SCHEMAS` const slice — faster than HashMap
-/// at this scale (no hashing, no OnceLock barrier).
+/// Linear scan over the `SCHEMAS` const slice — faster than HashMap at this
+/// scale (no hashing, no OnceLock barrier).
 // G-allow: task #3530 (done) const-slice/OnceLock AnnotationSchema registry; consumer is the schema-delegating validate_annotations rewrite (task #3530 step-10, done)
 pub(crate) fn lookup_schema(name: &str) -> Option<&'static AnnotationSchema> {
     SCHEMAS.iter().find(|s| s.name == name)
