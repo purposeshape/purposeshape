@@ -20,7 +20,8 @@ Pure analyzers (all hermetic, no I/O):
   slowdown_band(s, floor, k)                   → BELOW_FLOOR / WITHIN / ABOVE_BOUND
   share_ge_proportional(merge, task, w_m, w_t, tol) → merge/(merge+task) >= w_m/(w_m+w_t) - tol
   psi_below_band(avg10, thresh)                → avg10 < thresh
-  stall_fraction_contended(before, after, window_us, thresh) → (after-before)/window_us >= thresh
+  stall_fraction(before, after, window_us)     → (after-before)/window_us, None if degenerate
+  stall_fraction_contended(before, after, window_us, thresh) → stall_fraction >= thresh
 
 Row verdicts: each live ROW verdict of test_cpu_load_governance.sh is decided
 by ONE function here, which takes the raw captured samples (bash strings)
@@ -246,40 +247,43 @@ def psi_below_band(avg10: float, thresh: float) -> bool:
     return avg10 < thresh
 
 
+def stall_fraction(total_before: int, total_after: int, window_us: float) -> float | None:
+    """The windowed PSI stall fraction, (total_after - total_before) / window_us.
+
+    The fraction of the measurement window during which >=1 worker was
+    runnable-but-not-scheduled (the `some`-line `total=` cumulative stall
+    counter, cgroup cpu.pressure).  Unlike a single post-hoc read of the
+    10s-decayed avg10 field, this is an exact, non-decaying, window-scoped
+    delta bracketed over the SAME window as the usage_usec measurement it
+    accompanies — it cannot under-report mid-window contention the way a
+    decayed average does (task 4967 / esc-4031-154).
+
+    None on the degenerate cases, which carry no reading: a non-positive
+    window, or a counter wrap (total_after < total_before).
+    """
+    if window_us <= 0 or total_after < total_before:
+        return None
+    return (total_after - total_before) / window_us
+
+
+def stall_contended(fraction: float | None, threshold: float) -> bool:
+    """True iff a windowed stall fraction is a reading at or above threshold.
+
+    A missing reading (None: an unreadable sample or a degenerate window) is
+    never contended.
+    """
+    return fraction is not None and fraction >= threshold
+
+
 def stall_fraction_contended(
     total_before: int,
     total_after: int,
     window_us: float,
     threshold: float,
 ) -> bool:
-    """Return True if the windowed PSI stall fraction indicates contention.
-
-    stall_fraction = (total_after - total_before) / window_us — the fraction
-    of the measurement window during which >=1 worker was runnable-but-not-
-    scheduled (the `some`-line `total=` cumulative stall counter, cgroup
-    cpu.pressure).  Unlike a single post-hoc read of the 10s-decayed avg10
-    field, this is an exact, non-decaying, window-scoped delta bracketed over
-    the SAME window as the usage_usec measurement it accompanies — it cannot
-    under-report mid-window contention the way a decayed average does
-    (task 4967 / esc-4031-154).
-
-    Returns False (not contended — safe/degenerate) if window_us <= 0 or
-    total_after < total_before (counter wrap); otherwise True iff
-    stall_fraction >= threshold.
-
-    Synthetic-fixture assertions (from step-1 spec):
-      (0, 900000, 1000000, 0.5) → True   (0.9 >= 0.5)
-      (0, 100000, 1000000, 0.5) → False  (0.1 < 0.5)
-      (0, 500000, 1000000, 0.5) → True   (exactly at threshold)
-      (500000, 100000, 1000000, 0.5) → False (counter-wrap, after < before)
-      (0, 900000, 0, 0.5) → False        (window <= 0)
-      (1000000, 1000000, 1000000, 0.5) → False (zero delta)
-    """
-    if window_us <= 0:
-        return False
-    if total_after < total_before:
-        return False
-    return (total_after - total_before) / window_us >= threshold
+    """True iff the windowed stall fraction (stall_fraction) is contended
+    (stall_contended): a degenerate window never is."""
+    return stall_contended(stall_fraction(total_before, total_after, window_us), threshold)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -309,6 +313,11 @@ def parse_count(text: str | int) -> int | None:
     if _COUNT_RE.fullmatch(text) is None:
         return None
     return int(text)
+
+
+def exited_zero(rc: str | int) -> bool:
+    """True iff a captured exit status reads as exactly 0 (parse_count)."""
+    return parse_count(rc) == 0
 
 
 @dataclass(frozen=True)
@@ -365,7 +374,7 @@ def probe_sample(rc: str | int, raw: str) -> float | None:
     that printed a plausible number from a genuine measurement. None unless
     rc is exactly 0 and raw is a decimal strictly above 0.
     """
-    if parse_count(rc) != 0:
+    if not exited_zero(rc):
         return None
     value = parse_decimal(raw)
     if value is None or value <= 0:
@@ -388,7 +397,7 @@ def avg10_contended(avg10: float | None) -> bool:
     return avg10 is not None and avg10 >= CONTENDED_AVG10
 
 
-def foreign_load(
+def is_foreign_load(
     contended: bool,
     avg10_read_ok: bool,
     usage_fraction: float | None,
@@ -422,7 +431,14 @@ class Outcome(enum.Enum):
 
 
 class Reason(enum.Enum):
-    """Why a row reached its outcome: one closed set across every row."""
+    """Why a row reached its outcome: one closed set across every row.
+
+    One member per condition, shared by every row that reaches it, and each
+    contention reason names the signal that decided it: AVG10_CONTENDED is
+    avg10_contended alone, STALL_CONTENDED the windowed stall, FOREIGN_LOAD
+    is_foreign_load (contended avg10 on a starved slice), BAND_FOREIGN_LOAD
+    band_inconclusive.
+    """
 
     PROBE_UNUSABLE = "probe-unusable"
     BELOW_FLOOR = "below-floor"
@@ -438,12 +454,11 @@ class Reason(enum.Enum):
     NOT_PROGRESSED = "not-progressed"
     UNREADABLE_SAMPLE = "unreadable-sample"
     ZERO_DELTA = "zero-delta"
-    CONTENDED = "contended"
+    STALL_CONTENDED = "stall-contended"
     INACTIVE = "inactive"
     SATURATED = "saturated"
     BELOW_SATURATION = "below-saturation"
     READ_FAILED = "read-failed"
-    ZERO_DELTAS = "zero-deltas"
     SHARE_PROPORTIONAL = "share-proportional"
     DILUTION_CORRIDOR = "dilution-corridor"
     SHARE_BELOW_FLOOR = "share-below-floor"
@@ -486,7 +501,7 @@ def row3_verdict(
        probe can only manufacture a ratio from noise.
     2. slowdown = T_mix / T_base; floor = fair_share_floor(active, cores).
     3. The slice's usage fraction over the measured window, and whether the
-       avg10 reading is foreign load (foreign_load, starvation judged against
+       avg10 reading is foreign load (is_foreign_load, starvation judged against
        saturation_floor).
     4. slowdown_band decides: BELOW_FLOOR is SKIP below-floor (cpu-admit's
        own admission staggering can run faster than the model); WITHIN is
@@ -507,9 +522,9 @@ def row3_verdict(
     floor = fair_share_floor(active, cores)
     window = measure_window(usage_before, usage_after, cores)
     usage_fraction = None if window is None else window.saturation
-    foreign = foreign_load(
+    foreign = is_foreign_load(
         avg10_contended(parse_decimal(avg10)),
-        str(avg10_rc) == "0",
+        exited_zero(avg10_rc),
         usage_fraction,
         saturation_floor,
     )
@@ -564,15 +579,6 @@ def measurement_inactive(usage_fraction: float, stall_fraction: float | None, fl
     return usage_fraction < floor and stall_fraction < floor
 
 
-def stall_fraction(before: int, after: int, window_us: int) -> float:
-    """The windowed stall fraction for display: 0.0 on a counter wrap or a
-    non-positive window, the same degenerate cases stall_fraction_contended
-    reads as not contended."""
-    if window_us <= 0 or after < before:
-        return 0.0
-    return (after - before) / window_us
-
-
 def row1_verdict(
     usage_before: str,
     usage_after: str,
@@ -588,10 +594,11 @@ def row1_verdict(
 
     SKIP when a stamped sample is unreadable or its stamp did not advance,
     when the usage delta is zero, when the windowed stall over the same
-    window is contended (stall_fraction_contended: foreign load on the
-    pinned CPUs), or when the measurement is inactive (measurement_inactive).
-    An unreadable stall sample is neither contended nor inactive, so the
-    saturation check still decides. Then PASS at or above the floor
+    window is contended (stall_fraction, then stall_contended: foreign load
+    on the pinned CPUs), or when the measurement is inactive
+    (measurement_inactive). An unreadable stall sample, or a wrapped stall
+    counter, gives no stall reading, which is neither contended nor
+    inactive, so the saturation check still decides. Then PASS at or above the floor
     (saturation_meets_floor), FAIL below it.
     """
     window = measure_window(usage_before, usage_after, cores)
@@ -614,10 +621,10 @@ def row1_verdict(
         f"saturation={window.saturation:.6f}, stall_fraction="
         f"{'unavailable' if stall is None else f'{stall:.6f}'}"
     )
-    if sb is not None and sa is not None and stall_fraction_contended(sb, sa, window.window_us, stall_threshold):
+    if stall_contended(stall, stall_threshold):
         return Verdict(
             Outcome.SKIP,
-            Reason.CONTENDED,
+            Reason.STALL_CONTENDED,
             f"{measured}: windowed stall >= {_fmt(stall_threshold)} — foreign contention on the "
             "pinned CPUs, inconclusive, not a governance failure",
         )
@@ -751,7 +758,7 @@ def row2_2_verdict(done: str, active: int, avg10: str) -> Verdict:
     if avg10_contended(parse_decimal(avg10)):
         return Verdict(
             Outcome.SKIP,
-            Reason.FOREIGN_LOAD,
+            Reason.AVG10_CONTENDED,
             f"{measured}: short under detected foreign load (avg10={avg10}) — inconclusive, "
             "not a governance failure",
         )
@@ -765,7 +772,7 @@ def usage_delta(before: int | None, after: int | None) -> int | None:
     return max(0, after - before)
 
 
-def dilution_corridor(
+def in_dilution_corridor(
     merge_delta: float,
     task_delta: float,
     w_merge: float,
@@ -805,9 +812,9 @@ def row4_verdict(
 
     SKIP read-failed when either cpu.stat side is unreadable — distinct from a
     starved merge slice, which reads fine, does not advance, and FAILs. SKIP
-    zero-deltas when nothing ran. Then PASS at or above the floor; a sub-floor
+    zero-delta when nothing ran. Then PASS at or above the floor; a sub-floor
     share SKIPs only when the box was HOT (hot, decided by the caller's
-    quiet_box_met) AND the share is inside dilution_corridor; otherwise FAIL.
+    quiet_box_met) AND the share is inside in_dilution_corridor; otherwise FAIL.
     The hatch is a post-measurement guard: a pre-gate would discard every
     measurement on a host that is essentially never quiet.
     """
@@ -821,14 +828,14 @@ def row4_verdict(
     if task is None or merge is None:
         return Verdict(Outcome.SKIP, Reason.READ_FAILED, f"cpu.stat read failed ({shown}) — no measurement to judge")
     if task <= 0 and merge <= 0:
-        return Verdict(Outcome.SKIP, Reason.ZERO_DELTAS, f"both cpu.stat deltas are zero ({shown}) — measurement inconclusive")
+        return Verdict(Outcome.SKIP, Reason.ZERO_DELTA, f"both cpu.stat deltas are zero ({shown}) — measurement inconclusive")
     share = merge / (merge + task)
     measured = f"merge_share={share:.4f} ({shown}, hot={'yes' if hot else 'no'})"
     if share_ge_proportional(merge, task, w_merge, w_task, tol):
         return Verdict(
             Outcome.PASS, Reason.SHARE_PROPORTIONAL, f"{measured}: >= W_merge/(W_merge+W_task)-tol"
         )
-    if hot and dilution_corridor(merge, task, w_merge, w_task, tol):
+    if hot and in_dilution_corridor(merge, task, w_merge, w_task, tol):
         return Verdict(
             Outcome.SKIP,
             Reason.DILUTION_CORRIDOR,
@@ -842,6 +849,27 @@ def row4_verdict(
 # ──────────────────────────────────────────────────────────────────────────────
 # CLI dispatch
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+def _flag(text: str) -> bool:
+    """A 0/1 option value as a bool; anything else is a usage error."""
+    if text not in ("0", "1"):
+        raise argparse.ArgumentTypeError(f"expected 0 or 1, got {text!r}")
+    return text == "1"
+
+
+def _by_keyword(verdict):
+    """A verb's `decide` hook: call verdict with every parsed option BY NAME.
+
+    Each option's dest is the parameter it feeds, so there is no positional
+    order to get wrong; an option with no parameter, or a parameter with no
+    option, is a TypeError on the verb's first call.
+    """
+
+    def decide(args: argparse.Namespace) -> Verdict:
+        return verdict(**{k: v for k, v in vars(args).items() if k not in ("verb", "decide")})
+
+    return decide
 
 
 def _verdict_parser() -> argparse.ArgumentParser:
@@ -866,12 +894,7 @@ def _verdict_parser() -> argparse.ArgumentParser:
     row3.add_argument("--usage-before", required=True)
     row3.add_argument("--usage-after", required=True)
     row3.add_argument("--saturation-floor", required=True, type=float)
-    row3.set_defaults(
-        decide=lambda a: row3_verdict(
-            a.t_base_rc, a.t_base_raw, a.t_mix_rc, a.t_mix_raw, a.active, a.cores,
-            a.k, a.avg10, a.avg10_rc, a.usage_before, a.usage_after, a.saturation_floor,
-        )
-    )
+    row3.set_defaults(decide=_by_keyword(row3_verdict))
 
     row1 = verbs.add_parser("row1-verdict", help="ROW1-1's verdict line", allow_abbrev=False)
     row1.add_argument("--usage-before", required=True)
@@ -882,12 +905,7 @@ def _verdict_parser() -> argparse.ArgumentParser:
     row1.add_argument("--saturation-floor", required=True, type=float)
     row1.add_argument("--stall-threshold", required=True, type=float)
     row1.add_argument("--inactive-floor", required=True, type=float)
-    row1.set_defaults(
-        decide=lambda a: row1_verdict(
-            a.usage_before, a.usage_after, a.stall_before, a.stall_after, a.cores,
-            a.saturation_floor, a.stall_threshold, a.inactive_floor,
-        )
-    )
+    row1.set_defaults(decide=_by_keyword(row1_verdict))
 
     row2_1 = verbs.add_parser("row2-1-verdict", help="ROW2-1's verdict line", allow_abbrev=False)
     row2_1.add_argument("--avg10", required=True)
@@ -899,18 +917,13 @@ def _verdict_parser() -> argparse.ArgumentParser:
     row2_1.add_argument("--stall-after", required=True)
     row2_1.add_argument("--saturation-floor", required=True, type=float)
     row2_1.add_argument("--stall-threshold", required=True, type=float)
-    row2_1.set_defaults(
-        decide=lambda a: row2_1_verdict(
-            a.avg10, a.threshold, a.usage_before, a.usage_after, a.cores,
-            a.stall_before, a.stall_after, a.saturation_floor, a.stall_threshold,
-        )
-    )
+    row2_1.set_defaults(decide=_by_keyword(row2_1_verdict))
 
     row2_2 = verbs.add_parser("row2-2-verdict", help="ROW2-2's verdict line", allow_abbrev=False)
     row2_2.add_argument("--done", required=True)
     row2_2.add_argument("--active", required=True, type=int)
     row2_2.add_argument("--avg10", required=True)
-    row2_2.set_defaults(decide=lambda a: row2_2_verdict(a.done, a.active, a.avg10))
+    row2_2.set_defaults(decide=_by_keyword(row2_2_verdict))
 
     row4 = verbs.add_parser("row4-verdict", help="ROW4-1's verdict line", allow_abbrev=False)
     row4.add_argument("--task-before", required=True)
@@ -920,13 +933,8 @@ def _verdict_parser() -> argparse.ArgumentParser:
     row4.add_argument("--w-merge", required=True, type=float)
     row4.add_argument("--w-task", required=True, type=float)
     row4.add_argument("--tol", required=True, type=float)
-    row4.add_argument("--hot", required=True, choices=("0", "1"))
-    row4.set_defaults(
-        decide=lambda a: row4_verdict(
-            a.task_before, a.task_after, a.merge_before, a.merge_after,
-            a.w_merge, a.w_task, a.tol, a.hot == "1",
-        )
-    )
+    row4.add_argument("--hot", required=True, type=_flag, metavar="{0,1}")
+    row4.set_defaults(decide=_by_keyword(row4_verdict))
     return parser
 
 

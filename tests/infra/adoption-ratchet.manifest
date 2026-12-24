@@ -352,7 +352,7 @@ raw-git-command-gui | ^[^/]*Command::new[(]"git"[)] | gui/src-tauri/src/**/*.rs 
 bash-row-predicate | ^_row[0-9]_[a-z_]+\(\) | tests/infra/test_cpu_load_governance*.sh | 10 | κ #8707
 # bash-row-predicate-moved: these ROW verdict predicates live in
 # tests/infra/cpu_gov_instrument.py (measure_window, band_inconclusive,
-# probe_sample, slowdown_band, foreign_load, dilution_corridor and the row
-# verdicts). None may come back in any tests/infra shell file, a sibling lib
+# probe_sample, slowdown_band, is_foreign_load, in_dilution_corridor and the
+# row verdicts). None may come back in any tests/infra shell file, a sibling lib
 # included.
 bash-row-predicate-moved | ^_row[0-9]_(stall_contended|measurement_inactive|measure_window|band_inconclusive|band_window|band_window_verdict_is|sample_usable|probe_sample|measurement_unusable|within_bound|slowdown_inconclusive|foreign_load|share_inconclusive)\(\) | tests/infra/*.sh | 0 | κ #8707

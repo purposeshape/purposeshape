@@ -15,6 +15,7 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_cpu_gov_instrument.sh.
 """
 
+import dataclasses
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,14 @@ class Parsers(unittest.TestCase):
         for text in ("", "1.0", "-1", "abc", "0\n0", "2x"):
             with self.subTest(text=text):
                 self.assertIsNone(cgi.parse_count(text))
+
+    def test_exited_zero_reads_only_an_exact_zero(self):
+        for rc in (0, "0", "00"):
+            with self.subTest(rc=rc):
+                self.assertIs(cgi.exited_zero(rc), True)
+        for rc in (1, "124", "", "unavailable", "-0", "0\n0"):
+            with self.subTest(rc=rc):
+                self.assertIs(cgi.exited_zero(rc), False)
 
     def test_parse_stamped_sample(self):
         self.assertEqual(
@@ -213,10 +222,10 @@ class ForeignLoad(unittest.TestCase):
         ]
         for args, want in cases:
             with self.subTest(args=args):
-                self.assertIs(cgi.foreign_load(*args), want)
+                self.assertIs(cgi.is_foreign_load(*args), want)
 
     def test_floor_is_a_parameter(self):
-        self.assertIs(cgi.foreign_load(True, True, 0.5, 0.4), False)
+        self.assertIs(cgi.is_foreign_load(True, True, 0.5, 0.4), False)
 
 
 # Defaults case: 3 active sources on 2 confine cores, K 4 => floor 1.5, bound 6.0.
@@ -316,14 +325,13 @@ class Row3Verdict(unittest.TestCase):
 
     def test_verdict_is_frozen(self):
         verdict = row3()
-        with self.assertRaises(Exception):
+        with self.assertRaises(dataclasses.FrozenInstanceError):
             verdict.outcome = cgi.Outcome.FAIL
 
 
 class Row3VerdictCli(unittest.TestCase):
-    """The verb the live ROW3-1 cycle calls, on the defaults case (no recorded
-    ROW3-1 label from a captured run log was found to replay): active 3,
-    cores 2, K 4, so floor 1.5 and bound 6.0."""
+    """The verb the live ROW3-1 cycle calls: active 3, cores 2, K 4, so floor
+    1.5 and bound 6.0."""
 
     def verb(self, t_mix_raw, t_base_raw="1.000000"):
         return run_verb(
@@ -342,7 +350,7 @@ class Row3VerdictCli(unittest.TestCase):
             "--saturation-floor=0.85",
         )
 
-    def test_recorded_sample_passes(self):
+    def test_a_within_band_sample_passes(self):
         proc = self.verb("3.000000", t_base_raw="1.500000")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(proc.stdout.startswith("PASS "), proc.stdout)
@@ -545,7 +553,7 @@ class Row2_2Verdict(unittest.TestCase):
     def test_cases(self):
         cases = [
             (("3", 3, "30"), cgi.Outcome.PASS, None),
-            (("2", 3, "95"), cgi.Outcome.SKIP, cgi.Reason.FOREIGN_LOAD),
+            (("2", 3, "95"), cgi.Outcome.SKIP, cgi.Reason.AVG10_CONTENDED),
             (("2", 3, "30"), cgi.Outcome.FAIL, None),
             # A two-line count is not an integer: not progressed.
             (("0\n0", 3, "30"), cgi.Outcome.FAIL, None),
@@ -562,8 +570,12 @@ class Row2_2Verdict(unittest.TestCase):
         self.assertIs(cgi.row2_2_verdict("9", 10, "30").outcome, cgi.Outcome.PASS)
         self.assertIs(cgi.row2_2_verdict("9", 11, "30").outcome, cgi.Outcome.FAIL)
 
-    def test_line_stays_on_one_line(self):
-        self.assertNotIn("\n", cgi.row2_2_verdict("0\n0", 3, "30").line())
+
+class VerdictLine(unittest.TestCase):
+    def test_a_newline_in_the_detail_is_flattened(self):
+        line = cgi.Verdict(cgi.Outcome.SKIP, cgi.Reason.READ_FAILED, "a\nb").line()
+        self.assertNotIn("\n", line)
+        self.assertEqual(line, "SKIP read-failed a b")
 
 
 class Row2VerdictCli(unittest.TestCase):
@@ -623,9 +635,15 @@ class StallFraction(unittest.TestCase):
     def test_windowed_fraction(self):
         self.assertAlmostEqual(cgi.stall_fraction(0, 900000, 1000000), 0.9, places=9)
 
-    def test_degenerate_cases_are_zero(self):
-        self.assertEqual(cgi.stall_fraction(500000, 100000, 1000000), 0.0)
-        self.assertEqual(cgi.stall_fraction(0, 900000, 0), 0.0)
+    def test_degenerate_cases_give_no_reading(self):
+        self.assertIsNone(cgi.stall_fraction(500000, 100000, 1000000))  # counter wrap
+        self.assertIsNone(cgi.stall_fraction(0, 900000, 0))  # non-positive window
+
+    def test_stall_contended(self):
+        cases = [((0.5, 0.5), True), ((0.9, 0.5), True), ((0.49, 0.5), False), ((None, 0.5), False)]
+        for args, want in cases:
+            with self.subTest(args=args):
+                self.assertIs(cgi.stall_contended(*args), want)
 
 
 # ROW1-1 defaults: 2 cores, floor 0.85, stall threshold 0.5, inactive floor
@@ -669,12 +687,20 @@ class Row1Verdict(unittest.TestCase):
     def test_contended_stall_skips(self):
         # ROW1-1-STALL-VACUITY-1: 0.9 of a 1 s window stalled.
         self.assertVerdict(
-            row1(usage_after="1000000 1000000", stall_after="900000"), cgi.Outcome.SKIP, cgi.Reason.CONTENDED
+            row1(usage_after="1000000 1000000", stall_after="900000"), cgi.Outcome.SKIP, cgi.Reason.STALL_CONTENDED
         )
 
     def test_counter_wrap_is_not_contended(self):
         verdict = row1(stall_before="500000", stall_after="100000")
-        self.assertIsNot(verdict.reason, cgi.Reason.CONTENDED, verdict.line())
+        self.assertIsNot(verdict.reason, cgi.Reason.STALL_CONTENDED, verdict.line())
+
+    def test_a_wrapped_stall_counter_never_licenses_the_inactive_skip(self):
+        # A wrap is no stall reading, like an unreadable sample: the low usage still FAILs.
+        self.assertVerdict(
+            row1(usage_after="6000 3000000", stall_before="500000", stall_after="100000"),
+            cgi.Outcome.FAIL,
+            cgi.Reason.BELOW_SATURATION,
+        )
 
     def test_near_zero_usage_and_stall_skip_inactive(self):
         self.assertVerdict(
@@ -731,17 +757,17 @@ class DilutionCorridor(unittest.TestCase):
     (0.60, 0.65)."""
 
     def test_inside_the_corridor(self):
-        self.assertIs(cgi.dilution_corridor(10367459, 5945387, 300, 100, 0.10), True)  # 0.6355
+        self.assertIs(cgi.in_dilution_corridor(10367459, 5945387, 300, 100, 0.10), True)  # 0.6355
 
     def test_at_or_above_the_floor_is_outside(self):
-        self.assertIs(cgi.dilution_corridor(11214247, 4615047, 300, 100, 0.10), False)  # 0.7084
+        self.assertIs(cgi.in_dilution_corridor(11214247, 4615047, 300, 100, 0.10), False)  # 0.7084
 
     def test_the_lower_edge_is_strict(self):
-        self.assertIs(cgi.dilution_corridor(8918081, 5945387, 300, 100, 0.10), True)
-        self.assertIs(cgi.dilution_corridor(8918080, 5945387, 300, 100, 0.10), False)
+        self.assertIs(cgi.in_dilution_corridor(8918081, 5945387, 300, 100, 0.10), True)
+        self.assertIs(cgi.in_dilution_corridor(8918080, 5945387, 300, 100, 0.10), False)
 
     def test_an_empty_measurement_is_outside(self):
-        self.assertIs(cgi.dilution_corridor(0, 0, 300, 100, 0.10), False)
+        self.assertIs(cgi.in_dilution_corridor(0, 0, 300, 100, 0.10), False)
 
 
 class ShareAtRow4Weights(unittest.TestCase):
@@ -774,7 +800,7 @@ class Row4Verdict(unittest.TestCase):
         )
 
     def test_both_deltas_zero_skips(self):
-        self.assertVerdict(row4(0, 0, True), cgi.Outcome.SKIP, cgi.Reason.ZERO_DELTAS)
+        self.assertVerdict(row4(0, 0, True), cgi.Outcome.SKIP, cgi.Reason.ZERO_DELTA)
 
     def test_quiet_vacuity_replays(self):
         """Ports QUIET-VACUITY-1/2/3."""
@@ -796,8 +822,10 @@ class Row4Verdict(unittest.TestCase):
 
 
 class Row4VerdictCli(unittest.TestCase):
-    def test_row4_verb_on_a_hot_box(self):
-        proc = run_verb(
+    """The 0.6355 dilution-corridor sample: SKIP on a hot box, FAIL on a quiet one."""
+
+    def verb(self, hot):
+        return run_verb(
             "row4-verdict",
             "--task-before=0",
             "--task-after=5945387",
@@ -806,10 +834,25 @@ class Row4VerdictCli(unittest.TestCase):
             "--w-merge=300",
             "--w-task=100",
             "--tol=0.10",
-            "--hot=1",
+            f"--hot={hot}",
         )
+
+    def test_row4_verb_on_a_hot_box(self):
+        proc = self.verb("1")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(proc.stdout.startswith("SKIP "), proc.stdout)
+
+    def test_hot_0_reaches_the_verdict_as_quiet(self):
+        proc = self.verb("0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("FAIL "), proc.stdout)
+
+    def test_a_hot_value_other_than_0_or_1_is_a_usage_error(self):
+        for hot in ("2", "yes", ""):
+            with self.subTest(hot=hot):
+                proc = self.verb(hot)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stdout, "")
 
 
 if __name__ == "__main__":
