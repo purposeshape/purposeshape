@@ -398,8 +398,9 @@ pub fn seed_primitive_attributes(
             // the kernel layer, but it is a GeometryOp-level PRIMITIVE with
             // zero parents (`parent_handles_for_op` returns empty for it), so
             // it needs ORIGINATING seeding here rather than boolean history
-            // propagation. OCCT 7.8 (and 7.9.3, re-validated by #8269) emits exactly 4 analytic faces: the outer
-            // wall, the top annulus, the bottom annulus, and the bore.
+            // propagation. OCCT 7.8 (and 7.9.3, re-validated by #8269) emits
+            // exactly 4 analytic faces: the outer wall, the top annulus, the
+            // bottom annulus, and the bore.
             //
             // Queries per face:
             //  - FaceNormal, always. Its z-component splits the annuli
@@ -1336,9 +1337,9 @@ mod tests {
     // "testable only behind the `OCCT_AVAILABLE` runtime guard" — true of
     // `AllErrorKernel`, false of the crate's shared mock.)
     //
-    // The literal values below are MEASURED from a real OCCT 7.8 tube, and
-    // re-validated on 7.9.3 by #8269 (topology_attribute_primitives_direct passes)
-    // (outer_r = 10mm, inner_r = 5mm, height = 20mm): 4 faces — outer wall
+    // The literal values below are MEASURED from a real OCCT 7.8 tube
+    // (outer_r = 10mm, inner_r = 5mm, height = 20mm), and re-validated on
+    // 7.9.3 by #8269 (topology_attribute_primitives_direct passes): 4 faces — outer wall
     // (nz = 0, bbox |xmin| = 0.010), top annulus (nz = +1), bottom annulus
     // (nz = -1), bore (nz = 0, bbox |xmin| = 0.005).
 
