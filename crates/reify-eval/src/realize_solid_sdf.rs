@@ -141,12 +141,19 @@ impl crate::Engine {
     ///     This is the D5 mechanism.
     ///  4. Either tessellation (the fixed-chord pass or the refinement),
     ///     `ingest_mesh_at_resolution`, or `densify_grid_to_sampled` returns
-    ///     `Err` (chain failure), or the mesh-contract front door refuses the
-    ///     tessellation under the engine's posture (logged at `warn`).
+    ///     `Err` (chain failure).
     ///  5. `resolution` is invalid (non-finite / non-positive), coarser than the
     ///     body's thinnest bounding-box extent, or implies a grid beyond the
     ///     kernel's dense-grid budget — the kernel rejects it and the `Err`
     ///     degrades here exactly like any other chain failure.
+    ///  6. The mesh-contract front door (`mesh_handoff::admit_mesh`, INV-GEO-1)
+    ///     refuses the tessellation under the engine's posture.
+    ///
+    /// Path 6 is a property of the GEOMETRY, neither the environment nor the
+    /// request, so it is always logged at `warn` (target
+    /// `reify_eval::realize_solid_sdf`), under every resolution,
+    /// [`reify_ir::VoxelResolution::HonestFloor`] included. A waiver the
+    /// posture grants is logged the same way, and the recipe proceeds.
     ///
     /// Paths 1-4 are ENVIRONMENT failures, where an anonymous `None` is the
     /// honest answer. Path 5 is a CALLER failure — the request itself could not
@@ -963,11 +970,8 @@ mod tests {
     /// Source kernel whose `tessellate` returns a finite, index-valid single
     /// open triangle: only the semantic Closed obligation fails.
     fn open_triangle_kernel() -> MockGeometryKernel {
-        MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
-            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            indices: vec![0, 1, 2],
-            normals: None,
-        })
+        MockGeometryKernel::new()
+            .with_tessellation_output(reify_test_support::mesh_fixtures::open_triangle_mesh())
     }
 
     /// Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): the recipe admits its

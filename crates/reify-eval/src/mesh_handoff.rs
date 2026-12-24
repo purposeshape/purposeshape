@@ -2,7 +2,7 @@
 //! `ValidatedMesh` every mesh-consuming kernel method takes
 //! (`docs/prds/v0_6/kernel-interface-typed-seam.md` §4.3).
 
-use reify_core::KernelId;
+use reify_core::{Diagnostic, DiagnosticLabel, KernelId, RealizationNodeId, SourceSpan};
 use reify_ir::GeometryError;
 use reify_ir::Mesh;
 use reify_ir::geometry::{MeshContractMode, ValidatedMesh};
@@ -30,24 +30,61 @@ pub(crate) fn waiver_error(vm: &ValidatedMesh, source_kernel: KernelId) -> Optio
     })
 }
 
+/// A post-loop realization edge's admission policy (the VolumeMesh and Voxel
+/// edges of `Engine::execute_realization_ops`): admit the surface `mesh`,
+/// tessellated on `source_kernel`, at NonDegenerate tol 0.0 under the
+/// engine's `posture`.
+///
+/// Both outcomes push one Severity::Warning prefixed
+/// `"{edge} realization {realization_id}: "` and labelled at
+/// `realization_span`. A waiver is reported and the witness returned. A
+/// refusal is reported as leaving the BRep/Mesh fallback and yields `None`,
+/// so the edge degrades as it does on its other failures.
+pub(crate) fn admit_at_edge(
+    mesh: Mesh,
+    posture: MeshContractMode,
+    source_kernel: KernelId,
+    edge: &str,
+    realization_id: &RealizationNodeId,
+    realization_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<ValidatedMesh> {
+    let label = || DiagnosticLabel::new(realization_span, "in this realization");
+    match admit_mesh(mesh, 0.0, posture, source_kernel) {
+        Ok(vm) => {
+            if let Some(waived) = waiver_error(&vm, source_kernel) {
+                diagnostics.push(
+                    Diagnostic::warning(format!(
+                        // pdiag:allow — code-less like its edge's degradation warnings; debt: task 12823
+                        "{edge} realization {realization_id}: {waived}"
+                    ))
+                    .with_label(label()),
+                );
+            }
+            Some(vm)
+        }
+        Err(e) => {
+            diagnostics.push(
+                Diagnostic::warning(format!(
+                    // pdiag:allow — code-less like its edge's degradation warnings; debt: task 12823
+                    "{edge} realization {realization_id}: {e}; leaving the BRep/Mesh fallback"
+                ))
+                .with_label(label()),
+            );
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::KernelId;
     use reify_ir::geometry::{MeshContractMode, MeshInvariant, ValidatedMesh};
     use reify_ir::{GeometryError, Mesh};
+    use reify_test_support::mesh_fixtures::open_triangle_mesh;
     use reify_test_support::minimal_valid_mesh;
 
     use super::{admit_mesh, waiver_error};
-
-    /// Three distinct points, one triangle: finite and index-valid, but open,
-    /// so only the semantic Closed obligation fails.
-    fn open_triangle() -> Mesh {
-        Mesh {
-            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            indices: vec![0, 1, 2],
-            normals: None,
-        }
-    }
 
     fn nan_triangle() -> Mesh {
         Mesh {
@@ -93,7 +130,7 @@ mod tests {
     #[test]
     fn enforce_refuses_an_open_triangle_naming_the_source_kernel() {
         let result = admit_mesh(
-            open_triangle(),
+            open_triangle_mesh(),
             0.0,
             MeshContractMode::Enforce,
             KernelId::Occt,
@@ -103,8 +140,13 @@ mod tests {
 
     #[test]
     fn warn_admits_an_open_triangle_and_carries_the_waiver() {
-        let vm = admit_mesh(open_triangle(), 0.0, MeshContractMode::Warn, KernelId::Occt)
-            .expect("Warn waives the semantic Closed obligation");
+        let vm = admit_mesh(
+            open_triangle_mesh(),
+            0.0,
+            MeshContractMode::Warn,
+            KernelId::Occt,
+        )
+        .expect("Warn waives the semantic Closed obligation");
         assert_eq!(
             vm.waiver().map(|v| v.invariant),
             Some(MeshInvariant::Closed)

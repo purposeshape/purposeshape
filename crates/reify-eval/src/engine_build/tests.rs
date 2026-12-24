@@ -3265,15 +3265,6 @@ structure Assembly {
         (state.diagnostics, count)
     }
 
-    /// A finite, index-valid single open triangle: only Closed fails.
-    fn open_triangle_surface() -> reify_ir::Mesh {
-        reify_ir::Mesh {
-            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            indices: vec![0, 1, 2],
-            normals: None,
-        }
-    }
-
     /// Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): the post-loop Voxel
     /// realization edge admits the tessellated surface through the
     /// mesh-contract front door. Under Enforce an open surface is refused with
@@ -3283,7 +3274,7 @@ structure Assembly {
     #[test]
     fn voxel_edge_refuses_an_open_surface_under_enforce() {
         let (diagnostics, ingested) = run_voxel_edge(
-            open_triangle_surface(),
+            reify_test_support::mesh_fixtures::open_triangle_mesh(),
             reify_ir::geometry::MeshContractMode::Enforce,
         );
         assert!(
@@ -3304,7 +3295,7 @@ structure Assembly {
     #[test]
     fn voxel_edge_ingests_an_open_surface_under_warn() {
         let (diagnostics, ingested) = run_voxel_edge(
-            open_triangle_surface(),
+            reify_test_support::mesh_fixtures::open_triangle_mesh(),
             reify_ir::geometry::MeshContractMode::Warn,
         );
         assert_eq!(
@@ -3312,6 +3303,182 @@ structure Assembly {
             "Warn must admit the open surface into openvdb.ingest_mesh once; \
              diagnostics: {diagnostics:?}"
         );
+        assert!(
+            diagnostics.iter().any(|d| matches!(d.severity, reify_core::Severity::Warning)
+                && d.message.contains("Voxel realization")
+                && d.message.contains("mesh contract")),
+            "the Voxel edge must surface the waived Closed violation as a 'Voxel \
+             realization … mesh contract' Warning; got: {diagnostics:?}"
+        );
+    }
+
+    /// Drive `let solid = box(..); let shell = isosurface(solid)` as two
+    /// realizations sharing one test state, the shape production runs
+    /// `examples/multi_kernel/voxel_to_mesh.ri` in. "solid" realizes the box on
+    /// an "occt" mock at Voxel demand, so the post-loop Voxel edge carries it
+    /// into an "openvdb" mock. "shell"'s `Isosurface` op, at Mesh demand, then
+    /// crosses the MarchingCubes (Voxel→Mesh) conversion handoff, whose
+    /// surfacing returns `surfaced`, and finalizes through openvdb's
+    /// `register_mesh_handle`. Returns the test state and the number of meshes
+    /// openvdb took during "shell".
+    fn run_marching_cubes_conversion(
+        surfaced: reify_ir::Mesh,
+        posture: reify_ir::geometry::MeshContractMode,
+    ) -> (DispatchTestState, usize) {
+        use reify_compiler::{CompiledGeometryOp, GeomRef, PrimitiveKind};
+        use reify_core::Type;
+        use reify_ir::{CapabilityDescriptor, CompiledExpr, GeometryKernel, Operation, ReprKind};
+        use reify_test_support::mocks::MockGeometryKernel;
+
+        let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
+        let openvdb = MockGeometryKernel::new()
+            .with_mesh_ingest(7000)
+            .with_voxel_surfacing_output(surfaced);
+        let ingested = openvdb.ingested_handles_ref();
+        let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
+        kernels.insert("occt".to_string(), Box::new(MockGeometryKernel::new()));
+        kernels.insert("openvdb".to_string(), Box::new(openvdb));
+
+        let desc_occt = CapabilityDescriptor {
+            supports: vec![(Operation::PrimitiveBox, ReprKind::BRep)],
+        };
+        // The real OpenVDB rows the isosurface needs (reify-kernel-openvdb
+        // register.rs): the Voxel→Mesh surfacing stage and the isosurface
+        // terminal anchor at Mesh.
+        let desc_openvdb = CapabilityDescriptor {
+            supports: vec![
+                (
+                    Operation::Convert {
+                        from: ReprKind::Voxel,
+                    },
+                    ReprKind::Mesh,
+                ),
+                (Operation::Surface, ReprKind::Mesh),
+            ],
+        };
+        let mut registry: BTreeMap<String, &CapabilityDescriptor> = BTreeMap::new();
+        registry.insert("occt".to_string(), &desc_occt);
+        registry.insert("openvdb".to_string(), &desc_openvdb);
+
+        let mut state = DispatchTestState {
+            mesh_contract_mode: posture,
+            ..DispatchTestState::default()
+        };
+        let solid = vec![CompiledGeometryOp::Primitive {
+            kind: PrimitiveKind::Box,
+            args: vec![
+                ("size_x".into(), mm_lit(10.0)),
+                ("size_y".into(), mm_lit(20.0)),
+                ("size_z".into(), mm_lit(5.0)),
+            ],
+        }];
+        state.run_demand(
+            &mut kernels,
+            &registry,
+            "occt",
+            &solid,
+            &RealizationNodeId::new("Surfaced", 0),
+            Some("solid"),
+            SourceSpan::new(0, 0),
+            ReprKind::Voxel,
+            None,
+            None,
+        );
+        assert_eq!(
+            state.named_step_reprs.get("solid"),
+            Some(&ReprKind::Voxel),
+            "fixture: the Voxel edge must carry the box into openvdb; diagnostics: {:?}",
+            state.diagnostics
+        );
+        let before_shell = ingested.lock().unwrap().len();
+        let shell = vec![CompiledGeometryOp::Isosurface {
+            grid: GeomRef::Sub("solid".to_string()),
+            args: vec![],
+        }];
+        state.run_demand(
+            &mut kernels,
+            &registry,
+            "occt",
+            &shell,
+            &RealizationNodeId::new("Surfaced", 1),
+            Some("shell"),
+            SourceSpan::new(0, 0),
+            ReprKind::Mesh,
+            None,
+            None,
+        );
+        let count = ingested.lock().unwrap().len() - before_shell;
+        (state, count)
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1): MarchingCubes output is minted under
+    /// Warn whatever the engine posture, and its waiver is not surfaced
+    /// (removing the exemption is owned by #8973). So under the default
+    /// Enforce posture an open but finite, index-valid surfaced mesh is still
+    /// registered on openvdb, and no mesh-contract diagnostic is emitted.
+    #[test]
+    fn marching_cubes_output_passes_no_semantic_gate_under_enforce() {
+        let (state, ingested) = run_marching_cubes_conversion(
+            reify_test_support::mesh_fixtures::open_triangle_mesh(),
+            reify_ir::geometry::MeshContractMode::Enforce,
+        );
+        assert_eq!(
+            ingested, 1,
+            "the open surfaced mesh must reach openvdb.register_mesh_handle once; \
+             diagnostics: {:?}",
+            state.diagnostics
+        );
+        assert!(
+            state.kernel_error_out.is_none(),
+            "the MarchingCubes exemption must not abort the conversion, got {:?}",
+            state.kernel_error_out
+        );
+        assert!(
+            !state.diagnostics.iter().any(|d| d.message.contains("mesh contract")),
+            "the MarchingCubes waiver must not be surfaced; got: {:?}",
+            state.diagnostics
+        );
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1, ruling R3): the MarchingCubes exemption
+    /// covers only the semantic obligations. A surfaced mesh with a NaN
+    /// coordinate is refused under either engine posture, through the
+    /// conversion's own abort path (a Severity::Error naming the source kernel
+    /// and the Finite obligation, and `kernel_error_out`), and is never
+    /// registered.
+    #[test]
+    fn marching_cubes_output_with_a_non_finite_coordinate_aborts_the_conversion() {
+        for posture in [
+            reify_ir::geometry::MeshContractMode::Enforce,
+            reify_ir::geometry::MeshContractMode::Warn,
+        ] {
+            let nan_triangle = reify_ir::Mesh {
+                vertices: vec![f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                indices: vec![0, 1, 2],
+                normals: None,
+            };
+            let (state, ingested) = run_marching_cubes_conversion(nan_triangle, posture);
+            assert!(
+                state.diagnostics.iter().any(|d| matches!(
+                    d.severity,
+                    reify_core::Severity::Error
+                ) && d.message.contains("'openvdb'")
+                    && d.message.contains("mesh contract")
+                    && d.message.contains("Finite")),
+                "{posture:?}: a NaN surfaced mesh must abort the conversion with an \
+                 Error naming openvdb and the Finite obligation; got: {:?}",
+                state.diagnostics
+            );
+            assert!(
+                state.kernel_error_out.is_some(),
+                "{posture:?}: the refusal must set kernel_error_out"
+            );
+            assert_eq!(
+                ingested, 0,
+                "{posture:?}: a refused surfaced mesh must never reach \
+                 openvdb.register_mesh_handle"
+            );
+        }
     }
 
     /// Amendment (suggestion 4): NEGATIVE — unsupported conversion crossing

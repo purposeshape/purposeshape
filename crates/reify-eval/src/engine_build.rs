@@ -9616,34 +9616,19 @@ impl Engine {
                     }
                 };
                 // Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): admit the surface
-                // through the mesh-contract front door before it reaches a kernel.
-                // NonDegenerate tol 0.0 (this consumer had no check before ζ₂);
-                // a refusal degrades like the edge's other failures.
+                // through the mesh-contract front door before it reaches a kernel,
+                // under the edge policy `mesh_handoff::admit_at_edge` owns (a
+                // refusal degrades like the edge's other failures).
                 let surface = surface.and_then(|mesh| {
-                    match crate::mesh_handoff::admit_mesh(
+                    crate::mesh_handoff::admit_at_edge(
                         mesh,
-                        0.0,
                         mesh_contract_mode,
                         terminal.kernel,
-                    ) {
-                        Ok(vm) => {
-                            if let Some(waived) =
-                                crate::mesh_handoff::waiver_error(&vm, terminal.kernel)
-                            {
-                                diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
-                                    "VolumeMesh realization {realization_id}: {waived}"
-                                )));
-                            }
-                            Some(vm)
-                        }
-                        Err(e) => {
-                            diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
-                                "VolumeMesh realization {realization_id}: {e}; leaving the \
-                                 BRep/Mesh fallback"
-                            )));
-                            None
-                        }
-                    }
+                        "VolumeMesh",
+                        realization_id,
+                        realization_span,
+                        diagnostics,
+                    )
                 });
                 // (2)+(3) Route the surface through `dispatch_volume_mesh` (tet
                 // path) bound to the gmsh `mesh_surface_to_volume` trait method,
@@ -9911,41 +9896,24 @@ impl Engine {
                     }
                 };
                 // Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): admit the surface
-                // through the mesh-contract front door before it reaches a kernel.
-                // NonDegenerate tol 0.0 (this consumer had no check before ζ₂);
-                // a refusal degrades like the edge's other failures.
+                // through the mesh-contract front door before it reaches a kernel,
+                // under the edge policy `mesh_handoff::admit_at_edge` owns (a
+                // refusal degrades like the edge's other failures).
                 let surface = surface.and_then(|mesh| {
-                    match crate::mesh_handoff::admit_mesh(
+                    crate::mesh_handoff::admit_at_edge(
                         mesh,
-                        0.0,
                         mesh_contract_mode,
                         terminal.kernel,
-                    ) {
-                        Ok(vm) => {
-                            if let Some(waived) =
-                                crate::mesh_handoff::waiver_error(&vm, terminal.kernel)
-                            {
-                                diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
-                                    "Voxel realization {realization_id}: {waived}"
-                                )));
-                            }
-                            Some(vm)
-                        }
-                        Err(e) => {
-                            diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
-                                "Voxel realization {realization_id}: {e}; leaving the \
-                                 BRep/Mesh fallback"
-                            )));
-                            None
-                        }
-                    }
+                        "Voxel",
+                        realization_id,
+                        realization_span,
+                        diagnostics,
+                    )
                 });
                 if let Some(surface) = surface {
                     match kernels.get_mut(KernelId::OpenVdb.as_registry_name()) {
-                        Some(openvdb) => match kernel_calls::ingest_mesh(
-                            openvdb.as_mut(),
-                            &surface,
-                        ) {
+                        Some(openvdb) => match kernel_calls::ingest_mesh(openvdb.as_mut(), &surface)
+                        {
                             Ok(handle) => {
                                 step_handles.push(KernelHandle {
                                     kernel: KernelId::OpenVdb,
