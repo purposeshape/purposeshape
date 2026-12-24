@@ -9,10 +9,13 @@ use std::sync::{Arc, Mutex};
 use crate::debug_server::BoundDebugListener;
 use crate::debug_server_slot::{DebugServerSlot, ServeEnded};
 
+/// One served listener and its end report, `None` once reported.
+type Recorded = (BoundDebugListener, Option<ServeEnded>);
+
 /// What a [`recording_slot`] served. It holds every listener the slot handed
 /// over, so each served port stays bound while the record is alive, and each
 /// listener's unreported [`ServeEnded`], so each recorded server stays live.
-pub(crate) struct Served(Arc<Mutex<Vec<(BoundDebugListener, Option<ServeEnded>)>>>);
+pub(crate) struct Served(Arc<Mutex<Vec<Recorded>>>);
 
 impl Served {
     /// The ports of the served listeners, in serve order.

@@ -1,7 +1,7 @@
 #![cfg(feature = "gui")]
 //! Unit tests for `crate::debug_server_slot::DebugServerSlot`: the process's one
-//! reify-debug server, startable at runtime and counted as live only once this
-//! process actually holds the listener (task 7816's "live == bound").
+//! reify-debug server, startable at runtime and counted as live only while this
+//! process holds the listener and its server has not reported stopping.
 
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::Ordering;
