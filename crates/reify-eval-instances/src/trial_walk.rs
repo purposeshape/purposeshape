@@ -500,7 +500,6 @@ impl Walked {
     /// Each term cell a walk of a part asked for terms read, at each
     /// instance it entered, in the order read: the terms the part uses
     /// there ([`Asks::terms`]).
-    // G-allow: leaf ζ's comparison reads the terms it compares candidates by through it (reify-eval-solve, #11842)
     pub fn terms(&self) -> &[TermSeen] {
         &self.terms
     }
