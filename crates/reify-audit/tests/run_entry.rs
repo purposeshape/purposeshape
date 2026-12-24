@@ -429,6 +429,66 @@ fn a_tree_detector_outside_a_git_tree_is_audited_with_its_high_count() {
     );
 }
 
+/// A `--pre-done` run prints its one posture line ahead of the findings
+/// array: the hook's head clip and the array parser both rely on that order.
+/// The posture's value follows `REIFY_AUDIT_PREDONE_WARN_ONLY`, which is
+/// process-global, so only the line's place is asserted here; tests/cli.rs
+/// pins the value in a subprocess.
+#[test]
+fn a_pre_done_run_prints_its_posture_line_ahead_of_the_findings_array() {
+    const POSTURE_PREFIX: &str = "reify-audit: pre-done posture: refusal=";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tasks_file = task_json::write_tasks_json(dir.path(), &[task_json::inert_task_fixture("1")]);
+    let ran = run_with(
+        &[
+            "--task",
+            "1",
+            "--pre-done",
+            "--no-jcodemunch",
+            "--tasks-file",
+            tasks_file.to_str().expect("utf-8 path"),
+            "--project-root",
+            dir.path().to_str().expect("utf-8 path"),
+        ],
+        &Process,
+        &Forbidden,
+        &Forbidden,
+    );
+    assert!(
+        matches!(ran.class, ExitClass::Audited { .. }),
+        "a pre-done run is audited; got {:?}, stderr:\n{}",
+        ran.class,
+        ran.stderr
+    );
+    let posture_lines = ran
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with(POSTURE_PREFIX))
+        .count();
+    assert_eq!(
+        posture_lines, 1,
+        "one posture line; stderr:\n{}",
+        ran.stderr
+    );
+    let posture_at = ran
+        .stderr
+        .find(POSTURE_PREFIX)
+        .expect("the posture line counted above");
+    let array_at = findings::find_findings_array_start(&ran.stderr)
+        .unwrap_or_else(|| panic!("no findings array; stderr:\n{}", ran.stderr));
+    assert!(
+        posture_at < array_at,
+        "the posture line precedes the findings array; stderr:\n{}",
+        ran.stderr
+    );
+    findings::parse_findings_from_stderr(&ran.stderr);
+    assert!(
+        !ran.stdout.contains("pre-done posture"),
+        "the posture line goes to stderr only; stdout:\n{}",
+        ran.stdout
+    );
+}
+
 #[test]
 fn a_mixed_run_with_an_unreachable_jcodemunch_degrades_and_is_audited() {
     let dir = tempfile::tempdir().expect("tempdir");

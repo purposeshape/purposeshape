@@ -431,6 +431,50 @@ mod tests {
         assert_eq!(git.ls_files_calls(), 1);
     }
 
+    /// Under `--require-tasks-db`, a status-reading row of a run with no
+    /// census is the rendered refusal, returned instead of any findings, and
+    /// it prints no breadcrumb; without the flag the same row is one
+    /// breadcrumb and the run goes on. `cli::run` refuses an unavailable
+    /// source under the flag before it dispatches, so this pins the
+    /// dispatcher's own half of that contract.
+    #[test]
+    fn require_tasks_db_refuses_a_status_reading_row_without_a_census() {
+        let cause = "canned: no census";
+        let mut git = MockGitOps::new();
+        git.set_ls_files(vec!["a.rs".to_string()]);
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc)
+            .with_status_source(StatusSource::Unavailable {
+                cause: cause.to_string(),
+            })
+            .at_time(NOW);
+        let reader = DETECTORS
+            .iter()
+            .find(|detector| detector.reads_tasks_db())
+            .expect("DETECTORS holds a status-reading row");
+        let breadcrumb = tasks_db_degraded_breadcrumb(reader.token, cause);
+
+        let mut stderr = Vec::new();
+        let refusal = dispatch([reader], &ctx, true, None, &mut stderr)
+            .expect_err("--require-tasks-db must refuse a row with no census");
+        assert_eq!(refusal, tasks_db_refusal(cause));
+        let stderr = String::from_utf8(stderr).expect("stderr is UTF-8");
+        assert!(
+            !stderr.contains(&breadcrumb),
+            "a refused row prints no breadcrumb; stderr:\n{stderr}"
+        );
+
+        let mut stderr = Vec::new();
+        dispatch([reader], &ctx, false, None, &mut stderr)
+            .expect("without the flag a row with no census degrades");
+        let stderr = String::from_utf8(stderr).expect("stderr is UTF-8");
+        assert_eq!(
+            stderr.lines().filter(|line| *line == breadcrumb).count(),
+            1,
+            "without the flag the row gets its one breadcrumb; stderr:\n{stderr}"
+        );
+    }
+
     /// `Detector::reads_tasks_db` decides whether the run opens a status
     /// source and which rows [`tasks_db_degraded`] judges, while the `From`
     /// impl a row's check converts through reports whether it read the
