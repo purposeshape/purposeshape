@@ -53,8 +53,8 @@ pub struct MaterializationAnnotationArg {
 /// 2. For each declaration in its `materialization_args`, take the annotation's
 ///    positional arg at `positional_index`.
 /// 3. If the arg value is [`AnnotationArgValue::Expr`], compile the expression
-///    using a minimal `CompilationScope::new(&template.name)` (no param bindings
-///    — deferred to task ι).
+///    using a minimal `CompilationScope::new(&template.name)`, which binds none
+///    of the template's params.
 /// 4. Record the result as a [`MaterializationAnnotationArg`].
 ///
 /// Expression compile diagnostics are routed to a **throwaway sink** so
@@ -110,7 +110,7 @@ pub fn compile_materialization_annotation_args(
             let AnnotationArgValue::Expr(ref ast_expr) = ann_arg.value else {
                 continue;
             };
-            // Compile with a minimal scope (no param bindings — deferred to task ι).
+            // Compile with a minimal scope that binds none of the template's params.
             // Throwaway diagnostics: unresolved-ident errors surface as Undef at
             // materialization time, triggering AnnotationEvalFailed there.
             let scope = CompilationScope::new(&template.name);
