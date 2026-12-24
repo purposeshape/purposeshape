@@ -78,13 +78,62 @@ pub(crate) fn admit_at_edge(
 
 #[cfg(test)]
 mod tests {
-    use reify_core::KernelId;
+    use reify_core::{Diagnostic, KernelId, RealizationNodeId, Severity, SourceSpan};
     use reify_ir::geometry::{MeshContractMode, MeshInvariant, ValidatedMesh};
     use reify_ir::{GeometryError, Mesh};
     use reify_test_support::mesh_fixtures::{non_finite_triangle_mesh, open_triangle_mesh};
     use reify_test_support::minimal_valid_mesh;
 
-    use super::{admit_mesh, waiver_error};
+    use super::{admit_at_edge, admit_mesh, waiver_error};
+
+    /// The realization span every `admit_at_edge` test labels.
+    const SPAN: SourceSpan = SourceSpan { start: 10, end: 20 };
+
+    /// The suffix a refused admission's warning ends with.
+    const FALLBACK: &str = "leaving the BRep/Mesh fallback";
+
+    fn realization_id() -> RealizationNodeId {
+        RealizationNodeId::new("part", 0)
+    }
+
+    /// `admit_at_edge` on the Voxel edge for an Occt-tessellated `mesh`,
+    /// with the diagnostics it pushed onto an empty Vec.
+    fn edge(mesh: Mesh, posture: MeshContractMode) -> (Option<ValidatedMesh>, Vec<Diagnostic>) {
+        let mut diags = Vec::new();
+        let admitted = admit_at_edge(
+            mesh,
+            posture,
+            KernelId::Occt,
+            "Voxel",
+            &realization_id(),
+            SPAN,
+            &mut diags,
+        );
+        (admitted, diags)
+    }
+
+    /// The one warning `admit_at_edge` pushed: prefixed with the edge and
+    /// realization, labelled once at the realization span.
+    #[track_caller]
+    fn the_one_labelled_warning(diags: &[Diagnostic]) -> &Diagnostic {
+        assert_eq!(diags.len(), 1, "exactly one diagnostic: {diags:?}");
+        let diag = &diags[0];
+        assert!(
+            matches!(diag.severity, Severity::Warning),
+            "a warning, not {:?}",
+            diag.severity
+        );
+        let prefix = format!("Voxel realization {}: ", realization_id());
+        assert!(
+            diag.message.starts_with(&prefix),
+            "the message starts with {prefix:?}: {:?}",
+            diag.message
+        );
+        assert_eq!(diag.labels.len(), 1, "exactly one label: {:?}", diag.labels);
+        assert_eq!(diag.labels[0].span, SPAN);
+        assert_eq!(diag.labels[0].message, "in this realization");
+        diag
+    }
 
     fn out_of_range_index_triangle() -> Mesh {
         Mesh {
@@ -175,6 +224,58 @@ mod tests {
         assert_eq!(
             refused_invariant(result),
             ("occt", MeshInvariant::IndexValid)
+        );
+    }
+
+    #[test]
+    fn admit_at_edge_under_enforce_refuses_an_open_triangle_with_one_labelled_fallback_warning() {
+        let (admitted, diags) = edge(open_triangle_mesh(), MeshContractMode::Enforce);
+        assert!(admitted.is_none(), "Enforce refuses the open triangle");
+        let diag = the_one_labelled_warning(&diags);
+        assert!(
+            diag.message.ends_with(FALLBACK),
+            "a refusal reports the fallback: {:?}",
+            diag.message
+        );
+    }
+
+    #[test]
+    fn admit_at_edge_under_warn_admits_an_open_triangle_with_one_labelled_waiver_warning() {
+        let (admitted, diags) = edge(open_triangle_mesh(), MeshContractMode::Warn);
+        let vm = admitted.expect("Warn waives the open triangle's Closed obligation");
+        assert_eq!(
+            vm.waiver().map(|v| v.invariant),
+            Some(MeshInvariant::Closed)
+        );
+        let diag = the_one_labelled_warning(&diags);
+        assert!(
+            !diag.message.contains(FALLBACK),
+            "an admitted mesh does not report the fallback: {:?}",
+            diag.message
+        );
+    }
+
+    /// A Warn refusal degrades like an Enforce one.
+    #[test]
+    fn admit_at_edge_under_warn_refuses_a_non_finite_mesh_as_a_fallback() {
+        let (admitted, diags) = edge(non_finite_triangle_mesh(), MeshContractMode::Warn);
+        assert!(admitted.is_none(), "no posture waives Finite");
+        let diag = the_one_labelled_warning(&diags);
+        assert!(
+            diag.message.ends_with(FALLBACK),
+            "a refusal reports the fallback: {:?}",
+            diag.message
+        );
+    }
+
+    #[test]
+    fn admit_at_edge_admits_a_valid_mesh_silently() {
+        let (admitted, diags) = edge(minimal_valid_mesh(false), MeshContractMode::Enforce);
+        let vm = admitted.expect("a closed, outward-wound tetra satisfies every obligation");
+        assert!(vm.waiver().is_none());
+        assert!(
+            diags.is_empty(),
+            "a clean admission says nothing: {diags:?}"
         );
     }
 }
