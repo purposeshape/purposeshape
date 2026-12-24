@@ -37,7 +37,7 @@ This PRD builds on three landed/in-flight pieces and assumes they hold before th
 |---|---|---|---|
 | 1 Representation | typed-element network | `form_find`, viewport, load solver | A `.ri` file declares struts + cables; viewport renders them visually distinct (struts heavy, cables thin) |
 | 2 Form-finding | `solver::form_find` | the user's `.ri` (`let form = form_find(...)`); viewport shows solved shape | Typed topology + prestress → solved equilibrium geometry in the viewport; `result.nodes` / `result.member_forces` readable in CLI |
-| 3 Stability | stress-matrix null-space + tangent-stiffness check | the user's `.ri` (`constraint form.stable`); design feedback | `result.self_stress_states`, `result.mechanisms`, `result.stable` — a floppy topology is flagged, a valid one passes |
+| 3 Stability | stress-matrix null-space + tangent-stiffness check | the user's `.ri` (`let stability = prestress_stability(...)`, `constraint stability.stable`); design feedback | `stability.self_stress_states`, `stability.mechanisms`, `stability.stable` — a floppy topology is flagged, a valid one passes |
 | 4 Load analysis | pin-jointed bar/cable element | `solve_elastic_static` over a tensegrity | Deflections + member-force changes under load; a slackening cable drops to zero force |
 
 No mechanism in this PRD is producer-only: every phase in §9 ends in a CLI-readable result field, a viewport signal, or an example `.ri` that exercises it (`feedback_task_chain_user_observable`).
@@ -106,7 +106,7 @@ One linear solve (faer) per axis gives the equilibrium geometry. This is the sim
 
 **Prestress stability.** The tangent stiffness is `K_T = K_E + K_G` — elastic (material) plus geometric (stress). A framework with first-order mechanisms is stabilized *only if the prestress stiffens them*: the structure is **prestress-stable** iff `K_G` (equivalently the stress matrix `D ⊗ I_d`) is positive definite on the mechanism subspace. The stronger **super-stability** test (Connelly): `D` positive semidefinite with rank exactly `N − d − 1` and member directions not lying on a conic at infinity → stable independent of material stiffness and prestress level. The stability task computes the mechanism-subspace eigenvalues of `K_G` (reusing the buckling eigensolver path) and reports a verdict.
 
-**Output fields** (on `FormFindResult` or a sibling `StabilityResult`): `self_stress_states: Int`, `mechanisms: Int`, `maxwell: Int`, `stable: Bool`, `super_stable: Bool`. Consumable as `constraint form.stable` in `.ri`.
+**Output fields** (on a `StabilityResult`): `self_stress_states: Int`, `mechanisms: Int`, `maxwell: Int`, `stable: Bool`, `super_stable: Bool`. Returned as a `StabilityResult` by the sibling function `prestress_stability(structure, force_densities)` (§11 Q3); consumable as `constraint stability.stable` in `.ri`. Where the geometry admits a self-stress, `force_densities` must be one (in equilibrium at every node), or the call fails with `E_PrestressStabilityInfeasible`: the verdict means nothing under a prestress the net cannot carry.
 
 ## §6 — Load-analysis contract (layer 4)
 
@@ -182,7 +182,7 @@ Decomposition style **B (vertical slice) + H (design-first / contracts / boundar
 ### Tier 2 — Self-stress & stability
 
 - **T2 — Stress-matrix null-space + tangent-stiffness stability.**
-  - *Signal:* T-prism reports `self_stress_states == 1`, correct mechanism count, `stable == true`; a floppy topology reports `stable == false`. Exercised via `constraint form.stable` in an example `.ri`.
+  - *Signal:* T-prism reports `self_stress_states == 1`, correct mechanism count, `stable == true`; a floppy topology reports `stable == false`. Exercised via `constraint stability.stable` on `prestress_stability`'s result in an example `.ri`.
   - *Prereqs:* T1b (shares the stress matrix). *Crates:* reify-solver-elastic (reuses buckling eigensolver path).
 
 ### Tier 3 — Load analysis
