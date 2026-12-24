@@ -200,19 +200,14 @@ fn sampled_field_grid_metadata_eq_positive_zero_vs_negative_zero_returns_false()
 
 // --- SampledField::grid_metadata_eq comprehensive contract tests (task 3650) ---
 
-/// Two NaN values with **identical** bit patterns must compare as equal via
-/// `grid_metadata_eq`, while two NaN values with **different** bit patterns
-/// must compare as unequal.
-///
-/// Pins the bidirectional NaN bit-equality contract documented on the method:
-/// the impl uses `f64::to_bits()` comparison, so same-bit-pattern NaNs are
-/// equal and distinct-bit-pattern NaNs are not.
+/// Every NaN is one value under `grid_metadata_eq`: a NaN compares equal to
+/// another NaN whether their bit patterns are identical or differ in payload.
 ///
 /// Both halves are needed:
-/// - Same-bits-equal: fails if a contributor replaces `to_bits()==to_bits()`
+/// - Same-bits-equal: fails if a contributor replaces the bit comparison
 ///   with plain `==` (NaN != NaN always, so the result would flip to false).
-/// - Different-bits-unequal: fails if a contributor introduces NaN
-///   canonicalisation (all NaNs would be treated as equal).
+/// - Different-payload-equal: fails if a contributor compares raw bits
+///   without reading every NaN as the canonical NaN.
 #[test]
 fn sampled_field_grid_metadata_eq_nan_bits_equal_returns_true() {
     // Half 1: same bit-pattern NaN → equal.
@@ -222,16 +217,16 @@ fn sampled_field_grid_metadata_eq_nan_bits_equal_returns_true() {
     b.spacing[0] = f64::from_bits(f64::NAN.to_bits()); // identical bit pattern
     assert!(
         a.grid_metadata_eq(&b),
-        "same-bit-pattern NaN values must compare as equal (NaN bit-equality contract)"
+        "same-bit-pattern NaN values must compare as equal"
     );
 
-    // Half 2: distinct bit-pattern NaN → not equal.
+    // Half 2: distinct bit-pattern NaN → still equal: every NaN is one value.
     let mut c = sample_field_1d_fixture();
     let mut d = sample_field_1d_fixture();
     c.spacing[0] = f64::NAN;
     d.spacing[0] = f64::from_bits(f64::NAN.to_bits() | 1); // different payload bit
     assert!(
-        !c.grid_metadata_eq(&d),
-        "distinct-bit-pattern NaN values must compare as unequal (NaN bit-equality contract)"
+        c.grid_metadata_eq(&d),
+        "NaN values that differ in payload must compare as equal (every NaN is one value)"
     );
 }

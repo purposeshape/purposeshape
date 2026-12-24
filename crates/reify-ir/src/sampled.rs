@@ -636,8 +636,8 @@ mod grid_identity_tests {
         other_nan.bounds_max[0] = f64::from_bits(f64::NAN.to_bits() ^ 1);
         assert!(other_nan.bounds_max[0].is_nan());
         assert!(
-            !nan_a.same_grid(&other_nan),
-            "NaNs with different bit patterns"
+            nan_a.same_grid(&other_nan),
+            "NaNs with different bit patterns are one value"
         );
     }
 
