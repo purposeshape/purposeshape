@@ -23,6 +23,10 @@
 //! what happens to the things its resources make, which the toy kernel
 //! notes and the rules of released_once judge; kernel_notes.rs holds the
 //! tests of what the toy kernel notes in that record through a real core;
+//! versioned.rs holds the resource whose outside engine states a version
+//! and the kind that runs a section on it, which engines.rs, the
+//! fingerprint's tests and the store-validity family share; engines.rs
+//! holds the tests of an outside engine's version in the key;
 //! each other module holds the tests of one subject, with any kind only
 //! one of its tests uses.
 
@@ -42,6 +46,7 @@ mod declared_child_flags;
 mod demand_changes;
 mod determinism;
 mod ending;
+mod engines;
 mod every_order;
 mod failures;
 mod fingerprint;
@@ -106,5 +111,6 @@ mod trim_kinds;
 mod trimming;
 mod two_places;
 mod unassigned_parts;
+mod versioned;
 mod views;
 mod warm;
