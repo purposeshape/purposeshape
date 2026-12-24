@@ -1287,6 +1287,34 @@ impl Engine {
         }
     }
 
+    /// Idempotently acquire the Manifold geometry kernel from the inventory
+    /// registry and insert it into this engine's `geometry_kernels` map, the
+    /// same lazy acquisition as [`Self::ensure_gmsh_kernel`]. Returns `true`
+    /// when Manifold is now present, `false` when the registry has no
+    /// `"manifold"` entry (an unlinked build). The default kernel is unchanged.
+    ///
+    /// THE CALLER MUST GATE IT. Once Manifold is in the map, every
+    /// Mesh-demanded boolean in the module routes to it and `prefer_kernel`
+    /// cannot steer a single op back, so acquiring it for an arbitrary module
+    /// hands Manifold handles to code that only OCCT serves. Task 5317's
+    /// caller is `reify build`'s static gate
+    /// (`module_routes_batch_difference_to_manifold` in reify-cli), which
+    /// admits only modules whose batch difference is the sole thing Manifold
+    /// can be handed. The general mesh-boolean route is #5220's.
+    pub fn ensure_manifold_kernel(&mut self) -> bool {
+        let name = reify_core::KernelId::Manifold.as_registry_name();
+        if self.geometry_kernels.contains_key(name) {
+            return true;
+        }
+        if let Some(reg) = crate::kernel_registry::registry().get(name) {
+            self.geometry_kernels
+                .insert(name.to_string(), (reg.factory)());
+            true
+        } else {
+            false
+        }
+    }
+
     // Note (amendment, task ε / 3436): earlier drafts added
     // `default_kernel_mut(&mut self)` / `default_kernel_ref(&self)` helpers
     // intended to centralise the BTreeMap-keyed default-kernel lookup used by
