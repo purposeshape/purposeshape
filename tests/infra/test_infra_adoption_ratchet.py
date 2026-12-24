@@ -77,6 +77,24 @@ LANE_LOCK_SCRIPTS = (
     "scripts/warm-lane-lock-guard.sh",
     "scripts/warm-lane-audit.sh",
 )
+# warm-lane S20 L3 (#8641): PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L3, R7 M7.
+# scripts/lib_task_status.sh is the one home of the status-oracle invocation
+# and of the done|cancelled terminal predicate.
+STATUS_ORACLE_ROW = "status-oracle-invocation"
+DONE_CANCELLED_ROW = "done-cancelled-arm"
+STATUS_ORACLE_ROWS = (STATUS_ORACLE_ROW, DONE_CANCELLED_ROW)
+STATUS_ORACLE_CONSUMERS = (
+    "scripts/warm-lane-audit.sh",
+    "scripts/warm-lane-preflight.sh",
+    "scripts/warm-lane-degenerate-ref-check.sh",
+)
+S20_L3_OWNER = "S20 L3 #8641"
+WARM_LANE_SCRIPTS_GLOB = "scripts/warm-lane-*.sh"
+# scripts/lib_lane_entry.sh is the one home of the lane-entry helpers; the
+# row's ceiling is warm-lane-gc.sh's ruled residual (two definitions) alone.
+ENTRY_HELPER_ROW = "entry-helper-def"
+ENTRY_HELPER_RESIDUAL_FILE = "scripts/warm-lane-gc.sh"
 # κ #8707: the cpu-load-governance ROW verdict predicates moved into
 # tests/infra/cpu_gov_instrument.py; bash keeps only the orchestration probes.
 BASH_ROW_PREDICATE_ROW = "bash-row-predicate"
@@ -747,6 +765,93 @@ class RealManifest(TempRoot):
             with self.subTest(result.row.pattern_id):
                 self.assertEqual(result.count, before[result.row.pattern_id] + 1)
                 self.assertIsNotNone(result.violation)
+
+    def test_status_oracle_rows_hold_every_consumer_at_zero(self):
+        for pattern_id in STATUS_ORACLE_ROWS:
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.assertEqual(row.ceiling, 0)
+                self.assertEqual(row.owner, S20_L3_OWNER)
+                self.assertEqual(row.path_glob, WARM_LANE_SCRIPTS_GLOB)
+                (result,) = ar.evaluate((row,), REPO_ROOT)
+                for rel in STATUS_ORACLE_CONSUMERS:
+                    self.assertIn(rel, result.files)
+
+    def test_status_oracle_row_matches_every_historical_copy(self):
+        pattern = self.real_row(STATUS_ORACLE_ROW).pattern
+        for shape in ("    \"$STATUS_CMD\" \"$id\" 2>/dev/null | tr -d '[:space:]' || true",
+                      "        _st=\"$(\"$_leak_status_cmd\" \"$_tid\" 2>/dev/null | tr -d '[:space:]' || true)\"",
+                      "    st=\"$(\"$STATUS_CMD\" \"$id\" 2>/dev/null | tr -d '[:space:]' || true)\"",
+                      "\"${cmd}\" \"${id}\" 2>/dev/null | tr -d '[:space:]'"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), (1,))
+
+    def test_status_oracle_row_ignores_the_lib_call_and_comments(self):
+        pattern = self.real_row(STATUS_ORACLE_ROW).pattern
+        for shape in ('        _st="$(task_status_raw "$_leak_status_cmd" "$_tid")"',
+                      "    # \"$cmd\" \"$id\" 2>/dev/null | tr -d '[:space:]' || true"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), ())
+
+    def test_done_cancelled_row_matches_the_arm_in_either_order(self):
+        pattern = self.real_row(DONE_CANCELLED_ROW).pattern
+        for shape in ("        done|cancelled) printf 'terminal' ;;",
+                      "                    done|cancelled) ;;",
+                      "            done|cancelled)",
+                      "cancelled|done)"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), (1,))
+
+    def test_done_cancelled_row_ignores_bucket_calls_and_prose(self):
+        pattern = self.real_row(DONE_CANCELLED_ROW).pattern
+        for shape in ('if [ "$(task_status_bucket "$_raw")" = terminal ]; then',
+                      "the done|cancelled predicate keeps"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), ())
+
+    def test_re_adding_a_status_oracle_construction_reds_both_rows(self):
+        rel = "scripts/warm-lane-preflight.sh"
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / rel, target)
+        rows = tuple(self.real_row(pattern_id) for pattern_id in STATUS_ORACLE_ROWS)
+        before = {r.row.pattern_id: r.count for r in ar.evaluate(rows, self.root)}
+        with target.open("a") as fh:
+            fh.write("st=\"$(\"$cmd\" \"$id\" 2>/dev/null | tr -d '[:space:]' || true)\"\n"
+                     "case \"$st\" in done|cancelled) : ;; esac\n")
+        for result in ar.evaluate(rows, self.root):
+            with self.subTest(result.row.pattern_id):
+                self.assertEqual(result.count, before[result.row.pattern_id] + 1)
+                self.assertIsNotNone(result.violation)
+
+    def test_entry_helper_row_holds_only_gc_residual(self):
+        row = self.real_row(ENTRY_HELPER_ROW)
+        self.assertEqual(row.owner, S20_L3_OWNER)
+        self.assertEqual(row.path_glob, WARM_LANE_SCRIPTS_GLOB)
+        (result,) = ar.evaluate((row,), REPO_ROOT)
+        self.assertEqual(result.count, row.ceiling, result.hits)
+        for hit in result.hits:
+            with self.subTest(hit):
+                self.assertTrue(hit.startswith(ENTRY_HELPER_RESIDUAL_FILE + ":"), hit)
+
+    def test_entry_helper_row_matches_every_definition_spelling(self):
+        pattern = self.real_row(ENTRY_HELPER_ROW).pattern
+        for shape in ("_matches_glob() {",
+                      "_is_git_worktree() {",
+                      "function _is_git_worktree {",
+                      "  _matches_glob () {"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), (1,))
+
+    def test_entry_helper_row_ignores_call_sites_and_the_lib_definitions(self):
+        pattern = self.real_row(ENTRY_HELPER_ROW).pattern
+        for shape in ('        _is_git_worktree "$entry" || continue',
+                      '        if ! _matches_glob "$path" "$RESIDUE_GLOB"; then',
+                      'elif ! _is_git_worktree "$_stash_repo"; then',
+                      "lane_entry_matches_glob() {",
+                      "lane_entry_is_git_worktree() {"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), ())
 
     def test_bash_row_predicate_row_sits_at_the_live_count(self):
         row = self.real_row(BASH_ROW_PREDICATE_ROW)
