@@ -29,6 +29,7 @@ use reify_core::DimensionVector;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::Value;
 
+use reify_gcode::ast::{ExtrusionMode, PositioningMode};
 use reify_gcode::{GcodeCommand, ParseError};
 
 use crate::helpers::mint_registry_free_instance;
@@ -160,39 +161,21 @@ impl GcodeImportResult {
     }
 }
 
-/// How an `E` word reads: `M82` selects [`Absolute`](Self::Absolute) (the word
-/// is the extruder position), `M83` [`Relative`](Self::Relative) (the word is a
-/// per-move delta).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExtrusionMode {
-    Absolute,
-    Relative,
-}
-
-impl ExtrusionMode {
-    /// The mode an M-code selects, or `None` for any other code.
-    fn selected_by(code: u16) -> Option<Self> {
-        match code {
-            82 => Some(ExtrusionMode::Absolute),
-            83 => Some(ExtrusionMode::Relative),
-            _ => None,
-        }
-    }
-
-    /// The absolute extruder position after a move carrying `word`, given the
-    /// `running` position before it. A move without an `E` word leaves it be.
-    fn resolve(self, running: f64, word: Option<f64>) -> f64 {
-        match (self, word) {
-            (_, None) => running,
-            (ExtrusionMode::Absolute, Some(e)) => e,
-            (ExtrusionMode::Relative, Some(delta)) => running + delta,
-        }
+/// The absolute axis position after a move carrying `word`, given the
+/// `running` position before it, when the axis reads absolute words
+/// (`relative == false`) or per-move deltas (`relative == true`). A move
+/// without a word for the axis leaves it be.
+fn resolve(relative: bool, running: f64, word: Option<f64>) -> f64 {
+    match word {
+        None => running,
+        Some(delta) if relative => running + delta,
+        Some(target) => target,
     }
 }
 
 /// Running kinematic state threaded through the command walk: the absolute
-/// position on each axis, the current feedrate, and the extrusion mode that
-/// resolves `E` words.
+/// position on each axis, the current feedrate, the positioning mode that
+/// resolves X/Y/Z words and the extrusion mode that resolves `E` words.
 #[derive(Debug, Clone, Copy)]
 struct PosState {
     x: f64,
@@ -200,12 +183,13 @@ struct PosState {
     z: f64,
     e: f64,
     feedrate: Option<f64>,
+    positioning: PositioningMode,
     extrusion: ExtrusionMode,
 }
 
 impl PosState {
     /// The machine origin with no feedrate yet established and absolute
-    /// extrusion, the Marlin/Klipper power-on default.
+    /// positioning and extrusion, the Marlin/Klipper power-on default.
     fn origin() -> Self {
         PosState {
             x: 0.0,
@@ -213,6 +197,7 @@ impl PosState {
             z: 0.0,
             e: 0.0,
             feedrate: None,
+            positioning: PositioningMode::Absolute,
             extrusion: ExtrusionMode::Absolute,
         }
     }
@@ -228,9 +213,12 @@ impl PosState {
         }
     }
 
-    /// Apply a move's optional axis targets and feedrate to the running state
+    /// Apply a move's optional axis words and feedrate to the running state
     /// and return the resolved absolute [`Waypoint`]. Omitted axes inherit the
-    /// running position; an omitted feedrate leaves the running feed unchanged.
+    /// running position; X/Y/Z words follow the positioning mode (G90/G91) and
+    /// the `E` word the extrusion mode (M82/M83) alone, the XYZ-only scope
+    /// documented on [`PositioningMode`]. An omitted feedrate leaves the
+    /// running feed unchanged.
     /// Shared by the `LinearMove` and `ArcMove` arms so axis-inheritance and
     /// feed-propagation stay in one place (the arc arm additionally discards
     /// `i`/`j`/`k` — see [`lower_commands`]).
@@ -242,10 +230,11 @@ impl PosState {
         e: Option<f64>,
         feedrate: Option<f64>,
     ) -> Waypoint {
-        self.x = x.unwrap_or(self.x);
-        self.y = y.unwrap_or(self.y);
-        self.z = z.unwrap_or(self.z);
-        self.e = self.extrusion.resolve(self.e, e);
+        let xyz_relative = self.positioning == PositioningMode::Relative;
+        self.x = resolve(xyz_relative, self.x, x);
+        self.y = resolve(xyz_relative, self.y, y);
+        self.z = resolve(xyz_relative, self.z, z);
+        self.e = resolve(self.extrusion == ExtrusionMode::Relative, self.e, e);
         if let Some(f) = feedrate {
             self.feedrate = Some(f);
         }
@@ -291,10 +280,12 @@ pub(crate) fn lower_gcode(source: &str, dialect: GcodeImportDialect) -> GcodeImp
 ///   absolute extruder position in either extrusion mode); `Feedrate`
 ///   (standalone F) updates the running feedrate. Both are in-segment state —
 ///   no split.
-/// - `IgnoredMCode`/`SetVelocityLimit`/`InputShaper` close the open segment
-///   (emitting a segment only when it holds ≥1 waypoint). The running position
-///   persists across the split. `M82`/`M83` additionally select the
-///   [`ExtrusionMode`] that resolves later `E` words.
+/// - `SetHotendTemperature` (M104/M109), `ExtrusionMode` (M82/M83),
+///   `PositioningMode` (G90/G91), `SetVelocityLimit` and `InputShaper` close
+///   the open segment (emitting a segment only when it holds ≥1 waypoint). The
+///   running position persists across the split. `M82`/`M83` additionally
+///   select the [`ExtrusionMode`] that resolves later `E` words, and
+///   `G90`/`G91` the [`PositioningMode`] that resolves later X/Y/Z words.
 ///
 /// Waypoints are move targets (a segment does not re-record its starting
 /// position — see [`MotionSegment`]). The trailing open segment is flushed at
@@ -344,12 +335,16 @@ fn lower_commands(commands: &[GcodeCommand]) -> GcodeImportResult {
                 cur.feedrate = Some(f.value);
             }
             // Non-motion commands close the current motion segment (PRD §7.2);
-            // see `close_segment`. An M-code first selects the extrusion mode
-            // when it is `M82`/`M83`.
-            GcodeCommand::IgnoredMCode(m) => {
-                if let Some(mode) = ExtrusionMode::selected_by(m.code) {
-                    cur.extrusion = mode;
-                }
+            // see `close_segment`. A mode command first sets its mode.
+            GcodeCommand::SetHotendTemperature(_) => {
+                close_segment(&mut segments, &mut open_segment);
+            }
+            GcodeCommand::ExtrusionMode(mode) => {
+                cur.extrusion = *mode;
+                close_segment(&mut segments, &mut open_segment);
+            }
+            GcodeCommand::PositioningMode(mode) => {
+                cur.positioning = *mode;
                 close_segment(&mut segments, &mut open_segment);
             }
             GcodeCommand::SetVelocityLimit(_) => {
@@ -579,11 +574,12 @@ mod tests {
         );
     }
 
-    /// An ignored M-code interleaved between two moves splits the contiguous
-    /// run into TWO segments. The running machine position persists across the
-    /// split (the second segment's waypoint is the absolute `G1 X20` target).
+    /// A non-motion M-code (an `M104` temperature command) interleaved between
+    /// two moves splits the contiguous run into TWO segments. The running
+    /// machine position persists across the split (the second segment's
+    /// waypoint is the absolute `G1 X20` target).
     #[test]
-    fn marlin_ignored_mcode_splits_into_two_segments() {
+    fn marlin_temperature_mcode_splits_into_two_segments() {
         let src = "G1 X10\nM104 S200\nG1 X20";
         let result = lower_gcode(src, GcodeImportDialect::Marlin);
 
@@ -591,7 +587,7 @@ mod tests {
         assert_eq!(
             result.segments.len(),
             2,
-            "the ignored M104 must split the run into two segments"
+            "the M104 must split the run into two segments"
         );
         assert_eq!(
             result.segments[0].waypoints.len(),

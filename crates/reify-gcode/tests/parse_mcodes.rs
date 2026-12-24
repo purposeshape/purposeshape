@@ -63,13 +63,19 @@ fn m104_keeps_marlins_other_words_in_source_order() {
 #[test]
 fn m82_selects_absolute_extrusion() {
     let got = parse_marlin("M82").unwrap();
-    assert_eq!(got, vec![GcodeCommand::ExtrusionMode(ExtrusionMode::Absolute)]);
+    assert_eq!(
+        got,
+        vec![GcodeCommand::ExtrusionMode(ExtrusionMode::Absolute)]
+    );
 }
 
 #[test]
 fn m83_selects_relative_extrusion() {
     let got = parse_marlin("M83").unwrap();
-    assert_eq!(got, vec![GcodeCommand::ExtrusionMode(ExtrusionMode::Relative)]);
+    assert_eq!(
+        got,
+        vec![GcodeCommand::ExtrusionMode(ExtrusionMode::Relative)]
+    );
 }
 
 #[test]
