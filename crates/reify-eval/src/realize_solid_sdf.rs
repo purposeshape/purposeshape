@@ -135,8 +135,7 @@ impl crate::Engine {
     /// fabricated number):
     ///  1. `subject.realization_ref` absent from `realization_handles` AND
     ///     `subject.kernel_handle == GeometryHandleId::INVALID` (resolution fails).
-    ///  2. No `default_kernel_name` configured (no source kernel to tessellate),
-    ///     or it is not a canonical kernel registry name (`KernelId`).
+    ///  2. No `default_kernel_name` configured (no source kernel to tessellate).
     ///  3. No kernel registered under `openvdb_kernel_name()` — absent when the
     ///     OpenVDB kernel is not linked into this binary or was never loaded.
     ///     This is the D5 mechanism.
@@ -199,7 +198,14 @@ impl crate::Engine {
         // Clone to release the immutable borrow on `self` before the `get_mut`
         // calls below (mirrors the source-kernel selection pattern in measure_dfm_rules.rs).
         let source = self.default_kernel_name.clone()?;
-        let source_id = reify_core::KernelId::from_registry_name(&source)?;
+        // The front door's source-kernel tag only names the kernel in a
+        // diagnostic. A non-canonical name — the synthetic
+        // `Engine::DEFAULT_KERNEL_NAME` every `with_registered_kernel` engine
+        // (CLI, GUI) files its kernel under — falls back to Occt, the same
+        // policy as engine_build.rs's `kernel_id_for_registry_name`; it must
+        // not short-circuit the recipe.
+        let source_id =
+            reify_core::KernelId::from_registry_name(&source).unwrap_or(reify_core::KernelId::Occt);
 
         // ── 3. OpenVDB presence guard ─────────────────────────────────────────
         // Absence means the kernel is not linked into this binary (D5) or was
@@ -1012,6 +1018,41 @@ mod tests {
             log.lock().unwrap().len(),
             1,
             "Warn must admit the open surface and hand it to the voxelizer once"
+        );
+    }
+
+    /// The CLI and GUI engines (`Engine::with_registered_kernel`) file their
+    /// one source kernel under the synthetic [`Engine::DEFAULT_KERNEL_NAME`],
+    /// not a canonical registry name. The front door's source-kernel tag only
+    /// names the kernel in a diagnostic, so that name must still reach the
+    /// voxelizer (regression: `reify check`'s DFM thickness went Indeterminate).
+    #[test]
+    fn realize_solid_sdf_reaches_the_voxelizer_under_the_synthetic_default_kernel_name() {
+        let log: IngestLog = Default::default();
+        let (mut engine, subject) = engine_with(
+            Box::new(tessellating_box_kernel()),
+            Box::new(RecordingVoxelizerKernel {
+                log: log.clone(),
+                fail_ingest: false,
+            }),
+            "gamma-synthetic-default-kernel-name",
+        );
+        let source = engine
+            .geometry_kernels
+            .remove("occt")
+            .expect("engine_with files the source under \"occt\"");
+        engine
+            .geometry_kernels
+            .insert(Engine::DEFAULT_KERNEL_NAME.to_string(), source);
+        engine.default_kernel_name = Some(Engine::DEFAULT_KERNEL_NAME.to_string());
+
+        let _ = engine.realize_solid_sdf(subject);
+
+        assert_eq!(
+            requests_in(&log),
+            [reify_ir::VoxelResolution::HonestFloor],
+            "a source kernel under the synthetic default name must still be \
+             tessellated and handed to the voxelizer once"
         );
     }
 
