@@ -285,8 +285,12 @@ _report_clone_failure() {
         n="$(grep -c -F 'File exists' <<<"$text" || true)"
         err "Reflink clone FAILED (cp exit $rc): cause=concurrent-writer — $n path(s) already existed. The seed emptied <lane>/target before cloning, so another process created paths in it during the clone: the lane has a live consumer while it is being re-seeded, which breaks one-consumer-per-lane (docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.2). Not a filesystem fault." ;;
     esac
-    if [ "$found" -eq 0 ]; then
+    if [ "$found" -eq 0 ] && [ -n "$text" ]; then
         err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp's own errors above name the cause."
+    elif [ "$found" -eq 0 ] && [ "$rc" -gt 128 ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp printed no error: it was killed by signal $((rc - 128)) ($(kill -l "$((rc - 128))" 2>/dev/null || echo unknown))."
+    elif [ "$found" -eq 0 ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp printed no error."
     fi
 }
 
@@ -1654,8 +1658,11 @@ _CLONE_STARTED_AT="${EPOCHREALTIME/,/.}"
 info "Cloning $BASE_TARGET_DIR → $LANE_TARGET (--reflink=always) ..."
 clone_rc=0
 # LC_ALL=C: _report_clone_failure matches GNU coreutils' C-locale wording.
-clone_err="$(LC_ALL=C cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET" 2>&1 >/dev/null)" || clone_rc=$?
-[ -z "$clone_err" ] || printf '%s\n' "$clone_err" >&2
+# tee streams cp's errors to stderr as cp writes them (so each log line keeps its
+# own time, and a kill mid-clone keeps them) and to the capture. Not
+# `tee /dev/fd/2`: that open fails when stderr is a socket, as journald's is.
+clone_err="$(LC_ALL=C cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET" 2>&1 >/dev/null \
+    | tee >(cat) >&2; exit "${PIPESTATUS[0]}")" || clone_rc=$?
 if [ "$clone_rc" -ne 0 ]; then
     _report_clone_failure "$clone_rc" "$clone_err"
     exit "$RC_FAILED"
