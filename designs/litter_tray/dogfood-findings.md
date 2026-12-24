@@ -543,7 +543,11 @@ the cut runs as `manifold::batch_difference`. OCCT keeps its BRep cut for STEP.
 (reify-cli `module_capabilities.rs`) take the Manifold route. A module passes when
 its batch difference is the last op of its realization, the module holds no plain
 boolean, every operand is in-realization, and nothing queries the batch
-realization. Every other module, every STEP build, Mode (B) `: Output` exports,
+realization. The batch difference's template must also be the module's only
+geometry-bearing template, and it must never be instanced as a `sub`: export
+places sub bodies and compounds several bodies on the owning kernel, which
+Manifold cannot do. So assemblies and multi-part files holding a perforated part
+stay on OCCT. Every other module, every STEP build, Mode (B) `: Output` exports,
 `reify check` / `eval` and the GUI stay on OCCT. The general mesh-boolean route
 is still #5220.
 

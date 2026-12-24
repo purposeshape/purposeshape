@@ -230,12 +230,13 @@ pub(crate) fn module_has_geometric_conforms(module: &reify_compiler::CompiledMod
 /// Returns `true` when `reify build -o <mesh format>` may acquire Manifold for
 /// `module` (task 5317): its batch difference (the `difference` peephole's
 /// `CompiledGeometryOp::BatchDifference`) is then realized by
-/// `manifold::batch_difference`, and nothing else in the module can reach
-/// Manifold.
+/// `manifold::batch_difference`, and the batch body is the only thing Manifold
+/// is handed: by no other op, no placement and no compound.
 ///
 /// Today's engine cannot confine Manifold to one op: once it is in the kernel
 /// map, every Mesh-demanded boolean routes to it and `prefer_kernel` cannot
-/// steer a single op back. So the module must satisfy ALL of:
+/// steer a single op back. Export then places and compounds bodies on their
+/// owning kernel. So the module must satisfy ALL of:
 ///
 /// * **G1** some realization's last op is a `BatchDifference`;
 /// * **G2** no `CompiledGeometryOp::Boolean` anywhere in the module. Hazard: a
@@ -251,7 +252,17 @@ pub(crate) fn module_has_geometric_conforms(module: &reify_compiler::CompiledMod
 ///   defaults, constraints, relations, guarded groups, sub arguments and
 ///   poses, ports, op arguments) reads a realization holding a
 ///   `BatchDifference`. Hazard: a post-process geometry query would resolve
-///   that realization's Manifold handle through the default (OCCT) kernel.
+///   that realization's Manifold handle through the default (OCCT) kernel;
+/// * **G6** no sub (collection, guarded or keyed included) instances a
+///   template holding a `BatchDifference`. Hazard: sub placement
+///   (`ApplyTransform`) and assembly compounding run on the instanced
+///   realization's kernel, and Manifold supports neither. Every instance is
+///   refused, an identity pose included, because poses are run-time values;
+/// * **G7** exactly one template in the module holds realizations. Hazard:
+///   export compounds every root template's final body on one owning kernel;
+///   Manifold cannot make a compound, and bodies of two kernels cannot form
+///   one. With G1 and G6 that template is an un-instanced root, so the export
+///   is its final body alone.
 ///
 /// Every other module keeps the single-pick OCCT engine unchanged. The general
 /// mesh-boolean route belongs to #5220, and the conversion-plan failure an
@@ -263,23 +274,28 @@ pub(crate) fn module_routes_batch_difference_to_manifold(
 
     let realizations = || module.templates.iter().flat_map(|t| t.realizations.iter());
 
-    // G1 + G3, collecting the names G5 checks reads against.
+    // G1 + G3, collecting the realization names G5 checks reads against and
+    // the template names G6 checks instances of.
     let mut batch_realizations = std::collections::HashSet::new();
-    for realization in realizations() {
-        let ops = &realization.operations;
-        for (i, op) in ops.iter().enumerate() {
-            if !matches!(op, Op::BatchDifference { .. }) {
-                continue;
+    let mut batch_templates = std::collections::HashSet::new();
+    for template in &module.templates {
+        for realization in &template.realizations {
+            let ops = &realization.operations;
+            for (i, op) in ops.iter().enumerate() {
+                if !matches!(op, Op::BatchDifference { .. }) {
+                    continue;
+                }
+                if i + 1 != ops.len() {
+                    return false;
+                }
+                // An unnamed realization (test builders only) cannot be
+                // checked for readers, so it is refused.
+                let Some(name) = realization.name.as_deref() else {
+                    return false;
+                };
+                batch_realizations.insert(name);
+                batch_templates.insert(template.name.as_str());
             }
-            if i + 1 != ops.len() {
-                return false;
-            }
-            // An unnamed realization (test builders only) cannot be checked
-            // for readers, so it is refused.
-            let Some(name) = realization.name.as_deref() else {
-                return false;
-            };
-            batch_realizations.insert(name);
         }
     }
     if batch_realizations.is_empty() {
@@ -314,11 +330,34 @@ pub(crate) fn module_routes_batch_difference_to_manifold(
     let reads_a_batch_realization = |expr: &reify_ir::CompiledExpr| {
         expr.contains_value_ref_matching(|id| batch_realizations.contains(id.member.as_str()))
     };
-    !module
+    let batch_is_read = module
         .templates
         .iter()
         .flat_map(template_expression_roots)
-        .any(reads_a_batch_realization)
+        .any(reads_a_batch_realization);
+
+    !batch_is_read && batch_body_is_the_only_export(module, &batch_templates)
+}
+
+/// G6 + G7 of `module_routes_batch_difference_to_manifold`: no sub instances a
+/// template in `batch_templates`, and exactly one template holds realizations.
+/// The sub match is the export walk's own `template.name == sub.structure_name`
+/// match, so the gate and the walk agree on what is instanced.
+fn batch_body_is_the_only_export(
+    module: &reify_compiler::CompiledModule,
+    batch_templates: &std::collections::HashSet<&str>,
+) -> bool {
+    let batch_is_instanced = module
+        .templates
+        .iter()
+        .flat_map(|t| t.sub_components.iter())
+        .any(|sub| batch_templates.contains(sub.structure_name.as_str()));
+    let geometry_bearing_templates = module
+        .templates
+        .iter()
+        .filter(|t| !t.realizations.is_empty())
+        .count();
+    !batch_is_instanced && geometry_bearing_templates == 1
 }
 
 /// Every expression root of `template` that a post-process may evaluate: its
