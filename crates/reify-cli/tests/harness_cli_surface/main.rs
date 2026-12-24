@@ -3,6 +3,7 @@
 mod angle_units_boundary_gate;
 #[cfg(unix)]
 mod cli_broken_pipe;
+mod cli_build_check_usage_errors;
 mod cli_cache;
 mod cli_check_inline_geometry_constraint;
 mod cli_check_operation_refused;
