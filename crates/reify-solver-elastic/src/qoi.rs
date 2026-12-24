@@ -36,6 +36,7 @@ use faer::sparse::SparseRowMat;
 use crate::assembly::tet::tet_p1_centroid;
 use crate::boundary::dirichlet::DirichletBc;
 use crate::constitutive::IsotropicElastic;
+use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::interpolation::point_in_tet_p1;
 use crate::result::{element_stress_p1, tet_volume_p1};
 use crate::solver::{CgResult, CgSolverOptions, SolverMode, solve_cg};
@@ -191,6 +192,34 @@ impl fmt::Display for QoiError {
 }
 
 impl std::error::Error for QoiError {}
+
+/// Why [`solve_dual_cg`] returned no adjoint field.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DualSolveError {
+    /// The QoI cannot be resolved on the mesh (C4), so there is no dual load.
+    Qoi(QoiError),
+    /// The dual CG solve used its whole `max_iter` without reaching its
+    /// tolerance, so its iterate is not the adjoint. The verdict is
+    /// [`cg_cap_failure`]'s.
+    CgCapExhausted(CgCapExhausted),
+}
+
+impl From<QoiError> for DualSolveError {
+    fn from(error: QoiError) -> Self {
+        DualSolveError::Qoi(error)
+    }
+}
+
+impl fmt::Display for DualSolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DualSolveError::Qoi(error) => error.fmt(f),
+            DualSolveError::CgCapExhausted(cap) => write!(f, "dual solve: {cap}"),
+        }
+    }
+}
+
+impl std::error::Error for DualSolveError {}
 
 /// A bounded linear functional of the displacement field, re-resolvable on
 /// any mesh.
@@ -720,12 +749,14 @@ impl QuantityOfInterest for LocalNormalStressQoi {
 /// arrives already row-eliminated, so those columns are already gone, and
 /// applying the correction a second time would corrupt `g`.
 ///
-/// # A non-converged dual is the caller's diagnostic
+/// # A capped dual is an error
 ///
-/// The returned [`CgResult`] carries `converged`; this function does not
-/// treat `false` as an error. The estimate built from a partially-converged
-/// `z_h` is still worth reporting alongside a warning — refusing to report
-/// one would turn a quality signal into a hard failure.
+/// A dual solve that exhausts `opts.max_iter` without reaching
+/// `opts.tolerance` returns [`DualSolveError::CgCapExhausted`], not the capped
+/// iterate: an iterate that is not the adjoint would weight the indicator with
+/// the wrong `z_h`, and nothing downstream could tell. [`solve_cg`] without a
+/// progress callback ends only converged or at its cap, so an `Ok` result
+/// always carries `converged == true`.
 ///
 /// # No warm start across meshes
 ///
@@ -751,10 +782,12 @@ impl QuantityOfInterest for LocalNormalStressQoi {
 ///
 /// # Errors
 ///
-/// [`QoiError`] if the QoI cannot be resolved on `mesh` (C4). No dual solve
-/// is attempted in that case: an unresolvable QoI has no dual load, and
-/// solving with a zero `g` would return the zero field and report an error
-/// estimate of exactly zero — convergence.
+/// - [`DualSolveError::Qoi`] if the QoI cannot be resolved on `mesh` (C4). No
+///   dual solve is attempted in that case: an unresolvable QoI has no dual
+///   load, and solving with a zero `g` would return the zero field and report
+///   an error estimate of exactly zero — convergence.
+/// - [`DualSolveError::CgCapExhausted`] if the dual CG solve exhausts its cap
+///   (see "A capped dual is an error" above).
 #[allow(clippy::too_many_arguments)]
 // G-allow: goal-oriented error-estimation surface (PRD docs/prds/v0_6/goal-oriented-error-estimation.md); its eval-side wiring is leaf γ #7453, and reify-eval's elastic_static builds AdaptiveEstimate with qoi: None until it lands
 pub fn solve_dual_cg(
@@ -766,7 +799,7 @@ pub fn solve_dual_cg(
     bcs: &[DirichletBc],
     opts: CgSolverOptions,
     mode: SolverMode,
-) -> Result<CgResult, QoiError> {
+) -> Result<CgResult, DualSolveError> {
     assert_eq!(
         k.nrows(),
         3 * mesh.coords.len(),
@@ -792,5 +825,9 @@ pub fn solve_dual_cg(
     for bc in bcs {
         g[bc.dof] = 0.0;
     }
-    Ok(solve_cg(k, &g, opts, mode))
+    let dual = solve_cg(k, &g, opts, mode);
+    match cg_cap_failure(&dual, &opts) {
+        Some(cap) => Err(DualSolveError::CgCapExhausted(cap)),
+        None => Ok(dual),
+    }
 }

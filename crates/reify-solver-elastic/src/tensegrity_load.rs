@@ -48,6 +48,7 @@ use crate::assembly::{
 use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination, apply_point_load};
 use crate::form_find::MemberKind;
 use crate::geometric_stiffness::bar_tangent_stiffness;
+use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 
 /// Diagonal magnitude seeded at an orphan fixed node's DOFs so the Dirichlet
@@ -111,16 +112,20 @@ impl Default for TensegrityLoadOptions {
 
 /// Reason a tensegrity load solve is infeasible. Surfaced by the trampoline as
 /// an `E_TensegrityLoadInfeasible` diagnostic (PRD §8.1 contract).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TensegrityLoadError {
     /// Input arrays disagree in length (e.g. `loads.len() != nodes.len()`), or a
     /// member/load/support node index is out of range for the node set.
     DimensionMismatch,
     /// Every node is fixed — there is no free DOF to solve for.
     EmptyFreeSet,
-    /// The assembled tangent system was singular or the inner CG solve failed
-    /// to converge.
+    /// The assembled tangent system was singular: a free node touched by no
+    /// active member.
     SingularSystem,
+    /// An inner CG pass used its whole `options.cg.max_iter` without reaching
+    /// `options.cg.tolerance`, so its iterate is not a displacement field. The
+    /// verdict is [`cg_cap_failure`]'s.
+    CgCapExhausted(CgCapExhausted),
     /// The tension-only active set did not reach a fixed point within
     /// `max_active_set_iters` passes (PRD §11 Q5 defensive guard).
     ActiveSetDidNotConverge {
@@ -148,8 +153,9 @@ pub struct TensegrityLoadSolve {
     /// Number of tension-only active-set passes performed before the fixed
     /// point (all members active ⇒ `1`).
     pub active_set_iterations: usize,
-    /// Whether the solve converged: the inner CG converged on every pass and
-    /// the active set reached a fixed point within the iteration cap.
+    /// Whether the solve converged. Always `true` on `Ok`: a capped inner CG
+    /// pass is [`TensegrityLoadError::CgCapExhausted`] and an active set that
+    /// misses its fixed point is [`TensegrityLoadError::ActiveSetDidNotConverge`].
     pub converged: bool,
 }
 
@@ -170,10 +176,11 @@ pub struct TensegrityLoadSolve {
 ///   or a member endpoint / support index lies outside `0..nodes.len()`.
 /// - [`TensegrityLoadError::EmptyFreeSet`] — every node is anchored, so there is
 ///   no free DOF to solve for.
-/// - [`TensegrityLoadError::SingularSystem`] — an inner CG pass failed to
-///   converge (a singular or ill-conditioned reduced tangent system), or a free
-///   (non-fixed) node has no incident member, so its DOFs carry zero stiffness
-///   (a rigid-body / singular tangent mode with no taut load path to a support).
+/// - [`TensegrityLoadError::SingularSystem`] — a free (non-fixed) node has no
+///   incident member, so its DOFs carry zero stiffness (a rigid-body / singular
+///   tangent mode with no taut load path to a support).
+/// - [`TensegrityLoadError::CgCapExhausted`] — an inner CG pass exhausted
+///   `options.cg.max_iter` without reaching `options.cg.tolerance`.
 /// - [`TensegrityLoadError::ActiveSetDidNotConverge`] — the tension-only active
 ///   set did not reach a fixed point within `options.max_active_set_iters`
 ///   passes (the PRD §11 Q5 defensive guard; drop-only monotonicity makes this
@@ -249,17 +256,10 @@ pub fn tensegrity_load_analysis(
     let mut slack = vec![false; n_members];
     let mut iterations = 0usize;
 
-    let (displacements, converged) = loop {
+    let displacements = loop {
         iterations += 1;
-        let (disp, conv) =
+        let disp =
             solve_active_pass(nodes, members, &active, loads, fixed_nodes, &is_fixed, options)?;
-
-        // A pass whose inner CG did not converge ⇒ a singular / ill-conditioned
-        // reduced tangent system. Surface it rather than reporting a
-        // silently-wrong displacement field.
-        if !conv {
-            return Err(TensegrityLoadError::SingularSystem);
-        }
 
         // Drop any active cable that has gone compressive (struts carry
         // compression and are never dropped).
@@ -278,7 +278,7 @@ pub fn tensegrity_load_analysis(
 
         if !dropped_any {
             // Fixed point: no active cable went slack this pass.
-            break (disp, conv);
+            break disp;
         }
 
         // §11 Q5 defensive cap. Drop-only monotonicity guarantees a fixed point
@@ -313,7 +313,7 @@ pub fn tensegrity_load_analysis(
         member_force_deltas,
         slack,
         active_set_iterations: iterations,
-        converged,
+        converged: true,
     })
 }
 
@@ -345,10 +345,14 @@ fn member_force_delta(
 /// `K_t = K_e + K_g` ([`bar_tangent_stiffness`]), applies the per-node external
 /// loads, pins every `fixed_nodes` support in all three axes via homogeneous
 /// Dirichlet BCs, and solves the reduced system with CG. Returns the per-node
-/// displacement field and the CG convergence flag. This is the `bar_axial_
+/// displacement field. This is the `bar_axial_
 /// deflection.rs` assemble→BC→solve pattern generalised to `N` members and
 /// supports; the tension-only active set calls it once per pass with a
 /// shrinking active set.
+///
+/// Returns [`TensegrityLoadError::CgCapExhausted`] when the CG solve exhausts
+/// its cap. `solve_cg` without a progress callback ends only converged or at
+/// its cap, so every unconverged pass is a capped one.
 ///
 /// Returns [`TensegrityLoadError::SingularSystem`] if any free (non-`is_fixed`)
 /// node is touched by no currently-active member — a zero-stiffness, rigid-body
@@ -365,7 +369,7 @@ fn solve_active_pass(
     fixed_nodes: &[usize],
     is_fixed: &[bool],
     options: &TensegrityLoadOptions,
-) -> Result<(Vec<[f64; 3]>, bool), TensegrityLoadError> {
+) -> Result<Vec<[f64; 3]>, TensegrityLoadError> {
     let n_nodes = nodes.len();
 
     // Per-active-member connectivity + tangent stiffness, plus the 1-node
@@ -458,6 +462,9 @@ fn solve_active_pass(
     apply_dirichlet_row_elimination(&mut k_global, &mut f, &bcs);
 
     let result = solve_cg(&k_global, &f, options.cg, SolverMode::Deterministic);
+    if let Some(cap) = cg_cap_failure(&result, &options.cg) {
+        return Err(TensegrityLoadError::CgCapExhausted(cap));
+    }
 
     // Scatter the flat displacement vector into per-node [x, y, z].
     let u = result.u();
@@ -466,7 +473,7 @@ fn solve_active_pass(
         *d = [u[3 * node], u[3 * node + 1], u[3 * node + 2]];
     }
 
-    Ok((displacements, result.converged))
+    Ok(displacements)
 }
 
 /// First-order axial member-force delta for a 2-node bar/cable element.
@@ -781,10 +788,13 @@ mod tests {
 
     // ---- task 12420 (Item 2): a capped inner CG pass is CgCapExhausted ------
 
+    /// A constructed load problem: `(nodes, members, loads, fixed_nodes)`.
+    type LoadProblem = (Vec<[f64; 3]>, Vec<BarMember>, Vec<[f64; 3]>, Vec<usize>);
+
     /// A well-posed prestressed cable chain 0–1–2–3 with anchors 0 and 3 and
     /// off-axis free nodes 1 and 2, coupled through cable (1,2), under an
     /// oblique load: no single CG iteration reaches the solution.
-    fn coupled_chain_problem() -> (Vec<[f64; 3]>, Vec<BarMember>, Vec<[f64; 3]>, Vec<usize>) {
+    fn coupled_chain_problem() -> LoadProblem {
         let (e, a, n0) = (200.0e9_f64, 1.0e-4_f64, 5_000.0_f64);
         let nodes = vec![
             [0.0, 0.0, 0.0],

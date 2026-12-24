@@ -211,7 +211,7 @@ pub fn solve_flat_plate_shell(
 
     // ── Solve ─────────────────────────────────────────────────────────────────
     let cg_result = solve_cg(&k, &f, cg, SolverMode::Deterministic);
-    if let Some(failure) = cg_cap_failure(&cg_result, &cg) {
+    if let Some(failure) = cg_cap_failure(&cg_result, &cg).map(FeaFailure::from) {
         return Err(failure);
     }
     let u = cg_result.u();

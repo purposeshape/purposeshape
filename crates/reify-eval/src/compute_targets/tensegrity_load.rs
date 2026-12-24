@@ -293,11 +293,11 @@ fn describe(e: TensegrityLoadError) -> String {
             "every node is anchored — there is no free node to solve for".to_string()
         }
         TensegrityLoadError::SingularSystem => {
-            "singular tangent system — the inner CG solve did not converge (a free \
-             node with no taut load path to a support, or an ill-conditioned reduced \
-             stiffness once slack cables were dropped)"
+            "singular tangent system — a free node with no taut load path to a support \
+             once slack cables were dropped"
                 .to_string()
         }
+        TensegrityLoadError::CgCapExhausted(cap) => format!("inner linear solve: {cap}"),
         TensegrityLoadError::ActiveSetDidNotConverge { iterations } => format!(
             "tension-only active set did not reach a fixed point within {iterations} \
              passes (the PRD §11 Q5 cap) — drop-only monotonicity should converge in \

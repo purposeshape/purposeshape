@@ -59,7 +59,7 @@
 //!     // Task 2996: Z-Z error indicator surface
 //!     ZzIndicator, compute_zz_indicator,
 //!     // Task 2929: FEA diagnostic mapping — neutral classifier surface
-//!     FeaFailure, thin_body_advisory, cg_cap_failure,
+//!     FeaFailure, thin_body_advisory, cg_cap_failure, CgCapExhausted,
 //!     // Task 8254: scale-aware oriented degenerate-tet gate
 //!     find_degenerate_tet, DegenerateTet, MIN_TET_SHAPE_QUALITY,
 //!     // Task 3000: lazy-refinement timing contract
@@ -69,7 +69,7 @@
 //!     // loads, the dual-solve seam, the dual-weighted indicator, and the
 //!     // QoI channel on the adaptive seam.
 //!     P1TetMeshRef, QuantityOfInterest, QoiKind, QoiError,
-//!     LocalDisplacementQoi, LocalNormalStressQoi, solve_dual_cg,
+//!     LocalDisplacementQoi, LocalNormalStressQoi, solve_dual_cg, DualSolveError,
 //!     DualWeightedIndicator, compute_dual_weighted_indicator, QoiEstimate,
 //! };
 //!
@@ -509,8 +509,9 @@ pub mod boundary;
 // Task 2929: FEA diagnostic mapping — neutral FeaFailure enum + classifiers.
 pub mod diagnostics;
 pub use diagnostics::{
-    DegenerateTet, DofDirection, ElementId, FeaDiagnosticDetail, FeaFailure, MIN_TET_SHAPE_QUALITY,
-    cg_cap_failure, find_degenerate_tet, tet_shape_quality, thin_body_advisory,
+    CgCapExhausted, DegenerateTet, DofDirection, ElementId, FeaDiagnosticDetail, FeaFailure,
+    MIN_TET_SHAPE_QUALITY, cg_cap_failure, find_degenerate_tet, tet_shape_quality,
+    thin_body_advisory,
 };
 pub mod buckling_kernel;
 pub mod constitutive;
@@ -680,7 +681,7 @@ pub use error_estimator::{DualWeightedIndicator, compute_dual_weighted_indicator
 // Task 7452/β: goal-oriented error estimation — quantity-of-interest surface.
 // PRD: docs/prds/v0_6/goal-oriented-error-estimation.md §5.1, §6 C2–C6.
 pub use qoi::{
-    LocalDisplacementQoi, LocalNormalStressQoi, P1TetMeshRef, QoiError, QoiKind,
+    DualSolveError, LocalDisplacementQoi, LocalNormalStressQoi, P1TetMeshRef, QoiError, QoiKind,
     QuantityOfInterest, solve_dual_cg,
 };
 // Task 3451: buckling eigensolver kernel — shift-invert Lanczos + dense fallback.
@@ -696,7 +697,7 @@ pub use split_cholesky::SplitCholesky;
 // Task 3453: buckling-kernel orchestrator — pre-stress → K_g → eigensolve → mode-shape.
 // PRD: docs/prds/v0_5/buckling-eigensolver.md §13 task δ.
 pub use buckling_kernel::{
-    BucklingKernelOptions, BucklingKernelResult, Mode,
+    BucklingKernelFailure, BucklingKernelOptions, BucklingKernelResult, Mode,
     solve_buckling_kernel, solve_buckling_kernel_p2,
 };
 // Task 3452: P1-tet K_g element kernel + global assembly.
