@@ -492,7 +492,7 @@ impl Walked {
     }
 
     /// Whether `stop_at` stopped the walk.
-    // G-allow: the public walk of leaf β (#11835), whose seam tests read it through the test-only walk probe (solve_probe)
+    // G-allow: the solve seam's public walk; its tests read it through the test-only walk probe (solve_probe)
     pub fn stopped(&self) -> bool {
         self.stopped
     }
@@ -691,7 +691,7 @@ pub enum DecisionSeen {
 /// The walk of the owner, whose problem is `owner`, and of every instance
 /// found below it, through `trial`, until `stop_at` says to stop at a
 /// reading it was just shown.
-// G-allow: the public walk of leaf β (#11835), whose seam tests judge each trial through it in the test-only walk probe (solve_probe)
+// G-allow: the solve seam's public walk; its tests judge each trial through it in the test-only walk probe (solve_probe)
 pub async fn walk(
     trial: &Trial<'_>,
     owner: &OwnProblem,
