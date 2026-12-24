@@ -1126,6 +1126,7 @@ scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_pool.sh
 
 # Task 8641 (S20 L3): scripts/lib_task_status.sh owns the status-oracle consumer
 # contract; its own member, keyed here on its exact .py path too.
+scripts/lib_task_status.sh             tests/infra/test_lib_task_status.sh
 tests/infra/test_lib_task_status.py    tests/infra/test_lib_task_status.sh
 
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
