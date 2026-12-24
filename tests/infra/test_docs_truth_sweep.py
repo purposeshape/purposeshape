@@ -522,6 +522,23 @@ class DocsTruthSweepTest(unittest.TestCase):
         self.assert_one_sitting_raised(server, result)
         self.assert_every_post_carries_identity(server, "interactive")
 
+    def test_a_whitespace_only_escalation_identity_refuses_before_any_work(self):
+        """A blank identity is a deployment fault, so it fails every run (125),
+        like a missing endpoint. It is not a failed filing that the next run retries."""
+        state = self.seed_state()
+        for value in (" ", "\t"):
+            with self.subTest(identity=value):
+                server, result = self.sweep(
+                    prd=[prd_finding("docs/prds/a.md")], env={IDENTITY_ENV: value}
+                )
+
+                self.assertEqual(result.returncode, 125, result.stderr)
+                self.assertIn(IDENTITY_ENV, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(server.requests, [])
+                self.assertEqual(self.detector.invocations(), [])
+                self.assert_state(state)
+
 
 class DeployedEntrypointTest(unittest.TestCase):
     """scripts/docs-truth-sweep.sh run bare, exactly as the unit runs it, over a

@@ -32,8 +32,9 @@ Environment:
                         promote_to_l2 session sends on every post;
                         `interactive` when unset or empty, as in the tracked
                         .mcp.json. promote_to_l2 refuses an identity outside
-                        the server's PROMOTE_ALLOWED, and a whitespace-only
-                        value is refused before any post (exit 1).
+                        the server's PROMOTE_ALLOWED. A whitespace-only value
+                        is refused before any detector runs (exit 125),
+                        because the server reads it as no identity.
 
 Only a set holding a (detector, doc) identity absent from the last observed
 set is raised; every fully-checked run records what it observed.
@@ -52,7 +53,8 @@ Exit codes:
        the next run retries
   125  nothing was checked or raised: a member's run had no parseable findings
        array (detector failure, or a refusal of an empty task corpus), the
-       state file is unreadable, or --mcp-config declares no endpoint
+       state file is unreadable, --mcp-config declares no endpoint, or
+       ESCALATION_IDENTITY is whitespace-only
 
 Rationale (family membership, cadence, identity, seam): docs/notes/docs-truth-sweep.md.
 """
@@ -161,6 +163,10 @@ class StateError(Exception):
 
 class StateWriteError(Exception):
     """The observed set could not be recorded."""
+
+
+class IdentityError(Exception):
+    """ESCALATION_IDENTITY holds a value the server would read as no identity."""
 
 
 def load_seen(state_path):
@@ -365,8 +371,16 @@ def filed_record(tool_name, reply):
 
 def caller_identity(environ):
     """The X-Escalation-Identity the sweep sends: $ESCALATION_IDENTITY when set
-    and non-empty, else `interactive` -- .mcp.json's ${ESCALATION_IDENTITY:-interactive}."""
-    return environ.get(IDENTITY_ENV) or DEFAULT_IDENTITY
+    and non-empty, else `interactive` -- .mcp.json's ${ESCALATION_IDENTITY:-interactive}.
+    A whitespace-only value is a deployment fault, refused here, before any
+    detector runs, so it fails every run; McpSession refuses it again at use."""
+    identity = environ.get(IDENTITY_ENV) or DEFAULT_IDENTITY
+    if not identity.strip():
+        raise IdentityError(
+            f"{IDENTITY_ENV}={identity!r} is whitespace-only, which the server reads "
+            f"as no identity; unset it for `{DEFAULT_IDENTITY}`, or set a real identity"
+        )
+    return identity
 
 
 def raise_sitting(url, identity, sitting):
@@ -475,7 +489,7 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         return sweep(args)
-    except (StateError, McpConfigError, MemberUnchecked) as unchecked:
+    except (StateError, McpConfigError, IdentityError, MemberUnchecked) as unchecked:
         print(f"{LOG_PREFIX} {unchecked}", file=sys.stderr)
         return EXIT_UNCHECKED
     except StateWriteError as error:

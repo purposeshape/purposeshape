@@ -201,9 +201,9 @@ argument with no default, so no test can file into the live queue by omission.
 every post: `$ESCALATION_IDENTITY` when it is set and non-empty, else
 `interactive`, the same default as the tracked `.mcp.json`'s
 `${ESCALATION_IDENTITY:-interactive}`. A whitespace-only value is refused
-before any post (exit 1), because the server reads a blank header as none. The
-escalation server is moving to deny authority-bearing acts, `promote_to_l2`
-among them, to a header-less caller. Its `promote_to_l2` refuses
+before any detector runs (exit 125, §8), because the server reads a blank
+header as none. The escalation server is moving to deny authority-bearing acts,
+`promote_to_l2` among them, to a header-less caller. Its `promote_to_l2` refuses
 `level_forbidden` for an identity outside its `PROMOTE_ALLOWED`, which admits
 the human identities. `interactive:coordinator` is reserved for dark-factory's
 sitting tooling, so the sweep never sends it. Design: dark-factory
@@ -237,10 +237,11 @@ the next, re-raising docs already seen.
 |---|---|---|
 | 0 | every member checked; raised, correctly silent, or printed under `--dry-run` | recorded (except under `--dry-run`) |
 | 1 | a raise was due but `escalate_info` or `promote_to_l2` could not be filed, or the observed set could not be written. A reply with no record id, or an `accepted_unpersisted` reply from either tool, counts as not filed, and an unfiled member is never promoted. A booked sitting's ids are printed before the state write, so a write failure never hides them. | untouched after a failed raise, so the next run retries |
-| 125 | nothing was checked or raised: a member's run printed no parseable findings array (detector failure, or a refusal of an empty task corpus), the state file is unreadable, `.mcp.json` declares no endpoint, or no fresh runnable `reify-audit` could be had | untouched |
+| 125 | nothing was checked or raised: a member's run printed no parseable findings array (detector failure, or a refusal of an empty task corpus), the state file is unreadable, `.mcp.json` declares no endpoint, `ESCALATION_IDENTITY` is whitespace-only, or no fresh runnable `reify-audit` could be had | untouched |
 
-The endpoint is resolved **before** the detectors run, so a misconfigured
-deployment fails on every run, not only on the first run that has news.
+The endpoint and the caller identity are resolved **before** the detectors
+run, so a misconfigured deployment fails on every run, not only on the first
+run that has news.
 
 The entrypoint `scripts/docs-truth-sweep.sh` guards
 `target/release/reify-audit` in `rebuild` mode, the `/audit` skill's policy,
