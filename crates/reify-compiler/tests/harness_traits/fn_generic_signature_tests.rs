@@ -2,7 +2,7 @@
 //!
 //! Verifies that:
 //!   (step-1/step-2) `CompiledFunction.type_params` is correctly lowered from
-//!     `fn_def.type_params` via `convert_type_params`, and is empty for non-generic fns.
+//!     `fn_def.type_params` via `lower_type_params`, and is empty for non-generic fns.
 //!   (step-3/step-4) Bare type-param names (`T`) resolve to `Type::TypeParam("T")` in
 //!     fn parameter and return-type positions.
 //!   (step-5/step-6) Type-param names resolve inside parameterised builtin types

@@ -26,4 +26,5 @@ pub(crate) mod stdlib_shadow_lint;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod traits_phase;
+pub(crate) mod type_param_defaults_phase;
 pub(crate) mod units_phase;

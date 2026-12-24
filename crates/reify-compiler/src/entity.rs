@@ -47,7 +47,7 @@ use crate::scope::sub_facts::{ArmMemberMap, MatchArmSub, SubFacts, member_type_m
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
-    ResolutionCtx, convert_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
+    ResolutionCtx, lower_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
     resolve_type_expr, resolve_type_name,
 };
 use crate::types::{
@@ -3954,8 +3954,9 @@ pub(crate) fn compile_entity(
         }
     }
 
-    // Convert parsed type parameters to compiled TypeParam structs
-    let type_params = convert_type_params(structure.type_params, rctx);
+    // Lower the written type parameters; a default is reported once, by the
+    // type_param_defaults phase.
+    let type_params = lower_type_params(structure.type_params, rctx, &mut Vec::new());
 
     let trait_bounds: Vec<String> = structure
         .trait_bounds
