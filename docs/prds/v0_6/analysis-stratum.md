@@ -540,7 +540,7 @@ No new contested-ownership pair is introduced (`phase-3-breadcrumb-map.md` §3).
 
 | row | pattern counted | home |
 |---|---|---|
-| `wire-codec-copy` | `fn read_f64_slab` / `fn write_f64_slab` / `fn severity_to_u8` / `fn severity_from_u8` / `const MAX_F64_ELEMENTS` definitions outside `reify-core` | α → 0 |
+| `wire-codec-copy` | slab-codec definitions `fn read_*slab` / `fn write_*slab`, generic or typed (`read_slab`, a revived `read_f64_slab`, a `write_u32x3_slab`), `fn severity_to_u8` / `fn severity_from_u8`, and `const MAX_SLAB_ELEMENTS` / the retired `const MAX_F64_ELEMENTS`, outside `reify-core` | α → 0 |
 | `catch-unwind-guard` | `catch_unwind(` sites over a `ComputeFn` in reify-eval production outside `call_compute_fn_guarded` | #8525 → 0 |
 | `target-string-routing` | quoted `"<family>::<name>"` target literals in reify-eval production outside the legacy descriptor table | ε → 0 |
 | `shell-value-decoder` | functions outside the shell codec module that read a `"ShellExtractionResult"` / `"MidSurfaceMesh"` / `"SegmentationResult"` Value by field name | ζ → 0 |

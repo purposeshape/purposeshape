@@ -9,7 +9,7 @@ description = "Meaning-free primitive vocabulary for Reify (leaf crate per docs/
 workspace-feature-union.workspace = true
 xxhash-rust.workspace = true
 strum.workspace = true
-# Zero-copy little-endian f64 slab writes in persistent_cache::write_f64_slab.
+# Zero-copy little-endian slab writes in persistent_cache::write_slab.
 bytemuck.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 

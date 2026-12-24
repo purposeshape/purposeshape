@@ -17,7 +17,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 use reify_core::persistent_cache::{
-    MAX_F64_ELEMENTS, PersistentlyCacheable, check_len, read_f64_slab, write_f64_slab,
+    MAX_SLAB_ELEMENTS, PersistentlyCacheable, check_len, read_slab, write_slab,
 };
 use reify_solver_elastic::{BudgetReason, ConvergenceStatus};
 
@@ -224,21 +224,21 @@ fn read_shell_channels_tail<R: Read>(r: &mut R) -> io::Result<Option<ShellChanne
     let top_cap = check_len(
         "ElasticResult.shell_channels.top",
         top_len,
-        MAX_F64_ELEMENTS,
+        MAX_SLAB_ELEMENTS,
     )?;
     let bottom_cap = check_len(
         "ElasticResult.shell_channels.bottom",
         bottom_len,
-        MAX_F64_ELEMENTS,
+        MAX_SLAB_ELEMENTS,
     )?;
     let frame_cap = check_len(
         "ElasticResult.shell_channels.frame",
         frame_len,
-        MAX_F64_ELEMENTS,
+        MAX_SLAB_ELEMENTS,
     )?;
-    let top = read_f64_slab(r, top_cap)?;
-    let bottom = read_f64_slab(r, bottom_cap)?;
-    let frame = read_f64_slab(r, frame_cap)?;
+    let top = read_slab::<f64>(r, top_cap)?;
+    let bottom = read_slab::<f64>(r, bottom_cap)?;
+    let frame = read_slab::<f64>(r, frame_cap)?;
     Ok(Some(ShellChannels { top, bottom, frame }))
 }
 
@@ -455,9 +455,9 @@ fn read_aposteriori_tail<R: Read>(r: &mut R) -> io::Result<Option<AposterioriEst
         let cap = check_len(
             "ElasticResult.aposteriori.error_indicator",
             error_indicator_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
-        Some(read_f64_slab(r, cap)?)
+        Some(read_slab::<f64>(r, cap)?)
     } else {
         None
     };
@@ -722,17 +722,17 @@ impl PersistentlyCacheable for ElasticResult {
             grid_count_z: self.grid_counts[2],
         };
         bincode::serialize_into(&mut encoder, &header).map_err(io::Error::other)?;
-        // Bulk slab writes — see `reify_core::persistent_cache::write_f64_slab`
+        // Bulk slab writes — see `reify_core::persistent_cache::write_slab`
         // for the full rationale on LE zero-copy, BE byte-swap, OOM-safe
         // sizing, empty-slab safety, and the byte-order pin tests.
-        write_f64_slab(&mut encoder, &self.displacement)?;
-        write_f64_slab(&mut encoder, &self.stress)?;
+        write_slab(&mut encoder, &self.displacement)?;
+        write_slab(&mut encoder, &self.stress)?;
         // v3 new slabs (task #3428 step-4): divergence (stride-1), gradient
         // (stride-9), curl (stride-3) written after stress and before the
         // shell_channels tail so the probe-byte tail detection is unchanged.
-        write_f64_slab(&mut encoder, &self.divergence)?;
-        write_f64_slab(&mut encoder, &self.gradient)?;
-        write_f64_slab(&mut encoder, &self.curl)?;
+        write_slab(&mut encoder, &self.divergence)?;
+        write_slab(&mut encoder, &self.gradient)?;
+        write_slab(&mut encoder, &self.curl)?;
         // v2 tail (PRD `docs/prds/v0_4/shell-extract-engine-bridge.md` β):
         // always-present `ShellChannelsHeader` (1 byte `present` + three u64
         // lens = 25 bytes) followed by top/bottom/frame slabs when present.
@@ -741,9 +741,9 @@ impl PersistentlyCacheable for ElasticResult {
         let shell_header = ShellChannelsHeader::from(&self.shell_channels);
         bincode::serialize_into(&mut encoder, &shell_header).map_err(io::Error::other)?;
         if let Some(channels) = &self.shell_channels {
-            write_f64_slab(&mut encoder, &channels.top)?;
-            write_f64_slab(&mut encoder, &channels.bottom)?;
-            write_f64_slab(&mut encoder, &channels.frame)?;
+            write_slab(&mut encoder, &channels.top)?;
+            write_slab(&mut encoder, &channels.bottom)?;
+            write_slab(&mut encoder, &channels.frame)?;
         }
         // task #4942 tail: written ONLY when aposteriori.is_some() -- absent
         // writes NO bytes at all, so a reader's probe byte hits true EOF,
@@ -777,7 +777,7 @@ impl PersistentlyCacheable for ElasticResult {
             };
             bincode::serialize_into(&mut encoder, &aposteriori_header).map_err(io::Error::other)?;
             if let Some(v) = &est.error_indicator {
-                write_f64_slab(&mut encoder, v)?;
+                write_slab(&mut encoder, v)?;
             }
         }
         encoder.finish()?;
@@ -802,36 +802,36 @@ impl PersistentlyCacheable for ElasticResult {
         // Bound length-prefix fields BEFORE allocating to defend against
         // corrupted/tampered cache entries claiming `u64::MAX` (or values
         // that silently truncate via `as usize` on a 32-bit target). See
-        // `reify_core::persistent_cache::MAX_F64_ELEMENTS` for the rationale on
+        // `reify_core::persistent_cache::MAX_SLAB_ELEMENTS` for the rationale on
         // the limit value.
         let displacement_cap = check_len(
             "ElasticResult.displacement",
             header.displacement_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
-        let stress_cap = check_len("ElasticResult.stress", header.stress_len, MAX_F64_ELEMENTS)?;
+        let stress_cap = check_len("ElasticResult.stress", header.stress_len, MAX_SLAB_ELEMENTS)?;
         let divergence_cap = check_len(
             "ElasticResult.divergence",
             header.divergence_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let gradient_cap = check_len(
             "ElasticResult.gradient",
             header.gradient_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
-        let curl_cap = check_len("ElasticResult.curl", header.curl_len, MAX_F64_ELEMENTS)?;
-        // Bulk slab reads — see `reify_core::persistent_cache::read_f64_slab`
+        let curl_cap = check_len("ElasticResult.curl", header.curl_len, MAX_SLAB_ELEMENTS)?;
+        // Bulk slab reads — see `reify_core::persistent_cache::read_slab`
         // for the full rationale on LE set_len safety, BE byte-swap, OOM-safe
         // sizing, and the pin tests. `check_len` above already validated all
-        // caps against `MAX_F64_ELEMENTS`, so `read_f64_slab` receives
+        // caps against `MAX_SLAB_ELEMENTS`, so `read_slab` receives
         // pre-validated lengths.
-        let displacement = read_f64_slab(&mut decoder, displacement_cap)?;
-        let stress = read_f64_slab(&mut decoder, stress_cap)?;
+        let displacement = read_slab::<f64>(&mut decoder, displacement_cap)?;
+        let stress = read_slab::<f64>(&mut decoder, stress_cap)?;
         // v3 new slabs (task #3428 step-4).
-        let divergence = read_f64_slab(&mut decoder, divergence_cap)?;
-        let gradient = read_f64_slab(&mut decoder, gradient_cap)?;
-        let curl = read_f64_slab(&mut decoder, curl_cap)?;
+        let divergence = read_slab::<f64>(&mut decoder, divergence_cap)?;
+        let gradient = read_slab::<f64>(&mut decoder, gradient_cap)?;
+        let curl = read_slab::<f64>(&mut decoder, curl_cap)?;
 
         // v2/v3 tail dispatch: probe one byte. EOF → v1 stream (shell_channels =
         // None). Non-EOF → decode the v2/v3 `ShellChannelsHeader` (the probe byte
@@ -1230,7 +1230,7 @@ mod tests {
             converged: false,
             iterations: 0,
             solve_time_ms: 0,
-            displacement_len: MAX_F64_ELEMENTS + 1,
+            displacement_len: MAX_SLAB_ELEMENTS + 1,
             stress_len: 0,
             // v3 additions: zero-valued, not relevant to this specific test.
             divergence_len: 0,
@@ -1300,7 +1300,7 @@ mod tests {
         // bound check is now pinned directly via reify-core's
         // `check_len_rejects_len_above_max_naming_field_len_and_limit` and
         // `elastic_result_deserialize_rejects_oversize_displacement_len`
-        // (which uses `MAX_F64_ELEMENTS + 1`); this integration test only
+        // (which uses `MAX_SLAB_ELEMENTS + 1`); this integration test only
         // needs to exercise the "header accepted, slab EOF" code path, so a
         // small length covers it without any incidental large allocation.
         let header = ElasticResultHeader {
@@ -1543,7 +1543,7 @@ mod tests {
 
     #[test]
     fn elastic_result_round_trips_one_million_element_vectors() {
-        // 1<<20 ≈ 1 million f64 elements — well below MAX_F64_ELEMENTS (1<<24)
+        // 1<<20 ≈ 1 million f64 elements — well below MAX_SLAB_ELEMENTS (1<<24)
         // so try_reserve_exact defence does not fire, but large enough to exercise
         // the bulk-transfer code path at workload-realistic scale (required by the
         // task description: "add at least one bench or assertion covering large-N

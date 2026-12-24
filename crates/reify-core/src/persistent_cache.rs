@@ -5,9 +5,9 @@
 //!   crate so each impl can sit beside its type (orphan rule) without a
 //!   dependency cycle (task γ, #3834).
 //! - The wire primitives every persisted codec shares: the header-length
-//!   bound ([`MAX_F64_ELEMENTS`], [`check_len`]), the little-endian f64 slab
-//!   codec ([`write_f64_slab`], [`read_f64_slab`]) and the [`Severity`] byte
-//!   ([`severity_to_u8`], [`severity_from_u8`]).
+//!   bound ([`MAX_SLAB_ELEMENTS`], [`check_len`]), the little-endian slab
+//!   codec generic over its [`SlabElement`] ([`write_slab`], [`read_slab`])
+//!   and the [`Severity`] byte ([`severity_to_u8`], [`severity_from_u8`]).
 //!
 //! # B1 invariant
 //!
@@ -69,13 +69,14 @@ pub trait PersistentlyCacheable: Sized {
     fn solve_time_ms(&self) -> u64;
 }
 
-/// Upper bound on a header-declared `f64` slab length, checked before the
-/// slab is allocated. A corrupted or tampered cache entry could otherwise
-/// advertise a near-`u64::MAX` length and trigger a multi-gigabyte
-/// reservation. `1 << 24` f64s is 128 MiB per slab: far above any plausible
-/// workstation-scale solver output, yet small enough that a bound-passing
-/// claim cannot weaponise the up-front reservation.
-pub const MAX_F64_ELEMENTS: u64 = 1 << 24;
+/// Upper bound on every header-declared slab length, in elements, checked
+/// (via [`check_len`]) before the slab is allocated. A corrupted or tampered
+/// cache entry could otherwise advertise a near-`u64::MAX` length and trigger
+/// a multi-gigabyte reservation. `1 << 24` elements is 128 MiB of `f64` and
+/// 384 MiB of `[f64; 3]` per slab: far above any plausible workstation-scale
+/// solver or extraction output, yet small enough that a bound-passing claim
+/// cannot weaponise the up-front reservation.
+pub const MAX_SLAB_ELEMENTS: u64 = 1 << 24;
 
 /// Validate a header-declared length against `max` and convert it to
 /// `usize`. `field` is the caller's type-qualified label (for example
@@ -98,139 +99,191 @@ pub fn check_len(field: &str, len: u64, max: u64) -> io::Result<usize> {
     })
 }
 
-/// Write a slice of `f64` values to `w` in unconditionally little-endian
+/// An element a persisted slab carries: plain old data with a fixed
+/// little-endian wire form.
+///
+/// Implemented for `f64`, `u32` and `i32`, and for every array of a
+/// `SlabElement` whose array type bytemuck accepts as `Pod` (`[u32; 3]`,
+/// `[f64; 3]`, `[i32; 3]`, …). Without bytemuck's `min_const_generics`
+/// feature, which this crate does not enable, bytemuck implements `Pod` only
+/// for a listed set of array lengths; the `where` clause on the array impl
+/// is what admits them.
+///
+/// On little-endian hosts [`write_slab`] and [`read_slab`] move the
+/// in-memory bytes unchanged, so an element's wire form IS its native
+/// little-endian memory layout. The two methods are the big-endian path and
+/// must produce that same layout.
+pub trait SlabElement: bytemuck::Pod {
+    /// Decode one element from exactly `size_of::<Self>()` little-endian
+    /// bytes.
+    fn from_le_bytes(chunk: &[u8]) -> Self;
+
+    /// Append this element's little-endian bytes to `out`.
+    fn extend_le_bytes(&self, out: &mut Vec<u8>);
+}
+
+macro_rules! scalar_slab_element {
+    ($($t:ty),*) => {$(
+        impl SlabElement for $t {
+            fn from_le_bytes(chunk: &[u8]) -> Self {
+                <$t>::from_le_bytes(
+                    chunk.try_into().expect("a slab chunk is exactly one element wide"),
+                )
+            }
+
+            fn extend_le_bytes(&self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+        }
+    )*};
+}
+
+scalar_slab_element!(f64, u32, i32);
+
+impl<T: SlabElement, const N: usize> SlabElement for [T; N]
+where
+    [T; N]: bytemuck::Pod,
+{
+    fn from_le_bytes(chunk: &[u8]) -> Self {
+        let width = std::mem::size_of::<T>();
+        std::array::from_fn(|i| T::from_le_bytes(&chunk[i * width..(i + 1) * width]))
+    }
+
+    fn extend_le_bytes(&self, out: &mut Vec<u8>) {
+        for component in self {
+            component.extend_le_bytes(out);
+        }
+    }
+}
+
+/// Write a slice of [`SlabElement`]s to `w` in unconditionally little-endian
 /// byte order.
 ///
-/// On little-endian hosts (the common case) the native f64 bytes are already
-/// little-endian, so `bytemuck::cast_slice::<f64, u8>` reinterprets the
-/// `&[f64]` buffer as `&[u8]` without any copy — a zero-copy fast path. On
-/// big-endian hosts a temporary `Vec<u8>` is built via `to_le_bytes()` per
-/// element (per-element CPU byte-swap, single bulk `write_all` to `w`). The
-/// BE path uses `try_reserve_exact` for OOM-safe sizing; overflow of the byte
-/// count is impossible because the slice already exists in memory, so its byte
-/// length (`slab.len() * 8`) is by construction representable in `usize` on
-/// any supported target.
+/// On little-endian hosts (the common case) the native bytes are already
+/// little-endian, so `bytemuck::cast_slice::<T, u8>` reinterprets the `&[T]`
+/// buffer as `&[u8]` without any copy — a zero-copy fast path. On big-endian
+/// hosts a temporary `Vec<u8>` is built through
+/// [`SlabElement::extend_le_bytes`] (per-component CPU byte-swap, single bulk
+/// `write_all` to `w`). The BE path uses `try_reserve_exact` for OOM-safe
+/// sizing; overflow of the byte count is impossible because the slice already
+/// exists in memory, so `size_of_val(slab)` is by construction representable
+/// in `usize`.
 ///
 /// Empty input produces zero bytes on disk. The on-disk format is
 /// unconditionally little-endian regardless of host byte order.
-pub fn write_f64_slab<W: Write>(w: &mut W, slab: &[f64]) -> io::Result<()> {
+pub fn write_slab<T: SlabElement>(w: &mut impl Write, slab: &[T]) -> io::Result<()> {
     #[cfg(target_endian = "little")]
     {
-        w.write_all(bytemuck::cast_slice::<f64, u8>(slab))
+        w.write_all(bytemuck::cast_slice::<T, u8>(slab))
     }
     #[cfg(target_endian = "big")]
     {
-        // The slice already exists in memory, so its byte length
-        // (slab.len() * 8) is by construction representable in usize on any
-        // supported target — no overflow is possible.
-        let byte_count = slab.len() * 8;
         let mut buf: Vec<u8> = Vec::new();
-        buf.try_reserve_exact(byte_count)
+        buf.try_reserve_exact(std::mem::size_of_val(slab))
             .map_err(io::Error::other)?;
         for v in slab {
-            buf.extend_from_slice(&v.to_le_bytes());
+            v.extend_le_bytes(&mut buf);
         }
         w.write_all(&buf)
     }
 }
 
-/// Read `len` little-endian `f64` values from `r` and return them as a
-/// freshly allocated `Vec<f64>`.
+/// Read `len` little-endian [`SlabElement`]s from `r` and return them as a
+/// freshly allocated `Vec<T>`.
 ///
 /// The caller is responsible for validating `len` against
-/// [`MAX_F64_ELEMENTS`] (via [`check_len`]) before calling this function;
+/// [`MAX_SLAB_ELEMENTS`] (via [`check_len`]) before calling this function;
 /// `len: usize` arrives pre-validated so no field-name parameter is needed
 /// here.
 ///
-/// On little-endian hosts `read_exact` fills the `Vec<f64>` backing store
+/// On little-endian hosts `read_exact` fills the `Vec<T>` backing store
 /// directly in a single call via `spare_capacity_mut` — no intermediate byte
 /// buffer and no zero-initialisation pass. `set_len` is called only after
 /// `read_exact` returns `Ok`, keeping the `unsafe` scope as narrow as
 /// possible. On big-endian hosts a temporary `Vec<u8>` byte buffer is
 /// allocated, filled via `read_exact`, then decoded by
-/// `decode_f64_slab_from_le_bytes`.
+/// `decode_slab_from_le_bytes`.
 ///
 /// `try_reserve_exact` surfaces allocation failure as `io::Error` rather than
-/// aborting via `Vec::with_capacity`'s panic-on-OOM path. `checked_mul(8)` on
-/// the BE byte-buffer sizing guards against a future increase to
-/// `MAX_F64_ELEMENTS` silently overflowing the byte count.
+/// aborting via `Vec::with_capacity`'s panic-on-OOM path. `checked_mul` on the
+/// byte sizing guards against a future increase to [`MAX_SLAB_ELEMENTS`]
+/// silently overflowing the byte count.
 ///
 /// `read_exact` returns `Err(UnexpectedEof)` on a short slab; the `?`
 /// propagates before `set_len` is reached, so no partially-initialised `Vec`
 /// is ever observed.
-pub fn read_f64_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<f64>> {
-    let mut vec: Vec<f64> = Vec::new();
+pub fn read_slab<T: SlabElement>(r: &mut impl Read, len: usize) -> io::Result<Vec<T>> {
+    let bytes = len
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or_else(|| io::Error::other("slab byte size overflows usize"))?;
+    let mut vec: Vec<T> = Vec::new();
     vec.try_reserve_exact(len).map_err(io::Error::other)?;
     #[cfg(target_endian = "little")]
     {
         // Fill via spare_capacity_mut so that set_len is only called after
-        // read_exact succeeds. This avoids materialising &mut [f64] to
+        // read_exact succeeds. This avoids materialising &mut [T] to
         // uninitialised memory: spare_capacity_mut() yields
-        // &mut [MaybeUninit<f64>], which is always legal to hold regardless of
+        // &mut [MaybeUninit<T>], which is always legal to hold regardless of
         // the underlying bytes' state.
-        let spare = vec.spare_capacity_mut(); // &mut [MaybeUninit<f64>], len >= len
-        // SAFETY: MaybeUninit<f64> has the same size (8 bytes) and no stricter
-        // alignment than u8. from_raw_parts_mut with len*8 covers the same
-        // memory region as the first `len` MaybeUninit<f64> slots. Materialising
-        // &mut [u8] to uninitialised bytes is sound because u8 has no validity
-        // invariants; we immediately overwrite every byte via read_exact.
+        let spare = vec.spare_capacity_mut(); // &mut [MaybeUninit<T>], len >= len
+        // SAFETY: MaybeUninit<T> has the size of T and no stricter alignment
+        // requirement than u8 can meet. from_raw_parts_mut over
+        // `bytes = len * size_of::<T>()` bytes covers exactly the first `len`
+        // MaybeUninit<T> slots, which exist because capacity >= len after the
+        // successful try_reserve_exact. Materialising &mut [u8] to
+        // uninitialised bytes is sound because u8 has no validity invariants;
+        // read_exact overwrites every byte before any is read.
         let byte_slice: &mut [u8] =
-            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 8) };
+            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<u8>(), bytes) };
         r.read_exact(byte_slice)?;
         // SAFETY: (a) capacity >= len after the successful try_reserve_exact
-        // above; (b) all len*8 bytes are now initialised — read_exact returned
-        // Ok(()), so every byte in the backing store was written; (c) f64 is
-        // Pod / AnyBitPattern so any bit pattern is a valid f64. set_len is
-        // only reached on the Ok path, so no partially-uninitialised Vec exists.
+        // above; (b) all `bytes` bytes are now initialised — read_exact
+        // returned Ok(()), so every byte of the first `len` slots was written;
+        // (c) T: SlabElement implies bytemuck::Pod, so any bit pattern is a
+        // valid T. set_len is only reached on the Ok path, so no
+        // partially-uninitialised Vec exists.
         unsafe {
             vec.set_len(len);
         }
     }
     #[cfg(target_endian = "big")]
     {
-        let bytes = len
-            .checked_mul(8)
-            .ok_or_else(|| io::Error::other("BE read: f64 slab byte size overflow"))?;
         let mut byte_buf: Vec<u8> = Vec::new();
         byte_buf
             .try_reserve_exact(bytes)
             .map_err(io::Error::other)?;
         byte_buf.resize(bytes, 0u8);
         r.read_exact(&mut byte_buf)?;
-        vec.extend(decode_f64_slab_from_le_bytes(&byte_buf));
+        vec.extend(decode_slab_from_le_bytes::<T>(&byte_buf));
     }
     Ok(vec)
 }
 
-/// Conversion-only kernel of the BE `read_f64_slab` branch: a lazy
-/// `chunks_exact(8) → f64::from_le_bytes` decode, so `vec.extend(...)` pushes
-/// each value straight into the pre-reserved output.
+/// Conversion-only kernel of the BE `read_slab` branch: a lazy
+/// `chunks_exact(size_of::<T>()) → T::from_le_bytes` decode, so
+/// `vec.extend(...)` pushes each value straight into the pre-reserved output.
 ///
-/// It is a separate function so the BE algorithm can be pinned by
-/// `decode_f64_slab_from_le_bytes_pins_chunks_exact_le_decode_algorithm` on
-/// every host; the BE branch itself is unreachable on LE hosts. The LE branch
-/// does not call it, since it reads straight into `spare_capacity_mut`.
+/// It is a separate function so the BE algorithm can be pinned by the
+/// `decode_slab_from_le_bytes_pins_*` tests on every host; the BE branch
+/// itself is unreachable on LE hosts. The LE branch does not call it, since it
+/// reads straight into `spare_capacity_mut`.
 ///
-/// **Alignment contract:** `bytes.len()` must be a multiple of 8. A
-/// `debug_assert_eq!` enforces this in debug builds; in release builds
-/// `chunks_exact(8)` silently ignores any trailing bytes. `read_f64_slab`
-/// always passes `len * 8` bytes.
+/// **Alignment contract:** `bytes.len()` must be a multiple of
+/// `size_of::<T>()`. A `debug_assert_eq!` enforces this in debug builds; in
+/// release builds `chunks_exact` silently ignores any trailing bytes.
+/// `read_slab` always passes `len * size_of::<T>()` bytes.
 #[cfg(any(test, target_endian = "big"))]
-fn decode_f64_slab_from_le_bytes(bytes: &[u8]) -> impl Iterator<Item = f64> + '_ {
+fn decode_slab_from_le_bytes<T: SlabElement>(bytes: &[u8]) -> impl Iterator<Item = T> + '_ {
+    let width = std::mem::size_of::<T>();
     debug_assert_eq!(
-        bytes.len() % 8,
+        bytes.len() % width,
         0,
-        "decode_f64_slab_from_le_bytes requires 8-byte-aligned input length; \
-         got {} bytes (trailing bytes are silently ignored by chunks_exact)",
+        "decode_slab_from_le_bytes requires an input length that is a multiple of the \
+         {width}-byte element; got {} bytes (trailing bytes are silently ignored by \
+         chunks_exact)",
         bytes.len()
     );
-    bytes.chunks_exact(8).map(|chunk| {
-        f64::from_le_bytes(
-            chunk
-                .try_into()
-                .expect("chunks_exact(8) yields exactly-8-byte slices"),
-        )
-    })
+    bytes.chunks_exact(width).map(T::from_le_bytes)
 }
 
 /// Encode a [`Severity`] as its on-disk byte. These discriminants are the wire
