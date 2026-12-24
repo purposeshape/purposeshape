@@ -32,10 +32,11 @@
 # is the PRODUCTION identity, so it names it explicitly.
 #
 # BANNED FLAG — the `--paths-from` option is NEVER constructed here (PRD §4.4).
-# It short-circuits discovery (`index_folder.py:1505-1511`) and then DELETEs
-# every previously-indexed file absent from the list (`sqlite_store.py:1698`,
-# `:1480-1483`) with no warning. It is only reachable on the `index` subparser
-# (`server.py:6505`), never on `watch`, so this script uses the `watch`
+# It short-circuits discovery (`jcodemunch-mcp@1.108.54 index_folder.py::index_folder`'s
+# `paths` branch) and then DELETEs every previously-indexed file absent from the
+# list (`jcodemunch-mcp@1.108.54 sqlite_store.py::detect_changes_with_mtimes`, applied by
+# `sqlite_store.py::incremental_save`) with no warning. It is only reachable on
+# the `index` subparser (`server.py::main`'s `--paths-from`), never on `watch`, so this script uses the `watch`
 # subcommand exclusively and constructs the bare one-shot form and nothing more.
 #
 # Prerequisites: uvx (https://docs.astral.sh/uv/), sqlite3, jq.
@@ -276,9 +277,9 @@ DB_PATH="$CODE_INDEX_DIR/local-$REPO_NAME.db"
 # ── Effective max_folder_files cap ───────────────────────────────────────────
 #
 # Precedence, matching the package at the pinned 1.108.54:
-#   1. $JCODEMUNCH_MAX_FOLDER_FILES   (the real env mapping, config.py:26)
+#   1. $JCODEMUNCH_MAX_FOLDER_FILES   (the real env mapping, `jcodemunch-mcp@1.108.54 config.py::ENV_VAR_MAPPING`)
 #   2. max_folder_files in $CODE_INDEX_DIR/config.jsonc
-#   3. the package default 2000       (config.py:284)
+#   3. the package default 2000       (`config.py::DEFAULTS`)
 #
 # THE DEFAULT IS 2000, NOT 10000. The 10000 that makes reify fit lives in
 # ~/.code-index/config.jsonc — host state outside this repo. Resolving the cap
@@ -479,7 +480,7 @@ hijack_note() {
         meta_root="$(jc_sqlite3 "file:${db}?mode=ro" \
             "select value from meta where key='source_root'" 2>/dev/null)" || continue
         [ "$meta_root" = "$PROJECT_ROOT" ] || continue
-        printf ' NOTE: %s already indexes this exact source_root, i.e. identity resolution landed on %s instead. Almost always one of: (a) JCODEMUNCH_GIT_ROOT_IDENTITY=0 did not reach the indexer, or (b) that pre-existing index short-circuits git_root.py:174-178 ahead of the configured mode — delete it and re-run.' \
+        printf ' NOTE: %s already indexes this exact source_root, i.e. identity resolution landed on %s instead. Almost always one of: (a) JCODEMUNCH_GIT_ROOT_IDENTITY=0 did not reach the indexer, or (b) that pre-existing index short-circuits (jcodemunch-mcp@1.108.54 git_root.py::resolve_index_identity) ahead of the configured mode — delete it and re-run.' \
             "$db" "$(basename -- "${db%.db}" | sed 's/-/\//')"
         return 0
     done
@@ -511,9 +512,9 @@ check_index() {
 #
 # WHY THIS IS A POST-RUN DB CHECK AND NOT AN OUTPUT SCRAPE. At the pinned
 # 1.108.54 the walker truncates when `len(files) > max_files`
-# (index_folder.py:856-857), priority-sorts, and keeps EXACTLY max_files. The
+# (`jcodemunch-mcp@1.108.54 index_folder.py::discover_local_files`), priority-sorts, and keeps EXACTLY max_files. The
 # cap warning it raises is written into index_folder's RESULT DICT
-# (:2220-2230, result["warnings"] + files_skipped_cap) — and
+# (`index_folder.py::index_folder`, result["warnings"] + files_skipped_cap) — and
 # watcher.py::sync_folders, the `--once` path, prints only `msg` and
 # `duration`, never result["warnings"]. So the truncation is COMPLETELY SILENT
 # on this code path: there is no line on stdout or stderr for a scrape to find.
@@ -566,7 +567,7 @@ headroom_note() {
 # ── The indexer command ──────────────────────────────────────────────────────
 #
 # The BARE one-shot form and nothing more. All three flags re-verified on the
-# `watch` subparser at the pinned 1.108.54 (server.py:6326-6369):
+# `watch` subparser at the pinned 1.108.54 (`jcodemunch-mcp@1.108.54 server.py::main`, the `watch_parser` block):
 #
 #     env JCODEMUNCH_GIT_ROOT_IDENTITY=0 uvx --python <JC_PYTHON> --from <JC_PIN> \
 #         jcodemunch-mcp watch <root> --once --no-ai-summaries
@@ -579,7 +580,7 @@ headroom_note() {
 #
 # NOTHING is ever appended to this array — see the `--paths-from` ban in the
 # header (PRD §4.4). In particular the `index` subcommand is never used: it is
-# the only subparser that accepts --paths-from at all (server.py:6505).
+# the only subparser that accepts --paths-from at all (`server.py::main`).
 #
 # THE PIN AND THE INTERPRETER COME FROM THE LIB. `scripts/lib_jcodemunch_pin.sh`,
 # sourced at the top of this file, defines JC_PIN and JC_PYTHON — there and
@@ -591,7 +592,7 @@ headroom_note() {
 # ── THE IDENTITY LEVER IS PART OF THE INVOCATION (esc-6107-6/-7) ─────────────
 #
 # `local/<basename>-<sha1>` is NOT what jcodemunch resolves by default. At the
-# pinned 1.108.54 `config.py:384` ships `"git_root_identity": True`, so
+# pinned 1.108.54 `config.py::DEFAULTS` ships `"git_root_identity": True`, so
 # `git_root.py::_configured_identity_mode` answers "git" and
 # `resolve_index_identity(mode="config")` takes the git branch for ANY checkout
 # with a `.git` and a parseable `origin`. /home/leo/src/reify has
@@ -606,8 +607,9 @@ headroom_note() {
 # WHY PER-PATH IS WORTH FORCING (PRD §4.2, both legs re-measured):
 #   1. Incremental survives. Under a git identity the collision resolver sets
 #      `_merge_with_existing` whenever the stored `git_root == source_root`
-#      (index_folder.py:1616) — true for a root-level index — and the
-#      incremental branch is gated on `_merge_with_existing is None` (:1745).
+#      (`jcodemunch-mcp@1.108.54 index_folder.py::index_folder`, the collision branch) — true for a
+#      root-level index — and the incremental branch is gated on
+#      `_merge_with_existing is None`.
 #      Every run would be a full ~110 s reindex, and the "second run reports 0
 #      changed" signal would be UNREACHABLE, not merely unmeasured. Under the
 #      local branch `git_root` is "" and that guard never arms.
@@ -625,7 +627,7 @@ headroom_note() {
 # worth forcing for the INDEXER, which is not the lib's business.
 #
 # NOT SUFFICIENT ON ITS OWN: `resolve_index_identity` returns an ALREADY-EXISTING
-# git-identity index (git_root.py:174-178) BEFORE it ever consults the configured
+# git-identity index (`jcodemunch-mcp@1.108.54 git_root.py::resolve_index_identity`) BEFORE it ever consults the configured
 # mode, so a stray `leodearden/reify` index in the store overrides this var. That
 # is what `E_JC_INDEX_MISSING`'s hijack diagnostic exists to name.
 #
@@ -696,8 +698,8 @@ require_indexer() {
 # and `${PIPESTATUS[0]}` reads the INDEXER's status, not `tee`'s.
 #
 # THE ONLY UPSTREAM MARKER THIS PATH MAY BE READ FOR is the literal
-# "No changes detected" (index_folder.py:1303/:1372/:1755). The
-# `<n> new / <n> deleted` style summary line at watcher.py:305 belongs to the
+# "No changes detected" (`jcodemunch-mcp@1.108.54 index_folder.py::index_folder`). The
+# `<n> new / <n> deleted` style summary line in `watcher.py::_watch_single` belongs to the
 # CONTINUOUS watch loop's re-index callback and is NEVER printed by the one-shot
 # path, so nothing here may key on it — see the changed-file token below.
 JC_CHANGED="n/a"
@@ -733,6 +735,6 @@ check_truncation
 # The script's OWN line, in a format this script owns. Deliberately NOT a
 # re-emission of an upstream token: `watch --once` runs watcher.py::sync_folders,
 # which emits NEITHER spelling of the `<n> new / <n> deleted` summary line (it
-# belongs to the CONTINUOUS watch loop's re-index callback, watcher.py:305), so
+# belongs to the CONTINUOUS watch loop's re-index callback, `watcher.py::_watch_single`), so
 # binding a consumer to it would bind it to a string this path never prints.
 say "INDEX-OK  repo=$REPO_ID  db=$DB_PATH  $symbol_count sym  indexed=$indexed_files cap=$FILE_CAP  jc-changed-files=$JC_CHANGED"
