@@ -176,10 +176,6 @@ impl Sigma<'_> {
 /// Bind `args` to a constructor's positions (D3): check the count with
 /// [`check_type_arity`], then fill each missing trailing position from its default,
 /// with the earlier bound positions substituted into it.
-///
-/// A default that is a whole `StructureRef(<earlier parameter>)` is read as that
-/// parameter's bound argument: `convert_type_params` lowers a sibling name in a
-/// default to that shape until #5994.
 pub(crate) fn bind_type_args<'a>(
     arity: TypeArity<'a>,
     args: Vec<Type>,
@@ -200,7 +196,6 @@ pub(crate) fn bind_type_args<'a>(
             // panics in every profile: padding with `Type::Error` would lose the
             // arity diagnostic silently in a release build.
             let filled = match &param.default {
-                Some(Type::StructureRef(name)) if bound.contains_key(name) => bound[name].clone(),
                 Some(default) => substitute_type_params(default, &bound),
                 None => unreachable!(
                     "check_type_arity admitted a missing position '{}' with no default",

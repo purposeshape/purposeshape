@@ -34,4 +34,7 @@ mod type_alias_compile_tests;
 mod type_error_propagation_tests;
 mod type_expr_kind_dispatch_tests;
 mod type_hygiene_integration_gate;
+mod type_param_default_resolution_tests;
+mod type_param_default_unknown_name_tests;
+mod type_param_lookup;
 mod uniform_member_path_tests;

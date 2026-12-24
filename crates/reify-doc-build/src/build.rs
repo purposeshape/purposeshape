@@ -696,7 +696,7 @@ fn type_to_string(ty: &Type) -> String {
 /// the formatters.
 ///
 /// `TraitBound.trait_ref.type_args` is intentionally NOT rendered: the only
-/// production construction site, `convert_type_params` in
+/// production construction site, `trait_bounds_of` in
 /// `crates/reify-compiler/src/type_resolution.rs`, always builds it as
 /// `vec![]`, so a `<…>` arm here would be dead code.
 fn render_type_params(params: &[reify_ir::TypeParam]) -> Vec<String> {

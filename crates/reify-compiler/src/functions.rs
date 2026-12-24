@@ -14,7 +14,8 @@ use crate::module_dir::ModuleDir;
 use crate::scope::CompilationScope;
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
-    ResolutionCtx, convert_type_params, resolve_type_expr, resolve_type_with_aliases,
+    ResolutionCtx, is_dimension_kinded, lower_type_params, resolve_type_expr,
+    resolve_type_with_aliases,
 };
 use crate::types::{CompiledField, CompiledFieldSource, TopologyTemplate};
 use crate::units::UnitRegistry;
@@ -153,10 +154,20 @@ pub(crate) fn resolve_fn_signature(
     let dim_param_names: HashSet<String> = fn_def
         .type_params
         .iter()
-        .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
+        .filter(|tp| is_dimension_kinded(tp))
         .map(|tp| tp.name.clone())
         .collect();
-    let sig_ctx = rctx.with_type_params(&type_param_names, &dim_param_names);
+    // The enum names the module may spell are the enum fallback for this fn's
+    // whole signature (task 2998): its params, so an enum may appear as an inner
+    // type arg of a parameterized builtin (e.g. `Option<Color>`), mirroring
+    // entity.rs's struct-param resolution; its return type (the result-fallback
+    // Layer-B substrate); and its type-parameter defaults, as the
+    // type_param_defaults phase resolves them (#5994). Default expressions and
+    // the body are compiled under the received context, which this leaves
+    // unchanged.
+    let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+    let module_ctx = rctx.with_enum_fallback(&enum_fallback);
+    let sig_ctx = module_ctx.with_type_params(&type_param_names, &dim_param_names);
     // Resolve parameter types.
     //
     // `param_type_resolved[i]` is `true` when the i-th param's declared type resolved
@@ -167,16 +178,6 @@ pub(crate) fn resolve_fn_signature(
     let mut params: Vec<(String, Type)> = Vec::new();
     let mut param_type_resolved: Vec<bool> = Vec::new();
     {
-        // The enum names the module may spell are the enum fallback for type
-        // resolution of this fn's params (mirrors entity.rs's struct-param
-        // resolution, task 2998), so an enum may appear as an inner type arg
-        // of a parameterized builtin in a param type (e.g. `Option<Color>`).
-        // Scoped to this block: default expressions are compiled under the
-        // received context, so that path is byte-for-byte unchanged. The
-        // return-type resolution below derives its own (result-fallback
-        // Layer-B substrate, return-position sibling of this one).
-        let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
-        let sig_ctx = sig_ctx.with_enum_fallback(&enum_fallback);
         for p in &fn_def.params {
             // An enum, bare or applied (`Result<T, E>` → Type::Applied with T/E
             // as Type::TypeParam, task #4230), resolves in the shared resolver
@@ -202,15 +203,6 @@ pub(crate) fn resolve_fn_signature(
 
     // Resolve return type
     let return_type = {
-        // The enum names the module may spell are the enum fallback for type
-        // resolution of this fn's return type (return-position sibling of the
-        // param-position fallback above), so an enum may appear as an inner
-        // type arg of a parameterized builtin in the return type (e.g.
-        // `Option<Color>`). Scoped to this block: the function body is
-        // compiled under the received context, so body compilation is
-        // byte-for-byte unchanged.
-        let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
-        let sig_ctx = sig_ctx.with_enum_fallback(&enum_fallback);
         match &fn_def.return_type {
             Some(te) => {
                 // As for the params above, an enum resolves in the shared
@@ -251,7 +243,8 @@ pub(crate) fn resolve_fn_signature(
         params,
         param_type_resolved,
         return_type,
-        type_params: convert_type_params(&fn_def.type_params, rctx),
+        // Reported once, by the type_param_defaults phase.
+        type_params: lower_type_params(&fn_def.type_params, &module_ctx, &mut Vec::new()),
         annotations,
         optimized_target,
     }
@@ -716,6 +709,10 @@ pub(crate) struct AssocFnConformer<'a> {
 /// required, body = None member never reaches this path: the resolver compiles
 /// the structure override or the default body, both of which carry a body).
 /// Added by task 3939 δ; bare-member desugar added by task 3941 ζ.
+///
+/// The caller's `rctx` carries the enum fallback of `enum_defs`, so the fn's
+/// type-parameter defaults resolve under it, as the type_param_defaults phase
+/// resolves them.
 pub(crate) fn compile_assoc_function(
     fn_def: &reify_ast::FnDef,
     conformer: AssocFnConformer<'_>,
@@ -741,11 +738,13 @@ pub(crate) fn compile_assoc_function(
     let dim_param_names: HashSet<String> = fn_def
         .type_params
         .iter()
-        .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
+        .filter(|tp| is_dimension_kinded(tp))
         .map(|tp| tp.name.clone())
         .collect();
     let sig_ctx = rctx.with_type_params(&type_param_names, &dim_param_names);
     let receiver_type = Type::StructureRef(conformer_name.to_string());
+    // A malformed default is reported once, by the type_param_defaults phase.
+    let type_params = lower_type_params(&fn_def.type_params, rctx, &mut Vec::new());
 
     // Resolve parameter types. The leading `is_self` receiver maps to the
     // conformer StructureRef rather than resolving the sentinel `self` type;
@@ -905,7 +904,7 @@ pub(crate) fn compile_assoc_function(
         content_hash,
         annotations,
         optimized_target: opt_target,
-        type_params: convert_type_params(&fn_def.type_params, rctx),
+        type_params,
     };
     reconcile_fn_return(fn_def, FnOwner::Conformer, &compiled, diagnostics);
     Some(compiled)

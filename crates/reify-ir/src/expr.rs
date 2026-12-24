@@ -453,7 +453,7 @@ pub struct CompiledFunction {
     /// `fn f<D, C>(x: C) -> Field<D, C>`).
     ///
     /// Populated by `compile_function` in `reify-compiler/src/functions.rs` via
-    /// `convert_type_params` (same lowering aliases and traits use).  Empty for
+    /// `lower_type_params` (same lowering structures and traits use).  Empty for
     /// non-generic functions.  Added by task 4230 (generic-user-fns α).
     pub type_params: Vec<crate::TypeParam>,
 }

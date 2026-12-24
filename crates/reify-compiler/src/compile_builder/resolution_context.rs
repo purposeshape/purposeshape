@@ -53,8 +53,8 @@ pub(crate) fn resolution_context<'a>(
     // both set inputs are final, so it also covers `resolve_enum_variant_payloads`:
     // outside it a payload field typed by a shadowed name lowers to
     // `Type::StructureRef(N)` (#6394; PRD docs/prds/v0_6/enum-shadow-coherence.md §2 R4,
-    // §3 D1). It also covers the enum type-parameter heads, which `collect_decl_refs`
-    // seeded without it and `relower_enum_type_params` lowers again with it (#6399).
+    // §3 D1). The enum type-parameter heads `collect_decl_refs` seeded without it
+    // are lowered again by `phase_type_param_defaults` below.
     // It also holds the module's generic enums, which a type-parameter
     // default does not lower to the shadowing enum (#6399; see
     // `type_resolution::EnumShadow`). Both sets derive from
@@ -63,7 +63,6 @@ pub(crate) fn resolution_context<'a>(
     // to #5920.
     compile_ctx.enum_shadow =
         crate::compile_builder::enums_phase::enum_shadow(&compile_ctx, prelude_refs);
-    crate::compile_builder::enums_phase::relower_enum_type_params(&mut compile_ctx, parsed);
 
     crate::compile_builder::units_phase::phase_units(
         &mut compile_ctx,
@@ -103,6 +102,14 @@ pub(crate) fn resolution_context<'a>(
         &mut compile_ctx,
         prelude_refs,
         &decl_refs,
+    );
+
+    // Every written type-parameter default, through the full resolver, once the
+    // aliases, constructors and trait names above all exist (#5994).
+    crate::compile_builder::type_param_defaults_phase::phase_type_param_defaults(
+        &mut compile_ctx,
+        parsed,
+        prelude_refs,
     );
 
     ResolutionContext {
