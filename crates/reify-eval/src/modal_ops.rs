@@ -4906,6 +4906,82 @@ mod tests {
         );
     }
 
+    /// BT12 (ζ #8252): a point support changes the grid the solve meshes
+    /// ((1, 1, 6) → (1, 3, 6) on 20 × 50 × 100 mm), so toggling one on the
+    /// same dims, material and order must MISS the cached assembly, in both
+    /// directions, and give exactly its own cold solve.
+    #[test]
+    fn run_modal_analysis_cache_key_discriminates_the_grid_a_point_support_selects() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let handle = CancellationHandle::new();
+        let dims = [0.02, 0.05, 0.1];
+        let face_only = modal_point_scene(dims, vec![fixed_support("x_min")], None);
+        let with_point = modal_point_scene(
+            dims,
+            vec![
+                fixed_support("x_min"),
+                point_support([0.01, 0.025, 0.05], 0.0),
+            ],
+            None,
+        );
+        let donated = |run: &ModalTrampolineRun| {
+            let ComputeOutcome::Completed { new_warm_state, .. } = &run.outcome else {
+                panic!("the prior call must Complete, got {:?}", run.outcome);
+            };
+            new_warm_state
+                .as_ref()
+                .expect("a Completed modal solve donates its cache")
+                .downcast_ref::<ModalAnalysisCache>()
+                .expect("the donated state is a ModalAnalysisCache")
+                .clone()
+                .into_opaque_state()
+                .0
+        };
+        let frequencies = |run: &ModalTrampolineRun| -> Vec<f64> {
+            let ComputeOutcome::Completed { result, .. } = &run.outcome else {
+                panic!("the modal solve must Complete, got {:?}", run.outcome);
+            };
+            let Value::StructureInstance(data) = result else {
+                panic!("expected a ModalResult, got {result:?}");
+            };
+            let Some(Value::List(modes)) = data.fields.get("modes") else {
+                panic!("ModalResult.modes must be a List: {data:?}");
+            };
+            modes
+                .iter()
+                .map(|mode| match mode {
+                    Value::StructureInstance(m) => match m.fields.get("frequency") {
+                        Some(Value::Scalar { si_value, .. }) => *si_value,
+                        other => panic!("Mode.frequency must be a Scalar, got {other:?}"),
+                    },
+                    other => panic!("a mode must be a Mode StructureInstance, got {other:?}"),
+                })
+                .collect()
+        };
+
+        for (label, prior_inputs, inputs) in [
+            ("face-only prior, point call", &face_only, &with_point),
+            ("point prior, face-only call", &with_point, &face_only),
+        ] {
+            let prior = donated(&run_modal_analysis(prior_inputs, None, &handle));
+            let warm = run_modal_analysis(inputs, Some(&prior), &handle);
+            assert!(
+                !warm.reused_assembly,
+                "{label}: a different grid must re-assemble"
+            );
+            let cold = run_modal_analysis(inputs, None, &handle);
+            let (warm, cold) = (frequencies(&warm), frequencies(&cold));
+            assert_eq!(warm.len(), cold.len(), "{label}");
+            assert!(!cold.is_empty(), "{label}: the solve returns modes");
+            for (f_warm, f_cold) in warm.iter().zip(&cold) {
+                assert!(
+                    (f_warm - f_cold).abs() <= 1e-12 * f_cold.abs(),
+                    "{label}: warm {f_warm} Hz must equal cold {f_cold} Hz"
+                );
+            }
+        }
+    }
+
     /// Cooperative cancellation in
     /// `run_modal_analysis`.
     ///

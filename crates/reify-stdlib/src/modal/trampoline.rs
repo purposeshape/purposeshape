@@ -191,32 +191,47 @@ mod tests {
     const RHO: f64 = 7850.0;
     const P1: u8 = 0;
     const P2: u8 = 1;
+    /// The legacy synthetic grid of the baseline beam (no coordinate kind).
+    const GRID: [usize; 3] = [1, 1, 6];
 
-    fn baseline() -> ModalCacheKey {
-        ModalCacheKey::new(L, W, H, E, NU, RHO, P1)
+    fn baseline(grid: [usize; 3]) -> ModalCacheKey {
+        ModalCacheKey::new(L, W, H, E, NU, RHO, P1, grid)
     }
 
-    /// (a) Two keys built from identical (geometry, material, element_order)
-    /// match — the cache-HIT condition.
+    /// (a) Two keys built from identical (geometry, material, element_order,
+    /// grid) match — the cache-HIT condition.
     #[test]
     fn matches_identical_inputs() {
-        assert!(baseline().matches(&baseline()));
+        assert!(baseline(GRID).matches(&baseline(GRID)));
+        let resolved = [1, 3, 6];
+        assert!(baseline(resolved).matches(&baseline(resolved)));
+    }
+
+    /// (a′) Identical geometry, material and order but a different grid (a
+    /// point support selects the C8 grid, ζ #8252) must NOT match, either way:
+    /// the assembled `(K, M)` and its node count follow the grid.
+    #[test]
+    fn differs_on_grid() {
+        let legacy = baseline(GRID);
+        let resolved = baseline([1, 3, 6]);
+        assert!(!legacy.matches(&resolved));
+        assert!(!resolved.matches(&legacy));
     }
 
     /// (b) A different `length` (geometry change → different K/M) must NOT match.
     #[test]
     fn differs_on_length() {
-        let other = ModalCacheKey::new(L + 1e-6, W, H, E, NU, RHO, P1);
-        assert!(!baseline().matches(&other));
+        let other = ModalCacheKey::new(L + 1e-6, W, H, E, NU, RHO, P1, GRID);
+        assert!(!baseline(GRID).matches(&other));
         // matches() is symmetric (per-field bit equality).
-        assert!(!other.matches(&baseline()));
+        assert!(!other.matches(&baseline(GRID)));
     }
 
     /// (c) A different `density` (changes the consistent mass M) must NOT match.
     #[test]
     fn differs_on_density() {
-        let other = ModalCacheKey::new(L, W, H, E, NU, RHO * 1.001, P1);
-        assert!(!baseline().matches(&other));
+        let other = ModalCacheKey::new(L, W, H, E, NU, RHO * 1.001, P1, GRID);
+        assert!(!baseline(GRID).matches(&other));
     }
 
     /// (d) Same geometry+material but DIFFERENT element_order (P1 vs P2) must NOT
@@ -224,8 +239,8 @@ mod tests {
     /// P1-assembled cache must never be served for a P2 request.
     #[test]
     fn differs_on_element_order() {
-        let p1 = ModalCacheKey::new(L, W, H, E, NU, RHO, P1);
-        let p2 = ModalCacheKey::new(L, W, H, E, NU, RHO, P2);
+        let p1 = ModalCacheKey::new(L, W, H, E, NU, RHO, P1, GRID);
+        let p2 = ModalCacheKey::new(L, W, H, E, NU, RHO, P2, GRID);
         assert!(!p1.matches(&p2));
         assert!(!p2.matches(&p1));
     }
@@ -237,13 +252,13 @@ mod tests {
     #[test]
     fn uses_bit_equality_not_partial_eq() {
         // Identical NaN bits in the same field → match (an `==`-based key fails).
-        let nan_a = ModalCacheKey::new(L, W, H, E, NU, f64::NAN, P1);
-        let nan_b = ModalCacheKey::new(L, W, H, E, NU, f64::NAN, P1);
+        let nan_a = ModalCacheKey::new(L, W, H, E, NU, f64::NAN, P1, GRID);
+        let nan_b = ModalCacheKey::new(L, W, H, E, NU, f64::NAN, P1, GRID);
         assert!(nan_a.matches(&nan_b), "identical NaN bits must match");
 
         // -0.0 vs +0.0 length → equal under `==`, distinct bits → must NOT match.
-        let neg_zero = ModalCacheKey::new(-0.0, W, H, E, NU, RHO, P1);
-        let pos_zero = ModalCacheKey::new(0.0, W, H, E, NU, RHO, P1);
+        let neg_zero = ModalCacheKey::new(-0.0, W, H, E, NU, RHO, P1, GRID);
+        let pos_zero = ModalCacheKey::new(0.0, W, H, E, NU, RHO, P1, GRID);
         assert!(!neg_zero.matches(&pos_zero), "-0.0 and +0.0 differ by bits");
     }
 
