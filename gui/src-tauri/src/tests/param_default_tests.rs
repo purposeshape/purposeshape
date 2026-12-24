@@ -19,7 +19,21 @@ const SYNTHETIC: &str = "structure def Part {
     param bare : Length
 }
 occurrence def Machining { param feed_rate : Real = 100 }
+trait Sealed { param color : Int = 3 }
+purpose robust(subject : Structure) {
+    let margin = 2
+    structure def Inner { param depth : Length = 7mm }
+}
 ";
+
+/// Member-bearing declarations [`entity_members`] must NOT reach, each holding
+/// a param with a literal default that would read `Some` if it did: a trait,
+/// a purpose (by its own name), and a structure nested in that purpose.
+const UNREACHED_ENTITIES: [(&str, &str); 3] = [
+    ("Sealed", "Sealed.color"),
+    ("robust", "robust.margin"),
+    ("Inner", "Inner.depth"),
+];
 
 /// Default shapes the write-back refuses or admits; this file's own copy of
 /// engine_tests.rs's writeback_rejection_source shapes.
@@ -130,6 +144,18 @@ fn entity_members_covers_structures_and_occurrences_only() {
         Some(1)
     );
     assert!(entity_members(&parsed, "Nosuch").is_none());
+
+    // The exclusion is exercised, not just documented: a trait, a purpose and
+    // a structure nested in a purpose are declared above, each with a literal
+    // default, and none of them is reached.
+    for (entity, id) in UNREACHED_ENTITIES {
+        assert!(entity_members(&parsed, entity).is_none(), "{entity}");
+        assert_eq!(
+            param_default_literal(&parsed, SYNTHETIC, &cell(id)),
+            None,
+            "{id}"
+        );
+    }
 }
 
 // ─── (b) premise pins over the tracked fixtures ─────────────────────────────
