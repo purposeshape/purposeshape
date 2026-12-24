@@ -992,7 +992,12 @@ mod tests {
     fn elasticity_failure_variants_construct_and_pattern_match_exhaustively() {
         let invalid = ElasticityFailure::InvalidNodeIndex(5);
         let unsupported = ElasticityFailure::UnsupportedElementOrder(ElementOrderTag::P2);
-        let not_converged = ElasticityFailure::SolverNotConverged { iterations: 1000 };
+        let not_converged = ElasticityFailure::SolverNotConverged(CgCapExhausted {
+            iterations: 1000,
+            max_iter: 1000,
+            relative_residual: 2.5e-4,
+            tolerance: 1e-8,
+        });
         let invalid_tet = ElasticityFailure::InvalidTetIndex(7);
         let no_elements = ElasticityFailure::NoElementsForPrescribedDisplacements;
         let malformed = ElasticityFailure::MalformedTetIndices { len: 12 };
@@ -1012,8 +1017,11 @@ mod tests {
                 ElasticityFailure::UnsupportedElementOrder(order) => {
                     assert_eq!(*order, ElementOrderTag::P2);
                 }
-                ElasticityFailure::SolverNotConverged { iterations } => {
-                    assert_eq!(*iterations, 1000);
+                ElasticityFailure::SolverNotConverged(cap) => {
+                    assert_eq!(cap.iterations, 1000);
+                    assert_eq!(cap.max_iter, 1000);
+                    assert_eq!(cap.relative_residual, 2.5e-4);
+                    assert_eq!(cap.tolerance, 1e-8);
                 }
                 ElasticityFailure::InvalidTetIndex(idx) => {
                     assert_eq!(*idx, 7);
@@ -1118,9 +1126,9 @@ mod tests {
     /// single CG iteration cannot drive the relative residual below 1e-20 for
     /// this 3-DOF post-Dirichlet system — guaranteed cap-out.
     ///
-    /// Asserts `Err(ElasticityFailure::SolverNotConverged { iterations: 1 })`,
-    /// exercising the variant-construction path at elasticity.rs:221-223 with
-    /// a realistic (non-trivial) FEA system.
+    /// Asserts `Err(ElasticityFailure::SolverNotConverged(cap))` carrying the
+    /// full cap verdict (task 12420): the iterations, the cap, and a residual
+    /// above the tolerance, on a realistic (non-trivial) FEA system.
     #[test]
     fn elasticity_morph_with_cg_opts_drives_cg_to_capout_returns_solver_not_converged() {
         let mesh = VolumeMesh {
@@ -1161,13 +1169,16 @@ mod tests {
             },
         );
         match result {
-            Err(ElasticityFailure::SolverNotConverged { iterations }) => {
-                assert_eq!(
-                    iterations, 1,
-                    "expected iterations == 1 (max_iter), got {iterations}"
+            Err(ElasticityFailure::SolverNotConverged(cap)) => {
+                assert_eq!(cap.iterations, 1, "a capped run used the whole cap: {cap:?}");
+                assert_eq!(cap.max_iter, 1, "the cap is the caller's max_iter: {cap:?}");
+                assert_eq!(cap.tolerance, 1e-20, "the tolerance is the caller's: {cap:?}");
+                assert!(
+                    cap.relative_residual > cap.tolerance,
+                    "a capped run's residual is above its tolerance: {cap:?}",
                 );
             }
-            other => panic!("expected Err(SolverNotConverged {{ iterations: 1 }}), got: {other:?}"),
+            other => panic!("expected Err(SolverNotConverged(cap)) at a cap of 1, got: {other:?}"),
         }
     }
 

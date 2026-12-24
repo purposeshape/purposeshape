@@ -557,7 +557,8 @@ mod tests {
     // signature drifts, or a variant is renamed.
     const _: fn() = || {
         use crate::{
-            CgSolverOptions, ElasticityFailure, elasticity_morph, elasticity_morph_with_cg_opts,
+            CgCapExhausted, CgSolverOptions, ElasticityFailure, elasticity_morph,
+            elasticity_morph_with_cg_opts,
         };
         #[allow(clippy::type_complexity)]
         // pinning the full public signature is the point of the fence
@@ -582,7 +583,12 @@ mod tests {
         let _: ElasticityFailure = ElasticityFailure::InvalidNodeIndex(0u32);
         let _: ElasticityFailure =
             ElasticityFailure::UnsupportedElementOrder(reify_ir::ElementOrderTag::P2);
-        let _: ElasticityFailure = ElasticityFailure::SolverNotConverged { iterations: 0 };
+        let _: ElasticityFailure = ElasticityFailure::SolverNotConverged(CgCapExhausted {
+            iterations: 0,
+            max_iter: 0,
+            relative_residual: 0.0,
+            tolerance: 0.0,
+        });
         let _: ElasticityFailure = ElasticityFailure::InvalidTetIndex(0u32);
         let _: ElasticityFailure = ElasticityFailure::NoElementsForPrescribedDisplacements;
         let _: ElasticityFailure = ElasticityFailure::MalformedTetIndices { len: 0 };
