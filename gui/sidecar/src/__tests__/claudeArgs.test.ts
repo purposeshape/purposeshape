@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildClaudeArgs } from '../claudeArgs.js';
-import { allowedTools } from '../tool-surface.js';
+import { BUILTIN_TOOLS, allowedTools } from '../tool-surface.js';
 
 const MCP_CONFIG_PATH = '/tmp/x/mcp-config.json';
 const MINIMAL = { model: 'm', systemPrompt: 'p' };
@@ -24,6 +24,7 @@ describe('buildClaudeArgs', () => {
       '--mcp-config', MCP_CONFIG_PATH,
       '--strict-mcp-config',
       '--permission-mode', 'bypassPermissions',
+      '--tools', 'Read Edit Write Bash Glob Grep',
       '--allowed-tools', 'Read Edit Write Bash Glob Grep',
     ]);
   });
@@ -58,6 +59,17 @@ describe('buildClaudeArgs', () => {
 
     const dark = buildClaudeArgs(MINIMAL, null, MCP_CONFIG_PATH);
     expect(valueAfter(dark, '--allowed-tools')).toBe(allowedTools(undefined));
+  });
+
+  it('makes only the built-in tools available, whether or not reify-debug is live', () => {
+    const url = 'http://127.0.0.1:4500/mcp';
+    for (const reifyDebugMcpUrl of [url, undefined]) {
+      const args = buildClaudeArgs({ ...MINIMAL, reifyDebugMcpUrl }, null, MCP_CONFIG_PATH);
+      expect(args).toContain('--tools');
+      expect(valueAfter(args, '--tools')).toBe(BUILTIN_TOOLS);
+      expect(valueAfter(args, '--tools')).not.toContain('mcp__');
+      expect(valueAfter(args, '--allowed-tools')).toBe(allowedTools(reifyDebugMcpUrl));
+    }
   });
 
   it('never skips permissions wholesale', () => {

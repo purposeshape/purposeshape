@@ -145,16 +145,10 @@ pub(crate) fn parse_single_file_arg(args: &[String], cmd: &str, usage: &str) -> 
     let mut file_path: Option<String> = None;
     for arg in args {
         match arg.as_str() {
-            flag if flag.starts_with("--") => {
-                eprintln!("Error: unknown flag for `{}`: {}", cmd, flag);
-                eprintln!("{}", usage);
-                return Err(ExitCode::FAILURE);
-            }
+            flag if flag.starts_with("--") => return Err(unknown_flag(cmd, flag, usage)),
             path => {
                 if file_path.is_some() {
-                    eprintln!("Error: unexpected extra positional argument: {}", path);
-                    eprintln!("{}", usage);
-                    return Err(ExitCode::FAILURE);
+                    return Err(extra_positional(path, usage));
                 }
                 file_path = Some(path.to_string());
             }
@@ -167,6 +161,28 @@ pub(crate) fn parse_single_file_arg(args: &[String], cmd: &str, usage: &str) -> 
             Err(ExitCode::FAILURE)
         }
     }
+}
+
+/// Report a flag `cmd` does not take: the `Error:` line, then `usage`.
+pub(crate) fn unknown_flag(cmd: &str, flag: &str, usage: &str) -> ExitCode {
+    eprintln!("Error: unknown flag for `{cmd}`: {flag}");
+    eprintln!("{usage}");
+    ExitCode::FAILURE
+}
+
+/// Report a positional beyond the one file a command takes: the `Error:` line,
+/// then `usage`.
+pub(crate) fn extra_positional(arg: &str, usage: &str) -> ExitCode {
+    eprintln!("Error: unexpected extra positional argument: {arg}");
+    eprintln!("{usage}");
+    ExitCode::FAILURE
+}
+
+/// Report a value flag given no value: the `Error:` line, then `usage`.
+pub(crate) fn missing_value(flag: &str, usage: &str) -> ExitCode {
+    eprintln!("Error: {flag} requires a value");
+    eprintln!("{usage}");
+    ExitCode::FAILURE
 }
 
 /// Report a `reify doc` usage error: the `Error:` line naming the guard, then

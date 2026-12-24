@@ -2,7 +2,10 @@
 
 use std::process::ExitCode;
 
-use crate::args::{PurposeActivation, parse_purpose_flag, split_cfg_args_or_usage};
+use crate::args::{
+    PurposeActivation, extra_positional, missing_value, parse_purpose_flag,
+    split_cfg_args_or_usage, unknown_flag,
+};
 use crate::check_verdict::{
     dedup_diagnostics, drop_falsified_constraint_diagnostics, has_error_diagnostic,
     merge_build_diagnostics, merge_post_build_verdicts, strip_diagnostics_reproduced_by,
@@ -43,7 +46,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     };
     let args = rest.as_slice();
     // Flag walk modeled on cmd_doc/cmd_gui: an unknown `--` flag is rejected, so a typo
-    // like `--purpouse` fails loud instead of being read as the file path.
+    // like `--purpouse` fails loud instead of being read as the file path, and a second
+    // positional is rejected rather than silently dropped.
     let mut purpose_values: Vec<String> = Vec::new();
     let mut strict = false;
     let mut verbose = false;
@@ -62,22 +66,23 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             }
             "--purpose" => {
                 if i + 1 >= args.len() {
-                    eprintln!("Error: --purpose requires a value");
-                    eprintln!("{}", CHECK_USAGE);
-                    return ExitCode::FAILURE;
+                    return missing_value("--purpose", CHECK_USAGE);
                 }
                 purpose_values.push(args[i + 1].clone());
                 i += 2;
             }
-            flag if flag.starts_with("--") => {
-                eprintln!("Error: unknown flag for `check`: {}", flag);
-                eprintln!("{}", CHECK_USAGE);
-                return ExitCode::FAILURE;
-            }
+            flag if flag.starts_with("--") => return unknown_flag("check", flag, CHECK_USAGE),
             _ => {
-                if file.is_none() {
-                    file = Some(a);
+                if let Some(first) = file {
+                    // `check` has no single-dash flag, but a lone `-`-prefixed token is
+                    // read as the file. Beside a second positional, name the
+                    // `-`-prefixed one as the unknown flag, not the other as extra.
+                    return match [first, a].into_iter().find(|t| t.starts_with('-')) {
+                        Some(flag) => unknown_flag("check", flag, CHECK_USAGE),
+                        None => extra_positional(a, CHECK_USAGE),
+                    };
                 }
+                file = Some(a);
                 i += 1;
             }
         }
