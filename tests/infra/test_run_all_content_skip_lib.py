@@ -107,9 +107,15 @@ class ContentSkipLib(unittest.TestCase):
 
     # ── The production-inert gate ────────────────────────────────────────
     def test_inert_without_both_keys_and_a_state_path(self):
+        # Each case misses exactly one of the gate's three conditions. The two
+        # key cases carry a resolving state path over a content-clean row for
+        # test_a.sh, the state test_content_clean_mapped_member_is_skipped
+        # skips it from, so the missing key is the only reason nothing skips.
+        self.write_state(f"__MERGES__ 0\ntest_a.sh {self.head()} {int(time.time())} 0\n")
+        state = {"REIFY_RUN_ALL_SKIP_STATE": str(self.state)}
         cases = {
-            "knob unset": ("merge", {}),
-            "role task": ("task", {"REIFY_RUN_ALL_CONTENT_SKIP": "1"}),
+            "knob unset": ("merge", state),
+            "role task": ("task", {"REIFY_RUN_ALL_CONTENT_SKIP": "1", **state}),
             "no state path": ("merge", {"REIFY_RUN_ALL_CONTENT_SKIP": "1"}),
         }
         for label, (role, env) in cases.items():
