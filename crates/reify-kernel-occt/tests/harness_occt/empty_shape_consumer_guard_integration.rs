@@ -520,8 +520,9 @@ fn execute_loft_of_real_profiles_still_succeeds() {
 // A design whose whole product geometry collapsed reaches export even when no
 // sweep was involved, and no format's writer can see the emptiness on its own:
 // `writer.Transfer` reports `IFSelect_RetDone` for an empty compound (measured,
-// OCCT 7.8; re-validated on 7.9.3 by #8269), so `export_step`'s Transfer-status check passes it; and STL and
-// 3MF are written from a tessellation, which deliberately accepts an empty
+// OCCT 7.8; re-validated on 7.9.3 by #8269), so `export_step`'s
+// Transfer-status check passes it; and STL and 3MF are written from a
+// tessellation, which deliberately accepts an empty
 // shape and yields an empty mesh. Without the empty-input guard each would
 // write a geometry-free file — a header-only STEP, an 84-byte zero-triangle
 // STL, a 3MF package with no triangles — and the CLI would exit 0 on a

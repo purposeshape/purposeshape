@@ -1,9 +1,9 @@
 //! Pins that the OCCT wrapper never constructs a boolean algorithm with its
 //! operands (task 7437).
 //!
-//! In OCCT 7.8.1 and 7.9.3 (re-validated by #8269) the operand-bearing constructors of `BRepAlgoAPI_Fuse`,
-//! `BRepAlgoAPI_Cut`, `BRepAlgoAPI_Common` and `BRepAlgoAPI_Section` already
-//! call `Build()`, and `BRepAlgoAPI_BooleanOperation::Build` starts with
+//! In OCCT 7.8.1 and 7.9.3 (re-validated by #8269) the operand-bearing
+//! constructors of `BRepAlgoAPI_Fuse`, `BRepAlgoAPI_Cut`, `BRepAlgoAPI_Common`
+//! and `BRepAlgoAPI_Section` already call `Build()`, and `BRepAlgoAPI_BooleanOperation::Build` starts with
 //! `NotDone(); Clear();`, so an explicit `Build()` after one discards the
 //! whole pass and runs it again. The sanctioned idiom is default construction,
 //! then `SetArguments`, `SetTools` and exactly one `Build()`, all through
