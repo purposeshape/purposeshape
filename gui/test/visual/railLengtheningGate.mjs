@@ -513,133 +513,6 @@ export function foldPinStatus(matched) {
   return PIN_ABSENT;
 }
 
-// ─── The write path's static precondition ────────────────────────────────────
-
-/**
- * A `.ri` entity header — `pub structure Foo {`, or `structure def Foo : Bar {`.
- * The `def` form is a definition-typed structure and still opens an entity body.
- */
-const ENTITY_OPEN = /^\s*(?:pub\s+)?structure\s+(?:def\s+)?([A-Za-z_]\w*)\b/;
-
-/**
- * A member declaration: the keyword, the name, an optional `: Type` annotation,
- * and the default literal when one follows.
- *
- * `[^=]*` on the annotation run means the FIRST `=` on the line always opens the
- * default group — including one buried inside a type argument. Measured:
- * `param p : Vec<N = 3>` reads as a param whose default literal is `3>`. That is
- * the false-PASS direction for the `hasDefaultLiteral` half of the precondition,
- * and it is accepted rather than narrowed because telling the two apart means
- * parsing type arguments, and no `.ri` type syntax carries an `=` today (the
- * generic annotations in the tree — `Option<Pressure>`, `Result<Length, String>`
- * — do not). The cells this module is asked about are annotated `: Length`.
- *
- * The trailing group captures the literal TEXT — `800mm`, not just "there was
- * one" — because B2 is a unit-PRESERVING assertion: `1.1m` and `1100mm` are the
- * same length and different literals, and only the second is what
- * `reify_set_parameter` was asked to write.
- */
-const MEMBER_DECL = /^\s*(param|let)\s+([A-Za-z_]\w*)\s*(?::[^=]*)?(?:=\s*(.*?))?\s*$/;
-
-/**
- * Index every top-level `param`/`let` in a `.ri` source, keyed `Entity.member`.
- *
- * A SCAN, NOT A PARSE — and the limits are the point rather than an oversight.
- * Comments are blanked before brace counting (a `{` in prose would otherwise
- * desynchronise the depth), but a brace inside a string literal is not seen; a
- * `.ri` source carrying one would mis-scope the members after it. Only depth-1
- * declarations count, so a `let` inside a `realize` block is not a member of the
- * entity — and an entity whose opening `{` sits on the line AFTER its header
- * loses every member, because the end-of-line `depth <= 0` reset clears the
- * entity before its body ever opens. The first declaration of a name wins.
- *
- * The failure mode is benign in both directions: a member the scan misses reads
- * as `absent`, and a mis-scoped one reads under the wrong entity — either way
- * the precondition check below FAILS rather than silently passing, which is the
- * direction a gate must err in.
- *
- * @param {unknown} source
- * @returns {Map<string, {declared: string, hasDefaultLiteral: boolean, defaultLiteral: string|undefined}>}
- */
-function scanDeclarations(source) {
-  /** @type {Map<string, {declared: string, hasDefaultLiteral: boolean, defaultLiteral: string|undefined}>} */
-  const declarations = new Map();
-  if (typeof source !== "string") return declarations;
-
-  const lines = source
-    .replace(/\/\*[\s\S]*?\*\//g, (span) => span.replace(/[^\n]/g, " "))
-    .split("\n")
-    .map((line) => line.replace(/\/\/.*$/, ""));
-
-  let entity = null;
-  let depth = 0;
-  for (const line of lines) {
-    if (entity === null) {
-      const open = ENTITY_OPEN.exec(line);
-      if (open !== null) {
-        entity = open[1];
-        depth = 0;
-      }
-    } else if (depth === 1) {
-      const decl = MEMBER_DECL.exec(line);
-      if (decl !== null) {
-        const key = `${entity}.${decl[2]}`;
-        if (!declarations.has(key)) {
-          declarations.set(key, {
-            declared: /** @type {string} */ (decl[1]),
-            hasDefaultLiteral: decl[3] !== undefined,
-            defaultLiteral: decl[3],
-          });
-        }
-      }
-    }
-    // Brace accounting comes AFTER the reads above, so the entity's own opening
-    // `{` leaves the NEXT line — the first member — at depth 1.
-    for (const ch of line) {
-      if (ch === "{") depth += 1;
-      else if (ch === "}") depth -= 1;
-    }
-    if (entity !== null && depth <= 0) entity = null;
-  }
-  return declarations;
-}
-
-/**
- * @typedef {object} EditableParamRecord
- * @property {unknown} cell   The requested cell id, echoed verbatim.
- * @property {'param'|'let'|'absent'} declared  How the source declares it.
- * @property {boolean} hasDefaultLiteral  Whether the declaration carries an `=`.
- */
-
-/**
- * How `source` declares each requested cell — the precondition
- * `reify_set_parameter` imposes, checked statically.
- *
- * That tool rewrites a parameter's DEFAULT LITERAL through alpha's
- * `resolve_param_default_span`, which returns None for a cell that is not a
- * `param` with a default, and the write is then refused. A cell is writable
- * exactly when `declared === 'param' && hasDefaultLiteral`; every other
- * combination names a different reason it is not, which is what makes this
- * usable for BOTH halves of the gate — the two cells that must be editable, and
- * the derived `let` that must stay a rejection subject.
- *
- * Returns one record per request, in the order asked, so a caller can zip the
- * result against its own list. Never throws for any argument.
- *
- * @param {unknown} source
- * @param {unknown} cellNames
- * @returns {EditableParamRecord[]}
- */
-export function findEditableParams(source, cellNames) {
-  if (!Array.isArray(cellNames)) return [];
-  const declarations = scanDeclarations(source);
-  return cellNames.map((cell) => {
-    const found = typeof cell === "string" ? declarations.get(cell) : undefined;
-    if (found === undefined) return { cell, declared: "absent", hasDefaultLiteral: false };
-    return { cell, declared: found.declared, hasDefaultLiteral: found.hasDefaultLiteral };
-  });
-}
-
 // ─── The remaining PRD §7 rows ───────────────────────────────────────────────
 //
 // B4 is not here, and its absence is deliberate rather than an omission. Its
@@ -679,22 +552,66 @@ function checkSourceOnDisk(source) {
 }
 
 /**
+ * Grade each expected cell's `cell_declaration` payload against its expected
+ * default literal. An in-band error is an `outage` (never tested); a missing or
+ * non-object payload is a `shape` record naming the cell.
+ *
+ * @param {unknown} container  `cell -> cell_declaration payload`.
+ * @param {Record<string, unknown> | null} expected
+ * @returns {RailGateFailure[]}
+ */
+function checkDeclaredLiterals(container, expected) {
+  /** @type {RailGateFailure[]} */
+  const failures = [];
+  const declarations = asObject(container);
+  if (declarations === null) {
+    return [shapeFailure("railLengtheningGate", "sourceCanonical.declarations", container, OBJECT)];
+  }
+  for (const [cell, want] of Object.entries(expected ?? {})) {
+    const payload = Object.prototype.hasOwnProperty.call(declarations, cell) ? declarations[cell] : undefined;
+    if (!isInBandError(payload) && asObject(payload) === null) {
+      failures.push(shapeFailure("cell_declaration", `declarations[${cell}]`, payload, OBJECT));
+      continue;
+    }
+    const decl = usablePayload(payload, "cell_declaration", failures);
+    if (decl === null) continue;
+    // One slot, three readings: the literal, else the kind that has none, else absent.
+    const reading =
+      typeof decl.default_literal === "string"
+        ? decl.default_literal
+        : typeof decl.kind === "string"
+          ? decl.kind
+          : PIN_ABSENT;
+    if (reading !== want) {
+      failures.push({
+        gate: "canonical",
+        tool: "cell_declaration",
+        field: `default_literal[${cell}]`,
+        observed: reading,
+        expected: want,
+      });
+    }
+  }
+  return failures;
+}
+
+/**
  * PRD §7 B2 — the AI edit is canonical ON DISK (INV-GUI-3).
  *
- * `reify_set_parameter` rewrites a param's DEFAULT LITERAL, so the assertion is
- * on the literal TEXT and is unit-preserving: `1.1m` is the same length as
- * `1100mm` and is not what the tool was asked to write. A cell that is not a
- * `param` with a default reports how it IS declared (`let`, `absent`), because
- * that names the reason the write could not have landed rather than merely
- * reporting a missing string.
+ * Each expected cell's default literal is the engine's `cell_declaration`
+ * reading, taken BEFORE `reify_save_file`; the save leaving the file
+ * byte-identical is what puts that buffer literal on disk. The comparison is on
+ * the literal TEXT, so it is unit-preserving: `1.1m` is not `1100mm`. A cell
+ * with no rewritable default reads as its `kind` (`Let`, `Auto`, `Param`), or
+ * `absent` when the engine has no such cell.
  *
  * The no-op half is asserted as source BYTE-IDENTITY either side of the save,
  * not by reading a flag: `reify_save_file`'s envelope is a bare
  * `{success: true}` (debug_protocol.rs `reify_save_file_envelope`) and carries no
  * "changed" field to read instead.
  *
- * @param {{source?: unknown, expected?: unknown, saveFile?: unknown,
- *          sourceAfterSave?: unknown}} observed
+ * @param {{source?: unknown, expected?: unknown, declarations?: unknown,
+ *          saveFile?: unknown, sourceAfterSave?: unknown}} observed
  * @returns {RailGateFailure[]}
  */
 export function checkSourceCanonical(observed) {
@@ -716,30 +633,9 @@ export function checkSourceCanonical(observed) {
     );
   }
 
-  // Compared only on a source that was read and holds text: every literal is
-  // absent from an empty file, and listing each would bury the one cause.
-  const declarations = scanDeclarations(src.source);
-  for (const [cell, want] of sourceFailures.length > 0 ? [] : Object.entries(expected ?? {})) {
-    const found = declarations.get(cell);
-    // One reading, three reasons it can differ: wrong literal, wrong keyword,
-    // or not there at all. Reporting them in the same slot keeps the record
-    // shape uniform while still naming which one happened.
-    const reading =
-      found === undefined
-        ? PIN_ABSENT
-        : found.declared !== "param" || found.defaultLiteral === undefined
-          ? found.declared
-          : found.defaultLiteral;
-    if (reading !== want) {
-      failures.push({
-        gate: "canonical",
-        tool: SUBJECT_SOURCE_ON_DISK,
-        field: `source[${cell}]`,
-        observed: reading,
-        expected: want,
-      });
-    }
-  }
+  // Compared only on a source that was read and holds text: a truncated or
+  // unread file is the one cause, and grading each literal too would bury it.
+  if (sourceFailures.length === 0) failures.push(...checkDeclaredLiterals(src.declarations, expected));
 
   const save = usablePayload(src.saveFile, "reify_save_file", failures);
   if (save !== null) {
@@ -1198,7 +1094,9 @@ export const PRD_ROW_OF_GATE = Object.freeze({
  * @property {unknown} toolDockPinStatus Folded status of {@link TOOL_DOCK_PIN}.
  * @property {unknown} [requires]           Names of {@link REQUIRABLE_ROWS} this run promises
  *                                          to exercise; a promised row with no reading fails.
- * @property {unknown} [sourceCanonical]    B2 reading — see {@link checkSourceCanonical}.
+ * @property {unknown} [sourceCanonical]    B2 reading: disk source, expected literals, the
+ *                                          `cell_declaration` payloads read before the save,
+ *                                          and the save — see {@link checkSourceCanonical}.
  * @property {unknown} [fieldCoverage]      B3 reading — see {@link checkFieldCoverage}.
  * @property {unknown} [idempotentReload]   B5 reading — see {@link checkIdempotentReload}.
  * @property {unknown} [rejectionAtomicity] B7 reading, or a list of them — see
