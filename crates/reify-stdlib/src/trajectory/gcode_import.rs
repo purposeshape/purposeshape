@@ -886,6 +886,47 @@ mod tests {
         assert_eq!(e, vec![vec![1.0, 2.0]]);
     }
 
+    // ── Positioning mode: G90/G91 select how X/Y/Z words resolve ──
+
+    /// Lower a Marlin source and return each segment's waypoint `x` values
+    /// (native mm), asserting a clean parse.
+    fn waypoint_x_per_segment(src: &str) -> Vec<Vec<f64>> {
+        let result = lower_gcode(src, GcodeImportDialect::Marlin);
+        assert!(result.parse_error.is_none(), "{:?}", result.parse_error);
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.waypoints.iter().map(|wp| wp.x).collect())
+            .collect()
+    }
+
+    /// Under `G91` each X/Y/Z word is a per-move delta added to the running
+    /// position. `G91` precedes every move, so its split emits no segment.
+    #[test]
+    fn g91_relative_xyz_words_accumulate_into_absolute_waypoints() {
+        let x = waypoint_x_per_segment("G91\nG1 X5\nG1 X5");
+        assert_eq!(x, vec![vec![5.0, 10.0]]);
+    }
+
+    /// `G90` switches back to absolute X/Y/Z words, taken verbatim; both mode
+    /// codes split the motion run like every non-motion command.
+    #[test]
+    fn g90_restores_absolute_xyz_after_g91() {
+        let x = waypoint_x_per_segment("G91\nG1 X5\nG90\nG1 X2");
+        assert_eq!(x, vec![vec![5.0], vec![2.0]]);
+    }
+
+    /// `G91` selects XYZ only: an `E` word still follows the extrusion mode
+    /// (absolute by default), not the positioning mode.
+    #[test]
+    fn g91_leaves_e_words_to_the_extrusion_mode() {
+        let src = "G91\nG1 X1 E2\nG1 X1 E3";
+        assert_eq!(waypoint_x_per_segment(src), vec![vec![1.0, 2.0]]);
+        assert_eq!(waypoint_e_per_segment(src), vec![vec![2.0, 3.0]]);
+        let relative_e = "G91\nM83\nG1 X1 E2\nG1 X1 E3";
+        assert_eq!(waypoint_e_per_segment(relative_e), vec![vec![2.0, 5.0]]);
+    }
+
     // ── Unit-regime contract: the DSL-visible payload is SI and dimensioned ──
 
     /// Build a `MarlinDialect` dialect value as the eval path receives it: a
