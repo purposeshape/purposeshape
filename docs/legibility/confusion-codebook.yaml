@@ -4668,6 +4668,13 @@ entries:
     manifested_phase: ops
     note: Two watcher-rearm.sh runs hit their bounded-wait ceiling and returned exit 124, which the tooling reports as a declared outcome but the agent still sees as a Bash error.
     evidence_quote: 'Bash({"command": "date -u +%FT%TZ; cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600", "timeout": 3660000}) -> [exit 124] [watcher-rearm-declared] Exit code 124'
+  - date: '2026-12-23'
+    project: reify
+    session: db7a7cea-3f57-43a6-8abb-d3d052d28dc9
+    origin_phase: verify
+    manifested_phase: verify
+    note: A bounded python polling loop (timeout 600) waiting on a log file for an rc= marker exited 124 and surfaced as a tool error. This is a bounded-wait timeout recurring as tool_error, though the digest shows only one occurrence.
+    evidence_quote: wait rc=124
 - id: entry-cand-20260719-3
   title: Escalation-watcher session missing DARK_FACTORY_ROOT for cross-project target
   severity: medium
@@ -9798,6 +9805,20 @@ entries:
     manifested_phase: unknown
     note: The per-lane task-meta iterations file is missing at the expected warm-lane path (.task/iterations.jsonl), and the agent's cat fails with no such file.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-23'
+    project: reify
+    session: 644ecbe0-bcc7-4d16-a95f-8cd5e9481d8d
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows a per-lane task-meta iterations.jsonl read failing because the file is absent at the path the agent expected (.task/iterations.jsonl). The digest does not show whether the artifact was expected at bootstrap, so phases are unknown.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-23'
+    project: reify
+    session: 8cdea45d-1207-437b-b0d9-75444b236eed
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Per-lane iterations.jsonl is absent at the path the agent expected. The digest shows the path as .task/iterations.jsonl rather than the .task-meta/ form in the entry title, so this is a close but not exact path match. No phase evidence is present.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-6/.task/iterations.jsonl"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-6.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10588,6 +10609,13 @@ entries:
     manifested_phase: unknown
     note: The warm-lane task's .task/plan.json is missing at bootstrap, matching the 'missing plan.json' mechanism in this entry's title.
     evidence_quote: '(record 27) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516.'
+  - date: '2026-12-23'
+    project: reify
+    session: f0e1a68d-6617-43d0-aaa3-eefdb97254f5
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Warm-lane session (cwd _lane-5) Reads .task/plan.json and gets 'File does not exist', matching the title's warm-lane missing-plan.json mechanism. The digest does not show the phase.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-5/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-5.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -37025,6 +37053,19 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 's into target.reseed-trash.<pid>, races the bg rm, hits "failed to remove ...: No such file or directory", exits non-zero -> DF raises -> acquire FAULT -> task BLOCKED. Proven transient: a clean retry re-acquired the same _lane-23 minutes later.'
+- id: cand-20261223-1
+  title: Plan's expected /bodies membership assumed a member with no row would still be listed; test failed for the wrong reason
+  cause: The plan specified an expected /bodies result without checking how the code counts members, so a member whose row was emptied is not counted as a body. The test then failed before reaching the intended read path, which hides whether the behavior under test works.
+  area: testing
+  first_seen: '2026-12-23'
+  disposition: pending
+  sightings:
+  - date: '2026-12-23'
+    project: reify
+    session: 58b6231c-8caa-4e92-bd2b-0209796f9c8b
+    origin_phase: unknown
+    manifested_phase: implement
+    evidence_quote: the plan said to empty the geometry-member row and expected `/bodies` to still list `[a, b]`. In practice it lists `[]`, because a member with no row isn't counted as a body. The test then failed for the wrong reason and never reached a failed read.
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
