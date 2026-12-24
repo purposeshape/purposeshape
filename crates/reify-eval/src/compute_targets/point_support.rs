@@ -292,4 +292,96 @@ mod tests {
             "the error is labelled at the first point's span: {error:?}"
         );
     }
+
+    // ── resolution_reports (coordinate-target-fea ζ #8252) ──────────────────
+
+    use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind};
+
+    /// The `(Info, payload)` pair's Info is coded `FeaPointTargetResolved`
+    /// and its message names every one of `needles`.
+    fn assert_coded_info(diagnostic: &Diagnostic, needles: &[&str]) {
+        assert_eq!(diagnostic.severity, Severity::Info, "{diagnostic:?}");
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::FeaPointTargetResolved),
+            "{diagnostic:?}"
+        );
+        for needle in needles {
+            assert!(
+                diagnostic.message.contains(needle),
+                "the message must name {needle:?}: {:?}",
+                diagnostic.message
+            );
+        }
+    }
+
+    #[test]
+    fn resolution_reports_are_one_coded_info_and_payload_per_target_in_order() {
+        let (row, _) = freudenthal_row(2);
+        let span = SourceSpan::new(5, 40);
+        let on_node = spanned([1.0, 0.0, 0.0], span);
+        let off_node = target([1.9, 0.9, 0.2], 0.0);
+        let reports = resolution_reports([(1, &on_node), (3, &off_node)], &row);
+        let [(first_info, first), (second_info, second)] = reports.as_slice() else {
+            panic!("expected one report per target, got {reports:?}");
+        };
+
+        assert_coded_info(first_info, &["PointSupport #1", "[1.0, 0.0, 0.0]", "1 mesh node"]);
+        assert!(
+            first_info.labels.iter().any(|label| label.span == span),
+            "the Info is labelled at the target's span: {first_info:?}"
+        );
+        assert_eq!(
+            *first,
+            FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index: 1,
+                node_count: 1,
+                centroid: [1.0, 0.0, 0.0],
+            }
+        );
+
+        // Radius 0 off a node: the patch is the nearest node, (2, 1, 0).
+        assert_coded_info(
+            second_info,
+            &["PointSupport #3", "[1.9, 0.9, 0.2]", "1 mesh node", "[2.0, 1.0, 0.0]"],
+        );
+        assert_eq!(
+            *second,
+            FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index: 3,
+                node_count: 1,
+                centroid: [2.0, 1.0, 0.0],
+            }
+        );
+    }
+
+    #[test]
+    fn a_radius_patch_reports_its_node_count_and_the_mean_of_its_coordinates() {
+        let (row, _) = freudenthal_row(2);
+        let patch = target([0.0, 0.0, 0.0], 1.0);
+        let expected_nodes = patch_nodes(&patch, &row);
+        assert_eq!(expected_nodes, vec![0, 1, 3, 6], "the origin's unit-radius patch");
+        let reports = resolution_reports([(0, &patch)], &row);
+        let [(info, detail)] = reports.as_slice() else {
+            panic!("expected one report, got {reports:?}");
+        };
+        assert_coded_info(info, &["PointSupport #0", "4 mesh nodes", "[0.25, 0.25, 0.25]"]);
+        assert_eq!(
+            *detail,
+            FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index: 0,
+                node_count: expected_nodes.len(),
+                centroid: [0.25, 0.25, 0.25],
+            }
+        );
+    }
+
+    #[test]
+    fn no_targets_report_nothing() {
+        let (row, _) = freudenthal_row(1);
+        assert!(resolution_reports(std::iter::empty(), &row).is_empty());
+    }
 }

@@ -8654,6 +8654,127 @@ mod tests {
         );
     }
 
+    /// coordinate-target-fea ζ #8252: every PointSupport of a Completed modal
+    /// solve reports where it resolved, as one coded Info and one
+    /// `PointTargetResolved` payload per point, in list order, indexed by its
+    /// position in the WHOLE supports list (the face support is #0).
+    #[test]
+    fn run_modal_analysis_reports_each_point_support_s_resolution_in_list_order() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        use reify_compute_contract::{FeaDetail, PointTargetKind, StructuredComputeDetail};
+
+        let dims = [0.02, 0.05, 0.1];
+        let ats = [[0.01, 0.0125, 0.03], [0.015, 0.04, 0.08]];
+        let run = run_modal_analysis(
+            &modal_point_scene(
+                dims,
+                vec![
+                    fixed_support("x_min"),
+                    point_support(ats[0], 0.0),
+                    point_support(ats[1], 0.0),
+                ],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &run.outcome
+        else {
+            panic!("the modal solve must complete, got {:?}", run.outcome);
+        };
+        let infos: Vec<&Diagnostic> = diagnostics
+            .iter()
+            .filter(|d| d.code == Some(DiagnosticCode::FeaPointTargetResolved))
+            .collect();
+        assert_eq!(infos.len(), 2, "one Info per point: {diagnostics:#?}");
+        assert!(
+            infos.iter().all(|d| d.severity == Severity::Info),
+            "{infos:#?}"
+        );
+
+        // One element of the (1, 3, 6) coordinate grid: L/nx, W/ny, H/nz.
+        let element = [dims[0] / 1.0, dims[1] / 3.0, dims[2] / 6.0];
+        assert_eq!(structured_detail.len(), 2, "{structured_detail:#?}");
+        for (detail, (expected_index, at)) in structured_detail.iter().zip([(1u32, ats[0]), (2, ats[1])])
+        {
+            let StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
+                kind,
+                index,
+                node_count,
+                centroid,
+            }) = detail
+            else {
+                panic!("expected a PointTargetResolved payload, got {detail:?}");
+            };
+            assert_eq!(*kind, PointTargetKind::Support);
+            assert_eq!(*index, expected_index);
+            assert_eq!(*node_count, 1, "a radius-0 point resolves to one node");
+            for k in 0..3 {
+                assert!(
+                    (centroid[k] - at[k]).abs() <= element[k],
+                    "PointSupport #{index}: centroid {centroid:?} must lie within one \
+                     element {element:?} of its at {at:?}"
+                );
+            }
+        }
+
+        // BT10: a face-only solve reports no resolution.
+        let face_only = run_modal_analysis(
+            &modal_point_scene(dims, vec![fixed_support("x_min")], None),
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &face_only.outcome
+        else {
+            panic!("the face-only solve must complete, got {:?}", face_only.outcome);
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.code != Some(DiagnosticCode::FeaPointTargetResolved)),
+            "{diagnostics:#?}"
+        );
+        assert!(structured_detail.is_empty(), "{structured_detail:#?}");
+
+        // A refused (off-body) solve emits neither.
+        let refused = run_modal_analysis(
+            &modal_point_scene(
+                dims,
+                vec![
+                    fixed_support("x_min"),
+                    point_support(ats[0], 0.0),
+                    point_support([0.01, 0.025, 5.0], 0.0),
+                ],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Failed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &refused.outcome
+        else {
+            panic!("an off-body PointSupport must fail, got {:?}", refused.outcome);
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.code != Some(DiagnosticCode::FeaPointTargetResolved)),
+            "{diagnostics:#?}"
+        );
+        assert!(structured_detail.is_empty(), "{structured_detail:#?}");
+    }
+
     /// Characterization guard: `[Pinned(x_min), Pinned(x_max)]` realizes Z on
     /// every end-face node plus exactly three neutral-axis anchors — X and Y at
     /// the x_min node, Y at the x_max node — the set that yields the

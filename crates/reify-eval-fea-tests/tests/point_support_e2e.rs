@@ -593,6 +593,82 @@ fn modal_point_supports_match_their_face_realizations() {
     );
 }
 
+/// The coordinate-target-fea ζ gate (#8252): a thin P2 plate carried by three
+/// mid-thickness PointSupports solves on the uncapped C8 grid 17 × 27 × 2
+/// (28,875 DOFs) and reports where each support resolved, as a coded Info and
+/// a `PointTargetResolved` payload, both read by identity (heuristic 12),
+/// never parsed from message text. Asserted on the first (cold) eval of a
+/// fresh engine. Fixture header: fixtures/plate_three_point_modes.ri.
+#[cfg_attr(debug_assertions, ignore = "heavy P2 modal solve; release-only")]
+#[test]
+fn modal_plate_on_three_points_reports_each_support_s_resolution() {
+    use reify_compute_contract::{FeaDetail, PointTargetKind, StructuredComputeDetail};
+
+    let eval = eval_source(include_str!("fixtures/plate_three_point_modes.ri"));
+    assert_no_errors(&eval);
+    assert!(
+        eval.diagnostics
+            .iter()
+            .all(|d| d.code != Some(DiagnosticCode::FeaSyntheticGridCapped)),
+        "the gate grid must be the uncapped C8 grid: {:#?}",
+        eval.diagnostics
+    );
+    let f1 = frequency(&eval, "PlateThreePointModes", "f1");
+    assert!(f1.is_finite() && f1 > 0.0, "first frequency {f1} Hz");
+
+    let infos: Vec<&Diagnostic> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaPointTargetResolved))
+        .collect();
+    assert_eq!(infos.len(), 3, "one Info per support: {:#?}", eval.diagnostics);
+    assert!(
+        infos.iter().all(|d| d.severity == Severity::Info),
+        "{infos:#?}"
+    );
+
+    let ats = [[0.100, 0.150], [0.400, 0.150], [0.250, 0.650]];
+    // C8's in-plane bound, 5H/2 = 30 mm: one element of the gate grid.
+    let element = 0.030;
+    let resolved: Vec<_> = eval
+        .structured_detail
+        .iter()
+        .filter_map(|detail| match detail {
+            StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
+                kind,
+                index,
+                node_count,
+                centroid,
+            }) => Some((*kind, *index, *node_count, *centroid)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resolved.len(),
+        3,
+        "three PointTargetResolved payloads: {:#?}",
+        eval.structured_detail
+    );
+    let mut indices: Vec<u32> = resolved.iter().map(|r| r.1).collect();
+    indices.sort_unstable();
+    assert_eq!(indices, vec![0, 1, 2]);
+    for (kind, index, node_count, centroid) in resolved {
+        assert_eq!(kind, PointTargetKind::Support);
+        assert_eq!(node_count, 1, "PointSupport #{index}: radius 0 resolves one node");
+        assert!(
+            (centroid[2] - 0.006).abs() <= 1e-12,
+            "PointSupport #{index}: a node of the mid-thickness plane, got z = {}",
+            centroid[2]
+        );
+        let [x, y] = ats[index as usize];
+        assert!(
+            (centroid[0] - x).abs() <= element && (centroid[1] - y).abs() <= element,
+            "PointSupport #{index}: centroid {centroid:?} must lie within one element \
+             ({element} m) of ({x}, {y})"
+        );
+    }
+}
+
 #[test]
 fn modal_off_body_point_support_is_an_error() {
     let eval = eval_source(

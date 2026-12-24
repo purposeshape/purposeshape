@@ -1064,3 +1064,32 @@ fn any_other_defined_positional_is_a_wrong_shape_naming_the_spec() {
         }
     }
 }
+
+#[test]
+fn partition_supports_records_each_point_s_list_position() {
+    use super::test_support::{fixed_support, named_target, point_support};
+    // coordinate-target-fea ζ #8252: the per-support Info names
+    // `PointSupport #<i>` by the point's 0-based position in the WHOLE
+    // supports list, so the partition must keep it beside each point.
+    let specs = decode_supports(&Value::List(vec![
+        fixed_support(named_target("root")),
+        point_support([0.0, 0.0, 0.0], 0.0),
+        fixed_support(named_target("x_max")),
+        point_support([1.0, 0.0, 0.0], 0.5),
+    ]))
+    .expect("a well-formed mixed list decodes");
+    let partitioned = partition_supports(specs);
+    assert_eq!(partitioned.point_indices, vec![1, 3]);
+    assert_eq!(
+        partitioned.point_indices.len(),
+        partitioned.points.len(),
+        "one index per point, filled in the same loop"
+    );
+    assert_eq!(partitioned.points[1].at, [1.0, 0.0, 0.0]);
+
+    let faces_only = partition_supports(
+        decode_supports(&Value::List(vec![fixed_support(named_target("root"))]))
+            .expect("a face-only list decodes"),
+    );
+    assert!(faces_only.point_indices.is_empty() && faces_only.points.is_empty());
+}
