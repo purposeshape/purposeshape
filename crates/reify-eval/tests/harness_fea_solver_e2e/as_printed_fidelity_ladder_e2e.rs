@@ -25,7 +25,7 @@
 //! Every test gates on `reify_kernel_occt::OCCT_AVAILABLE`: the body realizes
 //! through OCCT before the body-consuming node redispatches.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use crate::common;
@@ -176,17 +176,16 @@ struct StubSlicer {
 }
 
 impl StubSlicer {
-    /// Write scenario `scenario`'s stub into a fresh directory under this
-    /// test binary's target tmp dir: it appends a line to its counter, then
-    /// copies a file holding [`bed_centred_gcode`] to the path after `-o`.
+    /// Write scenario `scenario`'s stub into a fresh directory under the
+    /// system temp dir (resolved at run time, so no path is baked into the
+    /// test binary): it appends a line to its counter, then copies a file
+    /// holding [`bed_centred_gcode`] to the path after `-o`.
     #[cfg(unix)]
     fn write(scenario: usize) -> StubSlicer {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        std::fs::create_dir_all(tmp).expect("create the target tmp dir");
         let owned = tempfile::Builder::new()
             .prefix(&format!("as_printed_fidelity_ladder-scenario-{scenario}-"))
-            .tempdir_in(tmp)
+            .tempdir()
             .expect("create the stub dir");
         let dir = owned.path();
         let gcode = dir.join("r0.gcode");
