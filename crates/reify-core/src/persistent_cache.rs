@@ -268,12 +268,12 @@ mod tests {
     use super::*;
     use crate::diagnostics::Severity;
 
-    /// Direct round-trip test for the `write_f64_slab` and `read_f64_slab`
-    /// helpers, independent of any zstd/bincode wrapper. The slab contains
+    /// Direct round-trip test for the generic `write_slab` / `read_slab` pair
+    /// at `f64`, independent of any zstd/bincode wrapper. The slab contains
     /// values whose byte patterns expose any LE-vs-native-endian bug AND any
     /// uninitialised-byte leak: a bit-scrambled integer, NaN, ±∞, and ±0.
     #[test]
-    fn write_f64_slab_then_read_f64_slab_round_trips_bit_patterns_directly() {
+    fn write_slab_then_read_slab_round_trips_f64_bit_patterns_directly() {
         let slab: Vec<f64> = vec![
             1.0_f64,
             -2.5,
@@ -284,7 +284,7 @@ mod tests {
             0.0,
         ];
         let mut buf: Vec<u8> = Vec::new();
-        write_f64_slab(&mut buf, &slab).unwrap();
+        write_slab(&mut buf, &slab).unwrap();
         // Buffer length must equal slab.len() * 8 bytes.
         assert_eq!(buf.len(), slab.len() * 8);
         // First 8 bytes must equal `1.0_f64.to_le_bytes()` — pins LE on-disk
@@ -293,65 +293,103 @@ mod tests {
         // Read back and compare bit patterns (NaN-safe: to_bits() compares raw
         // 64-bit values, so signaling-NaN payloads, signed zeros, etc. are
         // preserved exactly).
-        let decoded = read_f64_slab(&mut &buf[..], slab.len()).unwrap();
+        let decoded = read_slab::<f64>(&mut &buf[..], slab.len()).unwrap();
         assert_eq!(decoded.len(), slab.len());
         for (d, o) in decoded.iter().zip(slab.iter()) {
             assert_eq!(d.to_bits(), o.to_bits(), "bit pattern drift");
         }
     }
 
-    /// Pins that `read_f64_slab` fails loudly with `UnexpectedEof` on short
-    /// input rather than reaching the unsafe `set_len` call. The post-condition
-    /// this test verifies is that `set_len` is gated on `read_exact`'s Ok
-    /// path — no partially-initialised `Vec` is ever exposed to the caller on
-    /// a short read.
-    #[test]
-    fn read_f64_slab_returns_unexpected_eof_on_short_input() {
-        // 7-byte buffer — one byte short of one f64 (which needs 8 bytes).
-        // We request `len=4`, meaning 32 bytes are required, so the short-read
-        // fault occurs at the very first element boundary.
-        let short = [0u8; 7];
-        let err = read_f64_slab(&mut &short[..], 4).expect_err("short input must return Err");
-        assert_eq!(
-            err.kind(),
-            io::ErrorKind::UnexpectedEof,
-            "expected UnexpectedEof, got {err:?}"
-        );
-    }
-
-    /// Pins the empty-input edge case for the helpers: zero-length slab →
-    /// zero bytes written → `read_f64_slab(_, 0)` returns `Vec::new()`.
-    #[test]
-    fn write_f64_slab_round_trips_empty_slice() {
-        let empty: &[f64] = &[];
+    /// Write `slab`, check it occupies exactly its in-memory byte size, read
+    /// it back, and require equal values.
+    fn assert_round_trips<T: SlabElement + PartialEq + std::fmt::Debug>(slab: &[T]) {
         let mut buf: Vec<u8> = Vec::new();
-        write_f64_slab(&mut buf, empty).unwrap();
-        assert_eq!(buf.len(), 0, "zero-element slab must produce zero bytes");
-        let decoded = read_f64_slab(&mut &buf[..], 0).unwrap();
-        assert!(
-            decoded.is_empty(),
-            "read of zero-length slab must return empty Vec"
-        );
+        write_slab(&mut buf, slab).unwrap();
+        assert_eq!(buf.len(), std::mem::size_of_val(slab), "{slab:?}");
+        let decoded = read_slab::<T>(&mut &buf[..], slab.len()).unwrap();
+        assert_eq!(decoded, slab);
     }
 
-    /// Pins the BE `chunks_exact(8) → f64::from_le_bytes` algorithm host-agnostically
-    /// via a fixed byte-literal fixture. The BE branch of `read_f64_slab` is
-    /// `#[cfg(target_endian = "big")]`-gated and unreachable on LE CI hosts — this test
-    /// exercises the conversion-only logic on any host by calling the helper directly with
-    /// known LE bytes and asserting the expected f64 bit patterns.
+    /// Every element type a persisted codec writes round-trips through the
+    /// one generic pair, the empty slab included.
+    #[test]
+    fn write_slab_then_read_slab_round_trips_every_element_type() {
+        assert_round_trips::<f64>(&[1.0, -2.5, 1e300]);
+        assert_round_trips::<u32>(&[0, 1, u32::MAX, 0xDEAD_BEEF]);
+        assert_round_trips::<[u32; 3]>(&[[0, 1, 2], [u32::MAX, 7, 0xCAFE_BABE]]);
+        assert_round_trips::<[f64; 3]>(&[[1.0, -0.5, 3.25], [-1e-300, 0.0, 2.0]]);
+        assert_round_trips::<[i32; 3]>(&[[-1, 0, 1], [i32::MIN, i32::MAX, -7]]);
+
+        assert_round_trips::<f64>(&[]);
+        assert_round_trips::<u32>(&[]);
+        assert_round_trips::<[u32; 3]>(&[]);
+        assert_round_trips::<[f64; 3]>(&[]);
+        assert_round_trips::<[i32; 3]>(&[]);
+    }
+
+    /// The on-disk layout is little-endian on every host, element by element
+    /// and component by component.
+    #[test]
+    fn write_slab_pins_the_little_endian_byte_layout() {
+        let mut buf: Vec<u8> = Vec::new();
+        write_slab(&mut buf, &[[1u32, 2, 3]]).unwrap();
+        assert_eq!(buf, [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
+
+        let mut buf: Vec<u8> = Vec::new();
+        write_slab(&mut buf, &[[-1i32, 0, 1]]).unwrap();
+        assert_eq!(buf, [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 1, 0, 0, 0]);
+
+        let mut buf: Vec<u8> = Vec::new();
+        write_slab(&mut buf, &[1.0f64]).unwrap();
+        assert_eq!(buf, 1.0f64.to_le_bytes());
+    }
+
+    /// Pins that `read_slab` fails loudly with `UnexpectedEof` on short input
+    /// rather than reaching the unsafe `set_len` call, for every element
+    /// type. The post-condition this test verifies is that `set_len` is gated
+    /// on `read_exact`'s Ok path — no partially-initialised `Vec` is ever
+    /// exposed to the caller on a short read.
+    #[test]
+    fn read_slab_returns_unexpected_eof_on_short_input_for_every_element_type() {
+        // 7 bytes: short of one element of every type below. Requesting 4
+        // elements makes the fault occur at the very first element boundary.
+        let short = [0u8; 7];
+        let kinds = [
+            read_slab::<f64>(&mut &short[..], 4).map(drop),
+            read_slab::<u32>(&mut &short[..], 4).map(drop),
+            read_slab::<[u32; 3]>(&mut &short[..], 4).map(drop),
+            read_slab::<[f64; 3]>(&mut &short[..], 4).map(drop),
+            read_slab::<[i32; 3]>(&mut &short[..], 4).map(drop),
+        ];
+        for (i, result) in kinds.into_iter().enumerate() {
+            let err = result.expect_err("short input must return Err");
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::UnexpectedEof,
+                "element type #{i}: expected UnexpectedEof, got {err:?}"
+            );
+        }
+    }
+
+    /// Pins the BE `chunks_exact(size_of::<T>()) → T::from_le_bytes` algorithm
+    /// host-agnostically via a fixed byte-literal fixture. The BE branch of
+    /// `read_slab` is `#[cfg(target_endian = "big")]`-gated and unreachable on
+    /// LE CI hosts — this test exercises the conversion-only logic on any host
+    /// by calling the kernel directly with known LE bytes and asserting the
+    /// expected f64 bit patterns.
     ///
     /// Fixed literals catch a regression from `from_le_bytes` to `from_be_bytes` or
     /// `from_ne_bytes` more tightly than a `to_le_bytes` → `from_le_bytes` round-trip
     /// (which would be a tautology guaranteed by std on any host).
     #[test]
-    fn decode_f64_slab_from_le_bytes_pins_chunks_exact_le_decode_algorithm() {
+    fn decode_slab_from_le_bytes_pins_the_f64_le_decode_algorithm() {
         // 1.0_f64:  bits = 0x3FF0_0000_0000_0000, LE bytes = [00 00 00 00 00 00 F0 3F]
         // -2.5_f64: bits = 0xC004_0000_0000_0000, LE bytes = [00 00 00 00 00 00 04 C0]
         let bytes: &[u8] = &[
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, // 1.0_f64
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xC0, // -2.5_f64
         ];
-        let decoded: Vec<f64> = decode_f64_slab_from_le_bytes(bytes).collect();
+        let decoded: Vec<f64> = decode_slab_from_le_bytes::<f64>(bytes).collect();
         assert_eq!(decoded.len(), 2);
         assert_eq!(
             decoded[0].to_bits(),
@@ -365,30 +403,41 @@ mod tests {
         );
     }
 
-    /// Pins the LE on-disk contract for `read_f64_slab` — the public entry
+    /// The same BE kernel over an array element: 12-byte chunks, each split
+    /// into three little-endian `i32` components in order.
+    #[test]
+    fn decode_slab_from_le_bytes_pins_the_i32x3_le_decode_algorithm() {
+        let bytes: &[u8] = &[
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // [-1, 0, 1]
+            0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff, 0x7f, 0x02, 0x01, 0x00, 0x00, // [MIN, MAX, 258]
+        ];
+        let decoded: Vec<[i32; 3]> = decode_slab_from_le_bytes::<[i32; 3]>(bytes).collect();
+        assert_eq!(decoded, [[-1, 0, 1], [i32::MIN, i32::MAX, 258]]);
+    }
+
+    /// Pins the LE on-disk contract for `read_slab` — the public entry
     /// point — using explicit LE byte-literal fixtures.
     ///
-    /// This is the entry-point counterpart to
-    /// `decode_f64_slab_from_le_bytes_pins_chunks_exact_le_decode_algorithm`,
-    /// which exercises the BE conversion kernel in isolation. On LE CI hosts
-    /// `read_f64_slab` takes the zero-copy `spare_capacity_mut` + `set_len`
-    /// fast path and never calls the kernel; the kernel test therefore does
+    /// This is the entry-point counterpart to the decode-kernel tests above,
+    /// which exercise the BE conversion kernel in isolation. On LE CI hosts
+    /// `read_slab` takes the zero-copy `spare_capacity_mut` + `set_len`
+    /// fast path and never calls the kernel; the kernel tests therefore do
     /// NOT cover that path. On BE hosts, this test exercises the kernel path
     /// again, providing a cross-host pin.
     ///
     /// Fixed literals (`[00..F0 3F]` → `1.0`, `[00..04 C0]` → `-2.5`) catch a
     /// `from_ne_bytes` / `from_be_bytes` regression more tightly than a
-    /// `write_f64_slab` → `read_f64_slab` round-trip (which would be a
+    /// `write_slab` → `read_slab` round-trip (which would be a
     /// tautology if both sides share the same bug).
     #[test]
-    fn read_f64_slab_decodes_explicit_le_byte_fixture_pins_le_on_disk_contract() {
+    fn read_slab_decodes_explicit_le_byte_fixture_pins_le_on_disk_contract() {
         // 1.0_f64:  bits = 0x3FF0_0000_0000_0000, LE bytes = [00 00 00 00 00 00 F0 3F]
         // -2.5_f64: bits = 0xC004_0000_0000_0000, LE bytes = [00 00 00 00 00 00 04 C0]
         let bytes: &[u8] = &[
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, // 1.0_f64
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xC0, // -2.5_f64
         ];
-        let decoded = read_f64_slab(&mut &bytes[..], 2).unwrap();
+        let decoded = read_slab::<f64>(&mut &bytes[..], 2).unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(
             decoded[0].to_bits(),
@@ -404,13 +453,13 @@ mod tests {
 
     #[test]
     fn check_len_rejects_len_above_max_naming_field_len_and_limit() {
-        let just_above_limit = MAX_F64_ELEMENTS + 1;
+        let just_above_limit = MAX_SLAB_ELEMENTS + 1;
         let err = check_len(
             "ElasticResult.displacement",
             just_above_limit,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )
-        .expect_err("value above MAX_F64_ELEMENTS must be rejected");
+        .expect_err("value above MAX_SLAB_ELEMENTS must be rejected");
         assert_eq!(
             err.kind(),
             io::ErrorKind::InvalidData,
@@ -420,7 +469,7 @@ mod tests {
         for expected in [
             "ElasticResult.displacement".to_string(),
             just_above_limit.to_string(),
-            MAX_F64_ELEMENTS.to_string(),
+            MAX_SLAB_ELEMENTS.to_string(),
         ] {
             assert!(
                 message.contains(&expected),
@@ -429,10 +478,20 @@ mod tests {
         }
     }
 
+    /// The one slab cap rejects a header-declared length one past it, naming
+    /// the caller's field label.
+    #[test]
+    fn check_len_rejects_one_past_the_slab_cap_naming_the_field() {
+        let err = check_len("X.y", MAX_SLAB_ELEMENTS + 1, MAX_SLAB_ELEMENTS)
+            .expect_err("one past MAX_SLAB_ELEMENTS must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err:?}");
+        assert!(err.to_string().contains("X.y"), "{err}");
+    }
+
     #[test]
     fn check_len_accepts_len_up_to_max_and_honours_the_given_max() {
         assert_eq!(
-            check_len("f", MAX_F64_ELEMENTS, MAX_F64_ELEMENTS).unwrap(),
+            check_len("f", MAX_SLAB_ELEMENTS, MAX_SLAB_ELEMENTS).unwrap(),
             1 << 24
         );
         assert_eq!(check_len("f", 0, 7).unwrap(), 0);
