@@ -62,6 +62,10 @@ pub(crate) mod shift_diagnostics;
 /// compute target's INV-PD-2 field-disposition declarations.
 #[cfg(test)]
 pub(crate) mod test_support;
+/// The `#!/bin/sh` stub slicers the `fdm::slice` and fidelity-ladder unit
+/// tests hand to their dispatch seams.
+#[cfg(all(test, unix))]
+pub(crate) mod slicer_stub;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
 /// the one point where a decode error becomes a `Failed` outcome.
 pub(crate) mod stdlib_inputs;

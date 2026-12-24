@@ -23,8 +23,7 @@ use std::time::{Duration, Instant};
 
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_fdm::{
-    Bead, BeadRole, Layer, SliceError, SliceSettings, Toolpath, infill_pattern_arg,
-    serialize_toolpath_canonical, slice_body,
+    Bead, BeadRole, Layer, SliceError, SliceSettings, Toolpath, infill_pattern_arg, slice_body,
 };
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{OpaqueState, Value};
@@ -361,21 +360,24 @@ pub(crate) fn fdm_slice_dispatch(
     let start = Instant::now();
     match slice_realized_body(realization_inputs, &settings, bin, cancellation) {
         Ok(toolpath) => {
-            // cost_per_byte = measured wall-clock / serialized Toolpath size.
-            let elapsed = start.elapsed().as_secs_f64();
-            let serialized_len = serialize_toolpath_canonical(&toolpath).len();
+            let elapsed = start.elapsed();
             let value = toolpath_to_value(&toolpath);
-            let cost_per_byte =
-                (elapsed > 0.0 && serialized_len > 0).then(|| elapsed / serialized_len as f64);
             match cache_key {
                 Some(key) => {
                     let cache = FdmSliceCache {
                         key,
                         result: Arc::new(value),
                     };
+                    let cost_per_byte = fresh_slice_cost(elapsed, cache.estimated_size_bytes());
                     completed_with_cache(cache, cost_per_byte)
                 }
-                None => completed_no_cache(value, cost_per_byte),
+                // Non-cacheable: the cost is measured against the size the
+                // toolpath value would occupy as this node's warm state.
+                None => {
+                    let size =
+                        std::mem::size_of::<FdmSliceCacheKey>() + value_size_estimate(&value);
+                    completed_no_cache(value, fresh_slice_cost(elapsed, size))
+                }
             }
         }
         // Cancellation: the engine's Cancelled arm already leaves the prior cache +
@@ -486,10 +488,20 @@ pub(crate) fn slice_cache_key(
     realization_inputs: &[RealizationReadHandle],
     settings: &SliceSettings,
 ) -> Option<FdmSliceCacheKey> {
-    realization_inputs.first().map(|h| FdmSliceCacheKey {
-        body_hash: h.content_hash.0,
+    realization_inputs
+        .first()
+        .map(|body| body_slice_cache_key(body, settings))
+}
+
+/// The reslice cache key of slicing the realized `body` with `settings`.
+pub(crate) fn body_slice_cache_key(
+    body: &RealizationReadHandle,
+    settings: &SliceSettings,
+) -> FdmSliceCacheKey {
+    FdmSliceCacheKey {
+        body_hash: body.content_hash.0,
         settings_hash: settings_hash(settings),
-    })
+    }
 }
 
 /// Warm-state cache entry for a completed slice: the key it was computed for plus
@@ -508,9 +520,19 @@ impl FdmSliceCache {
     }
 }
 
+/// `cost_per_byte` for a fresh slice: its measured wall-clock time over the
+/// size in bytes of the warm state it donates, the cache's
+/// `estimated_cold_compute_time_secs / size_bytes`. `None` when either is
+/// zero. The one fresh-slice cost policy, shared by `fdm::slice` and the
+/// `fdm::as_printed_material` ladder.
+pub(crate) fn fresh_slice_cost(elapsed: Duration, warm_state_bytes: usize) -> Option<f64> {
+    let secs = elapsed.as_secs_f64();
+    (secs > 0.0 && warm_state_bytes > 0).then(|| secs / warm_state_bytes as f64)
+}
+
 /// `cost_per_byte` for a cache HIT re-donation: the inverse heap size (the
 /// `trajectory_ops::completed_donating` convention for a cheap reuse). The fresh
-/// MISS path uses the measured wall-clock / serialized-size cost instead.
+/// MISS path uses [`fresh_slice_cost`] instead.
 fn hit_cost(cache: &FdmSliceCache) -> Option<f64> {
     let size = cache.estimated_size_bytes();
     (size > 0).then(|| 1.0 / size as f64)
@@ -615,6 +637,10 @@ mod tests {
     use super::super::stdlib_inputs::test_support::{
         assert_one_coded_error, assert_quiet_failure, fdm_process, fdm_slice_options, with_field,
         without_field,
+    };
+    #[cfg(unix)]
+    use crate::compute_targets::slicer_stub::{
+        emit_fixture_body, emit_fixture_counting_body, run_count, write_stub_script,
     };
 
     /// The `[body, FDMProcess, FDMSliceOptions]` value inputs: a complete
@@ -1114,39 +1140,6 @@ mod tests {
             .unwrap_or_else(|e| panic!("canonicalize fixture {}: {e}", rel.display()))
     }
 
-    /// Write a `#!/bin/sh` stub "slicer" with `body`, mark it +x, return its path.
-    #[cfg(unix)]
-    fn write_stub_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write stub");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod +x stub");
-        path
-    }
-
-    /// A stub body: copy `fixture` to whatever `-o <path>` the composed args
-    /// carry, and exit 0 — a successful slice.
-    #[cfg(unix)]
-    fn emit_fixture_body(fixture: &Path) -> String {
-        format!(
-            "out=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  \
-             if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{f}' \"$out\"\n",
-            f = fixture.display(),
-        )
-    }
-
-    /// [`emit_fixture_body`], first appending one line to `counter` (the
-    /// run-count seam) — a successful slice that records that it ran.
-    #[cfg(unix)]
-    fn emit_fixture_counting_body(fixture: &Path, counter: &Path) -> String {
-        format!(
-            "echo x >> '{c}'\n{body}",
-            c = counter.display(),
-            body = emit_fixture_body(fixture),
-        )
-    }
-
     /// One realization handle carrying a fixed content hash (the body-hash half of
     /// the `FdmSliceCacheKey`) and no mesh content (the trampoline exports an empty
     /// STL, which the stub ignores).
@@ -1361,9 +1354,7 @@ mod tests {
             }
             other => panic!("dispatch 1 expected Completed, got {other:?}"),
         };
-        let runs_after_first = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let runs_after_first = run_count(&counter);
         assert_eq!(runs_after_first, 1, "the slicer ran exactly once on the MISS");
 
         // ── dispatch 2: cache HIT — prior warm state + identical inputs ──────────
@@ -1377,9 +1368,7 @@ mod tests {
             ComputeOutcome::Completed { result, .. } => result,
             other => panic!("dispatch 2 expected Completed, got {other:?}"),
         };
-        let runs_after_second = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let runs_after_second = run_count(&counter);
         assert_eq!(runs_after_second, 1, "the cache HIT must NOT re-run the slicer");
         assert_eq!(result1, result2, "the HIT returns the cached Toolpath value");
     }
@@ -1434,9 +1423,7 @@ mod tests {
         // The stub really ran: these Values came from parsing the fixture TEXT, not
         // from the empty `degraded_toolpath_value` (whose fields would vacuously pass
         // every per-bead assertion below).
-        let runs = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let runs = run_count(&counter);
         assert_eq!(runs, 1, "the stub slicer ran exactly once");
 
         let beads = as_list(field(&result, "beads").expect("beads field"));
@@ -1864,9 +1851,7 @@ mod tests {
             }
             other => panic!("dispatch 1 expected Completed, got {other:?}"),
         };
-        let count_after_first = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let count_after_first = run_count(&counter);
         assert_eq!(count_after_first, 1, "slicer ran exactly once on dispatch 1");
 
         // ── dispatch 2: no realization; prior warm state is the hash-0 donation ──
@@ -1876,9 +1861,7 @@ mod tests {
             ComputeOutcome::Completed { .. } => {}
             other => panic!("dispatch 2 expected Completed, got {other:?}"),
         }
-        let count_after_second = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let count_after_second = run_count(&counter);
         assert_eq!(
             count_after_second, 2,
             "realization-less dispatch must NOT hit the hash-0 warm state; slicer must re-run"
