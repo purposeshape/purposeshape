@@ -399,16 +399,6 @@ fn settle(outcome: OrphanAudit, required: bool) -> Option<serde_json::Value> {
     }
 }
 
-/// [`run_orphan_audit`] over the wide `crates/reify-*/src` corpus, run once per
-/// test process and cached. Only that scope sees cross-crate callers. The skip
-/// policy is [`run_orphan_audit`]'s.
-pub fn wide_orphan_audit() -> Option<&'static serde_json::Value> {
-    static AUDIT: std::sync::OnceLock<Option<serde_json::Value>> = std::sync::OnceLock::new();
-    AUDIT
-        .get_or_init(|| run_orphan_audit("crates/reify-*/src"))
-        .as_ref()
-}
-
 /// Resolve the on-disk path to `scripts/audit-orphan-producers.sh` and the
 /// repo root it lives under. The root is resolved at run time by
 /// [`crate::workspace_root::workspace_root`], whichever downstream crate calls
