@@ -23,7 +23,8 @@ use std::collections::HashMap;
 /// model's strict projection and the first projection that differs from it.
 ///
 /// A projection is the model's values at the strict autos, in declaration
-/// order; a strict auto missing from a model projects as `Value::Undef`.
+/// order. Every model the tracker observes assigns every strict auto, because
+/// its caller walks every auto; [`StrictWitnesses::observe`] enforces that.
 pub(super) struct StrictWitnesses<'p> {
     /// The strict auto ids in declaration order. EMPTY iff the tracker is
     /// inert (see [`StrictWitnesses::for_feasibility`]).
@@ -68,6 +69,15 @@ impl<'p> StrictWitnesses<'p> {
     /// model whose strict projection differs from it, and nothing else: a model
     /// agreeing with the first on every strict auto teaches the walk nothing
     /// new, so the walk keeps looking past it.
+    ///
+    /// # Panics
+    ///
+    /// When a strict auto is absent from `model`. A walk over a NARROWED
+    /// variable set, such as the mixed path's `enumerate_leaves` with a partial
+    /// `searched` predicate, leaves residual autos unassigned. Such a walk must
+    /// not reuse this tracker as it stands: projecting the gap as `Value::Undef`
+    /// would silently disable the rule, or fabricate an `undef` witness. #6901's
+    /// absorption has to settle that case rather than inherit it.
     pub(super) fn observe(&mut self, model: &HashMap<ValueCellId, Value>) -> bool {
         if self.strict.is_empty() {
             return true;
@@ -75,7 +85,15 @@ impl<'p> StrictWitnesses<'p> {
         let projection: Vec<Value> = self
             .strict
             .iter()
-            .map(|id| model.get(*id).cloned().unwrap_or(Value::Undef))
+            .map(|id| {
+                model.get(*id).cloned().unwrap_or_else(|| {
+                    panic!(
+                        "StrictWitnesses: strict auto {id} is absent from an observed model; a \
+                         feasibility walk searches every auto, so every leaf it reports assigns \
+                         every strict auto"
+                    )
+                })
+            })
             .collect();
         match &self.first {
             None => {
