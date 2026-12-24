@@ -80,8 +80,12 @@ subcommand.
 
 ## Re-baseline, OCCT 7.8.1 -> 7.9.3 (#8269)
 
-Measured 2026-12-21 on the task-8269 branch. Every other test of the suites
-named in the commit history passed unchanged on 7.9.3.
+Measured 2026-12-21 on the task-8269 branch, one `cargo nextest run -p <crate>`
+per crate. Apart from the one moved row below, every test passed unchanged on
+7.9.3: reify-kernel-occt 976, reify-eval 6838 (33 skipped), reify-cli 867,
+reify-config 87, reify-kernel-conformance 18, reify-step-import 9. The 7.8
+provenance comments on the held pins now say they were re-validated on 7.9.3
+by #8269; no value changed.
 
 | file::test | quantity | 7.8.1 | 7.9.3 | note |
 |---|---|---|---|---|
@@ -91,6 +95,9 @@ named in the commit history passed unchanged on 7.9.3.
 | reify-eval `harness_topology_selector/topology_attribute_primitives_e2e.rs` | tube topology total (`>=` bound) | 11 | passes | held |
 | reify-eval `step_schema_e2e.rs`; reify-kernel-occt `handle_step_export.rs` | FILE_SCHEMA identifiers (AP203, AP214, AP242) | CONFIG_CONTROL_DESIGN, AUTOMOTIVE_DESIGN, AP242… | same | held |
 | reify-kernel-occt `tests/harness_step_export/step_plane_angle_guard_integration.rs` (#6184) | SI radian plane-angle unit in every context | pass | pass | held |
+| reify-eval `representation_within_assertion.rs` (`OCCT_SOURCE_FINE`, BT7); reify-cli `cli_determinacy_gate` and the fixtures citing it | sampled facet deviation, 1 m sphere at `#precision(0.3mm)` | 6.202e-4 m | 6.2016e-4 m | held; re-measured 2026-12-24 with the constant's own recipe (`reify check --verbose`). The grid's 0.48 mm (9.988e-4 -> 9.9878e-4) and 0.50 mm tooth (3.807e-4 -> 3.8066e-4) read the same, so BRepMesh's staircase carried over |
+| reify-eval `harness_sweep/idler_seat_e2e.rs` | idler seat expectations | pass | pass | held |
+| reify-kernel-occt `cpp/boolean_ops.cpp` | disjoint `fuse_all` timings (comment, release build) | measured | not re-timed | dated as 7.8 history; no test pins them |
 
 ## STEP on 7.9.3
 

@@ -15,7 +15,7 @@ Each consumer names its class and gets the class's dirs in loader search order.
 
 | Class | Consumers | Dirs, in search order | Why |
 |---|---|---|---|
-| `cargo-target` | every binary cargo/nextest runs, via `.cargo/run-with-occt.sh` | `/opt/reify-deps/lib` if it holds `libTKernel.so*`; then `/snap/freecad/current/usr/lib` if it exists AND no system OCCT lib dir holds `libTKernel.so` | a test binary's RUNPATH can miss a deps lib it `NEED`s (below) |
+| `cargo-target` | every binary cargo/nextest runs, via `.cargo/run-with-occt.sh` | `/opt/reify-deps/lib` if it holds `libTKernel.so*`; then `/snap/freecad/current/usr/lib` if it exists AND no non-snap OCCT lib dir holds `libTKernel.so` | a test binary's RUNPATH can miss a deps lib it `NEED`s (below) |
 | `workspace-bin` | `reify`, `reify-gui`, via `gui_launch_env_pin` in `scripts/lib_gui_launch.sh` | `/snap/freecad/current/usr/lib` under the same condition | their RUNPATH already covers all three deps, and the deps dir is a conda prefix that is hostile to their non-Rust children |
 
 All three roots can be overridden: `REIFY_NATIVE_LD_SNAP_DIR`,
@@ -52,8 +52,8 @@ resolved from the snap, and `reify-kernel-occt`'s tessellated-STEP test
 with `product TessBlock#1 has 0 solid(s)`. The same binary on the same host
 passed 6/6 with `REIFY_NATIVE_LD_SNAP_DIR=/nonexistent`.
 
-Since task 11727 both classes take the snap dir only when no system OCCT lib
-dir holds `libTKernel.so`:
+Since task 11727 both classes take the snap dir only when no non-snap OCCT lib
+dir (`REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS`, above) holds `libTKernel.so`:
 
 - **Exact sentinel.** Only `libTKernel.so` counts, as at build time. A system
   dir with the runtime soname but no dev link does not count: such a host
@@ -67,7 +67,7 @@ dir holds `libTKernel.so`:
   a fixture snap exactly when the table's non-snap candidates hold no sentinel
   on the host running the test. It discriminates only on that host's layout.
 - **Not mirrored:** a build-time `OCCT_LIB_DIR` override. The runtime rule
-  looks only at the system dirs, whatever dir a binary was linked against.
+  looks only at the knob's dirs, whatever dir a binary was linked against.
 
 ## Measurements
 
