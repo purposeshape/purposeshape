@@ -2,23 +2,10 @@
  * The decision function behind the printer_v01 Y-rail lengthening integration
  * gate (task 5098; PRD docs/prds/v0_6/ai-native-editing.md §7 leaf ζ).
  *
- * THE SCENARIO. An AI agent lengthens a printer's Y rails through
- * `reify_set_parameter`, in two edits, and the GUI must keep up:
- *
- *   1. `CoreXY.y_rail_len`   800mm -> 1100mm — the rails now overrun the frame,
- *      so the rail-span pin that ties the A-frame to the motion system flips
- *      VIOLATED.
- *   2. `AFrame.rail_span_m`  800mm -> 1100mm — the frame catches up, the pin
- *      returns to SATISFIED, and `AFrame.travel_avail` moves 510mm -> 810mm.
- *
- * WHAT "THE PINS GO GREEN AGAIN" ACTUALLY MEANS — the measured correction this
- * module exists to encode. It is true of the pin PAIR under test and false
- * globally: edit 2's travel_avail move drags the ToolDock's pinned literal
- * `yh_min_today` (145mm) off its `centre_y - travel_avail/2` target, so a
- * SECOND pin legitimately goes red at the last phase. A "zero constraints
- * violated" assertion would therefore red on correct behaviour. This gate names
- * the two pins it is about and demands each one's own status, which turns that
- * cascade into a second, free constraint-status-sync signal.
+ * THE SCENARIO: two `reify_set_parameter` edits, `CoreXY.y_rail_len` then
+ * `AFrame.rail_span_m`, each 800mm -> 1100mm, flip the rail-span pin VIOLATED
+ * and back; the ToolDock pin's cascade to VIOLATED at the last phase is
+ * REQUIRED, not tolerated. Per-row grading: PRD ai-native-editing.md §7.1 (B1).
  *
  * WHY A PIN IS NEVER SELECTED BY `node_id`. `Printer#constraint[45]` is a
  * POSITIONAL key: inserting a constraint anywhere above it in printer.ri
@@ -212,8 +199,8 @@ export const STATUS_INDETERMINATE = "indeterminate";
  * number is what makes the scenario worth gating: the envelope's build_y is
  * 800mm, so 810 is the first travel that covers it.
  *
- * The ToolDock column is the correction described in this module's header — a
- * SECOND pin goes red at the last phase, and that is required, not tolerated.
+ * The ToolDock column: a SECOND pin goes red at the last phase, and that is
+ * required, not tolerated (PRD ai-native-editing.md §7.1 B1).
  *
  * @type {Readonly<Record<string, RailGatePhase>>}
  */
@@ -515,13 +502,7 @@ export function foldPinStatus(matched) {
 
 // ─── The remaining PRD §7 rows ───────────────────────────────────────────────
 //
-// B4 is not here, and its absence is deliberate rather than an omission. Its
-// postcondition is about a `StateDelta`, and PRD §6.2 caveat (i) — restated on
-// `write_on_engine_and_refresh_baseline` — says the debug path DISCARDS the
-// delta and pushes the full `GuiState` instead. So no debug tool can hand a
-// delta to a predicate here, and B4 is asserted where `compute_delta` and
-// `last_state` both are, against the real write seam: `tests::debug_protocol_tests::
-// write_tools::write_helper_refreshes_the_delta_baseline`.
+// B4 is graded in Rust, not here: PRD ai-native-editing.md §7.1 B4.
 //
 // Each predicate below returns a plain failure LIST rather than a verdict, so
 // {@link checkRailLengtheningGate} can fold them all into one `{ok, failures}`
@@ -596,19 +577,9 @@ function checkDeclaredLiterals(container, expected) {
 }
 
 /**
- * PRD §7 B2 — the AI edit is canonical ON DISK (INV-GUI-3).
- *
- * Each expected cell's default literal is the engine's `cell_declaration`
- * reading, taken BEFORE `reify_save_file`; the save leaving the file
- * byte-identical is what puts that buffer literal on disk. The comparison is on
- * the literal TEXT, so it is unit-preserving: `1.1m` is not `1100mm`. A cell
- * with no rewritable default reads as its `kind` (`Let`, `Auto`, `Param`), or
- * `absent` when the engine has no such cell.
- *
- * The no-op half is asserted as source BYTE-IDENTITY either side of the save,
- * not by reading a flag: `reify_save_file`'s envelope is a bare
- * `{success: true}` (debug_protocol.rs `reify_save_file_envelope`) and carries no
- * "changed" field to read instead.
+ * PRD §7 B2 — each expected cell's `cell_declaration` literal, read before the
+ * save, equals the expected literal TEXT, and `reify_save_file` leaves the disk
+ * source byte-identical. PRD ai-native-editing.md §7.1 B2.
  *
  * @param {{source?: unknown, expected?: unknown, declarations?: unknown,
  *          saveFile?: unknown, sourceAfterSave?: unknown}} observed
@@ -680,14 +651,9 @@ const COVERAGE_NON_EMPTY_FIELDS = Object.freeze(["constraints", "files"]);
 const COVERAGE_MIN_ENTRIES = 1;
 
 /**
- * PRD §7 B3 — fields beyond `meshes`/`values` stay live across the AI edit
- * (INV-GUI-1).
- *
- * `stale` / `reload_error` are checked alongside the lists, and they are the
- * load-bearing half: a populated field proves nothing if the reload that would
- * have refreshed it FAILED, because then every field is the last good one and
- * a presence check passes on stale data — the same trap `LIVE_FRESHNESS` closes
- * for individual cells.
+ * PRD §7 B3 — the non-mesh `engine_state` fields are populated, and `stale` /
+ * `reload_error` say the reload behind them succeeded. PRD ai-native-editing.md
+ * §7.1 B3.
  *
  * @param {unknown} engineState  The `engine_state` payload.
  * @returns {RailGateFailure[]}
@@ -787,14 +753,8 @@ function railProjection(reading, side, failures) {
 }
 
 /**
- * PRD §7 B5 — the FS watcher's post-debounce re-read adds no churn.
- *
- * The AI write already wrote disk, so the watcher re-read must be a no-op: any
- * cell, freshness or pin that MOVES across the debounce window is a double
- * apply or a reload loop. Compares the two observations against each other
- * rather than against the phase table on purpose — B5 is about the difference
- * being empty, whatever the values are, so it still holds at a phase whose
- * expected numbers are themselves wrong.
+ * PRD §7 B5 — the post-debounce re-read moves no tracked cell or pin; the two
+ * observations are compared with each other. PRD ai-native-editing.md §7.1 B5.
  *
  * @param {{before?: unknown, after?: unknown}} observed
  * @returns {RailGateFailure[]}
@@ -824,21 +784,10 @@ export function checkIdempotentReload(observed) {
 }
 
 /**
- * PRD §7 B7 — a refused write fails structurally and mutates nothing.
- *
- * Both halves matter and they fail independently, so both are always evaluated:
- * a write that SUCCEEDED where a rejection was required is as much a B7
- * violation as one that left the source half-rewritten, and a run that did both
- * reports two records rather than the first one found.
- *
- * "Structured" is the §2a in-band `{error}` envelope carrying a non-empty
- * message — an empty one is a refusal the caller cannot act on or diagnose.
- *
- * The atomicity half needs BOTH sources to be real readings before comparing
- * them: `undefined !== undefined` is false, so a disk read that came back with
- * no `source` string graded a full B7 pass having observed the file on neither
- * side. An EMPTY string IS a reading (see {@link checkSourceOnDisk}), so a
- * refusal that emptied the file is a moved source, graded `rejection`.
+ * PRD §7 B7 — a refused write returns the §2a in-band `{error}` with a
+ * non-empty message AND leaves the disk source byte-identical; both halves are
+ * always graded, and only real readings are compared (an empty string is one).
+ * PRD ai-native-editing.md §7.1 B7.
  *
  * @param {{tool?: unknown, error?: unknown, sourceBefore?: unknown,
  *          sourceAfter?: unknown}} observed
@@ -1009,11 +958,8 @@ export function checkReadOrder(observed) {
  *
  * `observedAfter` marks a row whose action the phase's own observation comes
  * AFTER, so that phase's base-gate failures are evidence about the row as well
- * as about {@link BASE_PRD_ROW}. Only B7 is: the driver makes its refused writes
- * and then observes, so a cell or pin that moved is B7's engine half ("no
- * partial mutation of … engine"), which {@link checkRejectionAtomicity} cannot
- * see because it reads disk. B2's save comes after the observation
- * ({@link observeThenExtras}), so B2's phase readings say nothing about it.
+ * as about {@link BASE_PRD_ROW}. Only B7 is (PRD ai-native-editing.md §7.1 B7);
+ * B2's save comes after the observation ({@link observeThenExtras}).
  */
 const EXTRA_GATES = Object.freeze({
   sourceCanonical: { check: checkSourceCanonical, list: false, gate: "canonical", row: "B2", observedAfter: false },
@@ -1224,7 +1170,7 @@ export function checkRailLengtheningGate(inputs) {
   // NEVER a global "no constraints violated": printer.ri carries eleven
   // indeterminate constraints at baseline, and the last phase legitimately
   // leaves the ToolDock pin red. Both would red a global assertion on correct
-  // behaviour; see this module's header.
+  // behaviour; see PRD ai-native-editing.md §7.1 B1.
   if (phase !== undefined) {
     for (const [pin, observed, want] of /** @type {const} */ ([
       [RAIL_SPAN_PIN, src.railSpanPinStatus, phase.railSpanPinStatus],
