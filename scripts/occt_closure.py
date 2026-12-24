@@ -7,7 +7,7 @@ are removed from its environment, so the answer is the closure a bare launch
 gets from RUNPATH, $ORIGIN and ld.so.cache, whatever the caller's shell holds.
 Only `libTKernel.so.*` lines are read: every OCCT toolkit depends on TKernel,
 so one libTKernel per OCCT copy in the closure. A copy's version is the suffix
-of the real file its resolved path names (libTKernel.so.7.9.3).
+of the real file its resolved path names (libTKernel.so.8.0.2).
 
 THE RULE. The reify process maps exactly one OCCT: the deps tree's build
 (/opt/reify-deps, pinned in environment.yml and environment.linux-64.lock),
@@ -26,8 +26,9 @@ environment.yml, the lock and PROCESS_OCCT to one version.
 
 WHAT CHANGES THE RULE. A gmsh worker binary that links no OCCT of its own
 makes the rule one OCCT per PROCESS rather than per workspace binary. An OCCT
-bump (B2, 8.0.x) is a coordinated change of PROCESS_OCCT, the accepted
-SONAMEs, environment.yml and the lock, after re-validating the kernel.
+bump (#12857 moved 7.9.3 to 8.0.2) is a coordinated change of PROCESS_OCCT,
+the accepted SONAMEs, environment.yml and the lock, after re-validating the
+kernel.
 
 EXIT CONTRACT. 0: the rule holds; one record line on stdout. 1: the rule is
 broken; each problem on stderr names expected and found and every copy's path.
@@ -50,7 +51,7 @@ from dataclasses import dataclass
 # moving it is a reviewed change, after re-validating the kernel against the
 # new copy, made together with environment.yml, environment.linux-64.lock and
 # check-manifold-deps.sh's OCCT_ACCEPTED_SONAMES.
-PROCESS_OCCT = "7.9.3"
+PROCESS_OCCT = "8.0.2"
 
 TKERNEL_PREFIX = "libTKernel.so."
 

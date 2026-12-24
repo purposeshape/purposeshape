@@ -261,10 +261,10 @@ fi
 # on Ubuntu.
 #
 # OCCT comes from the same env (task #8269): gmsh depends on conda's OCCT
-# 7.9.3, and reify-kernel-occt links that same build, so the reify process
-# maps exactly one OCCT (docs/notes/occt-dual-load.md). An OCCT 7.8 left
-# installed from the FreeCAD PPA an earlier run of this script added is
-# harmless and left alone: its .7.8 SONAMEs cannot satisfy a .7.9 NEEDED,
+# (8.0.2 since #12857), and reify-kernel-occt links that same build, so the
+# reify process maps exactly one OCCT (docs/notes/occt-dual-load.md). An OCCT
+# 7.8 left installed from the FreeCAD PPA an earlier run of this script added
+# is harmless and left alone: its .7.8 SONAMEs cannot satisfy a .8.0 NEEDED,
 # and scripts/check-manifold-deps.sh refuses it should the build ever
 # resolve it.
 #
@@ -275,6 +275,10 @@ fi
 #     /usr/local/bin.
 #   - Create the env at /opt/reify-deps from environment.linux-64.lock, the
 #     exact builds environment.yml once solved to (see that file's header).
+#     The detection below reads the gmsh, openvdb and occt versions from that
+#     lock, so a bump edits no version here. Re-creating an existing prefix
+#     removes it whole, manifold/ and tbb-pin/ included (micromamba 2.6.0,
+#     measured by #12857), so build-manifold-deps.sh below rebuilds them.
 #   - Per-crate build.rs in reify-kernel-{gmsh,openvdb,occt} embeds RPATH to
 #     /opt/reify-deps/lib so libgmsh + libopenvdb + libTK* + their transitive
 #     deps (TBB, Imath, Blosc) resolve at runtime, scoped to just the crates
@@ -311,13 +315,29 @@ if [ ! -d /opt/reify-deps ]; then
     sudo chown -R "$USER:$USER" /opt/reify-deps
 fi
 
+# lock_version <package> — the version environment.linux-64.lock pins for
+# <package> (the `<package>-<version>-<build>` segment of its URL line).
+lock_version() {
+    sed -n "s#.*/$1-\([0-9][0-9.]*\)-[^/]*\$#\1#p" environment.linux-64.lock
+}
+GMSH_VER="$(lock_version gmsh)"
+OPENVDB_VER="$(lock_version openvdb)"
+OCCT_VER="$(lock_version occt)"
+for _pkg_ver in "gmsh:$GMSH_VER" "openvdb:$OPENVDB_VER" "occt:$OCCT_VER"; do
+    case "${_pkg_ver#*:}" in
+        ""|*[!0-9.]*)
+            err "cannot read one ${_pkg_ver%%:*} version from environment.linux-64.lock (got '${_pkg_ver#*:}')"
+            exit 1 ;;
+    esac
+done
+
 # Detect whether the env already has the required versions.
-if [ -f /opt/reify-deps/lib/libgmsh.so.4.15.2 ] \
-    && [ -f /opt/reify-deps/lib/libopenvdb.so.13.0.0 ] \
-    && [ -f /opt/reify-deps/lib/libTKernel.so.7.9.3 ]; then
-    ok "reify-deps env: gmsh 4.15.2 + openvdb 13.0.0 + occt 7.9.3"
+if [ -f "/opt/reify-deps/lib/libgmsh.so.$GMSH_VER" ] \
+    && [ -f "/opt/reify-deps/lib/libopenvdb.so.$OPENVDB_VER" ] \
+    && [ -f "/opt/reify-deps/lib/libTKernel.so.$OCCT_VER" ]; then
+    ok "reify-deps env: gmsh $GMSH_VER + openvdb $OPENVDB_VER + occt $OCCT_VER"
 else
-    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0 + occt=7.9.3) from environment.linux-64.lock..."
+    info "Creating reify-deps conda-forge env (gmsh=$GMSH_VER + openvdb=$OPENVDB_VER + occt=$OCCT_VER) from environment.linux-64.lock..."
     info "  This downloads ~150 MB on first install (~3-5 min)."
     "$CONDA_BIN" create -y -p /opt/reify-deps --file environment.linux-64.lock
     ok "reify-deps env created"
