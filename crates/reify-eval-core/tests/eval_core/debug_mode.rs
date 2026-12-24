@@ -11,8 +11,8 @@ use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, ClaimFailure, Core, Cx, Declaration, Event, Failure, Hash128,
-    Input, InputKey, Kind, KindId, Limit, Outcome, Path, Produced, Ref, Request, Snapshot, Space,
-    Step, StepKey, Substitution, Wanted,
+    Input, InputKey, Kind, KindId, Limit, Outcome, OutsideEngine, Path, Produced, Ref, Request,
+    Snapshot, Space, Step, StepKey, Substitution, Wanted,
 };
 
 use crate::toy::{self, Contented, Part, Solution, Watch};
@@ -749,7 +749,7 @@ fn a_rerun_whose_section_returns_otherwise_is_reported() {
         .kind::<Ticking>()
         .expect("a kind of the test's own")
         .build();
-    core.add_resource(|| Ticker(0));
+    core.add_resource(|| (Ticker(0), OutsideEngine::none()));
     let mut inputs = vec![toy::named("x", 0_i64)];
     let ticking = Declaration::new(Ticking::ID).bind("x", toy::input("x"));
     inputs.extend(toy::root_scope("root", toy::members([("t", ticking)])));

@@ -464,7 +464,8 @@ mod tests {
 
     use reify_core::InstancePath;
     use reify_eval_core::{
-        Binding, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Produced, Ref, Step,
+        Binding, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, OutsideEngine, Produced,
+        Ref, Step,
     };
     use reify_ir::Value;
 
@@ -526,7 +527,7 @@ mod tests {
         for debugging in [false, true] {
             let registration = Registration::new()
                 .kind::<SectionKind>()
-                .resource::<Counter>(|| Counter(7));
+                .resource::<Counter>(|| (Counter(7), OutsideEngine::none()));
             let mut host = if debugging {
                 Host::debugging_with(registration)
             } else {

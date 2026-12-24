@@ -1,6 +1,7 @@
 //! The store (contract 4.2, 5.1): a decision tree from key to what was
-//! read next there, to the records of what a view-opener's trials rested
-//! on (contract 6), or to the result filed there. Each entry knows the key
+//! read next there, or the resource a section was asked on there, to the
+//! records of what a view-opener's trials rested on (contract 6), or to
+//! the result filed there. Each entry knows the key
 //! it was reached from. It owns its results until they are trimmed (5.5).
 
 use std::collections::{BTreeMap, btree_map};
@@ -9,14 +10,13 @@ use std::sync::Arc;
 use crate::charge::{Charge, Cost, Freeing};
 use crate::content::Content;
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial, StoredValues};
-use crate::key::{Chain, Key, Passed};
+use crate::key::{Chain, Key, Next, Passed};
 use crate::kind_id::KindId;
 use crate::outcome::{Erased, Outcome};
 use crate::previous::KeptState;
 use crate::produced::Claim;
 use crate::rested_on::RestedOn;
 use crate::unrepeatable::{Mark, Origin, Unrepeatable};
-use crate::wanted::Wanted;
 
 /// A result as the store holds it: the kind that produced it, its outcome,
 /// its content, what its body claimed of it, the state its run kept
@@ -70,8 +70,9 @@ impl StoredResult {
 
 #[derive(Clone)]
 pub(crate) enum Stored {
-    /// The read request a body made at this key.
-    Next(Arc<[Wanted]>),
+    /// The request a body made at this key: a read, or a section, whose
+    /// step a lookup takes with its own core's outside engine.
+    Next(Next),
     /// The records of what the trials of a view-opener that first read
     /// through a view at this key rested on, oldest first; each one's
     /// result is filed at the key after it.
@@ -317,8 +318,8 @@ impl Store {
     /// last key.
     fn file_passed(&mut self, passed: Vec<Passed>) -> Option<Key> {
         let mut parent = None;
-        for Passed { key, wanted } in passed {
-            self.insert(key, parent, Stored::Next(wanted));
+        for Passed { key, next } in passed {
+            self.insert(key, parent, Stored::Next(next));
             parent = Some(key);
         }
         parent
@@ -508,7 +509,7 @@ impl Fingerprinted for Marks {
 impl Fingerprinted for Stored {
     fn describe(&self, canon: &mut Canon) -> Described {
         match self {
-            Stored::Next(wanted) => canon.tag("next").item(wanted),
+            Stored::Next(next) => canon.tag("next").item(next),
             Stored::RestedOn(records) => canon.tag("rested on").item(records),
             Stored::Result(result) => canon.tag("result").item(result),
         }

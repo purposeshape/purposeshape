@@ -64,9 +64,7 @@ impl Kind for EngineCell {
             return Produced::Deterministic(Outcome::of(value));
         }
         let computed = cx
-            .exclusive(move |engine: &mut Versioned, _: &Section<Versioned>| {
-                engine.compute(value)
-            })
+            .exclusive(move |engine: &mut Versioned, _: &Section<Versioned>| engine.compute(value))
             .await;
         Produced::Deterministic(Outcome::of(computed))
     }
@@ -83,10 +81,8 @@ impl Kind for EngineCell {
 /// An engine cell that adds what `terms` name, bound at "0", "1", … in
 /// order, as `toy::cell_over` binds a cell's.
 pub fn engine_cell_over(terms: impl IntoIterator<Item = Binding>) -> Declaration {
-    terms
-        .into_iter()
-        .enumerate()
-        .fold(Declaration::new(EngineCell::ID), |declaration, (index, term)| {
-            declaration.bind(index.to_string(), term)
-        })
+    terms.into_iter().enumerate().fold(
+        Declaration::new(EngineCell::ID),
+        |declaration, (index, term)| declaration.bind(index.to_string(), term),
+    )
 }

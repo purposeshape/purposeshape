@@ -27,6 +27,7 @@ use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
 use crate::display;
+use crate::engine::OutsideEngine;
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
@@ -37,7 +38,7 @@ use crate::input::{Input, InputKey};
 use crate::intermediate::Intermediates;
 use crate::job::Report;
 use crate::kept::{self, Source};
-use crate::key::Key;
+use crate::key::{Key, Next};
 use crate::kinds::Kinds;
 use crate::limit_check;
 use crate::lookup::{CheckStep, Lookup};
@@ -222,7 +223,7 @@ impl Executor {
     pub fn add_resource<R: 'static>(
         &mut self,
         reach: &ResourceReach,
-        make: impl FnOnce() -> R + Send + 'static,
+        make: impl FnOnce() -> (R, OutsideEngine) + Send + 'static,
     ) {
         self.resources.add(reach, make);
     }
@@ -1808,6 +1809,9 @@ impl Executor {
                 wanted,
             }) => self.read_through_view(key, ordinal, &substitution, wanted),
             Posted::Ask(Ask::Exclusive(ask)) => {
+                if let Some(engine) = self.resources.engines().get(ask.resource) {
+                    task.ran_section(ask.resource, engine);
+                }
                 let cancel = task.cancel_flag();
                 match self.in_flight.start(&key, ask, cancel, &mut self.resources) {
                     Ok(serial) => {
@@ -1988,7 +1992,10 @@ impl Executor {
             .advance(answers, self.indexes.of(key.state));
     }
 
-    /// Follows the store for the lookup at `key` from where it stands.
+    /// Follows the store for the lookup at `key` from where it stands. At
+    /// a section step it moves on with the outside engine this core's
+    /// resource of that type states, and misses where this core states
+    /// none for it (proposed contract 5.1).
     fn follow(&mut self, key: NodeKey) {
         loop {
             let index = self.indexes.of(key.state);
@@ -1997,8 +2004,8 @@ impl Executor {
                 .get_mut(&key)
                 .expect("a lookup followed is held");
             self.counters.count_store_lookup();
-            let wanted = match self.store.probe(lookup.key()) {
-                Some(Stored::Next(wanted)) => Arc::clone(wanted),
+            let next = match self.store.probe(lookup.key()) {
+                Some(Stored::Next(next)) => next.clone(),
                 Some(Stored::RestedOn(_)) if key.state.view.is_some() => {
                     return match serve::view_read::opens(index, lookup.dependence()) {
                         Opens::Defers(parent) => self.defer(key, parent),
@@ -2015,8 +2022,18 @@ impl Executor {
                     return self.found(key, result, at);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
-                    Some(wanted) => wanted,
+                    Some(wanted) => Next::Read(wanted),
                     None => return self.join_or_miss(key),
+                },
+            };
+            let wanted = match next {
+                Next::Read(wanted) => wanted,
+                Next::Section(resource) => match self.resources.engines().get(resource) {
+                    Some(engine) => {
+                        lookup.advance_section(resource, engine);
+                        continue;
+                    }
+                    None => return self.miss(key),
                 },
             };
             let served = serve::read::serve(

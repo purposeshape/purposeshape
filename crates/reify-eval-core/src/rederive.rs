@@ -15,7 +15,7 @@ use crate::declared_children::DeclaredChildren;
 use crate::event::Rederived;
 use crate::failure::Failure;
 use crate::index::{Entry, Index, NodeKey};
-use crate::key::Key;
+use crate::key::{Key, Next};
 use crate::kinds::Kinds;
 use crate::limit_check;
 use crate::outcome::{Erased, Outcome};
@@ -119,7 +119,8 @@ fn follow(
                 let found = limit_check::children(found, index.limits(), kinds);
                 return compare(entry, found.outcome, found.content);
             }
-            Some(Stored::Next(wanted)) => Arc::clone(wanted),
+            Some(Stored::Next(Next::Read(wanted))) => Arc::clone(wanted),
+            Some(Stored::Next(Next::Section(_))) => return Verdict::Unchecked,
         };
         let served = serve::read::serve(
             key.path,

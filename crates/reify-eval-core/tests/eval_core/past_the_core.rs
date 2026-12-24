@@ -15,7 +15,7 @@ use std::thread::{self, ThreadId};
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Cx, Declaration, Erased, Held, Input, InputKey, Kind, KindId,
-    Outcome, OutsideFailure, Produced, Release, Turn,
+    Outcome, OutsideEngine, OutsideFailure, Produced, Release, Turn,
 };
 
 use crate::toy;
@@ -151,8 +151,13 @@ impl Kind for Crack {
 /// the kernel is torn down and every shape is dropped.
 fn telling_core() -> (Core, Receiver<(Told, ThreadId)>) {
     let (mut core, told, heard) = telling_parts();
-    core.add_resource(move || TellingKernel { told, gate: None });
+    core.add_resource(move || (TellingKernel { told, gate: None }, telling_engine()));
     (core, heard)
+}
+
+/// The outside engine a telling kernel states.
+fn telling_engine() -> OutsideEngine {
+    OutsideEngine::new("test.telling_kernel", "1")
 }
 
 /// A telling core whose kernel makes its first shape only once the
@@ -160,11 +165,14 @@ fn telling_core() -> (Core, Receiver<(Told, ThreadId)>) {
 fn gated_telling_core() -> (Core, Receiver<(Told, ThreadId)>) {
     let (mut core, told, heard) = telling_parts();
     let (opens, gate) = channel();
-    core.add_resource(move || TellingKernel {
-        told,
-        gate: Some(gate),
+    core.add_resource(move || {
+        let kernel = TellingKernel {
+            told,
+            gate: Some(gate),
+        };
+        (kernel, telling_engine())
     });
-    core.add_resource(move || Gatekeeper { _opens: opens });
+    core.add_resource(move || (Gatekeeper { _opens: opens }, OutsideEngine::none()));
     (core, heard)
 }
 

@@ -3,13 +3,15 @@
 //! that holds the outside engine the resource states, so a result is
 //! found only on a core whose resource states the same engine. Each test
 //! answers on a first core whose `Versioned` states version "1", each
-//! place in its own request, then asks again on a second core built on
-//! that core's store, and compares with a fresh core on an empty store.
+//! place in its own request run to rest, then asks again on a second core
+//! built on that core's store, and compares with a fresh core on an empty
+//! store.
 
 use std::any::type_name;
 
 use reify_eval_core::{
-    Answer, Builder, Core, Erased, Input, InputKey, Kind, OutsideFailure, Read, Store,
+    Answer, Builder, Core, Erased, Input, InputKey, Kind, OutsideFailure, Path, Read, Snapshot,
+    Store,
 };
 
 use crate::toy::{self, Cell};
@@ -52,7 +54,14 @@ fn at_version(store: Store, version: &str) -> Core {
 /// snapshot.
 fn answer(core: &mut Core, x: i64, at: &str) -> Answer<Erased> {
     let snapshot = core.snapshot(design(x));
-    toy::answer_alone(core, &snapshot, &toy::member(at))
+    answer_alone(core, &snapshot, &toy::member(at))
+}
+
+/// The answer at `at` to a fresh request for it alone on `snapshot`, run
+/// until no section is running.
+fn answer_alone(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
+    let (request, events) = toy::evaluate_to_rest(core, snapshot, &[at]);
+    toy::the_answer(&events, &request, at)
 }
 
 fn value(answer: Answer<Erased>) -> i64 {
@@ -72,12 +81,16 @@ fn engine_cell_runs(core: &Core) -> u64 {
 
 #[test]
 fn a_kind_that_ran_a_section_finds_nothing_on_a_core_whose_resource_states_another_engine_version()
- {
+{
     let (first, answered) = first(3, "e");
     assert_eq!(answered, 3, "version 1 gives the value");
 
     let mut fresh = at_version(Store::default(), "2");
-    assert_eq!(value(answer(&mut fresh, 3, "e")), -3, "version 2 negates it");
+    assert_eq!(
+        value(answer(&mut fresh, 3, "e")),
+        -3,
+        "version 2 negates it"
+    );
 
     let mut second = at_version(first.into_store(), "2");
     assert_eq!(
@@ -169,7 +182,7 @@ fn core_reads_lists_no_section_step() {
     let snapshot_reads = |core: &mut Core| {
         let snapshot = core.snapshot(design(3));
         let e = toy::member("e");
-        assert_eq!(value(toy::answer_alone(core, &snapshot, &e)), 3);
+        assert_eq!(value(answer_alone(core, &snapshot, &e)), 3);
         core.reads(&snapshot, &e)
     };
     let x = [Read::Input(InputKey::named("x"))];

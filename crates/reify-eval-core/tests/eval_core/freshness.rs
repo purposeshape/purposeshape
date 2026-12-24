@@ -300,7 +300,7 @@ fn progress_reaches_watcher_and_never_changes_result_or_key() {
     unwatched.end(again);
 
     for store in [watched.into_store(), unwatched.into_store()] {
-        let mut found = builder().on_store(store).build();
+        let mut found = toy::ungated(builder().on_store(store), &Watch::default());
         let equal = found.snapshot(model(420));
         let answer = toy::answer_alone_and_end(&mut found, &equal, &reader);
         assert_eq!(answer.downcast::<i64>(), Answer::Final(Outcome::of(420)));

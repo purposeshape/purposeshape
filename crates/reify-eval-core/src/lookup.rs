@@ -1,6 +1,8 @@
 //! A lookup (contract 4.2): a node in progress following the store from
 //! its recipe's key through the contents of what each stored request
-//! reads, until it reaches a result or a key where nothing is filed. A
+//! reads, and past each stored section step with the outside engine its
+//! own core's resource states (proposed contract 5.1), until it reaches a
+//! result or a key where nothing is filed. A
 //! stored request that declares children declares them again, at the
 //! lookup's own path (contract 7.1). At the records of what a
 //! view-opener's trials rested on (contract 6) it checks each in turn, in
@@ -8,6 +10,7 @@
 //! member in the order they were first read, gathering what that view
 //! reads outside it as a run's views gather it.
 
+use std::any::TypeId;
 use std::mem;
 use std::sync::Arc;
 
@@ -15,6 +18,7 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::engine::{EngineUse, OutsideEngine};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::{Declared, Entry, Index, NodeKey, Place, StateId, Views};
 use crate::key::Key;
@@ -35,6 +39,9 @@ pub(crate) struct Lookup {
     /// What the answer it finds read so far, in order: its own
     /// declaration, then what the requests it moved past read.
     reads: Vec<(Place, Content)>,
+    /// The outside engine of each section step it moved past, in order,
+    /// as its own core's resources state them.
+    engines: Vec<EngineUse>,
     /// Whether it is queued to be stepped; as a task's `owed_poll`.
     queued: bool,
     /// The check of the records filed where it stands, once it reaches
@@ -99,6 +106,7 @@ impl Lookup {
             declared,
             key,
             children: DeclaredChildren::default(),
+            engines: Vec::new(),
             queued: false,
             check: None,
         }
@@ -174,6 +182,17 @@ impl Lookup {
         answers.record_children(&mut self.children);
         self.reads.extend(answers.places(own));
         self.key = self.key.then(answers.wanted(), answers.contents());
+    }
+
+    /// Moves on past the section step stored at its key, on the resource
+    /// of type `resource`, which states `engine` in its own core. A section
+    /// reads no place, so nothing is added to what its answer read.
+    pub fn advance_section(&mut self, resource: TypeId, engine: &OutsideEngine) {
+        self.key = self.key.after_section(engine);
+        self.engines.push(EngineUse {
+            resource,
+            engine: engine.clone(),
+        });
     }
 
     /// Starts checking `records`, filed where it stands, oldest first.
@@ -262,6 +281,7 @@ impl Fingerprinted for Lookup {
             key,
             children,
             reads,
+            engines,
             queued,
             check,
         } = self;
@@ -270,6 +290,7 @@ impl Fingerprinted for Lookup {
         canon.item(key)?;
         canon.item(children)?;
         canon.item(reads)?;
+        canon.item(engines)?;
         canon.flag(*queued).item(check)
     }
 }

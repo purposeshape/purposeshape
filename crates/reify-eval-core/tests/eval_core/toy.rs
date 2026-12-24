@@ -14,8 +14,8 @@ use std::thread::{self, ThreadId};
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
     Erased, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
-    OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach, Root, Section,
-    Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
+    OutsideEngine, OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach,
+    Root, Section, Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
 };
 
 use crate::held_record::{Locked, Reading, Record, Thing, Witnessed};
@@ -1718,14 +1718,15 @@ fn with_kernel(
     core.add_resource_in(&reach, move || {
         let home = thread::current().id();
         watch.home.get_or_init(|| home);
-        ToyKernel {
+        let kernel = ToyKernel {
             world,
             watch,
             gate,
             holds_releases,
             faults,
             home,
-        }
+        };
+        (kernel, OutsideEngine::new("toy.kernel", "1"))
     });
     core
 }

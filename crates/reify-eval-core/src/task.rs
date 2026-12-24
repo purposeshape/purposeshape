@@ -1,5 +1,6 @@
 //! A running body and what it was started with.
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,6 +13,7 @@ use crate::cx::Cx;
 use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::engine::OutsideEngine;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial, Undescribable};
 use crate::index::{Declared, Index, LastAnswer, LastResult, NodeKey, Place, Reads, StateId};
@@ -307,6 +309,14 @@ impl Task {
                 self.mailbox.note_changed(wanted, changed);
             }
         }
+    }
+
+    /// Records in its chain that its body asked for a section on the
+    /// resource of type `resource`, which states `engine`
+    /// (`Chain::section`): the key the request was made at, where lookups
+    /// follow the step; none once its run has read through a view.
+    pub fn ran_section(&mut self, resource: TypeId, engine: &OutsideEngine) -> Option<Key> {
+        self.chain.section(resource, engine)
     }
 
     pub fn begin_section(&mut self, serial: u64) {

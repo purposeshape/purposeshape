@@ -4,6 +4,7 @@
 use crate::budget::Budget;
 use crate::counters::Counters;
 use crate::demand::Demand;
+use crate::engine::OutsideEngine;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
 use crate::fingerprint::Fingerprint;
@@ -152,10 +153,23 @@ impl Core {
     /// need not be `Send`. The resource is in a reach of its own, so it
     /// reaches only the things it made (see `add_resource_in`).
     ///
+    /// `make` returns the resource with the outside engine it calls: the
+    /// engine's name and version, read from the library loaded where it
+    /// tells them, otherwise given through the closure, or
+    /// `OutsideEngine::none()` for a resource that calls none (proposed
+    /// contract 5.5). A section a body asks for on `R` puts that engine
+    /// into the body's key (proposed contract 5.1, 5.3), so a stored result
+    /// is found only on a core whose resource of type `R` states the same
+    /// engine. The call returns once the resource is made. A make that
+    /// panics leaves the resource dead, stating no engine.
+    ///
     /// # Panics
     ///
     /// If the core already has a resource of type `R`.
-    pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
+    pub fn add_resource<R: 'static>(
+        &mut self,
+        make: impl FnOnce() -> (R, OutsideEngine) + Send + 'static,
+    ) {
         self.executor.add_resource(&ResourceReach::new(), make);
     }
 
@@ -169,7 +183,7 @@ impl Core {
     pub fn add_resource_in<R: 'static>(
         &mut self,
         reach: &ResourceReach,
-        make: impl FnOnce() -> R + Send + 'static,
+        make: impl FnOnce() -> (R, OutsideEngine) + Send + 'static,
     ) {
         self.executor.add_resource(reach, make);
     }

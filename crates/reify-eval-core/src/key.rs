@@ -3,10 +3,14 @@
 //! A request of several items is one step; a child item enters with its
 //! step and declaration. A step through a view also covers whether each
 //! item depended on that view's own substitution, which its body is told.
+//! A section request is a step too, over the name and version of the
+//! outside engine its resource states (proposed contract 5.1, 5.3).
 
+use std::any::TypeId;
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::engine::{EngineUse, OutsideEngine};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::recipe::Recipe;
@@ -48,6 +52,16 @@ impl Key {
                 encoder.hash(Content::of_supposed(supposed).hash());
             });
         read_viewed(&mut encoder, wanted, contents, depended);
+        Self(encoder.finish())
+    }
+
+    /// The key one section request further on, on a resource that states
+    /// `engine`: the engine's name and version, never the resource's type,
+    /// which does not hold across builds.
+    pub fn after_section(self, engine: &OutsideEngine) -> Self {
+        let mut encoder = Encoder::new("key.section");
+        encoder.hash(self.0);
+        engine.encode(&mut encoder);
         Self(encoder.finish())
     }
 
@@ -96,21 +110,31 @@ fn read_viewed(encoder: &mut Encoder, wanted: &[Wanted], contents: &[Content], d
     });
 }
 
-/// A key a running body passed through, and the read request it made
-/// there.
+/// What a body asked for at a key: a read of these items, or a section on
+/// the resource of this type, which a lookup answers with the outside
+/// engine its own core's resource of that type states.
+#[derive(Clone)]
+pub(crate) enum Next {
+    Read(Arc<[Wanted]>),
+    Section(TypeId),
+}
+
+/// A key a running body passed through, and the request it made there.
 pub(crate) struct Passed {
     pub key: Key,
-    pub wanted: Arc<[Wanted]>,
+    pub next: Next,
 }
 
 /// The keys a running body has passed through, the key it stands at now,
-/// the key at which it first read through a view, if it has, and the
-/// contents its reads read before that, which the key it is filed at holds.
+/// the key at which it first read through a view, if it has, the contents
+/// its reads read before that, which the key it is filed at holds, and the
+/// outside engine of each section it asked for, in order.
 pub(crate) struct Chain {
     passed: Vec<Passed>,
     key: Key,
     viewed_at: Option<Key>,
     read: Vec<Content>,
+    engines: Vec<EngineUse>,
 }
 
 impl Chain {
@@ -120,6 +144,7 @@ impl Chain {
             key: Key::of_recipe(recipe),
             viewed_at: None,
             read: Vec::new(),
+            engines: Vec::new(),
         }
     }
 
@@ -131,9 +156,35 @@ impl Chain {
         }
         self.passed.push(Passed {
             key: self.key,
-            wanted,
+            next: Next::Read(wanted),
         });
         self.key = next;
+    }
+
+    /// Records that the body asked for a section on the resource of type
+    /// `resource`, which states `engine`, where it stands. Before its first
+    /// read through a view, that is a step lookups follow, and the key the
+    /// request was made at is returned. After it, no lookup follows the
+    /// step, which only moves on the key the chain ends at, the content of
+    /// a result not hashed by value, and none is returned: the engine
+    /// enters the record of what the run's trials rested on instead
+    /// (proposed contract 6). Either way the engine is among those the
+    /// chain passed.
+    pub fn section(&mut self, resource: TypeId, engine: &OutsideEngine) -> Option<Key> {
+        let at = self.key;
+        self.key = at.after_section(engine);
+        self.engines.push(EngineUse {
+            resource,
+            engine: engine.clone(),
+        });
+        if self.viewed_at.is_some() {
+            return None;
+        }
+        self.passed.push(Passed {
+            key: at,
+            next: Next::Section(resource),
+        });
+        Some(at)
     }
 
     /// Records that the body read `contents` for `wanted` through a view
@@ -191,7 +242,9 @@ impl Fingerprinted for Key {
 /// Where a body stands: the key it ends at hashes its recipe and every
 /// request it passed with what each read, so the keys passed, and the
 /// contents read before the first read through a view, which that key or
-/// `viewed_at` hashes in order, follow.
+/// `viewed_at` hashes in order, follow. The engines of its sections are
+/// described: the key hashes each engine's name and version, not the type
+/// of the resource that stated it.
 impl Fingerprinted for Chain {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Chain {
@@ -199,8 +252,23 @@ impl Fingerprinted for Chain {
             key,
             viewed_at,
             read: _,
+            engines,
         } = self;
         canon.item(key)?;
-        canon.item(viewed_at)
+        canon.item(viewed_at)?;
+        canon.item(engines)
+    }
+}
+
+/// A read request by its items, or a section by its resource's type.
+impl Fingerprinted for Next {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Next::Read(wanted) => canon.tag("read").item(wanted),
+            Next::Section(resource) => {
+                canon.tag("section").type_id(*resource);
+                Ok(())
+            }
+        }
     }
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId,
-    Outcome, OutsideFailure, Path, Produced, Ref, Turn,
+    Outcome, OutsideEngine, OutsideFailure, Path, Produced, Ref, Turn,
 };
 
 use crate::fold::{self, Element};
@@ -567,7 +567,7 @@ fn a_lookup_joined_to_a_run_whose_body_panics_resumes_its_own_lookup_and_runs_it
         .kind::<PanicsTheFirstTime>()
         .expect("one kind")
         .build();
-    core.add_resource(Served::default);
+    core.add_resource(|| (Served::default(), OutsideEngine::none()));
     let declaration = Declaration::new(PanicsTheFirstTime::ID).bind("x", toy::input("x"));
     let snapshot = core.snapshot([
         toy::named("x", 7_i64),

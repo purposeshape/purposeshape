@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Cx, Declaration, Erased, Held, Input, InputKey, Kind, KindId,
-    Outcome, OutsideFailure, Path, Produced, Ref, Release, Snapshot, Store,
+    Outcome, OutsideEngine, OutsideFailure, Path, Produced, Ref, Release, Snapshot, Store,
 };
 
 use crate::toy::{
@@ -429,7 +429,7 @@ fn a_bead_and_its_number() -> [(InputKey, Input); 2] {
 #[test]
 fn a_seeded_thing_read_on_a_resource_of_its_type_added_alone_panics_naming_both_cores() {
     let mut first = with_beads().build();
-    first.add_resource(|| Strand);
+    first.add_resource(|| (Strand, OutsideEngine::none()));
     let on_first = first.snapshot(a_bead_and_its_number());
     let number = run_alone(&mut first, &on_first, &toy::member("number"));
     assert_eq!(
@@ -440,7 +440,7 @@ fn a_seeded_thing_read_on_a_resource_of_its_type_added_alone_panics_naming_both_
 
     let beads = first.selected_store(|result| result.kind() == MakeBead::ID);
     let mut second = with_beads().on_store(beads).build();
-    second.add_resource(|| Strand);
+    second.add_resource(|| (Strand, OutsideEngine::none()));
     let on_second = second.snapshot(a_bead_and_its_number());
     let number = run_alone(&mut second, &on_second, &toy::member("number"));
 

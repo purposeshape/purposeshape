@@ -11,8 +11,8 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, ThreadId};
 
 use reify_eval_core::{
-    Budget, Core, Cx, Declaration, Kind, KindId, Outcome, Produced, Release, Request, Section,
-    Snapshot,
+    Budget, Core, Cx, Declaration, Kind, KindId, Outcome, OutsideEngine, Produced, Release,
+    Request, Section, Snapshot,
 };
 
 use crate::held_record::{Reading, Record, Thing, Witnessed};
@@ -126,10 +126,11 @@ impl Session {
         let (record, home) = (lathe_record.clone(), Arc::clone(&lathe_home));
         core.add_resource(move || {
             let made_on = *home.get_or_init(|| thread::current().id());
-            Lathe {
+            let lathe = Lathe {
                 record,
                 home: made_on,
-            }
+            };
+            (lathe, OutsideEngine::none())
         });
         let on_box = core.snapshot([
             toy::named("side", 2_i64),
