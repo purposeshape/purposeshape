@@ -159,3 +159,89 @@ fn non_finite_values_are_invalid_parameter_on_every_parameter_path() {
         );
     }
 }
+
+// A temperature command's `S` word goes through the same strict
+// `<letter><number>` walker as an axis word, so a malformed target is a
+// located `InvalidParameter`, never silently dropped.
+#[test]
+fn malformed_temperature_target_is_invalid_parameter() {
+    let err = parse_marlin("M104 Sabc").unwrap_err();
+    assert_eq!(
+        err,
+        ParseError {
+            line: 1,
+            kind: ParseErrorKind::InvalidParameter {
+                letter: 'S',
+                value: "abc".to_string(),
+            },
+        }
+    );
+}
+
+#[test]
+fn non_finite_temperature_target_is_invalid_parameter() {
+    let err = parse_marlin("M109 Snan").unwrap_err();
+    assert_eq!(
+        err,
+        ParseError {
+            line: 1,
+            kind: ParseErrorKind::InvalidParameter {
+                letter: 'S',
+                value: "nan".to_string(),
+            },
+        }
+    );
+}
+
+// M104/M109 accept only Marlin's S/T/R/B/F/I words; an axis letter is
+// rejected rather than carried along.
+#[test]
+fn temperature_command_rejects_a_word_marlin_does_not_define() {
+    let err = parse_marlin("M104 X5").unwrap_err();
+    assert_eq!(
+        err,
+        ParseError {
+            line: 1,
+            kind: ParseErrorKind::InvalidParameter {
+                letter: 'X',
+                value: "5".to_string(),
+            },
+        }
+    );
+}
+
+// Mode commands take no parameters; anything after the code is reported as
+// trailing tokens, the shape the standalone-F arm uses.
+#[test]
+fn mode_commands_with_parameters_are_unexpected_trailing_tokens() {
+    let cases = [("G91 X1", "G91", "X1"), ("M83 S1", "M83", "S1")];
+    for (src, command, token) in cases {
+        let err = parse_marlin(src).expect_err(&format!("src: {src:?} must not parse"));
+        assert_eq!(
+            err,
+            ParseError {
+                line: 1,
+                kind: ParseErrorKind::UnexpectedTrailingTokens {
+                    command: command.to_string(),
+                    tokens: vec![token.to_string()],
+                },
+            },
+            "src: {src:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_temperature_target_reports_its_own_line() {
+    let err = parse_marlin("G1 X10\nM104 S200\nM104 Sabc\nG1 X20").unwrap_err();
+    assert_eq!(
+        err,
+        ParseError {
+            line: 3,
+            kind: ParseErrorKind::InvalidParameter {
+                letter: 'S',
+                value: "abc".to_string(),
+            },
+        }
+    );
+}

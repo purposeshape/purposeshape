@@ -31,9 +31,11 @@
 //! `;LAYER_CHANGE` / `;Z:` markers this builder needs — and lose the
 //! comment↔move interleaving that tags each bead. Therefore the parser here
 //! walks physical lines itself (owning the comment state machine + position
-//! sweep) and delegates ONLY G0/G1/G2/G3/G92 move lines to
-//! `reify_gcode::parse_marlin(line)` per-line. reify-gcode is reused, not
-//! modified.
+//! sweep) and delegates every command line it acts on (the
+//! `DELEGATED_COMMANDS` set: moves, G92, G90/G91, M82/M83, M104/M109) to
+//! `reify_gcode::parse_marlin(line)` per-line, consuming only the typed
+//! commands it returns. reify-gcode is the one interpreter of those lines;
+//! this module never re-reads their raw tokens.
 
 /// Structural role of a deposited bead, distilled from PrusaSlicer's much
 /// larger `ExtrusionRole` (`;TYPE:` comment) vocabulary into the five classes
@@ -160,8 +162,9 @@ pub struct Toolpath {
 /// Failure parsing a PrusaSlicer G-code source into a [`Toolpath`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolpathParseError {
-    /// A delegated G0/G1/G2/G3/G92 move line failed to parse in the
-    /// underlying `reify-gcode` low-level parser. The inner `ParseError.line`
+    /// A delegated command line (any of `DELEGATED_COMMANDS`) failed to
+    /// parse in the underlying `reify-gcode` parser — e.g. a malformed move
+    /// word or temperature target. The inner `ParseError.line`
     /// is re-stamped to the 1-indexed **toolpath source** line (not the
     /// per-line slice's line 1) so diagnostics point at the real position.
     Gcode(reify_gcode::ParseError),
@@ -174,7 +177,7 @@ pub enum ToolpathParseError {
 impl std::fmt::Display for ToolpathParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ToolpathParseError::Gcode(e) => write!(f, "g-code move parse error: {e:?}"),
+            ToolpathParseError::Gcode(e) => write!(f, "g-code parse error: {e:?}"),
             ToolpathParseError::Comment { line, raw } => {
                 write!(f, "malformed directive comment at line {line}: {raw:?}")
             }
@@ -191,27 +194,46 @@ const POS_EPS: f64 = 1e-9;
 /// Extrusion epsilon (mm) below which an E delta counts as "no extrusion".
 const E_EPS: f64 = 1e-9;
 
+/// The leading command tokens whose lines [`parse_prusaslicer_gcode`] hands to
+/// `reify_gcode::parse_marlin`: the moves and set-position it sweeps, the
+/// positioning and extrusion modes, and the hotend-temperature commands.
+///
+/// It decides only which lines this consumer cares about; reify-gcode
+/// interprets every one of them. Parsing every line instead and skipping
+/// `UnknownCommand` would not work: `parse_marlin` reports a leading token
+/// that starts with `F` (e.g. a custom-G-code macro word) as
+/// `InvalidParameter`, which would turn harmless custom G-code into hard
+/// errors.
+const DELEGATED_COMMANDS: &[&str] = &[
+    "G0", "G1", "G2", "G3", "G92", "G90", "G91", "M82", "M83", "M104", "M109",
+];
+
 /// Parse a PrusaSlicer-flavoured G-code source into a structured [`Toolpath`].
 ///
 /// The parser walks **physical lines itself** (1-indexed): comment lines feed
-/// the `;TYPE:` / `;WIDTH:` / `;HEIGHT:` state machine, and only G0/G1/G2/G3/G92
-/// move lines are delegated to `reify_gcode::parse_marlin` per-line (which is
-/// why reify-gcode's comment-stripping does not lose the structured markers —
-/// see the module doc). Extruder mode defaults to relative-E (PrusaSlicer's
-/// `M83`); `M82`/`M83`/`G92` and `G90`/`G91` are honoured if present. Unknown
-/// G/M codes and free-text comments are skipped without error.
+/// the `;TYPE:` / `;WIDTH:` / `;HEIGHT:` state machine, and the command lines
+/// in `DELEGATED_COMMANDS` are delegated to `reify_gcode::parse_marlin`
+/// per-line (which is why reify-gcode's comment-stripping does not lose the
+/// structured markers — see the module doc). Extruder mode defaults to
+/// relative-E (PrusaSlicer's `M83`); `M82`/`M83`/`G92` and `G90`/`G91` are
+/// honoured if present, with G90/G91 selecting XYZ only (see
+/// `reify_gcode::ast::PositioningMode`). `M104`/`M109` set the nominal
+/// temperature from their `S` target; a malformed target is a
+/// [`ToolpathParseError::Gcode`], and a bare one (no `S`) leaves it unchanged.
+/// Other G/M codes and free-text comments are skipped without error.
 ///
 /// A bead is a maximal run of extruding G1 moves with constant `(role, width,
 /// height, layer)`, broken by any travel (`G0`, or a `G1` with no positive
 /// extrusion) or retract. Extrusions whose `;TYPE:` maps to `None`
 /// (sacrificial / unknown) are skipped entirely.
 ///
-/// # Move-line dispatch assumes space-separated tokens
+/// # Command-line dispatch assumes space-separated tokens
 ///
 /// A non-comment line is delegated to the low-level parser only when its
-/// **first whitespace-delimited token** is exactly `G0` / `G1` / `G2` / `G3` /
-/// `G92`. This matches PrusaSlicer output, which is always space-separated with
-/// an explicit leading G-code. A space-less token (`G1X20Y10`, valid in some
+/// **first whitespace-delimited token** is exactly one of `DELEGATED_COMMANDS`
+/// (G0/G1/G2/G3/G92, G90/G91, M82/M83, M104/M109). This matches PrusaSlicer
+/// output, which is always space-separated with an explicit leading G-code. A
+/// space-less token (`G1X20Y10`, valid in some
 /// dialects) or a bare feedrate line (`F2000`) does NOT match and is silently
 /// skipped — no bead, no error. That is intentional for the PrusaSlicer-flavoured
 /// input this function targets; it is not a general-purpose G-code front end.
@@ -256,35 +278,25 @@ pub fn parse_prusaslicer_gcode(src: &str) -> Result<Toolpath, ToolpathParseError
             // text — skip.
             continue;
         }
-        // Non-comment line: dispatch on the leading token.
+        // Non-comment line: delegate it when its leading token is a command
+        // this parser acts on; every other line (G21, G28, M73, M201, custom
+        // G-code, …) is skipped.
         let first = line.split_whitespace().next().unwrap_or("");
-        match first {
-            "G0" | "G1" | "G2" | "G3" | "G92" => {
-                // `parse_marlin` sees only this one-line slice, so the
-                // `ParseError.line` it would report is always 1 (the slice's own
-                // first line). Re-stamp it with the toolpath source `line_no` so
-                // the diagnostic points at the real position rather than line 1.
-                let cmds = reify_gcode::parse_marlin(line).map_err(|e| {
-                    ToolpathParseError::Gcode(reify_gcode::ParseError {
-                        line: line_no,
-                        kind: e.kind,
-                    })
-                })?;
-                for cmd in cmds {
-                    sweep.apply_command(cmd);
-                }
-            }
-            "G90" => sweep.xyz_absolute = true,
-            "G91" => sweep.xyz_absolute = false,
-            "M82" => sweep.e_relative = false,
-            "M83" => sweep.e_relative = true,
-            "M104" | "M109" => {
-                if let Some(s) = parse_s_param(line) {
-                    sweep.temp = Some(s);
-                }
-            }
-            // Unknown G/M codes (G21, G28, M73, M201, …) are skipped.
-            _ => {}
+        if !DELEGATED_COMMANDS.contains(&first) {
+            continue;
+        }
+        // `parse_marlin` sees only this one-line slice, so the
+        // `ParseError.line` it would report is always 1 (the slice's own
+        // first line). Re-stamp it with the toolpath source `line_no` so
+        // the diagnostic points at the real position rather than line 1.
+        let cmds = reify_gcode::parse_marlin(line).map_err(|e| {
+            ToolpathParseError::Gcode(reify_gcode::ParseError {
+                line: line_no,
+                kind: e.kind,
+            })
+        })?;
+        for cmd in cmds {
+            sweep.apply_command(cmd);
         }
     }
     sweep.flush();
@@ -410,12 +422,25 @@ impl Sweep {
 
     fn apply_command(&mut self, cmd: reify_gcode::GcodeCommand) {
         use reify_gcode::GcodeCommand;
+        use reify_gcode::ast::{ExtrusionMode, PositioningMode};
         match cmd {
             GcodeCommand::LinearMove(mv) => self.apply_linear(mv),
             GcodeCommand::SetPosition(sp) => self.apply_set_position(sp),
             GcodeCommand::ArcMove(arc) => self.apply_arc(arc),
-            // Only G0/G1/G2/G3/G92 lines are delegated, so no other variant
-            // can appear here; ignore defensively.
+            GcodeCommand::PositioningMode(mode) => {
+                self.xyz_absolute = mode == PositioningMode::Absolute;
+            }
+            GcodeCommand::ExtrusionMode(mode) => {
+                self.e_relative = mode == ExtrusionMode::Relative;
+            }
+            GcodeCommand::SetHotendTemperature(t) => {
+                if let Some(target) = t.target {
+                    self.temp = Some(target);
+                }
+            }
+            // Feedrate, SetVelocityLimit and InputShaper lines are never
+            // delegated (none is in DELEGATED_COMMANDS), so they cannot
+            // appear here; ignore defensively.
             _ => {}
         }
     }
@@ -541,16 +566,6 @@ fn axis(absolute: bool, cur: f64, v: Option<f64>) -> f64 {
         }
         None => cur,
     }
-}
-
-/// Parse the `S<number>` parameter of an `M104`/`M109` temperature line.
-fn parse_s_param(line: &str) -> Option<f64> {
-    for tok in line.split_whitespace() {
-        if let Some(body) = tok.strip_prefix('S').or_else(|| tok.strip_prefix('s')) {
-            return body.parse::<f64>().ok();
-        }
-    }
-    None
 }
 
 /// Parse the numeric body of a `;WIDTH:` / `;HEIGHT:` directive, mapping a
@@ -1289,6 +1304,83 @@ G1 X40 Y30 E1.2
             tp.beads[1].nominal_temp,
             Some(215.0),
             "bead 1 follows M109 S215"
+        );
+    }
+
+    /// Two beads split by a travel, with a temperature command before each:
+    /// `M104 S{first}` before bead 0 and `{second_line}` before bead 1.
+    fn two_beads_with_temp_lines(first: &str, second_line: &str) -> String {
+        format!(
+            "\
+M83
+M104 S{first}
+G1 Z0.2 F7200
+G1 X10 Y10 F9000
+;TYPE:External perimeter
+;WIDTH:0.45
+;HEIGHT:0.2
+G1 X20 Y10 E1.2
+G1 X30 Y30 F9000
+{second_line}
+G1 X40 Y30 E1.2
+"
+        )
+    }
+
+    /// A malformed temperature target is a located parse error, not a value
+    /// the parser silently drops (which would leave later beads at the
+    /// previous `nominal_temp`). The error carries the toolpath source line.
+    #[test]
+    fn malformed_temperature_target_is_gcode_error_with_source_line() {
+        let src = two_beads_with_temp_lines("200", "M104 Sabc");
+        let err = parse_prusaslicer_gcode(&src).unwrap_err();
+        assert_eq!(
+            err,
+            ToolpathParseError::Gcode(reify_gcode::ParseError {
+                line: 10,
+                kind: reify_gcode::error::ParseErrorKind::InvalidParameter {
+                    letter: 'S',
+                    value: "abc".to_string(),
+                },
+            })
+        );
+    }
+
+    /// `M104` and the waiting form `M109` both set the nominal temperature of
+    /// the beads that follow them.
+    #[test]
+    fn m104_then_m109_each_set_the_following_beads_temperature() {
+        let tp = parse_prusaslicer_gcode(&two_beads_with_temp_lines("200", "M109 S215"))
+            .expect("snippet must parse");
+        assert_eq!(tp.beads.len(), 2, "the travel splits two beads");
+        assert_eq!(
+            tp.beads[0].nominal_temp,
+            Some(200.0),
+            "bead 0 follows M104 S200"
+        );
+        assert_eq!(
+            tp.beads[1].nominal_temp,
+            Some(215.0),
+            "bead 1 follows M109 S215"
+        );
+    }
+
+    /// A bare `M104` (no `S` target) leaves the nominal temperature where the
+    /// last target set it.
+    #[test]
+    fn bare_m104_leaves_the_nominal_temperature_unchanged() {
+        let tp = parse_prusaslicer_gcode(&two_beads_with_temp_lines("200", "M104"))
+            .expect("snippet must parse");
+        assert_eq!(tp.beads.len(), 2, "the travel splits two beads");
+        assert_eq!(
+            tp.beads[0].nominal_temp,
+            Some(200.0),
+            "bead 0 follows M104 S200"
+        );
+        assert_eq!(
+            tp.beads[1].nominal_temp,
+            Some(200.0),
+            "a bare M104 sets no target, so bead 1 keeps 200"
         );
     }
 
@@ -2495,7 +2587,7 @@ G1 Xabc
             other => panic!("expected Gcode error, got {other:?}"),
         }
         assert!(
-            err.to_string().contains("g-code move parse error"),
+            err.to_string().contains("g-code parse error"),
             "Display surfaces the g-code failure, got {err}"
         );
     }

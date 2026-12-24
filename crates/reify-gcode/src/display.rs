@@ -6,24 +6,26 @@
 //! that `parse_marlin(display(parse_marlin(src))) == parse_marlin(src)`.
 //! Concretely:
 //!
-//! 1. Command code first (`G0` / `G1` / `G2` / `G3` / `G92` / `F<value>` /
-//!    `M<code>`), followed by axis parameters separated by a single
-//!    space.
+//! 1. Command code first (`G0` / `G1` / `G2` / `G3` / `G92` / `G90` /
+//!    `G91` / `F<value>` / `M<code>`), followed by axis parameters
+//!    separated by a single space.
 //! 2. Axes are emitted only for `Some(_)` fields, in fixed order
 //!    `X Y Z E` for [`LinearMove`] / [`SetPosition`] and
 //!    `X Y Z I J K E` for [`ArcMove`], then `F` last when present.
 //! 3. `f64` values use Rust's default `{}` formatter — the
 //!    shortest-round-trippable IEEE-754 representation — so
 //!    `f64::from_str(format!("{}", x)) == x` for every finite `x`.
-//! 4. [`IgnoredMCode`] renders as `M{code}` plus a single space then
-//!    `params_raw` iff `params_raw` is non-empty.
+//! 4. [`SetHotendTemperature`] renders as `M104` / `M109`, then `S{target}`
+//!    when present, then each of `other_words` in stored order.
+//!    [`ExtrusionMode`] renders bare as `M82` / `M83`, and
+//!    [`PositioningMode`] bare as `G90` / `G91`.
 //! 5. [`Feedrate`] renders as `F{value}`.
 
 use std::fmt::{self, Display, Formatter, Write};
 
 use crate::ast::{
-    ArcDirection, ArcMove, Feedrate, GcodeCommand, IgnoredMCode, InputShaper, LinearMove,
-    SetPosition, SetVelocityLimit,
+    ArcDirection, ArcMove, ExtrusionMode, Feedrate, GcodeCommand, InputShaper, LinearMove,
+    PositioningMode, SetHotendTemperature, SetPosition, SetVelocityLimit,
 };
 
 impl Display for GcodeCommand {
@@ -33,7 +35,9 @@ impl Display for GcodeCommand {
             GcodeCommand::ArcMove(mv) => mv.fmt(f),
             GcodeCommand::SetPosition(sp) => sp.fmt(f),
             GcodeCommand::Feedrate(fr) => fr.fmt(f),
-            GcodeCommand::IgnoredMCode(m) => m.fmt(f),
+            GcodeCommand::SetHotendTemperature(t) => t.fmt(f),
+            GcodeCommand::ExtrusionMode(m) => m.fmt(f),
+            GcodeCommand::PositioningMode(m) => m.fmt(f),
             GcodeCommand::SetVelocityLimit(svl) => svl.fmt(f),
             GcodeCommand::InputShaper(is) => is.fmt(f),
         }
@@ -89,14 +93,32 @@ impl Display for Feedrate {
     }
 }
 
-impl Display for IgnoredMCode {
+impl Display for SetHotendTemperature {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "M{}", self.code)?;
-        if !self.params_raw.is_empty() {
-            f.write_char(' ')?;
-            f.write_str(&self.params_raw)?;
+        f.write_str(if self.wait { "M109" } else { "M104" })?;
+        write_axis(f, 'S', self.target)?;
+        for &(letter, value) in &self.other_words {
+            write_axis(f, letter, Some(value))?;
         }
         Ok(())
+    }
+}
+
+impl Display for ExtrusionMode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ExtrusionMode::Absolute => "M82",
+            ExtrusionMode::Relative => "M83",
+        })
+    }
+}
+
+impl Display for PositioningMode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PositioningMode::Absolute => "G90",
+            PositioningMode::Relative => "G91",
+        })
     }
 }
 

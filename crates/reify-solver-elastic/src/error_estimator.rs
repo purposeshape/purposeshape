@@ -437,6 +437,7 @@ fn recovery_error(recovered: &[[f64; 3]; 3], discrete: &[[f64; 3]; 3]) -> [[f64;
 ///   wrong. (Subsumed by the pairing check for the dual once the primal is
 ///   P1, but stated and enforced on both sides so neither guard depends on
 ///   the other's ordering.)
+// G-allow: goal-oriented error-estimation surface (PRD docs/prds/v0_6/goal-oriented-error-estimation.md); its eval-side wiring is leaf γ #7453, and reify-eval's elastic_static builds AdaptiveEstimate with qoi: None until it lands
 pub fn compute_dual_weighted_indicator(
     primal: &[StressElement<'_>],
     dual: &[StressElement<'_>],

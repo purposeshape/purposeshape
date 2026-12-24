@@ -104,13 +104,8 @@ pub enum FeaFailure {
     SingularStiffness(DegenerateTet),
     /// The conjugate-gradient solve used its whole iteration cap without its
     /// relative residual reaching the tolerance: the iterate is not a
-    /// solution.
-    CgCapExhausted {
-        iterations: usize,
-        max_iter: usize,
-        relative_residual: f64,
-        tolerance: f64,
-    },
+    /// solution. The verdict is [`cg_cap_failure`]'s.
+    CgCapExhausted(CgCapExhausted),
     /// No loads were specified (all-zero applied force).
     NoLoads,
     /// A load was applied to an interior node (not a boundary selector).
@@ -139,17 +134,9 @@ impl FeaFailure {
                 "stiffness matrix is singular: {d}. Refine the mesh or check the geometry \
                  for collapsed or inverted elements."
             ),
-            FeaFailure::CgCapExhausted {
-                iterations,
-                max_iter,
-                relative_residual,
-                tolerance,
-            } => format!(
-                "E_FEA_CG_CAP_EXHAUSTED: the conjugate-gradient solve reached its iteration cap \
-                 ({iterations}/{max_iter} iterations) with relative residual \
-                 {relative_residual:.3e} above cg_tolerance {tolerance:.3e}; the iterate is not \
-                 a solution, so no result is returned. Raise ElasticOptions.max_iter or loosen \
-                 ElasticOptions.cg_tolerance."
+            FeaFailure::CgCapExhausted(cap) => format!(
+                "E_FEA_CG_CAP_EXHAUSTED: {cap}, so no result is returned. Raise \
+                 ElasticOptions.max_iter or loosen ElasticOptions.cg_tolerance."
             ),
             FeaFailure::NoLoads => {
                 "No loads applied to the FEA model. \
@@ -228,7 +215,7 @@ impl FeaFailure {
             }
             // Non-geometric variants — no overlay geometry to render.
             FeaFailure::NoLoads
-            | FeaFailure::CgCapExhausted { .. }
+            | FeaFailure::CgCapExhausted(_)
             | FeaFailure::ThinBody { .. }
             | FeaFailure::LoadOnInterior { .. } => None,
         }
@@ -240,7 +227,7 @@ impl FeaFailure {
         matches!(
             self,
             FeaFailure::SingularStiffness(_)
-                | FeaFailure::CgCapExhausted { .. }
+                | FeaFailure::CgCapExhausted(_)
                 | FeaFailure::LoadOnInterior { .. }
                 | FeaFailure::SelectorNoMatch { .. }
         )
@@ -273,19 +260,60 @@ pub fn thin_body_advisory(
     }
 }
 
+/// A conjugate-gradient run that used its whole iteration cap without its
+/// relative residual reaching the tolerance: the iterate is not a solution.
+///
+/// [`cg_cap_failure`] is the only producer. Every route that runs
+/// [`crate::solve_cg`] reports a capped run as this value. The dual solve
+/// hands it back beside its iterate in [`crate::qoi::DualSolution::cap`] (a
+/// warning, not an error). The other routes wrap it in their own failure type
+/// ([`FeaFailure::CgCapExhausted`], the buckling kernel's pre-stress arm, the
+/// membrane and tensegrity load errors, the elasticity morph's failure).
+///
+/// `Display` states the verdict with its numbers and names no remedy: each
+/// route reads its cap from a different place, so the remedy is the route's
+/// to name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CgCapExhausted {
+    /// Iterations the run performed (`== max_iter` for a capped run).
+    pub iterations: usize,
+    /// The cap the run was given ([`CgSolverOptions::max_iter`]).
+    pub max_iter: usize,
+    /// The run's final relative residual `‖r‖ / ‖f‖`, above `tolerance`.
+    pub relative_residual: f64,
+    /// The tolerance the run was given ([`CgSolverOptions::tolerance`]).
+    pub tolerance: f64,
+}
+
+impl fmt::Display for CgCapExhausted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the conjugate-gradient solve reached its iteration cap ({}/{} iterations) \
+             with relative residual {:.3e} above cg_tolerance {:.3e}; the iterate is not a \
+             solution",
+            self.iterations, self.max_iter, self.relative_residual, self.tolerance,
+        )
+    }
+}
+
+impl From<CgCapExhausted> for FeaFailure {
+    fn from(cap: CgCapExhausted) -> Self {
+        FeaFailure::CgCapExhausted(cap)
+    }
+}
+
 /// The one statement of whether a conjugate-gradient run exhausted its cap:
 /// `Some(CgCapExhausted)` iff it did not converge and used all of
 /// `options.max_iter`. A cooperatively cancelled run stops below the cap and
 /// is not a failure of the solve.
-pub fn cg_cap_failure(result: &CgResult, options: &CgSolverOptions) -> Option<FeaFailure> {
-    (!result.converged && result.iterations >= options.max_iter).then_some(
-        FeaFailure::CgCapExhausted {
-            iterations: result.iterations,
-            max_iter: options.max_iter,
-            relative_residual: result.relative_residual,
-            tolerance: options.tolerance,
-        },
-    )
+pub fn cg_cap_failure(result: &CgResult, options: &CgSolverOptions) -> Option<CgCapExhausted> {
+    (!result.converged && result.iterations >= options.max_iter).then_some(CgCapExhausted {
+        iterations: result.iterations,
+        max_iter: options.max_iter,
+        relative_residual: result.relative_residual,
+        tolerance: options.tolerance,
+    })
 }
 
 /// The smallest oriented [`tet_shape_quality`] a P1 tet may have. q is 1 for a regular
@@ -579,8 +607,8 @@ mod tests {
         crate::solver::solve_cg(&k, &f, options, crate::solver::SolverMode::Deterministic)
     }
 
-    fn cap_exhausted() -> FeaFailure {
-        FeaFailure::CgCapExhausted {
+    fn cap() -> CgCapExhausted {
+        CgCapExhausted {
             iterations: 50,
             max_iter: 50,
             relative_residual: 3.25e-4,
@@ -588,25 +616,64 @@ mod tests {
         }
     }
 
+    fn cap_exhausted() -> FeaFailure {
+        FeaFailure::CgCapExhausted(cap())
+    }
+
     #[test]
     fn cg_cap_failure_names_a_capped_run_with_its_own_numbers() {
         let options = cg_options(1e-12, 3);
         let result = solve_laplacian(options);
 
-        match cg_cap_failure(&result, &options) {
-            Some(FeaFailure::CgCapExhausted {
-                iterations,
-                max_iter,
-                relative_residual,
-                tolerance,
-            }) => {
-                assert_eq!(iterations, result.iterations);
-                assert_eq!(max_iter, 3);
-                assert_eq!(relative_residual, result.relative_residual);
-                assert_eq!(tolerance, 1e-12);
-            }
-            other => panic!("a capped run must be CgCapExhausted, got {other:?}"),
+        assert_eq!(
+            cg_cap_failure(&result, &options),
+            Some(CgCapExhausted {
+                iterations: result.iterations,
+                max_iter: 3,
+                relative_residual: result.relative_residual,
+                tolerance: 1e-12,
+            }),
+            "a capped run must be CgCapExhausted with the run's own numbers",
+        );
+    }
+
+    /// The FEA failure a solid or shell route reports for a capped run keeps
+    /// the E_FEA_CG_CAP_EXHAUSTED text it always had, and states the verdict
+    /// through the verdict's own rendering rather than a second copy of it.
+    #[test]
+    fn the_fea_failure_wrapping_a_cap_verdict_keeps_its_text() {
+        let failure = FeaFailure::from(cap());
+        assert!(matches!(failure, FeaFailure::CgCapExhausted(c) if c == cap()));
+        assert_eq!(
+            failure.message(),
+            format!(
+                "E_FEA_CG_CAP_EXHAUSTED: the conjugate-gradient solve reached its iteration cap \
+                 (50/50 iterations) with relative residual {:.3e} above cg_tolerance {:.3e}; \
+                 the iterate is not a solution, so no result is returned. Raise \
+                 ElasticOptions.max_iter or loosen ElasticOptions.cg_tolerance.",
+                3.25e-4, 1e-6,
+            ),
+        );
+        assert!(failure.message().contains(&cap().to_string()));
+    }
+
+    /// The verdict's own rendering names the counts and the residual, and no
+    /// route's knob: the buckling, membrane, tensegrity, dual and morph solves
+    /// each read their cap from somewhere else.
+    #[test]
+    fn a_cap_verdict_renders_its_numbers_and_no_route_knob() {
+        let text = cap().to_string();
+        for needle in [
+            "50/50",
+            &format!("{:.3e}", 3.25e-4),
+            &format!("{:.3e}", 1e-6),
+        ] {
+            assert!(
+                text.contains(needle),
+                "must contain {needle:?}, got: {text}"
+            );
         }
+        assert!(!text.contains("ElasticOptions"), "{text}");
     }
 
     #[test]

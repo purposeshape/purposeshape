@@ -1206,7 +1206,6 @@ crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-eva
 crates/reify-lsp/src/references/cross_file/tests.rs :: ast.rs:196
 crates/reify-lsp/tests/match_block_decls_lsp_tests.rs :: diagnostics.rs:96
 crates/reify-mesh-morph/src/elasticity.rs :: assembly/global.rs:23
-crates/reify-mesh-morph/src/elasticity.rs :: elasticity.rs:221
 crates/reify-mesh-morph/src/elasticity.rs :: laplacian.rs:103
 crates/reify-mesh-morph/src/elasticity.rs :: laplacian.rs:263
 crates/reify-mesh-morph/src/elasticity.rs :: laplacian.rs:671
@@ -1219,7 +1218,6 @@ crates/reify-mesh-morph/src/quality.rs :: geometry.rs:8255
 crates/reify-mesh-morph/src/quality.rs :: geometry.rs:8272
 crates/reify-mesh-morph/src/quality.rs :: laplacian.rs:141
 crates/reify-mesh-morph/tests/calibration.rs :: crates/reify-kernel-occt/tests/common/mod.rs:105
-crates/reify-mesh-morph/tests/chain/runner.rs :: elasticity.rs:237
 crates/reify-mesh-morph/tests/morph_scale_characterisation.rs :: crates/reify-kernel-gmsh/tests/mesh_to_volume_tests.rs:402
 crates/reify-mesh-morph/tests/morph_scale_characterisation.rs :: crates/reify-kernel-gmsh/tests/volume_fill_fraction.rs:143
 crates/reify-mesh-morph/tests/morph_scale_characterisation.rs :: mesh_plane_2d_tests.rs:22

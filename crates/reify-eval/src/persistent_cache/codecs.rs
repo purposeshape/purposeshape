@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 
 use reify_compute_contract::StructuredComputeDetail;
 use reify_core::persistent_cache::{
-    MAX_F64_ELEMENTS, PersistentlyCacheable, check_len, read_f64_slab, write_f64_slab,
+    MAX_SLAB_ELEMENTS, PersistentlyCacheable, check_len, read_slab, write_slab,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,10 +96,10 @@ struct BucklingResultHeader {
 ///
 /// All slabs use the same NaN-safe little-endian raw f64 encoding as
 /// [`reify_compute_contract::ElasticResult`] (via
-/// [`reify_core::persistent_cache::write_f64_slab`] /
-/// [`reify_core::persistent_cache::read_f64_slab`] /
+/// [`reify_core::persistent_cache::write_slab`] /
+/// [`reify_core::persistent_cache::read_slab`] /
 /// [`reify_core::persistent_cache::check_len`] /
-/// [`reify_core::persistent_cache::MAX_F64_ELEMENTS`]).
+/// [`reify_core::persistent_cache::MAX_SLAB_ELEMENTS`]).
 ///
 /// # Hash-identity contract
 ///
@@ -207,11 +207,11 @@ impl PersistentlyCacheable for BucklingResultCache {
 
         // Slabs: eigenvalues → mode_shapes → base_node_positions →
         // ps_displacement → ps_stress.
-        write_f64_slab(&mut encoder, &self.eigenvalues)?;
-        write_f64_slab(&mut encoder, &self.mode_shapes)?;
-        write_f64_slab(&mut encoder, &self.base_node_positions)?;
-        write_f64_slab(&mut encoder, &self.ps_displacement)?;
-        write_f64_slab(&mut encoder, &self.ps_stress)?;
+        write_slab(&mut encoder, &self.eigenvalues)?;
+        write_slab(&mut encoder, &self.mode_shapes)?;
+        write_slab(&mut encoder, &self.base_node_positions)?;
+        write_slab(&mut encoder, &self.ps_displacement)?;
+        write_slab(&mut encoder, &self.ps_stress)?;
 
         encoder.finish()?;
         Ok(())
@@ -227,12 +227,12 @@ impl PersistentlyCacheable for BucklingResultCache {
         let n_modes_cap = check_len(
             "BucklingResultCache.eigenvalues",
             header.n_modes,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let stride_cap = check_len(
             "BucklingResultCache.mode_shape_stride",
             header.mode_shape_stride,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         // Total mode_shapes slab = n_modes × stride; check for overflow and cap.
         let mode_shapes_total = header
@@ -248,25 +248,25 @@ impl PersistentlyCacheable for BucklingResultCache {
         let mode_shapes_cap = check_len(
             "BucklingResultCache.mode_shapes_total",
             mode_shapes_total,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let ps_displacement_cap = check_len(
             "BucklingResultCache.ps_displacement",
             header.ps_displacement_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let ps_stress_cap = check_len(
             "BucklingResultCache.ps_stress",
             header.ps_stress_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
 
         // Decode slabs in order.
-        let eigenvalues = read_f64_slab(&mut decoder, n_modes_cap)?;
-        let mode_shapes = read_f64_slab(&mut decoder, mode_shapes_cap)?;
-        let base_node_positions = read_f64_slab(&mut decoder, stride_cap)?;
-        let ps_displacement = read_f64_slab(&mut decoder, ps_displacement_cap)?;
-        let ps_stress = read_f64_slab(&mut decoder, ps_stress_cap)?;
+        let eigenvalues = read_slab::<f64>(&mut decoder, n_modes_cap)?;
+        let mode_shapes = read_slab::<f64>(&mut decoder, mode_shapes_cap)?;
+        let base_node_positions = read_slab::<f64>(&mut decoder, stride_cap)?;
+        let ps_displacement = read_slab::<f64>(&mut decoder, ps_displacement_cap)?;
+        let ps_stress = read_slab::<f64>(&mut decoder, ps_stress_cap)?;
 
         Ok(BucklingResultCache {
             eigenvalues,

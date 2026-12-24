@@ -1837,7 +1837,7 @@ fn run_localized_lane(
                 diagnostic,
             })
         }
-        Err(RealizedLaneError::Solve(failure @ FeaFailure::CgCapExhausted { .. })) => Err(failure),
+        Err(RealizedLaneError::Solve(failure @ FeaFailure::CgCapExhausted(_))) => Err(failure),
         Err(e) => {
             route_diagnostics.push(Diagnostic::warning(format!(
                 "adaptive refinement: the gmsh-realized local refinement failed \
@@ -3551,8 +3551,8 @@ pub(crate) fn solve_cantilever_fea(
     //
     // An iterate that used the whole cap without reaching cg_tolerance is not a
     // solution: the solve fails rather than recover stress from it.
-    if let Some(failure) = cg_cap_failure(&cg_result, &cg) {
-        return Err(failure);
+    if let Some(cap) = cg_cap_failure(&cg_result, &cg) {
+        return Err(FeaFailure::from(cap));
     }
 
     // ── Stress recovery: max von Mises across all elements ────────────────────

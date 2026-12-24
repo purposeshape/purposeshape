@@ -20,10 +20,14 @@ reify-ir.workspace = true
 # `reify_compute_contract::ElasticResult`'s `PersistentlyCacheable` impl
 # (`serialize_to_writer` / `deserialize_from_reader`): bincode 1.3 fixint-LE
 # for the header, zstd 0.13 level-0 for byte-deterministic compression,
-# bytemuck for zero-copy LE f64/u32 slab casts, serde-derive for the header
-# struct.
+# serde-derive for the header struct. The LE slabs go through
+# `reify_core::persistent_cache::{write_slab, read_slab}`.
 bincode.workspace = true
 zstd.workspace = true
+# No code in this crate uses bytemuck any more: the slab casts moved to
+# reify-core's generic slab codec. The entry stays only so that this manifest
+# agrees with Cargo.lock, which this change could not edit (another task held
+# it). Dropping the line and its Cargo.lock edge is a follow-up.
 bytemuck.workspace = true
 serde = { workspace = true, features = ["derive"] }
 rustc-hash = "2"
