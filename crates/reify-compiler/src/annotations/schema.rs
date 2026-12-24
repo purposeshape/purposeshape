@@ -22,43 +22,36 @@ use reify_ir::Annotation;
 
 // ─── Schema types ────────────────────────────────────────────────────────────
 
-/// Evaluation time of an annotation argument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Phase-1 scaffold; consumed in later phases (δ, ζ, ι).
-pub(crate) enum EvalTime {
-    /// Argument must be a compile-time constant expression.
-    CompileConst,
-    /// Argument may be deferred to materialization time.
-    AtMaterialization,
-}
-
-/// Argument type for a declared annotation parameter.
+/// Expected value kind of a materialization-time annotation argument.
 ///
-/// Phase-1 subset per PRD §4. `Field<X,Y>` is deferred to task ι.
+/// Declared in the schema table (`MaterializationArgDecl::expected`) and
+/// checked by the eval driver after evaluation. Re-exported from the crate root
+/// as `reify_compiler::MaterializationArgType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Phase-1 scaffold; consumed in later phases (δ, ζ, ι).
-pub(crate) enum ArgType {
+pub enum MaterializationArgType {
+    /// The arg must evaluate to a `Value::String`.
     String,
+    /// The arg must evaluate to a `Value::Int`.
     Int,
+    /// The arg must evaluate to a `Value::Real`.
     Real,
+    /// The arg must evaluate to a `Value::Bool`.
     Bool,
-    /// Length-typed numeric (placeholder — dispatched as `Int | Real` until ι).
+    /// The arg must evaluate to a dimensioned scalar (Length).
     Length,
+    /// Any value kind is accepted.
     Any,
 }
 
-/// Declaration of a single named annotation parameter.
+/// Declaration of one annotation argument evaluated at instance materialization.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Phase-1 scaffold; fields consumed in later phases (δ, ζ, ι).
-pub(crate) struct ArgSchema {
-    /// Parameter name (for named-arg syntax in future phases).
+pub(crate) struct MaterializationArgDecl {
+    /// Argument name, reported on the compiled slot (e.g. `"value"`).
     pub(crate) name: &'static str,
-    /// 0-based positional index.
+    /// 0-based positional index of the argument in the annotation's arg list.
     pub(crate) positional_index: usize,
-    /// Expected argument type.
-    pub(crate) ty: ArgType,
-    /// When this argument is evaluated.
-    pub(crate) eval_time: EvalTime,
+    /// Value kind the evaluated argument must have.
+    pub(crate) expected: MaterializationArgType,
 }
 
 /// Registry entry for a single known annotation.
@@ -72,9 +65,10 @@ pub(crate) struct AnnotationSchema {
     pub(crate) name: &'static str,
     /// Contexts in which this annotation is valid.
     pub(crate) valid_contexts: &'static [&'static str],
-    /// Declared argument schemas (Phase-1 mostly empty — arg-shape rules live
-    /// in per-annotation helpers until later phases migrate them here).
-    pub(crate) args: &'static [ArgSchema],
+    /// The arguments evaluated at instance materialization (read by
+    /// materialize.rs). Compile-time argument shape and severity belong to
+    /// `arg_check`.
+    pub(crate) materialization_args: &'static [MaterializationArgDecl],
     /// `@<name>` label string used in context-mismatch diagnostics.
     /// Stored as a `&'static str` literal to eliminate the `format!("@{}", name)`
     /// formatting and to pin the label to a single source of truth alongside `name`.
@@ -120,7 +114,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::TEST_ANNOTATION,
         label: "@test",
         valid_contexts: TEST_CONTEXTS,
-        args: &[],
+        materialization_args: &[],
         arg_check: None,
     },
     // @allow_indeterminate — valid wherever @test is (bare marker — no args)
@@ -128,7 +122,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::ALLOW_INDETERMINATE_ANNOTATION,
         label: "@allow_indeterminate",
         valid_contexts: TEST_CONTEXTS,
-        args: &[],
+        materialization_args: &[],
         arg_check: Some(check_allow_indeterminate_args),
     },
     // @deprecated — valid on any context
@@ -136,7 +130,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::DEPRECATED_ANNOTATION,
         label: "@deprecated",
         valid_contexts: ALL_VALID_CONTEXTS,
-        args: &[],
+        materialization_args: &[],
         arg_check: None,
     },
     // @optimized — valid on structure, occurrence, constraint_def, function
@@ -144,7 +138,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::OPTIMIZED_ANNOTATION,
         label: "@optimized",
         valid_contexts: &["structure", "occurrence", "constraint_def", "function"],
-        args: &[],
+        materialization_args: &[],
         arg_check: Some(check_optimized_args),
     },
     // @solver_hint — valid on structure, occurrence, param, let
@@ -152,7 +146,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::SOLVER_HINT_ANNOTATION,
         label: "@solver_hint",
         valid_contexts: &["structure", "occurrence", "param", "let"],
-        args: &[],
+        materialization_args: &[],
         arg_check: None,
     },
     // @shell — valid on structure, occurrence (zero or one Length-typed thickness arg)
@@ -160,7 +154,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::SHELL_ANNOTATION,
         label: "@shell",
         valid_contexts: &["structure", "occurrence"],
-        args: &[],
+        materialization_args: &[],
         arg_check: Some(check_shell_args),
     },
     // @solid — valid on structure, occurrence (bare marker — no args)
@@ -168,7 +162,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::SOLID_ANNOTATION,
         label: "@solid",
         valid_contexts: &["structure", "occurrence"],
-        args: &[],
+        materialization_args: &[],
         arg_check: Some(check_solid_args),
     },
     // @display("unit") — valid on param, let (the param/let subset of
@@ -181,19 +175,14 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::DISPLAY_ANNOTATION,
         label: "@display",
         valid_contexts: &["param", "let"],
-        args: &[ArgSchema {
-            name: "unit",
-            positional_index: 0,
-            ty: ArgType::String,
-            eval_time: EvalTime::CompileConst,
-        }],
+        materialization_args: &[],
         arg_check: Some(check_display_args),
     },
     // @test_eval(value) — a test-only annotation that drives the
     // materialization-time evaluation path in tests. Compiled only into test
     // builds (cfg(test) or the test-support feature), so a shipped build reports
     // it as an unknown annotation.
-    // One `AtMaterialization` arg named "value" of type Real at positional_index 0.
+    // One materialization-time arg named "value" of type Real at positional_index 0.
     // `arg_check: None` so any arg shape validates cleanly at compile time; the
     // materialization driver in reify-eval evaluates the Expr at instance
     // construction and type-checks the result against Real.
@@ -202,11 +191,10 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: "test_eval",
         label: "@test_eval",
         valid_contexts: &["structure", "occurrence"],
-        args: &[ArgSchema {
+        materialization_args: &[MaterializationArgDecl {
             name: "value",
             positional_index: 0,
-            ty: ArgType::Real,
-            eval_time: EvalTime::AtMaterialization,
+            expected: MaterializationArgType::Real,
         }],
         arg_check: None,
     },
@@ -225,7 +213,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: "version",
         label: "@version",
         valid_contexts: ALL_VALID_CONTEXTS,
-        args: &[],
+        materialization_args: &[],
         arg_check: Some(check_version_args),
     },
 ];

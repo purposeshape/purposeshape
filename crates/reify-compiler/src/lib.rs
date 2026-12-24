@@ -119,8 +119,9 @@ mod variant_construct;
 mod written_types;
 
 pub use annotations::materialize::{
-    MaterializationAnnotationArg, MaterializationArgType, compile_materialization_annotation_args,
+    MaterializationAnnotationArg, compile_materialization_annotation_args,
 };
+pub use annotations::schema::MaterializationArgType;
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use module_dag::module_path_for_entry;
 pub use module_pragmas::parse_precision_pragma;
