@@ -112,10 +112,11 @@ mod tests {
         (admitted, diags)
     }
 
-    /// The one warning `admit_at_edge` pushed: prefixed with the edge and
-    /// realization, labelled once at the realization span.
+    /// The one warning `admit_at_edge` pushed: its whole message is
+    /// `expected`, it names the source kernel and the mesh contract, and it
+    /// is labelled once at the realization span.
     #[track_caller]
-    fn the_one_labelled_warning(diags: &[Diagnostic]) -> &Diagnostic {
+    fn assert_one_labelled_warning(diags: &[Diagnostic], expected: &str) {
         assert_eq!(diags.len(), 1, "exactly one diagnostic: {diags:?}");
         let diag = &diags[0];
         assert!(
@@ -123,16 +124,30 @@ mod tests {
             "a warning, not {:?}",
             diag.severity
         );
-        let prefix = format!("Voxel realization {}: ", realization_id());
+        assert_eq!(diag.message, expected);
         assert!(
-            diag.message.starts_with(&prefix),
-            "the message starts with {prefix:?}: {:?}",
+            diag.message.contains("occt") && diag.message.contains("mesh contract"),
+            "the warning names the source kernel and the mesh contract: {:?}",
             diag.message
         );
         assert_eq!(diag.labels.len(), 1, "exactly one label: {:?}", diag.labels);
         assert_eq!(diag.labels[0].span, SPAN);
         assert_eq!(diag.labels[0].message, "in this realization");
-        diag
+    }
+
+    /// The warning a waived admission of `vm` reports: the edge and
+    /// realization, then the waiver as `waiver_error` renders it for Occt.
+    fn waiver_warning(vm: &ValidatedMesh) -> String {
+        let waived = waiver_error(vm, KernelId::Occt).expect("a waived witness");
+        format!("Voxel realization {}: {waived}", realization_id())
+    }
+
+    /// The warning a refused admission of `mesh` under `posture` reports: the
+    /// edge and realization, then `admit_mesh`'s refusal naming Occt, then the
+    /// fallback.
+    fn refusal_warning(mesh: Mesh, posture: MeshContractMode) -> String {
+        let e = admit_mesh(mesh, 0.0, posture, KernelId::Occt).expect_err("a refused mesh");
+        format!("Voxel realization {}: {e}; {FALLBACK}", realization_id())
     }
 
     fn out_of_range_index_triangle() -> Mesh {
@@ -231,11 +246,9 @@ mod tests {
     fn admit_at_edge_under_enforce_refuses_an_open_triangle_with_one_labelled_fallback_warning() {
         let (admitted, diags) = edge(open_triangle_mesh(), MeshContractMode::Enforce);
         assert!(admitted.is_none(), "Enforce refuses the open triangle");
-        let diag = the_one_labelled_warning(&diags);
-        assert!(
-            diag.message.ends_with(FALLBACK),
-            "a refusal reports the fallback: {:?}",
-            diag.message
+        assert_one_labelled_warning(
+            &diags,
+            &refusal_warning(open_triangle_mesh(), MeshContractMode::Enforce),
         );
     }
 
@@ -247,12 +260,7 @@ mod tests {
             vm.waiver().map(|v| v.invariant),
             Some(MeshInvariant::Closed)
         );
-        let diag = the_one_labelled_warning(&diags);
-        assert!(
-            !diag.message.contains(FALLBACK),
-            "an admitted mesh does not report the fallback: {:?}",
-            diag.message
-        );
+        assert_one_labelled_warning(&diags, &waiver_warning(&vm));
     }
 
     /// A Warn refusal degrades like an Enforce one.
@@ -260,11 +268,9 @@ mod tests {
     fn admit_at_edge_under_warn_refuses_a_non_finite_mesh_as_a_fallback() {
         let (admitted, diags) = edge(non_finite_triangle_mesh(), MeshContractMode::Warn);
         assert!(admitted.is_none(), "no posture waives Finite");
-        let diag = the_one_labelled_warning(&diags);
-        assert!(
-            diag.message.ends_with(FALLBACK),
-            "a refusal reports the fallback: {:?}",
-            diag.message
+        assert_one_labelled_warning(
+            &diags,
+            &refusal_warning(non_finite_triangle_mesh(), MeshContractMode::Warn),
         );
     }
 
