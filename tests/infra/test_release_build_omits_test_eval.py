@@ -8,7 +8,7 @@ test-support feature, and a shipped binary must treat it like any other
 unregistered annotation: a warning, exit 0.
 
 The opposite direction (the test build accepts it) is pinned by
-crates/reify-cli/tests/harness_cli/cli_test_eval_annotation.rs on the same
+crates/reify-cli/tests/harness_cli_check/cli_check_test_eval_annotation.rs on the same
 fixture.
 
 Two arms hold the rule that test-support reaches only test builds:

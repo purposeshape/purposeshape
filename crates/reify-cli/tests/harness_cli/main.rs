@@ -96,7 +96,6 @@ mod cli_sub_placement_assembly;
 mod cli_surface_finish_cost;
 mod cli_sweep_direction_forms;
 mod cli_test;
-mod cli_test_eval_annotation;
 mod cli_tensegrity_e2e;
 mod cli_tensegrity_t0a_golden;
 mod cli_tolerancing_eval;
