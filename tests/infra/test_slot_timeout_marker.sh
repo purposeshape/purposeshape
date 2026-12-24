@@ -391,7 +391,7 @@ echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift
 _a6_rules_of() {
     local _a6_fn="$1" _a6_src
     _a6_src="$(sed -n "/^${_a6_fn}() {\$/,/^}\$/p" "$RUN_ALL_OUTPUT_LIB")"
-    if printf '%s\n' "$_a6_src" | grep -q -- '_RA_SANITIZE_SED\[@\]'; then
+    if [[ $_a6_src == *'_RA_SANITIZE_SED[@]'* ]]; then
         _a6_src="${_a6_src}
 $(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL_OUTPUT_LIB" | head -1)"
     fi
