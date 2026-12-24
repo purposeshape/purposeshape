@@ -345,13 +345,16 @@ fn manifold_real_boolean_union_is_nondegenerate_solid() {
     );
 }
 
-// ── Item 4: kernel-seam γ — structured mesh-contract diagnostics (INV-GEO-1) ─
+// ── Item 4: kernel-seam γ site 2 after ζ₂ — Manifold trusts its witness (INV-GEO-1)
 
 /// End-to-end observable-signal + regression guard for kernel-seam γ (task
 /// 5104, PRD `kernel-seam-contracts.md` §4 site-2), as re-homed by
 /// kernel-interface ζ₂: the structured `MeshContractViolation` for a
 /// contract-violating mesh now comes from the mint, not from
 /// `ManifoldKernel::ingest_mesh`, which takes a `ValidatedMesh` and trusts it.
+/// The structured diagnostic is pinned at reify-eval's front door
+/// (`mesh_handoff.rs`'s tests and `tests/mesh_contract_handoff_diagnostic.rs`);
+/// this test pins only that Manifold does not produce it.
 ///
 /// Unconditional (no OCCT gate): the violating mesh is constructed directly
 /// by reversing one triangle's winding in the `unit_cube_mesh` fixture, so
@@ -368,7 +371,7 @@ fn manifold_real_boolean_union_is_nondegenerate_solid() {
 /// 2. Positive half ("valid unwelded OCCT still ingests"): the pristine
 ///    `unit_cube_mesh` fixture mints at tol 0.0 and ingests as `Ok(_)`.
 #[test]
-fn manifold_ingest_contract_violating_mesh_yields_structured_diagnostic() {
+fn manifold_ingest_trusts_a_waived_reversed_winding_witness_and_from_mesh_f64_refuses_it() {
     use reify_ir::geometry::MeshContractMode;
     use reify_kernel_manifold::test_fixtures::unit_cube_mesh;
 

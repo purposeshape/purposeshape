@@ -75,7 +75,7 @@ impl ValidatedMesh {
 
     /// The [`MeshInvariant::NonDegenerate`] twice-area epsilon the mesh was
     /// checked under.
-    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; no production reader yet
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; no production reader yet, owned by #12824 (wire one or retire it)
     pub fn tol(&self) -> f64 {
         self.tol
     }
@@ -87,7 +87,7 @@ impl ValidatedMesh {
     }
 
     /// [`Mesh::weldedness`] of this mesh, read from the stored weld.
-    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; no production reader yet
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; no production reader yet, owned by #12824 (wire one or retire it)
     pub fn weldedness(&self) -> WeldednessReport {
         WeldednessReport::from_counts(self.weld.1.as_slice().len(), self.weld.0.len())
     }
