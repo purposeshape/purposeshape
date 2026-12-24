@@ -64,6 +64,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SCRIPTS_DIR="$REPO_ROOT/scripts"
 RUN_ALL="$SCRIPT_DIR/run_all.sh"
+# The sanitizer rules' and their application sites' home (task 8689); A6
+# reads its source, while Sections C and H keep running $RUN_ALL itself.
+RUN_ALL_OUTPUT_LIB="$SCRIPT_DIR/run_all_output_lib.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh" >&2
@@ -105,7 +108,7 @@ SENTINEL="${SP}TIMEOUT@@"
 #
 # CROSS-REPO: a transcription, never the source of truth. If either side moves
 # -- DF's allowlist growing past three basenames, or a wrapper's message
-# changing -- this anchor AND run_all.sh's $_RA_SLOT_BASENAME_SANITIZE must
+# changing -- this anchor AND run_all_output_lib.sh's $_RA_SLOT_BASENAME_SANITIZE must
 # both be re-verified against verify_classify.py.
 H_DF_ANCHOR='^[[:blank:]]*(ERROR: )?(lib_test_semaphore|cargo-test-occt-gated|lib_lane_x_flock)\.sh: failed to acquire .{1,40} within [^[:space:]]+s([^[:alnum:]]|$)'
 
@@ -337,7 +340,8 @@ assert "A5b: WAIT=unlimited emits NO sentinel (the deadline branch is unreachabl
 echo ""
 echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift guard) ---"
 
-# DERIVED from run_all.sh, never hardcoded -- that is what makes this a guard
+# DERIVED from run_all_output_lib.sh (the sanitizer's home since task 8689;
+# run_all.sh sources it), never hardcoded -- that is what makes this a guard
 # rather than a restatement. For a given sanitizing FUNCTION it recovers the
 # ORDERED list of rule VARIABLE NAMES that function actually applies, then
 # resolves each name to its own `^<NAME>='...'` definition. Keying off the
@@ -348,7 +352,7 @@ echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift
 # TWO SPELLINGS are resolved, so a refactor between them does not blind this:
 # an INLINE `sed -e "$NAME" -e "$NAME"` chain in the function body, and a
 # reference to the hoisted `"${_RA_SANITIZE_SED[@]}"` array (whose own
-# definition is then parsed for the same names). run_all.sh currently uses the
+# definition is then parsed for the same names). run_all_output_lib.sh uses the
 # hoisted form; the inline form is what it used when this guard was written.
 #
 # AND BOTH CAPTURED-OUTPUT SITES, not one. run_all sanitizes captured output
@@ -386,10 +390,10 @@ echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift
 # which A6a/A6e surface as RED rather than as a silent pass.
 _a6_rules_of() {
     local _a6_fn="$1" _a6_src
-    _a6_src="$(sed -n "/^${_a6_fn}() {\$/,/^}\$/p" "$RUN_ALL")"
+    _a6_src="$(sed -n "/^${_a6_fn}() {\$/,/^}\$/p" "$RUN_ALL_OUTPUT_LIB")"
     if printf '%s\n' "$_a6_src" | grep -q -- '_RA_SANITIZE_SED\[@\]'; then
         _a6_src="${_a6_src}
-$(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL" | head -1)"
+$(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL_OUTPUT_LIB" | head -1)"
     fi
     printf '%s\n' "$_a6_src" \
         | grep -oE -- '-e "\$[A-Za-z_][A-Za-z0-9_]*"' \
@@ -410,7 +414,7 @@ done < <(printf '%s\n' "$A6_EMIT_NAMES")
 # how an unwired or renamed rule is caught.
 A6_EXPRS=()
 for _a6_n in "${A6_RULE_NAMES[@]+"${A6_RULE_NAMES[@]}"}"; do
-    _a6_e="$(sed -n "s/^${_a6_n}='\(.*\)'\$/\1/p" "$RUN_ALL" | head -1)"
+    _a6_e="$(sed -n "s/^${_a6_n}='\(.*\)'\$/\1/p" "$RUN_ALL_OUTPUT_LIB" | head -1)"
     [ -n "$_a6_e" ] || continue
     A6_EXPRS+=("$_a6_e")
 done
@@ -450,7 +454,7 @@ assert "A6e: _ra_collect_fail_detail applies the SAME ordered rule chain as _ra_
 # on the `s/@@REIFY_/.../` broadening its own rationale block warns about --
 # a broadening that would collapse three separately-scoped, separately-
 # documented rules into one and silently take the basename half with it.
-RA_SANITIZE_EXPR="$(sed -n "s/^_RA_CLOCK_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL" | head -1)"
+RA_SANITIZE_EXPR="$(sed -n "s/^_RA_CLOCK_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL_OUTPUT_LIB" | head -1)"
 A6_OUT="$TMPA/a6.out"
 printf '%sTIMEOUT@@ reason=run_all_pool_starvation slots=1 waited=3 disposition=soft lock=/tmp/x.lock\n' "$SP" \
     | sed "${RA_SANITIZE_EXPR:-s/^//}" > "$A6_OUT"
@@ -499,7 +503,7 @@ echo "--- A6f/A6g: run_all's basename allowlist vs. reify's ACTUAL deadline emit
 # rule's own BRE alternation, and the emitter set out of scripts/*.sh. Scoped
 # to scripts/ deliberately -- run_all.sh's own H9 Lane-X line uses basename
 # `run_all.sh`, is outside DF's allowlist BY DESIGN, and must not be swept in.
-A6F_EXPR="$(sed -n "s/^_RA_SLOT_BASENAME_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL" | head -1)"
+A6F_EXPR="$(sed -n "s/^_RA_SLOT_BASENAME_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL_OUTPUT_LIB" | head -1)"
 _a6f_alt="${A6F_EXPR#*'\('}"
 _a6f_alt="${_a6f_alt%%'\)'*}"
 A6F_ALLOWLIST="$(printf '%s\n' "$_a6f_alt" | sed 's/\\|/\n/g' | sed '/^$/d' | sort -u)"
@@ -747,7 +751,7 @@ echo "=== H: run_all.sh neutralises the SLOT family in re-emitted member output 
 # live anchor.
 #
 # This is the exact two-layer framing the @@REIFY_CLOCK_ family already uses
-# (run_all.sh's _RA_CLOCK_SANITIZE block, about the per-source stderr-isolation
+# (run_all_output_lib.sh's _RA_CLOCK_SANITIZE block, about the per-source stderr-isolation
 # patches of tasks 4802/4887/4931 that could not close the assertion-text half).
 #
 # WHAT IS DELIBERATELY *NOT* NEUTRALIZED, and must not be: run_all's OWN pool
@@ -975,7 +979,7 @@ assert "H3d: ZERO lines in the FAILED-DETAIL region match DF's live basename-dea
 # gratuitous tightening -- it is the assertion shape the sibling pin for the
 # clock family uses for its CORE cases
 # (tests/infra/test_run_all_clock_marker_sanitize.sh, `_out_lacks`), for the
-# reason run_all.sh's own _RA_CLOCK_SANITIZE block states: the rewrite exists to
+# reason run_all_output_lib.sh's _RA_CLOCK_SANITIZE block states: the rewrite exists to
 # break BOTH substring and line-anchored matching, because DF's matcher was
 # HISTORICALLY substring-based and was only line-anchored later (Layer 2). A
 # quoted-in-prose live token in the one region DF's merge-gate block reason

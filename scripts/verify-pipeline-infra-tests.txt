@@ -599,6 +599,10 @@ scripts/cpu-admit.sh                 tests/infra/test_cpu_admit.sh
 tests/infra/run_all.sh               tests/infra/test_run_all*.sh
 # Task 8696: the shared preamble of test_run_all.sh and its satellites.
 tests/infra/run_all_test_preamble_lib.sh    tests/infra/test_run_all*.sh
+# Task 8689: the libs run_all.sh sources (its h14 partition); every
+# test_run_all*.sh member drives the runner, and each lib's own unit test
+# matches the glob too.
+tests/infra/run_all_output_lib.sh    tests/infra/test_run_all*.sh
 scripts/land.sh                      tests/infra/test_land_*.sh
 hooks/pre-merge-commit               tests/infra/test_hooks_call_verify.sh
 hooks/pre-commit                     tests/infra/test_hooks_call_verify.sh
@@ -1293,6 +1297,8 @@ tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/test_run_all_ledger_paths.py    tests/infra/test_run_all_ledger_paths.sh
 tests/infra/test_run_all_test_preamble_lib.py    tests/infra/test_run_all_test_preamble_lib.sh
+tests/infra/test_run_all_output_lib.py    tests/infra/test_run_all_output_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_output_lib.sh
 scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh

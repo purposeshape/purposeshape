@@ -50,6 +50,7 @@ tasks:
       pattern: ^_ra_record_result\(\) \{
       paths:
       - tests/infra/run_all.sh
+      - tests/infra/run_all_*.sh
       expect: present
   - name: framing-consumed-by-dark-factory
     binding: 'dark-factory orchestrator/verify_classify.py::_redact_passed_suite_blocks keys on `--- Running: <name> ---` / `  RESULT: (PASS|FAIL|SKIP) (<name>)`; merge_lane/shadow.py::_RUN_ALL_FAILED_MARKER_RE parses `FAILED <names>`. C1 keeps both byte-stable; B6 is the reify-side cover.'

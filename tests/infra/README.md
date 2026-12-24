@@ -853,6 +853,10 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `run-all-ledger-paths-lib.sh` | Shared library: where the flaky ledger (`run_all_flaky_ledger_path`) and the content-skip state (`run_all_skip_state_path`) live; with `REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1`, in the verify host's own main checkout, and `run_all_ledgers_main_checkout_unresolved` reports a knob that resolved none |
 | `test_run_all_ledger_paths.sh` | Tests the ledger-path lib against a main checkout and a linked worktree of it |
 | `test_run_all_ledger_paths.py` | Its stdlib-unittest body |
+| `run_all_output_lib.sh` | Shared library `run_all.sh` sources: everything it prints inside one member's block (the sanitizer chain, header, replay, RESULT verdict), the Summary's FAILED-DETAIL block, the out file's fail-detail and times sidecars, and the result tallies the verdicts record (`failures`, `failed_names`, `flaky_names`, `member_subset_skipped`) |
+| `run_all_lib_probe.py` | Shared helper of the run_all lib suites: `run_lib` sources one lib alone in a fresh `bash --noprofile --norc` under `set -euo pipefail`, with no run_all knob or shell-variable name in its environment (the "no lib reads a run_all.sh global" check) |
+| `test_run_all_output_lib.sh` | Tests `run_all_output_lib.sh` alone: the sanitizer's application sites, fail detail and its bound, the sidecar writers and readers, the recorder's verdicts, tallies and member_finish records, and the block framing |
+| `test_run_all_output_lib.py` | Its stdlib-unittest body |
 | `adoption_ratchet.py` | Adoption-ratchet engine and report CLI |
 | `adoption-ratchet.manifest` | Adoption-ratchet rows (grammar in its header) |
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
