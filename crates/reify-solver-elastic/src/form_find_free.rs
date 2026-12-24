@@ -440,9 +440,13 @@ fn surface_to_line_ratio(surface_stresses: &[f64], q: &[f64]) -> f64 {
 }
 
 /// Equilibrium-residual convergence tolerance for the free-standing cotangent
-/// fixed point, applied to [`all_node_equilibrium_residual_relative`]: each
-/// row's net force RELATIVE to that row of `D`, so convergence is gauge-free as
-/// well as coordinate-scale-free. Row norms are uniform at the δ `GroupRatios`
+/// fixed point, applied to [`all_node_equilibrium_residual_relative`]
+/// (`StiffnessScale::relative_residual` over `RowSet::All`): every row's net
+/// force `|(D·x)_i|`, divided by that row's own `Σ_j |D_ij|` and by the
+/// coordinate scale `(1+scale)`, must drop below this. Dividing by `D`'s own
+/// row magnitude makes the test gauge-free, but it is NOT scale-free: for
+/// coordinates well below one unit the `(1+scale)` divisor is ≈1 and the bound
+/// is effectively absolute. Row norms are uniform at the δ `GroupRatios`
 /// golden's converged state (`tensegrity_delta_combined_form_find.rs`), so the
 /// value stays ~100× below that golden's independently-checked
 /// `EQUIL_TOL = 1e-9`.
@@ -453,8 +457,12 @@ fn meets_stop_test(residual: f64) -> bool {
     residual <= FREE_SURFACE_EQUILIBRIUM_REL_TOL
 }
 
-/// Iteration cap for the free-standing cotangent fixed point. Mirrors γ's
-/// MAX_SURFACE_ITERS — a generous backstop; well-posed inputs break out early.
+/// Outer-iteration cap for the free-standing combined fixed point. This is
+/// the combined loop's own backstop, not a copy of γ's `MAX_SURFACE_ITERS`:
+/// each outer iterate here also runs the geometry-descent relax step, and the
+/// [`GEO_STALL_ITERS`] stall guard exits a non-settling configuration early,
+/// so the cap is reached only by a configuration that keeps moving without
+/// settling. Well-posed inputs break out at equilibrium well before it.
 const MAX_FREE_SURFACE_ITERS: usize = 200;
 
 /// Minimum relative residual improvement per outer iteration to consider
