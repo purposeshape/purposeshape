@@ -470,6 +470,24 @@ impl From<&reify_eval::WouldPruneByKind> for WouldPruneByKindDto {
     }
 }
 
+/// The reply of the `cell_declaration` debug read (task 12441): what the
+/// engine declares about one value cell.
+///
+/// `None` serializes as `null`, never omitted, so every reply carries all
+/// three keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CellDeclaration {
+    /// The cell id as asked, `Entity.member`.
+    pub cell_id: String,
+    /// The compiled cell's kind in GUI-state casing (`"Param"` / `"Let"` /
+    /// `"Auto"`), or `None` when no compiled template has the cell.
+    pub kind: Option<String>,
+    /// The source text of the param's default expression in the in-memory
+    /// entry buffer: the span `reify_set_parameter` rewrites. `None` when
+    /// there is no single rewritable default in the entry file.
+    pub default_literal: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // FEA structured-diagnostic mirror types (R3b-2, task #4818).
 //

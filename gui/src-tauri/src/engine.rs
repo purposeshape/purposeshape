@@ -28,7 +28,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticInfo, DiagnosticLabel, So
 
 use crate::types::{
     AppearanceDirective, AutoResolveConstraintProgress, AutoResolveIteration,
-    AutoResolveParameterValue, ConstraintData, DefInfo, DemandPruneMeasurementDto,
+    AutoResolveParameterValue, CellDeclaration, ConstraintData, DefInfo, DemandPruneMeasurementDto,
     DisplayDirective, DisplayStyleData, EntityIdentity, EntityTreeNode, FileData, GuiState,
     JointBinding, JointDescriptor, MechanismDescriptor, MeshData, SourceSpanInfo,
     TensegritySurfaceData, TensegrityWireData, ValueData, format_determinacy, format_freshness,
@@ -2238,6 +2238,19 @@ impl EngineSession {
         cell_id: &ValueCellId,
         cell_id_str: &str,
     ) -> Result<&reify_core::Type, String> {
+        self.resolve_known_cell(cell_id, cell_id_str)
+            .map(|vc| &vc.cell_type)
+    }
+
+    /// The compiled value cell `cell_id` names, the ONE template lookup behind
+    /// [`Self::resolve_known_cell_type`] (and so [`Self::require_known_cell`])
+    /// and [`Self::cell_declaration`]'s `kind`, so what a cell IS reads the same
+    /// to the write-back gate and to the read.
+    fn resolve_known_cell(
+        &self,
+        cell_id: &ValueCellId,
+        cell_id_str: &str,
+    ) -> Result<&reify_compiler::ValueCellDecl, String> {
         let compiled = self
             .core
             .compiled()
@@ -2246,8 +2259,45 @@ impl EngineSession {
             .templates
             .iter()
             .find_map(|t| t.value_cells.iter().find(|vc| vc.id == *cell_id))
-            .map(|vc| &vc.cell_type)
             .ok_or_else(|| format!("Unknown parameter '{}'", cell_id_str))
+    }
+
+    /// What the engine declares about one value cell: the compiled cell's kind
+    /// and, for a param, the source text of its default expression (the
+    /// `cell_declaration` debug read, task 12441).
+    ///
+    /// A pure read: no evaluation, no disk access, nothing mutated. The literal
+    /// is the IN-MEMORY entry buffer's, at the span
+    /// [`Self::apply_param_to_source`] splices, so it equals the on-disk text
+    /// only while a save would be a no-op. A cell whose param is declared in an
+    /// imported module reads `default_literal: None` (its text never enters
+    /// `parsed_cache`), as does a let, an auto, a param without a default and a
+    /// multiply-declared one.
+    ///
+    /// `Err` for a malformed or ambiguous cell id (the same `parse_cell_id`
+    /// refusal [`Self::preview_parameter`] gives) and when no module is loaded.
+    pub fn cell_declaration(&self, cell_id_str: &str) -> Result<CellDeclaration, String> {
+        let cell = parse_cell_id(cell_id_str)?;
+        if self.core.compiled().is_none() {
+            return Err("No module loaded".to_string());
+        }
+        let kind = self
+            .resolve_known_cell(&cell, cell_id_str)
+            .ok()
+            .map(|vc| cell_kind_gui_str(vc.kind).to_string());
+        let default_literal = self
+            .parsed_cache
+            .as_ref()
+            .zip(self.resolve_source())
+            .and_then(|(parsed, (_, source))| {
+                crate::param_default::param_default_literal(parsed, source, &cell)
+            })
+            .map(str::to_owned);
+        Ok(CellDeclaration {
+            cell_id: cell_id_str.to_string(),
+            kind,
+            default_literal,
+        })
     }
 
     /// The existence half of [`Self::resolve_known_cell_type`]: `Ok(())` when

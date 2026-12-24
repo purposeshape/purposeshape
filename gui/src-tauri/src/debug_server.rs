@@ -26,9 +26,10 @@ use serde_json::{Value, json};
 use crate::debug::DebugBridge;
 use crate::debug_protocol::{
     WAIT_FOR_SELECTOR_DEFAULT_TIMEOUT_MS, WatchFileFn, canonical_wait_for_selector_params,
-    debug_endpoint_url, demand_dispatch_on_engine, dispatch_stateless_tool,
-    fea_case_frontend_payload, filter_diagnostics_for_file, fixture_relpath, frontend_ok,
-    mcp_content_blocks, open_source_into_engine_and_refresh_baseline, reify_export_envelope,
+    cell_declaration_on_engine, cell_declaration_params, debug_endpoint_url,
+    demand_dispatch_on_engine, dispatch_stateless_tool, fea_case_frontend_payload,
+    filter_diagnostics_for_file, fixture_relpath, frontend_ok, mcp_content_blocks,
+    open_source_into_engine_and_refresh_baseline, reify_export_envelope,
     reify_export_on_engine_and_refresh_baseline, reify_export_params, reify_open_file_envelope,
     reify_save_file_envelope, reify_save_file_on_engine_and_refresh_baseline,
     reify_save_file_params, reify_set_parameter_envelope,
@@ -131,6 +132,7 @@ async fn dispatch_tool(
         }
         "engine_state" => handle_engine_state(state, params).await,
         "demand_dispatch" => handle_demand_dispatch(state).await,
+        "cell_declaration" => handle_cell_declaration(state, params).await,
         "mesh_stats" => handle_mesh_stats(state).await,
         // Frontend-mediated like the catch-all default below; named only so
         // a `save_path` is written Rust-side rather than returned inline.
@@ -194,6 +196,13 @@ async fn handle_engine_state(state: &DebugServerState, params: Value) -> Result<
 
 async fn handle_demand_dispatch(state: &DebugServerState) -> Result<Value, String> {
     demand_dispatch_on_engine(&state.engine).await
+}
+
+/// A pure read (task 12441): extractor, then seam. It mutates nothing, so it
+/// refreshes no delta baseline.
+async fn handle_cell_declaration(state: &DebugServerState, params: Value) -> Result<Value, String> {
+    let cell_id = cell_declaration_params(&params)?;
+    cell_declaration_on_engine(&state.engine, cell_id).await
 }
 
 async fn handle_mesh_stats(state: &DebugServerState) -> Result<Value, String> {
