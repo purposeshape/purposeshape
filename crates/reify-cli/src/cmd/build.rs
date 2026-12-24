@@ -11,7 +11,9 @@ use crate::artifact_triangles::{stl_triangle_count, threemf_triangle_count};
 use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::{finish_build, report_eval_output};
 use crate::help::BUILD_USAGE;
-use crate::module_capabilities::module_has_isosurface;
+use crate::module_capabilities::{
+    module_has_isosurface, module_routes_batch_difference_to_manifold,
+};
 use crate::{configured_check_build_engine, parse_and_prepare_program};
 
 /// `reify build`'s flags and its one file path.
@@ -129,6 +131,16 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     // thickness-DFM gate). A registry without "openvdb" makes this a no-op.
     if module_has_isosurface(&evaluated) {
         engine.ensure_openvdb_kernel();
+    }
+    // Task 5317: a Mode (A) mesh-format build of a module whose batch difference is the only
+    // thing Manifold can be handed acquires Manifold, so that op realizes in one
+    // `batch_difference` pass. The static gate is what keeps every other module, Mode (B)
+    // (`: Output` exports through the default kernel, #6366) and the STEP route on the
+    // single-pick OCCT engine.
+    if let Some((_, ExportFormat::Stl | ExportFormat::Obj | ExportFormat::ThreeMF)) = output_target
+        && module_routes_batch_difference_to_manifold(&evaluated)
+    {
+        engine.ensure_manifold_kernel();
     }
     match output_target {
         // ===== Mode (A): imperative single-output (`-o` present). Back-compat

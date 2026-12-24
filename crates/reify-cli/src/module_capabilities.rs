@@ -227,6 +227,144 @@ pub(crate) fn module_has_geometric_conforms(module: &reify_compiler::CompiledMod
     })
 }
 
+/// Returns `true` when `reify build -o <mesh format>` may acquire Manifold for
+/// `module` (task 5317): its batch difference (the `difference` peephole's
+/// `CompiledGeometryOp::BatchDifference`) is then realized by
+/// `manifold::batch_difference`, and nothing else in the module can reach
+/// Manifold.
+///
+/// Today's engine cannot confine Manifold to one op: once it is in the kernel
+/// map, every Mesh-demanded boolean routes to it and `prefer_kernel` cannot
+/// steer a single op back. So the module must satisfy ALL of:
+///
+/// * **G1** some realization's last op is a `BatchDifference`;
+/// * **G2** no `CompiledGeometryOp::Boolean` anywhere in the module. Hazard: a
+///   plain boolean would also route to Manifold. Manifold claims only
+///   booleans, so the batch op is then the only thing it can be handed;
+/// * **G3** every `BatchDifference` is its realization's last op. Hazard: a
+///   later op of the same realization would be handed a Manifold Mesh it
+///   cannot consume;
+/// * **G4** every geometry operand of every op is a `GeomRef::Step`. Hazard:
+///   a cross-realization operand could carry a Manifold handle into another
+///   realization's ops;
+/// * **G5** no expression outside the batch realizations (value-cell
+///   defaults, constraints, relations, guarded groups, sub arguments and
+///   poses, ports, op arguments) reads a realization holding a
+///   `BatchDifference`. Hazard: a post-process geometry query would resolve
+///   that realization's Manifold handle through the default (OCCT) kernel.
+///
+/// Every other module keeps the single-pick OCCT engine unchanged. The general
+/// mesh-boolean route belongs to #5220, and the conversion-plan failure an
+/// ungated Manifold target hits today to #6104.
+pub(crate) fn module_routes_batch_difference_to_manifold(
+    module: &reify_compiler::CompiledModule,
+) -> bool {
+    use reify_compiler::{CompiledGeometryOp as Op, GeomRef};
+
+    let realizations = || module.templates.iter().flat_map(|t| t.realizations.iter());
+
+    // G1 + G3, collecting the names G5 checks reads against.
+    let mut batch_realizations = std::collections::HashSet::new();
+    for realization in realizations() {
+        let ops = &realization.operations;
+        for (i, op) in ops.iter().enumerate() {
+            if !matches!(op, Op::BatchDifference { .. }) {
+                continue;
+            }
+            if i + 1 != ops.len() {
+                return false;
+            }
+            // An unnamed realization (test builders only) cannot be checked
+            // for readers, so it is refused.
+            let Some(name) = realization.name.as_deref() else {
+                return false;
+            };
+            batch_realizations.insert(name);
+        }
+    }
+    if batch_realizations.is_empty() {
+        return false;
+    }
+
+    // G2 + G4. Exhaustive (no `_` arm): a new op variant must say what it
+    // reads before it can pass the gate.
+    let operands_are_steps = |op: &Op| {
+        let is_step = |r: &GeomRef| matches!(r, GeomRef::Step(_));
+        match op {
+            Op::Boolean { .. } => false,
+            Op::Primitive { .. } | Op::Curve { .. } | Op::Profile { .. } | Op::Surface { .. } => {
+                true
+            }
+            Op::Modify { target, .. }
+            | Op::Transform { target, .. }
+            | Op::Pattern { target, .. } => is_step(target),
+            Op::Sweep { profiles, .. } => profiles.iter().all(is_step),
+            Op::Isosurface { grid, .. } => is_step(grid),
+            Op::BatchDifference { base, tools } => is_step(base) && tools.iter().all(is_step),
+        }
+    };
+    if !realizations()
+        .flat_map(|r| r.operations.iter())
+        .all(operands_are_steps)
+    {
+        return false;
+    }
+
+    // G5.
+    let reads_a_batch_realization = |expr: &reify_ir::CompiledExpr| {
+        expr.contains_value_ref_matching(|id| batch_realizations.contains(id.member.as_str()))
+    };
+    !module
+        .templates
+        .iter()
+        .flat_map(template_expression_roots)
+        .any(reads_a_batch_realization)
+}
+
+/// Every expression root of `template` that a post-process may evaluate: its
+/// value-cell defaults, constraints, relations, guarded groups, sub-component
+/// arguments and poses, ports, and realization op arguments.
+fn template_expression_roots(
+    template: &reify_compiler::TopologyTemplate,
+) -> Vec<&reify_ir::CompiledExpr> {
+    fn cells(cells: &[reify_compiler::ValueCellDecl]) -> Vec<&reify_ir::CompiledExpr> {
+        cells
+            .iter()
+            .filter_map(|c| c.default_expr.as_ref())
+            .collect()
+    }
+    let mut roots = cells(&template.value_cells);
+    roots.extend(template.constraints.iter().map(|c| &c.expr));
+    roots.extend(template.relations.iter());
+    for group in &template.guarded_groups {
+        roots.push(&group.guard_expr);
+        roots.extend(cells(&group.members));
+        roots.extend(cells(&group.else_members));
+        roots.extend(
+            group
+                .constraints
+                .iter()
+                .chain(&group.else_constraints)
+                .map(|c| &c.expr),
+        );
+    }
+    for sub in &template.sub_components {
+        roots.extend(sub.args.iter().map(|(_, e)| e));
+        roots.extend(sub.pose.as_ref());
+    }
+    for port in &template.ports {
+        roots.extend(cells(&port.members));
+        roots.extend(port.constraints.iter().map(|c| &c.expr));
+        roots.extend(port.frame_expr.as_ref());
+    }
+    for realization in &template.realizations {
+        for op in &realization.operations {
+            roots.extend(op.args().iter().map(|(_, e)| e));
+        }
+    }
+    roots
+}
+
 #[cfg(test)]
 mod eval_geometry_gate_tests {
     use super::module_has_geometry;

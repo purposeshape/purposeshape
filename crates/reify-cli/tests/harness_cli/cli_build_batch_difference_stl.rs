@@ -74,8 +74,16 @@ fn build_perforated_plate_stl_routes_the_batch_difference_to_manifold() {
 
     let stl = std::fs::read(&stl_path).expect("failed to read the written STL");
     let aabb = binary_stl_aabb(&stl);
-    assert_eq!(aabb.triangles, printed, "the printed triangle count must match the file");
-    for (axis, (extent, want)) in aabb.extent().into_iter().zip([40.0_f32, 40.0, 4.0]).enumerate() {
+    assert_eq!(
+        aabb.triangles, printed,
+        "the printed triangle count must match the file"
+    );
+    for (axis, (extent, want)) in aabb
+        .extent()
+        .into_iter()
+        .zip([40.0_f32, 40.0, 4.0])
+        .enumerate()
+    {
         assert!(
             (extent - want).abs() <= 1e-3,
             "axis {axis}: the plate must span {want} mm, got {extent} mm ({aabb:?})"
