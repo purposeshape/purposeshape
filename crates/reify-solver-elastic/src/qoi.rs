@@ -193,33 +193,19 @@ impl fmt::Display for QoiError {
 
 impl std::error::Error for QoiError {}
 
-/// Why [`solve_dual_cg`] returned no adjoint field.
+/// What [`solve_dual_cg`] hands back: the dual CG iterate and the cap
+/// verdict on that run.
 #[derive(Debug, Clone, PartialEq)]
-pub enum DualSolveError {
-    /// The QoI cannot be resolved on the mesh (C4), so there is no dual load.
-    Qoi(QoiError),
-    /// The dual CG solve used its whole `max_iter` without reaching its
-    /// tolerance, so its iterate is not the adjoint. The verdict is
-    /// [`cg_cap_failure`]'s.
-    CgCapExhausted(CgCapExhausted),
+pub struct DualSolution {
+    /// The dual CG iterate. It is the adjoint `z_h` when `cap` is `None`.
+    pub z_h: CgResult,
+    /// [`cg_cap_failure`]'s verdict on the run that produced `z_h`. When it
+    /// is `Some`, the iterate is still handed back:
+    /// docs/prds/v0_6/goal-oriented-error-estimation.md §5.3 and §5.7 make
+    /// dual non-convergence `W_QoiDualNotConverged` with the estimate still
+    /// reported, and leaf γ #7453 mints that warning from this field.
+    pub cap: Option<CgCapExhausted>,
 }
-
-impl From<QoiError> for DualSolveError {
-    fn from(error: QoiError) -> Self {
-        DualSolveError::Qoi(error)
-    }
-}
-
-impl fmt::Display for DualSolveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            DualSolveError::Qoi(error) => error.fmt(f),
-            DualSolveError::CgCapExhausted(cap) => write!(f, "dual solve: {cap}"),
-        }
-    }
-}
-
-impl std::error::Error for DualSolveError {}
 
 /// A bounded linear functional of the displacement field, re-resolvable on
 /// any mesh.
@@ -749,14 +735,12 @@ impl QuantityOfInterest for LocalNormalStressQoi {
 /// arrives already row-eliminated, so those columns are already gone, and
 /// applying the correction a second time would corrupt `g`.
 ///
-/// # A capped dual is an error
+/// # A capped dual is the caller's warning
 ///
 /// A dual solve that exhausts `opts.max_iter` without reaching
-/// `opts.tolerance` returns [`DualSolveError::CgCapExhausted`], not the capped
-/// iterate: an iterate that is not the adjoint would weight the indicator with
-/// the wrong `z_h`, and nothing downstream could tell. [`solve_cg`] without a
-/// progress callback ends only converged or at its cap, so an `Ok` result
-/// always carries `converged == true`.
+/// `opts.tolerance` still comes back `Ok`, with the capped iterate in
+/// [`DualSolution::z_h`] and [`cg_cap_failure`]'s verdict in
+/// [`DualSolution::cap`], following PRD §5.3 and §5.7.
 ///
 /// # No warm start across meshes
 ///
@@ -782,12 +766,10 @@ impl QuantityOfInterest for LocalNormalStressQoi {
 ///
 /// # Errors
 ///
-/// - [`DualSolveError::Qoi`] if the QoI cannot be resolved on `mesh` (C4). No
-///   dual solve is attempted in that case: an unresolvable QoI has no dual
-///   load, and solving with a zero `g` would return the zero field and report
-///   an error estimate of exactly zero — convergence.
-/// - [`DualSolveError::CgCapExhausted`] if the dual CG solve exhausts its cap
-///   (see "A capped dual is an error" above).
+/// [`QoiError`] if the QoI cannot be resolved on `mesh` (C4). No dual solve
+/// is attempted in that case: an unresolvable QoI has no dual load, and
+/// solving with a zero `g` would return the zero field and report an error
+/// estimate of exactly zero — convergence.
 #[allow(clippy::too_many_arguments)]
 // G-allow: goal-oriented error-estimation surface (PRD docs/prds/v0_6/goal-oriented-error-estimation.md); its eval-side wiring is leaf γ #7453, and reify-eval's elastic_static builds AdaptiveEstimate with qoi: None until it lands
 pub fn solve_dual_cg(
@@ -799,7 +781,7 @@ pub fn solve_dual_cg(
     bcs: &[DirichletBc],
     opts: CgSolverOptions,
     mode: SolverMode,
-) -> Result<CgResult, DualSolveError> {
+) -> Result<DualSolution, QoiError> {
     assert_eq!(
         k.nrows(),
         3 * mesh.coords.len(),
@@ -825,9 +807,7 @@ pub fn solve_dual_cg(
     for bc in bcs {
         g[bc.dof] = 0.0;
     }
-    let dual = solve_cg(k, &g, opts, mode);
-    match cg_cap_failure(&dual, &opts) {
-        Some(cap) => Err(DualSolveError::CgCapExhausted(cap)),
-        None => Ok(dual),
-    }
+    let z_h = solve_cg(k, &g, opts, mode);
+    let cap = cg_cap_failure(&z_h, &opts);
+    Ok(DualSolution { z_h, cap })
 }

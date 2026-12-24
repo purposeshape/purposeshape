@@ -69,7 +69,7 @@
 //!     // loads, the dual-solve seam, the dual-weighted indicator, and the
 //!     // QoI channel on the adaptive seam.
 //!     P1TetMeshRef, QuantityOfInterest, QoiKind, QoiError,
-//!     LocalDisplacementQoi, LocalNormalStressQoi, solve_dual_cg, DualSolveError,
+//!     LocalDisplacementQoi, LocalNormalStressQoi, solve_dual_cg, DualSolution,
 //!     DualWeightedIndicator, compute_dual_weighted_indicator, QoiEstimate,
 //! };
 //!
@@ -681,7 +681,7 @@ pub use error_estimator::{DualWeightedIndicator, compute_dual_weighted_indicator
 // Task 7452/β: goal-oriented error estimation — quantity-of-interest surface.
 // PRD: docs/prds/v0_6/goal-oriented-error-estimation.md §5.1, §6 C2–C6.
 pub use qoi::{
-    DualSolveError, LocalDisplacementQoi, LocalNormalStressQoi, P1TetMeshRef, QoiError, QoiKind,
+    DualSolution, LocalDisplacementQoi, LocalNormalStressQoi, P1TetMeshRef, QoiError, QoiKind,
     QuantityOfInterest, solve_dual_cg,
 };
 // Task 3451: buckling eigensolver kernel — shift-invert Lanczos + dense fallback.

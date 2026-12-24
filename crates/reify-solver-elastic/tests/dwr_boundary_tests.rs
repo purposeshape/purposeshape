@@ -834,7 +834,10 @@ fn solve_dual_cg_zeroes_the_dual_load_at_constrained_dofs_and_refuses_an_unresol
         SolverMode::Deterministic,
     )
     .expect("the dual solve must resolve");
-    assert!(dual.cap.is_none(), "the dual solve must converge on this fixture");
+    assert!(
+        dual.cap.is_none(),
+        "the dual solve must converge on this fixture"
+    );
     let dual = dual.z_h;
     for bc in &bcs {
         assert_eq!(
