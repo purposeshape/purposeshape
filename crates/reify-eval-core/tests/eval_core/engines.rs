@@ -10,8 +10,8 @@
 use std::any::type_name;
 
 use reify_eval_core::{
-    Answer, Builder, Core, Cx, Declaration, Erased, Hash128, Input, InputKey, Kind, KindId, Outcome,
-    OutsideFailure, Path, Produced, Read, Ref, Section, Snapshot, Store, Substitution,
+    Answer, Builder, Core, Cx, Declaration, Erased, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, OutsideFailure, Path, Produced, Read, Ref, Section, Snapshot, Store, Substitution,
 };
 
 use crate::toy::{self, Cell, Contented, Part, Scope, Solution, Solve, Solved};

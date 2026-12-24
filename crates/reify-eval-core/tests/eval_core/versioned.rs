@@ -23,7 +23,7 @@ impl Versioned {
     /// What the engine makes of `value`: the value at version "1", its
     /// negation at any other. Another version of the engine gives another
     /// meaning, as `toy::NegatedCell` does for the cell.
-    fn compute(&self, value: i64) -> i64 {
+    pub fn compute(&self, value: i64) -> i64 {
         if self.version == "1" { value } else { -value }
     }
 }
