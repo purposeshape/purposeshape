@@ -329,6 +329,82 @@ describe('LSP document session: syncForRequest', () => {
   });
 });
 
+describe('LSP document session: whenCurrent', () => {
+  it('sends the pending change at once and runs the request only after the server has answered it', async () => {
+    const calls = captureLspVersionCalls();
+    const answerDidChange = holdAnswersTo('textDocument/didChange');
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+
+    session.change(A, () => 'typed');
+    // Handed around as a bare function, the way the editor publishes it.
+    const { whenCurrent } = session;
+    const request = vi.fn(async () => 'answer');
+    const result = whenCurrent(request);
+    await settle();
+    expect(changeCalls(calls)).toEqual([didChange(A, 2, 'typed')]);
+    expect(request).not.toHaveBeenCalled();
+
+    answerDidChange();
+    await expect(result).resolves.toBe('answer');
+    expect(request).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    await settle();
+    expect(changeCalls(calls)).toHaveLength(1);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('runs the request at once when nothing is pending or unanswered', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+    const sentBefore = calls.length;
+
+    const request = vi.fn(async () => 42);
+    const result = session.whenCurrent(request);
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(result).resolves.toBe(42);
+    expect(calls).toHaveLength(sentBefore);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('still runs the request after dispose, and sends nothing', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+    session.change(A, () => 'typed');
+    await session.dispose();
+    const sentBefore = calls.length;
+
+    const request = vi.fn(async () => 'after');
+    await expect(session.whenCurrent(request)).resolves.toBe('after');
+    expect(request).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    await settle();
+    expect(calls).toHaveLength(sentBefore);
+    expect(changeCalls(calls)).toEqual([]);
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('rejects with the error the request rejects with', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+
+    const failure = new Error('request failed');
+    session.change(A, () => 'typed');
+    await expect(session.whenCurrent(() => Promise.reject(failure))).rejects.toBe(failure);
+    await expect(session.whenCurrent(() => Promise.reject(failure))).rejects.toBe(failure);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+});
+
 describe('LSP document session: a close needs an open (#8604)', () => {
   it('dispose before initialize is answered sends no document notification', async () => {
     const calls = captureLspVersionCalls();
