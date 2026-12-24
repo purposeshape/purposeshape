@@ -402,19 +402,17 @@ refuse() {
 # libraries. Parsed without IFS/glob tricks so a path containing whitespace or a
 # glob metacharacter cannot corrupt the result.
 #
-# WHY THIS ISN'T REDUNDANT WITH TASK 5730 (esc-6107-9/-10, steward-ruled
-# 2026-08-21 — keep, do not delete as dead code):
+# WHY THIS ISN'T REDUNDANT WITH TASK 5730 (#6107 — keep, not dead code):
 #
 # Task 5730's central fix is verify.sh's `_LD_SCRUB` / `add_tool()` (grep
 # `_LD_SCRUB=` in scripts/verify.sh) and is applied at the verify PLAN LINE —
 # it scrubs LD_LIBRARY_PATH only for processes spawned as children of a
 # verify.sh run. This script has ratified callers OUTSIDE that ancestry,
 # where the central scrub never runs:
-#   - ζ (task 6111, not yet landed) will install
-#     deploy/systemd/reify-jcodemunch-index.{service,timer} with ExecStart
-#     pointing at this script directly — a bare `sqlite3` there will have no
-#     verify.sh parent to have scrubbed its environment;
-#   - today, before ζ lands: manual/interactive runs — a developer or
+#   - deploy/systemd/reify-jcodemunch-index.{service,timer}, whose ExecStart=
+#     runs this script directly — a bare `sqlite3` there has no verify.sh
+#     parent to have scrubbed its environment;
+#   - manual/interactive runs — a developer or
 #     operator invoking this script by hand, e.g. to refresh the index ahead
 #     of an `/audit` sweep. (`/audit`'s jcodemunch-backed detectors only READ
 #     a pre-built index via jcodemunch-serve; they never invoke this script
@@ -459,7 +457,7 @@ db_query() {
     jc_sqlite3 "file:${DB_PATH}?mode=ro" "$1"
 }
 
-# ── The identity-hijack diagnostic (esc-6107-6/-7) ───────────────────────────
+# ── The identity-hijack diagnostic (#6107) ───────────────────────────────────
 #
 # Consulted ONLY on the E_JC_INDEX_MISSING path, and ONLY to sharpen the
 # message. §4.4's stance is unchanged — identity is PREDICTED, never discovered:
@@ -589,7 +587,7 @@ headroom_note() {
 # interpreter. Do NOT restate any of it here: the guard suites cross-check this
 # script's CONSTRUCTED argv against the lib, but nothing cross-checks this
 # COMMENT against it, so a second copy of a measurement record drifts unseen.
-# ── THE IDENTITY LEVER IS PART OF THE INVOCATION (esc-6107-6/-7) ─────────────
+# ── THE IDENTITY LEVER IS PART OF THE INVOCATION (#6107) ─────────────────────
 #
 # `local/<basename>-<sha1>` is NOT what jcodemunch resolves by default. At the
 # pinned 1.108.54 `config.py::DEFAULTS` ships `"git_root_identity": True`, so
@@ -681,7 +679,7 @@ require_indexer() {
 # run AND the only place the no-op marker can be read. It is therefore tee'd:
 # passed through live, and kept for the marker test below.
 #
-# THE TEE MUST BE A PIPELINE MEMBER, NOT A PROCESS SUBSTITUTION (esc-6107-5).
+# THE TEE MUST BE A PIPELINE MEMBER, NOT A PROCESS SUBSTITUTION (#6107).
 # A `2> >(tee "$out" >&2)` procsub child is NOT reaped by the following bare
 # argument-less `wait` — bash 5.2.21 does not track it as a job — so the marker
 # `grep` below raced `tee`'s flush and read a not-yet-written file, silently

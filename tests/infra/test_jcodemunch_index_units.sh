@@ -138,7 +138,7 @@ assert "A3: service declares Type=oneshot" \
 
 # A4: exactly ONE ExecStart=, and it is the bare script with no trailing flags.
 # Guards the "invoke the script, never re-derive its command" invariant
-# (esc-6107-7): scripts/jcodemunch-index-reify.sh owns the project root and the
+# (#6107): scripts/jcodemunch-index-reify.sh owns the project root and the
 # identity lever, so any flag pinned here would be a second, drifting copy.
 assert "A4: exactly one ExecStart=, bare scripts/jcodemunch-index-reify.sh with no flags" \
     bash -c '
@@ -511,11 +511,11 @@ assert "E2: no tracked file under deploy/ names jcodemunch-serve" \
 # ".service" suffix, not the bare stem, because scripts/smoke-jcodemunch-serve.sh
 # and scripts/with-jcodemunch-serve.sh legitimately keep their own basenames.
 #
-# with-jcodemunch-serve.sh is excluded by name: its header line 11 reads
+# with-jcodemunch-serve.sh is excluded by name: its header reads
 # "D5 retires the persistent `deploy/systemd/jcodemunch-serve.service` unit" —
 # prose ABOUT this retirement, which stays accurate once η lands rather than
 # becoming a dangling pointer, and which belongs to δ's design rationale rather
-# than to η. That file is also outside this task's assigned scope (esc-6920-6).
+# than to η.
 assert "E3: no tracked file under scripts/ names jcodemunch-serve.service (except with-jcodemunch-serve.sh's own retirement note)" \
     bash -c '
         hits=$(git -C "$1" grep -l "jcodemunch-serve[.]service" -- scripts/ 2>/dev/null \

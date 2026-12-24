@@ -697,7 +697,7 @@ STUB
         # Reports the identity lever AS THE CHILD ACTUALLY RECEIVED IT, then
         # behaves like `no-changes`. The only mode that can tell "the argv
         # string mentions the var" apart from "the indexer process is really
-        # running under it" — the distinction esc-6107-6 turned on.
+        # running under it" — the distinction #6107's identity hijack turned on.
         env-echo)   echo 'echo "  $root: identity-env=[${JCODEMUNCH_GIT_ROOT_IDENTITY-<unset>}]" >&2; echo "  $root: No changes detected (0.1s)" >&2; exit 0' >> "$path" ;;
         # The ONLY kind that closes the identity loop. Every other kind is
         # identity-blind and lets the SUITE plant the DB at a path it chose;
@@ -830,9 +830,9 @@ DISPATCH
 
 # mk_foreign_index_db <index_dir> <slug> <source_root> — a DB at a DIFFERENT
 # identity than the one this script predicts, carrying `meta.source_root` for
-# <source_root>. Reproduces the esc-6107-6 shape: the indexer ran, succeeded,
-# and wrote under the identity JCODEMUNCH resolved rather than the one this
-# script derived.
+# <source_root>. Reproduces #6107's identity-hijack shape: the indexer ran,
+# succeeded, and wrote under the identity JCODEMUNCH resolved rather than the
+# one this script derived.
 mk_foreign_index_db() {
     local index_dir="$1" slug="$2" root="$3" db
     db="$index_dir/$slug.db"
@@ -1228,7 +1228,7 @@ else
     assert "argv names the resolved project root" \
         argv_has "$ARGV_ROOT" "$ARGV_ROOT"
 
-    # THE IDENTITY LEVER (esc-6107-6/-7). At 1.108.54 `git_root_identity`
+    # THE IDENTITY LEVER (#6107). At 1.108.54 `git_root_identity`
     # DEFAULTS TO TRUE (`config.py::DEFAULTS`), so without this var jcodemunch resolves
     # the canonical checkout to the git identity `leodearden/reify` and every
     # gate below interrogates a per-path DB nothing will ever write. Asserted on
@@ -1450,7 +1450,7 @@ fi
 
 # -- Test 14: the identity SEAM ----------------------------------------------
 #
-# THE HOLE THIS CLOSES (esc-6107-7). Test 9 pins that the lever is CONSTRUCTED
+# THE HOLE THIS CLOSES (#6107). Test 9 pins that the lever is CONSTRUCTED
 # into the argv; Test 12 pins that it REACHES THE CHILD's environment. Neither
 # closes the LOOP: nothing yet drives an indexer that actually RESOLVES ITS OWN
 # IDENTITY from that lever, writes where that resolution lands, and is then

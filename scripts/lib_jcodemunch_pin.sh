@@ -116,7 +116,7 @@ JC_PIN="jcodemunch-mcp==1.108.54"
 
 # ── The interpreter ──────────────────────────────────────────────────────────
 #
-# THE INTERPRETER IS PART OF THE PIN (esc-6107-4). `--from jcodemunch-mcp==…`
+# THE INTERPRETER IS PART OF THE PIN (#6107). `--from jcodemunch-mcp==…`
 # alone is only HALF a pin: it fixes the package and leaves the interpreter
 # floating, and uvx defaults to the newest interpreter uv manages — on this host
 # cpython-3.14.0+freethreaded. Measured 2026-08-13, the bare form fails outright:
