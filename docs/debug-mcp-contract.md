@@ -804,7 +804,26 @@ treat `response.error` as a transport-level failure, distinct from `isError:true
 inside a tool result.
 
 **Source function/arm:** the `_ =>` (unknown-method) wildcard arm of
-`match req.method` in `handle_mcp()`, `debug_server.rs`.
+`match req.method()` in `handle_mcp()`, `debug_server.rs`.
+
+**The other protocol-layer answers of `POST /mcp`** are given before any
+method runs, so no handler or tool executes for them:
+
+- A **notification** (a message with no `id` member) gets HTTP **202** with an
+  **empty body** — no JSON-RPC envelope, not `{}`.
+- A body that is JSON but **not a valid request** gets HTTP **400** with a
+  -32600 (Invalid Request) error. That covers a value that is not an object
+  (a batch array included), an object with no `method` or a non-string one,
+  a missing or non-string `jsonrpc` (e.g. the number `2.0`), a string
+  `jsonrpc` other than `"2.0"`, and an `id` that is `null` or not a
+  string/number.
+- A body that is **not JSON** keeps the `Json` extractor's status — **415**
+  for a non-JSON `Content-Type`, **400** for a JSON syntax error — with a
+  -32700 (Parse error) body. This is the only answer that carries -32700.
+
+Each of these error bodies carries `"id": null`, except the one for a string
+`jsonrpc` other than `"2.0"`, which echoes the message's `id`. **Source:** `debug_server::admit_mcp_message`; the rule is
+`reify_mcp::jsonrpc::classify`.
 
 ### Summary table
 
@@ -813,6 +832,9 @@ inside a tool result.
 | JS bridge handler | `{ "error": "…" }` inside tool-result text | ✗ (not set) |
 | Rust Err(String) | `{ content:[…], isError:true }` | ✓ |
 | Unknown JSON-RPC method | `{ error: { code, message } }` | n/a (protocol layer) |
+| Notification (no `id`) | HTTP 202, empty body | n/a (protocol layer) |
+| Invalid request (JSON, not a Request object) | HTTP 400, `{ error: { code: -32600, message } }` | n/a (protocol layer) |
+| Non-JSON body | HTTP 400 (415 for a non-JSON `Content-Type`), `{ error: { code: -32700, message } }` | n/a (protocol layer) |
 
 ### 2d — Image tool results: image block + optional trailing text
 

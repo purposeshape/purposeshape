@@ -3,14 +3,13 @@ name = "reify-mcp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "MCP (Model Context Protocol) server for Reify"
+description = "MCP tool registry, tool types, language-reference chunks and JSON-RPC envelope for Reify"
 
 [dependencies]
 workspace-feature-union.workspace = true
 reify-core = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio.workspace = true
 thiserror = "2"
 
 [features]
@@ -19,4 +18,3 @@ test-support = []
 [dev-dependencies]
 reify-core = { workspace = true, features = ["serde"] }
 reify-mcp = { path = ".", features = ["test-support"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-std", "io-util", "test-util"] }
