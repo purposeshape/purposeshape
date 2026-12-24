@@ -110,14 +110,12 @@ _tracked_rs_outside_cli() {
 _scan() {
     local regex="$1"
     local root="${2:-$REPO_ROOT}"
-    local f
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        [ -f "$root/$f" ] || continue
-        grep -HnE "$regex" "$root/$f" 2>/dev/null \
-            | grep -vE "$PAT_ALLOW" \
-            | sed "s|^$root/||" || true
-    done < <(_tracked_rs_outside_cli "$root")
+    # One git grep for the whole tree (not one fork pipeline per file: that was
+    # ~3 forks x ~3.9k files x 2 scans and hit run_all's member budget under
+    # host load). git grep prints repo-relative `path:line:text`. Both stages
+    # exit 1 on "no lines", so the pipeline is neutralised with `|| true`.
+    git -C "$root" grep -nE "$regex" -- '*.rs' ":!${EXEMPT_PREFIX}" 2>/dev/null \
+        | grep -vE "$PAT_ALLOW" || true
 }
 
 # _report_and_fail <label> <hits> — print the violating path:line list plus the
@@ -188,9 +186,9 @@ assert "no tracked .rs outside ${EXEMPT_PREFIX} shells out to cargo to run the r
 # Without this, a typo in either regex would make checks 2-3 vacuously green
 # forever. The fixture is a real git repo scanned through `_scan` ITSELF (with
 # its `root` argument pointed at the fixture), so this control exercises the
-# whole path checks 2-3 depend on — the `git ls-files` enumeration, the
-# EXEMPT_PREFIX exclusion, the file-existence filter, the while-read loop, the
-# PAT_ALLOW suppression and the regexes — rather than a hand-rolled restatement
+# whole path checks 2-3 depend on — the `git grep` enumeration, the
+# EXEMPT_PREFIX pathspec exclusion, the PAT_ALLOW suppression and the
+# regexes — rather than a hand-rolled restatement
 # of them. A restatement would leave the plumbing with no positive control at
 # all: if enumeration or filtering broke, `_scan` would return empty, checks 2-3
 # would report PASS on a real violation, and a private fixture scanner would
