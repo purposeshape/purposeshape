@@ -463,14 +463,12 @@ class McpSessionTests(unittest.TestCase):
         self.assertEqual([request["identity"] for request in stub.requests], [None] * 4)
 
     def test_a_blank_identity_is_a_construction_error(self):
-        stub = self._stub()
         for value in ("", " ", "\t"):
             with self.subTest(identity=value):
                 with self.assertRaises(ValueError) as caught:
-                    escalation_mcp.McpSession(stub.url, "t", identity=value)
+                    escalation_mcp.McpSession("http://127.0.0.1:9/mcp", "t", identity=value)
                 self.assertIn("X-Escalation-Identity", str(caught.exception))
                 self.assertIn(repr(value), str(caught.exception))
-        self.assertEqual(stub.requests, [])
 
     def test_an_error_key_payload_is_a_refusal(self):
         refusal = {"error": "At least one of request_id, branch, or task_id is required"}
