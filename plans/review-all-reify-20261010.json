@@ -20821,7 +20821,29 @@
        "_ra_timing_member",
        "_ra_timing_pool_lines"
       ],
-      "home": "deleted by \u03c6 #9309 before \u03b4. Successors split two ways: _ra_phase_tag/_ra_phase_log/_ra_phase_begin/_ra_phase_elapsed_s/_ra_phase_end_text/_ra_phase_finish stay in tests/infra/run_all.sh, because _ra_on_term reads the open phase; _ra_times_file/_ra_read_times/_ra_duration_ms go to tests/infra/run_all_output_lib.sh, where the recorder reads them."
+      "home": "deleted",
+      "rationale": "Deleted by \u03c6 #9309 before \u03b4. Their successors are the _ra_phase_* group and the _ra_times_file/_ra_read_times/_ra_duration_ms group."
+     },
+     {
+      "symbols": [
+       "_ra_phase_tag",
+       "_ra_phase_log",
+       "_ra_phase_begin",
+       "_ra_phase_elapsed_s",
+       "_ra_phase_end_text",
+       "_ra_phase_finish"
+      ],
+      "home": "tests/infra/run_all.sh",
+      "rationale": "\u03c6 #9309's phase log, a successor of the deleted timing group. _ra_on_term reads the open phase."
+     },
+     {
+      "symbols": [
+       "_ra_times_file",
+       "_ra_read_times",
+       "_ra_duration_ms"
+      ],
+      "home": "tests/infra/run_all_output_lib.sh",
+      "rationale": "The per-member times sidecar, a successor of the deleted timing group. The recorder reads it."
      },
      {
       "symbols": [
@@ -20835,7 +20857,15 @@
        "_ra_serial_workdir_create",
        "_ra_run_serial_member"
       ],
-      "home": "tests/infra/run_all.sh. They read run-lifetime state (INFRA_DIR, the member budget knobs, the saved run fds), and D1 keeps the runner in the entry script. The one exception: _ra_sanitize_stream, the sanitizer's third application site, goes to tests/infra/run_all_output_lib.sh."
+      "home": "tests/infra/run_all.sh",
+      "rationale": "They read run-lifetime state (INFRA_DIR, the member budget knobs, the saved run fds), and D1 keeps the runner in the entry script."
+     },
+     {
+      "symbols": [
+       "_ra_sanitize_stream"
+      ],
+      "home": "tests/infra/run_all_output_lib.sh",
+      "rationale": "The sanitizer chain's third application site. It sat with the runner but goes with the chain."
      },
      {
       "symbols": [
@@ -20849,14 +20879,16 @@
        "flaky_names",
        "member_subset_skipped"
       ],
-      "home": "tests/infra/run_all_output_lib.sh, which owns that result state together with _ra_fail_detail and _RA_FAIL_DETAIL_MAX (8689 details, \u03b2 review note). run_all.sh reads it and never writes it."
+      "home": "tests/infra/run_all_output_lib.sh",
+      "rationale": "The lib owns that result state together with _ra_fail_detail and _RA_FAIL_DETAIL_MAX (8689 details, \u03b2 review note). run_all.sh reads it and never writes it."
      },
      {
       "symbols": [
        "_ra_emit_run_finish",
        "_ra_on_exit"
       ],
-      "home": "tests/infra/run_all.sh. Both read the run's live state (discovered, workdirs, the Lane-X hold), as the term group does."
+      "home": "tests/infra/run_all.sh",
+      "rationale": "Both read the run's live state (discovered, workdirs, the Lane-X hold), as the term group does."
      },
      {
       "symbols": [
@@ -20865,7 +20897,8 @@
        "_ra_in_member_subset",
        "_ra_resolve_seconds_knob"
       ],
-      "home": "tests/infra/run_all.sh. _ra_inflight_names (task 9414) joins the term group; the other three postdate the record and stay with the entry group."
+      "home": "tests/infra/run_all.sh",
+      "rationale": "_ra_inflight_names (task 9414) joins the term group; the other three postdate the record and stay with the entry group."
      }
     ]
    }
