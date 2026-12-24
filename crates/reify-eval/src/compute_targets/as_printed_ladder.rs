@@ -399,26 +399,7 @@ G1 X30 Y10 E2.0
     /// A realized body: a fixed content hash and a 40 × 20 × 10 mm
     /// axis-aligned box surface mesh, in metres.
     fn realized_body() -> [RealizationReadHandle; 1] {
-        let (x, y, z) = (0.04_f32, 0.02_f32, 0.01_f32);
-        #[rustfmt::skip]
-        let vertices = vec![
-            0.0, 0.0, 0.0,   x, 0.0, 0.0,   x, y, 0.0,   0.0, y, 0.0,
-            0.0, 0.0, z,     x, 0.0, z,     x, y, z,     0.0, y, z,
-        ];
-        #[rustfmt::skip]
-        let indices = vec![
-            0, 2, 1, 0, 3, 2, // bottom
-            4, 5, 6, 4, 6, 7, // top
-            0, 1, 5, 0, 5, 4, // front
-            1, 2, 6, 1, 6, 5, // right
-            2, 3, 7, 2, 7, 6, // back
-            3, 0, 4, 3, 4, 7, // left
-        ];
-        let mesh = reify_ir::Mesh {
-            vertices,
-            indices,
-            normals: None,
-        };
+        let mesh = reify_test_support::mesh_fixtures::prismatic_box_mesh(0.04, 0.02, 0.01);
         [RealizationReadHandle::new(
             RealizationNodeId::new("body", 0),
             ContentHash(0x1a5d_e7a1),
