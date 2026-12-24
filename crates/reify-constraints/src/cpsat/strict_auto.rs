@@ -121,3 +121,54 @@ impl<'p> StrictWitnesses<'p> {
         format!("{{{}}}", pairs.join(", "))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The tracker's own invariant, driven through its `pub(super)` seam. The
+    //! fixture is built inline: this module imports nothing from its parent
+    //! `cpsat`, and its tests keep that rule.
+
+    use super::StrictWitnesses;
+    use reify_core::{Type, ValueCellId};
+    use reify_ir::{AutoParam, ResolutionProblem, Value, ValueMap};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    /// One strict Bool auto `S.a`, no constraints and no objective, so the
+    /// tracker built from it is ACTIVE.
+    fn one_strict_bool_auto() -> ResolutionProblem {
+        ResolutionProblem {
+            auto_params: vec![AutoParam {
+                id: ValueCellId::new("S", "a"),
+                param_type: Type::Bool,
+                free: false,
+            }],
+            constraints: Vec::new(),
+            current_values: ValueMap::new(),
+            objective: None,
+            functions: Arc::from(Vec::new()),
+            dependent_cells: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "strict auto S.a is absent from an observed model")]
+    fn a_first_model_missing_a_strict_auto_breaks_the_walk_invariant() {
+        let problem = one_strict_bool_auto();
+        let mut witnesses = StrictWitnesses::for_feasibility(&problem);
+        witnesses.observe(&HashMap::new());
+    }
+
+    /// The case a silent `Value::Undef` projection would turn into a fabricated
+    /// witness: `undef` differs from the first model's `true`, so the tracker
+    /// would name `S.a = undef` as a second solution.
+    #[test]
+    #[should_panic(expected = "strict auto S.a is absent from an observed model")]
+    fn a_later_model_missing_a_strict_auto_breaks_the_walk_invariant() {
+        let problem = one_strict_bool_auto();
+        let mut witnesses = StrictWitnesses::for_feasibility(&problem);
+        let complete = HashMap::from([(ValueCellId::new("S", "a"), Value::Bool(true))]);
+        assert!(witnesses.observe(&complete), "the first model counts");
+        witnesses.observe(&HashMap::new());
+    }
+}
