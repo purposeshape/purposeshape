@@ -1131,11 +1131,17 @@ tests/infra/test_lib_task_status.py    tests/infra/test_lib_task_status.sh
 # ...each consumer's own suite runs the lib through its CLI...
 scripts/lib_task_status.sh             tests/infra/test_warm_lane_audit.sh
 scripts/lib_task_status.sh             tests/infra/test_warm_lane_preflight.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_pool.sh
 scripts/lib_task_status.sh             tests/infra/test_warm_lane_degenerate_ref.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_sizing_lifecycle.sh
 # ...and an edit to any one consumer selects the case proving the three still agree.
 scripts/warm-lane-audit.sh                   tests/infra/test_lib_task_status.sh
 scripts/warm-lane-preflight.sh               tests/infra/test_lib_task_status.sh
 scripts/warm-lane-degenerate-ref-check.sh    tests/infra/test_lib_task_status.sh
+# scripts/lib_lane_entry.sh owns the lane-entry helpers; its one consumer is the
+# audit, whose suites cover it (Block U, the resident walk, the stash repo).
+scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_audit.sh
+scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_sizing_lifecycle.sh
 
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
 # core.hooksPath re-pinning helper had no row anywhere in this map, so a

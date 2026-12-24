@@ -228,6 +228,11 @@ source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
 # shellcheck source=scripts/lib_task_status.sh
 source "$SCRIPT_DIR/lib_task_status.sh"
 
+# The lane-entry helpers (glob match, is-a-git-worktree) for the resident walk,
+# the dirty-state residue test and the stash-repo check.
+# shellcheck source=scripts/lib_lane_entry.sh
+source "$SCRIPT_DIR/lib_lane_entry.sh"
+
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
@@ -420,13 +425,6 @@ if [ -z "$WORKTREES" ]; then
 fi
 
 info "warm-lane-audit.sh: worktrees=$WORKTREES format=$FORMAT stale_age_min=$STALE_AGE_MIN main_ref=$MAIN_REF safety=$SAFETY state_dir=$STATE_DIR"
-
-# ── helper: is this dir a git worktree? ───────────────────────────────────────
-_is_git_worktree() {
-    local dir="$1"
-    [ -d "$dir" ] || return 1
-    git -C "$dir" rev-parse --git-dir >/dev/null 2>&1
-}
 
 # ── helper: role from the resident dir's basename ─────────────────────────────
 # _lane-* -> lane; _spec-* -> spec; anything else (that is still a git
@@ -1077,29 +1075,11 @@ _plan_task() {
     return 0
 }
 
-# ── helper: name/path matches a glob pattern ──────────────────────────────────
-# _matches_glob <value> <comma-separated-globs>
-# Lifted verbatim from warm-lane-gc.sh's identically-named helper.
-_matches_glob() {
-    local value="$1" g
-    local -a globs=()
-    # Split with read: an unquoted $globs would also pathname-expand each glob
-    # against the caller's CWD (tests/infra/test_warm_lane_audit.sh Block U).
-    IFS=, read -r -a globs <<< "$2"
-    for g in "${globs[@]+"${globs[@]}"}"; do
-        # shellcheck disable=SC2254
-        case "$value" in
-            $g) return 0 ;;
-        esac
-    done
-    return 1
-}
-
 # ── dirty-state: clean | residue-only | wip ───────────────────────────────────
 # _dirty_state <dir>
-# git status --porcelain --untracked-files=no (reuse gc.sh's _is_reclaimable
-# dirty predicate verbatim: --untracked-files=no excludes untracked artifacts
-# like target/, so only uncommitted changes to TRACKED files are considered).
+# git status --porcelain --untracked-files=no: --untracked-files=no excludes
+# untracked artifacts like target/, so only uncommitted changes to TRACKED
+# files are considered.
 # Empty -> clean. Non-empty AND every changed path matches RESIDUE_GLOB
 # (default data/queue/*.db*, the §2/D1 write_queue.db residue) -> residue-only.
 # Any non-residue path -> wip (genuine unrecoverable WIP). A `git status`
@@ -1119,7 +1099,7 @@ _dirty_state() {
         case "$path" in
             *' -> '*) path="${path#*' -> '}" ;;
         esac
-        if ! _matches_glob "$path" "$RESIDUE_GLOB"; then
+        if ! lane_entry_matches_glob "$path" "$RESIDUE_GLOB"; then
             printf 'wip'
             return 0
         fi
@@ -1331,7 +1311,7 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
         entry="${entry%/}"
         [ -d "$entry" ] || continue
         name="$(basename "$entry")"
-        _is_git_worktree "$entry" || continue
+        lane_entry_is_git_worktree "$entry" || continue
 
         # First resident git worktree: the default repo for the pool-wide stash
         # query below (refs/stash is shared, so any one lane answers for all).
@@ -1558,7 +1538,7 @@ _stash_repo="$STASH_REPO"
 _stash_out=""
 if [ -z "$_stash_repo" ]; then
     STASH_UNKNOWN_CAUSE="no-repo-resolved"
-elif ! _is_git_worktree "$_stash_repo"; then
+elif ! lane_entry_is_git_worktree "$_stash_repo"; then
     STASH_UNKNOWN_CAUSE="not-a-git-worktree"
 else
     # ONE query, US-separated (\x1f) so a message containing spaces or colons
