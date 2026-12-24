@@ -2271,8 +2271,11 @@ impl EngineSession {
     /// [`Self::apply_param_to_source`] splices, so it equals the on-disk text
     /// only while a save would be a no-op. A cell whose param is declared in an
     /// imported module reads `default_literal: None` (its text never enters
-    /// `parsed_cache`), as does a let, an auto, a param without a default and a
-    /// multiply-declared one.
+    /// `parsed_cache`), as does a let, an auto, a param without a default, a
+    /// multiply-declared one, a default that is not a literal (a formula, a
+    /// name, a call, `auto`) and a literal in a unit the write-back cannot
+    /// re-emit: [`crate::param_default::param_default_literal`] applies the
+    /// write-back's own admission rule.
     ///
     /// `Err` for a malformed or ambiguous cell id (the same `parse_cell_id`
     /// refusal [`Self::preview_parameter`] gives) and when no module is loaded.
@@ -2597,7 +2600,7 @@ impl EngineSession {
     ///
     /// A literal in a unit the emitter cannot put back (`200mil`) is refused on
     /// the same grounds and discriminated apart from this one — see
-    /// [`unit_is_emittable_as_written`], which owns that rule.
+    /// [`crate::param_default::admit_rewritable_literal`], which owns that rule.
     pub fn apply_param_to_source(
         &mut self,
         cell_id_str: &str,
@@ -2879,7 +2882,8 @@ impl EngineSession {
     ///    is not one the emitter can put back (`200mil`, `2km`, a compound
     ///    expression). Discriminated apart from 5 because the default is not a
     ///    formula and saying so would send δ's caller looking for one. See
-    ///    [`unit_is_emittable_as_written`], which owns the rule and the reason.
+    ///    [`crate::param_default::admit_rewritable_literal`], which owns the
+    ///    rule and the reason.
     ///
     /// Every arm returns before any of the four state surfaces is touched.
     fn resolve_rewritable_default_span(
@@ -2928,34 +2932,28 @@ impl EngineSession {
                 )
             })?;
 
-        match &default.kind {
-            // A quantity literal is admitted only when its unit is one the
-            // emitter can WRITE BACK — see `unit_is_emittable_as_written`.
-            reify_ast::ExprKind::QuantityLiteral { unit, .. } => {
-                if unit_is_emittable_as_written(unit) {
-                    Ok(default.span)
-                } else {
-                    Err(format!(
-                        "cannot write '{cell_id_str}' back to source: its default is written \
-                         in {}, which the write-back cannot re-emit — rewriting it would \
-                         silently replace the unit you authored with a built-in one \
-                         ({}), so the existing literal is preserved instead",
-                        describe_unit_expr(unit),
-                        reify_core::units::BUILTIN_UNITS
-                            .iter()
-                            .map(|(s, ..)| *s)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                }
-            }
-            reify_ast::ExprKind::NumberLiteral { .. }
-            | reify_ast::ExprKind::StringLiteral(_)
-            | reify_ast::ExprKind::BoolLiteral(_) => Ok(default.span),
-            other => Err(format!(
+        // The admission rule (which literals may be spliced over, and which
+        // quantity units the emitter can WRITE BACK) has one home, shared with
+        // the `cell_declaration` read — see
+        // `crate::param_default::admit_rewritable_literal`.
+        match crate::param_default::admit_rewritable_literal(default) {
+            Ok(()) => Ok(default.span),
+            Err(crate::param_default::UnrewritableDefault::UnemittableUnit(unit)) => Err(format!(
+                "cannot write '{cell_id_str}' back to source: its default is written \
+                 in {}, which the write-back cannot re-emit — rewriting it would \
+                 silently replace the unit you authored with a built-in one \
+                 ({}), so the existing literal is preserved instead",
+                describe_unit_expr(unit),
+                reify_core::units::BUILTIN_UNITS
+                    .iter()
+                    .map(|(s, ..)| *s)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            Err(crate::param_default::UnrewritableDefault::NotALiteral(kind)) => Err(format!(
                 "cannot write '{cell_id_str}' back to source: its default is not a literal \
                  ({}), so the existing expression is preserved rather than overwritten",
-                expr_kind_name(other)
+                expr_kind_name(kind)
             )),
         }
     }
@@ -8206,49 +8204,9 @@ pub(crate) fn unit_hint_from_default_literal(default_slice: &str) -> Option<&str
     }
 }
 
-/// Reports whether a quantity literal's `unit` is one
-/// [`EngineSession::apply_param_to_source`] can write back WITHOUT changing the
-/// unit vocabulary the user authored — i.e. a bare symbol that
-/// [`reify_core::units::unit_symbol_to_si`] resolves.
-///
-/// The write-back's serializer, [`reify_ir::value_to_ri_literal_with_unit`],
-/// validates its `preferred_unit` hint against the BUILT-IN table only: bare
-/// `mm`/`m`/`in`/`deg`/… and nothing else. User-declared units (`unit mil :
-/// Length = 0.0000254`, or `km` and `ft` out of `std.units`) live exclusively
-/// in the compiler's per-module `UnitRegistry`, which that layer deliberately
-/// has no view of. A hint it cannot resolve is silently DROPPED and the value
-/// goes out on the canonical ladder instead — so without this gate, tweaking
-/// `param thickness: Length = 200mil` would rewrite it as `5.08mm`. The number
-/// is right; the vocabulary the user chose for their own document is gone, and
-/// nothing told them.
-///
-/// That is the same class of silent destruction the non-literal gate exists to
-/// prevent (see [`EngineSession::apply_param_to_source`]), so it gets the same
-/// answer: REFUSE, with a discriminated message δ can surface, rather than
-/// canonicalize behind the user's back. Compound unit expressions are refused
-/// too, for one of two reasons depending on the dimension. Where the emitter
-/// can spell the dimension from built-in symbols (`g/cm^3`, `mm^2`) it never
-/// consults the hint, so `5g/cm^3` would come back as `5000kg/m^3`: the same
-/// vocabulary loss. Where the dimension's spelling needs an import (`kN*m` is
-/// an Energy, `N/mm^2` a Pressure) the emitter writes nothing at all, so the
-/// edit would only be rejected one phase later with a much vaguer message.
-///
-/// This is a LIMITATION of the emitter, not a policy: the day
-/// `value_to_ri_literal_with_unit` can resolve a hint through the compiled
-/// module's `UnitRegistry`, this gate should widen to match rather than stay.
-fn unit_is_emittable_as_written(unit: &reify_ast::UnitExpr) -> bool {
-    match unit {
-        reify_ast::UnitExpr::Unit(symbol) => {
-            reify_core::units::unit_symbol_to_si(symbol).is_some()
-        }
-        reify_ast::UnitExpr::Mul(..)
-        | reify_ast::UnitExpr::Div(..)
-        | reify_ast::UnitExpr::Pow(..) => false,
-    }
-}
-
 /// Describe `unit` for the rejection [`EngineSession::resolve_rewritable_default_span`]
-/// returns when [`unit_is_emittable_as_written`] refuses it.
+/// returns when [`crate::param_default::admit_rewritable_literal`] refuses its
+/// unit.
 ///
 /// Names the offending SYMBOL for a bare unit, because that is the word the
 /// user will search their `.ri` for; a compound expression is described by

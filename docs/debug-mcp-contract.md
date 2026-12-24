@@ -182,10 +182,13 @@ present.
   template has that cell. It comes from the same lookup `reify_set_parameter`
   gates on, so the read and the write agree about what a cell is.
 - `default_literal` is the source text of the param's default expression in
-  the IN-MEMORY entry buffer, exactly the span `reify_set_parameter` rewrites.
-  It is `null` when there is no rewritable param default: a let, an auto, a
-  param without a default, a multiply-declared param, or a param declared in
-  an imported module.
+  the IN-MEMORY entry buffer. It is `null` when there is no rewritable param
+  default: a let, an auto, a param without a default, a multiply-declared
+  param, a param declared in an imported module, a default that is not a
+  literal (a formula, a name, a call, `auto`) or a literal in a unit the
+  write-back cannot re-emit (a module-declared unit such as `200mil`). A
+  non-null value is exactly the literal `reify_set_parameter`'s source splice
+  would rewrite; the write also needs a compiled cell, which `kind` reports.
 - A malformed cell id, or a session with nothing loaded, is a handler `Err`
   (§2b).
 

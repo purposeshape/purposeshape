@@ -88,10 +88,13 @@ pub fn tool_defs() -> Vec<ToolDef> {
                           kind is the compiled cell's kind (\"Param\" / \"Let\" / \"Auto\", the casing \
                           engine_state values[].kind uses), or null when no compiled cell has that id. \
                           default_literal is the source text of the param's default expression in the \
-                          IN-MEMORY entry buffer — exactly the span reify_set_parameter rewrites — or null \
-                          when there is no rewritable param default: a let, an auto, a param without a \
-                          default, or a multiply-declared or imported param. It equals the file on disk \
-                          only while reify_save_file would leave the file unchanged.",
+                          IN-MEMORY entry buffer, or null when there is no rewritable param default: a let, \
+                          an auto, a param without a default, a multiply-declared or imported param, a \
+                          default that is not a literal (a formula, a name, a call, auto) or a literal in a \
+                          unit the write-back cannot re-emit (a module-declared unit such as 200mil). A \
+                          non-null default_literal is exactly the literal reify_set_parameter's source splice \
+                          would rewrite; the write also needs a compiled cell, which kind reports. It equals \
+                          the file on disk only while reify_save_file would leave the file unchanged.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
