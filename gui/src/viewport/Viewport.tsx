@@ -195,8 +195,6 @@ export function Viewport(props: ViewportProps) {
         );
       }
       window.__REIFY_DEBUG__.viewports[props.viewportId] = debugEntry;
-      // Keep the legacy single slot so direct-stub-injection tests still work.
-      window.__REIFY_DEBUG__.viewport = debugEntry;
     }
 
     // Render-on-demand: keep rAF loop alive (for OrbitControls damping)
@@ -559,10 +557,6 @@ export function Viewport(props: ViewportProps) {
         // Per-key cleanup — only remove this viewport's entry from the map
         // so sibling viewports that are still mounted survive.
         delete window.__REIFY_DEBUG__.viewports?.[props.viewportId];
-        // Clear the legacy single slot only if it still points to us.
-        if (window.__REIFY_DEBUG__.viewport?.scene === scene) {
-          delete window.__REIFY_DEBUG__.viewport;
-        }
       }
     });
   });

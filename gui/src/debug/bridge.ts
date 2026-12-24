@@ -232,8 +232,7 @@ function dispatchPointer(target: Element, type: string, x: number, y: number): v
  *  1. params.viewportId present → look up in ctx.viewports; error if unknown.
  *  2. First entry in ctx.viewports whose getMeshes().size > 0 (insertion order).
  *  3. First registered entry in ctx.viewports (any registered).
- *  4. Legacy ctx.viewport single slot (backward compat with direct-stub tests).
- *  5. { error: 'viewport not ready' }.
+ *  4. { error: 'viewport not ready' }.
  */
 function pickViewport(
   ctx: ReifyDebugContext,
@@ -261,9 +260,6 @@ function pickViewport(
     const first = Object.values(ctx.viewports)[0];
     if (first) return { viewport: first };
   }
-
-  // Legacy single slot (preserves existing direct-stub tests).
-  if (ctx.viewport) return { viewport: ctx.viewport };
 
   return { error: 'viewport not ready' };
 }
@@ -733,8 +729,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
 
       // Build the viewports map from ctx.viewports (the DebugViewport map populated by
       // each <Viewport> on mount, keyed by viewportId — same map pickViewport reads).
-      // Falls back to {} when no viewports are registered (legacy single-slot ctx.viewport
-      // adds no keyed id, so empty is the correct result for that legacy path).
+      // Empty when no viewports are registered.
       const viewports: Record<string, { meshCount: number }> = {};
       if (ctx.viewports) {
         for (const [id, vp] of Object.entries(ctx.viewports)) {
@@ -1244,18 +1239,10 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       // therefore absent on the single-toolbar path. That guarantees the store
       // checked is the one that toolbar actually drives, closing the "silently
       // read the wrong pane's store" hole a global slot would leave open with N
-      // panes mounted (#5670). The legacy scalar `ctx.feaMode` is the fallback
-      // ONLY for a select carrying no id — the pre-#5670 single-toolbar wiring.
-      //
-      // A KEYED select deliberately does NOT fall back: App registers both
-      // slots (`feaMode` = design-main's store, `feaModes` = the live record),
-      // so falling back on a missing keyed entry would resolve to design-main's
-      // store and, whenever its channel already equalled the requested one,
-      // report {ok:true} having verified nothing about the pane it actually
-      // drove — the exact false-success this read-back exists to eliminate. A
-      // stamped select whose entry is absent is a wiring anomaly; fail loudly.
+      // panes mounted (#5670). There is no fallback: a select with no id, or
+      // whose id has no entry, is a wiring anomaly and returns storeUnavailable.
       const selectViewportId = select.getAttribute('data-viewport-id');
-      const feaStore = selectViewportId ? ctx.feaModes?.[selectViewportId] : ctx.feaMode;
+      const feaStore = selectViewportId ? ctx.feaModes?.[selectViewportId] : undefined;
       if (!feaStore) return { error: SET_FEA_CHANNEL_ERRORS.storeUnavailable };
       if (feaStore.state.channel !== channel) {
         return { error: SET_FEA_CHANNEL_ERRORS.didNotReachStore(feaStore.state.channel, channel) };

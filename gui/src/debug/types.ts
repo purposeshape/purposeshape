@@ -87,8 +87,6 @@ export interface DebugViewport {
 /** The window.__REIFY_DEBUG__ global shape. */
 export interface ReifyDebugContext {
   stores: DebugStores;
-  /** Legacy single-slot — kept for backward compat with direct-stub-injection tests. */
-  viewport?: DebugViewport;
   /** Multi-viewport map keyed by viewportId. Each <Viewport> registers/unregisters here. */
   viewports?: Record<string, DebugViewport>;
   editorView?: EditorView;
@@ -105,14 +103,6 @@ export interface ReifyDebugContext {
   designTree?: { expanded: Accessor<Set<string>> };
   /** ConstraintPanel registration: expandedNodes accessor reports the set of expanded constraint node ids. */
   constraintPanel?: { expandedNodes: Accessor<Set<string>> };
-  /**
-   * LEGACY single slot, mirroring `feaModes['design-main']` — kept for
-   * backward compat with direct-stub-injection tests exactly as `viewport` is
-   * kept beside `viewports`. The debug bridge's set_fea_channel falls back to
-   * it when the driven `<select>` carries no data-viewport-id (or the keyed map
-   * has no entry for it).
-   */
-  feaMode?: FeaModeStore;
   /**
    * FeaModeStore registration, keyed by viewportId (#5670). App owns one
    * `createFeaModeStoreRegistry()` serving BOTH render branches and registers

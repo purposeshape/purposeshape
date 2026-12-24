@@ -373,15 +373,13 @@ let toastIdCounter = 0;
  * handed the registry's 'design-main' entry, so nothing can clobber anything and
  * the registration is correct in both branches.
  *
- * Two slots, mirroring the `viewports` / `viewport` precedent:
- *  - `feaModes` — the registry's LIVE backing record, so entries the `panes`
- *    mapper adds later are visible through the same reference.
- *  - `feaMode`  — the legacy scalar mirror of the 'design-main' entry; the
- *    `get` here also guarantees that entry exists in BOTH branches.
+ * It registers the registry's LIVE backing record as `feaModes`, so entries the
+ * `panes` mapper adds later are visible through the same reference. The `get`
+ * guarantees the 'design-main' entry exists in BOTH branches.
  */
 function FeaModeDebugRegistrar(props: { registry: FeaModeStoreRegistry }) {
+  props.registry.get('design-main');
   registerDebugPanel('feaModes', props.registry.stores);
-  registerDebugPanel('feaMode', props.registry.get('design-main'));
   return null;
 }
 
