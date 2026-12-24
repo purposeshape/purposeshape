@@ -493,8 +493,6 @@ pub(crate) fn lower_definition<'p, 'm>(
         modules,
         collections,
         units: UnitSink::default(),
-        next_guard: 0,
-        next_connect: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
         specialisations: Vec::new(),
@@ -504,6 +502,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
+    let mut numbering = Numbering::default();
     let mut members: Vec<Member> = inherited
         .iter()
         .filter(|member| member_name(member.decl).is_none_or(|name| !own_names.contains(&name)))
@@ -518,12 +517,12 @@ pub(crate) fn lower_definition<'p, 'm>(
                 port: None,
                 held_by_rejected: false,
             };
-            lowering.member(member.decl, &written)
+            lowering.member(member.decl, &written, &mut numbering)
         })
         .collect();
     members.extend(
         lowering
-            .table(definition.members, &WrittenIn::own(module))
+            .table(definition.members, &WrittenIn::own(module), &mut numbering)
             .members,
     );
     lowering.finish(members)
@@ -570,8 +569,6 @@ pub(crate) fn lower_purpose<'p, 'm>(
         modules,
         collections,
         units: UnitSink::default(),
-        next_guard: 0,
-        next_connect: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
         specialisations: Vec::new(),
@@ -587,7 +584,11 @@ pub(crate) fn lower_purpose<'p, 'm>(
         .collect();
     members.extend(
         lowering
-            .table(purpose.members, &WrittenIn::own(module))
+            .table(
+                purpose.members,
+                &WrittenIn::own(module),
+                &mut Numbering::default(),
+            )
             .members,
     );
     lowering.finish(members)
@@ -824,6 +825,33 @@ impl WrittenMember {
     }
 }
 
+/// The `k` the next guard and the next connect take in one numbered table: a
+/// definition's own (its inherited members first), a purpose's body, a port's
+/// body, or a sub's or keyed entry's braces. Whoever starts such a table owns
+/// its `Numbering` and lends it to the lowering of the table's members, so a
+/// table nested in another cannot touch the other's sequence. A braces
+/// table's guards are numbered by its [`BracesGuards`], not by this. A group's
+/// branches are numbered in the table that holds the group.
+#[derive(Default)]
+struct Numbering {
+    guards: u64,
+    connects: u64,
+}
+
+impl Numbering {
+    /// The `k` the next guard takes.
+    fn next_guard(&mut self) -> u64 {
+        self.guards += 1;
+        self.guards - 1
+    }
+
+    /// The `k` the next connect takes, among its table's connects.
+    fn next_connect(&mut self) -> u64 {
+        self.connects += 1;
+        self.connects - 1
+    }
+}
+
 /// What lowering one definition's members reads and reports into.
 struct Lowering<'l> {
     definition: &'l DefinitionName,
@@ -848,10 +876,6 @@ struct Lowering<'l> {
     /// What a count constraint is recognised against.
     collections: TableCollections,
     units: UnitSink,
-    /// The `k` the next guard lowered takes.
-    next_guard: u64,
-    /// The `k` the next connect lowered takes, among its table's connects.
-    next_connect: u64,
     type_arguments: Vec<DefinitionName>,
     sub_edges: Vec<SubEdge>,
     specialisations: Vec<DefinitionName>,
@@ -898,11 +922,16 @@ impl<'l> Lowering<'l> {
         }
     }
 
-    fn table(&mut self, members: &[MemberDecl], written: &WrittenIn<'_, '_>) -> MemberTable {
+    fn table(
+        &mut self,
+        members: &[MemberDecl],
+        written: &WrittenIn<'_, '_>,
+        numbering: &mut Numbering,
+    ) -> MemberTable {
         MemberTable {
             members: members
                 .iter()
-                .map(|decl| self.member(decl, written))
+                .map(|decl| self.member(decl, written, numbering))
                 .collect(),
             reads: TableReads::default(),
             affects: Box::default(),
@@ -917,7 +946,12 @@ impl<'l> Lowering<'l> {
     /// reported and listed with its branches alone, with no units, arguments,
     /// collection or braces, and what it holds is rejected with it,
     /// unreported. So is a member a purpose's body cannot hold.
-    fn member(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> Member {
+    fn member(
+        &mut self,
+        decl: &MemberDecl,
+        written: &WrittenIn<'_, '_>,
+        numbering: &mut Numbering,
+    ) -> Member {
         let name = member_name(decl);
         let applied_constraint =
             applied_constraint::applied(decl, written.names, self.purpose().is_some());
@@ -942,11 +976,11 @@ impl<'l> Lowering<'l> {
         }
         .filter(|_| !rejected)
         .filter(|_| written.port.is_none() || port_body::has_units(decl, written.under_guard()));
-        let guard = self.guard(decl, own, written.braces);
+        let guard = self.guard(decl, own, written.braces, numbering);
         let form = if rejected {
-            self.rejected_member(decl, guard, written)
+            self.rejected_member(decl, guard, written, numbering)
         } else {
-            self.written_member(decl, applied_constraint.as_ref(), guard, written)
+            self.written_member(decl, applied_constraint.as_ref(), guard, written, numbering)
         };
         let table_type = match &form.declared_type {
             DeclaredType::Value(ty) => Some(ty),
@@ -971,7 +1005,9 @@ impl<'l> Lowering<'l> {
             _ => table_type.filter(|ty| **ty != Type::Error).cloned(),
         };
         let connected = match decl {
-            MemberDecl::Connect(connect) if !rejected => Some(self.connect(connect, written, own)),
+            MemberDecl::Connect(connect) if !rejected => {
+                Some(self.connect(connect, written, own, numbering))
+            }
             _ => None,
         };
         let (collection, unit) = match (decl, counted) {
@@ -1018,11 +1054,12 @@ impl<'l> Lowering<'l> {
         };
         let port = match decl {
             MemberDecl::Port(port) if !rejected => {
-                let numbered = (self.next_guard, self.next_connect);
-                (self.next_guard, self.next_connect) = (0, 0);
                 let namespace = self.repeated_names.open();
-                let cells = self.table(&port.members, &written.in_port(&port.name, namespace));
-                (self.next_guard, self.next_connect) = numbered;
+                let cells = self.table(
+                    &port.members,
+                    &written.in_port(&port.name, namespace),
+                    &mut Numbering::default(),
+                );
                 Some(PortBody {
                     direction: port.direction,
                     cells,
@@ -1092,6 +1129,7 @@ impl<'l> Lowering<'l> {
         connect: &reify_ast::ConnectDecl,
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
+        numbering: &mut Numbering,
     ) -> connection::Lowered {
         let own_place = self.names.template().map(|template| Place {
             template,
@@ -1102,7 +1140,7 @@ impl<'l> Lowering<'l> {
             None => own_place.as_ref(),
         };
         let at = ConnectWritten {
-            index: self.next_connect,
+            index: numbering.next_connect(),
             place,
             text: written.names,
             braces: written.braces.map(|braces| InBraces {
@@ -1111,7 +1149,6 @@ impl<'l> Lowering<'l> {
             }),
             declarer: self.definition,
         };
-        self.next_connect += 1;
         connection::lower(connect, &at, own, self.diagnostics, &mut self.units)
     }
 
@@ -1253,14 +1290,12 @@ impl<'l> Lowering<'l> {
         decl: &MemberDecl,
         own: Option<&UnitScope<'_, '_>>,
         braces: Option<&BracesIn<'_, '_>>,
+        numbering: &mut Numbering,
     ) -> Option<Guard> {
         let condition = guard::condition(decl)?;
         let index = match braces {
             Some(braces) => braces.guards.index(condition),
-            None => {
-                self.next_guard += 1;
-                self.next_guard - 1
-            }
+            None => numbering.next_guard(),
         };
         let Some(own) = own else {
             return Some(Guard { index, unit: None });
@@ -1456,10 +1491,11 @@ impl<'l> Lowering<'l> {
                 let_names: &let_names,
             };
             let namespace = self.repeated_names.open();
-            let outer_connects = std::mem::replace(&mut self.next_connect, 0);
-            let table = self.table(members, &written.in_braces(&braces, namespace));
-            self.next_connect = outer_connects;
-            table
+            self.table(
+                members,
+                &written.in_braces(&braces, namespace),
+                &mut Numbering::default(),
+            )
         });
         (arguments, braces)
     }
@@ -1522,6 +1558,7 @@ impl<'l> Lowering<'l> {
         decl: &MemberDecl,
         guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
+        numbering: &mut Numbering,
     ) -> WrittenMember {
         let guard =
             guard.expect("a group writes its own guard: guard::condition gives every group one");
@@ -1529,7 +1566,7 @@ impl<'l> Lowering<'l> {
             .into_iter()
             .map(|(condition, members)| {
                 let inside = written.in_branch(guard, condition.clone());
-                (self.table(members, &inside), condition)
+                (self.table(members, &inside, numbering), condition)
             })
             .unzip();
         WrittenMember::group(branches, conditions)
@@ -1542,11 +1579,12 @@ impl<'l> Lowering<'l> {
         decl: &MemberDecl,
         guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
+        numbering: &mut Numbering,
     ) -> WrittenMember {
         let held = written.in_rejected_member();
         match decl {
             MemberDecl::GuardedGroup(_) | MemberDecl::MatchArmDeclGroup(_) => {
-                self.group(decl, guard, &held)
+                self.group(decl, guard, &held, numbering)
             }
             _ => WrittenMember::new(DeclaredType::None),
         }
@@ -1562,6 +1600,7 @@ impl<'l> Lowering<'l> {
         applied: Option<&AppliedConstraint<'_>>,
         guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
+        numbering: &mut Numbering,
     ) -> WrittenMember {
         match decl {
             MemberDecl::Param(param) => {
@@ -1597,7 +1636,7 @@ impl<'l> Lowering<'l> {
                 WrittenMember::new(self.sub_definition(sub, written.names))
             }
             MemberDecl::GuardedGroup(_) | MemberDecl::MatchArmDeclGroup(_) => {
-                self.group(decl, guard, written)
+                self.group(decl, guard, written, numbering)
             }
             MemberDecl::Port(port) => {
                 WrittenMember::new(DeclaredType::Written(identifier(&port.type_name)))
