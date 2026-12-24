@@ -860,6 +860,9 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `run_all_flaky_ledger_lib.sh` | Shared library `run_all.sh` sources: the durable FLAKY ledger's append (`_ra_flaky_ledger_append`), the chronic-offender check (`_ra_flaky_chronic_check`) and its N/M window (`_ra_flaky_chronic_window`), every input passed as an argument |
 | `test_run_all_flaky_ledger_lib.sh` | Tests `run_all_flaky_ledger_lib.sh` alone: the ledger line's fields on a task branch and outside a repo, the disable knob, fail-open writes, the chronic threshold and window, and the N/M resolution |
 | `test_run_all_flaky_ledger_lib.py` | Its stdlib-unittest body |
+| `run_all_content_skip_lib.sh` | Shared library `run_all.sh` sources: the content-addressed per-member SKIP engine (`_ra_skip_engine <infra-dir> <role> [member...]` -> decision lines + `_RA_SKIP_KEPT`) and its post-run state write (`_ra_skip_state_write [failed-name...]`); production-inert unless its two keys and a state path hold |
+| `test_run_all_content_skip_lib.sh` | Tests `run_all_content_skip_lib.sh` alone over a fixture repo: the inert gate, the unresolved ledgers-knob warning, the storm-escape and self-heal, a content-clean skip, and a failed member's state write |
+| `test_run_all_content_skip_lib.py` | Its stdlib-unittest body |
 | `adoption_ratchet.py` | Adoption-ratchet engine and report CLI |
 | `adoption-ratchet.manifest` | Adoption-ratchet rows (grammar in its header) |
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |

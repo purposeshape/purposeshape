@@ -558,7 +558,9 @@ echo "--- F: every runner member spawn and own git call carries the scrub ---"
 RUN_ALL="$SCRIPT_DIR/run_all.sh"
 _F_RUNNER_FILES=(
     "$RUN_ALL"
+    "$SCRIPT_DIR/run_all_output_lib.sh"
     "$SCRIPT_DIR/run_all_flaky_ledger_lib.sh"
+    "$SCRIPT_DIR/run_all_content_skip_lib.sh"
 )
 _F_SPAWN_FLOOR=1
 _F_GIT_FLOOR=6
