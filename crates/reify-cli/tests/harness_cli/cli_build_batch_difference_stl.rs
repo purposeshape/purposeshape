@@ -1,0 +1,111 @@
+//! Task 5317: `reify build examples/perforated_plate.ri -o <x>.stl` takes the
+//! Manifold batch-difference route. The module passes reify build's static gate
+//! (`module_routes_batch_difference_to_manifold`), so the build acquires
+//! Manifold and subtracts both hole grids from the plate in one
+//! `batch_difference` pass. The STEP build of the same file stays on OCCT.
+
+use crate::common;
+
+use reify_test_support::stl_bytes::{
+    binary_stl_aabb, binary_stl_edge_topology, binary_stl_enclosed_volume,
+};
+
+/// The `--verbose` provenance line for the plate's realization, e.g.
+/// `  PerforatedPlate#realization[0]: kernel: occt, repr: BRep`.
+fn plate_provenance_line(stdout: &str) -> &str {
+    stdout
+        .lines()
+        .find(|line| line.contains("PerforatedPlate") && line.contains("kernel:"))
+        .unwrap_or_else(|| panic!("--verbose must print the plate's provenance\nstdout: {stdout}"))
+}
+
+/// Run `reify build examples/perforated_plate.ri -o <dir>/<file> --verbose`,
+/// asserting it exits 0 and writes the file; returns stdout and the file path.
+fn build_plate(dir: &std::path::Path, file: &str) -> (String, std::path::PathBuf) {
+    let output_path = dir.join(file);
+    let example = common::example_path("perforated_plate.ri");
+    let (status, stdout, stderr) = common::run_with_args(&[
+        "build",
+        &example,
+        "-o",
+        output_path.to_str().expect("temp path is not valid UTF-8"),
+        "--verbose",
+    ]);
+    assert!(
+        status.success(),
+        "reify build perforated_plate.ri -o {file} must exit 0; got {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        status.code()
+    );
+    assert!(
+        stdout.contains("Wrote"),
+        "stdout should report the written file\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(output_path.exists(), "{file} must be written");
+    (stdout, output_path)
+}
+
+/// The STL build realizes the plate on Manifold and writes one closed,
+/// consistently oriented 40 × 40 × 4 mm body whose volume lies in the
+/// inscribed-hole window: V_exact = 40·40·4 − 13·π·2²·4 mm³ ≤ V ≤ 1.01·V_exact
+/// (less f32 rounding). The basis is in reify-eval's
+/// `perforated_plate_stl_build_routes_the_batch_difference_to_manifold`: OCCT's
+/// on-surface mesh nodes inscribe each hole, and a 0.1 mm sagitta loses at
+/// most 0.75 % of V_exact.
+#[test]
+fn build_perforated_plate_stl_routes_the_batch_difference_to_manifold() {
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let (stdout, stl_path) = build_plate(dir.path(), "plate.stl");
+
+    let provenance = plate_provenance_line(&stdout);
+    assert!(
+        provenance.contains("kernel: manifold, repr: Mesh"),
+        "the plate must realize on Manifold as a Mesh; got {provenance:?}\nstdout: {stdout}"
+    );
+
+    let triangles_line = stdout
+        .lines()
+        .find(|line| line.starts_with("Triangles:"))
+        .unwrap_or_else(|| panic!("stdout should print 'Triangles: N'\nstdout: {stdout}"));
+    let printed: usize = triangles_line
+        .trim_start_matches("Triangles:")
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("unparsable {triangles_line:?}: {e}"));
+
+    let stl = std::fs::read(&stl_path).expect("failed to read the written STL");
+    let aabb = binary_stl_aabb(&stl);
+    assert_eq!(aabb.triangles, printed, "the printed triangle count must match the file");
+    for (axis, (extent, want)) in aabb.extent().into_iter().zip([40.0_f32, 40.0, 4.0]).enumerate() {
+        assert!(
+            (extent - want).abs() <= 1e-3,
+            "axis {axis}: the plate must span {want} mm, got {extent} mm ({aabb:?})"
+        );
+    }
+
+    let topology = binary_stl_edge_topology(&stl);
+    assert!(
+        topology.closed_and_consistently_oriented && topology.components == 1,
+        "the plate must be one closed, consistently oriented body; got {topology:?}"
+    );
+
+    let v_exact = 40.0 * 40.0 * 4.0 - 13.0 * std::f64::consts::PI * 2.0 * 2.0 * 4.0;
+    let volume = binary_stl_enclosed_volume(&stl);
+    assert!(
+        v_exact * (1.0 - 1e-5) <= volume && volume <= v_exact * 1.01,
+        "the plate must enclose [{}, {}] mm³; got {volume} mm³",
+        v_exact * (1.0 - 1e-5),
+        v_exact * 1.01
+    );
+}
+
+/// The STEP build of the same file is unchanged: it realizes on OCCT.
+#[test]
+fn build_perforated_plate_step_stays_on_occt() {
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let (stdout, _) = build_plate(dir.path(), "plate.step");
+    let provenance = plate_provenance_line(&stdout);
+    assert!(
+        provenance.contains("kernel: occt"),
+        "the STEP build must stay on OCCT; got {provenance:?}\nstdout: {stdout}"
+    );
+}

@@ -742,3 +742,183 @@ structure def Plain {
         );
     }
 }
+
+#[cfg(test)]
+mod batch_difference_gate_tests {
+    use reify_compiler::cfg::CfgSet;
+    use reify_compiler::{CompiledGeometryOp, CompiledModule, GeomRef};
+
+    use super::module_routes_batch_difference_to_manifold;
+
+    /// A through-hole cylinder at a fixed offset, written inline so every
+    /// pattern over it reads a `GeomRef::Step` target.
+    const HOLE: &str = "translate(cylinder(2mm, 12mm), -10mm, 0mm, -6mm)";
+
+    /// `difference(box, union_all(grid, grid))` over inline hole grids.
+    fn plate_expr() -> String {
+        format!(
+            "difference(box(40mm, 40mm, 4mm), union_all(\
+             linear_pattern_2d({HOLE}, dir(1, 0, 0), 3, 10mm, dir(0, 1, 0), 3, 10mm), \
+             linear_pattern_2d({HOLE}, dir(1, 0, 0), 2, 10mm, dir(0, 1, 0), 2, 10mm)))"
+        )
+    }
+
+    fn compile(source: &str) -> CompiledModule {
+        let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
+        let errors = reify_test_support::errors_only(&module);
+        assert!(errors.is_empty(), "the fixture must compile cleanly: {errors:?}\n{source}");
+        module
+    }
+
+    fn all_ops(module: &CompiledModule) -> impl Iterator<Item = &CompiledGeometryOp> {
+        module
+            .templates
+            .iter()
+            .flat_map(|t| t.realizations.iter())
+            .flat_map(|r| r.operations.iter())
+    }
+
+    /// Precondition for a FALSE case that must fail a clause OTHER than "has
+    /// a batch difference": the module really carries one.
+    fn assert_has_batch_difference(module: &CompiledModule) {
+        assert!(
+            all_ops(module).any(|op| matches!(op, CompiledGeometryOp::BatchDifference { .. })),
+            "the fixture must carry a BatchDifference for this case to test its clause"
+        );
+    }
+
+    fn routes_at(path: &str) -> bool {
+        let program = crate::parse_and_prepare_program(path, &CfgSet::default())
+            .unwrap_or_else(|code| panic!("{path} must compile, got exit {code:?}"));
+        module_routes_batch_difference_to_manifold(program.evaluated())
+    }
+
+    #[test]
+    fn the_perforated_plate_example_routes_to_manifold() {
+        let path = format!("{}/../../examples/perforated_plate.ri", env!("CARGO_MANIFEST_DIR"));
+        assert!(
+            routes_at(&path),
+            "examples/perforated_plate.ri is the gate's target shape: one terminal batch \
+             difference, no plain boolean, no cross-realization operand, no query"
+        );
+    }
+
+    #[test]
+    fn an_inline_difference_of_a_pattern_routes_to_manifold() {
+        let module = compile(&format!(
+            "structure def S {{\n    let plate = difference(box(40mm, 40mm, 4mm), \
+             linear_pattern({HOLE}, dir(1, 0, 0), 3, 10mm))\n}}\n"
+        ));
+        assert!(module_routes_batch_difference_to_manifold(&module));
+    }
+
+    /// G1: no batch difference, nothing for Manifold to do.
+    #[test]
+    fn a_module_without_a_batch_difference_does_not_route() {
+        let plain = compile(
+            "structure def S {\n    let plate = difference(box(40mm, 40mm, 4mm), \
+             cylinder(2mm, 12mm))\n}\n",
+        );
+        assert!(!module_routes_batch_difference_to_manifold(&plain), "a plain difference");
+
+        let pattern_only = compile(&format!(
+            "structure def S {{\n    let holes = linear_pattern({HOLE}, dir(1, 0, 0), 3, 10mm)\n}}\n"
+        ));
+        assert!(
+            !all_ops(&pattern_only).any(|op| matches!(op, CompiledGeometryOp::Boolean { .. })),
+            "the pattern-only fixture must hold no Boolean, so only G1 refuses it"
+        );
+        assert!(!module_routes_batch_difference_to_manifold(&pattern_only), "a pattern only");
+    }
+
+    /// G2: a plain boolean anywhere in the module would also route to
+    /// Manifold once it is in the engine.
+    #[test]
+    fn a_plain_boolean_anywhere_in_the_module_does_not_route() {
+        let separate_union = compile(&format!(
+            "structure def S {{\n    let plate = {}\n    let u = union(box(1mm, 1mm, 1mm), \
+             translate(box(1mm, 1mm, 1mm), 5mm, 0mm, 0mm))\n}}\n",
+            plate_expr()
+        ));
+        assert_has_batch_difference(&separate_union);
+        assert!(
+            !module_routes_batch_difference_to_manifold(&separate_union),
+            "a separate union() realization"
+        );
+
+        let nested_union_tool = compile(&format!(
+            "structure def S {{\n    let plate = difference(box(40mm, 40mm, 4mm), \
+             union_all(union({HOLE}, translate(cylinder(2mm, 12mm), 0mm, 0mm, -6mm)), \
+             translate(cylinder(2mm, 12mm), 10mm, 0mm, -6mm)))\n}}\n"
+        ));
+        assert_has_batch_difference(&nested_union_tool);
+        assert!(
+            !module_routes_batch_difference_to_manifold(&nested_union_tool),
+            "a union() nested as a batch tool"
+        );
+    }
+
+    /// G3: the batch result must feed no later op of its realization.
+    #[test]
+    fn a_batch_difference_that_is_not_its_realizations_last_op_does_not_route() {
+        let moved = compile(&format!(
+            "structure def S {{\n    let moved = translate({}, 1mm, 0mm, 0mm)\n}}\n",
+            plate_expr()
+        ));
+        let realization = &moved.templates[0].realizations[0];
+        assert!(
+            realization
+                .operations
+                .iter()
+                .any(|op| matches!(op, CompiledGeometryOp::BatchDifference { .. }))
+                && !matches!(
+                    realization.operations.last(),
+                    Some(CompiledGeometryOp::BatchDifference { .. })
+                ),
+            "the fixture must carry a non-terminal BatchDifference; ops {:?}",
+            realization.operations
+        );
+        assert!(!module_routes_batch_difference_to_manifold(&moved));
+    }
+
+    /// G4: an operand read from another realization could hand a Manifold
+    /// handle across realizations.
+    #[test]
+    fn a_cross_realization_operand_does_not_route() {
+        let module = compile(&format!(
+            "structure def Blank {{\n    let body = box(40mm, 40mm, 4mm)\n}}\n\
+             structure def S {{\n    sub blank = Blank()\n    let plate = difference(blank.body, \
+             linear_pattern({HOLE}, dir(1, 0, 0), 3, 10mm))\n}}\n"
+        ));
+        let base_is_sub = all_ops(&module).any(|op| {
+            matches!(op, CompiledGeometryOp::BatchDifference { base: GeomRef::Sub(_), .. })
+        });
+        assert!(base_is_sub, "the fixture's batch base must be the sub member's GeomRef::Sub");
+        assert!(!module_routes_batch_difference_to_manifold(&module));
+    }
+
+    /// G5: a value cell or constraint that queries the batch realization would
+    /// resolve its Manifold handle through the default (OCCT) kernel.
+    #[test]
+    fn a_query_over_the_batch_realization_does_not_route() {
+        let value_cell = compile(&format!(
+            "structure def S {{\n    let plate = {}\n    let v = volume(plate)\n}}\n",
+            plate_expr()
+        ));
+        assert_has_batch_difference(&value_cell);
+        assert!(
+            !module_routes_batch_difference_to_manifold(&value_cell),
+            "a value cell reading volume(plate)"
+        );
+
+        let constraint = compile(&format!(
+            "structure def S {{\n    let plate = {}\n    constraint volume(plate) > 1mm^3\n}}\n",
+            plate_expr()
+        ));
+        assert_has_batch_difference(&constraint);
+        assert!(
+            !module_routes_batch_difference_to_manifold(&constraint),
+            "a constraint over volume(plate)"
+        );
+    }
+}
