@@ -45,7 +45,11 @@ fn enclosed_volume(mesh: &Mesh) -> f64 {
 fn closed_unwelded_box_witness_ingests_with_its_exact_volume() {
     let (lx, ly, lz) = (2.0_f32, 3.0_f32, 5.0_f32);
     let vm = validated(unwelded_prismatic_box_mesh(lx, ly, lz));
-    assert_eq!(vm.mesh().vertices.len() / 3, 24, "fixture must be per-face unwelded");
+    assert_eq!(
+        vm.mesh().vertices.len() / 3,
+        24,
+        "fixture must be per-face unwelded"
+    );
 
     let mut kernel = ManifoldKernel::new();
     let handle = kernel
