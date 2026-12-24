@@ -2449,7 +2449,16 @@ impl Executor {
         let Some(entry) = index.entry(key.path) else {
             return Verdict::Unchecked;
         };
-        rederive::rederive(key, entry, &self.kinds, &self.store, index, &mut self.paths)
+        let engines = self.resources.engines();
+        rederive::rederive(
+            key,
+            entry,
+            &self.kinds,
+            &self.store,
+            engines,
+            index,
+            &mut self.paths,
+        )
     }
 
     /// What a note of progress is told through (`progress::tell`).

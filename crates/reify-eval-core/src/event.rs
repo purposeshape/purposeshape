@@ -90,7 +90,8 @@ pub enum Rederived {
     Outcome(Outcome<Erased>),
     /// The stored chain reads a path the index has not answered.
     Unanswered(Path),
-    /// The stored chain reaches a key where nothing is filed.
+    /// The stored chain reaches a key where nothing is filed, or a section
+    /// step on a resource this core states no engine for.
     NothingFiled,
     /// A request stored on the chain declares the child at `step`
     /// otherwise than the chain before it, or that request itself, already

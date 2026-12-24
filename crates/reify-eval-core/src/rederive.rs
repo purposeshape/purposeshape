@@ -3,7 +3,11 @@
 //! worked out again, as the path is resolved; one that is not a node's is
 //! the answer. Otherwise the store is followed from the node's recipe,
 //! each stored request served against the index, where every item must
-//! already be answered, to the result filed at the chain's end.
+//! already be answered, to the result filed at the chain's end. A section
+//! step stored on the chain is followed with the outside engine this
+//! core's resource of that type states (proposed contract 5.1), as a
+//! lookup follows it; where this core states none for it, the chain
+//! reaches no result.
 //! Facts about paths that are never stored, and answers a view-opener's
 //! records give, get no verdict.
 
@@ -12,6 +16,7 @@ use std::sync::Arc;
 use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::DeclaredChildren;
+use crate::engine::Engines;
 use crate::event::Rederived;
 use crate::failure::Failure;
 use crate::index::{Entry, Index, NodeKey};
@@ -35,12 +40,14 @@ pub(crate) enum Verdict {
 }
 
 /// Re-derives `entry`, the final answer told at `key`, from `index`, its
-/// state's, following `store` without counting a lookup.
+/// state's, following `store` without counting a lookup, each section
+/// step with the engine `engines` gives for its resource.
 pub(crate) fn rederive(
     key: NodeKey,
     entry: &Entry,
     kinds: &Kinds,
     store: &Store,
+    engines: &Engines,
     index: &Index,
     paths: &mut PathTable,
 ) -> Verdict {
@@ -62,7 +69,16 @@ pub(crate) fn rederive(
     if limit_check::depth(paths.depth(key.path), index.limits()).is_some() {
         return Verdict::Unchecked;
     }
-    follow(key, entry, declaration, kinds, store, index, paths)
+    let through = Through { store, engines };
+    follow(key, entry, declaration, kinds, through, index, paths)
+}
+
+/// What a chain is followed through: the store, which gives each step,
+/// and the engine each resource of this core states, which answers a
+/// section step.
+struct Through<'a> {
+    store: &'a Store,
+    engines: &'a Engines,
 }
 
 /// What the node at `key` is declared as: a root by its snapshot input,
@@ -87,15 +103,17 @@ fn declared(
     Some(declaration)
 }
 
-/// Follows `store` from the recipe of the node at `key`, declared
-/// `declaration`, to the result filed at the chain's end, and compares it,
-/// after the children setting, with `entry`.
+/// Follows the store `through` gives from the recipe of the node at
+/// `key`, declared `declaration`, to the result filed at the chain's end,
+/// and compares it, after the children setting, with `entry`. A section
+/// step moves on with the engine `through` gives for its resource; with
+/// none, the chain reaches no result.
 fn follow(
     key: NodeKey,
     entry: &Entry,
     declaration: Arc<Declaration>,
     kinds: &Kinds,
-    store: &Store,
+    through: Through<'_>,
     index: &Index,
     paths: &mut PathTable,
 ) -> Verdict {
@@ -105,7 +123,7 @@ fn follow(
     let mut at = Key::of_recipe(kind.recipe());
     let mut children = DeclaredChildren::default();
     loop {
-        let wanted = match store.probe(at) {
+        let wanted = match through.store.probe(at) {
             None => return Verdict::Disagrees(Rederived::NothingFiled),
             Some(Stored::RestedOn(_)) => return Verdict::Unchecked,
             Some(Stored::Result(result)) => {
@@ -120,7 +138,13 @@ fn follow(
                 return compare(entry, found.outcome, found.content);
             }
             Some(Stored::Next(Next::Read(wanted))) => Arc::clone(wanted),
-            Some(Stored::Next(Next::Section(_))) => return Verdict::Unchecked,
+            Some(Stored::Next(Next::Section(resource))) => match through.engines.get(*resource) {
+                Some(engine) => {
+                    at = at.after_section(engine);
+                    continue;
+                }
+                None => return Verdict::Disagrees(Rederived::NothingFiled),
+            },
         };
         let served = serve::read::serve(
             key.path,
