@@ -164,7 +164,8 @@ pub struct EvalProgress {
     pub generation: u64,
     /// Accepted edits and evaluations not yet finished, queued or running.
     /// Engine calls are not counted, and neither is engine work that bypasses
-    /// the queue, such as the debug server's `run_on_engine` (#7854).
+    /// the queue, such as the debug server's `run_on_engine` (routing it
+    /// through the queue is owned by #8954).
     pub outstanding: usize,
 }
 

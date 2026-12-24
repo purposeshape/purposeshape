@@ -107,7 +107,7 @@ struct DebugServerState {
     /// evaluation diffs against the post-debug-mutation state.
     last_state: Arc<Mutex<Option<crate::types::GuiState>>>,
     /// The GUI's evaluation queue, read-only here: its `progress()` feeds
-    /// `engine_activity`. Routing debug writes through it is #7854.
+    /// `engine_activity`. Routing debug writes through it is owned by #8954.
     evals: Arc<crate::eval_queue::EvalQueue>,
     watch_file: WatchFile,
 }

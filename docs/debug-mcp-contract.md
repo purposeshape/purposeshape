@@ -120,8 +120,9 @@ reloads, UI file opens and the initial load, UI FEA-case changes, reify-mcp
 tool calls routed through the GUI), per GUI process, from 0, never reset.
 Queued engine calls (demand syncs, read-only queries) issue none. Nor does a
 debug/MCP tool's own engine work (`open_file`, `set_fea_case`, the `reify_*`
-write tools): that runs outside the queue (#7854), is complete when the tool
-returns, and shows only as `engine_lock_held` while in flight.
+write tools): that runs outside the queue (routing it through the queue is
+owned by #8954), is complete when the tool returns, and shows only as
+`engine_lock_held` while in flight.
 
 To wait for the evaluation an action causes:
 
