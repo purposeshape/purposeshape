@@ -192,11 +192,22 @@ registry and binary path. An escalation write is not a task write, so reify
 can make it. Reify ships the sweep, the units and the installer; nothing is
 wired on the dark-factory side. The URL is read from `.mcp.json` rather than
 hard-coded, so the port value is not copied again. The MCP client and the
-`.mcp.json` parse live in `scripts/escalation_mcp.py`, which
-`scripts/pprdstatus-escalate.py` shares. `scripts/await-merge-landing.py` still
-has its own copy of both. Routing it through the shared module is #8178. The
-Python takes the endpoint as a required argument with no default, so no test
-can file into the live queue by omission.
+`.mcp.json` parse live in `scripts/escalation_mcp.py`: every reify script that
+reaches an MCP server uses that client, and every one that reads its endpoint
+from `.mcp.json` uses that parse. The Python takes the endpoint as a required
+argument with no default, so no test can file into the live queue by omission.
+
+**Caller identity.** The sweep's one session sends `X-Escalation-Identity` on
+every post: `$ESCALATION_IDENTITY` when it is set and non-empty, else
+`interactive`, the same default as the tracked `.mcp.json`'s
+`${ESCALATION_IDENTITY:-interactive}`. A whitespace-only value is refused
+before any post (exit 1), because the server reads a blank header as none. The
+escalation server is moving to deny authority-bearing acts, `promote_to_l2`
+among them, to a header-less caller. Its `promote_to_l2` refuses
+`level_forbidden` for an identity outside its `PROMOTE_ALLOWED`, which admits
+the human identities. `interactive:coordinator` is reserved for dark-factory's
+sitting tooling, so the sweep never sends it. Design: dark-factory
+`plans/review-all-s2-typed-escalation-record-facts-prd.md`.
 
 **Why `promote_to_l2`, not a born-at-L2 filing or level 1:**
 
@@ -206,9 +217,10 @@ can file into the live queue by omission.
   urgency it does not have, and born-L2 records also bypass dedupe.
 - **`escalate_blocker(level=1)`** hands the decision to the auto-watcher, which
   is not deterministic.
-- **`promote_to_l2`** accepts header-less callers, does not check the member's
-  level, and folds same-cause calls. It inherits the member's `info` severity,
-  which is deliberately non-pinning: there is no real task to hold open.
+- **`promote_to_l2`** admits the sweep's caller identity (above), does not
+  check the member's level, and folds same-cause calls. It inherits the
+  member's `info` severity, which is deliberately non-pinning: there is no
+  real task to hold open.
 
 ## 8. Failure semantics and exit codes
 
