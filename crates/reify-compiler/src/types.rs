@@ -1678,8 +1678,10 @@ pub enum CompiledGeometryOp {
         grid: GeomRef,
         args: Vec<(String, CompiledExpr)>,
     },
-    /// Batch boolean difference: `base` minus every one of `tools`, in one
-    /// kernel pass.
+    /// Batch boolean difference: `base` minus every one of `tools`, as one
+    /// op, so a kernel can subtract them together (Manifold in one
+    /// `batch_difference` call, OCCT as one n-ary fuse of the tools plus one
+    /// cut; OpenVDB and Fidget fold one difference per tool).
     ///
     /// No surface function names it: it is the `difference` peephole's
     /// product for `difference(x, union_all(..))` (the fold written inline or

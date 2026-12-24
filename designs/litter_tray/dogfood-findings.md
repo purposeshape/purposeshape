@@ -536,7 +536,9 @@ at 0.5 m, so parts under ~150 mm cannot be framed (→ combined into #6965), and
 **What changed.** `difference(x, union_all(..))` (inline, or through one geometry
 let) and `difference(x, <pattern>)` now compile to ONE
 `CompiledGeometryOp::BatchDifference`, which every BooleanDifference kernel
-executes in one pass. `reify build -o x.stl|3mf` acquires Manifold for it, so
+executes as one op: Manifold in one `batch_difference` call, OCCT as one n-ary
+fuse of the tools plus one cut, OpenVDB and Fidget as one difference per tool.
+`reify build -o x.stl|3mf` acquires Manifold for it, so
 the cut runs as `manifold::batch_difference` (not `-o x.obj`: Manifold has no OBJ
 exporter, so an OBJ build keeps main's route). OCCT keeps its BRep cut for STEP.
 
