@@ -23,6 +23,18 @@ sys.path.insert(0, str(INFRA_DIR))
 import adoption_ratchet as ar  # noqa: E402
 
 DISCOVERY_ROW = "inline-discovery-loop"
+# β #8681 rows over the run_all runner; δ #8689 re-globbed all three to
+# RUN_ALL_FILES_GLOB so a construct moved into a lib the runner sources still
+# counts.
+MEMBER_SPAWN_ROW = "member-spawn-site"
+RESULT_FAIL_ROW = "result-fail-recorder"
+RUN_ALL_FILES_GLOB = "tests/infra/run_all*.sh"
+# One code line of each run_all row's construct, as a moved lib would spell it.
+RUN_ALL_ROW_CONSTRUCTS = {
+    DISCOVERY_ROW: 'for x in "$INFRA_DIR"/test_*.sh; do :; done',
+    MEMBER_SPAWN_ROW: '    env bash "$INFRA_DIR/$1"',
+    RESULT_FAIL_ROW: '    echo "  RESULT: FAIL ($_name)"',
+}
 RAW_CAPTURE_ROW = "raw-print-plan-capture"
 UNPIPED_CAPTURE_ROW = "unpiped-print-plan-capture"
 KERNEL_DOUBLE_EVAL_ROW = "bespoke-kernel-double-eval"
@@ -251,10 +263,26 @@ class RealManifest(TempRoot):
     def unpiped_capture_row(self):
         return self.real_row(UNPIPED_CAPTURE_ROW)
 
-    def test_discovery_row_holds_run_all_at_zero(self):
+    def test_discovery_row_holds_every_run_all_file_at_zero(self):
         row = self.discovery_row()
-        self.assertEqual(row.path_glob, "tests/infra/run_all.sh")
+        self.assertEqual(row.path_glob, RUN_ALL_FILES_GLOB)
         self.assertEqual(row.ceiling, 0)
+
+    def test_spawn_and_fail_recorder_rows_hold_every_run_all_file_at_one(self):
+        for pattern_id in (MEMBER_SPAWN_ROW, RESULT_FAIL_ROW):
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.assertEqual(row.path_glob, RUN_ALL_FILES_GLOB)
+                self.assertEqual(row.ceiling, 1)
+
+    def test_run_all_rows_count_a_construct_moved_into_a_lib(self):
+        self.write("tests/infra/run_all.sh", "")
+        for pattern_id, construct in RUN_ALL_ROW_CONSTRUCTS.items():
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.write("tests/infra/run_all_moved_lib.sh", construct + "\n")
+                (result,) = ar.evaluate((row,), self.root)
+                self.assertEqual(result.count, 1)
 
     def test_discovery_row_matches_every_historical_loop_shape(self):
         pattern = self.discovery_row().pattern
