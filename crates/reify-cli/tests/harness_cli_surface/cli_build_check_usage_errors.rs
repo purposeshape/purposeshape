@@ -106,6 +106,16 @@ fn check_rejects_an_unknown_flag_or_extra_positional() {
             vec!["check", "--bogus", f],
             "Error: unknown flag for `check`: --bogus".to_string(),
         ),
+        // `check` takes no single-dash flag. Beside the file, a `-x` is named as the
+        // unknown flag it is, in either order, not the file as a stray positional.
+        (
+            vec!["check", "-x", f],
+            "Error: unknown flag for `check`: -x".to_string(),
+        ),
+        (
+            vec!["check", f, "-x"],
+            "Error: unknown flag for `check`: -x".to_string(),
+        ),
     ];
     assert_usage_errors(scratch.path(), "check", &cases);
 }

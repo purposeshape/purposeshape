@@ -73,8 +73,14 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             }
             flag if flag.starts_with("--") => return unknown_flag("check", flag, CHECK_USAGE),
             _ => {
-                if file.is_some() {
-                    return extra_positional(a, CHECK_USAGE);
+                if let Some(first) = file {
+                    // `check` has no single-dash flag, but a lone `-`-prefixed token is
+                    // read as the file. Beside a second positional, name the
+                    // `-`-prefixed one as the unknown flag, not the other as extra.
+                    return match [first, a].into_iter().find(|t| t.starts_with('-')) {
+                        Some(flag) => unknown_flag("check", flag, CHECK_USAGE),
+                        None => extra_positional(a, CHECK_USAGE),
+                    };
                 }
                 file = Some(a);
                 i += 1;
