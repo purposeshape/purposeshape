@@ -42,6 +42,7 @@ use reify_eval::{
     CancellationHandle, ComputeFn, ComputeOutcome, Engine, RealizationReadHandle, RealizedContent,
     SolverPosture, shell_extract_compute_fn,
 };
+use reify_ir::geometry::MeshContractMode;
 use reify_ir::{
     CapabilityDescriptor, ElementOrderTag, ExportFormat, GeometryKernel, InterpolationKind,
     KernelId, OpaqueState, Operation, ReprKind, SampledField, SampledGridKind, Value,
@@ -1118,11 +1119,17 @@ const VM_DEMAND_PROBE_TARGET: &str = "test::vm-demand-probe";
 /// `"gmsh"` up in the kernel map directly, so the body is realized as a BRep
 /// on occt and then meshed into a VolumeMesh by whatever sits in the gmsh slot.
 fn hermetic_volume_mesh_engine(volume_mesher: Box<dyn GeometryKernel>) -> Engine {
+    hermetic_volume_mesh_engine_with_source(Box::new(MockGeometryKernel::new()), volume_mesher)
+}
+
+/// [`hermetic_volume_mesh_engine`] with `source` in the `"occt"` slot, so a
+/// test controls the surface the VolumeMesh edge tessellates.
+fn hermetic_volume_mesh_engine_with_source(
+    source: Box<dyn GeometryKernel>,
+    volume_mesher: Box<dyn GeometryKernel>,
+) -> Engine {
     let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
-    kernels.insert(
-        KernelId::Occt.as_registry_name().to_string(),
-        Box::new(MockGeometryKernel::new()),
-    );
+    kernels.insert(KernelId::Occt.as_registry_name().to_string(), source);
     kernels.insert(KernelId::Gmsh.as_registry_name().to_string(), volume_mesher);
 
     let mut registry: BTreeMap<String, CapabilityDescriptor> = BTreeMap::new();
@@ -1242,6 +1249,91 @@ fn build_without_a_volume_mesh_producer_degrades_honestly_at_the_probe() {
         captured[0].surface_mesh().is_some(),
         "the redispatch must pre-tessellate the BRep body for its @optimized \
          consumer (task #4726 step-4 Part A), handing the probe a SurfaceMesh"
+    );
+}
+
+/// An occt mock whose tessellation is a finite, index-valid single open
+/// triangle — it breaks only the semantic Closed obligation.
+fn open_triangle_source() -> Box<dyn GeometryKernel> {
+    Box::new(
+        MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
+            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            indices: vec![0, 1, 2],
+            normals: None,
+        }),
+    )
+}
+
+/// Warning messages carrying every one of `needles`.
+fn warnings_containing<'d>(diagnostics: &'d [Diagnostic], needles: &[&str]) -> Vec<&'d Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|d| {
+            d.severity == Severity::Warning && needles.iter().all(|n| d.message.contains(n))
+        })
+        .collect()
+}
+
+/// Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): the VolumeMesh edge admits the
+/// tessellated surface through the mesh-contract front door before meshing.
+/// Under the default Enforce posture an open surface is refused: the edge
+/// degrades honestly with a Warning naming the VolumeMesh realization and the
+/// mesh contract, the body keeps its BRep, and the probe sees no VolumeMesh.
+#[test]
+fn build_refuses_an_open_surface_at_the_volume_mesh_edge_under_enforce() {
+    let mut engine = hermetic_volume_mesh_engine_with_source(
+        open_triangle_source(),
+        Box::new(VolumeMeshProducerKernel::new(make_volume_mesh())),
+    );
+    engine.set_mesh_contract_mode(MeshContractMode::Enforce);
+
+    let (diagnostics, captured) = build_volume_mesh_box(&mut engine);
+
+    assert_no_error_diagnostics(&diagnostics, "build");
+    assert!(
+        !warnings_containing(&diagnostics, &["VolumeMesh realization", "mesh contract"]).is_empty(),
+        "an open surface must be refused at the VolumeMesh edge with a Warning naming \
+         the realization and the mesh contract; got: {diagnostics:?}"
+    );
+    let provenance = engine.realization_kernel_provenance();
+    assert!(
+        !provenance
+            .iter()
+            .any(|p| p.repr == ReprKind::VolumeMesh && p.kernel == KernelId::Gmsh),
+        "a refused surface must not be meshed into a gmsh VolumeMesh; provenance: {provenance:?}"
+    );
+    assert!(
+        captured.iter().all(|h| h.volume_mesh().is_none()),
+        "a refused surface must not hand the probe a VolumeMesh; captured: {captured:?}"
+    );
+}
+
+/// Under the Warn posture the same open surface is admitted with its Closed
+/// waiver: the body IS realized as a gmsh VolumeMesh, and the waiver surfaces
+/// as a mesh-contract Warning.
+#[test]
+fn build_meshes_an_open_surface_at_the_volume_mesh_edge_under_warn() {
+    let mut engine = hermetic_volume_mesh_engine_with_source(
+        open_triangle_source(),
+        Box::new(VolumeMeshProducerKernel::new(make_volume_mesh())),
+    );
+    engine.set_mesh_contract_mode(MeshContractMode::Warn);
+
+    let (diagnostics, _captured) = build_volume_mesh_box(&mut engine);
+
+    assert_no_error_diagnostics(&diagnostics, "build");
+    let provenance = engine.realization_kernel_provenance();
+    assert!(
+        provenance
+            .iter()
+            .any(|p| p.repr == ReprKind::VolumeMesh && p.kernel == KernelId::Gmsh),
+        "Warn must admit the open surface and mesh it into a gmsh VolumeMesh; \
+         provenance: {provenance:?}"
+    );
+    assert!(
+        !warnings_containing(&diagnostics, &["mesh contract"]).is_empty(),
+        "the waived Closed violation must surface as a mesh-contract Warning; got: \
+         {diagnostics:?}"
     );
 }
 

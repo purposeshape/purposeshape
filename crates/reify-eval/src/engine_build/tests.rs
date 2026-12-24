@@ -1189,6 +1189,9 @@ structure Assembly {
         // the new `execute_realization_ops` signature.
         dispatch_count_by_realization: HashMap<RealizationNodeId, usize>,
         produced_repr_out: Option<ReprKind>,
+        // Kernel-interface ζ₂: the mesh-contract posture `run_demand` threads
+        // into `execute_realization_ops` (production default Enforce).
+        mesh_contract_mode: reify_ir::geometry::MeshContractMode,
     }
 
     // Hand-written `Default` instead of `#[derive(Default)]`: the inner
@@ -1211,6 +1214,7 @@ structure Assembly {
                 dispatch_count: 0,
                 dispatch_count_by_realization: HashMap::new(),
                 produced_repr_out: None,
+                mesh_contract_mode: reify_ir::geometry::MeshContractMode::Enforce,
             }
         }
     }
@@ -1360,6 +1364,7 @@ structure Assembly {
                 .with_demanded_tol(demanded_tol)
                 .with_demanded_repr(demanded_repr)
                 .with_prefer_kernel(prefer_kernel)
+                .with_mesh_contract_mode(self.mesh_contract_mode)
                 // Test helpers operate on a single realization; it is always terminal.
                 .with_is_terminal_realization(true)
                 // Amendment (reviewer_comprehensive robustness @ engine_build.rs:230):
@@ -3198,6 +3203,114 @@ structure Assembly {
             state.produced_repr_out,
             Some(ReprKind::Voxel),
             "produced_repr_out must be Voxel for the two-stage BRep→Voxel realization"
+        );
+    }
+
+    /// Drive one BRep box demanded as Voxel through the post-loop Voxel
+    /// realization edge: occt (the box's only kernel) tessellates `surface`,
+    /// and the edge ingests it into an "openvdb" mock. Returns the diagnostics
+    /// and the openvdb ingest count.
+    fn run_voxel_edge(
+        surface: reify_ir::Mesh,
+        posture: reify_ir::geometry::MeshContractMode,
+    ) -> (Vec<Diagnostic>, usize) {
+        use reify_compiler::{CompiledGeometryOp, PrimitiveKind};
+        use reify_core::Type;
+        use reify_ir::{CapabilityDescriptor, CompiledExpr, GeometryKernel, Operation, ReprKind};
+        use reify_test_support::mocks::MockGeometryKernel;
+
+        let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
+        let openvdb = MockGeometryKernel::new().with_mesh_ingest(7000);
+        let ingested = openvdb.ingested_handles_ref();
+        let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
+        kernels.insert(
+            "occt".to_string(),
+            Box::new(MockGeometryKernel::new().with_tessellation_output(surface)),
+        );
+        kernels.insert("openvdb".to_string(), Box::new(openvdb));
+
+        let desc_occt = CapabilityDescriptor {
+            supports: vec![(Operation::PrimitiveBox, ReprKind::BRep)],
+        };
+        let mut registry: BTreeMap<String, &CapabilityDescriptor> = BTreeMap::new();
+        registry.insert("occt".to_string(), &desc_occt);
+
+        let ops = vec![CompiledGeometryOp::Primitive {
+            kind: PrimitiveKind::Box,
+            args: vec![
+                ("size_x".into(), mm_lit(10.0)),
+                ("size_y".into(), mm_lit(20.0)),
+                ("size_z".into(), mm_lit(5.0)),
+            ],
+        }];
+
+        let realization_id = RealizationNodeId::new("MyDesign", 0);
+        let mut state = DispatchTestState {
+            mesh_contract_mode: posture,
+            ..DispatchTestState::default()
+        };
+        state.run_demand(
+            &mut kernels,
+            &registry,
+            "occt",
+            &ops,
+            &realization_id,
+            Some("solid"),
+            SourceSpan::new(0, 0),
+            ReprKind::Voxel,
+            None,
+            None,
+        );
+        let count = ingested.lock().unwrap().len();
+        (state.diagnostics, count)
+    }
+
+    /// A finite, index-valid single open triangle: only Closed fails.
+    fn open_triangle_surface() -> reify_ir::Mesh {
+        reify_ir::Mesh {
+            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            indices: vec![0, 1, 2],
+            normals: None,
+        }
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): the post-loop Voxel
+    /// realization edge admits the tessellated surface through the
+    /// mesh-contract front door. Under Enforce an open surface is refused with
+    /// a Warning carrying the edge's own "Voxel realization" prefix (so the
+    /// refusal is the Voxel edge's, not the conversion handoff's) and the
+    /// mesh contract, and openvdb's ingest never fires.
+    #[test]
+    fn voxel_edge_refuses_an_open_surface_under_enforce() {
+        let (diagnostics, ingested) = run_voxel_edge(
+            open_triangle_surface(),
+            reify_ir::geometry::MeshContractMode::Enforce,
+        );
+        assert!(
+            diagnostics.iter().any(|d| matches!(d.severity, reify_core::Severity::Warning)
+                && d.message.contains("Voxel realization")
+                && d.message.contains("mesh contract")),
+            "the Voxel edge must refuse an open surface with a 'Voxel realization … mesh \
+             contract' Warning; got: {diagnostics:?}"
+        );
+        assert_eq!(
+            ingested, 0,
+            "a refused surface must never reach openvdb.ingest_mesh"
+        );
+    }
+
+    /// Under Warn the same open surface is admitted (Closed waived) and the
+    /// Voxel edge's openvdb ingest fires once.
+    #[test]
+    fn voxel_edge_ingests_an_open_surface_under_warn() {
+        let (diagnostics, ingested) = run_voxel_edge(
+            open_triangle_surface(),
+            reify_ir::geometry::MeshContractMode::Warn,
+        );
+        assert_eq!(
+            ingested, 1,
+            "Warn must admit the open surface into openvdb.ingest_mesh once; \
+             diagnostics: {diagnostics:?}"
         );
     }
 

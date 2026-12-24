@@ -928,6 +928,67 @@ mod tests {
         );
     }
 
+    /// Source kernel whose `tessellate` returns a finite, index-valid single
+    /// open triangle: only the semantic Closed obligation fails.
+    fn open_triangle_kernel() -> MockGeometryKernel {
+        MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
+            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            indices: vec![0, 1, 2],
+            normals: None,
+        })
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): the recipe admits its
+    /// tessellation through the mesh-contract front door. Under Enforce an open
+    /// surface is refused: `None`, and the voxelizer is never reached.
+    #[test]
+    fn realize_solid_sdf_refuses_an_open_surface_under_enforce() {
+        let log: IngestLog = Default::default();
+        let (mut engine, subject) = engine_with(
+            Box::new(open_triangle_kernel()),
+            Box::new(RecordingVoxelizerKernel {
+                log: log.clone(),
+                fail_ingest: false,
+            }),
+            "gamma-open-surface-enforce",
+        );
+        engine.mesh_contract_mode = reify_ir::geometry::MeshContractMode::Enforce;
+
+        assert!(
+            engine.realize_solid_sdf(subject).is_none(),
+            "a refused surface must degrade to None"
+        );
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "a refused surface must never reach the voxelizer"
+        );
+    }
+
+    /// Under Warn the same open surface is admitted (Closed waived) and reaches
+    /// the voxelizer once.
+    #[test]
+    fn realize_solid_sdf_admits_an_open_surface_under_warn() {
+        let log: IngestLog = Default::default();
+        let (mut engine, subject) = engine_with(
+            Box::new(open_triangle_kernel()),
+            Box::new(RecordingVoxelizerKernel {
+                log: log.clone(),
+                fail_ingest: false,
+            }),
+            "gamma-open-surface-warn",
+        );
+        engine.mesh_contract_mode = reify_ir::geometry::MeshContractMode::Warn;
+
+        // None regardless: the recording voxelizer refuses to densify.
+        let _ = engine.realize_solid_sdf(subject);
+
+        assert_eq!(
+            log.lock().unwrap().len(),
+            1,
+            "Warn must admit the open surface and hand it to the voxelizer once"
+        );
+    }
+
     /// An over-budget resolution must propagate as `None` — the guard's
     /// rejection is a degradation, not a panic (PRD §4 D5).
     ///
