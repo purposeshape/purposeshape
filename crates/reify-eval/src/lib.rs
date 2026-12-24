@@ -48,6 +48,7 @@ mod compute_persist;
 pub(crate) mod realization_content;
 #[cfg(test)]
 mod realization_read_test_support;
+mod mesh_handoff;
 pub(crate) mod realize_solid_sdf;
 pub use engine_compute::ComputeDispatchRegistry;
 // `pub(crate)`, not `pub`: `OptimizedComputeDispatcher`'s only constructor

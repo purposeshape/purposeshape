@@ -1,39 +1,53 @@
-//! Task #5103 (kernel-seam β, INV-GEO-1) — e2e pin for the `Mesh::check_mesh_contract()`
+//! Task #5103 (kernel-seam β, INV-GEO-1) — e2e pin for the mesh-contract
 //! handoff diagnostic wired into `execute_realization_ops`'s
 //! tessellate→ingest conversion executor (PRD
-//! `docs/prds/kernel-seam-contracts.md` §4 site 1 / DAG leaf β, §12).
+//! `docs/prds/kernel-seam-contracts.md` §4 site 1 / DAG leaf β, §12). Since
+//! kernel-interface ζ₂ that executor admits the interchange mesh through
+//! reify-eval's one front door, `mesh_handoff::admit_mesh`, which mints the
+//! `ValidatedMesh` the ingest methods take.
 //!
 //! Mirrors the harness in `cross_kernel_handoff.rs` (mock occt/manifold
 //! kernels injected via the `test-instrumentation` seam,
 //! `Engine::with_test_kernels_and_registry`, driven through
-//! `Engine::build`), swapping the tessellate mock for one of two variants:
+//! `Engine::build`), swapping the tessellate mock for one of three variants:
 //!
 //! - [`corrupt_tessellate_kernel`] returns a single-triangle mesh with a NaN
-//!   vertex coordinate — trips `MeshInvariant::Finite` in `Mesh::check_mesh_contract`
-//!   (checked before any other obligation in `Mesh::check_contract`, so the
-//!   single open triangle's `Closed` obligation is never reached).
+//!   vertex coordinate — trips `MeshInvariant::Finite` (checked before any
+//!   other obligation, so the single open triangle's `Closed` obligation is
+//!   never reached).
+//! - [`open_tessellate_kernel`] returns a finite, index-valid single open
+//!   triangle — trips only the semantic `MeshInvariant::Closed` obligation.
 //! - [`valid_tessellate_kernel`] returns a closed, consistently outward-wound
-//!   unit tetrahedron — satisfies every `Mesh::check_mesh_contract` obligation (the
-//!   no-false-positive control).
+//!   unit tetrahedron — satisfies every obligation (the no-false-positive
+//!   control).
 //!
-//! ## Task #5105 (kernel-seam δ) — both modes are pinned here
+//! ## Both postures are pinned here, under the R3 reading
 //!
-//! β wired site 1 as warn-only. δ makes it mode-governed and flips the
-//! default to [`MeshContractMode::Enforce`], with `REIFY_MESH_CONTRACT=warn`
-//! as the break-glass downgrade. This file now pins BOTH postures against the
-//! same harness, each mode set explicitly via the `set_mesh_contract_mode`
-//! test seam so neither test depends on the ambient env var:
+//! β wired site 1 as warn-only; δ (task #5105) made it mode-governed with
+//! [`MeshContractMode::Enforce`] the default and `REIFY_MESH_CONTRACT=warn` the
+//! break-glass downgrade. Each test sets its posture explicitly via the
+//! `set_mesh_contract_mode` test seam so none depends on the ambient env var.
 //!
-//! - [`tessellate_handoff_warn_mode_warns_without_aborting`] — `Warn`: a
-//!   `Severity::Warning` naming "occt" and "mesh contract", NO Error, and the
-//!   ingest still fires once per union input (2).
-//! - [`tessellate_handoff_enforce_mode_aborts_the_build`] — `Enforce`: a
-//!   `Severity::Error` naming "occt" and "mesh contract", the conversion
-//!   aborts BEFORE ingest (counter stays 0), and no geometry output is
-//!   produced.
+//! Warn waives only the semantic obligations — NonDegenerate, Closed and
+//! ConsistentWinding. Finite and IndexValid are refused under EVERY posture,
+//! because no witness may carry a mesh that breaks them (the C++ kernels read
+//! those buffers unchecked). That is the kernel-interface ζ₂ (R3) reading and
+//! it is deliberate, not a regression: before ζ₂, Warn downgraded a NaN mesh
+//! to a warning too.
 //!
-//! Both tests carry the VALID-tetra control half, so the no-false-positive
-//! guard holds under either mode.
+//! - [`tessellate_handoff_warn_mode_warns_without_aborting`] — `Warn` on the
+//!   open triangle: a `Severity::Warning` naming "occt" and "mesh contract",
+//!   NO Error, and the ingest still fires once per union input (2).
+//! - [`tessellate_handoff_warn_mode_refuses_a_non_finite_mesh`] — `Warn` on
+//!   the NaN triangle: a `Severity::Error` naming "occt" and "mesh contract",
+//!   the conversion aborts before ingest (counter stays 0), no geometry.
+//! - [`tessellate_handoff_enforce_mode_aborts_the_build`] — `Enforce` on the
+//!   NaN triangle: a `Severity::Error` naming "occt" and "mesh contract", the
+//!   conversion aborts BEFORE ingest (counter stays 0), and no geometry output
+//!   is produced.
+//!
+//! The Warn and Enforce tests carry the VALID-tetra control half, so the
+//! no-false-positive guard holds under either posture.
 //!
 //! ## Coverage boundary: the tessellate surfaces are NOT pinned here
 //!
@@ -70,6 +84,18 @@ use reify_test_support::{MockConstraintChecker, manufacturing_purpose, mm, step_
 fn corrupt_tessellate_kernel() -> MockGeometryKernel {
     MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
         vertices: vec![f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    })
+}
+
+/// occt-like tessellate kernel whose `tessellate` always returns a finite,
+/// index-valid single open triangle: every edge is a boundary edge, so only
+/// the semantic `MeshInvariant::Closed` obligation fails — the violation
+/// Warn waives.
+fn open_tessellate_kernel() -> MockGeometryKernel {
+    MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
         indices: vec![0, 1, 2],
         normals: None,
     })
@@ -189,10 +215,10 @@ fn registry() -> BTreeMap<String, CapabilityDescriptor> {
 
 /// PRD `kernel-seam-contracts.md` §4 site 1 (tasks #5103 β / #5105 δ,
 /// INV-GEO-1) under [`MeshContractMode::Warn`]: `execute_realization_ops`'s
-/// tessellate→ingest conversion executor must call `Mesh::check_mesh_contract()` on the
-/// interchange mesh and, on a contract violation, push a `Severity::Warning`
-/// diagnostic naming the producing kernel and the mesh contract — WITHOUT
-/// aborting the build.
+/// tessellate→ingest conversion executor must admit the interchange mesh
+/// through the mesh contract and, on a waivable (semantic) violation — here an
+/// open triangle, `Closed` — push a `Severity::Warning` diagnostic naming the
+/// producing kernel and the mesh contract — WITHOUT aborting the build.
 ///
 /// Warn is no longer the rollout default: after the δ flip it is the
 /// explicitly-selected break-glass mode (`REIFY_MESH_CONTRACT=warn` in
@@ -216,11 +242,11 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
     .compiled_purpose(manufacturing_purpose("manufacturing", 1e-6))
     .build();
 
-    // ── (a) VIOLATION build: occt.tessellate returns a NaN-vertex mesh. ────
+    // ── (a) VIOLATION build: occt.tessellate returns an open triangle. ─────
     let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(1000);
     let ingested = manifold_inner.ingested_handles_ref();
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
-    kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
+    kernels.insert("occt".to_string(), Box::new(open_tessellate_kernel()));
     kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
@@ -259,7 +285,7 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
         .collect();
     assert!(
         !contract_warnings.is_empty(),
-        "a NaN-vertex mesh from occt.tessellate must produce a Severity::Warning \
+        "an open triangle from occt.tessellate must produce a Severity::Warning \
          mesh-contract diagnostic; got diagnostics: {:?}",
         violation_build.diagnostics
     );
@@ -317,6 +343,75 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
         valid_contract_warnings.is_empty(),
         "a closed, consistently-wound tetra must satisfy the mesh contract and \
          produce zero mesh-contract warnings; got: {valid_contract_warnings:?}"
+    );
+}
+
+/// Kernel-interface ζ₂ (R3, INV-GEO-1): Warn waives only the semantic
+/// obligations, so a NON-FINITE interchange mesh is refused at site 1 even
+/// under [`MeshContractMode::Warn`]. The refusal takes the same abort path as
+/// Enforce: a `Severity::Error` naming "occt" and "mesh contract", no ingest
+/// (counter stays 0) and no geometry output. Before ζ₂, Warn downgraded this
+/// NaN mesh to a warning and ingested it; the change is deliberate — no
+/// `ValidatedMesh` may carry a mesh that breaks Finite or IndexValid.
+#[test]
+fn tessellate_handoff_warn_mode_refuses_a_non_finite_mesh() {
+    let module = CompiledModuleBuilder::new(ModulePath::new(vec![
+        "test_mesh_contract_handoff_warn_nan".to_string(),
+    ]))
+    .template(step_output_template(1e-6))
+    .template(my_design_template_with_union_realization())
+    .compiled_purpose(manufacturing_purpose("manufacturing", 1e-6))
+    .build();
+
+    let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(5000);
+    let ingested = manifold_inner.ingested_handles_ref();
+    let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
+    kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
+    kernels.insert(
+        "manifold".to_string(),
+        Box::new(CountingManifoldKernel {
+            inner: manifold_inner,
+        }),
+    );
+    let checker = MockConstraintChecker::new();
+    let mut engine = Engine::with_test_kernels_and_registry(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(checker),
+        kernels,
+        registry(),
+        Some("occt".to_string()),
+    );
+    engine.set_mesh_contract_mode(MeshContractMode::Warn);
+    let _eval = engine.eval(&module);
+    engine.activate_purpose("manufacturing", "MyDesign");
+
+    let build = engine.build(&module, ExportFormat::Stl);
+
+    let contract_errors: Vec<_> = build
+        .diagnostics
+        .iter()
+        .filter(|d| matches!(d.severity, Severity::Error) && d.message.contains("mesh contract"))
+        .collect();
+    assert!(
+        !contract_errors.is_empty(),
+        "Warn must still refuse a non-finite mesh with a Severity::Error \
+         mesh-contract diagnostic; got diagnostics: {:?}",
+        build.diagnostics
+    );
+    assert!(
+        contract_errors.iter().all(|d| d.message.contains("occt")),
+        "the mesh-contract error must name the producing kernel ('occt'); got: \
+         {contract_errors:?}"
+    );
+    assert_eq!(
+        ingested.lock().unwrap().len(),
+        0,
+        "a refused mesh must never reach manifold.ingest_mesh, under Warn too"
+    );
+    assert!(
+        build.geometry_output.is_none(),
+        "a refused conversion must not produce geometry output; got {:?} bytes",
+        build.geometry_output.as_ref().map(|b| b.len())
     );
 }
 
