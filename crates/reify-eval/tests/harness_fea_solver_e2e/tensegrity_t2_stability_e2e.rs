@@ -8,14 +8,14 @@
 //! follow them.
 
 use crate::failed_diagnostics::{assert_mentions, joined_failure_messages, joined_messages};
-use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
+use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_eval::{CancellationHandle, CheckResult, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{OpaqueState, Satisfaction, Value};
 use reify_test_support::tensegrity_fixtures::{
     TRIPLEX_CAPS, canonical_triplex_tensegrity, tensegrity,
 };
 use reify_test_support::values::point3;
-use reify_test_support::{bootstrap_compile_source_with_stdlib, make_simple_engine};
+use reify_test_support::{check_faithful, make_simple_engine};
 
 /// Invoke `solve_prestress_stability_trampoline` with the standard
 /// no-realization / no-warm-state args.
@@ -149,22 +149,6 @@ fn surfaces_are_refused() {
     assert_mentions(&joined, &["E_PrestressStabilityInfeasible", "surface"], &[]);
 }
 
-/// (c′) A refusal is one Error coded `DiagnosticCode::PrestressStabilityInfeasible`
-/// (INV-SF-6), so a consumer can gate on the code rather than the message text.
-#[test]
-fn refusal_carries_the_prestress_stability_code() {
-    let outcome = call_prestress_stability(&[canonical_triplex_tensegrity(None)]);
-    let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
-        panic!("a short input slice must be Failed, got {outcome:?}");
-    };
-    assert_eq!(diagnostics.len(), 1, "one diagnostic, got {diagnostics:?}");
-    assert_eq!(diagnostics[0].severity, Severity::Error);
-    assert_eq!(
-        diagnostics[0].code,
-        Some(DiagnosticCode::PrestressStabilityInfeasible)
-    );
-}
-
 /// (d) One force density per member: 11 densities for the triplex's 12 members
 /// is refused, naming both counts.
 #[test]
@@ -267,16 +251,24 @@ fn solver_prestress_stability_target_is_registered() {
 
 // ── .ri end-to-end ───────────────────────────────────────────────────────────
 
-/// Compile `source` against the stdlib and `check` it on an engine with the
+/// Check `source` as the file `<module_name>.ri` through `reify check`'s front
+/// end (asserting it compiles error-free), install it with `Engine::load` as
+/// production does, and `check` the loaded module on an engine with the
 /// production compute targets registered. Asserts no Error diagnostic, a
 /// non-empty constraint list with every constraint Satisfied, and that the
 /// `prestress_stability` call lowered to a `solver::prestress_stability`
 /// ComputeNode rather than inlining its fallback body.
-fn check_source(source: &str) -> CheckResult {
-    let compiled = bootstrap_compile_source_with_stdlib(source);
+fn check_source(module_name: &str, source: &str) -> CheckResult {
+    let check = check_faithful::check_source_as(module_name, source);
+    assert!(
+        check.errors().is_empty(),
+        "{module_name} must compile cleanly, got: {:#?}",
+        check.errors()
+    );
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
-    let result = engine.check(&compiled);
+    let module = engine.load(check.program.expect("the source parsed"));
+    let result = engine.check(&module);
 
     let errors: Vec<_> = result
         .diagnostics
@@ -339,7 +331,10 @@ fn cell<'a>(result: &'a CheckResult, structure: &str, member: &str) -> &'a Value
 /// canonical prism's.
 #[test]
 fn e2e_t_prism_form_found_is_prestress_stable() {
-    let result = check_source(include_str!("../../../../examples/tensegrity_t_prism.ri"));
+    let result = check_source(
+        "tensegrity_t_prism",
+        include_str!("../../../../examples/tensegrity_t_prism.ri"),
+    );
     assert_eq!(
         crack_stability_result(cell(&result, "TPrism", "stability")),
         (1, 1, -6, true, true),
@@ -351,9 +346,10 @@ fn e2e_t_prism_form_found_is_prestress_stable() {
 /// mechanism, and is neither stable nor super-stable.
 #[test]
 fn e2e_floppy_square_reports_not_stable_with_a_mechanism() {
-    let result = check_source(include_str!(
-        "../../../../tests/prd-gate/fixtures/tensegrity_t2_floppy_square.ri"
-    ));
+    let result = check_source(
+        "tensegrity_t2_floppy_square",
+        include_str!("../../../../tests/prd-gate/fixtures/tensegrity_t2_floppy_square.ri"),
+    );
     let (self_stress_states, mechanisms, _maxwell, stable, super_stable) =
         crack_stability_result(cell(&result, "FloppySquare", "stability"));
     assert_eq!(

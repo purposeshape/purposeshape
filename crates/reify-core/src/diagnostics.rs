@@ -6419,26 +6419,6 @@ pub enum DiagnosticCode {
     /// also the compile Error of a trait-instance call whose callee module the
     /// compiler cannot name (`reify-compiler/src/expr.rs`, instance-call arm).
     UnboundCallee,
-    /// Origin:
-    /// `reify_eval::compute_targets::prestress_stability::solve_prestress_stability_trampoline`,
-    /// the `solver::prestress_stability` trampoline (PRD
-    /// `docs/prds/v0_6/tensegrity-structures.md` §5 / leaf T2; introduced by
-    /// #12740).
-    ///
-    /// Emitted as the single diagnostic of the trampoline's
-    /// `ComputeOutcome::Failed` when its inputs cannot be analysed: a short
-    /// input slice, a malformed `Tensegrity` value, a structure carrying
-    /// membrane surfaces (the kernel models line members only), a
-    /// force-density count that is not the member count, a per-member sign
-    /// violation, a dimensioned force density, or a refusal from the kernel
-    /// `reify_solver_elastic::analyze_prestress_stability`.
-    ///
-    /// Canonical message form: `"E_PrestressStabilityInfeasible: <reason>"`;
-    /// the PRD-prose mnemonic `E_PrestressStabilityInfeasible` stays in the
-    /// message text as well, as on the sibling tensegrity trampolines.
-    ///
-    /// Severity: Error.
-    PrestressStabilityInfeasible,
 }
 
 impl DiagnosticCode {

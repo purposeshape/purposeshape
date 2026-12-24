@@ -29,10 +29,11 @@
 //! Infeasible input — a short input slice, a malformed `Value`, surfaces, a
 //! force-density count that is not the member count, a per-member sign
 //! violation, a dimensioned force density, or a kernel refusal — returns
-//! [`ComputeOutcome::Failed`] carrying a single `Diagnostic::error` coded
-//! `DiagnosticCode::PrestressStabilityInfeasible`, whose message is prefixed
-//! with the mnemonic `E_PrestressStabilityInfeasible`. The trampoline never
-//! panics and never returns `Undef`.
+//! [`ComputeOutcome::Failed`] carrying a single `E_PrestressStabilityInfeasible`
+//! `Diagnostic::error`. The mnemonic lives in the message text, as on the
+//! sibling tensegrity trampolines (`form_find`, `tensegrity_load`,
+//! `membrane_load`), not in a `reify-core` `DiagnosticCode` variant. The
+//! trampoline never panics and never returns `Undef`.
 //!
 //! # Registry-free result
 //!
@@ -43,7 +44,7 @@
 //!
 //! See `compute_targets/mod.rs` for why trampolines live in `reify-eval`.
 
-use reify_core::{Diagnostic, DiagnosticCode};
+use reify_core::Diagnostic;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, Value};
 use reify_solver_elastic::{
@@ -83,9 +84,10 @@ pub fn solve_prestress_stability_trampoline(
             structured_detail: vec![],
         },
         Err(message) => ComputeOutcome::Failed {
-            diagnostics: vec![
-                Diagnostic::error(message).with_code(DiagnosticCode::PrestressStabilityInfeasible),
-            ],
+            diagnostics: vec![Diagnostic::error(message)],
+            // pdiag:allow — code-less by design: the PRD mnemonic
+            // E_PrestressStabilityInfeasible is the message prefix, the
+            // convention of the sibling tensegrity trampolines (module doc).
             structured_detail: vec![],
         },
     }
