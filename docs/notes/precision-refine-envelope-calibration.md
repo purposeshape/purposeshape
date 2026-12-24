@@ -12,9 +12,10 @@ Extends — does not re-derive — §2, §2.1, §2.2 and §4.2 of
 > below are 7.8.1 measurements and were not re-measured. What #8269 re-validated
 > on 7.9.3: the constants downstream of this note that its suites pin
 > (`OCCT_SOURCE_FINE` in `crates/reify-eval/tests/representation_within_assertion.rs`
-> and the reify-eval/reify-cli precision tests that use it) pass unchanged, and
-> the 1 m sphere's sampled facet deviation at `#precision(0.3mm)`, re-measured on
-> 7.9.3 with that constant's recipe, is 6.2016e-4 m (7.8.1: 6.202e-4 m; the
+> and the reify-eval/reify-cli precision tests that use it) pass unchanged
+> (suite runs of 2026-12-21), and the 1 m sphere's sampled facet deviation at
+> `#precision(0.3mm)`, re-measured on 7.9.3 on 2026-12-24 with that constant's
+> recipe, is 6.2016e-4 m (7.8.1: 6.202e-4 m; the
 > 0.48 mm and 0.50 mm grid points also match). Re-measuring the loft envelope
 > and `REFINE_ATTEMPT_CAP` is milestone #8280.
 

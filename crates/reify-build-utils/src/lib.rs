@@ -391,8 +391,8 @@ pub fn emit_rpath_for_bins(dep: NativeDep) -> bool {
 /// args to the linker in `build.rs` emission order, scoped or not, and `ld`
 /// concatenates `-rpath` occurrences in that order. So such a package must
 /// emit its bin-scoped directives ([`emit_tbb_pin_for_bins`], then
-/// [`emit_rpath_for_bins`]) before any unscoped one, or the unscoped dir
-/// lands earlier in the bin's RUNPATH.
+/// [`emit_system_lib_dir_for_bins`], then [`emit_rpath_for_bins`]) before any
+/// unscoped one, or the unscoped dir lands earlier in the bin's RUNPATH.
 pub fn emit_rpath_for_tests(dep: NativeDep) -> bool {
     let row = dep.row();
     println!("cargo:rerun-if-env-changed={}", row.lib_env);
@@ -421,17 +421,19 @@ fn tbb_pin_lib() -> PathBuf {
 /// `libtbb.so.12` a binary loads; whether the native deps themselves are
 /// present is [`require`]'s verdict.
 ///
-/// Mechanism A″ (task #5192): a workspace binary's own RUNPATH can never
-/// redirect the *transitive* NEEDED `libtbb.so.12` pulled in by system
-/// `libTKernel.so` (OCCT) — DT_RUNPATH is non-transitive. Giving the binary
-/// its OWN direct NEEDED — resolved via this tbb-only pin dir, which the
-/// loader consults for the binary's own direct deps — lets it load the
-/// deps `libtbb.so.12.18` (which has symbols the system `libtbb.so.12`
-/// lacks) *before* the transitive `libTKernel` edge in the loader's BFS, so
-/// every later `libtbb.so.12` soname need binds the same already-loaded
-/// copy.
+/// Mechanism A″ (task #5192) gives the binary its OWN direct NEEDED
+/// `libtbb.so.12`, resolved via this tbb-only pin dir, so the loader loads
+/// the deps `libtbb.so.12.18` (which has symbols the system `libtbb.so.12`
+/// lacks) first, and every later `libtbb.so.12` soname need binds that
+/// already-loaded copy. It was written for system OCCT 7.8's transitive
+/// `libTKernel` -> `libtbb` edge, which a binary's non-transitive DT_RUNPATH
+/// could not redirect. Since #8269 no OCCT toolkit NEEDs libtbb; the pin's
+/// live reason is an inherited `LD_LIBRARY_PATH`, which outranks every
+/// RUNPATH. The measurement: `docs/notes/occt-dual-load.md`, section
+/// "printer.ri and the tbb pin".
 ///
-/// Call this BEFORE [`emit_rpath_for_bins`] in the binary package's
+/// Call this BEFORE [`emit_system_lib_dir_for_bins`] and
+/// [`emit_rpath_for_bins`] in the binary package's
 /// `build.rs` so the tbb-pin `-rpath` is emitted first and lands first in
 /// DT_RUNPATH (`ld` concatenates `-rpath` occurrences in command-line
 /// order).

@@ -20,6 +20,13 @@
 # REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS (colon-separated; every non-snap OCCT lib
 # dir of the occt row — the "system" in its name is the contrast with the snap;
 # an empty value means the default). All are read at call time.
+# The knobs are independent. REIFY_NATIVE_LD_DEPS_DIR moves only the dir the
+# cargo-target class adds; it does NOT reach the snap-withholding check, which
+# reads REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS or, when that is unset, the default
+# list, whose head is the literal /opt/reify-deps/lib (the row's copy, held by
+# G14). So a caller that fakes the deps dir must also set
+# REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS, or the snap verdict follows the host's real
+# /opt/reify-deps/lib.
 #
 # Why: docs/notes/native-dep-loader-path.md
 
