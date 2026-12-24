@@ -3,9 +3,11 @@
 //! acts on what each returns.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::content::Content;
 use crate::dependence::Dependence;
+use crate::engine::{EngineUse, Engines};
 use crate::erased_kind::ErasedKind;
 use crate::event::{ClaimFailure, RequestId};
 use crate::failure::{Failure, Panicked};
@@ -31,6 +33,9 @@ pub(crate) struct Place<'a> {
     pub paths: &'a PathTable,
     pub limits: &'a Limits,
     pub outside_views: bool,
+    /// The engine each resource of the core states, which a record of
+    /// what the run's trials rested on is framed against.
+    pub engines: &'a Engines,
 }
 
 /// A finished run's `outcome`, with what it is to the store as its kind's
@@ -70,8 +75,8 @@ pub(crate) fn measured(
 /// through, and returns
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
-/// on, what it read and, where the record of what its trials rested on was
-/// made, its members and what its views read outside them. The content of a value not hashed by value is that of the chain's
+/// on, what it read, the engines of the sections it asked for and, where the record of what its trials rested on was
+/// made, its members and what its views read outside them. The record is framed against the engines `place` gives. The content of a value not hashed by value is that of the chain's
 /// key, which covers what the run read through its views, and, where the
 /// result was not claimed deterministic, of a nonce `nonces` mints for it;
 /// but a result that is the value last time's answer gave the run,
@@ -134,6 +139,7 @@ pub(crate) fn filed(
         claim
     };
     let key = chain.key().hash();
+    let engines: Arc<[EngineUse]> = chain.engines().into();
     let Measured {
         outcome,
         leaf,
@@ -169,7 +175,14 @@ pub(crate) fn filed(
         (Views::NoneOpened, store.file(chain, result, filing))
     } else if chain.has_read_through_view() {
         let declared = declaration.content();
-        let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
+        let recorded = recording.finish(
+            place.path,
+            declared,
+            place.limits,
+            place.paths,
+            kinds,
+            place.engines,
+        );
         match recorded {
             Some((rested_on, trials)) => {
                 let answering = store.file_rested_on(chain, rested_on, result, filing);
@@ -198,6 +211,7 @@ pub(crate) fn filed(
         kept: answer.kept,
         asked_last_time: answer.asked_last_time,
         stored_at,
+        engines,
         ..Entry::settled(answer.outcome, answer.content, dependence)
     };
     let entry = match held {

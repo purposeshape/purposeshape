@@ -116,6 +116,12 @@ impl Lookup {
         &self.declared.declaration
     }
 
+    /// The outside engine of each section step it moved past so far, in
+    /// order.
+    pub fn engines(&self) -> &[EngineUse] {
+        &self.engines
+    }
+
     /// The children the requests it moved past declared.
     pub fn children(&self) -> &DeclaredChildren {
         &self.children
@@ -142,7 +148,7 @@ impl Lookup {
     /// node's final answer, with the result's claim and the key it was
     /// found at, the node's declaration, the children it declared with
     /// theirs, the level of the deepest substitution the result depended
-    /// on and what it read. Found after checking what a view-opener's
+    /// on, what it read and the engines of the section steps it passed. Found after checking what a view-opener's
     /// trials rested on, it is a view-opener's answer, with what those
     /// trials rested on and what its check's view read outside it
     /// (`Check::trials`), its node being at `at`.
@@ -167,6 +173,7 @@ impl Lookup {
             kept: result.kept,
             asked_last_time: result.asked_last_time,
             stored_at: Some(stored_at),
+            engines: self.engines.into(),
             ..Entry::settled(result.outcome, result.content, self.dependence)
         }
     }

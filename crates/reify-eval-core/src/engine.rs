@@ -78,6 +78,13 @@ impl Engines {
     pub fn insert(&mut self, resource: TypeId, engine: OutsideEngine) {
         self.0.insert(resource, engine);
     }
+
+    /// Whether the resource of `used`'s type states `used`'s engine here:
+    /// the one check of an engine a record's frame holds (proposed
+    /// contract 6).
+    pub fn states(&self, used: &EngineUse) -> bool {
+        self.0.get(&used.resource) == Some(&used.engine)
+    }
 }
 
 impl Fingerprinted for OutsideEngine {

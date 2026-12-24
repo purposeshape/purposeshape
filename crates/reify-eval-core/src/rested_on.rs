@@ -22,10 +22,12 @@
 //! declaration came from pins, or that declaration where it is itself a
 //! member. The record's frame pins what members do not: the opener's own
 //! declaration, the limit settings, how far from the opener the nodes
-//! that depended lie, and the kind and version of each of them a kind
-//! produced. A check never runs a node that depended, so no key of its own
-//! carries that version; a member's does, since the checking core works
-//! the member out again from its own recipe's key.
+//! that depended lie, the kind and version of each of them a kind
+//! produced, and the outside engine of each section such a node's run
+//! asked for or its lookup passed (proposed contract 6). A check never
+//! runs a node that depended, so no key of its own carries that version or
+//! engine; a member's does, since the checking core works the member out
+//! again from its own recipe's key.
 //!
 //! A record holds only what the opener's own views read. So a run in whose
 //! trials a view-opener opened a view of its own, which reads what no
@@ -36,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::engine::{EngineUse, Engines};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::input::{Input, InputKey};
@@ -172,9 +175,10 @@ impl Member {
 
 /// What a record holds besides its members: the opener's own
 /// declaration, the limit settings it was recorded under, the least and
-/// greatest depth, from the opener's, of a node that depended, and the
+/// greatest depth, from the opener's, of a node that depended, the
 /// recipes of the nodes that depended which a kind produced, each once,
-/// sorted.
+/// sorted, and the outside engines of the sections those nodes asked for
+/// or passed, each once, sorted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Frame {
     declaration: Hash128,
@@ -182,16 +186,25 @@ struct Frame {
     children_per_node: Option<u64>,
     reach: Option<(i64, i64)>,
     recipes: Vec<Recipe>,
+    engines: Vec<EngineUse>,
 }
 
 impl Frame {
     /// Whether an opener declared as `declaration`, `depth` steps below its
-    /// root, under `limits`, in a core with `kinds`, is in this frame: its
-    /// declaration and the settings are the same, it is no root, no node
-    /// that depended would be a root or deeper than the depth setting
-    /// allows, and the core registers each kind that produced one at the
-    /// version recorded.
-    fn holds(&self, declaration: Hash128, limits: &Limits, depth: usize, kinds: &Kinds) -> bool {
+    /// root, under `limits`, in a core with `kinds` whose resources state
+    /// `engines`, is in this frame: its declaration and the settings are
+    /// the same, it is no root, no node that depended would be a root or
+    /// deeper than the depth setting allows, the core registers each kind
+    /// that produced one at the version recorded, and its resource of each
+    /// engine's type states that engine.
+    fn holds(
+        &self,
+        declaration: Hash128,
+        limits: &Limits,
+        depth: usize,
+        kinds: &Kinds,
+        engines: &Engines,
+    ) -> bool {
         let depth = depth as i64;
         let within = |(least, most): (i64, i64)| {
             depth + least >= 1
@@ -205,6 +218,7 @@ impl Frame {
             && depth >= 1
             && self.reach.is_none_or(within)
             && self.recipes.iter().all(|recipe| kinds.registers(*recipe))
+            && self.engines.iter().all(|used| engines.states(used))
     }
 
     fn encode(&self, encoder: &mut Encoder) {
@@ -227,6 +241,9 @@ impl Frame {
         encoder.sequence(self.recipes.iter(), |encoder, recipe| {
             encoder.hash(recipe.hash());
         });
+        encoder.sequence(self.engines.iter(), |encoder, used| {
+            used.engine.encode(encoder);
+        });
     }
 }
 
@@ -245,15 +262,16 @@ pub(crate) struct RestedOn {
 impl RestedOn {
     /// Whether the record can apply to an opener declared as
     /// `declaration`, `depth` steps below its root, under `limits`, in a
-    /// core with `kinds`.
+    /// core with `kinds` whose resources state `engines`.
     pub fn frames(
         &self,
         declaration: Hash128,
         limits: &Limits,
         depth: usize,
         kinds: &Kinds,
+        engines: &Engines,
     ) -> bool {
-        self.frame.holds(declaration, limits, depth, kinds)
+        self.frame.holds(declaration, limits, depth, kinds, engines)
     }
 
     pub fn members(&self) -> &[(Member, Content)] {
@@ -300,6 +318,9 @@ pub(crate) struct Recording<N> {
     depths: Option<(usize, usize)>,
     /// The recipe of each node that depended that a kind produced.
     recipes: BTreeSet<Recipe>,
+    /// The outside engine of each section a node that depended asked for
+    /// or passed.
+    engines: BTreeSet<EngineUse>,
     /// Nodes declared by a run not known to depend, whose declarations no
     /// member pins.
     declared_by_independent_runs: BTreeSet<N>,
@@ -323,6 +344,7 @@ impl<N> Default for Recording<N> {
             supposed: Vec::new(),
             depths: None,
             recipes: BTreeSet::new(),
+            engines: BTreeSet::new(),
             declared_by_independent_runs: BTreeSet::new(),
             unfileable: false,
             took_nondeterministic: false,
@@ -412,11 +434,13 @@ impl<N: Ord + Copy> Recording<N> {
     }
 
     /// Notes the answer of `node`, `depth` steps below its root, which the
-    /// kind `recipe` names produced, if a kind did: each snapshot input it
-    /// read is read outside the views; where it `depended`, what it read
-    /// becomes members, `recipe` is recorded, and it may not be a failure
-    /// that is a fact about paths (`about_paths`), a limit or a cycle;
-    /// otherwise what it read is forgotten.
+    /// kind `recipe` names produced, if a kind did, its run asking for or
+    /// its lookup passing sections on resources that state `engines`: each
+    /// snapshot input it read is read outside the views; where it
+    /// `depended`, what it read becomes members, `recipe` and `engines`
+    /// are recorded, and it may not be a failure that is a fact about
+    /// paths (`about_paths`), a limit or a cycle; otherwise what it read is
+    /// forgotten.
     pub fn answered(
         &mut self,
         node: N,
@@ -424,6 +448,7 @@ impl<N: Ord + Copy> Recording<N> {
         depth: usize,
         about_paths: bool,
         recipe: Option<Recipe>,
+        engines: &[EngineUse],
     ) {
         let pending = self.pending.remove(&node).unwrap_or_default();
         for (order, read, content) in &pending.reads {
@@ -435,6 +460,7 @@ impl<N: Ord + Copy> Recording<N> {
             return;
         }
         self.recipes.extend(recipe);
+        self.engines.extend(engines.iter().cloned());
         if about_paths || pending.unpinned || self.declared_by_independent_runs.contains(&node) {
             self.unfileable = true;
         }
@@ -469,12 +495,21 @@ impl<N: Ord + Copy> Recording<N> {
 
     /// Notes that `node`, `depth` steps below its root, was dropped before
     /// it answered (contract 10), a lookup or a run of the kind `recipe`
-    /// names, if either was working it out: where it had `depended`, what
-    /// it read becomes members, `recipe` is recorded, and the checks for a
-    /// read no member can pin or a node declared by an independent run
-    /// apply, as for an answer; otherwise what it read is forgotten.
-    pub fn dropped(&mut self, node: N, depended: bool, depth: usize, recipe: Option<Recipe>) {
-        self.answered(node, depended, depth, false, recipe);
+    /// names, if either was working it out, having asked for or passed
+    /// sections on resources that state `engines` so far: where it had
+    /// `depended`, what it read becomes members, `recipe` and `engines` are
+    /// recorded, and the checks for a read no member can pin or a node
+    /// declared by an independent run apply, as for an answer; otherwise
+    /// what it read is forgotten.
+    pub fn dropped(
+        &mut self,
+        node: N,
+        depended: bool,
+        depth: usize,
+        recipe: Option<Recipe>,
+        engines: &[EngineUse],
+    ) {
+        self.answered(node, depended, depth, false, recipe, engines);
     }
 
     /// Notes that a view of the run supposes `substitution`.
@@ -523,10 +558,11 @@ impl<N: Ord + Copy> Recording<N> {
     }
 
     /// The record of what the run of the opener at `opener`, declared as
-    /// `declaration`, rested on under `limits` in a core with `kinds`, with
-    /// the members it names as the places they are at and what its views
-    /// read outside them; none where it cannot be recorded, or where a
-    /// member is not under the opener's root.
+    /// `declaration`, rested on under `limits` in a core with `kinds` whose
+    /// resources state `engines`, with the members it names as the places
+    /// they are at and what its views read outside them; none where it
+    /// cannot be recorded, where a member is not under the opener's root,
+    /// or where the core no longer frames it.
     pub fn finish(
         self,
         opener: PathId,
@@ -534,6 +570,7 @@ impl<N: Ord + Copy> Recording<N> {
         limits: &Limits,
         paths: &PathTable,
         kinds: &Kinds,
+        engines: &Engines,
     ) -> Option<(RestedOn, Trials)> {
         if self.unfileable {
             return None;
@@ -553,8 +590,9 @@ impl<N: Ord + Copy> Recording<N> {
                 .depths
                 .map(|(least, most)| (least as i64 - from, most as i64 - from)),
             recipes: self.recipes.into_iter().collect(),
+            engines: self.engines.into_iter().collect(),
         };
-        if !frame.holds(declaration, limits, paths.depth(opener), kinds) {
+        if !frame.holds(declaration, limits, paths.depth(opener), kinds, engines) {
             return None;
         }
         let substitution = Substitution::of(self.supposed);
@@ -689,13 +727,15 @@ impl<N> Fingerprinted for Recording<N> {
             supposed,
             depths,
             recipes,
+            engines,
             declared_by_independent_runs,
             unfileable,
             took_nondeterministic,
         } = self;
         let read = *reads > 0 || !pending.is_empty() || !members.is_empty();
         let viewed = !outside.is_empty() || !supposed.is_empty() || depths.is_some();
-        let noted = !recipes.is_empty() || !declared_by_independent_runs.is_empty();
+        let noted =
+            !recipes.is_empty() || !engines.is_empty() || !declared_by_independent_runs.is_empty();
         canon.quiet(!(read || viewed || noted || *unfileable || *took_nondeterministic))
     }
 }

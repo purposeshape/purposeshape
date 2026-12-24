@@ -220,6 +220,12 @@ impl Chain {
         (self.passed, filed_at, self.read)
     }
 
+    /// The outside engine of each section the body asked for, in order,
+    /// before its first read through a view and after it.
+    pub fn engines(&self) -> &[EngineUse] {
+        &self.engines
+    }
+
     /// Where the chain is filed: the key it ends at, or, if it read
     /// through a view, the key of its first such read.
     pub fn filed_at(&self) -> Key {

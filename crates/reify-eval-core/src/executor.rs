@@ -27,7 +27,7 @@ use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
 use crate::display;
-use crate::engine::OutsideEngine;
+use crate::engine::{EngineUse, OutsideEngine};
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
@@ -1126,6 +1126,17 @@ impl Executor {
         }
     }
 
+    /// The outside engines of the sections the lookup or body at `key`
+    /// asked for or passed so far, in order; none where there is neither.
+    fn engines_so_far(&self, key: NodeKey) -> Vec<EngineUse> {
+        let engines = match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.engines(),
+            (None, Some(task)) => task.engines(),
+            (None, None) => &[],
+        };
+        engines.to_vec()
+    }
+
     /// The recipe of the kind of the lookup or body working out the node in
     /// progress at `key`; a deferring node, or a path waiting on its
     /// parent, has none.
@@ -1360,9 +1371,10 @@ impl Executor {
     /// abandon.
     fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
         let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
+        let engines = self.engines_so_far(key);
         let (indexes, paths) = (&self.indexes, &self.paths);
         let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
-        recorder::dropped(key, dependence, recipe, indexes, paths, openers);
+        recorder::dropped(key, dependence, recipe, &engines, indexes, paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         let loosened = self.waits.forget(key);
@@ -2221,7 +2233,8 @@ impl Executor {
         let index = self.indexes.of(key.state);
         let declaration = lookup.declaration();
         let depth = self.paths.depth(key.path);
-        if !record.frames(declaration.content(), index.limits(), depth, &self.kinds) {
+        let (kinds, engines) = (&self.kinds, self.resources.engines());
+        if !record.frames(declaration.content(), index.limits(), depth, kinds, engines) {
             return false;
         }
         let opener = Opener {
@@ -2354,12 +2367,6 @@ impl Executor {
             return;
         };
         let transcript = task.take_transcript();
-        let place = finish::Place {
-            path: key.path,
-            paths: &self.paths,
-            limits: self.indexes.of(key.state).limits(),
-            outside_views: key.state.view.is_none(),
-        };
         let finished = task.finish();
         let claim = finish::stood_by(claim, finished.used_previous);
         let kind = finished.declaration.kind();
@@ -2382,6 +2389,13 @@ impl Executor {
         let (kinds, paths) = (&self.kinds, &self.paths);
         self.reruns
             .rerun(first, transcript, kinds, paths, sections, told);
+        let place = finish::Place {
+            path: key.path,
+            paths: &self.paths,
+            limits: self.indexes.of(key.state).limits(),
+            outside_views: key.state.view.is_none(),
+            engines: self.resources.engines(),
+        };
         let filed = finish::filed(
             finished,
             measured,

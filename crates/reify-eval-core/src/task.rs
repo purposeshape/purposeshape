@@ -13,7 +13,7 @@ use crate::cx::Cx;
 use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
-use crate::engine::OutsideEngine;
+use crate::engine::{EngineUse, OutsideEngine};
 use crate::erased_kind::{Body, ErasedKind};
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial, Undescribable};
 use crate::index::{Declared, Index, LastAnswer, LastResult, NodeKey, Place, Reads, StateId};
@@ -151,6 +151,12 @@ impl Task {
 
     pub fn declaration(&self) -> &Arc<Declaration> {
         &self.declaration
+    }
+
+    /// The outside engine of each section its body asked for so far, in
+    /// order (`Chain::engines`).
+    pub fn engines(&self) -> &[EngineUse] {
+        self.chain.engines()
     }
 
     /// The children its answered reads declared.
