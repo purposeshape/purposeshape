@@ -3,7 +3,7 @@
 cpu_gov_instrument.py — measurement instrument for the cpu-load-governance
 integration-gate harness (task 4634, §8 rows 1-4).
 
-Reuses the busy_fraction / _read_proc_stat / NPROC primitives from the
+Reuses the busy_fraction / NPROC primitives from the
 tasks-4519/4521 sibling instrument (scripts/jobserver-tuning-harness.py)
 via importlib.util.spec_from_file_location — the Block-7 precedent established
 in scripts/jobserver-acceptance.py:38-50 (hyphenated filename not importable
@@ -22,8 +22,8 @@ Pure analyzers (all hermetic, no I/O, always-on tests):
   psi_below_band(avg10, thresh)                → avg10 < thresh
   stall_fraction_contended(before, after, window_us, thresh) → (after-before)/window_us >= thresh
 
-CLI subcommands (used by the bash harness):
-  selftest                      run all synthetic-fixture self-tests, exit 0/1
+CLI subcommands (used by the bash harness; unit-tested by
+tests/infra/test_cpu_gov_instrument.py):
   busy-fraction <before> <after>  print "fraction busy_cores" from /proc/stat files
   psi-avg10 [proc_path]         print avg10 float or "unavailable"
   psi-some-total [proc_path]    print some-line total int or "unavailable"
@@ -51,10 +51,8 @@ _spec = importlib.util.spec_from_file_location("jth", str(_HARNESS_PATH))
 _harness = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_harness)
 
-# Re-export the primitives so callers can do:
-#   from cpu_gov_instrument import busy_fraction, _read_proc_stat, NPROC
+# busy_fraction backs the busy-fraction verb, with NPROC as its core count.
 busy_fraction = _harness.busy_fraction
-_read_proc_stat = _harness._read_proc_stat
 NPROC = _harness.NPROC
 
 
@@ -146,7 +144,7 @@ def read_cgroup_cpu_usage(cgroup_path: str) -> int | None:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Pure analyzers — hermetic, no I/O, always-on in selftest
+# Pure analyzers — hermetic, no I/O
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -270,179 +268,6 @@ def stall_fraction_contended(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Selftest — hermetic synthetic-fixture assertions
-# ──────────────────────────────────────────────────────────────────────────────
-
-
-def _selftest() -> bool:
-    """Run all pure-analyzer assertions with synthetic fixtures.
-
-    Returns True if all pass, False if any fail.  Prints PASS/FAIL per check
-    to stdout so the caller can see exactly which assertion broke.
-    """
-    passed = 0
-    failed = 0
-
-    def check(desc: str, result: bool) -> None:
-        nonlocal passed, failed
-        if result:
-            print(f"  PASS: {desc}")
-            passed += 1
-        else:
-            print(f"  FAIL: {desc}")
-            failed += 1
-
-    # --- Import-reuse contract ---
-    check(
-        "importlib: busy_fraction is callable",
-        callable(busy_fraction),
-    )
-    check(
-        "importlib: _read_proc_stat is callable",
-        callable(_read_proc_stat),
-    )
-    check(
-        "importlib: NPROC is a positive int",
-        isinstance(NPROC, int) and NPROC >= 1,
-    )
-
-    # --- busy_fraction with synthetic /proc/stat lines ---
-    # Idle snapshot: all time in idle (field 3).
-    stat_idle = "cpu  0 0 0 1000 0 0 0 0 0 0"
-    # After 500 busy ticks (user) + 500 idle ticks.
-    stat_after_half = "cpu  500 0 0 1500 0 0 0 0 0 0"
-    frac, cores = busy_fraction(stat_idle, stat_after_half, 8)
-    check(
-        "busy_fraction: 50% busy → fraction ≈ 0.5",
-        abs(frac - 0.5) < 0.01,
-    )
-    check(
-        "busy_fraction: 50% busy, 8 cores → busy_cores ≈ 4.0",
-        abs(cores - 4.0) < 0.01,
-    )
-    # Identical snapshots → fraction 0.0.
-    frac0, cores0 = busy_fraction(stat_idle, stat_idle, 8)
-    check(
-        "busy_fraction: identical snapshots → fraction 0.0",
-        frac0 == 0.0 and cores0 == 0.0,
-    )
-
-    # --- fair_share_floor ---
-    check(
-        "fair_share_floor(48, 32) = 1.5",
-        abs(fair_share_floor(48, 32) - 1.5) < 1e-9,
-    )
-    check(
-        "fair_share_floor(32, 32) = 1.0",
-        abs(fair_share_floor(32, 32) - 1.0) < 1e-9,
-    )
-    check(
-        "fair_share_floor(16, 32) = 0.5",
-        abs(fair_share_floor(16, 32) - 0.5) < 1e-9,
-    )
-    check(
-        "fair_share_floor(active, 0) = 0.0 (degenerate guard)",
-        fair_share_floor(16, 0) == 0.0,
-    )
-
-    # --- slowdown_within_bound ---
-    # (slowdown, floor, k) spec table from step-1:
-    check(
-        "slowdown_within_bound(1.6, 1.5, 4) → True (1.07× floor, within band)",
-        slowdown_within_bound(1.6, 1.5, 4) is True,
-    )
-    check(
-        "slowdown_within_bound(2.0, 1.5, 4) → True (boundary check, upper=6.0)",
-        slowdown_within_bound(2.0, 1.5, 4) is True,
-    )
-    check(
-        "slowdown_within_bound(12.0, 1.5, 4) → False (≥ 10 — 4415 line)",
-        slowdown_within_bound(12.0, 1.5, 4) is False,
-    )
-    check(
-        "slowdown_within_bound(0.5, 1.5, 4) → False (below floor — impossible)",
-        slowdown_within_bound(0.5, 1.5, 4) is False,
-    )
-    # Additional: above k*floor but below 10.
-    check(
-        "slowdown_within_bound(7.0, 1.5, 4) → False (7.0 > 4×1.5=6.0)",
-        slowdown_within_bound(7.0, 1.5, 4) is False,
-    )
-    # At exactly the k*floor boundary.
-    check(
-        "slowdown_within_bound(6.0, 1.5, 4) → True (exactly k*floor)",
-        slowdown_within_bound(6.0, 1.5, 4) is True,
-    )
-
-    # --- share_ge_proportional ---
-    check(
-        "share_ge_proportional(75, 25, 300, 100, 0.05) → True (0.75 ≥ 0.70)",
-        share_ge_proportional(75, 25, 300, 100, 0.05) is True,
-    )
-    check(
-        "share_ge_proportional(60, 40, 300, 100, 0.05) → False (0.60 < 0.70)",
-        share_ge_proportional(60, 40, 300, 100, 0.05) is False,
-    )
-    check(
-        "share_ge_proportional(70, 30, 300, 100, 0.05) → True (exactly at floor−tol+?)",
-        # observed=0.70, floor=0.75, tol=0.05 → 0.70 >= 0.70 → True
-        share_ge_proportional(70, 30, 300, 100, 0.05) is True,
-    )
-    check(
-        "share_ge_proportional: zero total → False",
-        share_ge_proportional(0, 0, 300, 100, 0.05) is False,
-    )
-
-    # --- psi_below_band ---
-    check(
-        "psi_below_band(40, 50) → True",
-        psi_below_band(40.0, 50.0) is True,
-    )
-    check(
-        "psi_below_band(60, 50) → False",
-        psi_below_band(60.0, 50.0) is False,
-    )
-    check(
-        "psi_below_band(50, 50) → False (not strictly below)",
-        psi_below_band(50.0, 50.0) is False,
-    )
-    check(
-        "psi_below_band(0, 50) → True",
-        psi_below_band(0.0, 50.0) is True,
-    )
-
-    # --- stall_fraction_contended ---
-    check(
-        "stall_fraction_contended(0, 900000, 1000000, 0.5) → True (0.9 >= 0.5)",
-        stall_fraction_contended(0, 900000, 1000000, 0.5) is True,
-    )
-    check(
-        "stall_fraction_contended(0, 100000, 1000000, 0.5) → False (0.1 < 0.5)",
-        stall_fraction_contended(0, 100000, 1000000, 0.5) is False,
-    )
-    check(
-        "stall_fraction_contended(0, 500000, 1000000, 0.5) → True (exactly at threshold)",
-        stall_fraction_contended(0, 500000, 1000000, 0.5) is True,
-    )
-    check(
-        "stall_fraction_contended(500000, 100000, 1000000, 0.5) → False (counter-wrap, after < before)",
-        stall_fraction_contended(500000, 100000, 1000000, 0.5) is False,
-    )
-    check(
-        "stall_fraction_contended(0, 900000, 0, 0.5) → False (window <= 0)",
-        stall_fraction_contended(0, 900000, 0, 0.5) is False,
-    )
-    check(
-        "stall_fraction_contended(1000000, 1000000, 1000000, 0.5) → False (zero delta)",
-        stall_fraction_contended(1000000, 1000000, 1000000, 0.5) is False,
-    )
-
-    print()
-    print(f"selftest: {passed} passed, {failed} failed")
-    return failed == 0
-
-
-# ──────────────────────────────────────────────────────────────────────────────
 # CLI dispatch
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -452,7 +277,6 @@ def _usage() -> None:
         "Usage: cpu_gov_instrument.py <subcommand> [args...]\n"
         "\n"
         "Subcommands:\n"
-        "  selftest                   run pure-analyzer self-tests, exit 0/1\n"
         "  busy-fraction <bf> <af>    print 'fraction busy_cores' from /proc/stat files\n"
         "  psi-avg10 [proc_path]      print avg10 float or 'unavailable'\n"
         "  psi-some-total [proc_path] print some-line total int or 'unavailable'\n"
@@ -471,11 +295,7 @@ def main(argv: list[str]) -> int:
     cmd = argv[0]
     args = argv[1:]
 
-    if cmd == "selftest":
-        ok = _selftest()
-        return 0 if ok else 1
-
-    elif cmd == "busy-fraction":
+    if cmd == "busy-fraction":
         if len(args) != 2:
             print("busy-fraction: need <before_file> <after_file>", file=sys.stderr)
             return 64

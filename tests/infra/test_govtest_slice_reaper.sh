@@ -968,7 +968,7 @@ _wire_seam_refused_without_arming() {
 
     while [ "$i" -lt 300 ]; do
         if grep -q 'LIFECYCLE_ONLY=1 IGNORED' "$_DISARM_OUT" 2>/dev/null \
-            && grep -q 'Cycle SELF' "$_DISARM_OUT" 2>/dev/null; then
+            && grep -q 'Cycle CLEANUP-CLONE' "$_DISARM_OUT" 2>/dev/null; then
             break
         fi
         kill -0 "$pid" 2>/dev/null || break
@@ -984,8 +984,8 @@ _wire_seam_refused_without_arming() {
         head -n 20 "$_DISARM_OUT" 2>/dev/null || true
         return 1
     fi
-    if ! grep -q 'Cycle SELF' "$_DISARM_OUT" 2>/dev/null; then
-        echo "unarmed LIFECYCLE_ONLY short-circuited anyway — the suite never reached Cycle SELF:"
+    if ! grep -q 'Cycle CLEANUP-CLONE' "$_DISARM_OUT" 2>/dev/null; then
+        echo "unarmed LIFECYCLE_ONLY short-circuited anyway — the suite never reached Cycle CLEANUP-CLONE:"
         head -n 20 "$_DISARM_OUT" 2>/dev/null || true
         return 1
     fi

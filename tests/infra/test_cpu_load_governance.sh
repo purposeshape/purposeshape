@@ -16,9 +16,9 @@
 #   Row 4  merge-favored share ≥ W_merge/(W_merge+W_task)−tol        host-gated
 #
 # ALWAYS-ON (even on substrate-absent CI):
-#   Cycle SELF  — pure-analyzer + instrument-reuse self-tests via
-#                 cpu_gov_instrument.py selftest (hermetic, never vacuous)
 #   Cycle FIXTURE — fixture-generator contract (PSI/proc-stat gated)
+# The instrument's analyzers and CLI verbs are unit-tested by
+# tests/infra/test_cpu_gov_instrument.py (its own run_all member).
 #
 # Auto-discovered by tests/infra/run_all.sh (glob test_*.sh).
 # Helper files (cpu_load_fixture.sh, cpu_gov_instrument.py) are NOT test_*.sh
@@ -525,125 +525,6 @@ if [ "${REIFY_CPU_GOV_TEST_GATES_ONLY:-0}" = "1" ] && _govtest_seam_armed REIFY_
         live_cycle_gate "$_cycle" || true
     done
     exit 0
-fi
-
-# ============================================================================
-# Cycle SELF — pure-analyzer + instrument-reuse self-tests.
-# Always runs regardless of PSI/cgroup substrate availability.
-# Hermetic, never vacuous GREEN even on substrate-less CI.
-# ============================================================================
-echo ""
-echo "--- Cycle SELF: pure-analyzer self-tests via cpu_gov_instrument.py ---"
-
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP SELF: python3 not on PATH"
-else
-    # Synthetic quiet-PSI fixture (H5, task 4926): makes the always-on SELF
-    # cycle's PSI touchpoint (SELF-4) deterministic under concurrent pool
-    # load — routed via the REIFY_CPU_GOV_TEST_PROC_PATH testability seam
-    # (file header) instead of live /proc/pressure/cpu.  Mirrors the
-    # _MEM_PSI_QUIET pattern above and ROW4-BYPASS's REIFY_CPU_ADMIT_PROC_PATH.
-    _SELF_PSI_QUIET="$(mktemp -p "$WORK" self-psi-quiet.XXXXXX)"
-    printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        > "$_SELF_PSI_QUIET"
-    _SELF_PROC_PATH="${REIFY_CPU_GOV_TEST_PROC_PATH:-$_SELF_PSI_QUIET}"
-
-    # SELF-1: instrument file exists and is executable-by-python3.
-    assert "SELF-1: cpu_gov_instrument.py exists" \
-        test -f "$INSTRUMENT"
-
-    # SELF-2: selftest subcommand exits 0 (covers all pure-analyzer assertions
-    # with synthetic fixtures — hermetic, never vacuous).
-    assert "SELF-2: cpu_gov_instrument.py selftest exits 0" \
-        python3 "$INSTRUMENT" selftest
-
-    # SELF-3: re-export contract — instrument exposes busy_fraction, _read_proc_stat,
-    # NPROC (importlib reuse contract; verified via CLI probe subcommand).
-    assert "SELF-3: cpu_gov_instrument.py exports busy-fraction CLI" \
-        bash -c '
-            # Provide two identical trivial /proc/stat lines; delta=0 → fraction=0.0
-            f=$(mktemp)
-            echo "cpu  100 0 50 800 10 0 0 0 0 0" > "$f"
-            out=$(python3 "$1" busy-fraction "$f" "$f" 2>&1)
-            rc=$?
-            rm -f "$f"
-            # Should print something like "0.0 0.0" (fraction busy_cores)
-            [ "$rc" -eq 0 ]
-        ' _ "$INSTRUMENT"
-
-    # SELF-4 (H5, task 4926): psi-avg10 reads a synthetic quiet-PSI fixture
-    # deterministically (== 0.0), never live /proc/pressure/cpu — pool-safety
-    # for this always-on cycle (a concurrent pool member's real load can
-    # never perturb it).
-    assert "SELF-4: cpu_gov_instrument.py psi-avg10 <synthetic-quiet-fixture> == 0.0" \
-        bash -c '
-            out=$(python3 "$1" psi-avg10 "$2" 2>/dev/null)
-            [ "$out" = "0.0" ]
-        ' _ "$INSTRUMENT" "$_SELF_PROC_PATH"
-
-    # SELF-5: fair-share CLI: fair_share_floor(48, 32) = 1.5
-    assert "SELF-5: fair-share 48 32 outputs 1.5" \
-        bash -c '
-            out=$(python3 "$1" fair-share 48 32 2>/dev/null)
-            # Accept "1.5" or "1.50" — awk-style float
-            echo "$out" | grep -qE "^1\.5(0+)?$"
-        ' _ "$INSTRUMENT"
-
-    # SELF-6 (task 4967 / esc-4031-154): psi-some-total parses the `some`-line
-    # `total=` field (cumulative CPU-stall usec) from a PSI-formatted file —
-    # the windowed-delta counter ROW1-1 samples before/after its measure
-    # window, replacing the single post-hoc avg10 read that under-reported
-    # short-window contention. Mirrors SELF-4's synthetic-fixture idiom.
-    _SELF6_STALL_FIXTURE="$(mktemp -p "$WORK" self6-stall.XXXXXX)"
-    printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=123456\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        > "$_SELF6_STALL_FIXTURE"
-    assert "SELF-6a: cpu_gov_instrument.py psi-some-total <synthetic-fixture> == 123456" \
-        bash -c '
-            out=$(python3 "$1" psi-some-total "$2" 2>/dev/null)
-            [ "$out" = "123456" ]
-        ' _ "$INSTRUMENT" "$_SELF6_STALL_FIXTURE"
-
-    _SELF6_MALFORMED_FIXTURE="$(mktemp -p "$WORK" self6-malformed.XXXXXX)"
-    printf 'some avg10=0.00 avg60=0.00 avg300=0.00\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        > "$_SELF6_MALFORMED_FIXTURE"
-    assert "SELF-6b: cpu_gov_instrument.py psi-some-total <malformed/missing-total fixture> == unavailable" \
-        bash -c '
-            out=$(python3 "$1" psi-some-total "$2" 2>/dev/null)
-            [ "$out" = "unavailable" ]
-        ' _ "$INSTRUMENT" "$_SELF6_MALFORMED_FIXTURE"
-
-    # SELF-7 (task 10023): cgroup-usage-stamped prints the cpu.stat usage_usec
-    # AND a CLOCK_MONOTONIC stamp taken in the SAME process right after the
-    # read, so ROW1-1 measures its window read-to-read instead of trusting
-    # the nominal sleep.  Contract: one stdout line "<usage_usec> <monotonic_usec>"
-    # or the literal "unavailable", exit 0 either way (same as cgroup-usage).
-    # The fixture path ends in cpu.stat, which read_cgroup_cpu_usage takes verbatim.
-    _SELF7_DIR="$(mktemp -d -p "$WORK" self7.XXXXXX)"
-    printf 'usage_usec 424242\nuser_usec 1\nsystem_usec 2\n' > "$_SELF7_DIR/cpu.stat"
-    assert "SELF-7a: cpu_gov_instrument.py cgroup-usage-stamped <synthetic cpu.stat usage_usec=424242> == '424242 <monotonic_usec>' (exactly two integer fields, exit 0)" \
-        bash -c '
-            out=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            [[ "$out" =~ ^424242\ [0-9]+$ ]]
-        ' _ "$INSTRUMENT" "$_SELF7_DIR/cpu.stat"
-
-    assert "SELF-7b: cpu_gov_instrument.py cgroup-usage-stamped <non-existent cpu.stat> == unavailable (exit 0)" \
-        bash -c '
-            out=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            [ "$out" = "unavailable" ]
-        ' _ "$INSTRUMENT" "$_SELF7_DIR/absent/cpu.stat"
-
-    # Ordering only, no elapsed bound: two successive calls cannot stamp the
-    # same instant, so a constant stamp (or the usage echoed back) fails here.
-    assert "SELF-7c: cpu_gov_instrument.py cgroup-usage-stamped stamps a clock that advances — the second call's stamp is greater than the first's" \
-        bash -c '
-            re="^[0-9]+ ([0-9]+)\$"
-            first=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            second=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            [[ "$first" =~ $re ]] || exit 1
-            first_stamp="${BASH_REMATCH[1]}"
-            [[ "$second" =~ $re ]] || exit 1
-            [ "${BASH_REMATCH[1]}" -gt "$first_stamp" ]
-        ' _ "$INSTRUMENT" "$_SELF7_DIR/cpu.stat"
 fi
 
 # ============================================================================
@@ -4827,7 +4708,7 @@ else
     # or the literal "unavailable" when the path is missing/unreadable/
     # malformed — the sentinel VACUITY-4 above already proves composes to a
     # fail-safe verdict. Exercised against a synthetic fixture written in the
-    # _MEM_PSI_QUIET / _SELF_PSI_QUIET / ROW4-BYPASS style, so the sampler is
+    # _MEM_PSI_QUIET / ROW4-BYPASS style, so the sampler is
     # hermetic and needs no particular host PSI state.
     #
     # Capture idiom: "$(... || true)" — MUST NOT be `|| echo unavailable`,
