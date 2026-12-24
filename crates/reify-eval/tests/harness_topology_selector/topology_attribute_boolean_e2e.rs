@@ -171,3 +171,136 @@ fn intersection_build_populates_attributes() {
          both input box primitives and the intersection result should have been seeded"
     );
 }
+
+/// Attribute parity across the `difference` peephole (task 5317):
+/// `difference(box, union_all(a, b, pocket))` (the batch difference) keeps the
+/// box's role attributes on its result exactly as the pairwise
+/// `difference(box, union(union(a, b), pocket))` does, so a role-keyword
+/// selector over the batch result still resolves.
+///
+/// `face(_, "side")` names the box's `Side/0` face, its −X face. Interior
+/// through-holes leave that face untouched, and an untouched face carries no
+/// attribute through a boolean today, so `pocket` bites a blind rectangular
+/// recess into the −X face: OCCT then reports it modified into exactly one
+/// face, which the selector finds only if the difference kept the box's
+/// history.
+///
+/// Every primitive a realization seeds carries that realization's
+/// [`reify_ir::FeatureId`], so the Side entries keyed by each realization's
+/// feature are the seeded faces of its two boxes and two hole cylinders plus
+/// whatever its difference propagated onto the result faces. The tools'
+/// union carries no attributes, so the propagated entries are the box's
+/// alone, and the two counts agree iff both differences carry the box's
+/// history.
+///
+/// Compiled WITH the stdlib (for `linear_pattern_2d`, `dir`, `face` and
+/// `single`), which `build_boolean_source` does not; and the parity reads the
+/// compiled realization ids, the build's values and its diagnostics, none of
+/// which that helper returns.
+#[test]
+fn batch_difference_keeps_the_box_role_attributes_of_the_pairwise_difference() {
+    use reify_core::{DiagnosticCode, ValueCellId};
+    use reify_ir::{FeatureId, Role, Value};
+
+    let source = r#"
+structure def S {
+    let a = linear_pattern_2d(
+        translate(cylinder(2mm, 12mm), -10mm, -10mm, -6mm),
+        dir(1, 0, 0), 3, 10mm,
+        dir(0, 1, 0), 3, 10mm
+    )
+    let b = linear_pattern_2d(
+        translate(cylinder(2mm, 12mm), -5mm, -5mm, -6mm),
+        dir(1, 0, 0), 2, 10mm,
+        dir(0, 1, 0), 2, 10mm
+    )
+    let pocket = translate(box(4mm, 2mm, 2mm), -20mm, 0mm, 0mm)
+    let batch = difference(box(40mm, 40mm, 4mm), union_all(a, b, pocket))
+    let pairwise = difference(box(40mm, 40mm, 4mm), union(union(a, b), pocket))
+    let s_batch = single(face(batch, "side"))
+    let s_pair = single(face(pairwise, "side"))
+}
+"#;
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
+    let errors = reify_test_support::errors_only(&compiled);
+    assert!(errors.is_empty(), "compile errors: {errors:?}");
+
+    // No OCCT skip guard: a missing OCCT fails the build (introduced by #8935).
+    let mut engine = reify_eval::Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(reify_constraints::SimpleConstraintChecker),
+        Some(Box::new(reify_kernel_occt::OcctKernelHandle::spawn())),
+    );
+    let result = engine.build(&compiled, ExportFormat::Step);
+    let build_errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .collect();
+    assert!(build_errors.is_empty(), "build errors: {build_errors:?}");
+
+    for member in ["s_batch", "s_pair"] {
+        match result.values.get(&ValueCellId::new("S", member)) {
+            Some(Value::GeometryHandle { kernel_handle, .. }) => assert!(
+                kernel_handle.is_some(),
+                "S.{member} must carry a realized kernel handle"
+            ),
+            other => panic!(
+                "S.{member} must be a Value::GeometryHandle, got {other:?}; diagnostics: {:#?}",
+                result.diagnostics
+            ),
+        }
+    }
+
+    let stale: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.code,
+                Some(DiagnosticCode::TopologyTagStale | DiagnosticCode::TopologyAttributeStale)
+            )
+        })
+        .collect();
+    assert!(stale.is_empty(), "both role lookups must resolve uniquely; got {stale:#?}");
+
+    let template = compiled
+        .templates
+        .iter()
+        .find(|t| t.name == "S")
+        .expect("template S");
+    let feature_of = |name: &str| {
+        let r = template
+            .realizations
+            .iter()
+            .find(|r| r.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("no realization `{name}`"));
+        FeatureId::from(&r.id)
+    };
+    let table = engine.topology_attribute_table();
+    let side_entries = |feature: &FeatureId| {
+        table
+            .iter()
+            .filter(|(_, attr)| {
+                attr.feature_id == *feature && attr.role == Role::Side && attr.local_index < 6
+            })
+            .count()
+    };
+    let (batch_sides, pair_sides) = (
+        side_entries(&feature_of("batch")),
+        side_entries(&feature_of("pairwise")),
+    );
+    // What `batch` seeds itself: six Side faces per box (plate and pocket) and,
+    // per hole cylinder, what grid `a` holds for its one cylinder (`a`'s
+    // pattern propagates nothing).
+    let seeded = 6 + 6 + 2 * side_entries(&feature_of("a"));
+    assert!(
+        batch_sides > seeded,
+        "the batch result must carry propagated box Side entries beyond the {seeded} \
+         its primitives seed; got {batch_sides}"
+    );
+    assert_eq!(
+        batch_sides, pair_sides,
+        "the batch difference must carry as many box Side entries as the pairwise one"
+    );
+}
