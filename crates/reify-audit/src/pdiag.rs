@@ -163,8 +163,8 @@
 //! ## Severity posture
 //!
 //! A PDIAG ratchet violation is **High** and therefore moves the process exit
-//! code (`high_severity_exit_code` in `src/bin/reify-audit.rs`) — that is the
-//! hard gate PRD §8 boundary row 8 requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
+//! code (the exit-code mapping, `cli::ExitClass::code` in `src/cli.rs`) —
+//! that is the hard gate PRD §8 boundary row 8 requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
 //! an opportunistic fix never turns a diff RED.
 //!
 //! A High summary also names the LINE of every code-less site in the file
@@ -983,8 +983,8 @@ impl RatchetVerdict {
     }
 
     /// High == hard gate. The CLI's exit code IS the count of High findings
-    /// (`high_severity_exit_code`, `src/bin/reify-audit.rs`), so High is the
-    /// only lever that can turn a diff RED — which is why the two slack
+    /// (the exit-code mapping, `cli::ExitClass::code` in `src/cli.rs`), so High
+    /// is the only lever that can turn a diff RED — which is why the two slack
     /// verdicts are deliberately Medium. A High under-count would make every
     /// opportunistic fix and every file deletion merge-blocking.
     fn severity(&self) -> Severity {
@@ -2569,9 +2569,9 @@ mod tests {
 
     #[test]
     fn only_exceeded_and_new_file_are_high() {
-        // The exit code IS the High count (`high_severity_exit_code`,
-        // in src/bin/reify-audit.rs), so High is the ONLY hard-gate lever.
-        // Under-count and orphan rows stay Medium and exit-neutral —
+        // The exit code IS the High count (the exit-code mapping,
+        // `cli::ExitClass::code` in src/cli.rs), so High is the ONLY hard-gate
+        // lever. Under-count and orphan rows stay Medium and exit-neutral —
         // otherwise every opportunistic fix and every file deletion would turn
         // a diff RED, which is the exact thrash class esc-5252-1/5260/5266/5288
         // came from.
