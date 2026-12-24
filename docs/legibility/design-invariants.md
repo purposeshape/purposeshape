@@ -176,11 +176,20 @@ its `solve_ranked` argmin override, and #5469 (PRD2 γ) made
 `SolverRegistry::production()` install `CpSatSolver` (Logical slot)
 and `DiscreteFirstFallback` (CrossDomain fallback), so an all-discrete
 component is enumerated by CP-SAT in both shipped binaries and its
-objective picks the configuration. The live successor on that seam: a
-STRICT `auto` over a multi-model all-discrete component resolves
-silently — CP-SAT reports `unique: false` but no diagnostic reaches
-the user (#6554; see `verdict_from_enumeration` in
-`crates/reify-constraints/src/cpsat.rs`).
+objective picks the configuration. Its successor on that seam, a STRICT
+`auto` over a multi-model all-discrete component resolving silently, was
+discharged by #6554 for components with no objective: such a solve is an
+Error (`ConstraintNonUnique`) naming two of its solutions (see
+`StrictWitnesses` in `crates/reify-constraints/src/cpsat/strict_auto.rs`).
+Three silent residues remain on that seam. A strict `auto` whose objective
+optimum is TIED still resolves silently, owned by #8026. A strict `auto`
+under a declared objective that CP-SAT cannot score, such as the geometry
+query in `tests/prd-gate/fixtures/mwaste_coupled_bool.ri`, still gets the
+silent first-model pick, owned by MWASTE α #8487 (its B2 row). Strict
+discrete autos on the mixed discrete+continuous path
+(`crates/reify-constraints/src/mixed_solve.rs`) are outside the interim
+rule and resolve as a plain `Solved { unique: false }` with no Error; #6901,
+which absorbs the rule, owns them.
 
 **House pattern**: the #5014 collateral-observability diagnostic (names a
 whole unresolved cluster when a merged solve is skipped); the relate

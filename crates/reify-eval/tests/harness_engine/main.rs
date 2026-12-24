@@ -25,6 +25,7 @@ mod ctor_instance_geometry_selector;
 mod instance_scope_guarded_template_let;
 mod discrete_default_on_e2e;
 mod discrete_mixed_e2e;
+mod discrete_strict_auto_non_unique_e2e;
 mod solver_posture_construction;
 mod viewport_unmeasured_attribution;
 mod first_class_frame_datum_eval;
