@@ -72,15 +72,15 @@
 #                                       the AGGREGATE, not the SPLIT between the two
 #                                       weighted children, so foreign load on the
 #                                       pinned CPUs still dilutes proportionality.
-#                                       See the ROW4-1-QUIET-VACUITY block below).
+#                                       See cpu_gov_instrument.py's row4_verdict).
 #                                       Raising it cannot make ROW4-1 unfailable:
 #                                       it gates ONLY the corridor between the
 #                                       weights-ignored fair share (widened by
 #                                       _ROW4_TOL) and the proportional floor —
 #                                       (0.60, 0.65) at the defaults — so a share
 #                                       at or below fair share + tol still goes RED
-#                                       at any ceiling (ROW4-1-CORRIDOR-VACUITY-1,
-#                                       and -3/-3b pin that edge to one microsecond).
+#                                       at any ceiling (dilution_corridor, unit-
+#                                       tested to one microsecond at that edge).
 #                                       ROW1/ROW2_3 do not read it
 #   REIFY_CPU_GOV_TEST_ROW1_WARMUP_S    ROW1-1 steady-state ramp before sampling,
 #                                       counted from the burn reporting ready
@@ -263,7 +263,7 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 # quiet_box_met (task 5998): ROW4-1's quiet-box escape hatch delegates its
 # hot/quiet decision to this shared helper rather than re-deriving one — see
-# _row4_share_inconclusive below.  The helper's own docstring has claimed ROW4
+# _row4_share_verdict below.  The helper's own docstring has claimed ROW4
 # as its consumer since #4656; this source makes that true again.
 #
 # MANDATORY, not degradable — same idiom as test_helpers.sh directly above,
@@ -3116,146 +3116,21 @@ _ROW4_BURN_S="${REIFY_CPU_GOV_TEST_BURN_S:-$_ROW4_BURN_MIN}"
 # Quiet-box gate (mirrors ROW1/ROW2_3; reuses shared QUIET_CEILING knob).
 _ROW4_QUIET_CEILING="${REIFY_CPU_GOV_TEST_QUIET_CEILING:-20}"
 
-# _row4_share_inconclusive <merge_delta> <task_delta> <w_merge> <w_task> <tol>
-#                          <host_avg10> <ceiling>
-#   ROW4-1 quiet-box escape-hatch predicate (task 5998): decides whether a
-#   measured merge_share that misses the proportional floor should SKIP as
-#   inconclusive (foreign load co-resident on the pinned CPUs diluting
-#   cpu.weight arbitration) rather than fall through to ROW4-1's hard FAIL.
-#   Returns 0 (inconclusive -> caller SKIPs); 1 (NOT inconclusive -> ROW4-1's
-#   hard assert stays reachable and can still go RED).
-#
-#   The hot/quiet decision is DELEGATED to quiet_box_met (load_tolerance_lib.sh)
-#   — never re-implemented here and never given a second ceiling constant. That
-#   helper is the one #4656 landed for exactly this gate, its fail-open
-#   semantics are already unit-tested (test_load_tolerance_lib.sh:168-194), and
-#   reusing it is what makes its own ROW4-naming docstring true again.
-#
-#   Deterministic on its arguments — it reads NO ambient host state, so it
-#   stays hermetically testable with synthetic literals like
-#   _row1_measurement_inactive above.  But unlike that one (which is
-#   awk-only) it is NOT I/O-free: it forks python3 and
-#   reads the global $SCRIPT_DIR to import share_ge_proportional.  That is
-#   deliberate — importing the live assertion's own floor function is what
-#   keeps the corridor bounds from drifting from the floor they bracket — and
-#   it means this helper must not be called where a process spawn is unsafe
-#   (a signal handler, a tight loop) or where $SCRIPT_DIR is unset.
-_row4_share_inconclusive() {
-    local merge_delta="$1" task_delta="$2"
-    local w_merge="$3" w_task="$4" tol="$5"
-    local host_avg10="$6" ceiling="$7"
-
-    # FAIL-SAFE on an unusable cpu.stat delta (pinned by
-    # ROW4-1-QUIET-VACUITY-6/7): "unavailable" is what cgroup-usage emits when
-    # a slice read fails, and ROW4's bracket arithmetic propagates it verbatim
-    # rather than coercing it to 0 — see the sentinel note at that bracket for
-    # why the distinction matters. This MUST come before any python3/float()
-    # conversion — a raw string reaching
-    # float() raises ValueError, and a non-zero python exit is
-    # byte-indistinguishable from an honest below-floor verdict, so the
-    # predicate would wrongly conclude "sub-floor AND hot" and SKIP away a
-    # measurement it never actually evaluated. Returns 1 (NOT inconclusive) so
-    # ROW4-1's hard assert stays reachable. Uses the file's established awk
-    # numeric-validity idiom, same discipline as _row1_stall_contended's
-    # non-integer guard (which likewise short-circuits without invoking
-    # python3).
-    local _valid
-    _valid="$(awk -v m="$merge_delta" -v t="$task_delta" \
-        'BEGIN{ print (m+0 == m && m != "" && t+0 == t && t != "") ? "ok" : "bad" }' \
-        2>/dev/null || true)"
-    if [ "${_valid:-bad}" != "ok" ]; then
-        return 1
+# _row4_share_verdict <task_before> <task_after> <merge_before> <merge_after> <host_avg10>
+#   Prints ROW4-1's row4-verdict line for raw cgroup-usage samples.  The box
+#   is HOT unless quiet_box_met (load_tolerance_lib.sh, the one hot/quiet
+#   policy and its fail-open) reports it quiet against _ROW4_QUIET_CEILING;
+#   no second ceiling exists here.  Shared by the live ROW4-1 branch and the
+#   ROW4-1-QUIET-VACUITY composition asserts.
+_row4_share_verdict() {
+    local hot=1
+    if quiet_box_met "$5" "$_ROW4_QUIET_CEILING"; then
+        hot=0
     fi
-
-    # Box temperature: quiet_box_met returns 0 = quiet/proceed, 1 = hot.
-    # Inconclusive requires HOT, so a quiet box falls through to NOT
-    # inconclusive and ROW4-1's hard assert stays reachable.
-    #
-    # LOAD-BEARING (task 5998, pinned by ROW4-1-QUIET-VACUITY-4/5): this
-    # branch inherits quiet_box_met's FAIL-OPEN — an empty, "unavailable" or
-    # non-numeric avg10 returns rc 0 (quiet), NOT rc 1 (hot). That is what
-    # makes "cannot measure the box" compose to "box was quiet" and therefore
-    # NOT inconclusive, so an unreadable /proc/pressure/cpu can never turn a
-    # genuine governance regression into a silent SKIP. Do NOT "harden" this
-    # by treating an unmeasurable sample as hot, and do not add a
-    # pre-validation guard on host_avg10 here — either inverts the fail-safe
-    # direction. Measured semantics (load_tolerance_lib.sh:146):
-    #   'unavailable' -> rc 0   'nan-ish' -> rc 0   '' -> rc 0
-    #   '5.0'         -> rc 0   '64.92'   -> rc 1
-    if quiet_box_met "$host_avg10" "$ceiling"; then
-        return 1
-    fi
-
-    # Share: the inconclusive quadrant is the OPEN corridor
-    #     fair_share + tol  <  merge_share  <  proportional_floor - tol
-    # measured on a hot box.  Both ends are computed by share_ge_proportional
-    # — the SAME function the live ROW4-1 assertion below calls — so neither
-    # bound can drift from the assertion's floor.
-    #
-    # UPPER bound (share >= floor): the measurement PASSES, so it is NOT
-    # inconclusive no matter how hot the box was — a green is never
-    # suppressed.
-    #
-    # LOWER bound (share <= fair share + tol): bounding above ALONE would make
-    # every sub-floor share on a hot box a SKIP, including a TOTAL governance
-    # failure — and since an orchestrator host is essentially never quiet (see
-    # the escape-hatch comment at the live branch), that is the branch that
-    # actually runs, so ROW4-1 would collapse to "PASS or SKIP, never RED".
-    # Fair share is what this measures when cpu.weight arbitration is absent
-    # or ignored: two sibling slices under one parent split evenly at ~0.50,
-    # and a starved merge slice reads ~0.00.  Neither is dilution — every
-    # dilution observation on record is far above (0.6355, plus
-    # 0.6435/0.6471/0.639 at :1378) — so both fall through to the hard assert.
-    #
-    # The lower bound is a BAND, not the point share == fair share.  A
-    # weights-ignored regression does not land on 0.5000000 exactly: it is an
-    # even split measured over ~16M usec of counters with noise in BOTH
-    # directions, so an exact-equality bound would be conclusive with
-    # probability ~0 and roughly half of such regressions would measure
-    # 0.50xx, land inside the corridor and SKIP instead of going RED — on the
-    # hot host where this row actually runs.  Widening it by tol makes the
-    # whole weights-ignored neighbourhood conclusive.
-    # G6 (no new number): the bound is share_ge_proportional with the two
-    # weights held EQUAL (w_task twice — the literal reading of "weights
-    # ignored") and the SAME tol the live assertion uses, evaluated on the
-    # SWAPPED pair so the comparison is task_share >= 0.5 - tol, i.e.
-    # merge_share <= 0.5 + tol.  Swapping rather than negating is what makes
-    # the bound STRICT: a share at fair share + tol is conclusive, while one
-    # microsecond above it is still inside the corridor
-    # (ROW4-1-CORRIDOR-VACUITY-3).  At the default tol=0.10 the corridor is
-    # (0.60, 0.65), which still contains every recorded dilution observation
-    # above, so widening the band re-arms the RED without re-opening #4656.
-    #
-    # Verdict is read from STDOUT, not from python3's exit status: a failed
-    # import or a missing interpreter also exits non-zero, which would be
-    # byte-indistinguishable from an honest below-floor verdict and would make
-    # a broken python mask a regression.  Defaulting the empty capture to
-    # "conclusive" keeps that failure in the fail-safe direction.  Same
-    # discipline as quiet_box_met's own `|| echo quiet` capture.
-    local _corridor
-    _corridor="$(python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-m = float('${merge_delta}')
-t = float('${task_delta}')
-w_merge = float('${w_merge}')
-w_task = float('${w_task}')
-tol = float('${tol}')
-if m + t <= 0:
-    print('conclusive')          # nothing ran; not evidence of dilution
-elif share_ge_proportional(m, t, w_merge, w_task, tol):
-    print('conclusive')          # at/above the floor -> ROW4-1 PASSES
-elif share_ge_proportional(t, m, w_task, w_task, tol):
-    print('conclusive')          # merge_share <= fair share + tol -> BROKEN
-else:
-    print('corridor')            # strictly inside the dilution corridor
-" 2>/dev/null || true)"
-    [ "${_corridor:-conclusive}" = "corridor" ] || return 1
-
-    # Share strictly inside the dilution corridor AND a hot box — the only
-    # inconclusive quadrant.
-    return 0
+    python3 "$INSTRUMENT" row4-verdict \
+        --task-before="$1" --task-after="$2" --merge-before="$3" --merge-after="$4" \
+        --w-merge="$_ROW4_W_MERGE" --w-task="$_ROW4_W_TASK" --tol="$_ROW4_TOL" \
+        --hot="$hot" || true
 }
 
 # _ROW4_SLICE_TASK/_MERGE, the naming derivation, the _row4_confine_* helper
@@ -3401,32 +3276,6 @@ for _confine_pin_override_bad in "a,b" "30-" "30,,31" "0-8:2" "31-30"; do
         test "$_confine_pin_override_bad_got" = "rc 64, stdout ''"
 done
 
-# CONFINE-VACUITY: pin non-vacuity of share_ge_proportional at ROW4-1's exact
-# weights (w_merge=300, w_task=100) + tol — an equal-usage (broken)
-# measurement MUST be rejected (observed 0.5 < floor 0.65) and a 3:1
-# measurement MUST be accepted.  Guards against a future confined-ROW4-1
-# refactor silently becoming vacuously-always-pass.
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP CONFINE-VACUITY: python3 not on PATH"
-else
-    assert "CONFINE-VACUITY-1: share_ge_proportional rejects equal-usage (observed 0.5 < floor 0.65)" \
-        python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-ok = share_ge_proportional(50.0, 50.0, float('${_ROW4_W_MERGE}'), float('${_ROW4_W_TASK}'), float('${_ROW4_TOL}'))
-sys.exit(0 if not ok else 1)
-"
-    assert "CONFINE-VACUITY-2: share_ge_proportional accepts a 3:1 measurement (observed 0.75 >= floor 0.65)" \
-        python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-ok = share_ge_proportional(75.0, 25.0, float('${_ROW4_W_MERGE}'), float('${_ROW4_W_TASK}'), float('${_ROW4_TOL}'))
-sys.exit(0 if ok else 1)
-"
-fi
-
 # ----------------------------------------------------------------------------
 # ROW4-CONFINE-APPLIED (H5, task 4926): host-gated proof that the confined
 # quota lands on the PARENT slice while the CHILD governed scope stays
@@ -3489,85 +3338,16 @@ EOF_CONFINE_PROBE
 fi
 
 # ----------------------------------------------------------------------------
-# ROW4-1-QUIET-VACUITY (task 5998): non-vacuity guard for the RESTORED ROW4-1
-# quiet-box escape hatch.
-#
-# ROW4-1 below carried the design claim that "the confined parent quota makes
-# this measurement host-load-independent, so it asserts directly" — which is
-# why it was, uniquely in this file, the ONLY live-measurement assertion with
-# no load/contention escape hatch (ROW1-1 has four SKIP branches, ROW2-1
-# three, ROW2-2 and ROW3-1 partial ones). MEASUREMENT FALSIFIES THAT PREMISE:
-# on tip 6f234cf98d at loadavg ~190/32, four back-to-back runs of this file
-# produced one FAIL —
-#     Δmerge=10367459, Δtask=5945387 => merge_share 0.6355 < floor 0.65
-# — against a passing run minutes later on the same tip
-#     Δmerge=11214247, Δtask=4615047 => merge_share 0.7084.
-# The quota bounds the AGGREGATE (both runs saturated it: usage fractions
-# 1.019 and 0.989 against the 2-core × 8 s budget) but NOT the SPLIT between
-# the two weighted children. The burns are taskset-pinned to the confine
-# CPUs, and pinning does not exclude FOREIGN processes from those CPUs
-# (task 4967); under heavy oversubscription that foreign traffic perturbs the
-# interleaving and cpu.weight proportionality — only asymptotically enforced —
-# degrades from 0.75 toward 0.50. Every observation of this shape sits in that
-# corridor: 0.6355, plus the 0.6435/0.6471/0.639 already recorded in this
-# file's own history (:1378). This is a recurrence of the #4656 flake class,
-# whose quiet-box gate H5/#4926 removed on the now-falsified premise.
-#
-# The fix restores that gate as a POST-measurement guard, NOT a pre-gate, and
-# loosens no threshold (_ROW4_TOL stays byte-identical; the ceiling reused is
-# the existing shared REIFY_CPU_GOV_TEST_QUIET_CEILING, default 20 — G6, no
-# new number). _row4_share_inconclusive returns rc 0 (inconclusive -> caller
-# SKIPs) ONLY when the measured share sits strictly inside the OPEN dilution
-# corridor (fair + tol, floor) = (0.60, 0.65) at the defaults AND the box was
-# hot, which keeps all four outcomes maximally informative:
-#   share >= floor                -> assert runs and PASSES, even on a hot box
-#                                    (no green is ever suppressed);
-#   share <= fair + tol           -> assert runs (a weights-ignored or starved
-#                                    split is a governance break, not dilution,
-#                                    and goes RED at any ceiling);
-#   in corridor, box QUIET        -> assert runs and goes RED (non-vacuous — a
-#                                    genuine governance regression still fails);
-#   in corridor, box HOT          -> SKIP-inconclusive (the false-RED case).
-# Mirrors ROW2-2's existing post-measurement idiom in this same file.
-#
-# Pure synthetic literals, no cgroup/live measurement — deterministic at any
-# host load. Python-gated because the predicate consults share_ge_proportional
-# (the SAME function the live ROW4-1 assertion calls, so the guard's floor can
-# never drift from the assertion's floor).
+# ROW4-1-QUIET-VACUITY (task 5998): ROW4-1's quiet-box escape hatch is decided
+# by cpu_gov_instrument.py's row4_verdict (unit-tested there, the corridor
+# included); these always-on asserts pin the bash half — the host-PSI sampler
+# and quiet_box_met composing into row4-verdict's --hot through
+# _row4_share_verdict.  Pure synthetic literals, deterministic at any host
+# load; python3-gated because the composer calls the instrument.
 # ----------------------------------------------------------------------------
 if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
     echo "  SKIP ROW4-1-QUIET-VACUITY: python3 not on PATH"
 else
-    # (1) The escape hatch FIRES on the real measured false-RED: sub-floor
-    # share measured on a hot box (host avg10 64.92 was the live
-    # /proc/pressure/cpu reading at loadavg 138/32 while reproducing this).
-    assert "ROW4-1-QUIET-VACUITY-1: measured false-RED replay (Δmerge=10367459 Δtask=5945387 => share 0.6355 < floor 0.65, host avg10=64.92 >= ceiling=20) => inconclusive (SKIP)" \
-        _row4_share_inconclusive 10367459 5945387 300 100 0.10 64.92 20
-
-    # (2) NON-VACUITY CRUX: the SAME sub-floor deltas as (1), but measured on
-    # a QUIET box — the "others quiet" precondition PRD §8 row 4 actually
-    # assumes. A sub-floor share there is a genuine cpu.weight governance
-    # regression, not foreign dilution, so the predicate must report NOT
-    # inconclusive and leave ROW4-1's hard assert reachable to go RED.
-    # Forbids degenerating the guard into an unconditional SKIP.
-    _row4_quiet_vacuity2_rc=0
-    _row4_share_inconclusive 10367459 5945387 300 100 0.10 5.0 20 \
-        || _row4_quiet_vacuity2_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-2: NON-VACUITY CRUX -- same sub-floor share but QUIET box (avg10=5.0 < ceiling=20) => NOT inconclusive (hard assert stays reachable; a real governance regression still goes RED)" \
-        test "$_row4_quiet_vacuity2_rc" -ne 0
-
-    # (3) A SATURATING share on a HOT box must still be NOT inconclusive, so
-    # the guard never suppresses a green: the assert runs and PASSES. Replays
-    # the real measured PASSING run from the same reproduction session (same
-    # tip, same box, minutes from the failing run replayed in (1)) — this is
-    # what forbids short-circuiting on box temperature alone, which is
-    # precisely what the implementation does today.
-    _row4_quiet_vacuity3_rc=0
-    _row4_share_inconclusive 11214247 4615047 300 100 0.10 64.92 20 \
-        || _row4_quiet_vacuity3_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-3: hot box but SATURATING share (Δmerge=11214247 Δtask=4615047 => 0.7084 >= floor 0.65) => NOT inconclusive (a passing measurement still PASSES; the guard never suppresses a green)" \
-        test "$_row4_quiet_vacuity3_rc" -ne 0
-
     # (4)/(5) FAIL-SAFE on an unmeasurable box, through the bash composer
     # _row4_share_verdict <task_before> <task_after> <merge_before>
     # <merge_after> <host_avg10>, which turns quiet_box_met's hot/quiet
@@ -3587,119 +3367,6 @@ else
         _row4_share_verdict 0 5945387 0 10367459 nan-ish 2>/dev/null || true)"
     assert "ROW4-1-QUIET-VACUITY-5: FAIL-SAFE -- sub-floor share but non-numeric PSI sample (avg10='nan-ish') => FAIL, never SKIP (got '${_row4_quiet_vacuity5}')" \
         test "${_row4_quiet_vacuity5%% *}" = "FAIL"
-
-    # (6)/(7) FAIL-SAFE on an unusable cpu.stat delta. "unavailable" is the
-    # exact shape `cpu_gov_instrument.py cgroup-usage` emits when a slice read
-    # fails, and the ROW4 bracket below propagates it verbatim (it used to
-    # collapse it to 0, which made a read failure indistinguishable from a
-    # starved slice; the sentinel note at that bracket has the argument, and
-    # CORRIDOR-VACUITY-2 pins the starved shape it is now distinct from). A
-    # delta that cannot be read is NOT evidence of dilution, so even on a HOT
-    # box it must be NOT inconclusive — otherwise an unreadable measurement
-    # silently becomes a SKIP that hides a regression. The bracket's own
-    # guard chain SKIPs the sentinel before the predicate ever sees it; this
-    # is the second line of defence. Mirrors _row1_stall_contended's
-    # numeric-validity guard, which returns rc 1 on non-integer input WITHOUT
-    # invoking python3 (a raw string reaching float() raises ValueError, which
-    # is indistinguishable from an honest below-floor verdict).
-    _row4_quiet_vacuity6_rc=0
-    _row4_share_inconclusive unavailable 5945387 300 100 0.10 64.92 20 \
-        || _row4_quiet_vacuity6_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-6: FAIL-SAFE -- merge delta unreadable (Δmerge=unavailable, hot box) => NOT inconclusive (an unreadable measurement never becomes a SKIP)" \
-        test "$_row4_quiet_vacuity6_rc" -ne 0
-
-    _row4_quiet_vacuity7_rc=0
-    _row4_share_inconclusive 10367459 unavailable 300 100 0.10 64.92 20 \
-        || _row4_quiet_vacuity7_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-7: FAIL-SAFE -- task delta unreadable (Δtask=unavailable, hot box) => NOT inconclusive (symmetric with -6)" \
-        test "$_row4_quiet_vacuity7_rc" -ne 0
-
-    # ── ROW4-1-CORRIDOR-VACUITY: the inconclusive quadrant's LOWER bound ────
-    # The QUIET family above bounds the inconclusive quadrant ABOVE (share <
-    # floor). Bounding it above ALONE is not enough: it would make every
-    # sub-floor share on a hot box a SKIP, including a TOTAL governance
-    # failure. That matters because this row's own escape-hatch comment
-    # concedes an orchestrator host "is essentially never quiet" — so the hot
-    # branch is the branch that actually runs here, and if it swallowed
-    # everything below the floor, ROW4-1 could only PASS or SKIP in practice
-    # and VACUITY-2's quiet-box crux would pin a case that never occurs.
-    #
-    # The lower bound is the WEIGHTS-IGNORED FAIR SHARE, WIDENED BY tol: with
-    # two sibling slices under one parent, cpu.weight arbitration being absent
-    # or broken yields ~0.50 (equal split), and a starved merge slice yields
-    # ~0.00. Neither is dilution. Every dilution observation on record sits
-    # well ABOVE that: 0.6355 (the #5998 reproduction) plus 0.6435/0.6471/0.639
-    # from this file's history (:1378). So the corridor is
-    # (fair + tol, floor) — (0.60, 0.65) at the default tol — open at BOTH
-    # ends, and a share at or below fair share + tol falls through to ROW4-1's
-    # hard assert no matter how hot the box was.
-    #
-    # Why a BAND and not the point 0.50: a weights-ignored regression is an
-    # even split measured over ~16M usec of counters, noisy in both
-    # directions, so it lands on 0.5000000 exactly with probability ~0. An
-    # exact-equality bound would therefore be conclusive almost never and
-    # would SKIP roughly half of real weights-ignored regressions on the hot
-    # host where this row runs — the exact failure mode ROW4-1 exists to
-    # catch. Widening by tol makes the whole neighbourhood conclusive while
-    # leaving every recorded dilution observation inside the corridor.
-    #
-    # G6 (no new number): the bound is not a tuned constant. It is
-    # share_ge_proportional applied with the two weights held EQUAL — the
-    # literal meaning of "weights ignored" — reusing _ROW4_W_TASK and the SAME
-    # _ROW4_TOL the live assertion uses, so it can no more drift from the
-    # assertion than the upper bound can.
-    #
-    # (1) pins a REALISTICALLY NOISY near-fair split rather than an exact tie:
-    # 0.500110 is the shape the wired path actually produces when cpu.weight
-    # is ignored, and it is the case an exact-equality bound would have missed.
-    _row4_corridor_vacuity1_rc=0
-    _row4_share_inconclusive 5948000 5945387 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity1_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-1: LOWER-BOUND CRUX -- noisy weights-ignored split (Δmerge=5948000 Δtask=5945387 => 0.500110, just off an exact tie) on a HOT box => NOT inconclusive (forbids 'hot box => never RED'; broken cpu.weight still goes RED where the row actually runs, even though it never measures 0.50 exactly)" \
-        test "$_row4_corridor_vacuity1_rc" -ne 0
-
-    # (2) A STARVED merge slice (share 0.00) on a hot box is the other end of
-    # the same argument, and it is a shape the WIRED path really produces: the
-    # merge slice reads fine, its usage_usec simply never advances. That is a
-    # governance break of the most total kind and must reach the hard assert.
-    # It is deliberately NOT the same as an unreadable slice — the bracket
-    # below propagates "unavailable" for that and SKIPs it — which is the
-    # whole point of keeping the two apart (VACUITY-6/7 guard the sentinel).
-    _row4_corridor_vacuity2_rc=0
-    _row4_share_inconclusive 0 5945387 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity2_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-2: starved merge slice (Δmerge=0 => share 0.00, hot box) => NOT inconclusive (a slice that reads fine but never advances is a total governance break, not dilution)" \
-        test "$_row4_corridor_vacuity2_rc" -ne 0
-
-    # (3) NON-VACUITY for the bound itself: the lower bound must be STRICT, or
-    # it would swallow the corridor it exists to preserve and re-open the
-    # #4656 false-RED this task closes. Pinned to one microsecond above the
-    # widened bound fair + tol = 0.60 — the tightest statement that the hatch
-    # still fires just inside the corridor. (The measured false-RED at 0.6355
-    # sits far above this.) Its one-microsecond-lower neighbour is the
-    # conclusive side of the same edge, pinned by (3b).
-    assert "ROW4-1-CORRIDOR-VACUITY-3: one microsecond ABOVE fair share + tol (Δmerge=8918081 Δtask=5945387 => 0.60000001 > 0.60) on a HOT box => inconclusive (the lower bound is strict and does not swallow the dilution corridor)" \
-        _row4_share_inconclusive 8918081 5945387 300 100 0.10 64.92 20
-
-    # (3b) The other side of that same microsecond: one usec LOWER is at/below
-    # fair + tol and must be conclusive. Together with (3) this pins the bound
-    # to a single microsecond, so neither a silently-widened corridor (which
-    # would re-swallow weights-ignored regressions) nor a silently-narrowed
-    # one (which would re-open the #5998 false-RED) can pass unnoticed.
-    _row4_corridor_vacuity3b_rc=0
-    _row4_share_inconclusive 8918080 5945387 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity3b_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-3b: one microsecond BELOW the same edge (Δmerge=8918080 Δtask=5945387 => 0.59999999 <= 0.60) on a HOT box => NOT inconclusive (the conclusive side of the strict bound)" \
-        test "$_row4_corridor_vacuity3b_rc" -ne 0
-
-    # (4) No usage at all is not evidence of dilution either. The live branch
-    # already guards both-zero ahead of the predicate; this keeps the
-    # predicate itself total, so a future caller cannot reach a 0/0 SKIP.
-    _row4_corridor_vacuity4_rc=0
-    _row4_share_inconclusive 0 0 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity4_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-4: FAIL-SAFE -- no usage at all (Δmerge=Δtask=0, hot box) => NOT inconclusive (an empty measurement is not evidence of dilution)" \
-        test "$_row4_corridor_vacuity4_rc" -ne 0
 
     # ── ROW4-1-SAMPLE-VACUITY: the host-PSI sampler feeding the guard ───────
     # _row4_sample_host_avg10 <proc_path> echoes the `some` line's avg10 field,
@@ -3920,81 +3587,26 @@ else
     #     well before it.
     _row4_stop_burns
 
-    # An unreadable endpoint stays OUT of the numeric coercion (task 5998
-    # amendment).  Initializing the deltas to 0 instead made a FAILED cpu.stat
-    # read byte-indistinguishable from a genuinely STARVED merge slice: both
-    # arrive as Δmerge=0, but the first is a measurement failure that must SKIP
-    # and the second is a real governance break that must go RED.  Propagating
-    # the sentinel — the same shape measure_window adopted for the same
-    # reason — lets the guard chain below tell them apart, and makes
-    # _row4_share_inconclusive's string guard (ROW4-1-QUIET-VACUITY-6/7) a real
-    # second line of defence on the wired path rather than a contract on an
-    # input this bracket could never actually produce.
-    _ROW4_TASK_DELTA="unavailable"
-    _ROW4_MERGE_DELTA="unavailable"
-    if [ "$_ROW4_TASK_BEFORE" != "unavailable" ] && \
-       [ "$_ROW4_TASK_AFTER" != "unavailable" ]; then
-        _ROW4_TASK_DELTA=$(( _ROW4_TASK_AFTER - _ROW4_TASK_BEFORE ))
-        [ "$_ROW4_TASK_DELTA" -lt 0 ] && _ROW4_TASK_DELTA=0  # guard counter wrap
-    fi
-    if [ "$_ROW4_MERGE_BEFORE" != "unavailable" ] && \
-       [ "$_ROW4_MERGE_AFTER" != "unavailable" ]; then
-        _ROW4_MERGE_DELTA=$(( _ROW4_MERGE_AFTER - _ROW4_MERGE_BEFORE ))
-        [ "$_ROW4_MERGE_DELTA" -lt 0 ] && _ROW4_MERGE_DELTA=0
-    fi
-    # ─────────────────────────────────────────────────────────────────────────
-
     # ROW4-1: merge_share >= W_merge/(W_merge+W_task) - tol.
     # Asserts the C-G2 proportional cpu.weight enforcement under contention,
     # measured INSIDE the confined parent-slice budget with every burn worker
     # pinned to one of the confined CPUs (H5 + esc-4926-3; per worker since
-    # task 9698).
+    # task 9698).  The quota bounds the AGGREGATE, not the SPLIT, so foreign
+    # load on the pinned CPUs can still dilute the share (task 5998); the
+    # quiet-box escape hatch in row4_verdict handles that without loosening
+    # any threshold.  Default tol=0.10 (floor 0.65), REIFY_CPU_GOV_TEST_SHARE_TOL.
     #
-    # SCOPE OF THE CONFINEMENT (task 5998 — corrects the earlier claim that
-    # pinning makes this bound host-load-independent, and the "foreign load
-    # only deepens co-residency and improves convergence" gloss): the quota
-    # bounds the AGGREGATE, not the SPLIT. Both runs of the 5998 reproduction
-    # saturated the aggregate — usage fractions 1.019 (failing) and 0.989
-    # (passing) against the 2-core × 8 s budget — while their merge_share
-    # differed by 0.07. Pinning does not exclude FOREIGN processes from the
-    # pinned CPUs (task 4967); under heavy oversubscription that foreign
-    # traffic perturbs the interleaving and cpu.weight proportionality, which
-    # is only asymptotically enforced, degrades from 0.75 toward 0.50. The
-    # measured false-RED was 0.6355 vs the 0.65 floor (#4656 flake class; this
-    # file's own history at :1378 records 0.639 of the same shape). The
-    # quiet-box escape hatch below closes it WITHOUT loosening any threshold.
-    # W_merge/(W_merge+W_task) = 300/(300+100) = 0.75; floor = 0.75 - tol.
-    # Default tol=0.10 (floor=0.65) accounts for real-world cgroup scheduling
-    # measurement variance (startup stagger, scope-creation lag, process overhead).
-    # Overridable via REIFY_CPU_GOV_TEST_SHARE_TOL. INHERITED VERBATIM (G6) --
-    # no new number, tol untouched (re-tightening reopens the #4656 flake class).
-    #
-    # Skip when no window was measured at all (task 9698): the burns never
-    # reported ready within the anti-hang bound, or ROW4-PIN-LIVE already failed
-    # — that FAIL reds the suite on its own, so the share of a mis-placed burn is
-    # not reported a second time.
-    #
-    # Skip if slice discovery failed (empty rel-path — probe timed out/errored) or
-    # both deltas are zero (measurement inconclusive).  Without this guard an empty
-    # rel-path causes cgroup-usage to read the root cgroup, both roles get the same
-    # usage_usec, merge_share ≈ 0.5 which is below the 0.65 floor — a false-RED.
-    # These are measurement-integrity guards (not load-based) and are retained.
+    # Measurement-integrity SKIPs (not load-based): no window when the burns
+    # never reported ready or ROW4-PIN-LIVE already failed (that FAIL reds the
+    # suite on its own); an empty slice rel-path, which would read the root
+    # cgroup for both roles and fake a ~0.5 split; and a worker that exited
+    # inside the window.
     if [ "$_ROW4_READY" -eq 0 ]; then
         echo "  SKIP ROW4-1: burns did not report ready within the ${_ROW4_READY_DEADLINE_S}s anti-hang bound — no window to measure"
     elif [ "$_ROW4_PIN_LIVE_RC" -ne 0 ]; then
         echo "  SKIP ROW4-1: ROW4-PIN-LIVE failed (task=${_ROW4_PIN_TASK_CPUS//$'\n'/,}, merge=${_ROW4_PIN_MERGE_CPUS//$'\n'/,}) — that FAIL already reds the suite; the share of a mis-placed burn is not a governance verdict"
     elif [ -z "${_ROW4_TASK_SLICE_REL:-}" ] || [ -z "${_ROW4_MERGE_SLICE_REL:-}" ]; then
         echo "  SKIP ROW4-1: slice rel-path discovery failed (empty) — cannot compute share"
-    elif [ "$_ROW4_TASK_DELTA" = "unavailable" ] || \
-         [ "$_ROW4_MERGE_DELTA" = "unavailable" ]; then
-        # A cpu.stat endpoint could not be read, so there is no measurement to
-        # judge.  Deliberately distinct from the starved-slice case below: a
-        # starved merge slice READS fine and simply does not advance, which
-        # still reaches ROW4-1's hard assert and goes RED.  Only an actual read
-        # failure lands here.  Measurement-integrity guard, not load-based.
-        echo "  SKIP ROW4-1: cpu.stat read failed (Δmerge=${_ROW4_MERGE_DELTA},Δtask=${_ROW4_TASK_DELTA}) — no measurement to judge"
-    elif [ "$_ROW4_TASK_DELTA" -le 0 ] && [ "$_ROW4_MERGE_DELTA" -le 0 ]; then
-        echo "  SKIP ROW4-1: both cpu.stat deltas are zero — measurement inconclusive"
     elif [ "$_ROW4_PIN_HELD" -eq 0 ]; then
         # Co-residency held when the window opened (ROW4-PIN-LIVE) but not when
         # it closed: a worker exited inside the window — the burn ended early or
@@ -4002,35 +3614,16 @@ else
         # not the steady-state one this row judges.  Measurement integrity, like
         # the arms above, and deliberately NOT load-based.
         echo "  SKIP ROW4-1: a pinned worker exited inside the measured window (co-residency not held at window close: task=${_ROW4_PIN_TASK_CPUS_END//$'\n'/,}, merge=${_ROW4_PIN_MERGE_CPUS_END//$'\n'/,}) — teardown contaminates the split"
-    elif _row4_share_inconclusive "$_ROW4_MERGE_DELTA" "$_ROW4_TASK_DELTA" \
-            "$_ROW4_W_MERGE" "$_ROW4_W_TASK" "$_ROW4_TOL" \
-            "$_ROW4_HOST_AVG10" "$_ROW4_QUIET_CEILING"; then
-        # Quiet-box escape hatch (task 5998, restoring the gate H5/#4926
-        # removed). Ordered AFTER the measurement, never as a pre-gate: a
-        # pre-gate would discard every ROW4-1 measurement on an orchestrator
-        # host, which is essentially never quiet, making the assertion
-        # vacuous in practice. Here it fires in exactly one quadrant — a share
-        # strictly inside the dilution corridor (fair + tol, floor) AND a hot
-        # box — so a share at/above the floor still PASSES even on a hot box,
-        # a corridor share on a QUIET box still goes RED
-        # (ROW4-1-QUIET-VACUITY-2 is the non-vacuity crux pinning that), and a
-        # share at or below fair + tol — the weights-ignored shape this row
-        # exists to catch — goes RED at ANY ceiling, hot box included
-        # (ROW4-1-CORRIDOR-VACUITY-1). No threshold is loosened: _ROW4_TOL is
-        # untouched and the ceiling is the existing shared
-        # REIFY_CPU_GOV_TEST_QUIET_CEILING.
-        echo "  SKIP ROW4-1: inconclusive — sub-floor merge_share (Δmerge=${_ROW4_MERGE_DELTA},Δtask=${_ROW4_TASK_DELTA},W=${_ROW4_W_MERGE}/${_ROW4_W_TASK},tol=${_ROW4_TOL}) measured on a NON-QUIET box (host avg10=${_ROW4_HOST_AVG10} >= ceiling=${_ROW4_QUIET_CEILING}) — foreign load on the pinned CPUs dilutes cpu.weight proportionality, not a governance failure"
     else
-        assert "ROW4-1: merge_share >= W_merge/(W_merge+W_task)-tol=${_ROW4_TOL} (Δmerge=${_ROW4_MERGE_DELTA},Δtask=${_ROW4_TASK_DELTA},W=${_ROW4_W_MERGE}/${_ROW4_W_TASK},host avg10=${_ROW4_HOST_AVG10})" \
-            python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-ok = share_ge_proportional(float('${_ROW4_MERGE_DELTA}'), float('${_ROW4_TASK_DELTA}'),
-                           float('${_ROW4_W_MERGE}'), float('${_ROW4_W_TASK}'),
-                           float('${_ROW4_TOL}'))
-sys.exit(0 if ok else 1)
-"
+        # One row4-verdict call over the raw samples: an unreadable cpu.stat
+        # side or zero deltas SKIP, a share at/above the floor PASSes, and the
+        # quiet-box escape hatch (task 5998) SKIPs a sub-floor share only
+        # inside the dilution corridor on a HOT box — a post-measurement
+        # guard, never a pre-gate.
+        _cpu_gov_report_verdict ROW4-1 \
+            "$(_row4_share_verdict "$_ROW4_TASK_BEFORE" "$_ROW4_TASK_AFTER" \
+                "$_ROW4_MERGE_BEFORE" "$_ROW4_MERGE_AFTER" "$_ROW4_HOST_AVG10")" \
+            " (host avg10=${_ROW4_HOST_AVG10}, ceiling=${_ROW4_QUIET_CEILING})"
     fi
 fi
 

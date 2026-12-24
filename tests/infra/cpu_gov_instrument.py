@@ -31,6 +31,7 @@ window exists at all, then reports the verdict line.
   row2_1_verdict(...)  ROW2-1, the task slice's avg10 under the mix
   row2_2_verdict(...)  ROW2-2, the mix sources' completion count
   row3_verdict(...)    ROW3-1, slowdown of a governed probe under the mix
+  row4_verdict(...)    ROW4-1, the merge slice's weighted CPU share
 
 CLI subcommands (used by the bash harness; unit-tested by
 tests/infra/test_cpu_gov_instrument.py):
@@ -39,7 +40,7 @@ tests/infra/test_cpu_gov_instrument.py):
   psi-some-total [proc_path]    print some-line total int or "unavailable"
   cgroup-usage <path>           print usage_usec integer from cpu.stat
   cgroup-usage-stamped <path>   print "usage_usec monotonic_usec" (stamp taken at the read)
-  row1-verdict, row2-1-verdict, row2-2-verdict, row3-verdict --opt=value ...
+  row1-verdict, row2-1-verdict, row2-2-verdict, row3-verdict, row4-verdict --opt=value ...
                                 print that row's verdict line "<OUTCOME> <reason> <detail>"
 """
 
@@ -441,6 +442,11 @@ class Reason(enum.Enum):
     INACTIVE = "inactive"
     SATURATED = "saturated"
     BELOW_SATURATION = "below-saturation"
+    READ_FAILED = "read-failed"
+    ZERO_DELTAS = "zero-deltas"
+    SHARE_PROPORTIONAL = "share-proportional"
+    DILUTION_CORRIDOR = "dilution-corridor"
+    SHARE_BELOW_FLOOR = "share-below-floor"
 
 
 @dataclass(frozen=True)
@@ -752,6 +758,87 @@ def row2_2_verdict(done: str, active: int, avg10: str) -> Verdict:
     return Verdict(Outcome.FAIL, Reason.NOT_PROGRESSED, f"{measured}: short with no foreign-load reading (avg10={avg10})")
 
 
+def usage_delta(before: int | None, after: int | None) -> int | None:
+    """after - before, clamped at 0 on a counter wrap; None if either read failed."""
+    if before is None or after is None:
+        return None
+    return max(0, after - before)
+
+
+def dilution_corridor(
+    merge_delta: float,
+    task_delta: float,
+    w_merge: float,
+    w_task: float,
+    tol: float,
+) -> bool:
+    """True iff merge_share lies strictly inside the open dilution corridor
+    (fair share + tol, proportional floor - tol).
+
+    Both ends call share_ge_proportional, never a restated ratio, so neither
+    bound can drift from ROW4-1's own floor:
+    - upper end: at or above the floor the row PASSES, whatever the box;
+    - lower end: share_ge_proportional on the SWAPPED pair with both weights
+      w_task (the weights-ignored split) — a share at or below fair share +
+      tol is a governance break (weights ignored, or a starved merge slice),
+      never dilution. Swapping rather than negating makes the bound strict.
+    An empty measurement (no usage at all) is outside the corridor.
+    """
+    if merge_delta + task_delta <= 0:
+        return False
+    if share_ge_proportional(merge_delta, task_delta, w_merge, w_task, tol):
+        return False
+    return not share_ge_proportional(task_delta, merge_delta, w_task, w_task, tol)
+
+
+def row4_verdict(
+    task_before: str,
+    task_after: str,
+    merge_before: str,
+    merge_after: str,
+    w_merge: float,
+    w_task: float,
+    tol: float,
+    hot: bool,
+) -> Verdict:
+    """ROW4-1: merge_share >= w_merge/(w_merge+w_task) - tol (share_ge_proportional).
+
+    SKIP read-failed when either cpu.stat side is unreadable — distinct from a
+    starved merge slice, which reads fine, does not advance, and FAILs. SKIP
+    zero-deltas when nothing ran. Then PASS at or above the floor; a sub-floor
+    share SKIPs only when the box was HOT (hot, decided by the caller's
+    quiet_box_met) AND the share is inside dilution_corridor; otherwise FAIL.
+    The hatch is a post-measurement guard: a pre-gate would discard every
+    measurement on a host that is essentially never quiet.
+    """
+    task = usage_delta(parse_count(task_before), parse_count(task_after))
+    merge = usage_delta(parse_count(merge_before), parse_count(merge_after))
+    shown = (
+        f"Δmerge={'unavailable' if merge is None else merge},"
+        f"Δtask={'unavailable' if task is None else task},"
+        f"W={_fmt(w_merge)}/{_fmt(w_task)},tol={_fmt(tol)}"
+    )
+    if task is None or merge is None:
+        return Verdict(Outcome.SKIP, Reason.READ_FAILED, f"cpu.stat read failed ({shown}) — no measurement to judge")
+    if task <= 0 and merge <= 0:
+        return Verdict(Outcome.SKIP, Reason.ZERO_DELTAS, f"both cpu.stat deltas are zero ({shown}) — measurement inconclusive")
+    share = merge / (merge + task)
+    measured = f"merge_share={share:.4f} ({shown}, hot={'yes' if hot else 'no'})"
+    if share_ge_proportional(merge, task, w_merge, w_task, tol):
+        return Verdict(
+            Outcome.PASS, Reason.SHARE_PROPORTIONAL, f"{measured}: >= W_merge/(W_merge+W_task)-tol"
+        )
+    if hot and dilution_corridor(merge, task, w_merge, w_task, tol):
+        return Verdict(
+            Outcome.SKIP,
+            Reason.DILUTION_CORRIDOR,
+            f"{measured}: sub-floor share inside the dilution corridor on a NON-QUIET box — "
+            "foreign load on the pinned CPUs dilutes cpu.weight proportionality, not a "
+            "governance failure",
+        )
+    return Verdict(Outcome.FAIL, Reason.SHARE_BELOW_FLOOR, f"{measured}: < W_merge/(W_merge+W_task)-tol")
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # CLI dispatch
 # ──────────────────────────────────────────────────────────────────────────────
@@ -824,10 +911,26 @@ def _verdict_parser() -> argparse.ArgumentParser:
     row2_2.add_argument("--active", required=True, type=int)
     row2_2.add_argument("--avg10", required=True)
     row2_2.set_defaults(decide=lambda a: row2_2_verdict(a.done, a.active, a.avg10))
+
+    row4 = verbs.add_parser("row4-verdict", help="ROW4-1's verdict line", allow_abbrev=False)
+    row4.add_argument("--task-before", required=True)
+    row4.add_argument("--task-after", required=True)
+    row4.add_argument("--merge-before", required=True)
+    row4.add_argument("--merge-after", required=True)
+    row4.add_argument("--w-merge", required=True, type=float)
+    row4.add_argument("--w-task", required=True, type=float)
+    row4.add_argument("--tol", required=True, type=float)
+    row4.add_argument("--hot", required=True, choices=("0", "1"))
+    row4.set_defaults(
+        decide=lambda a: row4_verdict(
+            a.task_before, a.task_after, a.merge_before, a.merge_after,
+            a.w_merge, a.w_task, a.tol, a.hot == "1",
+        )
+    )
     return parser
 
 
-_VERDICT_VERBS = ("row1-verdict", "row2-1-verdict", "row2-2-verdict", "row3-verdict")
+_VERDICT_VERBS = ("row1-verdict", "row2-1-verdict", "row2-2-verdict", "row3-verdict", "row4-verdict")
 
 
 def _verdict_main(argv: list[str]) -> int:
@@ -847,7 +950,8 @@ def _usage() -> None:
         "  psi-some-total [proc_path] print some-line total int or 'unavailable'\n"
         "  cgroup-usage <path>        print usage_usec from cpu.stat (cgroup rel or abs)\n"
         "  cgroup-usage-stamped <path> print 'usage_usec monotonic_usec' (stamp taken at the read)\n"
-        "  row1-verdict / row2-1-verdict / row2-2-verdict / row3-verdict --opt=value ...\n"
+        "  row1-verdict / row2-1-verdict / row2-2-verdict / row3-verdict / row4-verdict\n"
+        "      --opt=value ...\n"
         "                             print that row's verdict line\n",
         file=sys.stderr,
     )
