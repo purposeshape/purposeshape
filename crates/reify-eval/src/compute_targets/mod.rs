@@ -55,6 +55,9 @@ pub(crate) mod node_patch;
 /// resolution to FE nodes on the mesh a static or modal solve runs on.
 pub(crate) mod point_support;
 pub mod shell_solve;
+/// Task 8252 (coordinate-target-fea ζ): the one rule for the synthetic box
+/// grid the static and modal solves mesh (C8), and its DOF ceiling.
+pub(crate) mod synthetic_grid;
 /// Task 7260 (shift-invert γ): the two diagnostics a shift-honouring eigensolve
 /// emits, shared by `solver::buckling` and `modal_analysis`.
 pub(crate) mod shift_diagnostics;
