@@ -18,17 +18,23 @@
 #   - a leaf that extracts a construct adds its row at the post-extraction
 #     count and names the row in its done-criteria.
 # Measure: python3 tests/infra/adoption_ratchet.py
+# The three run_all rows below glob tests/infra/run_all*.sh (δ #8689): the
+# runner and the libs it sources (run_all_output_lib.sh,
+# run_all_flaky_ledger_lib.sh, run_all_content_skip_lib.sh), so a construct
+# moved into one of them still counts. The glob also reaches the test-side
+# libs run_all_test_preamble_lib.sh and run_all_ambient_isolation_lib.sh,
+# which carry no hit for any of the three.
 # inline-discovery-loop: discovery's one home is classification_discovered_set,
-# so no run_all.sh code line spells a test_* glob -- a for loop, compgen -G,
-# find -name or ls alike.
-inline-discovery-loop | test_["']?[*] | tests/infra/run_all.sh | 0 | α #8678
+# so no code line in the runner or its libs spells a test_* glob -- a for
+# loop, compgen -G, find -name or ls alike.
+inline-discovery-loop | test_["']?[*] | tests/infra/run_all*.sh | 0 | α #8678
 # member-spawn-site: every run_all member spawn goes through _ra_spawn_member,
 # the one line carrying the member budget, git-env scrub, env isolation and FD
-# hygiene.
-member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all.sh | 1 | β #8681
+# hygiene; no other line in the runner or its libs spawns a member.
+member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all*.sh | 1 | β #8681
 # result-fail-recorder: a member FAIL verdict is printed only by
-# _ra_record_result.
-result-fail-recorder | RESULT: FAIL | tests/infra/run_all.sh | 1 | β #8681
+# _ra_record_result, wherever in the runner or its libs that lives.
+result-fail-recorder | RESULT: FAIL | tests/infra/run_all*.sh | 1 | β #8681
 # theta-embedded-normal-closure: the one closure is reify_path_attribution.py's.
 theta-embedded-normal-closure | def normal_closure[(] | scripts/*.sh | 0 | θ #8662
 # theta-crate-path-case-arm-{affected,occt}: path attribution lives in

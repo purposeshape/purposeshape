@@ -5,7 +5,7 @@
 #
 # This wrapper is the member run_all.sh discovers (it globs `test_*.sh`
 # only). The .py runs un-asserted so the engine's HARNESS_LAYOUT lines reach
-# stdout at column 0, where run_all.sh::_ra_collect_fail_detail lifts them;
+# stdout at column 0, where run_all_output_lib.sh::_ra_collect_fail_detail lifts them;
 # its exit code is asserted after.
 #
 # Verifies that:
