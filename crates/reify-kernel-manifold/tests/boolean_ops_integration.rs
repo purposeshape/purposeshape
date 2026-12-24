@@ -42,6 +42,12 @@ compile_error!(
 );
 
 use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mesh};
+
+// Only its BoundingBox decoder is used here; `index_list` serves
+// queries.rs and the conformance crate's adjacency parity test.
+#[path = "support/query_wire.rs"]
+#[allow(dead_code)]
+mod query_wire;
 use reify_ir::{
     GeometryError, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, MeshIngest, Value,
 };
@@ -168,23 +174,12 @@ fn cube_at(kernel: &mut ManifoldKernel, offset: [f32; 3]) -> GeometryHandleId {
 }
 
 /// `[xmin, ymin, zmin, xmax, ymax, zmax]` of a whole-mesh handle, decoded
-/// from the `{"xmin":_,…,"zmax":_}` BoundingBox reply.
+/// from the BoundingBox reply by the crate's shared wire decoder.
 fn bbox_of(kernel: &ManifoldKernel, id: GeometryHandleId) -> [f64; 6] {
-    let json = match kernel.query(&GeometryQuery::BoundingBox(id)) {
-        Ok(Value::String(s)) => s,
+    match kernel.query(&GeometryQuery::BoundingBox(id)) {
+        Ok(Value::String(json)) => query_wire::parse_bbox(&json),
         other => panic!("BoundingBox must answer a JSON string, got {other:?}"),
-    };
-    let mut out = [f64::NAN; 6];
-    for field in json.trim().trim_matches(|c| c == '{' || c == '}').split(',') {
-        let (key, val) = field.split_once(':').expect("bbox field is key:value");
-        let idx = ["xmin", "ymin", "zmin", "xmax", "ymax", "zmax"]
-            .iter()
-            .position(|k| *k == key.trim().trim_matches('"'))
-            .unwrap_or_else(|| panic!("unexpected bbox key {key:?} in {json:?}"));
-        out[idx] = val.trim().parse().expect("bbox value is numeric");
     }
-    assert!(out.iter().all(|c| !c.is_nan()), "bbox {json:?} is missing a key");
-    out
 }
 
 fn surface_area_of(kernel: &ManifoldKernel, id: GeometryHandleId) -> f64 {
