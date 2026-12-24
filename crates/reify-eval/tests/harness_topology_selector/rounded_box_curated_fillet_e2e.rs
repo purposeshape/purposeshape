@@ -18,7 +18,7 @@
 //! same-domain fragments, so `edges_at_height` — whose predicate is bbox-only
 //! (reify-eval `topology_selectors.rs`) — selects the phantom seam edges too.
 //!
-//! Measured on OCCT 7.8:
+//! Measured on OCCT 7.8 (the GREEN values re-validated on 7.9.3 by #8269):
 //!   * RED   — on THIS fixture (the translated body) `BRepFilletAPI_MakeFillet`
 //!     fails outright over the 40-edge selection: the build reports
 //!     `geometry operation failed: OCCT make_fillet_edges_with_history` and
@@ -70,7 +70,8 @@ structure def Deck : Physical {
 }
 "#;
 
-/// Volume of the rim-filleted body, in mm³ (architect probe, OCCT 7.8).
+/// Volume of the rim-filleted body, in mm³ (architect probe, OCCT 7.8;
+/// re-validated unchanged on 7.9.3 by #8269).
 /// Bit-identical with and without unification — see the module header.
 const FILLETED_VOLUME_MM3: f64 = 118218.498221;
 /// PETG density declared by `SOURCE`, in kg/m³.

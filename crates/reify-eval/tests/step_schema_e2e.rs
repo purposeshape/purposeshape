@@ -11,7 +11,7 @@
 //! compiled without a linked OCCT.
 //!
 //! Schema identifiers are the actual OCCT EXPRESS names (verified against the
-//! linked OCCT, 7.8.1): AP203 → `CONFIG_CONTROL_DESIGN`, AP214 (the DSL default)
+//! linked OCCT, 7.8.1, and re-validated on 7.9.3 by #8269): AP203 → `CONFIG_CONTROL_DESIGN`, AP214 (the DSL default)
 //! → `AUTOMOTIVE_DESIGN`. OCCT never writes the literal token "AP203", so the
 //! EXPRESS schema name is the user-observable signal.
 

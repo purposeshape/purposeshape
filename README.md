@@ -136,7 +136,7 @@ cargo build --release
 
 The first build is slow: 5–15 minutes for `cargo build --release` on a cold cache, plus apt installs. Once warm, incremental rebuilds are fast.
 
-`setup-dev.sh` is idempotent — re-run it any time. It installs rustup, clippy, sccache, tree-sitter-cli, OCCT 7.8 (via the FreeCAD PPA), libslvs, the Tauri webview deps, the GUI's npm packages, and a conda-forge env at `/opt/reify-deps` carrying gmsh 4.15.2 + openvdb 13.0.0 (via micromamba — installed automatically if no conda-family installer is on PATH). It also builds the manifold C++ libs once (~5–10 min cold) into `/opt/reify-deps/manifold/lib` (see `scripts/build-manifold-deps.sh`), which `.cargo/config.toml` links as prebuilt static libs instead of recompiling manifold per build. At the end it runs a smoke test against `examples/m5_geometry.ri`.
+`setup-dev.sh` is idempotent — re-run it any time. It installs rustup, clippy, sccache, tree-sitter-cli, libslvs, the Tauri webview deps, the GUI's npm packages, and a conda-forge env at `/opt/reify-deps` carrying gmsh 4.15.2 + openvdb 13.0.0 + OCCT 7.9.3 (via micromamba — installed automatically if no conda-family installer is on PATH). It also builds the manifold C++ libs once (~5–10 min cold) into `/opt/reify-deps/manifold/lib` (see `scripts/build-manifold-deps.sh`), which `.cargo/config.toml` links as prebuilt static libs instead of recompiling manifold per build. At the end it runs a smoke test against `examples/m5_geometry.ri`.
 
 From a checkout, the binary is `./target/release/reify`:
 

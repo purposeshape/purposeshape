@@ -398,11 +398,12 @@ fn reify_binary_has_direct_needed_libtbb_and_pin_first_in_runpath() {
     );
 }
 
-/// (e) EAGER BINDING (task 7439). Parallel OCCT booleans are the first code
-/// path that calls OCCT 7.8's TBB entry points, and lazy binding would defer a
-/// missing symbol to the first parallel boolean. `LD_BIND_NOW=1` makes the
-/// loader resolve every libTKernel->libtbb reference against the single pinned
-/// libtbb.so.12 before `main` runs.
+/// (e) EAGER BINDING (task 7439). Lazy binding would defer a missing TBB symbol
+/// to its first call. `LD_BIND_NOW=1` makes the loader resolve every libtbb
+/// reference against the single pinned libtbb.so.12 before `main` runs. Written
+/// for system OCCT 7.8's libTKernel->libtbb edge; since #8269 the deps OCCT
+/// toolkits NEED no libtbb (measured: 0 of 51), and in reify's closure only
+/// libopenvdb does, so this now guards that edge and the pin's own.
 #[test]
 fn reify_binary_binds_every_symbol_eagerly_against_pinned_tbb() {
     let exe = &reify_exe();

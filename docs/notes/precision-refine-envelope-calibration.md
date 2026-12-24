@@ -7,6 +7,14 @@ tessellation and measurement, and chooses `REFINE_ATTEMPT_CAP`.
 Extends — does not re-derive — §2, §2.1, §2.2 and §4.2 of
 `docs/prds/v0_6/precision-nominal-representation-guarantee.md`.
 
+> **OCCT version, dated 2026-12-21.** The kernel moved from system OCCT 7.8.1 to
+> the deps tree's OCCT 7.9.3 in #8269 (`docs/notes/occt-dual-load.md`). The tables
+> below are 7.8.1 measurements and were not re-measured. What #8269 re-validated
+> on 7.9.3: the constants downstream of this note that its suites pin
+> (`OCCT_SOURCE_FINE` in `crates/reify-eval/tests/representation_within_assertion.rs`
+> and the reify-eval/reify-cli precision tests that use it) pass unchanged.
+> Re-measuring the loft envelope and `REFINE_ATTEMPT_CAP` is milestone #8280.
+
 Every number below is either **measured** (a run whose output is quoted) or **derived**
 (arithmetic on measured numbers). The distinction is marked at each use and never
 blurred.
