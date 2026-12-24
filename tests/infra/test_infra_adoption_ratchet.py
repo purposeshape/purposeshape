@@ -744,6 +744,39 @@ class RealManifest(TempRoot):
                 self.assertIsNotNone(result.violation)
 
 
+# κ #8707: the cpu-load-governance ROW verdict predicates moved into
+# tests/infra/cpu_gov_instrument.py; bash keeps only the orchestration probes.
+BASH_ROW_PREDICATE_ROW = "bash-row-predicate"
+BASH_ROW_PREDICATE_MOVED_ROW = "bash-row-predicate-moved"
+GOVERNANCE_FILES_GLOB = "tests/infra/test_cpu_load_governance*.sh"
+
+
+class GovernanceRowPredicates(TempRoot):
+
+    real_row = RealManifest.real_row
+
+    def test_residual_row_sits_at_the_live_count(self):
+        row = self.real_row(BASH_ROW_PREDICATE_ROW)
+        self.assertEqual(row.path_glob, GOVERNANCE_FILES_GLOB)
+        (result,) = ar.evaluate((row,), REPO_ROOT)
+        self.assertEqual(row.ceiling, result.count, result.hits)
+        self.assertIsNone(result.violation, result.violation)
+
+    def test_moved_row_holds_every_infra_script_at_zero(self):
+        row = self.real_row(BASH_ROW_PREDICATE_MOVED_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_moved_row_catches_a_deleted_predicate_re_added_in_a_sibling_lib(self):
+        row = self.real_row(BASH_ROW_PREDICATE_MOVED_ROW)
+        self.write("tests/infra/some_lib.sh", "_row3_within_bound() {\n    :\n}\n")
+        self.write("tests/infra/other_lib.sh", "_row4_share_inconclusive() {\n    :\n}\n")
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.count, 2, result.hits)
+        self.assertIsNotNone(result.violation)
+        self.assertIn(BASH_ROW_PREDICATE_MOVED_ROW, result.violation)
+
+
 class LiveTree(unittest.TestCase):
 
     def test_no_row_exceeds_its_ceiling(self):
