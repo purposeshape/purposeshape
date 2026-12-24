@@ -297,7 +297,10 @@ fn describe(e: TensegrityLoadError) -> String {
              once slack cables were dropped"
                 .to_string()
         }
-        TensegrityLoadError::CgCapExhausted(cap) => format!("inner linear solve: {cap}"),
+        TensegrityLoadError::CgCapExhausted(cap) => format!(
+            "inner linear solve: {cap} (often an ill-conditioned or near-mechanism \
+             tangent system once slack cables were dropped)"
+        ),
         TensegrityLoadError::ActiveSetDidNotConverge { iterations } => format!(
             "tension-only active set did not reach a fixed point within {iterations} \
              passes (the PRD §11 Q5 cap) — drop-only monotonicity should converge in \
@@ -380,6 +383,10 @@ mod tests {
         assert!(
             !msg.contains("singular"),
             "a cap is not a singular system: {msg:?}"
+        );
+        assert!(
+            msg.contains("near-mechanism") && msg.contains("dropped"),
+            "must keep the modelling hint about dropped slack members: {msg:?}"
         );
     }
 

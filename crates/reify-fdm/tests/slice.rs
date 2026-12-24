@@ -323,16 +323,19 @@ fn run_slicer_completed_reads_output_gcode() {
 
 /// `run_slicer` reads the G-code from the `output` path its caller passes, not
 /// from a path re-parsed out of `args`: the stub ignores its arguments and
-/// writes to a path baked into its own text, and the args spell the output
-/// flag `--output` (no `-o` anywhere), yet the run completes with the fixture.
+/// writes to a path baked into its own text, while the args name a different,
+/// never-written decoy path after `--output` (no `-o` anywhere), yet the run
+/// completes with the fixture. An implementation that derived the path from
+/// any flag in `args` would read the absent decoy and fail.
 #[cfg(unix)]
 #[test]
 fn run_slicer_reads_the_given_output_path_whatever_the_args_spell() {
     let dir = tempfile::tempdir().expect("tempdir");
     let out = dir.path().join("out.gcode");
+    let decoy = dir.path().join("decoy.gcode");
     let body = format!("cp \"{}\" \"{}\"", fixture_path().display(), out.display());
     let stub = write_stub_script(dir.path(), "fixed-output-slicer.sh", &body);
-    let args = vec!["--output".to_string(), out.display().to_string()];
+    let args = vec!["--output".to_string(), decoy.display().to_string()];
 
     let outcome = run_slicer(&stub, &args, &out, &|| false, Duration::from_millis(200));
     match outcome {
@@ -341,6 +344,7 @@ fn run_slicer_reads_the_given_output_path_whatever_the_args_spell() {
         }
         other => panic!("expected Completed, got {other:?}"),
     }
+    assert!(!decoy.exists(), "the stub must never write the decoy path");
 }
 
 /// A non-zero exit is captured as `Failed` (here `sh -c 'exit 7'`).

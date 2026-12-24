@@ -413,7 +413,10 @@ fn describe(e: MembraneLoadError) -> String {
              once slack cables / patches were dropped"
                 .to_string()
         }
-        MembraneLoadError::CgCapExhausted(cap) => format!("inner linear solve: {cap}"),
+        MembraneLoadError::CgCapExhausted(cap) => format!(
+            "inner linear solve: {cap} (often an ill-conditioned or near-mechanism \
+             tangent system once slack cables / patches were dropped)"
+        ),
         MembraneLoadError::ActiveSetDidNotConverge { iterations } => format!(
             "tension-only active set did not reach a fixed point within {iterations} \
              passes (the PRD §11 Q5 cap) — drop-only monotonicity should converge in at \
@@ -472,6 +475,10 @@ mod tests {
         assert!(
             !msg.contains("singular"),
             "a cap is not a singular system: {msg:?}"
+        );
+        assert!(
+            msg.contains("near-mechanism") && msg.contains("dropped"),
+            "must keep the modelling hint about dropped slack members: {msg:?}"
         );
     }
 

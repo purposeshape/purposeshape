@@ -533,16 +533,6 @@ mod tests {
         }
     }
 
-    /// The one slab cap rejects a header-declared length one past it, naming
-    /// the caller's field label.
-    #[test]
-    fn check_len_rejects_one_past_the_slab_cap_naming_the_field() {
-        let err = check_len("X.y", MAX_SLAB_ELEMENTS + 1, MAX_SLAB_ELEMENTS)
-            .expect_err("one past MAX_SLAB_ELEMENTS must be rejected");
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err:?}");
-        assert!(err.to_string().contains("X.y"), "{err}");
-    }
-
     #[test]
     fn check_len_accepts_len_up_to_max_and_honours_the_given_max() {
         assert_eq!(

@@ -169,6 +169,40 @@ pub enum ElasticityFailure {
     },
 }
 
+/// The one rendering of a morph failure, so a consumer formats `{failure}`
+/// rather than choosing per variant. `SolverNotConverged` delegates to
+/// [`CgCapExhausted`]'s `Display`, which states the counts and the residual.
+impl std::fmt::Display for ElasticityFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ElasticityFailure::InvalidNodeIndex(idx) => write!(
+                f,
+                "prescribed displacement names node {idx}, which is out of range for the \
+                 source mesh's vertices"
+            ),
+            ElasticityFailure::UnsupportedElementOrder(order) => write!(
+                f,
+                "the elasticity morph supports only P1 meshes; the source mesh is {order:?}"
+            ),
+            ElasticityFailure::SolverNotConverged(cap) => write!(f, "{cap}"),
+            ElasticityFailure::InvalidTetIndex(idx) => write!(
+                f,
+                "a tet of the source mesh names node {idx}, which is out of range for the \
+                 source mesh's vertices"
+            ),
+            ElasticityFailure::NoElementsForPrescribedDisplacements => write!(
+                f,
+                "the source mesh has no tets, so its prescribed displacements have nowhere \
+                 to apply"
+            ),
+            ElasticityFailure::MalformedTetIndices { len } => write!(
+                f,
+                "the source mesh's tet index list has length {len}, which is not a multiple of 4"
+            ),
+        }
+    }
+}
+
 // ── elasticity_morph / elasticity_morph_with_cg_opts ─────────────────────────
 
 /// Linear-elasticity mesh morph with explicit CG solver options.
@@ -1032,6 +1066,57 @@ mod tests {
                     assert_eq!(*len, 12);
                 }
             }
+        }
+    }
+
+    /// `SolverNotConverged`'s `Display` is exactly the cap verdict's, so the
+    /// counts and residual reach every consumer that formats `{failure}`.
+    #[test]
+    fn solver_not_converged_displays_as_the_cap_verdict() {
+        let cap = CgCapExhausted {
+            iterations: 1000,
+            max_iter: 1000,
+            relative_residual: 2.5e-4,
+            tolerance: 1e-8,
+        };
+        let rendered = ElasticityFailure::SolverNotConverged(cap).to_string();
+        assert_eq!(rendered, cap.to_string());
+        assert!(
+            rendered.contains("1000/1000") && rendered.contains("2.500e-4"),
+            "the cap's counts and residual must survive the rendering: {rendered}"
+        );
+    }
+
+    /// Every other variant renders its payload in prose, not as `Debug`.
+    #[test]
+    fn non_cap_failures_display_their_payload() {
+        let cases = [
+            (ElasticityFailure::InvalidNodeIndex(5), "node 5"),
+            (
+                ElasticityFailure::UnsupportedElementOrder(ElementOrderTag::P2),
+                "P2",
+            ),
+            (ElasticityFailure::InvalidTetIndex(7), "node 7"),
+            (
+                ElasticityFailure::NoElementsForPrescribedDisplacements,
+                "no tets",
+            ),
+            (
+                ElasticityFailure::MalformedTetIndices { len: 13 },
+                "length 13",
+            ),
+        ];
+        for (failure, needle) in cases {
+            let rendered = failure.to_string();
+            assert!(
+                rendered.contains(needle),
+                "{failure:?} must render {needle:?}, got {rendered:?}"
+            );
+            assert_ne!(
+                rendered,
+                format!("{failure:?}"),
+                "Display must not be Debug"
+            );
         }
     }
 

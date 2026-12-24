@@ -217,15 +217,8 @@ pub fn compose_morph(
             laplacian_smooth(source_mesh, &prescribed, options.laplacian_iterations)
                 .map_err(|e| SolverErrorPayload::new(format!("laplacian morph failed: {e:?}")))
         } else {
-            elasticity_morph(source_mesh, &prescribed, options).map_err(|e| {
-                SolverErrorPayload::new(match e {
-                    // The cap verdict renders its own counts and residual.
-                    ElasticityFailure::SolverNotConverged(cap) => {
-                        format!("elasticity morph failed: {cap}")
-                    }
-                    other => format!("elasticity morph failed: {other:?}"),
-                })
-            })
+            elasticity_morph(source_mesh, &prescribed, options)
+                .map_err(|e| SolverErrorPayload::new(format!("elasticity morph failed: {e}")))
         }
     });
     let mut morphed = match std::panic::catch_unwind(solve) {
