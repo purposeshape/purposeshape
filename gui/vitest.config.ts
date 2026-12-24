@@ -9,18 +9,7 @@ import {
 } from './vitest-project-partition';
 import { verifyLanePool } from './vitest-verify-lane';
 
-// FM2 mitigation (esc-4853-42 / task 4856): under verify-lane cargo
-// contention the Node main process is starved for 60+ s, causing vitest's
-// internal snapshotSaved worker→main birpc RPC to time out (birpc
-// DEFAULT_TIMEOUT is hardcoded at 60 s; no config knob in vitest 3.x).
-// Reducing concurrent fork workers from the default (nCPU-1 ≈ 31) to a
-// small cap relieves the main process so it can respond within 60 s.
-// Gated on DF_VERIFY_ROLE (task|merge), which verify.sh EXPORTS (the export is
-// load-bearing — task 7630) and the orchestrator injects; local `npm test`
-// leaves it unset and so retains full parallelism.
-// teardownTimeout is also raised from the default 10 000 ms: under severe
-// starvation, graceful worker shutdown takes longer than 10 s, and a
-// force-kill during teardown compounds the RPC-timeout failures.
+// Fork cap and teardownTimeout under verify (FM2, task 4856): see vitest-verify-lane.ts.
 const verifyLane = verifyLanePool(process.env.DF_VERIFY_ROLE);
 
 // Test files that may share a reused fork worker's module graph; every other
@@ -74,9 +63,7 @@ export default defineConfig({
       './vitest-test-counts-reporter.ts',
       './vitest-confirm-failed-reporter.ts',
     ],
-    // Raised from the default 10 000 ms so workers have time to complete
-    // their teardown (including the snapshotSaved RPC) under verify-lane
-    // starvation before the pool force-terminates them (esc-4853-42 / task 4856).
+    // Raised under verify: see vitest-verify-lane.ts.
     teardownTimeout: verifyLane.teardownTimeout,
     environment: 'jsdom',
     globals: true,
@@ -112,12 +99,8 @@ export default defineConfig({
     },
     // Fork workers are reused across test files (isolate: false); whether a
     // file also gets a fresh module graph is decided per project below (task
-    // 7642, see docs/notes/gui-vitest-shared-workers.md). The verify lane also
-    // caps concurrent workers at 4 to relieve main-process starvation (FM2,
-    // esc-4853-42 / task 4856): uncapped, nCPU-1 workers can all call
-    // snapshotSaved while cross-worktree cargo builds starve the host past
-    // the 60 s birpc timeout. Local dev (DF_VERIFY_ROLE unset) keeps full
-    // parallelism.
+    // 7642, see docs/notes/gui-vitest-shared-workers.md). The worker cap under
+    // verify comes from vitest-verify-lane.ts.
     poolOptions: {
       forks: { isolate: false, ...verifyLane.forks },
     },
