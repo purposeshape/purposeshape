@@ -4956,6 +4956,7 @@ name = "reify-shell-extract"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "bytemuck",
  "reify-core",
  "reify-ir",
  "rustc-hash",

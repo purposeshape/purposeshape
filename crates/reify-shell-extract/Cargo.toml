@@ -24,5 +24,10 @@ reify-ir.workspace = true
 # `reify_core::persistent_cache::{write_slab, read_slab}`.
 bincode.workspace = true
 zstd.workspace = true
+# No code in this crate uses bytemuck any more: the slab casts moved to
+# reify-core's generic slab codec. The entry stays only so that this manifest
+# agrees with Cargo.lock, which this change could not edit (another task held
+# it). Dropping the line and its Cargo.lock edge is a follow-up.
+bytemuck.workspace = true
 serde = { workspace = true, features = ["derive"] }
 rustc-hash = "2"
