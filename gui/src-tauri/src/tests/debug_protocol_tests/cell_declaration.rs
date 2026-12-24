@@ -206,3 +206,26 @@ async fn a_default_the_write_refuses_reads_a_null_literal() {
         "a refused write must leave the disk byte-identical"
     );
 }
+
+/// A compiled session whose entry source is missing (a broken invariant:
+/// `commit_state` installs the compiled module, the source map and the parse
+/// together) refuses the read, as the write-back refuses the write. It never
+/// folds into a null `default_literal`, which would claim "no rewritable
+/// default" about a default it never looked at.
+#[tokio::test]
+async fn a_compiled_session_without_its_entry_source_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, _canonical) = cell_declaration_engine(dir.path());
+    engine.lock().unwrap().break_source_map_for_test();
+
+    let err = read(&engine, "Part.width")
+        .await
+        .expect_err("a session with no entry source must refuse, not read null");
+    assert!(err.contains("no parsed entry source"), "got: {err}");
+
+    // The write refuses it too.
+    let last_state: std::sync::Mutex<Option<crate::types::GuiState>> = std::sync::Mutex::new(None);
+    reify_set_parameter_on_engine_and_refresh_baseline(&engine, &last_state, "Part.width", "30mm")
+        .await
+        .expect_err("the write-back must refuse a session with no entry source");
+}

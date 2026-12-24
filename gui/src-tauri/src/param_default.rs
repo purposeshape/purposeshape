@@ -49,10 +49,8 @@ pub fn param_default_expr<'a>(parsed: &'a ParsedModule, cell: &ValueCellId) -> O
 /// The source text of [`param_default_expr`]'s expression: exactly the range a
 /// write-back splices, never the `param … =` prefix or a trailing comment.
 ///
-/// A default [`admit_rewritable_literal`] refuses also reads `None`: one that
-/// is not a literal (a formula, a name, a call, `auto`) or a literal in a unit
-/// the write-back cannot re-emit. So a `Some` is exactly the span the
-/// write-back's source half would splice.
+/// A default [`admit_rewritable_literal`] refuses also reads `None`, so a
+/// `Some` is exactly the span the write-back's source half would splice.
 ///
 /// `source` must be the text `parsed` was parsed from. Span offsets are bytes,
 /// and a span that does not fall on `source`'s char boundaries reads `None`

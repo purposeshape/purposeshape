@@ -483,12 +483,9 @@ pub struct CellDeclaration {
     /// `"Auto"`), or `None` when no compiled template has the cell.
     pub kind: Option<String>,
     /// The source text of the param's default expression in the in-memory
-    /// entry buffer. `None` when there is no single rewritable default in the
-    /// entry file, including a default that is not a literal (a formula, a
-    /// name, a call, `auto`) or a literal in a unit the write-back cannot
-    /// re-emit (a module-declared unit such as `200mil`). A `Some` is exactly
-    /// the literal `reify_set_parameter`'s source splice would rewrite; the
-    /// write also needs a compiled cell, which `kind` reports.
+    /// entry buffer, or `None` when the write-back has no literal to rewrite:
+    /// decided by `crate::param_default::param_default_literal`, listed once in
+    /// `docs/debug-mcp-contract.md` §0 `cell_declaration`.
     pub default_literal: Option<String>,
 }
 

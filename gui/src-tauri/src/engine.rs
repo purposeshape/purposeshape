@@ -2269,16 +2269,15 @@ impl EngineSession {
     /// A pure read: no evaluation, no disk access, nothing mutated. The literal
     /// is the IN-MEMORY entry buffer's, at the span
     /// [`Self::apply_param_to_source`] splices, so it equals the on-disk text
-    /// only while a save would be a no-op. A cell whose param is declared in an
-    /// imported module reads `default_literal: None` (its text never enters
-    /// `parsed_cache`), as does a let, an auto, a param without a default, a
-    /// multiply-declared one, a default that is not a literal (a formula, a
-    /// name, a call, `auto`) and a literal in a unit the write-back cannot
-    /// re-emit: [`crate::param_default::param_default_literal`] applies the
-    /// write-back's own admission rule.
+    /// only while a save would be a no-op. When it reads `None` is decided by
+    /// [`crate::param_default::param_default_literal`] and listed once, in
+    /// `docs/debug-mcp-contract.md` §0 `cell_declaration`.
     ///
     /// `Err` for a malformed or ambiguous cell id (the same `parse_cell_id`
-    /// refusal [`Self::preview_parameter`] gives) and when no module is loaded.
+    /// refusal [`Self::preview_parameter`] gives), when no module is loaded, and
+    /// when a loaded module has no parsed entry source (a broken invariant:
+    /// `commit_state` installs all three together). The last is refused, as the
+    /// write-back refuses it, rather than read as "no rewritable default".
     pub fn cell_declaration(&self, cell_id_str: &str) -> Result<CellDeclaration, String> {
         let cell = parse_cell_id(cell_id_str)?;
         if self.core.compiled().is_none() {
@@ -2288,14 +2287,15 @@ impl EngineSession {
             .resolve_known_cell(&cell, cell_id_str)
             .ok()
             .map(|vc| cell_kind_gui_str(vc.kind).to_string());
-        let default_literal = self
+        let (parsed, (_, source)) = self
             .parsed_cache
             .as_ref()
             .zip(self.resolve_source())
-            .and_then(|(parsed, (_, source))| {
-                crate::param_default::param_default_literal(parsed, source, &cell)
-            })
-            .map(str::to_owned);
+            .ok_or_else(|| {
+                format!("cannot describe '{cell_id_str}': this session has no parsed entry source")
+            })?;
+        let default_literal =
+            crate::param_default::param_default_literal(parsed, source, &cell).map(str::to_owned);
         Ok(CellDeclaration {
             cell_id: cell_id_str.to_string(),
             kind,

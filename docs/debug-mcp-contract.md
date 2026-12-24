@@ -189,8 +189,9 @@ present.
   write-back cannot re-emit (a module-declared unit such as `200mil`). A
   non-null value is exactly the literal `reify_set_parameter`'s source splice
   would rewrite; the write also needs a compiled cell, which `kind` reports.
-- A malformed cell id, or a session with nothing loaded, is a handler `Err`
-  (§2b).
+- A malformed cell id, a session with nothing loaded, or a loaded session
+  with no parsed entry source (a broken invariant, which the write-back
+  refuses too) is a handler `Err` (§2b), never a `null` literal.
 
 The literal equals the file on disk only while a save would be a no-op. That
 is how the rail-lengthening gate's B2 uses it: it reads each cell's
