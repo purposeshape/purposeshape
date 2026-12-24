@@ -117,3 +117,59 @@ fn build_perforated_plate_step_stays_on_occt() {
         "the STEP build must stay on OCCT; got {provenance:?}\nstdout: {stdout}"
     );
 }
+
+/// Two instances of the batch plate, the second posed 100 mm along +x. The
+/// plate body is the batch difference, so an STL build of this assembly must
+/// either write both instances or write nothing: a failing build must never
+/// leave a partial (one-plate) file at the `-o` path.
+const POSED_ASSEMBLY: &str = "module assy
+
+structure def Plate {
+    let plate = difference(box(40mm, 40mm, 4mm),
+        linear_pattern(translate(cylinder(2mm, 12mm), -10mm, 0mm, -6mm), dir(1, 0, 0), 3, 10mm))
+}
+
+structure def Assy {
+    sub a = Plate()
+    sub b = Plate() at transform3(orient_identity(), vec3(100mm, 0mm, 0mm))
+}
+";
+
+/// The artifact contract for an assembly of the batch plate: exit 0 with both
+/// instances in the file, or a non-zero exit with no file. It holds whichever
+/// kernel the build takes, so it stays green when the general route (#5220 /
+/// #6104) later lets this assembly build.
+#[test]
+fn a_posed_assembly_of_the_batch_plate_never_leaves_a_partial_stl() {
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let source_path = dir.path().join("assy.ri");
+    std::fs::write(&source_path, POSED_ASSEMBLY).expect("failed to write assy.ri");
+    let stl_path = dir.path().join("assy.stl");
+    let (status, stdout, stderr) = common::run_with_args(&[
+        "build",
+        source_path.to_str().expect("temp path is not valid UTF-8"),
+        "-o",
+        stl_path.to_str().expect("temp path is not valid UTF-8"),
+    ]);
+
+    if status.success() {
+        assert!(
+            stl_path.exists(),
+            "a successful build must write the STL\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        let stl = std::fs::read(&stl_path).expect("failed to read the written STL");
+        let aabb = binary_stl_aabb(&stl);
+        assert!(
+            aabb.min[0] <= -20.0 + 1e-3 && aabb.max[0] >= 120.0 - 1e-3,
+            "a successful build must hold both instances (x from -20 mm to 120 mm); got {aabb:?}"
+        );
+    } else {
+        assert!(
+            !stl_path.exists(),
+            "a failed build (exit {:?}) must leave no file at the -o path; it wrote {} bytes\n\
+             stdout: {stdout}\nstderr: {stderr}",
+            status.code(),
+            std::fs::metadata(&stl_path).map(|m| m.len()).unwrap_or(0)
+        );
+    }
+}

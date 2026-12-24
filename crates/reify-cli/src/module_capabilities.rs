@@ -1059,4 +1059,101 @@ mod batch_difference_gate_tests {
             "a constraint over volume(plate)"
         );
     }
+
+    /// `structure def Plate { let plate = <plate_expr> }`, the batch-holding
+    /// template the G6/G7 cases compose.
+    fn plate_template() -> String {
+        format!(
+            "structure def Plate {{\n    let plate = {}\n}}\n",
+            plate_expr()
+        )
+    }
+
+    /// An OCCT-only geometry template, unrelated to the plate.
+    const PEG: &str = "structure def Peg {\n    let peg = cylinder(3mm, 10mm)\n}\n";
+
+    /// A pose 100 mm along +x, so the instance needs a real placement.
+    const POSE: &str = "at transform3(orient_identity(), vec3(100mm, 0mm, 0mm))";
+
+    /// G6: export places each sub instance's body with ApplyTransform, and
+    /// compounds several of them, on the body's own kernel; Manifold supports
+    /// neither. Every instance of a batch-holding template is refused, the
+    /// lone identity sub included (by design: the gate cannot see poses).
+    #[test]
+    fn a_batch_template_instanced_as_a_sub_does_not_route() {
+        let cases = [
+            (
+                "a posed two-instance assembly",
+                format!("    sub a = Plate()\n    sub b = Plate() {POSE}\n"),
+            ),
+            (
+                "two identity subs",
+                "    sub a = Plate()\n    sub b = Plate()\n".to_string(),
+            ),
+            ("one posed sub", format!("    sub a = Plate() {POSE}\n")),
+            ("one identity sub", "    sub a = Plate()\n".to_string()),
+        ];
+        for (case, subs) in cases {
+            let module = compile(&format!(
+                "{}structure def Assy {{\n{subs}}}\n",
+                plate_template()
+            ));
+            assert_has_batch_difference(&module);
+            assert!(
+                !module_routes_batch_difference_to_manifold(&module),
+                "{case}"
+            );
+        }
+    }
+
+    /// G7: export compounds every root template's final body on one owning
+    /// kernel; Manifold cannot make a compound, and bodies of two kernels
+    /// cannot form one.
+    #[test]
+    fn a_second_geometry_bearing_template_does_not_route() {
+        let second_plate = format!(
+            "structure def OtherPlate {{\n    let plate = {}\n}}\n",
+            plate_expr()
+        );
+        let posed_peg_sub = format!(
+            "{PEG}structure def Plate {{\n    sub peg = Peg() {POSE}\n    let plate = {}\n}}\n",
+            plate_expr()
+        );
+        let cases = [
+            (
+                "an unrelated Peg root beside the plate",
+                format!("{}{PEG}", plate_template()),
+            ),
+            (
+                "two root templates, each with a batch plate",
+                format!("{}{second_plate}", plate_template()),
+            ),
+            ("the plate holding a posed Peg sub", posed_peg_sub),
+        ];
+        for (case, source) in cases {
+            let module = compile(&source);
+            assert_has_batch_difference(&module);
+            assert!(
+                !module_routes_batch_difference_to_manifold(&module),
+                "{case}"
+            );
+        }
+    }
+
+    /// A geometry-free sub (a parameter holder) adds no body to the export,
+    /// so G6/G7 must not refuse it.
+    #[test]
+    fn a_geometry_free_sub_still_routes() {
+        let module = compile(&format!(
+            "structure def Spec {{\n    param pitch : Length = 10mm\n}}\n\
+             structure def Plate {{\n    sub spec = Spec()\n    let plate = \
+             difference(box(40mm, 40mm, 4mm), linear_pattern({HOLE}, dir(1, 0, 0), 3, \
+             spec.pitch))\n}}\n"
+        ));
+        assert_has_batch_difference(&module);
+        assert!(
+            module_routes_batch_difference_to_manifold(&module),
+            "a geometry-free parameter sub read as the pattern spacing"
+        );
+    }
 }
