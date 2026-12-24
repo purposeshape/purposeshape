@@ -12,10 +12,12 @@
 //! its core is built, what the edited snapshot costs, and the expectation
 //! of each count); kinds.rs holds the toy kinds only the bench uses, which
 //! the bench's own core registers; branch.rs holds the branch and its
-//! picker that groups B and D both build on; each other module holds the
-//! designs of one group of the designs file.
+//! picker that groups B and D both build on; narrowed.rs holds the
+//! narrowed-demand designs of task #12070, built in narrowed_designs.rs
+//! beside S3 of group A, which the timing harness shares; each
+//! other module holds the designs of one group of the designs file.
 
-mod bench;
+pub(crate) mod bench;
 mod beside_a_wait;
 mod bookkeeping;
 mod branch;
@@ -23,4 +25,6 @@ mod branch_left;
 mod costly_waits;
 mod from_review;
 mod kinds;
+mod narrowed;
+pub(crate) mod narrowed_designs;
 mod nothing_costly;

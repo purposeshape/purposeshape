@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::content::Content;
 use crate::dependence::Dependence;
+use crate::entry::Entry;
 use crate::failure::Failure;
-use crate::index::{Entry, NodeKey};
+use crate::index::NodeKey;
 use crate::outcome::Outcome;
 use crate::waits::Waits;
 

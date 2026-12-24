@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use crate::content::Content;
 use crate::declaration::{Binding, Declaration};
+use crate::entry::Entry;
 use crate::failure::Failure;
-use crate::index::{Declared, Entry, Index};
+use crate::index::{Declared, Index};
 use crate::input::{Input, InputKey};
 use crate::kinds::Kinds;
 use crate::outcome::Outcome;

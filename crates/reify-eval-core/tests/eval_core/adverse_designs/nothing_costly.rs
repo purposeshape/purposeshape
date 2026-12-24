@@ -6,14 +6,16 @@
 //! Each row's form is a test of its own, named by the row's scratch label.
 //! Counted: index entries touched for S2, and no section starts; and, on
 //! the designs group E's row "Nothing waits, N paths demanded" names (S4,
-//! S7, S8, S9, WIDTH and WIDTH-xk), bookkeeping steps (`nothing_waits`).
+//! S7, S8, S9, WIDTH and WIDTH-xk), bookkeeping steps (`nothing_waits`);
+//! and on S3, bookkeeping steps that do not grow with the size.
 
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Path};
 
 use super::bench::{
-    self, Design, Expect, Figure, Growth, Kinds, NONE, Owner, Point, SIZES, at, chain, growth,
-    hundredth, inputs_each, int, r, r_each, r_inputs, sib, two_hundredth,
+    self, Design, Expect, Figure, Growth, Kinds, NONE, Owner, Point, SIZES, at, chain, g_and_parts,
+    g_edited, growth, h, hundredth, inputs_each, int, r, r_each, r_inputs, sib, two_hundredth,
 };
+use super::narrowed_designs::s3;
 use crate::toy;
 
 use Expect::{Meets, Pinned};
@@ -51,24 +53,6 @@ fn nothing_costly(
 fn nothing_waits(measured: &bench::Measured) {
     let linear = Meets(Figure::Linear);
     measured.expect("bookkeeping steps", bench::bookkeeping, linear);
-}
-
-/// g = 30, the divisors, and a_i = i for each of `n` parts.
-fn g_and_parts(n: u64) -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![toy::named("g", 30_i64)];
-    inputs.extend(bench::divisors());
-    inputs.extend(inputs_each("a", n, int));
-    inputs
-}
-
-/// The edit of every row unless it says otherwise.
-fn g_edited() -> Vec<(InputKey, Input)> {
-    vec![toy::named("g", 31_i64)]
-}
-
-/// The member h = g / 100.
-fn h() -> (String, Declaration) {
-    (String::from("h"), hundredth("g"))
 }
 
 /// The order a total reads its parts in.
@@ -128,42 +112,26 @@ fn s1f_a_fan_out_read_first_to_last() {
     nothing_costly(&SIZES, |at| s1(at.n, Order::FirstToLast), FLAT);
 }
 
-/// S3: p over h; N readers w_i over [p, a_i]; S1 demands every w_i, S2
-/// the first or the last of them.
-fn s3(n: u64, last: bool) -> Design {
-    let mut members = vec![h(), (String::from("p"), toy::cell_over([sib("h")]))];
-    for i in 0..n {
-        let reader = toy::cell_over([sib("p"), toy::input(&format!("a{i}"))]);
-        members.push((format!("w{i}"), reader));
-    }
-    let mut inputs = g_and_parts(n);
-    inputs.extend(r_inputs(members));
-    let kept = if last { n - 1 } else { 0 };
-    Design {
-        inputs,
-        first: vec![r_each("w", n)],
-        changed: g_edited(),
-        second: vec![r(&format!("w{kept}"))],
-    }
+/// S3 at N readers, S2 demanding the last of them where `last`, else the
+/// first: what S2 keeps of what S1 kept is the one reader, p and h, and
+/// neither the entries touched nor the bookkeeping steps grow with the N
+/// readers let go (task #12070: the first request collects what its
+/// demand keeps, where that is the smaller part).
+fn s3_narrowed(last: bool) {
+    let measured = nothing_costly(&SIZES, |at| s3(at.n, last), FLAT);
+    measured.expect("bookkeeping steps", bench::bookkeeping, FLAT);
 }
-
-/// S3's growth: one entry per reader let go when the demand shrinks.
-const S3: Expect = Pinned {
-    shown: Grows(growth("N", |at| at.n)),
-    owner: Owner::NarrowedDemand,
-    then: "N + 2 plain, after γ and after ε; flipped by task #12070",
-};
 
 /// S3, S2 demanding the last reader, at N readers.
 #[test]
 fn s3_narrowed_demand_keeps_the_last_reader() {
-    nothing_costly(&SIZES, |at| s3(at.n, true), S3);
+    s3_narrowed(true);
 }
 
 /// S3, S2 demanding the first reader, at N readers.
 #[test]
 fn s3_narrowed_demand_keeps_the_first_reader() {
-    nothing_costly(&SIZES, |at| s3(at.n, false), S3);
+    s3_narrowed(false);
 }
 
 /// The forms of S4.

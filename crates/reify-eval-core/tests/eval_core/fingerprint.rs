@@ -13,6 +13,7 @@ use reify_eval_core::{
     Substitution, Turn,
 };
 
+use crate::narrowing_host;
 use crate::sequences::seen::Seen;
 use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
 use crate::trim_kinds;
@@ -1494,4 +1495,29 @@ fn a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint() {
         host.core.end(request);
         host.run();
     }
+}
+
+/// Two hosts in one state but for the result a narrower first request
+/// remembered on their source, which still holds for it (task #12070):
+/// each made one sibling of its source and let it go, one demanding A,
+/// which raced and was remembered, the other A and B, which covered the
+/// source's roots and remembered nothing. Their fingerprints differ, and
+/// the next first request for A costs them otherwise.
+#[test]
+fn a_remembered_result_that_still_holds_for_its_source_is_part_of_the_state() {
+    let (a, b) = (narrowing_host::r("A"), narrowing_host::r("B"));
+    let mut remembering = narrowing_host::Host::new(10);
+    let mut covering = narrowing_host::Host::new(10);
+    remembering.sibling(std::slice::from_ref(&a));
+    covering.sibling(&[a.clone(), b]);
+    remembering.core.run();
+    covering.core.run();
+    let fingerprints = [&remembering, &covering].map(|host| host.core.state_fingerprint());
+    assert!(fingerprints.iter().all(Option::is_some), "{fingerprints:?}");
+    assert_ne!(fingerprints[0], fingerprints[1]);
+    let next = [&mut remembering, &mut covering].map(|host| host.sibling(std::slice::from_ref(&a)));
+    assert_ne!(
+        next[0], next[1],
+        "the next first request for A costs them otherwise"
+    );
 }
