@@ -8,13 +8,16 @@
 
 use std::collections::BTreeSet;
 
+use reify_compute_contract::PointTargetKind;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
 use super::node_patch::{OffBody, PointTarget, check_on_body, distance2, patch_nodes};
 
 /// The stdlib structure a [`PointTarget`] is decoded from, as its
-/// diagnostics name it.
-pub(crate) const POINT_SUPPORT: &str = "PointSupport";
+/// diagnostics name it. Derived from the contract's
+/// [`PointTargetKind::stdlib_name`], so the name has one home for the decoder,
+/// the diagnostics and the structured payload a front end reads.
+pub(crate) const POINT_SUPPORT: &str = PointTargetKind::Support.stdlib_name();
 
 /// The three translational DOFs of every node in the union of the targets'
 /// patches, sorted and duplicate-free (Dirichlet elimination requires both).

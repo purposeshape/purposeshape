@@ -55,9 +55,12 @@ pub type ComputeFn = fn(
 /// `docs/prds/v0_6/analysis-stratum.md` D5; the channel contract (variant →
 /// outcome mapping, GUI IPC mirror) by `docs/prds/v0_4/fea-result-model.md`
 /// §4.6.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `PartialEq` only, not `Eq`: [`FeaDetail`] carries an `f64` centroid.
+#[derive(Debug, Clone, PartialEq)]
 pub enum StructuredComputeDetail {
-    /// An FEA overlay (rigid-body modes, problem elements, an unresolved selector).
+    /// An FEA overlay (rigid-body modes, problem elements, an unresolved
+    /// selector, a resolved coordinate target).
     Fea(FeaDetail),
 }
 

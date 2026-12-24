@@ -627,10 +627,11 @@ export type DofDirectionInfo =
   | 'RotationZ';
 
 /**
- * FEA diagnostic entry describing a failure or warning produced during a solve.
+ * FEA diagnostic entry describing a failure, a warning or an Info-level
+ * resolution produced during a solve.
  *
  * Mirrors the Rust `FeaDiagnosticInfo` enum in `gui/src-tauri/src/types.rs`
- * (serde tag `"kind"`). Three variants:
+ * (serde tag `"kind"`). Four variants:
  *
  * - `Unconstrained` — rigid-body null-space modes that prevent a unique solution.
  *   Populated on `Completed-with-WARNING` results (the headline FEA diagnostic).
@@ -638,6 +639,11 @@ export type DofDirectionInfo =
  *   stiffness matrix. Populated on `Failed` results.
  * - `UnresolvedSelector` — a selector path that did not match any mesh entity.
  *   List-only this batch; no ghost geometry rendered (DATA-DEFERRED, P2/#4092).
+ * - `PointTargetResolved` — where one coordinate target resolved on the solved
+ *   mesh (coordinate-target-fea ζ #8252). `target_kind` is the stdlib name
+ *   (`'PointSupport'`), `index` its 0-based support-list position,
+ *   `node_count` the patch size and `centroid` the patch mean in SI metres.
+ *   Populated on `Completed` modal results.
  *
  * `ids` in `ProblemElements` are bare `number` (volume-tet indices); no per-face
  * provenance survives to the surface mesh (design decision: coarse outline only).
@@ -645,7 +651,14 @@ export type DofDirectionInfo =
 export type FeaDiagnosticInfo =
   | { kind: 'Unconstrained'; rigid_body_modes: DofDirectionInfo[] }
   | { kind: 'ProblemElements'; ids: number[] }
-  | { kind: 'UnresolvedSelector'; selector_path: string };
+  | { kind: 'UnresolvedSelector'; selector_path: string }
+  | {
+      kind: 'PointTargetResolved';
+      target_kind: string;
+      index: number;
+      node_count: number;
+      centroid: [number, number, number];
+    };
 
 /**
  * A-posteriori convergence status of the most recent FEA solve (task 3001).

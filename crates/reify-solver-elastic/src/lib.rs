@@ -510,7 +510,7 @@ pub mod boundary;
 pub mod diagnostics;
 pub use diagnostics::{
     CgCapExhausted, DegenerateTet, DofDirection, ElementId, FeaDiagnosticDetail, FeaFailure,
-    MIN_TET_SHAPE_QUALITY, cg_cap_failure, find_degenerate_tet, tet_shape_quality,
+    MIN_TET_SHAPE_QUALITY, PointTargetKind, cg_cap_failure, find_degenerate_tet, tet_shape_quality,
     thin_body_advisory,
 };
 pub mod buckling_kernel;

@@ -24,6 +24,16 @@ use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_solver_elastic::{DofDirection, FeaDiagnosticDetail, FeaFailure};
 
+/// The contract's coordinate-target kind, carried by
+/// [`FeaDetail::PointTargetResolved`].
+///
+/// Re-exported at this module path because a front end that depends only on
+/// reify-eval must name it to build that payload (the GUI's IPC mirror tests),
+/// and the crate-root re-export list in lib.rs is on the old-evaluation-core
+/// hold (#10510). Production consumers never need the name: they read
+/// [`PointTargetKind::stdlib_name`] off the value.
+pub use reify_compute_contract::PointTargetKind;
+
 /// Map a `FeaFailure` to a `reify_core::Diagnostic`.
 ///
 /// - `message` is taken verbatim from `failure.message()`.
@@ -69,6 +79,14 @@ pub fn fea_structured_detail(failure: &FeaFailure) -> Option<FeaDetail> {
     failure.structured_detail().and_then(fea_detail_from_solver)
 }
 
+/// Map a solver-side structured detail that no [`FeaFailure`] carries (the
+/// Info-level `PointTargetResolved` a modal solve emits) onto the contract
+/// payload, under the same narrowing policy as [`fea_structured_detail`]:
+/// `None` when a count does not fit the contract's u32.
+pub(crate) fn fea_detail_of(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
+    fea_detail_from_solver(detail)
+}
+
 fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
     match detail {
         FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => Some(FeaDetail::Unconstrained {
@@ -94,6 +112,36 @@ fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
         FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
             Some(FeaDetail::UnresolvedSelector { selector_path })
         }
+        FeaDiagnosticDetail::PointTargetResolved {
+            kind,
+            index,
+            node_count,
+            centroid,
+        } => match (u32::try_from(index), u32::try_from(node_count)) {
+            (Ok(index), Ok(node_count)) => Some(FeaDetail::PointTargetResolved {
+                kind: point_target_kind_from_solver(kind),
+                index,
+                node_count,
+                centroid,
+            }),
+            _ => {
+                tracing::warn!(
+                    index,
+                    node_count,
+                    "FEA point-target index or node count does not fit in u32; \
+                     dropping the overlay"
+                );
+                None
+            }
+        },
+    }
+}
+
+fn point_target_kind_from_solver(kind: reify_solver_elastic::PointTargetKind) -> PointTargetKind {
+    match kind {
+        reify_solver_elastic::PointTargetKind::Support => PointTargetKind::Support,
+        reify_solver_elastic::PointTargetKind::Force => PointTargetKind::Force,
+        reify_solver_elastic::PointTargetKind::Mass => PointTargetKind::Mass,
     }
 }
 

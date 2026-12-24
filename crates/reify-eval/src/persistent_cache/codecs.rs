@@ -837,12 +837,14 @@ mod tests {
         .expect("a well-formed block must decode");
         assert_eq!(
             valid.structured_detail,
-            vec![StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
-                kind: PointTargetKind::Mass,
-                index: 0,
-                node_count: 1,
-                centroid: [0.1, 0.148, 0.006],
-            })]
+            vec![StructuredComputeDetail::Fea(
+                FeaDetail::PointTargetResolved {
+                    kind: PointTargetKind::Mass,
+                    index: 0,
+                    node_count: 1,
+                    centroid: [0.1, 0.148, 0.006],
+                }
+            )]
         );
 
         let err = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
@@ -874,12 +876,14 @@ mod tests {
         .expect("a well-formed block must decode");
         assert_eq!(
             valid.structured_detail,
-            vec![StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
-                kind: PointTargetKind::Support,
-                index: u32::MAX,
-                node_count: u32::MAX,
-                centroid: [0.1, 0.148, 0.006],
-            })]
+            vec![StructuredComputeDetail::Fea(
+                FeaDetail::PointTargetResolved {
+                    kind: PointTargetKind::Support,
+                    index: u32::MAX,
+                    node_count: u32::MAX,
+                    centroid: [0.1, 0.148, 0.006],
+                }
+            )]
         );
 
         for (index, node_count) in [(beyond, 1), (0, beyond)] {
