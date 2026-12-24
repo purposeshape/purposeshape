@@ -29,12 +29,17 @@ pub struct ServeEnded {
 }
 
 impl ServeEnded {
-    /// Mark the slot not live, unless it already holds a later server's port.
+    /// Mark the slot not live. The slot still holds this server's port: the
+    /// slot binds a new server only while not live, and only this report,
+    /// which consumes itself, takes this server's port out.
     pub fn report(self) {
         let mut live_port = self.live_port.lock().unwrap_or_else(|e| e.into_inner());
-        if *live_port == Some(self.port) {
-            *live_port = None;
-        }
+        debug_assert_eq!(
+            *live_port,
+            Some(self.port),
+            "a debug server reported its end while the slot did not hold its port"
+        );
+        *live_port = None;
     }
 }
 
