@@ -161,10 +161,6 @@ fn run_sealed(argv: &[&str]) -> Ran {
     run_with(argv, &Forbidden, &Forbidden, &Forbidden)
 }
 
-fn task(value: serde_json::Value) -> TaskMetadata {
-    serde_json::from_value(value).expect("fixture is a TaskMetadata")
-}
-
 fn assert_no_findings_json(ran: &Ran) {
     assert!(
         !findings::stderr_has_parseable_findings_array(&ran.stderr),
