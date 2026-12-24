@@ -5823,6 +5823,154 @@ mod tests {
         );
     }
 
+    // ── task 8252 (coordinate-target-fea ζ): the C8 grid on the static path ──
+
+    /// The synthetic solve meshes the C8 grid: a point support resolves y at
+    /// the x spacing, (24, 12, 6) on a 40 × 20 × 10 mm box, while the same
+    /// box with no coordinate kind keeps its legacy (24, 1, 6) (BT10).
+    #[test]
+    fn the_synthetic_solve_meshes_the_coordinate_grid_only_with_a_point_support() {
+        use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+        use reify_solver_elastic::ElementOrder;
+        let [l, w, h] = [0.04, 0.02, 0.01];
+        let solve = |point_supports: Vec<PointTarget>| {
+            let bcs = CantileverBcs {
+                point_supports,
+                ..CantileverBcs::default()
+            };
+            let (fea, _) = solve_cantilever_fea(
+                &MaterialModel::Isotropic(IsotropicElastic {
+                    youngs_modulus: 200e9,
+                    poisson_ratio: 0.3,
+                }),
+                l,
+                w,
+                h,
+                None,
+                [0.0, 0.0, -1000.0],
+                None,
+                &[],
+                [0.0; 3],
+                true,
+                None,
+                None,
+                &bcs,
+                None,
+                declared_cg_solver_options(),
+            )
+            .expect("the synthetic box passes the degenerate-tet gate");
+            (fea.nx, fea.ny, fea.nz)
+        };
+
+        let with_point = solve(vec![point_target([0.02, 0.01, 0.005], 0.0)]);
+        assert_eq!(with_point, (24, 12, 6));
+        assert_eq!(
+            with_point,
+            synthetic_grid(
+                [l, w, h],
+                true,
+                ElementOrder::P1,
+                SyntheticSolve::ElasticStatic
+            )
+            .counts
+        );
+        assert_eq!(solve(Vec::new()), (24, 1, 6), "BT10: no point keeps ny = 1");
+    }
+
+    /// A 1 m square, 10 mm plate whose only support is a point 5 m above it:
+    /// the coordinate grid caps (`FeaSyntheticGridCapped` Warning) and the
+    /// point is off that capped mesh (`FeaPointOffBody` Error), so the solve
+    /// fails before it runs, carrying both.
+    #[test]
+    fn an_off_body_point_on_a_capped_grid_fails_carrying_the_cap_warning() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let value_inputs = [
+            shell9_make_isotropic_material(205e9, 0.29),
+            shell9_make_len(1.0),
+            shell9_make_len(1.0),
+            shell9_make_len(0.01),
+            shell9_make_point_loads(1000.0),
+            Value::List(vec![point_support([0.5, 0.5, 5.0], 0.0)]),
+            elastic_options_with(&[]),
+        ];
+
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("an off-body point support fails the solve, got {outcome:?}");
+        };
+        let coded = |code: DiagnosticCode| {
+            diagnostics
+                .iter()
+                .filter(|d| d.code == Some(code))
+                .map(|d| d.severity)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            coded(DiagnosticCode::FeaSyntheticGridCapped),
+            vec![reify_core::Severity::Warning],
+            "{diagnostics:#?}"
+        );
+        assert_eq!(
+            coded(DiagnosticCode::FeaPointOffBody),
+            vec![reify_core::Severity::Error],
+            "{diagnostics:#?}"
+        );
+    }
+
+    /// BT10: a dims solve with no point support meshes its legacy grid and
+    /// never warns of a cap, even on a body whose coordinate grid would cap.
+    #[test]
+    fn a_dims_solve_without_a_point_support_never_warns_of_a_grid_cap() {
+        use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+        use reify_solver_elastic::ElementOrder;
+        let [l, w, h] = [1.0, 2.1, 0.2];
+        assert!(
+            synthetic_grid(
+                [l, w, h],
+                true,
+                ElementOrder::P1,
+                SyntheticSolve::ElasticStatic
+            )
+            .capped_from
+            .is_some(),
+            "premise: this body's coordinate grid caps"
+        );
+        let value_inputs = [
+            shell9_make_isotropic_material(205e9, 0.29),
+            shell9_make_len(l),
+            shell9_make_len(w),
+            shell9_make_len(h),
+            shell9_make_point_loads(1000.0),
+            shell9_make_supports(),
+            shell9_make_options("Off"),
+        ];
+
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Completed { diagnostics, .. } = &outcome else {
+            panic!("a clamped, loaded box completes, got {outcome:?}");
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.code != Some(DiagnosticCode::FeaSyntheticGridCapped)),
+            "{diagnostics:#?}"
+        );
+    }
+
     #[test]
     fn default_bcs_keep_the_legacy_root_dirichlet_set() {
         let mesh = point_beam_mesh();
