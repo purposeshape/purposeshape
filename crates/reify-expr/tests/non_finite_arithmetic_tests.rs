@@ -1,7 +1,9 @@
 //! Pins the value-layer rule "an arithmetic operator whose result is not
 //! finite gives `Undef`": an overflow to ±Inf, or a NaN such as `Inf - Inf`,
 //! never reaches a cell as a float. `^` has kept this rule since task 4106;
-//! these rows pin it for `+`, `-`, `*` and unary minus.
+//! these rows pin it for `+`, `-`, `*`, `/`, `%` and unary minus. The one
+//! arm that keeps a non-finite result, Complex / Complex, is pinned beside
+//! the `/` rows so the exception is visible next to the rule.
 //!
 //! Every row drives only the public `reify_expr::eval_expr` seam with literal
 //! operands. Non-finite rows and stays-finite boundary rows live in separate
@@ -63,6 +65,13 @@ fn length(si_value: f64) -> Value {
     Value::Scalar {
         si_value,
         dimension: DimensionVector::LENGTH,
+    }
+}
+
+fn seconds(si_value: f64) -> Value {
+    Value::Scalar {
+        si_value,
+        dimension: DimensionVector::TIME,
     }
 }
 
@@ -192,6 +201,58 @@ fn mul_with_a_finite_result_is_unchanged() {
             translation(4.0, 5.0, 6.0)
         ),
         translation(5.0, 7.0, 9.0)
+    );
+}
+
+// ── Division ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn div_with_a_non_finite_result_is_undef() {
+    assert_undef(BinOp::Div, Value::Real(1e308), Value::Real(1e-10));
+    assert_undef(BinOp::Div, Value::Real(INF), Value::Real(INF));
+    // 1 / the least subnormal overflows.
+    assert_undef(BinOp::Div, Value::Int(1), Value::Real(5e-324));
+    assert_undef(BinOp::Div, Value::Real(1e308), length(1e-10));
+    assert_undef(BinOp::Div, length(1e308), Value::Real(1e-10));
+    assert_undef(BinOp::Div, length(1e308), seconds(1e-10));
+    assert_undef(BinOp::Div, complex(1e308, 0.0), Value::Real(1e-10));
+    assert_undef(BinOp::Div, complex(1e308, 0.0), length(1e-10));
+    assert_undef(BinOp::Div, vector(1e308, 0.0, 0.0), Value::Real(1e-10));
+}
+
+/// Finite quotients are unchanged, and Complex / Complex is the one arm
+/// whose overflow is kept as an Inf-bearing Complex, as
+/// `complex_eval_tests.rs`'s `complex_div_complex_overflow_propagates_infinity`
+/// pins.
+#[test]
+fn div_with_a_finite_result_is_unchanged_and_complex_by_complex_keeps_inf() {
+    assert_eq!(
+        eval_binop(BinOp::Div, Value::Real(6.0), Value::Real(3.0)),
+        Value::Real(2.0)
+    );
+    assert_eq!(
+        eval_binop(BinOp::Div, length(6.0), Value::Real(3.0)),
+        length(2.0)
+    );
+    let kept = eval_binop(BinOp::Div, complex(MAX, 0.0), complex(0.5, 0.0));
+    assert!(
+        matches!(&kept, Value::Complex { re, im, .. } if re.is_infinite() && *im == 0.0),
+        "Complex / Complex keeps its overflow as an Inf-bearing Complex, got {kept:?}"
+    );
+}
+
+// ── Remainder ────────────────────────────────────────────────────────────────
+
+#[test]
+fn mod_with_a_non_finite_result_is_undef() {
+    assert_undef(BinOp::Mod, Value::Real(INF), Value::Real(1.0));
+}
+
+#[test]
+fn mod_with_a_finite_result_is_unchanged() {
+    assert_eq!(
+        eval_binop(BinOp::Mod, Value::Real(7.0), Value::Real(2.0)),
+        Value::Real(1.0)
     );
 }
 
