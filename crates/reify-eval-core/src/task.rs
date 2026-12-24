@@ -320,9 +320,18 @@ impl Task {
     /// Records in its chain that its body asked for a section on the
     /// resource of type `resource`, which states `engine`
     /// (`Chain::section`): the key the request was made at, where lookups
-    /// follow the step; none once its run has read through a view.
+    /// follow the step; none once its run has read through a view, when
+    /// the engine is noted in its recording instead, so that it enters the
+    /// frame of the record its run is filed with (proposed contract 6).
     pub fn ran_section(&mut self, resource: TypeId, engine: &OutsideEngine) -> Option<Key> {
-        self.chain.section(resource, engine)
+        let at = self.chain.section(resource, engine);
+        if at.is_none() {
+            self.recording.ran_section(EngineUse {
+                resource,
+                engine: engine.clone(),
+            });
+        }
+        at
     }
 
     pub fn begin_section(&mut self, serial: u64) {

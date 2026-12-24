@@ -460,7 +460,9 @@ impl<N: Ord + Copy> Recording<N> {
             return;
         }
         self.recipes.extend(recipe);
-        self.engines.extend(engines.iter().cloned());
+        for used in engines {
+            self.ran_section(used.clone());
+        }
         if about_paths || pending.unpinned || self.declared_by_independent_runs.contains(&node) {
             self.unfileable = true;
         }
@@ -510,6 +512,17 @@ impl<N: Ord + Copy> Recording<N> {
         engines: &[EngineUse],
     ) {
         self.answered(node, depended, depth, false, recipe, engines);
+    }
+
+    /// Notes that a section, of a node that depended or of the opener
+    /// itself after its first read through a view, ran on a resource that
+    /// states `used`'s engine: the record applies only where the core's
+    /// resource of that type states it too (proposed contract 6). The
+    /// opener's own such section is past the key its record is filed at,
+    /// so no lookup follows it, and the frame is the one place its engine
+    /// enters.
+    pub fn ran_section(&mut self, used: EngineUse) {
+        self.engines.insert(used);
     }
 
     /// Notes that a view of the run supposes `substitution`.
