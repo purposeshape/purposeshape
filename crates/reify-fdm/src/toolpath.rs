@@ -1292,6 +1292,71 @@ G1 X40 Y30 E1.2
         );
     }
 
+    /// Two beads split by a travel, with a temperature command before each:
+    /// `M104 S{first}` before bead 0 and `{second_line}` before bead 1.
+    fn two_beads_with_temp_lines(first: &str, second_line: &str) -> String {
+        format!(
+            "\
+M83
+M104 S{first}
+G1 Z0.2 F7200
+G1 X10 Y10 F9000
+;TYPE:External perimeter
+;WIDTH:0.45
+;HEIGHT:0.2
+G1 X20 Y10 E1.2
+G1 X30 Y30 F9000
+{second_line}
+G1 X40 Y30 E1.2
+"
+        )
+    }
+
+    /// A malformed temperature target is a located parse error, not a value
+    /// the parser silently drops (which would leave later beads at the
+    /// previous `nominal_temp`). The error carries the toolpath source line.
+    #[test]
+    fn malformed_temperature_target_is_gcode_error_with_source_line() {
+        let src = two_beads_with_temp_lines("200", "M104 Sabc");
+        let err = parse_prusaslicer_gcode(&src).unwrap_err();
+        assert_eq!(
+            err,
+            ToolpathParseError::Gcode(reify_gcode::ParseError {
+                line: 10,
+                kind: reify_gcode::error::ParseErrorKind::InvalidParameter {
+                    letter: 'S',
+                    value: "abc".to_string(),
+                },
+            })
+        );
+    }
+
+    /// `M104` and the waiting form `M109` both set the nominal temperature of
+    /// the beads that follow them.
+    #[test]
+    fn m104_then_m109_each_set_the_following_beads_temperature() {
+        let tp = parse_prusaslicer_gcode(&two_beads_with_temp_lines("200", "M109 S215"))
+            .expect("snippet must parse");
+        assert_eq!(tp.beads.len(), 2, "the travel splits two beads");
+        assert_eq!(tp.beads[0].nominal_temp, Some(200.0), "bead 0 follows M104 S200");
+        assert_eq!(tp.beads[1].nominal_temp, Some(215.0), "bead 1 follows M109 S215");
+    }
+
+    /// A bare `M104` (no `S` target) leaves the nominal temperature where the
+    /// last target set it.
+    #[test]
+    fn bare_m104_leaves_the_nominal_temperature_unchanged() {
+        let tp = parse_prusaslicer_gcode(&two_beads_with_temp_lines("200", "M104"))
+            .expect("snippet must parse");
+        assert_eq!(tp.beads.len(), 2, "the travel splits two beads");
+        assert_eq!(tp.beads[0].nominal_temp, Some(200.0), "bead 0 follows M104 S200");
+        assert_eq!(
+            tp.beads[1].nominal_temp,
+            Some(200.0),
+            "a bare M104 sets no target, so bead 1 keeps 200"
+        );
+    }
+
     // ── step-5: bead segmentation ────────────────────────────────────────────
 
     fn roles(tp: &Toolpath) -> Vec<BeadRole> {
@@ -2495,7 +2560,7 @@ G1 Xabc
             other => panic!("expected Gcode error, got {other:?}"),
         }
         assert!(
-            err.to_string().contains("g-code move parse error"),
+            err.to_string().contains("g-code parse error"),
             "Display surfaces the g-code failure, got {err}"
         );
     }
