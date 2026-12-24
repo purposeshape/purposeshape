@@ -2,6 +2,7 @@
 
 // The cube rotation under which every semi-infinite straight edge of a boolean's
 // operands points along non-negative axes, so OCCT bounds it correctly: OCCT 7.8.1's
+// (measured; boolean_safe_frame_integration re-validated on 7.9.3 by #8269)
 // BndLib::Add(gp_Lin) bounds a semi-infinite line as if its curve direction had no
 // negative component, so for a direction that has one the boolean prunes real
 // interferences (#9654; tests/harness_occt_measurement/boolean_safe_frame_integration.rs).

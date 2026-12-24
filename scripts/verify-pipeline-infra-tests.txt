@@ -775,8 +775,9 @@ scripts/verify-pipeline-paths.txt    tests/infra/test_verify_pipeline_guard.sh
 #   - scripts/native_deps_table.py          (the stdlib reader the guard evals)
 #   - crates/reify-build-utils/src/lib.rs   (decodes the same table for the
 #     build's has_<dep> verdict)
-#   - scripts/setup-dev.sh                  (its dpkg OCCT expectation must be
-#     a member of OCCT_ACCEPTED_SONAMES)
+#   - environment.yml, environment.linux-64.lock (task 8269: section 7 pins
+#     their occt version to OCCT_ACCEPTED_SONAMES and to PROCESS_OCCT in
+#     scripts/occt_closure.py; setup-dev.sh installs the lock)
 # check-manifold-deps.sh needs no scripts/verify-pipeline-paths.txt row: it is
 # an emitted gate script, so the guard's planner clause already derives it as
 # load-bearing from verify.py --print-gates. These rows are the cheap per-task fail-fast
@@ -787,7 +788,8 @@ scripts/check-manifold-deps.sh          tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/src/lib.rs     tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_occt_deps_preflight.sh
 scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
-scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
+environment.yml                         tests/infra/test_occt_deps_preflight.sh
+environment.linux-64.lock               tests/infra/test_occt_deps_preflight.sh
 # Task 7440: the OCCT closure arm of check-manifold-deps.sh and its walker.
 # scripts/occt_closure.py is read by both members (test_occt_deps_preflight.sh
 # derives its gmsh fixtures' pin from it); the shared ELF fixture builder feeds
@@ -822,7 +824,8 @@ crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_pa
 # scripts/verify-pipeline-paths.txt (`verify-pipeline-guard.sh
 # requires-full-gate scripts/setup-dev.sh` -> exit 1), so such a diff does not
 # force the full --scope all gate either. Multiple rows per artifact are the
-# established pattern — setup-dev.sh already carries the OCCT row above.
+# established pattern — check-manifold-deps.sh and occt_closure.py already carry
+# two rows each above.
 # The suite is `pool`-classified and hermetic (mktemp git fixtures, a recording
 # systemctl shim, sandboxed HOME; ~4s measured 2026-09-03 with Parts A-C, up
 # from ~2s when only Parts A-B existed), so it is safe to run inline in the
@@ -849,7 +852,7 @@ scripts/lib_git_env_scrub.sh            tests/infra/test_host_global_unit_pinnin
 #   row 2  test_host_global_unit_pinning.sh Part C sed-EXTRACTS install_boot_unit()
 #          out of that same file, so an edit to the script changes the artifact
 #          under test there too — the one-artifact-multiple-rows pattern
-#          setup-dev.sh already uses for its OCCT and pinning rows. This is the
+#          setup-dev.sh already uses for its pinning row. This is the
 #          row that carries the migration's actual CONTRACT: Part C is the only
 #          coverage in the repo that runs the resolver with REIFY_MAIN_CHECKOUT
 #          UNSET, and so the only thing that reds on a silent revert.
@@ -956,7 +959,7 @@ scripts/git-rerere-guard.sh    tests/infra/test_git_rerere_guard.sh
 # commenting out the invocation, which is exactly how the guard becomes dead code
 # — never selects the suite that would catch it. Multiple rows per artifact are
 # the established pattern (scripts/warm-lane-audit.sh appears twice above, and
-# scripts/setup-dev.sh already has an OCCT row).
+# scripts/setup-dev.sh already has a host-global-unit-pinning row).
 scripts/setup-dev.sh           tests/infra/test_git_rerere_guard.sh
 
 # Task 7044 (Gap 2, follow-up from task 6920): test_jcodemunch_index_units.sh's
@@ -1128,7 +1131,7 @@ scripts/setup-main-gate-worktree-config.sh    tests/infra/test_main_gate_worktre
 # Without this row a task-scope verify that edits only setup-dev.sh —
 # dropping or commenting out the call site — never selects the suite that
 # would catch it. Mirrors the scripts/setup-dev.sh -> test_git_rerere_guard.sh
-# row above (same wiring-assert shape); setup-dev.sh already carries OCCT,
+# row above (same wiring-assert shape); setup-dev.sh already carries
 # host-global-unit-pinning, git-rerere-guard and jcodemunch-index-units rows.
 scripts/setup-dev.sh                          tests/infra/test_main_gate_worktree_config.sh
 

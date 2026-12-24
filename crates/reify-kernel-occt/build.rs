@@ -167,20 +167,19 @@ fn main() {
 
     // Pin OCCT linkage to the exact SONAME filename in `lib_dir` instead of
     // letting ld pick `libTKernel.so` from the first `-L` dir that has one.
-    // Reason: `reify-cli` and `reify-gui` transitively depend on
-    // `reify-kernel-gmsh` (and `-openvdb`) whose build.rs scripts add
-    // `/opt/reify-deps/lib` to the link search path. The conda env ships OCCT
-    // 7.9 there as a transitive of gmsh=4.15.2, so ld would otherwise resolve
-    // OCCT against 7.9 and the resulting binary would NEED `libTKernel.so.7.9`
-    // — whose SONAME lives only in the `/opt/reify-deps/lib` conda prefix, on
-    // no default loader path (docs/notes/native-dep-loader-path.md). Pinning
-    // to the OCCT-detected lib_dir's exact filename (e.g. `:libTKernel.so.7.8`
-    // on the system path) makes the link impervious to the gmsh-induced `-L`.
+    // Since #8269 the OCCT dir IS the deps prefix `/opt/reify-deps/lib`, the
+    // conda OCCT gmsh=4.15.2 depends on, so the process maps one OCCT
+    // (docs/notes/occt-dual-load.md). The pin still matters: `reify-cli` and
+    // `reify-gui` link with several `-L` dirs (the system multiarch dir among
+    // them), and a bare `-lTKernel` would take whichever dir's `libTKernel.so`
+    // comes first. Linking the OCCT-detected lib_dir's exact filename (e.g.
+    // `:libTKernel.so.7.9.3` in the conda layout) makes the link impervious to
+    // every other `-L`, so no other dir can supply libTK*.
     //
     // The first-level symlink target is read at build time so this adapts to
-    // whatever OCCT version is actually installed (7.8 on system today, 7.9
-    // tomorrow if Debian/Ubuntu update). Fallback `"7.8"` is the current
-    // system version (`libTKernel.so → libTKernel.so.7.8`) on the dev box.
+    // whatever OCCT the row resolved. Fallback `"7.9"` is the deps tree's
+    // major.minor (`libTKernel.so.7.9` exists beside `libTKernel.so.7.9.3`
+    // there).
     //
     // Since task 6343 this fallback should be UNREACHABLE under a gated
     // verify: `scripts/check-manifold-deps.sh`'s OCCT arm rejects both an
@@ -189,14 +188,14 @@ fn main() {
     // pipeline, which have no preflight in front of them.
     let so_version = read_soname_version(&lib_dir, "TKernel").unwrap_or_else(|| {
         println!(
-            "cargo:warning=Could not detect OCCT SONAME from {} — falling back to '7.8'. \
+            "cargo:warning=Could not detect OCCT SONAME from {} — falling back to '7.9'. \
              If your OCCT install uses a different version, set OCCT_LIB_DIR. \
              Under the verify pipeline this is unreachable: \
              scripts/check-manifold-deps.sh's OCCT arm rejects an undeterminable \
              SONAME, so the link would otherwise pin a version nobody verified.",
             lib_dir.display()
         );
-        "7.8".to_string()
+        "7.9".to_string()
     });
     // The one record of the linked SONAME for Rust code: `occt_soname()`.
     println!("cargo:rustc-env=REIFY_OCCT_SONAME={so_version}");

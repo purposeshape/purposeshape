@@ -4,7 +4,8 @@
 //! transform leaves the source's own mesh alone. The GUI tessellates a handle
 //! to display it, so a violation only shows once a body has been displayed.
 //!
-//! Mechanism, measured on system OCCT 7.8.1: `BRepBuilderAPI_GTransform` has
+//! Mechanism, measured on system OCCT 7.8.1 (this module re-validated on the
+//! deps tree's 7.9.3 by #8269): `BRepBuilderAPI_GTransform` has
 //! no copy-mesh switch, and `BRepTools_GTrsfModification` overrides
 //! `NewTriangulation`/`NewPolygon`/`NewPolygonOnTriangulation`, so a source's
 //! mesh is carried onto the result even though every analytic surface is

@@ -366,8 +366,9 @@ fn xde_reader_runs_inside_the_gmsh_linked_binary() {
         .collect();
     assert!(
         gmsh_mapped && !tkxcaf.is_empty(),
-        "the B1 signal must run in a gmsh-linked binary: libgmsh loads TKXCAF/TKLCAF 7.9 \
-         beside the OCCT 7.8 reify links (docs/prds/v0_6/step-assembly-import.md §3.1), and \
+        "the B1 signal must run in a gmsh-linked binary: libgmsh loads the same \
+         TKXCAF/TKLCAF 7.9 reify links (one OCCT in process since #8269; the hazard was \
+         docs/prds/v0_6/step-assembly-import.md §3.1), and \
          this reader must be proven in that environment. If this binary no longer links gmsh, \
          move this module to a gmsh-linked harness rather than deleting this check. \
          libgmsh mapped: {gmsh_mapped}; TKXCAF sonames mapped: {tkxcaf:?}"
@@ -571,8 +572,9 @@ fn occt_soname_is_the_pinned_link_version() {
         numeric(parts.next()) && numeric(parts.next()),
         "{soname:?} starts with <digits>.<digits>"
     );
-    // The maps name the file behind the SONAME symlink (`libTKernel.so.7.8`
-    // → `libTKernel.so.7.8.1`), so the SONAME is a prefix of a mapped name.
+    // The maps name the file behind the SONAME symlink (`libTKernel.so.7.9`
+    // → `libTKernel.so.7.9.3`; Debian's `.7.8` → `.7.8.1` the same way), so
+    // the SONAME is a prefix of a mapped name.
     let tkernel = format!("libTKernel.so.{soname}");
     let behind_soname = format!("{tkernel}.");
     let libraries = mapped_library_names();

@@ -1224,8 +1224,9 @@ fn seed_primitive_attributes_cone_pointed_has_no_top_cap() {
 // ─── task-6550: Tube → 1×Cap(Top) + 1×Cap(Bottom) + 2×Side (outer wall + bore) ─
 
 /// A tube is `boolean_cut(cylinder(outer_r), cylinder(inner_r))` at the kernel
-/// layer, and OCCT 7.8 emits exactly 4 analytic faces for it: the outer wall,
-/// the top annulus, the bottom annulus, and the bore.
+/// layer, and OCCT 7.8 and 7.9.3 (re-validated by #8269) emit exactly 4
+/// analytic faces for it: the outer wall, the top annulus, the bottom annulus,
+/// and the bore.
 ///
 /// The two annuli are classified `Cap(Top)` / `Cap(Bottom)` by the shared
 /// `FaceNormal` z-component test — nothing new there. The interesting contract
@@ -1262,8 +1263,9 @@ fn seed_primitive_attributes_tube_classifies_annuli_and_orders_walls_by_radius()
         .extract_vertices(tube_id)
         .expect("extract_vertices(tube) should succeed");
 
-    // MEASURED on OCCT 7.8: exactly 4 faces. Pinned exactly, mirroring the
-    // cylinder test's `== 3` — a tube's face set is fully analytic.
+    // MEASURED on OCCT 7.8, re-validated on 7.9.3 by #8269: exactly 4 faces.
+    // Pinned exactly, mirroring the cylinder test's `== 3` — a tube's face set
+    // is fully analytic.
     assert_eq!(
         face_handles.len(),
         4,

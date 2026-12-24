@@ -135,8 +135,8 @@ need_sudo=false
 
 # ---------- OS preflight ----------
 #
-# This script targets Ubuntu 24.04 LTS specifically: it uses apt, the
-# FreeCAD PPA for OCCT 7.8, and Ubuntu-24.04 package names. Fail fast
+# This script targets Ubuntu 24.04 LTS specifically: it uses apt and
+# Ubuntu-24.04 package names. Fail fast
 # with a clear message on anything else, rather than half-installing and
 # leaving the user to debug apt errors.
 
@@ -241,34 +241,6 @@ for pkg in "${TAURI_DEPS[@]}"; do
     fi
 done
 
-# ---------- OCCT 7.8 (via FreeCAD PPA) ----------
-
-occt_version_ok=false
-if check_apt libocct-foundation-dev; then
-    installed_ver=$(dpkg -s libocct-foundation-dev 2>/dev/null | grep '^Version:' | grep -oP '\d+\.\d+' | head -1)
-    if [ "$installed_ver" = "7.8" ]; then
-        occt_version_ok=true
-        ok "OCCT $installed_ver"
-    else
-        warn "OCCT $installed_ver installed, need 7.8 — will upgrade via PPA"
-    fi
-fi
-
-if ! $occt_version_ok; then
-    # Add PPA if not already present
-    if ! grep -rq "freecad-maintainers/occt-releases" /etc/apt/sources.list.d/ 2>/dev/null; then
-        info "Adding FreeCAD OCCT PPA..."
-        need_sudo=true
-        sudo add-apt-repository -y ppa:freecad-maintainers/occt-releases
-    fi
-    APT_PACKAGES+=(
-        libocct-foundation-dev
-        libocct-modeling-algorithms-dev
-        libocct-modeling-data-dev
-        libocct-data-exchange-dev
-    )
-fi
-
 if [ ${#APT_PACKAGES[@]} -gt 0 ]; then
     info "Installing apt packages: ${APT_PACKAGES[*]}"
     need_sudo=true
@@ -279,7 +251,7 @@ else
     ok "all apt packages present"
 fi
 
-# ---------- conda-forge env: gmsh + openvdb ----------
+# ---------- conda-forge env: gmsh + openvdb + occt ----------
 #
 # Reify links libgmsh (FEA tet meshing, reify-kernel-gmsh) and libopenvdb
 # (sparse SDF / voxel grids, reify-kernel-openvdb). Ubuntu's apt has stale
@@ -288,6 +260,14 @@ fi
 # current with multi-platform support, so we use it for these two even
 # on Ubuntu.
 #
+# OCCT comes from the same env (task #8269): gmsh depends on conda's OCCT
+# 7.9.3, and reify-kernel-occt links that same build, so the reify process
+# maps exactly one OCCT (docs/notes/occt-dual-load.md). An OCCT 7.8 left
+# installed from the FreeCAD PPA an earlier run of this script added is
+# harmless and left alone: its .7.8 SONAMEs cannot satisfy a .7.9 NEEDED,
+# and scripts/check-manifold-deps.sh refuses it should the build ever
+# resolve it.
+#
 # Strategy:
 #   - Probe for an existing conda-family installer (micromamba, mamba,
 #     conda). If found, use it.
@@ -295,12 +275,12 @@ fi
 #     /usr/local/bin.
 #   - Create the env at /opt/reify-deps from environment.linux-64.lock, the
 #     exact builds environment.yml once solved to (see that file's header).
-#   - Per-crate build.rs in reify-kernel-{gmsh,openvdb} embeds RPATH to
-#     /opt/reify-deps/lib so libgmsh + libopenvdb + their transitive deps
-#     (TBB, Imath, Blosc) resolve at runtime, scoped to just the crates that
-#     need them (no global linker-cache change).
-#   - build.rs scripts in reify-kernel-{gmsh,openvdb} probe
-#     /opt/reify-deps/include for headers.
+#   - Per-crate build.rs in reify-kernel-{gmsh,openvdb,occt} embeds RPATH to
+#     /opt/reify-deps/lib so libgmsh + libopenvdb + libTK* + their transitive
+#     deps (TBB, Imath, Blosc) resolve at runtime, scoped to just the crates
+#     that need them (no global linker-cache change).
+#   - build.rs scripts in reify-kernel-{gmsh,openvdb,occt} probe
+#     /opt/reify-deps/include (OCCT: include/opencascade) for headers.
 
 CONDA_BIN=""
 for cmd in micromamba mamba conda; do
@@ -333,18 +313,19 @@ fi
 
 # Detect whether the env already has the required versions.
 if [ -f /opt/reify-deps/lib/libgmsh.so.4.15.2 ] \
-    && [ -f /opt/reify-deps/lib/libopenvdb.so.13.0.0 ]; then
-    ok "reify-deps env: gmsh 4.15.2 + openvdb 13.0.0"
+    && [ -f /opt/reify-deps/lib/libopenvdb.so.13.0.0 ] \
+    && [ -f /opt/reify-deps/lib/libTKernel.so.7.9.3 ]; then
+    ok "reify-deps env: gmsh 4.15.2 + openvdb 13.0.0 + occt 7.9.3"
 else
-    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0) from environment.linux-64.lock..."
+    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0 + occt=7.9.3) from environment.linux-64.lock..."
     info "  This downloads ~150 MB on first install (~3-5 min)."
     "$CONDA_BIN" create -y -p /opt/reify-deps --file environment.linux-64.lock
     ok "reify-deps env created"
 fi
 
-# Note: libgmsh + libopenvdb resolution is handled by per-crate RPATH (see
-# crates/reify-kernel-{gmsh,openvdb}/build.rs); no global ld.so.conf.d wiring
-# needed.
+# Note: libgmsh + libopenvdb + OCCT resolution is handled by per-crate RPATH
+# (see crates/reify-kernel-{gmsh,openvdb,occt}/build.rs); no global
+# ld.so.conf.d wiring needed.
 
 # ---------- sccache ----------
 # The version is pinned in scripts/lib_pinned_build_tools.sh, which also

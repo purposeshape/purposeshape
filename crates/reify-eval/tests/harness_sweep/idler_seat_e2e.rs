@@ -52,6 +52,9 @@
 //! Already tracked, independently of #6135: #7383 bisects and fixes the crash,
 //! #7385 gives the OCCT kernel actor thread a crash-reporting boundary so a
 //! native SIGSEGV stops being a silent zero-output exit 139.
+//! Provenance: that crash was fixed in reify's own code by #7383, and its gate
+//! probe (tests/infra/test_printer_v01_check_clean.sh) stays green on the deps
+//! tree's OCCT 7.9.3 that reify links since #8269.
 //!
 //! **What licenses reading the expectations off one file and the mesh off the
 //! other**, in three links: `idler_copies_stay_in_lockstep` asserts the two
