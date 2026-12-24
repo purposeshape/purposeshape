@@ -82,6 +82,11 @@ test-instrumentation = []
 reify-ast.workspace = true
 reify-core.workspace = true
 reify-ir.workspace = true
+# test-support registers the test-only @test_eval annotation driven by
+# tests/annotation_materialization_eval.rs and by tests/harness_engine/'s
+# diagnostics_cache_replay_migration.rs and engine_eval_commit_migration.rs;
+# as a dev-dependency feature it never reaches a non-test build.
+reify-compiler = { workspace = true, features = ["test-support"] }
 # Self-dev-dep enables `test-instrumentation`-gated accessors (e.g. Engine::last_guard_phase_group_evals) in integration tests; see src/engine_admin.rs
 reify-eval = { path = ".", features = ["test-instrumentation"] }
 reify-test-support = { workspace = true, features = ["eval-helpers"] }

@@ -225,11 +225,15 @@ const SCHEMAS: &[AnnotationSchema] = &[
         on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: Some(check_display_args),
     },
-    // @test_eval(value) — test-only annotation for annotation-args ε (#3556).
+    // @test_eval(value) — a test-only annotation that drives the
+    // materialization-time evaluation path in tests. Compiled only into test
+    // builds (cfg(test) or the test-support feature), so a shipped build reports
+    // it as an unknown annotation.
     // One `AtMaterialization` arg named "value" of type Real at positional_index 0.
     // `arg_check: None` so any arg shape validates cleanly at compile time; the
-    // materialization driver (reify-eval, task ε) evaluates the Expr at instance
+    // materialization driver in reify-eval evaluates the Expr at instance
     // construction and type-checks the result against Real.
+    #[cfg(any(test, feature = "test-support"))]
     AnnotationSchema {
         name: "test_eval",
         label: "@test_eval",
