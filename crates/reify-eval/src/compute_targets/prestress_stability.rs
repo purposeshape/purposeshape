@@ -16,10 +16,15 @@
 //! struts-then-cables order, so `force_densities` indexes the same member list
 //! `form_find` and `form_find_free` solve over: pass the form-found net and the
 //! form's own `force_densities`. `force_densities` is DIMENSIONLESS-GATED, as on
-//! the form-finding trampolines. The analysis treats the network as
-//! free-standing (no supports; the rigid-body modes are removed) and models line
-//! members only, so a structure carrying membrane surfaces is refused rather
-//! than analysed with their stiffness silently dropped.
+//! the form-finding trampolines. When the geometry admits a self-stress,
+//! `force_densities` must be one, in equilibrium at every node to a relative
+//! tolerance (`EQUILIBRIUM_REL_TOL`): the kernel takes the self-stress count from
+//! the geometry alone and the geometric stiffness from whatever densities it is
+//! handed, so a verdict under densities that are not in equilibrium would carry
+//! no physical meaning. The analysis treats the network as free-standing (no
+//! supports; the rigid-body modes are removed) and models line members only, so
+//! a structure carrying membrane surfaces is refused rather than analysed with
+//! their stiffness silently dropped.
 //!
 //! The kernel is [`reify_solver_elastic::analyze_prestress_stability`]; its
 //! result maps one-to-one onto the `StabilityResult` structure.
@@ -28,7 +33,8 @@
 //!
 //! Infeasible input — a short input slice, a malformed `Value`, surfaces, a
 //! force-density count that is not the member count, a per-member sign
-//! violation, a dimensioned force density, or a kernel refusal — returns
+//! violation, a dimensioned force density, a kernel refusal, or force densities
+//! that are not a self-stress of a geometry admitting one — returns
 //! [`ComputeOutcome::Failed`] carrying a single `E_PrestressStabilityInfeasible`
 //! `Diagnostic::error`. The mnemonic lives in the message text, as on the
 //! sibling tensegrity trampolines (`form_find`, `tensegrity_load`,
@@ -150,7 +156,78 @@ fn run(value_inputs: &[Value]) -> Result<Value, String> {
 
     let result = analyze_prestress_stability(&nodes, &members, &q)
         .map_err(|e| format!("{CODE}: {}", describe(e)))?;
+
+    // The kernel counts self-stress states from the geometry alone and builds
+    // K_G from whatever q it is handed, so a q that is not an equilibrium of
+    // these nodes would get a confident verdict about a prestress the net cannot
+    // carry. Where the geometry admits a self-stress, q must be one. Where it
+    // admits none (s = 0), no q could be, and the kernel reports `stable` false
+    // whatever q is, so the floppy-topology report stays analysable.
+    if result.self_stress_states >= 1 {
+        let residual = equilibrium_residual(&nodes, &members, &q);
+        if residual.is_nan() || residual > EQUILIBRIUM_REL_TOL {
+            return Err(format!(
+                "{CODE}: force_densities are not a self-stress of structure.nodes — the \
+                 largest out-of-balance nodal force is {residual:.3e} of the largest \
+                 member force (tolerance {EQUILIBRIUM_REL_TOL:e}). The geometry admits {} \
+                 self-stress state(s), and the stability verdict means something only \
+                 under one of them: pass the force densities the net was form-found \
+                 with, as `form.force_densities` with `nodes: form.nodes`",
+                result.self_stress_states
+            ));
+        }
+    }
     Ok(build_result(&result))
+}
+
+/// Tolerance on [`equilibrium_residual`]. Measured: `form_find_free`'s solved
+/// T-prism (`examples/tensegrity_t_prism.ri`) sits at ~1e-10, and the prism
+/// entered to three figures (`0.866` for √3/2) under the closed-form ratios at
+/// ~2e-5; both are admitted. The unsolved prism under its seed ratios sits at
+/// ~0.6, and the closed-form ratios with the verticals' density 2 % low at
+/// ~1e-2; both are refused.
+const EQUILIBRIUM_REL_TOL: f64 = 1e-3;
+
+/// How far `q` is from a self-stress of `nodes`: the largest out-of-balance
+/// nodal force `‖Σ q_m (x_far − x_i)‖` over the members meeting node `i`,
+/// divided by the largest member force `|q_m|·L_m`. Zero for an exact
+/// self-stress; independent of the scale of both `q` and the geometry. A
+/// non-finite force propagates as NaN, which the caller refuses.
+///
+/// The kernel has already refused any degenerate member, so every member has a
+/// positive length, and the sign guard has refused any zero `q`, so the largest
+/// member force is positive whenever there is a member.
+fn equilibrium_residual(nodes: &[[f64; 3]], members: &[(usize, usize)], q: &[f64]) -> f64 {
+    let mut net = vec![[0.0_f64; 3]; nodes.len()];
+    let mut largest_member_force = 0.0_f64;
+    for (&(a, b), &q_m) in members.iter().zip(q) {
+        let d = [
+            nodes[b][0] - nodes[a][0],
+            nodes[b][1] - nodes[a][1],
+            nodes[b][2] - nodes[a][2],
+        ];
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        largest_member_force = nan_max(largest_member_force, q_m.abs() * length);
+        for (k, d_k) in d.iter().enumerate() {
+            net[a][k] += q_m * d_k;
+            net[b][k] -= q_m * d_k;
+        }
+    }
+    let largest_net_force = net
+        .iter()
+        .map(|f| (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt())
+        .fold(0.0_f64, nan_max);
+    largest_net_force / largest_member_force
+}
+
+/// `max` that returns NaN when either side is NaN, where `f64::max` would
+/// discard it.
+fn nan_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
 }
 
 /// The cause of a kernel refusal, worded for the `.ri` author.

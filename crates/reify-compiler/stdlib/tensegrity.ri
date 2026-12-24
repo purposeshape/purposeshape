@@ -454,10 +454,13 @@ structure def StabilityResult {
 //
 // Geometry is read from `structure.nodes`, so pass the form-found net
 // (`Tensegrity(nodes: form.nodes, …)`) and the form's `force_densities`, one
-// per member in struts-then-cables order. The network is analysed as
-// free-standing (no supports), and line members only: a structure with
-// surfaces fails. Both arguments MUST be bare let-bound names so the
-// @optimized shallow-walk capture records them as value_inputs.
+// per member in struts-then-cables order. When the geometry admits a
+// self-stress, `force_densities` must be one — in equilibrium at every node of
+// `structure.nodes` — or the call fails: a stability verdict under a prestress
+// the net cannot carry means nothing. The network is analysed as free-standing
+// (no supports), and line members only: a structure with surfaces fails. Both
+// arguments MUST be bare let-bound names so the @optimized shallow-walk capture
+// records them as value_inputs.
 @optimized("solver::prestress_stability")
 pub fn prestress_stability(
     structure       : Tensegrity,

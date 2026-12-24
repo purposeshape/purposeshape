@@ -249,6 +249,85 @@ fn solver_prestress_stability_target_is_registered() {
     }
 }
 
+/// (i) A kernel refusal reaches the author as a coded `Failed` outcome. Nodes 1
+/// and 2 coincide, so the cable joining them has no direction: the kernel
+/// returns `StabilityError::DegenerateMember`, which the trampoline maps to an
+/// `E_PrestressStabilityInfeasible` message in its `describe` wording.
+#[test]
+fn degenerate_member_is_failed() {
+    let net = tensegrity(
+        vec![
+            point3(0.0, 0.0, 0.0),
+            point3(1.0, 0.0, 0.0),
+            point3(1.0, 0.0, 0.0),
+        ],
+        &[],
+        &[[0, 1], [1, 2]],
+        None,
+    );
+    let q = Value::List(vec![Value::Real(1.0); 2]);
+    let joined = joined_failure_messages(call_prestress_stability(&[net, q]));
+    assert_mentions(
+        &joined,
+        &["E_PrestressStabilityInfeasible", "degenerate member"],
+        &[],
+    );
+}
+
+/// (j) The triplex admits a self-stress, but the unsolved seed ratios (struts
+/// −1, every cable +1) are not it: its nodes are out of balance under them. The
+/// stability verdict is meaningless under a prestress that is not in
+/// equilibrium, so the trampoline refuses rather than reporting one.
+#[test]
+fn non_equilibrium_force_densities_are_failed() {
+    let mut q = vec![Value::Real(1.0); 12];
+    q[..3].fill(Value::Real(-1.0));
+    let outcome = call_prestress_stability(&[canonical_triplex_tensegrity(None), Value::List(q)]);
+    let joined = joined_failure_messages(outcome);
+    assert_mentions(
+        &joined,
+        &["E_PrestressStabilityInfeasible", "not a self-stress"],
+        &[],
+    );
+}
+
+/// (k) The equilibrium check tolerates a geometry entered to three significant
+/// figures: the example's unsolved prism (`0.866` for √3/2) under the
+/// closed-form q is out of balance by about 2e-5 of its largest member force,
+/// and still reports the canonical verdict.
+#[test]
+fn near_equilibrium_force_densities_are_admitted() {
+    let prism = tensegrity(
+        vec![
+            point3(1.0, 0.0, 1.0),
+            point3(-0.5, 0.866, 1.0),
+            point3(-0.5, -0.866, 1.0),
+            point3(0.866, 0.5, 0.0),
+            point3(-0.866, 0.5, 0.0),
+            point3(0.0, -1.0, 0.0),
+        ],
+        &[[0, 4], [1, 5], [2, 3]],
+        &[
+            [0, 1],
+            [1, 2],
+            [2, 0],
+            [3, 4],
+            [4, 5],
+            [5, 3],
+            [0, 3],
+            [1, 4],
+            [2, 5],
+        ],
+        None,
+    );
+    let result = completed_result(call_prestress_stability(&[prism, closed_form_q()]));
+    assert_eq!(
+        crack_stability_result(&result),
+        (1, 1, -6, true, true),
+        "three-figure prism (self_stress_states, mechanisms, maxwell, stable, super_stable)"
+    );
+}
+
 // ── .ri end-to-end ───────────────────────────────────────────────────────────
 
 /// Check `source` as the file `<module_name>.ri` through `reify check`'s front
