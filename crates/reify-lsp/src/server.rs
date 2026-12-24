@@ -69,7 +69,8 @@ pub trait NotificationSink: Send + Sync {
     /// (`crates/reify-lsp/tests/in_process_bridge.rs`) covers `did_change`'s
     /// unknown-URI line and `initialize`'s malformed-cfg warning, and
     /// `eval_state_poison_recovery_is_reported_on_the_log_channel`
-    /// (`crates/reify-lsp/src/server/tests.rs`) covers [`ReifyLanguageServer::forward_poison_notice`]'s notice.
+    /// (`crates/reify-lsp/src/server/tests.rs`) covers
+    /// [`ReifyLanguageServer::forward_poison_notice`]'s notice.
     /// The remaining site — the diagnostics pipeline's own lines — has no
     /// trigger reachable from the public handler surface (it needs
     /// `EvalState` internals), so it is not probed directly; it is sent from
