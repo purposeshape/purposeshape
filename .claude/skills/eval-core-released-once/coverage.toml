@@ -48,7 +48,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
+blob = '55fa6ad9f219232de9d5886e7952c4935b3e61ac'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -66,14 +66,14 @@ dropped before the resources are stopped'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+blob = 'de7abec618dee8f60be56d3dfebf3fe7a75968ef'
 what = '''
 `Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`,
 `take_poll`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
-blob = '445c0a90921035c4320ad5d6a772f602cc944893'
+blob = '0529dae0e08e4ec5462284a1728157b53a1c3677'
 what = '''
 `Reruns::deliver`, as far as a re-run of either check (a claim's, or a result
 returned again) is given no other run's product'''
@@ -204,7 +204,7 @@ cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '5131ec126fbc33dfe9de270f1162705d4707b054'
+blob = '4a888c1cd9b2ec084c5794b46d508b413485d997'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence;
