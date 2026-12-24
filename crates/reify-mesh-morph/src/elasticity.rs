@@ -18,9 +18,9 @@
 //! parameter change and the laplacian-quickpass-threshold.
 
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, CgSolverOptions, DirichletBc, ElementOrder, ElementStiffness,
-    IsotropicElastic, SolverMode, apply_dirichlet_row_elimination, assemble_global_stiffness,
-    element_stiffness, solve_cg, tet_volume_p1,
+    AssemblyElement, AssemblyMode, CgCapExhausted, CgSolverOptions, DirichletBc, ElementOrder,
+    ElementStiffness, IsotropicElastic, SolverMode, apply_dirichlet_row_elimination,
+    assemble_global_stiffness, cg_cap_failure, element_stiffness, solve_cg, tet_volume_p1,
 };
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 
@@ -123,16 +123,14 @@ pub enum ElasticityFailure {
     UnsupportedElementOrder(ElementOrderTag),
 
     /// The CG solver hit `max_iter` without meeting the relative-residual
-    /// tolerance. Defensive: for the in-prod case where every surface node is
+    /// tolerance. Carries the shared cap verdict ([`cg_cap_failure`]'s): the
+    /// iterations run, the cap, the final relative residual and the tolerance.
+    /// Defensive: for the in-prod case where every surface node is
     /// pinned by [`crate::compute_dirichlet_bcs`], the post-Dirichlet K is SPD
     /// on the unconstrained block and CG converges in ≤ k iterations
     /// (Cauchy-interlacing argument). Cap-out only occurs for genuinely
     /// under-constrained systems where rigid-body modes survive Dirichlet.
-    SolverNotConverged {
-        /// Number of CG iterations executed before giving up
-        /// (`== CgSolverOptions::max_iter`).
-        iterations: usize,
-    },
+    SolverNotConverged(CgCapExhausted),
 
     /// An entry in `old_mesh.tet_indices` references a node index ≥ `n_nodes`
     /// (overflow-safe check via `(*idx as usize) >= n_nodes`). Validated
@@ -418,11 +416,11 @@ pub fn elasticity_morph_with_cg_opts(
     // opts (tolerance 1e-8, max_iter 1000) are calibrated for general FEA
     // workloads. Custom opts (e.g. tight tolerance + max_iter=1) let tests
     // exercise the SolverNotConverged path without a pathological mesh.
+    // solve_cg without a progress callback ends only converged or at its cap, so
+    // the shared verdict covers every unconverged run.
     let cg_result = solve_cg(&k_global, &f, cg_opts, SolverMode::Deterministic);
-    if !cg_result.converged {
-        return Err(ElasticityFailure::SolverNotConverged {
-            iterations: cg_result.iterations,
-        });
+    if let Some(cap) = cg_cap_failure(&cg_result, &cg_opts) {
+        return Err(ElasticityFailure::SolverNotConverged(cap));
     }
 
     // Apply displacement: new_vertex = old_vertex + u (f64 arithmetic at the

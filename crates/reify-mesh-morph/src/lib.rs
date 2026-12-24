@@ -121,8 +121,10 @@ pub use reify_eval::{
     BijectionFailure, CorrespondenceMap, NamingLayerErrorReason, SubShapeKind, SubShapeSide,
 };
 /// Re-exported so consumers of [`elasticity_morph_with_cg_opts`] can construct
-/// `CgSolverOptions` without depending on `reify-solver-elastic` directly.
-pub use reify_solver_elastic::CgSolverOptions;
+/// `CgSolverOptions`, and read the cap verdict
+/// [`ElasticityFailure::SolverNotConverged`] carries, without depending on
+/// `reify-solver-elastic` directly.
+pub use reify_solver_elastic::{CgCapExhausted, CgSolverOptions};
 
 // ── compose_morph: the real morph pipeline (task 4744 β) ───────────────────────
 
@@ -215,8 +217,15 @@ pub fn compose_morph(
             laplacian_smooth(source_mesh, &prescribed, options.laplacian_iterations)
                 .map_err(|e| SolverErrorPayload::new(format!("laplacian morph failed: {e:?}")))
         } else {
-            elasticity_morph(source_mesh, &prescribed, options)
-                .map_err(|e| SolverErrorPayload::new(format!("elasticity morph failed: {e:?}")))
+            elasticity_morph(source_mesh, &prescribed, options).map_err(|e| {
+                SolverErrorPayload::new(match e {
+                    // The cap verdict renders its own counts and residual.
+                    ElasticityFailure::SolverNotConverged(cap) => {
+                        format!("elasticity morph failed: {cap}")
+                    }
+                    other => format!("elasticity morph failed: {other:?}"),
+                })
+            })
         }
     });
     let mut morphed = match std::panic::catch_unwind(solve) {
