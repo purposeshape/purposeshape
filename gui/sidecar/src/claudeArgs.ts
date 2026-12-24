@@ -1,4 +1,4 @@
-import { allowedTools } from './tool-surface.js';
+import { BUILTIN_TOOLS, allowedTools } from './tool-surface.js';
 
 /** The part of the session config that the claude CLI argv depends on. */
 export interface ClaudeArgsConfig {
@@ -36,10 +36,13 @@ export function buildClaudeArgs(
     '--mcp-config', mcpConfigPath, '--strict-mcp-config',
     ...(config.permissionMcp !== undefined ? ['--permission-prompt-tool', PERMISSION_PROMPT_TOOL] : []),
     // No per-call prompts, so the GUI never stalls on a missing permission UI (#3206):
-    // --allowed-tools rejects anything off the list (strictly tighter than
-    // --dangerously-skip-permissions), and bypassPermissions approves what is on it
-    // without consulting the prompt tool above, which only a non-bypass mode would use.
+    // bypassPermissions approves every call without consulting the prompt tool above.
+    // --allowed-tools alone does not limit what the child can call: with only it, the
+    // CLI still made WebFetch, WebSearch, Task and the rest available. --tools is what
+    // limits the built-in set; MCP tools from --mcp-config (reify-debug) stay available
+    // beside it. --allowed-tools names the full grant, reify-debug's tools when live.
     '--permission-mode', 'bypassPermissions',
+    '--tools', BUILTIN_TOOLS,
     '--allowed-tools', allowedTools(config.reifyDebugMcpUrl),
   ];
 }
