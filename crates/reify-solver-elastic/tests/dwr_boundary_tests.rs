@@ -31,7 +31,7 @@ use reify_solver_elastic::{
 };
 
 use reify_solver_elastic::{
-    AdaptiveEstimate, AdaptiveProblem, DORFLER_THETA, DualSolveError, DualWeightedIndicator,
+    AdaptiveEstimate, AdaptiveProblem, DORFLER_THETA, DualSolution, DualWeightedIndicator,
     QoiError, QoiEstimate, RefinementBudget, run_adaptive_refinement,
 };
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
@@ -213,7 +213,8 @@ fn self_dual_box(material: &IsotropicElastic, opts: CgSolverOptions) -> DualSolv
         opts,
         SolverMode::Deterministic,
     )
-    .expect("the BT2 dual solve must resolve");
+    .expect("the BT2 dual solve must resolve")
+    .z_h;
 
     DualSolveWithLoad {
         f: f.clone(),
@@ -272,7 +273,8 @@ fn patch_cube(
         opts,
         SolverMode::Deterministic,
     )
-    .expect("the BT3 dual solve must resolve");
+    .expect("the BT3 dual solve must resolve")
+    .z_h;
 
     DualSolveWithLoad {
         f: f.clone(),
@@ -458,11 +460,11 @@ fn bt1_reciprocity_holds_for_both_qoi_kinds_across_pencils_and_material_scales()
                 )
                 .unwrap_or_else(|e| panic!("{case}: the dual solve must resolve, got {e}"));
                 assert!(
-                    dual.converged,
+                    dual.cap.is_none(),
                     "{case}: the DUAL solve must converge too",
                 );
 
-                let f_dot_z: f64 = p.f.iter().zip(dual.u()).map(|(fi, zi)| fi * zi).sum();
+                let f_dot_z: f64 = p.f.iter().zip(dual.z_h.u()).map(|(fi, zi)| fi * zi).sum();
                 let bound = 10.0 * cg_tolerance * j.abs();
                 assert!(
                     (j - f_dot_z).abs() <= bound,
@@ -832,7 +834,8 @@ fn solve_dual_cg_zeroes_the_dual_load_at_constrained_dofs_and_refuses_an_unresol
         SolverMode::Deterministic,
     )
     .expect("the dual solve must resolve");
-    assert!(dual.converged, "the dual solve must converge on this fixture");
+    assert!(dual.cap.is_none(), "the dual solve must converge on this fixture");
+    let dual = dual.z_h;
     for bc in &bcs {
         assert_eq!(
             dual.u()[bc.dof],
@@ -864,19 +867,25 @@ fn solve_dual_cg_zeroes_the_dual_load_at_constrained_dofs_and_refuses_an_unresol
     .expect_err("a QoI outside the body has no dual load to solve with");
     assert_eq!(
         err,
-        DualSolveError::Qoi(QoiError::PointOutsideBody { at: outside }),
+        QoiError::PointOutsideBody { at: outside },
         "the typed error must come back verbatim rather than as a zero g \
          solved to a zero adjoint field",
     );
 }
 
-/// A dual solve that exhausts its CG cap is not an adjoint: `solve_dual_cg`
-/// reports the cap verdict instead of handing back the capped iterate.
+/// A dual solve that exhausts its CG cap hands back its iterate TOGETHER with
+/// the cap verdict, rather than refusing the solve.
+///
+/// docs/prds/v0_6/goal-oriented-error-estimation.md §5.3 and the §5.7 table
+/// make dual non-convergence a warning (`W_QoiDualNotConverged`) with the
+/// estimate still reported. Leaf γ #7453 mints that warning from `cap`, so
+/// the seam must deliver both the capped iterate and the verdict on it; an
+/// `Err`, or a `cap: None` beside a capped iterate, loses one of the two.
 ///
 /// The fixture is the clamped beam above with a QoI ball on the loaded tip;
 /// one iteration against a tolerance no f64 residual reaches cannot solve it.
 #[test]
-fn solve_dual_cg_reports_an_exhausted_cap_instead_of_a_capped_iterate() {
+fn solve_dual_cg_hands_back_a_capped_iterate_with_its_cap_verdict() {
     let material = IsotropicElastic {
         youngs_modulus: 1.0,
         poisson_ratio: 0.3,
@@ -924,19 +933,36 @@ fn solve_dual_cg_reports_an_exhausted_cap_instead_of_a_capped_iterate() {
         capped,
         SolverMode::Deterministic,
     ) {
-        Err(DualSolveError::CgCapExhausted(cap)) => {
+        Ok(DualSolution {
+            z_h,
+            cap: Some(cap),
+        }) => {
             assert_eq!(cap.max_iter, 1);
             assert_eq!(cap.iterations, 1);
+            assert_eq!(z_h.iterations, 1);
+            assert_eq!(
+                cap.relative_residual, z_h.relative_residual,
+                "the verdict must describe the iterate it came back with",
+            );
             assert!(
                 cap.relative_residual > cap.tolerance,
                 "a capped dual's residual is above its tolerance, got {cap:?}",
             );
+            assert!(!z_h.converged, "a capped iterate is not converged");
+            assert_eq!(z_h.u().len(), 3 * nodes.len());
+            assert!(
+                z_h.u().iter().all(|z| z.is_finite()),
+                "the capped iterate must be a finite field the estimate can still use",
+            );
         }
-        Err(other) => panic!("a one-iteration cap must be CgCapExhausted, got {other}"),
-        Ok(dual) => panic!(
-            "a one-iteration cap cannot solve the dual, yet it returned an iterate \
-             (converged = {})",
-            dual.converged,
+        Ok(DualSolution { z_h, cap: None }) => panic!(
+            "a one-iteration cap cannot solve the dual, yet it came back with no \
+             cap verdict (converged = {}, iterations = {}, relative_residual = {})",
+            z_h.converged, z_h.iterations, z_h.relative_residual,
+        ),
+        Err(other) => panic!(
+            "a capped dual must hand back its iterate with the cap verdict, not an \
+             error; got Err({other})"
         ),
     }
 }
@@ -1033,11 +1059,10 @@ struct ShrinkingDomainProblem {
 }
 
 impl AdaptiveProblem for ShrinkingDomainProblem {
-    /// The dual solve's error IS the seam error here, and an unresolvable QoI
-    /// arrives as its `Qoi` arm. γ widens the eval-side problems to a
-    /// `RefineError | QoiError` union; β only needs the seam to admit a
+    /// The QoI error IS the seam error here. γ widens the eval-side problems
+    /// to a `RefineError | QoiError` union; β only needs the seam to admit a
     /// non-`Infallible` error at all.
-    type Error = DualSolveError;
+    type Error = QoiError;
 
     fn solve_and_estimate(&mut self) -> Result<AdaptiveEstimate, Self::Error> {
         self.solves += 1;
@@ -1077,7 +1102,8 @@ impl AdaptiveProblem for ShrinkingDomainProblem {
             &bcs,
             self.opts,
             SolverMode::Deterministic,
-        )?;
+        )?
+        .z_h;
 
         let solve = DualSolve {
             nodes,
@@ -1194,7 +1220,7 @@ fn bt4_a_qoi_that_stops_resolving_mid_run_ends_the_loop_with_its_typed_error() {
 
     assert_eq!(
         outcome,
-        Err(DualSolveError::Qoi(QoiError::PointOutsideBody { at })),
+        Err(QoiError::PointOutsideBody { at }),
         "the loop must surface the QoI's OWN typed error, not a status and \
          not a panic",
     );
