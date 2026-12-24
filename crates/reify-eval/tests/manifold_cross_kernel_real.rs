@@ -13,8 +13,8 @@
 //!
 //! This test does NOT rely on OCCT failing.  The dispatcher BFS never
 //! considers OCCT's `(BooleanUnion, BRep)` when demanded == Mesh.  Real OCCT
-//! meshes ingest into Manifold via the bit-exact vertex weld in
-//! `manifold_from_reify_mesh` landed in task #4329.
+//! meshes ingest into Manifold via the bit-exact vertex weld of task #4329,
+//! now the weld a `ValidatedMesh` witness carries (kernel-interface ζ₂).
 //!
 //! ## Signal class
 //!
@@ -199,7 +199,8 @@ fn engine_routes_overlapping_box_union_to_manifold_mesh() {
 // ── Item 3 probe A: kernel-direct real OCCT→Manifold path ──────────────────
 
 /// Kernel-direct proof that real OCCT-tessellated meshes ingest into Manifold
-/// via the bit-exact vertex weld (task #4329, `manifold_from_reify_mesh`).
+/// via the bit-exact vertex weld (task #4329; since kernel-interface ζ₂, the
+/// weld their `ValidatedMesh` witness carries).
 ///
 /// Builds two PARTIALLY-overlapping 10×10×10 boxes via a real
 /// `OcctKernelHandle`, tessellates each to a `Mesh`, ingests both into
@@ -252,7 +253,7 @@ fn real_occt_tessellated_union_ingests_and_unions_through_manifold() {
         .expect("box_b translate must succeed");
 
     // Tessellate: OCCT emits per-face un-welded vertices (box→24 before weld).
-    // The manifold_from_reify_mesh weld (task #4329) reduces 24→8 so
+    // The witness's weld (task #4329) reduces 24→8 so
     // from_mesh_f64 accepts the resulting closed-manifold mesh.
     let mesh_a = occt
         .tessellate(box_a.id, 0.1)
@@ -264,10 +265,10 @@ fn real_occt_tessellated_union_ingests_and_unions_through_manifold() {
     // Ingest into ManifoldKernel — this exercises the #4329 weld path.
     let mut manifold = ManifoldKernel::new();
     let h_a = manifold
-        .ingest_mesh(&mesh_a)
+        .ingest_mesh(&reify_test_support::validated(mesh_a))
         .expect("real OCCT mesh_a must ingest into ManifoldKernel post-#4329 weld");
     let h_b = manifold
-        .ingest_mesh(&mesh_b)
+        .ingest_mesh(&reify_test_support::validated(mesh_b))
         .expect("real OCCT mesh_b must ingest into ManifoldKernel post-#4329 weld");
 
     // Run the boolean union.
@@ -347,11 +348,10 @@ fn manifold_real_boolean_union_is_nondegenerate_solid() {
 // ── Item 4: kernel-seam γ — structured mesh-contract diagnostics (INV-GEO-1) ─
 
 /// End-to-end observable-signal + regression guard for kernel-seam γ (task
-/// 5104, PRD `kernel-seam-contracts.md` §4 site-2): `ManifoldKernel::ingest_mesh`
-/// surfaces a structured `GeometryError::MeshContractViolation` for a
-/// contract-violating mesh — diagnosed by the mesh-contract check *before*
-/// `Manifold::from_mesh_f64`'s generic `NotManifold` error — while a valid
-/// mesh still ingests.
+/// 5104, PRD `kernel-seam-contracts.md` §4 site-2), as re-homed by
+/// kernel-interface ζ₂: the structured `MeshContractViolation` for a
+/// contract-violating mesh now comes from the mint, not from
+/// `ManifoldKernel::ingest_mesh`, which takes a `ValidatedMesh` and trusts it.
 ///
 /// Unconditional (no OCCT gate): the violating mesh is constructed directly
 /// by reversing one triangle's winding in the `unit_cube_mesh` fixture, so
@@ -361,19 +361,15 @@ fn manifold_real_boolean_union_is_nondegenerate_solid() {
 ///    triangle's winding (swap its 2nd/3rd index, `(0, 2, 1)` -> `(0, 1, 2)`)
 ///    so that triangle's directed edges duplicate two neighboring faces'
 ///    edge directions instead of reversing them — a `ConsistentWinding`
-///    violation (the PRD's canonical reversed-winding case). Asserts
-///    `ingest_mesh` returns `Err(GeometryError::MeshContractViolation {
-///    kernel: "manifold", counts.reversed_edges > 0, .. })`.
+///    violation (the PRD's canonical reversed-winding case). Only a Warn mint
+///    can hand it to the kernel, its waiver carrying `reversed_edges > 0`;
+///    Manifold does not re-validate, so its own `from_mesh_f64` check is what
+///    refuses it, as `OperationFailed`, never `MeshContractViolation`.
 /// 2. Positive half ("valid unwelded OCCT still ingests"): the pristine
-///    `unit_cube_mesh` fixture ingests as `Ok(_)` — kernel-seam γ's
-///    validation (tol = 0.0) adds no rejections beyond `from_mesh_f64`'s
-///    existing set.
-///
-/// RED on pre-γ main: the reversed cube used to return
-/// `Err(GeometryError::OperationFailed(_))` (from_mesh_f64's generic
-/// rejection) rather than the structured `MeshContractViolation`.
+///    `unit_cube_mesh` fixture mints at tol 0.0 and ingests as `Ok(_)`.
 #[test]
 fn manifold_ingest_contract_violating_mesh_yields_structured_diagnostic() {
+    use reify_ir::geometry::MeshContractMode;
     use reify_kernel_manifold::test_fixtures::unit_cube_mesh;
 
     // Reverse the first triangle's winding: (0, 2, 1) -> (0, 1, 2). Its
@@ -382,34 +378,33 @@ fn manifold_ingest_contract_violating_mesh_yields_structured_diagnostic() {
     let mut bad = unit_cube_mesh([0.0, 0.0, 0.0]);
     bad.indices.swap(1, 2);
 
-    let result = ManifoldKernel::new().ingest_mesh(&bad);
-    match result {
-        Err(GeometryError::MeshContractViolation {
-            kernel: kernel_name,
-            counts,
-            ..
-        }) => {
-            assert_eq!(
-                kernel_name, "manifold",
-                "MeshContractViolation must carry the producing kernel's name",
-            );
-            assert!(
-                counts.reversed_edges > 0,
-                "reversing one triangle's winding must be caught as a \
-                 ConsistentWinding violation (reversed_edges > 0); got {counts:?}",
-            );
-        }
+    let waived = bad
+        .into_validated(0.0, MeshContractMode::Warn)
+        .expect("Warn waives a ConsistentWinding violation");
+    let waiver = waived.waiver().expect("the Warn mint must carry the waived violation");
+    assert!(
+        waiver.counts.reversed_edges > 0,
+        "reversing one triangle's winding must be caught as a ConsistentWinding \
+         violation (reversed_edges > 0); got {:?}",
+        waiver.counts,
+    );
+
+    match ManifoldKernel::new().ingest_mesh(&waived) {
+        Err(GeometryError::OperationFailed(msg)) => assert!(
+            msg.contains("from_mesh_f64"),
+            "the refusal must come from Manifold's own from_mesh_f64 check; got {msg}",
+        ),
         other => panic!(
-            "ingest_mesh of a reversed-winding cube must return \
-             Err(GeometryError::MeshContractViolation {{ kernel: \"manifold\", .. }}); \
-             got {other:?}"
+            "ingest_mesh of a waived reversed-winding cube must be refused by \
+             from_mesh_f64 as Err(GeometryError::OperationFailed(_)), never a second \
+             contract check; got {other:?}"
         ),
     }
 
-    // Positive half: the pristine (valid) cube still ingests successfully —
-    // kernel-seam γ's validation adds no rejections beyond from_mesh_f64's
-    // existing set.
-    let ok = ManifoldKernel::new().ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]));
+    // Positive half: the pristine (valid) cube mints at tol 0.0 and still
+    // ingests successfully — the mint adds no rejections beyond
+    // from_mesh_f64's existing set.
+    let ok = ManifoldKernel::new().ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.0, 0.0, 0.0])));
     assert!(
         ok.is_ok(),
         "a valid closed-orientable mesh must still ingest after wiring \

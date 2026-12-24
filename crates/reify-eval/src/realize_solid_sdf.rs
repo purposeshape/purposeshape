@@ -262,7 +262,7 @@ impl crate::Engine {
         // request from a raw FFI failure and must not claim to.
         let voxel = reify_ir::kernel_calls::ingest_mesh_at_resolution(
             self.geometry_kernels.get_mut(openvdb_name)?.as_mut(),
-            vm.mesh(),
+            &vm,
             resolution,
         )
         .inspect_err(|e| {
@@ -478,7 +478,7 @@ mod tests {
     impl reify_ir::MeshIngest for IngestOkDensifyFailKernel {
         fn ingest_mesh(
             &mut self,
-            _mesh: &reify_ir::Mesh,
+            _mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             Ok(reify_ir::GeometryHandle {
                 id: reify_ir::GeometryHandleId(42),
@@ -488,7 +488,7 @@ mod tests {
 
         fn register_mesh_handle(
             &mut self,
-            _mesh: &reify_ir::Mesh,
+            _mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             Ok(reify_ir::GeometryHandle {
                 id: reify_ir::GeometryHandleId(42),
@@ -709,10 +709,10 @@ mod tests {
     impl reify_ir::Voxelization for RecordingVoxelizerKernel {
         fn ingest_mesh_at_resolution(
             &mut self,
-            mesh: &reify_ir::Mesh,
+            mesh: &reify_ir::geometry::ValidatedMesh,
             resolution: reify_ir::VoxelResolution,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.log.lock().unwrap().push((resolution, mesh.clone()));
+            self.log.lock().unwrap().push((resolution, mesh.mesh().clone()));
             if self.fail_ingest {
                 return Err(reify_ir::GeometryError::OperationFailed(
                     "synthetic ingest failure".into(),

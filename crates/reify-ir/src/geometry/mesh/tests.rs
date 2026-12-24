@@ -935,6 +935,34 @@ fn witness_weld_equals_weld_positions() {
     }
 }
 
+/// Bounds the mint's weld from the OPEN side, as `witness_weld_equals_weld_positions`
+/// bounds it from the closed side: a per-face-block (unwelded) tetra with one
+/// face dropped still welds to a 4-corner quotient, but that quotient is open
+/// where the dropped face closed it. An over-collapsing weld would close it
+/// and mint. Removing a whole face only removes edges, so no winding conflict
+/// appears. (Moved from reify-kernel-manifold's inline tests when Manifold
+/// stopped re-validating its input, kernel-interface ζ₂.)
+#[test]
+fn into_validated_reports_closed_on_the_welded_quotient_of_an_open_unwelded_solid() {
+    let mut mesh = per_face_block_tetra_mesh();
+    mesh.indices.truncate(mesh.indices.len() - 3);
+
+    let (_, violation) = *mesh
+        .into_validated(0.0, MeshContractMode::Enforce)
+        .expect_err("an unwelded tetra missing one face must not mint under Enforce");
+    assert_eq!(violation.invariant, MeshInvariant::Closed);
+    assert!(
+        violation.counts.open_edges > 0,
+        "the dropped face's boundary edges lack a reverse on the welded quotient; got {:?}",
+        violation.counts
+    );
+    assert_eq!(
+        violation.counts.reversed_edges, 0,
+        "removing a whole face introduces no winding conflict; got {:?}",
+        violation.counts
+    );
+}
+
 /// The two contract entry points agree: minting under `Enforce` refuses
 /// exactly what [`Mesh::check_mesh_contract`] rejects, with the same
 /// violation, and every `Enforce` witness carries no waiver.

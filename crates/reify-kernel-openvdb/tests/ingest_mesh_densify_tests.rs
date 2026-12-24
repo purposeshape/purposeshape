@@ -32,7 +32,7 @@ fn ingest_mesh_valid_box_returns_handle_with_no_repr_and_active_voxels() {
     let mesh = box_2mm();
     let mut kernel = OpenVdbKernel::new();
     let handle = kernel
-        .ingest_mesh(&mesh)
+        .ingest_mesh(&reify_test_support::validated(mesh))
         .expect("ingest_mesh must succeed for a valid closed box");
 
     assert!(
@@ -63,38 +63,10 @@ fn ingest_mesh_empty_mesh_returns_operation_failed() {
 
     let mesh = Mesh { vertices: vec![], indices: vec![], normals: None };
     let mut kernel = OpenVdbKernel::new();
-    let result = kernel.ingest_mesh(&mesh);
+    let result = kernel.ingest_mesh(&reify_test_support::validated(mesh));
     assert!(
         matches!(result, Err(GeometryError::OperationFailed(_))),
         "ingest_mesh must return Err(OperationFailed) for an empty mesh; got {result:?}"
-    );
-}
-
-/// `ingest_mesh` with a vertices buffer whose length is not a multiple of 3
-/// must return `Err(GeometryError::OperationFailed(_))` with a diagnostic that
-/// names the buffer-layout cause — NOT the misleading "bbox extent" message
-/// that `honest_floor` would emit if called directly on the malformed mesh.
-#[test]
-fn ingest_mesh_non_multiple_of_3_vertices_returns_layout_error() {
-    use reify_ir::{GeometryError, Mesh, MeshIngest};
-    use reify_kernel_openvdb::OpenVdbKernel;
-
-    // 10 floats — not divisible by 3 (malformed flat xyz buffer).
-    let mesh = Mesh { vertices: vec![0.0_f32; 10], indices: vec![], normals: None };
-    let mut kernel = OpenVdbKernel::new();
-    let result = kernel.ingest_mesh(&mesh);
-
-    let msg = match result {
-        Err(GeometryError::OperationFailed(m)) => m,
-        other => panic!(
-            "ingest_mesh must return Err(OperationFailed) for non-multiple-of-3 \
-             vertices; got {other:?}"
-        ),
-    };
-    assert!(
-        msg.contains("not a multiple of 3"),
-        "error message must mention the malformed layout (\"not a multiple of 3\"); \
-         got: {msg}"
     );
 }
 
@@ -123,7 +95,7 @@ fn densify_grid_to_sampled_from_ingested_box_mesh() {
     let mesh = box_2mm();
     let mut kernel = OpenVdbKernel::new();
     let handle = kernel
-        .ingest_mesh(&mesh)
+        .ingest_mesh(&reify_test_support::validated(mesh))
         .expect("ingest_mesh must succeed for the 2mm box");
 
     let field = kernel
@@ -212,7 +184,7 @@ fn densify_grid_to_sampled_via_trait_object() {
     let mesh = box_2mm();
     let mut kernel = OpenVdbKernel::new();
     let handle = kernel
-        .ingest_mesh(&mesh)
+        .ingest_mesh(&reify_test_support::validated(mesh))
         .expect("ingest_mesh must succeed for the 2mm box");
 
     // Call through a trait object — this is the path δ uses.

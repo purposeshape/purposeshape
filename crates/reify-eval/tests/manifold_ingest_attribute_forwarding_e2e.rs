@@ -85,10 +85,10 @@ fn forward_solid_attribute_on_ingest_enables_propagated_outcome() {
     let mesh_b = unit_cube_mesh([0.5, 0.0, 0.0]);
 
     let handle_a = kernel
-        .ingest_mesh(&mesh_a)
+        .ingest_mesh(&reify_test_support::validated(mesh_a))
         .expect("unit_cube_mesh fixture must ingest into a real ManifoldKernel");
     let handle_b = kernel
-        .ingest_mesh(&mesh_b)
+        .ingest_mesh(&reify_test_support::validated(mesh_b))
         .expect("unit_cube_mesh fixture must ingest into a real ManifoldKernel");
 
     let feature_id = FeatureId::realization("t", 0);
@@ -166,10 +166,10 @@ fn forward_solid_attribute_on_ingest_enables_propagated_outcome() {
 fn table_with_only_face_scoped_entry_yields_discarded_link2_root_cause() {
     let mut kernel = ManifoldKernel::new();
     let handle_a = kernel
-        .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.0, 0.0, 0.0])))
         .expect("unit_cube_mesh fixture must ingest into a real ManifoldKernel");
     let handle_b = kernel
-        .ingest_mesh(&unit_cube_mesh([0.5, 0.0, 0.0]))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.5, 0.0, 0.0])))
         .expect("unit_cube_mesh fixture must ingest into a real ManifoldKernel");
 
     let feature_id = FeatureId::realization("t", 0);
@@ -611,10 +611,10 @@ fn propagated_result_faces_are_readable_by_resolve_unique_by_attribute() {
     let mesh_b = unit_cube_mesh([0.5, 0.0, 0.0]);
 
     let handle_a = kernel
-        .ingest_mesh(&mesh_a)
+        .ingest_mesh(&reify_test_support::validated(mesh_a))
         .expect("unit_cube_mesh fixture must ingest into a real ManifoldKernel");
     let handle_b = kernel
-        .ingest_mesh(&mesh_b)
+        .ingest_mesh(&reify_test_support::validated(mesh_b))
         .expect("unit_cube_mesh fixture must ingest into a real ManifoldKernel");
 
     let feature_id = FeatureId::realization("t", 0);

@@ -367,8 +367,8 @@ pub trait OpHistory: Send + Sync {
 
 /// Storing an externally supplied triangle mesh under a handle.
 pub trait MeshIngest: Send + Sync {
-    /// Ingest an externally-supplied [`Mesh`] and return a handle to the stored
-    /// geometry.
+    /// Ingest an externally-supplied triangle mesh and return a handle to the
+    /// stored geometry.
     ///
     /// # Producer-side-only mesh ingest
     ///
@@ -385,31 +385,28 @@ pub trait MeshIngest: Send + Sync {
     ///
     /// # Mesh contract (INV-GEO-1)
     ///
-    /// An accepting implementation should require `mesh` to satisfy every
-    /// producer obligation checked by [`Mesh::check_mesh_contract`]: finite
-    /// coordinates, in-bounds indices, non-degenerate triangles, and — on
-    /// the mesh's **position-welded quotient topology** — closed and
-    /// consistently wound. Closed and consistently-wound are checked on the
-    /// WELDED quotient, not the raw index buffer, so per-face-block input
-    /// (each corner emitted once per incident face — e.g. OCCT's
-    /// `tessellate_shape` output, `occt_wrapper.cpp:5847`) is legal and
-    /// unwelded-by-design. Raw-index welledness is a [`Mesh::weldedness`]
-    /// ([`WeldednessReport`]) CONSUMER CAPABILITY — reported, not gated — so
-    /// an implementation may reject an invalid mesh (bridging the
-    /// `Err(MeshContractViolation)` from `check_mesh_contract` into
-    /// `Err(GeometryError::MeshContractViolation)` via
-    /// [`GeometryError::from_mesh_violation`]) but must not reject
-    /// solely for being unwelded. A [`ValidatedMesh`] minted under
-    /// [`MeshContractMode::Enforce`] is the proof-carrying witness that these
-    /// obligations held; for one minted under Warn, see
-    /// [`ValidatedMesh::waiver`].
+    /// `mesh` is a [`ValidatedMesh`] witness: the caller's
+    /// [`Mesh::into_validated`] mint already checked every producer obligation
+    /// — finite coordinates, in-bounds indices, non-degenerate triangles, and,
+    /// on the mesh's **position-welded quotient topology**, closed and
+    /// consistently wound — so an implementation must not re-validate it.
+    /// Closed and consistently-wound are checked on the WELDED quotient, not
+    /// the raw index buffer, so per-face-block input (each corner emitted once
+    /// per incident face — e.g. OCCT's `tessellate_shape` output,
+    /// `occt_wrapper.cpp:5847`) is legal and unwelded-by-design; an
+    /// implementation must not reject a mesh solely for being unwelded.
+    /// Finite and IndexValid hold under every posture. A witness minted under
+    /// [`MeshContractMode::Warn`] may carry a waived NonDegenerate, Closed or
+    /// ConsistentWinding violation in [`ValidatedMesh::waiver`]; the kernel's
+    /// own construction may still refuse such a mesh. [`ValidatedMesh::welded`]
+    /// is the mint's weld (canonical positions plus the old→canonical remap),
+    /// for a kernel that builds from welded topology.
     ///
-    /// [`WeldednessReport`]: crate::geometry::WeldednessReport
-    /// [`ValidatedMesh`]: crate::geometry::ValidatedMesh
-    /// [`MeshContractMode::Enforce`]: crate::geometry::MeshContractMode::Enforce
+    /// [`MeshContractMode::Warn`]: crate::geometry::MeshContractMode::Warn
     /// [`ValidatedMesh::waiver`]: crate::geometry::ValidatedMesh::waiver
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError>;
-    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle, WITHOUT
+    /// [`ValidatedMesh::welded`]: crate::geometry::ValidatedMesh::welded
+    fn ingest_mesh(&mut self, mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError>;
+    /// Register a mesh directly as an honestly-Mesh-repr handle, WITHOUT
     /// re-deriving or otherwise transforming it (task 5033, PRD
     /// `voxel-to-mesh-surfacing.md` §10 OQ-1 option (a)).
     ///
@@ -427,15 +424,19 @@ pub trait MeshIngest: Send + Sync {
     ///
     /// A kernel whose `ingest_mesh` already stores a mesh without lossy
     /// transformation (Manifold: genuine Mesh→Mesh) answers it with its
-    /// `ingest_mesh`. `OpenVdbKernel` stores `mesh` verbatim in a side-table
-    /// disjoint from its voxel-grid handles.
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError>;
+    /// `ingest_mesh`. `OpenVdbKernel` stores the witness's mesh verbatim in a
+    /// side-table disjoint from its voxel-grid handles. `mesh` is a minted
+    /// [`ValidatedMesh`] exactly as for [`Self::ingest_mesh`].
+    fn register_mesh_handle(
+        &mut self,
+        mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError>;
 }
 
 /// Building voxel grids from meshes and dense SDF samples, and densifying them.
 pub trait Voxelization: Send + Sync {
-    /// Ingest a [`Mesh`] at a caller-requested spatial resolution
-    /// (task 6560 — the v0.4-shells `BRep→Voxel` resolution seam).
+    /// Ingest a minted [`ValidatedMesh`] at a caller-requested spatial
+    /// resolution (task 6560 — the v0.4-shells `BRep→Voxel` resolution seam).
     ///
     /// # Contract
     ///
@@ -457,7 +458,7 @@ pub trait Voxelization: Send + Sync {
     /// named in the message).
     fn ingest_mesh_at_resolution(
         &mut self,
-        mesh: &Mesh,
+        mesh: &ValidatedMesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError>;
     /// Densify an OpenVDB voxel grid stored under `handle` into a CPU-resident

@@ -8738,12 +8738,12 @@ impl Engine {
                                         {
                                             kernel_calls::register_mesh_handle(
                                                 target_kernel.as_mut(),
-                                                vm.mesh(),
+                                                &vm,
                                             )
                                         } else {
                                             kernel_calls::ingest_mesh(
                                                 target_kernel.as_mut(),
-                                                vm.mesh(),
+                                                &vm,
                                             )
                                         };
                                         match ingested {
@@ -9944,7 +9944,7 @@ impl Engine {
                     match kernels.get_mut(KernelId::OpenVdb.as_registry_name()) {
                         Some(openvdb) => match kernel_calls::ingest_mesh(
                             openvdb.as_mut(),
-                            surface.mesh(),
+                            &surface,
                         ) {
                             Ok(handle) => {
                                 step_handles.push(KernelHandle {

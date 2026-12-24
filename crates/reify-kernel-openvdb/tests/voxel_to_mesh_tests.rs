@@ -245,7 +245,7 @@ fn export_stl_of_registered_mesh_handle_writes_its_triangles() {
 
     let mut kernel = OpenVdbKernel::new();
     let handle = kernel
-        .register_mesh_handle(&cube_2unit_mesh())
+        .register_mesh_handle(&reify_test_support::validated(cube_2unit_mesh()))
         .expect("register_mesh_handle must accept a closed cube mesh");
 
     let mut stl = Vec::new();

@@ -5310,7 +5310,7 @@ structure Assembly {
     impl reify_ir::MeshIngest for FailingUnionManifoldKernel {
         fn ingest_mesh(
             &mut self,
-            _mesh: &reify_ir::Mesh,
+            _mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             *self.ingest_count.lock().unwrap() += 1;
             let id = reify_ir::GeometryHandleId(self.next_ingest_id);
@@ -5320,7 +5320,7 @@ structure Assembly {
 
         fn register_mesh_handle(
             &mut self,
-            mesh: &reify_ir::Mesh,
+            mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             reify_ir::MeshIngest::ingest_mesh(self, mesh)
         }

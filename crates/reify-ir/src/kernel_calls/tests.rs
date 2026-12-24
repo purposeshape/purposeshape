@@ -61,23 +61,26 @@ impl MultiBody for ServingKernel {
 }
 
 impl MeshIngest for ServingKernel {
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        Ok(mesh_handle(1000 + mesh.indices.len() as u64))
+    fn ingest_mesh(&mut self, mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
+        Ok(mesh_handle(1000 + mesh.mesh().indices.len() as u64))
     }
 
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        Ok(mesh_handle(2000 + mesh.indices.len() as u64))
+    fn register_mesh_handle(
+        &mut self,
+        mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
+        Ok(mesh_handle(2000 + mesh.mesh().indices.len() as u64))
     }
 }
 
 impl Voxelization for ServingKernel {
     fn ingest_mesh_at_resolution(
         &mut self,
-        mesh: &Mesh,
+        mesh: &ValidatedMesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError> {
         Ok(mesh_handle(
-            resolution_echo(resolution) + mesh.indices.len() as u64,
+            resolution_echo(resolution) + mesh.mesh().indices.len() as u64,
         ))
     }
 
@@ -224,12 +227,15 @@ impl GeometryKernel for ServingKernel {
 struct MeshIngestOnlyKernel;
 
 impl MeshIngest for MeshIngestOnlyKernel {
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        Ok(mesh_handle(7000 + mesh.indices.len() as u64))
+    fn ingest_mesh(&mut self, mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
+        Ok(mesh_handle(7000 + mesh.mesh().indices.len() as u64))
     }
 
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        Ok(mesh_handle(8000 + mesh.indices.len() as u64))
+    fn register_mesh_handle(
+        &mut self,
+        mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
+        Ok(mesh_handle(8000 + mesh.mesh().indices.len() as u64))
     }
 }
 
@@ -367,17 +373,8 @@ fn tagged_tet(tag: Vec<f32>, order: ElementOrderTag) -> VolumeMesh {
     }
 }
 
-/// A one-triangle surface mesh (three indices).
-fn triangle() -> Mesh {
-    Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    }
-}
-
-/// The closed, outward-wound unit tetrahedron: satisfies every mesh-contract
-/// obligation.
+/// The closed, outward-wound unit tetrahedron (twelve indices): satisfies
+/// every mesh-contract obligation.
 fn closed_tetra() -> Mesh {
     Mesh {
         vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
@@ -533,28 +530,28 @@ fn mesh_ingest_calls_route_to_the_served_mesh_ingest() {
     let mut kernel = ServingKernel;
 
     assert_eq!(
-        kernel_calls::ingest_mesh(&mut kernel, &triangle())
+        kernel_calls::ingest_mesh(&mut kernel, &validated_tetra())
             .unwrap()
             .id,
-        GeometryHandleId(1003)
+        GeometryHandleId(1012)
     );
     assert_eq!(
-        kernel_calls::register_mesh_handle(&mut kernel, &triangle())
+        kernel_calls::register_mesh_handle(&mut kernel, &validated_tetra())
             .unwrap()
             .id,
-        GeometryHandleId(2003)
+        GeometryHandleId(2012)
     );
 
     let kernel: &mut dyn GeometryKernel = &mut ServingKernel;
     assert_eq!(
-        kernel_calls::ingest_mesh(kernel, &triangle()).unwrap().id,
-        GeometryHandleId(1003)
+        kernel_calls::ingest_mesh(kernel, &validated_tetra()).unwrap().id,
+        GeometryHandleId(1012)
     );
     assert_eq!(
-        kernel_calls::register_mesh_handle(kernel, &triangle())
+        kernel_calls::register_mesh_handle(kernel, &validated_tetra())
             .unwrap()
             .id,
-        GeometryHandleId(2003)
+        GeometryHandleId(2012)
     );
 }
 
@@ -565,12 +562,12 @@ fn voxelization_calls_route_to_the_served_voxelization() {
     assert_eq!(
         kernel_calls::ingest_mesh_at_resolution(
             &mut kernel,
-            &triangle(),
+            &validated_tetra(),
             VoxelResolution::HonestFloor
         )
         .unwrap()
         .id,
-        GeometryHandleId(3003)
+        GeometryHandleId(3012)
     );
     assert_eq!(
         kernel_calls::densify_grid_to_sampled(&mut kernel, GeometryHandleId(9))
@@ -583,12 +580,12 @@ fn voxelization_calls_route_to_the_served_voxelization() {
     assert_eq!(
         kernel_calls::ingest_mesh_at_resolution(
             kernel,
-            &triangle(),
+            &validated_tetra(),
             VoxelResolution::MinFeature(0.002)
         )
         .unwrap()
         .id,
-        GeometryHandleId(6005)
+        GeometryHandleId(6014)
     );
     assert_eq!(
         kernel_calls::densify_grid_to_sampled(kernel, GeometryHandleId(11))
@@ -601,17 +598,17 @@ fn voxelization_calls_route_to_the_served_voxelization() {
 #[test]
 fn ingest_mesh_at_resolution_prefers_voxelization_over_mesh_ingest() {
     // ServingKernel serves both; the Voxelization answer (resolution-derived)
-    // wins over its MeshIngest answer (1003).
+    // wins over its MeshIngest answer (1012).
     let mut kernel = ServingKernel;
     assert_eq!(
         kernel_calls::ingest_mesh_at_resolution(
             &mut kernel,
-            &triangle(),
+            &validated_tetra(),
             VoxelResolution::TargetVoxelSize(0.01)
         )
         .unwrap()
         .id,
-        GeometryHandleId(4013)
+        GeometryHandleId(4022)
     );
 }
 
@@ -626,20 +623,20 @@ fn ingest_mesh_at_resolution_without_voxelization_falls_back_to_mesh_ingest() {
         VoxelResolution::MinFeature(0.002),
     ] {
         assert_eq!(
-            kernel_calls::ingest_mesh_at_resolution(&mut kernel, &triangle(), resolution)
+            kernel_calls::ingest_mesh_at_resolution(&mut kernel, &validated_tetra(), resolution)
                 .unwrap()
                 .id,
-            GeometryHandleId(7003),
+            GeometryHandleId(7012),
             "{resolution:?} must fall back to MeshIngest::ingest_mesh"
         );
     }
 
     let kernel: &mut dyn GeometryKernel = &mut MeshIngestOnlyKernel;
     assert_eq!(
-        kernel_calls::ingest_mesh_at_resolution(kernel, &triangle(), VoxelResolution::HonestFloor)
+        kernel_calls::ingest_mesh_at_resolution(kernel, &validated_tetra(), VoxelResolution::HonestFloor)
             .unwrap()
             .id,
-        GeometryHandleId(7003)
+        GeometryHandleId(7012)
     );
 }
 
@@ -727,17 +724,17 @@ fn mesh_voxel_and_volume_calls_without_the_capability_answer_the_absent_error() 
     let mut kernel = NoCapabilityKernel;
 
     assert_operation_failed(
-        kernel_calls::ingest_mesh(&mut kernel, &triangle()),
+        kernel_calls::ingest_mesh(&mut kernel, &validated_tetra()),
         "ingest_mesh not supported by this kernel",
     );
     assert_operation_failed(
-        kernel_calls::register_mesh_handle(&mut kernel, &triangle()),
+        kernel_calls::register_mesh_handle(&mut kernel, &validated_tetra()),
         "register_mesh_handle not supported by this kernel",
     );
     assert_operation_failed(
         kernel_calls::ingest_mesh_at_resolution(
             &mut kernel,
-            &triangle(),
+            &validated_tetra(),
             VoxelResolution::HonestFloor,
         ),
         "ingest_mesh_at_resolution not supported by this kernel",
@@ -777,7 +774,7 @@ fn mesh_voxel_and_volume_calls_without_the_capability_answer_the_absent_error() 
     // capability each.
     let kernel: &mut dyn GeometryKernel = &mut NoCapabilityKernel;
     assert_operation_failed(
-        kernel_calls::ingest_mesh(kernel, &triangle()),
+        kernel_calls::ingest_mesh(kernel, &validated_tetra()),
         "ingest_mesh not supported by this kernel",
     );
     let kernel: &dyn GeometryKernel = &NoCapabilityKernel;

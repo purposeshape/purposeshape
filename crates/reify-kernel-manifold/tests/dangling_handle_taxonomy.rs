@@ -15,7 +15,7 @@ fn kernel_with_live_cube() -> (ManifoldKernel, GeometryHandleId) {
     let mut kernel = ManifoldKernel::new();
     let live = MeshIngest::ingest_mesh(
         &mut kernel,
-        &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+        &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
     )
     .expect("unit cube ingests")
     .id;

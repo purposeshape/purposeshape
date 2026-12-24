@@ -1396,11 +1396,14 @@ impl MockGeometryKernel {
 }
 
 impl reify_ir::MeshIngest for MockGeometryKernel {
-    fn ingest_mesh(&mut self, _mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn ingest_mesh(&mut self, _mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
         self.mint_ingested()
     }
 
-    fn register_mesh_handle(&mut self, _mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn register_mesh_handle(
+        &mut self,
+        _mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
         self.mint_ingested()
     }
 }

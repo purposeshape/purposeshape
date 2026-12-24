@@ -229,7 +229,7 @@ fn openvdb_two_stage_chain_voxelize_primitive_executes() {
     let cube = reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0);
 
     let mut k = OpenVdbKernel::new();
-    let r = MeshIngest::ingest_mesh(&mut k, &cube);
+    let r = MeshIngest::ingest_mesh(&mut k, &reify_test_support::validated(cube));
 
     // Under the real kernel: ingest_mesh must succeed (voxelises the closed mesh).
     assert!(
@@ -325,7 +325,7 @@ fn openvdb_realize_mesh_from_voxel_and_options_hash_thread_correctly() {
     let cube = reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0);
 
     let mut k = OpenVdbKernel::new();
-    let ingest = MeshIngest::ingest_mesh(&mut k, &cube);
+    let ingest = MeshIngest::ingest_mesh(&mut k, &reify_test_support::validated(cube));
 
     {
         let handle = ingest

@@ -68,7 +68,7 @@ pub fn make_compound<K: GeometryKernel + ?Sized>(
 /// Store `mesh` under a new handle, through `kernel`'s [`crate::MeshIngest`].
 pub fn ingest_mesh<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
-    mesh: &Mesh,
+    mesh: &ValidatedMesh,
 ) -> Result<GeometryHandle, GeometryError> {
     kernel
         .mesh_ingest()
@@ -80,7 +80,7 @@ pub fn ingest_mesh<K: GeometryKernel + ?Sized>(
 /// [`crate::MeshIngest`].
 pub fn register_mesh_handle<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
-    mesh: &Mesh,
+    mesh: &ValidatedMesh,
 ) -> Result<GeometryHandle, GeometryError> {
     kernel
         .mesh_ingest()
@@ -93,7 +93,7 @@ pub fn register_mesh_handle<K: GeometryKernel + ?Sized>(
 /// through its [`crate::MeshIngest`] instead, ignoring `resolution`.
 pub fn ingest_mesh_at_resolution<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
-    mesh: &Mesh,
+    mesh: &ValidatedMesh,
     resolution: VoxelResolution,
 ) -> Result<GeometryHandle, GeometryError> {
     if let Some(voxelization) = kernel.voxelization() {

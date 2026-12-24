@@ -199,7 +199,7 @@ fn real_box_sdf() -> SampledField {
 
     let mut kernel = OpenVdbKernel::new();
     let handle = kernel
-        .ingest_mesh(&box_mesh(1.0, 1.0, 1.0))
+        .ingest_mesh(&reify_test_support::validated(box_mesh(1.0, 1.0, 1.0)))
         .expect("ingest_mesh must succeed for a valid closed box");
     kernel
         .densify_grid_to_sampled(handle.id)
@@ -566,7 +566,7 @@ fn real_panel_sdf() -> SampledField {
 
     let mut kernel = OpenVdbKernel::new();
     let handle = kernel
-        .ingest_mesh(&thin_panel_mesh())
+        .ingest_mesh(&reify_test_support::validated(thin_panel_mesh()))
         .expect("ingest_mesh must succeed for a valid thin panel");
     kernel
         .densify_grid_to_sampled(handle.id)

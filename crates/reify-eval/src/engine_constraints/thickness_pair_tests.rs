@@ -77,7 +77,7 @@ impl reify_ir::GeometryKernel for DensifyToSpacingKernel {
 impl reify_ir::Voxelization for DensifyToSpacingKernel {
     fn ingest_mesh_at_resolution(
         &mut self,
-        _mesh: &reify_ir::Mesh,
+        _mesh: &reify_ir::geometry::ValidatedMesh,
         _resolution: reify_ir::VoxelResolution,
     ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
         Ok(reify_ir::GeometryHandle {

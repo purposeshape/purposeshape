@@ -368,27 +368,30 @@ impl MultiBody for RecordingKernel {
 }
 
 impl MeshIngest for RecordingKernel {
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn ingest_mesh(&mut self, mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
         self.record("ingest_mesh");
-        Ok(Self::solid(30 + mesh.vertices.len() as u64))
+        Ok(Self::solid(30 + mesh.mesh().vertices.len() as u64))
     }
 
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn register_mesh_handle(
+        &mut self,
+        mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
         self.record("register_mesh_handle");
-        Ok(Self::solid(mesh.vertices.len() as u64))
+        Ok(Self::solid(mesh.mesh().vertices.len() as u64))
     }
 }
 
 impl Voxelization for RecordingKernel {
     fn ingest_mesh_at_resolution(
         &mut self,
-        mesh: &Mesh,
+        mesh: &ValidatedMesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError> {
         self.record("ingest_mesh_at_resolution");
         Err(Self::echoed(
             "ingest_mesh_at_resolution",
-            &(resolution, &mesh.vertices),
+            &(resolution, &mesh.mesh().vertices),
         ))
     }
 
