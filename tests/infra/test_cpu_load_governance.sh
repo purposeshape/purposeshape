@@ -105,8 +105,8 @@
 #                                       under-reports contention accrued in the ~3s
 #                                       measure window (esc-4031-154 / task 4967); the
 #                                       windowed some.total delta is exact and
-#                                       non-decaying instead. Reused as-is (via
-#                                       _row1_stall_contended, no duplication) by
+#                                       non-decaying instead. Reused as-is (the
+#                                       one resolved _ROW1_STALL_SKIP_FRACTION) by
 #                                       ROW2-1's band decision (task 4970).
 #   REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION  ROW1-1 measurement-integrity SKIP
 #                                       threshold (default 0.02): fires when BOTH the
@@ -2250,229 +2250,16 @@ _ROW1_BURN_S="${REIFY_CPU_GOV_TEST_BURN_S:-$_ROW1_CONFINE_BURN_MIN}"
 _ROW1_SATURATION_FLOOR="${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85}"
 # Measurement-inactive floor (task 4967 follow-up / esc-4031-154 residual):
 # derived from the observed never-joined-scope residual (~0.001-0.003) plus
-# margin — see _row1_measurement_inactive below and the header knob doc.
+# margin — see cpu_gov_instrument.py's measurement_inactive and the header knob doc.
 _ROW1_INACTIVE_FRACTION="${REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION:-0.02}"
 # Windowed-stall contention threshold (task 4967 / esc-4031-154), shared by
 # ROW1-1 and ROW2-1's band decision.
 _ROW1_STALL_SKIP_FRACTION="${REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION:-0.5}"
 
-# _row1_stall_contended <total_before> <total_after> <window_us>
-#   Windowed-stall measurement-integrity predicate (task 4967 / esc-4031-154):
-#   delegates to cpu_gov_instrument.py's stall_fraction_contended, binding the
-#   REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION knob (default 0.5) read fresh
-#   at call time (mirrors the _row4_confine_* knob-reading idiom, so a
-#   per-call env override — e.g. a future faked-knob check in the style of
-#   CONFINE-2b — takes effect deterministically). Returns 0 (contended ->
-#   caller should SKIP) iff the windowed some.total delta as a fraction of
-#   window_us is >= the threshold; 1 (not contended) otherwise. A
-#   non-integer/"unavailable" sample (e.g. cpu.pressure unreadable) returns 1
-#   without invoking python3 — parity with the old avg10-unavailable branch,
-#   so an unreadable-pressure edge never masks a genuine governance break.
-_row1_stall_contended() {
-    local before="$1" after="$2" window_us="$3"
-    local threshold="${REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION:-0.5}"
-    case "$before" in ''|*[!0-9]*) return 1 ;; esac
-    case "$after" in ''|*[!0-9]*) return 1 ;; esac
-    python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import stall_fraction_contended
-ok = stall_fraction_contended(${before}, ${after}, ${window_us}, ${threshold})
-sys.exit(0 if ok else 1)
-" 2>/dev/null
-}
-
-# _row1_measurement_inactive <usage_fraction> <stall_fraction> <floor>
-#   Measurement-integrity predicate distinct from _row1_stall_contended above
-#   (task 4967 follow-up / esc-4031-154 residual): detects a confined scope
-#   that shows NEITHER meaningful usage NOR meaningful stall during the
-#   measurement window, i.e. the burn never joined its governed scope at all
-#   within warmup+measure. cpu-governed-exec.sh's own scope-creation
-#   (two systemd-run/DBus round-trips) plus the fixture's fork/exec can, under
-#   sufficiently extreme host load, take longer than the whole warmup+measure
-#   window — the confined workers are still stuck in an ANCESTOR cgroup's
-#   scheduling queue when BEFORE/AFTER are sampled, so the target slice's own
-#   usage_usec and cpu.pressure some.total both stay near-zero. This is the
-#   opposite failure shape from genuine contention (_row1_stall_contended):
-#   a task that is running-and-contended accrues HIGH stall; a task that does
-#   not exist yet in this cgroup accrues NEAR-ZERO stall too, because it is
-#   neither running nor runnable-but-stalled. Pure awk, no I/O, mirrors the
-#   ROW1-1-VACUITY-1/2 inline-awk idiom (simple threshold comparison, unlike
-#   the windowed-delta/counter-wrap arithmetic that justified a python
-#   analyzer for _row1_stall_contended). Returns 0 (inactive -> caller should
-#   SKIP) iff BOTH fractions are numeric and strictly below floor; 1 (not
-#   inactive -> proceed) if stall_fraction is "unavailable" or either
-#   fraction is >= floor — an unreadable sample never masks a genuine break,
-#   parity with _row1_stall_contended's unavailable handling.
-_row1_measurement_inactive() {
-    local usage_fraction="$1" stall_fraction="$2" floor="$3"
-    case "$stall_fraction" in unavailable) return 1 ;; esac
-    awk -v u="$usage_fraction" -v s="$stall_fraction" -v f="$floor" \
-        'BEGIN{ exit !((u+0) < (f+0) && (s+0) < (f+0)) }'
-}
-
-# _row1_measure_window <before_sample> <after_sample> <cores>
-#   Sample = a cgroup-usage-stamped line "<usage_usec> <stamp_us>" or "unavailable".
-#   Prints "<delta_usage_us> <window_us> <saturation>", the window being the interval
-#   MEASURED between the two stamps; a counter wrap clamps delta to 0.  Prints
-#   "unavailable" for a bad sample, non-positive cores, or a stamp that did not advance.
-_row1_measure_window() {
-    awk -v before="$1" -v after="$2" -v cores="$3" 'BEGIN {
-        stamped = "^[0-9]+ [0-9]+$"
-        split(before, b, " "); split(after, a, " ")
-        if (cores !~ /^[0-9]+$/ || cores + 0 <= 0 ||
-                before !~ stamped || after !~ stamped || a[2] + 0 <= b[2] + 0) {
-            print "unavailable"
-            exit
-        }
-        delta = a[1] - b[1]
-        if (delta < 0) delta = 0
-        window = a[2] - b[2]
-        printf "%d %d %.6f\n", delta, window, delta / (cores * window)
-    }'
-}
-
-# Non-vacuity guard (always-on, no cgroup needed): proves the saturation
-# comparison below is capable of going RED — a synthetic usage just BELOW
-# floor·budget must be rejected, one just AT floor·budget must be accepted.
-# Mirrors CONFINE-VACUITY-1/2's tight-boundary shape; exercises only pure
-# awk arithmetic so it is expected to pass immediately (no orchestration
-# seam needed).
-_row1_vacuity_budget=1000000
-_row1_vacuity_below="$(awk -v f="$_ROW1_SATURATION_FLOOR" -v b="$_row1_vacuity_budget" 'BEGIN{printf "%d", f*b - b*0.01}')"
-_row1_vacuity_at="$(awk -v f="$_ROW1_SATURATION_FLOOR" -v b="$_row1_vacuity_budget" 'BEGIN{printf "%d", f*b}')"
-assert "ROW1-1-VACUITY-1: saturation check rejects just-below-floor usage (${_row1_vacuity_below}/${_row1_vacuity_budget} vs floor=${_ROW1_SATURATION_FLOOR})" \
-    bash -c '
-        awk -v d="$1" -v b="$2" -v f="$3" "BEGIN{ ok=((d+0)/(b+0) >= f+0); exit (ok ? 1 : 0) }"
-    ' _ "$_row1_vacuity_below" "$_row1_vacuity_budget" "$_ROW1_SATURATION_FLOOR"
-assert "ROW1-1-VACUITY-2: saturation check accepts at-floor usage (${_row1_vacuity_at}/${_row1_vacuity_budget} vs floor=${_ROW1_SATURATION_FLOOR})" \
-    bash -c '
-        awk -v d="$1" -v b="$2" -v f="$3" "BEGIN{ ok=((d+0)/(b+0) >= f+0); exit (ok ? 0 : 1) }"
-    ' _ "$_row1_vacuity_at" "$_row1_vacuity_budget" "$_ROW1_SATURATION_FLOOR"
-
-# Non-vacuity guard for the windowed stall-contention SKIP predicate
-# (task 4967 / esc-4031-154): a single post-hoc cpu.pressure avg10 read is a
-# 10s-decayed moving average sampled against a ~3s measure window, and
-# systematically under-reports contention accrued in that short window — the
-# exact gap that let esc-4031-154 false-RED (saturation 0.137 while avg10
-# stayed < 10). _row1_stall_contended instead windows a `some.total`
-# before/after delta over the SAME measure window. High measured stall must
-# trigger SKIP; low measured stall must NOT (so a genuine quiet-box
-# governance break stays reachable — the non-vacuity crux); a counter-wrap
-# sample must fail safe to NOT-contended. Mirrors CONFINE-VACUITY-1/2's
-# tight-boundary shape.
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP ROW1-1-STALL-VACUITY: python3 not on PATH"
-else
-    assert "ROW1-1-STALL-VACUITY-1: high stall (before=0 after=900000 window=1000000) => contended (SKIP)" \
-        _row1_stall_contended 0 900000 1000000
-
-    _row1_stall_vacuity2_rc=0
-    _row1_stall_contended 0 100000 1000000 || _row1_stall_vacuity2_rc=$?
-    assert "ROW1-1-STALL-VACUITY-2: low stall (before=0 after=100000 window=1000000) => NOT contended (assertion stays reachable)" \
-        test "$_row1_stall_vacuity2_rc" -ne 0
-
-    _row1_stall_vacuity3_rc=0
-    _row1_stall_contended 500000 100000 1000000 || _row1_stall_vacuity3_rc=$?
-    assert "ROW1-1-STALL-VACUITY-3: counter-wrap (before=500000 after=100000 window=1000000) => NOT contended (safe)" \
-        test "$_row1_stall_vacuity3_rc" -ne 0
-fi
-
-# Non-vacuity guard for the second, distinct measurement-integrity predicate
-# (task 4967 follow-up / esc-4031-154 residual): _row1_stall_contended above
-# only catches a source that IS running and IS contended (high stall).
-# Under sufficiently extreme host load the burn can instead fail to join its
-# governed scope at all within warmup+measure, showing NEITHER meaningful
-# usage NOR meaningful stall — the opposite shape, which the stall-SKIP is
-# structurally incapable of catching. A synthetic near-zero usage+stall pair
-# must be accepted as inactive (SKIP); a genuine sub-saturation governance
-# break (meaningful usage, low stall) must NOT be masked (the non-vacuity
-# crux); a contended source (low usage, high stall) is the stall-SKIP's job,
-# not this one's; an unavailable stall sample must fail safe to NOT-inactive
-# (parity with _row1_stall_contended's unavailable handling). Pure awk, no
-# cgroup/python3 needed, so always-on — mirrors CONFINE-VACUITY-1/2's
-# tight-boundary shape.
-assert "ROW1-1-INACTIVE-VACUITY-1: near-zero usage+stall (u=0.001 s=0.001 f=0.02) => inactive (SKIP)" \
-    _row1_measurement_inactive 0.001 0.001 0.02
-
-_row1_inactive_vacuity2_rc=0
-_row1_measurement_inactive 0.5 0.001 0.02 || _row1_inactive_vacuity2_rc=$?
-assert "ROW1-1-INACTIVE-VACUITY-2: genuine sub-saturation (u=0.5 s=0.001 f=0.02) => NOT inactive (assertion stays reachable)" \
-    test "$_row1_inactive_vacuity2_rc" -ne 0
-
-_row1_inactive_vacuity3_rc=0
-_row1_measurement_inactive 0.001 0.9 0.02 || _row1_inactive_vacuity3_rc=$?
-assert "ROW1-1-INACTIVE-VACUITY-3: contended source (u=0.001 s=0.9 f=0.02) => NOT inactive (stall-SKIP's job, not this one's)" \
-    test "$_row1_inactive_vacuity3_rc" -ne 0
-
-_row1_inactive_vacuity4_rc=0
-_row1_measurement_inactive 0.001 unavailable 0.02 || _row1_inactive_vacuity4_rc=$?
-assert "ROW1-1-INACTIVE-VACUITY-4: unavailable stall sample (u=0.001 s=unavailable f=0.02) => NOT inactive (fails safe)" \
-    test "$_row1_inactive_vacuity4_rc" -ne 0
-
-# ROW1-1-WINDOW-VACUITY (task 10023): ROW1-1 divides by the interval MEASURED
-# between its two cgroup-usage-stamped reads, never by the nominal MEASURE_S
-# sleep.  _row1_measure_window <before_sample> <after_sample> <cores> takes two
-# "<usage_usec> <stamp_us>" samples (or "unavailable") and prints
-# "<delta_usage_us> <window_us> <saturation>", or "unavailable".  Pure awk, no
-# python3, no cgroup: always-on.
-# Every capture is `$(helper ... || true)`, never `|| echo <sentinel>`: an
-# undefined helper must leave an EMPTY capture, which FAILs, rather than
-# manufacture the sentinel a case expects.  Outputs compare by exact string.
-_row1_window_vacuity1="$(_row1_measure_window "1000000 5000000" "7000000 8600000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-1: NON-VACUITY CRUX -- 6.0 CPU-s over a MEASURED 3.6 s window on 2 cores => '6000000 3600000 0.833333' (got '${_row1_window_vacuity1}'); a nominal 3 s budget would have read 1.000000 and hidden the deficit" \
-    test "$_row1_window_vacuity1" = "6000000 3600000 0.833333"
-
-_row1_window_vacuity2="$(_row1_measure_window "0 0" "6000000 3000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-2: 6.0 CPU-s over a 3.0 s window on 2 cores => '6000000 3000000 1.000000' (got '${_row1_window_vacuity2}')" \
-    test "$_row1_window_vacuity2" = "6000000 3000000 1.000000"
-
-_row1_window_vacuity3="$(_row1_measure_window unavailable "6000000 3000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-3: unavailable BEFORE sample => 'unavailable' (got '${_row1_window_vacuity3}')" \
-    test "$_row1_window_vacuity3" = "unavailable"
-
-_row1_window_vacuity4="$(_row1_measure_window "0 0" unavailable 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-4: unavailable AFTER sample => 'unavailable' (got '${_row1_window_vacuity4}')" \
-    test "$_row1_window_vacuity4" = "unavailable"
-
-_row1_window_vacuity5="$(_row1_measure_window "100 5000000" "200 5000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-5: non-advancing stamp (before=after=5000000) => 'unavailable' (got '${_row1_window_vacuity5}'); never a divide-by-zero, never a nominal-window fallback" \
-    test "$_row1_window_vacuity5" = "unavailable"
-
-_row1_window_vacuity6="$(_row1_measure_window "9000000 1000000" "100 4000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-6: counter wrap (after usage < before usage) => '0 3000000 0.000000' (got '${_row1_window_vacuity6}'); delta clamps to 0 so the live chain's delta<=0 SKIP still fires" \
-    test "$_row1_window_vacuity6" = "0 3000000 0.000000"
-
-_row1_window_vacuity7="$(_row1_measure_window 123 "6000000 3000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7: malformed one-field BEFORE sample => 'unavailable' (got '${_row1_window_vacuity7}')" \
-    test "$_row1_window_vacuity7" = "unavailable"
-
-_row1_window_vacuity7b="$(_row1_measure_window "abc 5000000" "6000000 8000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7b: non-numeric field in a two-field BEFORE sample => 'unavailable' (got '${_row1_window_vacuity7b}'); awk would otherwise coerce it to 0 and print a plausible number" \
-    test "$_row1_window_vacuity7b" = "unavailable"
-
-_row1_window_vacuity7c="$(_row1_measure_window "1000000 5000000" "abc 8600000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7c: non-numeric field in the AFTER sample => 'unavailable' (got '${_row1_window_vacuity7c}'); both samples are held to the same format" \
-    test "$_row1_window_vacuity7c" = "unavailable"
-
-_row1_window_vacuity7d="$(_row1_measure_window "1000000 5000000 9" "7000000 8600000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7d: three-field BEFORE sample => 'unavailable' (got '${_row1_window_vacuity7d}'); a sample is exactly two fields" \
-    test "$_row1_window_vacuity7d" = "unavailable"
-
-_row1_window_vacuity8="$(_row1_measure_window "1000000 5000000" "7000000 8600000" x || true)"
-assert "ROW1-1-WINDOW-VACUITY-8: non-numeric cores => 'unavailable' (got '${_row1_window_vacuity8}')" \
-    test "$_row1_window_vacuity8" = "unavailable"
-
-_row1_window_vacuity8c="$(_row1_measure_window "1000000 5000000" "7000000 8600000" 2x || true)"
-assert "ROW1-1-WINDOW-VACUITY-8c: cores with trailing garbage ('2x') => 'unavailable' (got '${_row1_window_vacuity8c}'); awk alone would coerce it to 2" \
-    test "$_row1_window_vacuity8c" = "unavailable"
-
-_row1_window_vacuity8b="$(_row1_measure_window "1000000 5000000" "7000000 8600000" 0 || true)"
-assert "ROW1-1-WINDOW-VACUITY-8b: zero cores => 'unavailable' (got '${_row1_window_vacuity8b}'); never a divide-by-zero" \
-    test "$_row1_window_vacuity8b" = "unavailable"
-
 if ! live_cycle_gate ROW1-1; then
     :
+elif [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
+    echo "  SKIP ROW1-1: python3 unavailable"
 elif ! command -v taskset >/dev/null 2>&1; then
     # Measurement-integrity skip (esc-4926-3): without affinity pinning the
     # confined saturation measurement is unreliable — never fall back to
@@ -2564,53 +2351,26 @@ else
     # Stop the burn now that the AFTER sample is taken (or the window never opened).
     _row4_stop_burns
 
-    _ROW1_WINDOW="$(_row1_measure_window "$_ROW1_SAMPLE_BEFORE" "$_ROW1_SAMPLE_AFTER" "$_ROW4_CONFINE_CORES" || true)"
-    read -r _ROW1_USAGE_DELTA _ROW1_WINDOW_US _ROW1_SATURATION <<< "${_ROW1_WINDOW:-unavailable}"
-
-    # Windowed stall fraction (display-only; the decision itself is made by
-    # _row1_stall_contended below) over the SAME measured window as the usage
-    # delta, so it exists only once that window does.  Non-positive window or
-    # counter-wrap prints "0".
-    _ROW1_STALL_FRACTION="unavailable"
-    _ROW1_CONTENDED=0
-    if [[ "$_ROW1_WINDOW_US" =~ ^[0-9]+$ ]]; then
-        if [ "$_ROW1_STALL_BEFORE" != "unavailable" ] && \
-           [ "$_ROW1_STALL_AFTER" != "unavailable" ]; then
-            _ROW1_STALL_FRACTION="$(awk -v b="$_ROW1_STALL_BEFORE" -v a="$_ROW1_STALL_AFTER" -v w="$_ROW1_WINDOW_US" \
-                'BEGIN{ if (w+0<=0 || (a+0)<(b+0)) {print "0"} else {printf "%.6f", (a-b)/w} }')"
-        fi
-        if _row1_stall_contended "$_ROW1_STALL_BEFORE" "$_ROW1_STALL_AFTER" "$_ROW1_WINDOW_US"; then
-            _ROW1_CONTENDED=1
-        fi
-    fi
-
-    # Measurement-integrity SKIP (never a false-RED under concurrent load):
-    # a burn that never reported ready (no window to measure), empty slice
-    # rel-path, an unreadable stamped sample, non-positive delta, detected
-    # foreign contention on the pinned CPUs (esc-4926-3, a WINDOWED some.total
-    # stall-fraction delta bracketed over the measure window rather than a
-    # single post-hoc decayed avg10 read), or a never-joined-scope measurement
-    # artifact (esc-4031-154 residual, task 4967 follow-up: under extreme load
-    # the burn can fail to join its governed scope within warmup+measure at
-    # all, showing neither meaningful usage nor meaningful stall — the opposite
-    # shape from contention, so distinct from the stall-SKIP above).
+    # Measurement-integrity SKIPs (never a false-RED under concurrent load): a
+    # burn that never reported ready has no window, and an empty slice
+    # rel-path has nothing to read.  The rest is one row1-verdict call over
+    # the MEASURED window: an unreadable stamped sample or a zero delta, a
+    # contended windowed some.total stall (foreign load on the pinned CPUs,
+    # esc-4926-3), or a never-joined-scope measurement (esc-4031-154 residual)
+    # SKIP; then the saturation floor decides.
     if [ "$_ROW1_READY" -eq 0 ]; then
         echo "  SKIP ROW1-1: burn did not report ready within the ${_ROW4_READY_DEADLINE_S}s anti-hang bound — no window to measure"
     elif [ -z "${_ROW1_TASK_SLICE_REL:-}" ]; then
         echo "  SKIP ROW1-1: slice rel-path discovery failed (empty) — cannot compute saturation"
-    elif [ "$_ROW1_USAGE_DELTA" = "unavailable" ]; then
-        echo "  SKIP ROW1-1: a stamped cpu.stat sample was unreadable, or its stamp did not advance — measurement inconclusive"
-    elif [ "$_ROW1_USAGE_DELTA" -le 0 ]; then
-        echo "  SKIP ROW1-1: cpu.stat usage_usec delta is zero — measurement inconclusive"
-    elif [ "$_ROW1_CONTENDED" -eq 1 ]; then
-        echo "  SKIP ROW1-1: foreign contention detected on pinned CPUs (task-slice windowed stall_fraction=${_ROW1_STALL_FRACTION} >= threshold=${REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION:-0.5}) — inconclusive, not a governance failure"
-    elif _row1_measurement_inactive "$_ROW1_SATURATION" "$_ROW1_STALL_FRACTION" "$_ROW1_INACTIVE_FRACTION"; then
-        echo "  SKIP ROW1-1: measurement inactive — confined scope shows neither meaningful usage nor stall (usage_fraction=${_ROW1_SATURATION}, stall_fraction=${_ROW1_STALL_FRACTION}, both < floor=${_ROW1_INACTIVE_FRACTION}) — burn likely never joined its governed scope within warmup+measure, not a governance failure"
     else
-        assert "ROW1-1: lone confined+pinned source saturates >= ${_ROW1_SATURATION_FLOOR} of cores×measured window (Δusage=${_ROW1_USAGE_DELTA}usec, window=${_ROW1_WINDOW_US}usec, cores=${_ROW4_CONFINE_CORES}, saturation=${_ROW1_SATURATION}, stall_fraction=${_ROW1_STALL_FRACTION}, host_avg10=${_ROW1_HOST_AVG10}, worker_cpus=${_ROW1_WORKER_CPUS//$'\n'/,})" \
-            bash -c '
-                awk -v s="$1" -v f="$2" "BEGIN{ exit !(s+0 >= f+0) }"
-            ' _ "$_ROW1_SATURATION" "$_ROW1_SATURATION_FLOOR"
+        _ROW1_VERDICT="$(python3 "$INSTRUMENT" row1-verdict \
+            --usage-before="$_ROW1_SAMPLE_BEFORE" --usage-after="$_ROW1_SAMPLE_AFTER" \
+            --stall-before="$_ROW1_STALL_BEFORE" --stall-after="$_ROW1_STALL_AFTER" \
+            --cores="$_ROW4_CONFINE_CORES" --saturation-floor="$_ROW1_SATURATION_FLOOR" \
+            --stall-threshold="$_ROW1_STALL_SKIP_FRACTION" \
+            --inactive-floor="$_ROW1_INACTIVE_FRACTION" || true)"
+        _cpu_gov_report_verdict ROW1-1 "$_ROW1_VERDICT" \
+            " (host_avg10=${_ROW1_HOST_AVG10}, worker_cpus=${_ROW1_WORKER_CPUS//$'\n'/,})"
     fi
 fi
 

@@ -27,6 +27,7 @@ by ONE function here, which takes the raw captured samples (bash strings)
 plus the resolved knobs and returns a Verdict (PASS / FAIL / SKIP, a Reason,
 and a one-line detail). The bash cycle only decides whether a measurement
 window exists at all, then reports the verdict line.
+  row1_verdict(...)    ROW1-1, a lone governed source's saturation
   row2_1_verdict(...)  ROW2-1, the task slice's avg10 under the mix
   row2_2_verdict(...)  ROW2-2, the mix sources' completion count
   row3_verdict(...)    ROW3-1, slowdown of a governed probe under the mix
@@ -38,7 +39,7 @@ tests/infra/test_cpu_gov_instrument.py):
   psi-some-total [proc_path]    print some-line total int or "unavailable"
   cgroup-usage <path>           print usage_usec integer from cpu.stat
   cgroup-usage-stamped <path>   print "usage_usec monotonic_usec" (stamp taken at the read)
-  row2-1-verdict, row2-2-verdict, row3-verdict --opt=value ...
+  row1-verdict, row2-1-verdict, row2-2-verdict, row3-verdict --opt=value ...
                                 print that row's verdict line "<OUTCOME> <reason> <detail>"
 """
 
@@ -434,6 +435,12 @@ class Reason(enum.Enum):
     ABOVE_THRESHOLD = "above-threshold"
     PROGRESSED = "progressed"
     NOT_PROGRESSED = "not-progressed"
+    UNREADABLE_SAMPLE = "unreadable-sample"
+    ZERO_DELTA = "zero-delta"
+    CONTENDED = "contended"
+    INACTIVE = "inactive"
+    SATURATED = "saturated"
+    BELOW_SATURATION = "below-saturation"
 
 
 @dataclass(frozen=True)
@@ -529,6 +536,104 @@ def row3_verdict(
         Reason.ABOVE_BOUND,
         f"{measured}: exceeds the bound with no foreign-load reading (avg10={avg10} "
         f"rc={avg10_rc}, usage_fraction={_fmt(usage_fraction)}) [confined+pinned]",
+    )
+
+
+def saturation_meets_floor(saturation: float, floor: float) -> bool:
+    """True iff a measured saturation reaches the floor (inclusive `>=`)."""
+    return saturation >= floor
+
+
+def measurement_inactive(usage_fraction: float, stall_fraction: float | None, floor: float) -> bool:
+    """True iff the confined scope shows NEITHER meaningful usage NOR stall.
+
+    Both fractions strictly below floor: the burn never joined its governed
+    scope within the window (a task that does not exist yet there is neither
+    running nor stalled), the opposite shape from contention, which shows
+    HIGH stall. An unreadable stall fraction (None) is never inactive, so an
+    unreadable sample cannot mask a genuine break.
+    """
+    if stall_fraction is None:
+        return False
+    return usage_fraction < floor and stall_fraction < floor
+
+
+def stall_fraction(before: int, after: int, window_us: int) -> float:
+    """The windowed stall fraction for display: 0.0 on a counter wrap or a
+    non-positive window, the same degenerate cases stall_fraction_contended
+    reads as not contended."""
+    if window_us <= 0 or after < before:
+        return 0.0
+    return (after - before) / window_us
+
+
+def row1_verdict(
+    usage_before: str,
+    usage_after: str,
+    stall_before: str,
+    stall_after: str,
+    cores: str | int,
+    saturation_floor: float,
+    stall_threshold: float,
+    inactive_floor: float,
+) -> Verdict:
+    """ROW1-1: a lone confined+pinned source saturates at least saturation_floor
+    of cores x the MEASURED window.
+
+    SKIP when a stamped sample is unreadable or its stamp did not advance,
+    when the usage delta is zero, when the windowed stall over the same
+    window is contended (stall_fraction_contended: foreign load on the
+    pinned CPUs), or when the measurement is inactive (measurement_inactive).
+    An unreadable stall sample is neither contended nor inactive, so the
+    saturation check still decides. Then PASS at or above the floor
+    (saturation_meets_floor), FAIL below it.
+    """
+    window = measure_window(usage_before, usage_after, cores)
+    if window is None:
+        return Verdict(
+            Outcome.SKIP,
+            Reason.UNREADABLE_SAMPLE,
+            "a stamped cpu.stat sample was unreadable, or its stamp did not advance — "
+            "measurement inconclusive",
+        )
+    if window.delta_us <= 0:
+        return Verdict(
+            Outcome.SKIP, Reason.ZERO_DELTA, "cpu.stat usage_usec delta is zero — measurement inconclusive"
+        )
+    sb = parse_count(stall_before)
+    sa = parse_count(stall_after)
+    stall = None if sb is None or sa is None else stall_fraction(sb, sa, window.window_us)
+    measured = (
+        f"Δusage={window.delta_us}usec, window={window.window_us}usec, cores={cores}, "
+        f"saturation={window.saturation:.6f}, stall_fraction="
+        f"{'unavailable' if stall is None else f'{stall:.6f}'}"
+    )
+    if sb is not None and sa is not None and stall_fraction_contended(sb, sa, window.window_us, stall_threshold):
+        return Verdict(
+            Outcome.SKIP,
+            Reason.CONTENDED,
+            f"{measured}: windowed stall >= {_fmt(stall_threshold)} — foreign contention on the "
+            "pinned CPUs, inconclusive, not a governance failure",
+        )
+    if measurement_inactive(window.saturation, stall, inactive_floor):
+        return Verdict(
+            Outcome.SKIP,
+            Reason.INACTIVE,
+            f"{measured}: usage and stall both < {_fmt(inactive_floor)} — the burn likely never "
+            "joined its governed scope within warmup+measure, not a governance failure",
+        )
+    if saturation_meets_floor(window.saturation, saturation_floor):
+        return Verdict(
+            Outcome.PASS,
+            Reason.SATURATED,
+            f"{measured}: lone confined+pinned source saturates >= {_fmt(saturation_floor)} "
+            "of cores x measured window",
+        )
+    return Verdict(
+        Outcome.FAIL,
+        Reason.BELOW_SATURATION,
+        f"{measured}: lone confined+pinned source saturates < {_fmt(saturation_floor)} "
+        "of cores x measured window",
     )
 
 
@@ -681,6 +786,22 @@ def _verdict_parser() -> argparse.ArgumentParser:
         )
     )
 
+    row1 = verbs.add_parser("row1-verdict", help="ROW1-1's verdict line", allow_abbrev=False)
+    row1.add_argument("--usage-before", required=True)
+    row1.add_argument("--usage-after", required=True)
+    row1.add_argument("--stall-before", required=True)
+    row1.add_argument("--stall-after", required=True)
+    row1.add_argument("--cores", required=True, type=int)
+    row1.add_argument("--saturation-floor", required=True, type=float)
+    row1.add_argument("--stall-threshold", required=True, type=float)
+    row1.add_argument("--inactive-floor", required=True, type=float)
+    row1.set_defaults(
+        decide=lambda a: row1_verdict(
+            a.usage_before, a.usage_after, a.stall_before, a.stall_after, a.cores,
+            a.saturation_floor, a.stall_threshold, a.inactive_floor,
+        )
+    )
+
     row2_1 = verbs.add_parser("row2-1-verdict", help="ROW2-1's verdict line", allow_abbrev=False)
     row2_1.add_argument("--avg10", required=True)
     row2_1.add_argument("--threshold", required=True, type=float)
@@ -706,7 +827,7 @@ def _verdict_parser() -> argparse.ArgumentParser:
     return parser
 
 
-_VERDICT_VERBS = ("row2-1-verdict", "row2-2-verdict", "row3-verdict")
+_VERDICT_VERBS = ("row1-verdict", "row2-1-verdict", "row2-2-verdict", "row3-verdict")
 
 
 def _verdict_main(argv: list[str]) -> int:
@@ -726,7 +847,7 @@ def _usage() -> None:
         "  psi-some-total [proc_path] print some-line total int or 'unavailable'\n"
         "  cgroup-usage <path>        print usage_usec from cpu.stat (cgroup rel or abs)\n"
         "  cgroup-usage-stamped <path> print 'usage_usec monotonic_usec' (stamp taken at the read)\n"
-        "  row2-1-verdict / row2-2-verdict / row3-verdict --opt=value ...\n"
+        "  row1-verdict / row2-1-verdict / row2-2-verdict / row3-verdict --opt=value ...\n"
         "                             print that row's verdict line\n",
         file=sys.stderr,
     )
