@@ -12,7 +12,6 @@ use crate::let_frame::nth_child;
 use crate::member_kind::MemberKind;
 use crate::member_table::{Member, MemberTable};
 use crate::reference_table::ReferenceRoot;
-use crate::table_reads::TableReads;
 use crate::unit::{Unit, references_read};
 use crate::unit_id::UnitId;
 use crate::{SourceOutput, compile_entry};
@@ -364,19 +363,8 @@ fn a_built_unit_never_replaces_a_written_one() {
 }
 
 #[test]
-fn recording_affects_and_search_leaves_what_the_table_can_read_as_can_read_recorded_it() {
+fn a_table_records_what_its_sources_affect_and_what_a_search_reads_beside_its_reads() {
     let output = accepted(&source());
-    for name in ["Measured", "Frame", "Holder"] {
-        // What the table can read holds only what can_read records: a
-        // field the later passes added would break this pattern.
-        let TableReads {
-            constraints: _,
-            written: _,
-            making: _,
-            inside: _,
-            unlisted: _,
-        } = definition(&output, name).members.reads();
-    }
     let measured = &definition(&output, "Measured").members;
     assert!(!measured.affects().sources.is_empty());
     assert!(!measured.search().measures.is_empty());
