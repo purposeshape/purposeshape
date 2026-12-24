@@ -21,7 +21,7 @@ export function resolveReifyDebugMcpUrl(
   return env[REIFY_DEBUG_MCP_URL_ENV] || undefined;
 }
 
-/** The --allowed-tools grant: the built-in tools, plus reify-debug only when live. */
+/** The --allowed-tools pre-approval list: the built-in tools, plus reify-debug only when live. */
 export function allowedTools(reifyDebugMcpUrl: string | undefined): string {
   return reifyDebugMcpUrl === undefined ? BUILTIN_TOOLS : `${BUILTIN_TOOLS} ${REIFY_DEBUG_TOOL_PREFIX}*`;
 }

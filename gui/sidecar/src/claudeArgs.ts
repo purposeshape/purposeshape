@@ -40,7 +40,9 @@ export function buildClaudeArgs(
     // --allowed-tools alone does not limit what the child can call: with only it, the
     // CLI still made WebFetch, WebSearch, Task and the rest available. --tools is what
     // limits the built-in set; MCP tools from --mcp-config (reify-debug) stay available
-    // beside it. --allowed-tools names the full grant, reify-debug's tools when live.
+    // beside it. Which MCP tools the child gets is set by the --mcp-config server map
+    // (sidecarMcpServers). --allowed-tools only pre-approves names, which
+    // bypassPermissions already makes moot.
     '--permission-mode', 'bypassPermissions',
     '--tools', BUILTIN_TOOLS,
     '--allowed-tools', allowedTools(config.reifyDebugMcpUrl),
