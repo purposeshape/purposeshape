@@ -154,8 +154,8 @@ in bash without the Arm 2 port. The member is 4,174 lines (1,613 code lines,
 #10025, ticket `tkt_0RX3200X6BDCWCTZS2F97VFF4J`. It must keep:
 
 - **Node id and class.** `test_cpu_load_governance.sh` stays the node: a thin
-  wrapper running the same-stem `.py`, manifest row `host-exclusive`. Its
-  CLASSIFY cycle takes its name from `$BASH_SOURCE`; key it on the wrapper.
+  wrapper running the same-stem `.py`, manifest row `host-exclusive`.
+  `test_cpu_load_governance_classify.sh` pins that bucket by the node's name.
 - **The shape** in "The one shape a port must keep" above.
 - **Stdout other suites grep.** `test_cpu_load_governance_deflake.sh` drives
   it under `REIFY_CPU_GOV_TEST_GATES_ONLY` (armed by

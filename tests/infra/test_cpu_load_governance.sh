@@ -251,7 +251,6 @@ CPU_GOV_EXEC="$REPO_ROOT/scripts/cpu-governed-exec.sh"
 LIB_CGROUP="$REPO_ROOT/scripts/lib_cgroup.sh"
 FIXTURE="$SCRIPT_DIR/cpu_load_fixture.sh"
 INSTRUMENT="$SCRIPT_DIR/cpu_gov_instrument.py"
-CLASSIFICATION_LIB="$SCRIPT_DIR/run-all-classification-lib.sh"
 LOAD_TOLERANCE_LIB="$SCRIPT_DIR/load_tolerance_lib.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
@@ -3796,44 +3795,6 @@ _row4_bypass_vacuity3c_rc=0
 _row4_bypass_floor_applies "240" || _row4_bypass_vacuity3c_rc=$?
 assert "ROW4-BYPASS-VACUITY-3c: generous override (240) => floor STILL SKIPs (got rc=${_row4_bypass_vacuity3c_rc}, want EXACTLY 1)" \
     test "$_row4_bypass_vacuity3c_rc" -eq 1
-
-# ============================================================================
-# Cycle CLASSIFY — run_all.sh classification-manifest self-check (H5, task
-# 4926; always-on, hermetic — no host/PSI/cgroup precondition, pure file
-# reads). Proves this file is declared `host-exclusive` (not `pool`) in
-# run-all-classification.manifest — task 4997 (fa7fbc3481) reclassified it
-# host-exclusive and superseded the earlier H5 pool-rescue (run-all-host-infra-
-# partition.md S3); this self-check tracks that CURRENT intent. (Stale until
-# task 5011: 4997 flipped the manifest bucket but left this block asserting
-# `pool`, which failed on the leo-laptop merge host — where host-exclusive
-# tests still run — while staying dormant on the hot path that sets
-# REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1.) Whole-manifest drift (declared-union == discovered set, no
-# overlap, every entry resolves) is enforced by the standalone
-# test_run_all_classification.sh, which already runs as its own
-# independent pool test — re-running it here would couple this file's
-# health to unrelated manifest changes elsewhere in tests/infra/, so only
-# this-file-specific bucket membership is asserted.
-# ============================================================================
-echo ""
-echo "--- Cycle CLASSIFY: run_all.sh manifest self-classification (always-on) ---"
-
-_CLASSIFY_SELF="$(basename "${BASH_SOURCE[0]}")"
-
-if [ ! -f "$CLASSIFICATION_LIB" ]; then
-    echo "  SKIP CLASSIFY: run-all-classification-lib.sh not found at $CLASSIFICATION_LIB"
-else
-    assert "CLASSIFY-1: ${_CLASSIFY_SELF} is declared host-exclusive in run-all-classification.manifest" \
-        bash -c '
-            source "$1"
-            classification_bucket host-exclusive | grep -qxF -- "$2"
-        ' _ "$CLASSIFICATION_LIB" "$_CLASSIFY_SELF"
-
-    assert "CLASSIFY-2: ${_CLASSIFY_SELF} is NOT declared pool in run-all-classification.manifest" \
-        bash -c '
-            source "$1"
-            ! classification_bucket pool | grep -qxF -- "$2"
-        ' _ "$CLASSIFICATION_LIB" "$_CLASSIFY_SELF"
-fi
 
 # ---------------------------------------------------------------------------
 # Final summary — PASS/FAIL count from test_helpers.sh.
