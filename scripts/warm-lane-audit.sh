@@ -78,10 +78,9 @@
 #   --format table|json  Output format (default: table).
 #   --status-cmd CMD     Backing-task status oracle: invoked as `<cmd> <id>`,
 #                         expected to print a status (e.g. done/cancelled/
-#                         pending) to stdout. Empty output or a non-zero exit
-#                         is treated as unknown. Default: REIFY_LANE_LEAK_STATUS_CMD
-#                         (the same oracle warm-lane-preflight.sh Check 6 /
-#                         warm-lane-gc.sh consume — D6, no new status plumbing).
+#                         pending) to stdout. How its answer is read: the
+#                         contract in scripts/lib_task_status.sh. Default:
+#                         REIFY_LANE_LEAK_STATUS_CMD.
 #   --stale-age-min N     Minutes; a LEAKED candidate is stale when
 #                         age_min >= N (env: REIFY_WARM_LANE_AUDIT_STALE_AGE_MIN;
 #                         default: 60).
@@ -223,6 +222,11 @@ source "$SCRIPT_DIR/lib_lane_lock.sh"
 # looks-like-the-mount note) — shared by every warm-lane script taking that dir.
 # shellcheck source=scripts/lib_warm_lane_worktrees.sh
 source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
+
+# The status-oracle consumer contract (raw read, terminal bucket, task/NNNN
+# parse) — shared with warm-lane-preflight.sh and warm-lane-degenerate-ref-check.sh.
+# shellcheck source=scripts/lib_task_status.sh
+source "$SCRIPT_DIR/lib_task_status.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -625,7 +629,7 @@ _lane_branch_raw() {
     git -C "$dir" symbolic-ref --short HEAD 2>/dev/null || true
 }
 
-# ── backing-task resolution (D6 reuse, lifted from warm-lane-gc.sh) ──────────
+# ── backing-task resolution ──────────────────────────────────────────────────
 # _backing_task_id <dir>
 # Prints the numeric task id backing <dir>'s HEAD, or nothing if none can be
 # resolved. Never fails under set -e (all git calls guarded with `|| true`).
@@ -634,19 +638,11 @@ _lane_branch_raw() {
 #             id ONLY when exactly one DISTINCT task/NNNN branch matches.
 _backing_task_id() {
     local dir="$1"
-    local br id
+    local br
     br="$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null || true)"
     if [ -n "$br" ]; then
-        case "$br" in
-            task/*)
-                id="${br#task/}"
-                case "$id" in
-                    ''|*[!0-9]*) return 0 ;;  # non-numeric id — no match
-                esac
-                printf '%s' "$id"
-                ;;
-        esac
-        return 0  # attached to a non-task (or non-numeric-task) branch — no id
+        # Attached: a task/NNNN branch yields NNNN; any other branch, no id.
+        task_branch_id "$br"; return 0
     fi
 
     # Detached HEAD: resolve via containing task/* branches.
@@ -654,10 +650,8 @@ _backing_task_id() {
     local ref rid
     while IFS= read -r ref; do
         [ -n "$ref" ] || continue
-        rid="${ref#task/}"
-        case "$rid" in
-            ''|*[!0-9]*) continue ;;  # non-numeric id — skip
-        esac
+        rid="$(task_branch_id "$ref")"
+        [ -n "$rid" ] || continue  # non-numeric id — skip
         ids+=("$rid")
     done < <(git -C "$dir" for-each-ref --format='%(refname:short)' --contains HEAD refs/heads/task/* 2>/dev/null || true)
 
@@ -665,36 +659,6 @@ _backing_task_id() {
         printf '%s' "${ids[0]}"
     fi
     return 0
-}
-
-# _task_status_raw <id>
-# The SINGLE site in this script that invokes the status oracle. Prints the
-# whitespace-trimmed RAW status string (e.g. pending / infra-hold / done), or
-# nothing when it cannot be resolved. Oracle contract mirrors
-# warm-lane-preflight.sh Check 6 / warm-lane-gc.sh _backing_task_terminal
-# byte-for-byte: unset STATUS_CMD, empty id, non-zero exit, or empty output
-# all yield empty (A3 -- never aborts, never invents a status).
-_task_status_raw() {
-    local id="$1"
-    [ -n "$STATUS_CMD" ] || return 0
-    [ -n "$id" ] || return 0
-    # `|| true` covers the whole pipeline: under `set -o pipefail` a non-zero
-    # oracle exit fails the pipeline even though `tr` itself succeeds.
-    "$STATUS_CMD" "$id" 2>/dev/null | tr -d '[:space:]' || true
-    return 0
-}
-
-# _status_bucket <raw_status>
-# The SINGLE definition of the terminal/non-terminal/unknown mapping. Kept
-# apart from _task_status_raw so the raw string stays available to callers
-# that need full fidelity (the `pin` column) while classification consumers
-# share one predicate.
-_status_bucket() {
-    case "$1" in
-        done|cancelled) printf 'terminal' ;;
-        '')             printf 'unknown' ;;
-        *)              printf 'non-terminal' ;;
-    esac
 }
 
 # _pin_bucket <pin>
@@ -714,8 +678,8 @@ _status_bucket() {
 #                         precisely so this rollup never has to guess.
 #   unknown               the holder could not be resolved (A3).
 #
-# `terminal` delegates to _status_bucket so the done|cancelled predicate keeps
-# exactly ONE definition in this script. The literal `unknown` is the pin
+# `terminal` delegates to task_status_bucket: the done|cancelled predicate
+# lives in scripts/lib_task_status.sh. The literal `unknown` is the pin
 # column's own sentinel for an unresolvable holder, so it buckets as unknown
 # rather than falling through to `other`.
 _pin_bucket() {
@@ -723,7 +687,7 @@ _pin_bucket() {
     case "$pin" in
         ''|unknown) printf 'unknown'; return 0 ;;
     esac
-    if [ "$(_status_bucket "$pin")" = "terminal" ]; then
+    if [ "$(task_status_bucket "$pin")" = "terminal" ]; then
         printf 'terminal'; return 0
     fi
     case "$pin" in
@@ -1435,8 +1399,8 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
         # value is kept because the `pin` column needs full fidelity while
         # `status` needs only the terminal/non-terminal/unknown bucket.
         backing_id="$(_backing_task_id "$entry")"
-        backing_raw="$(_task_status_raw "$backing_id")"
-        status="$(_status_bucket "$backing_raw")"
+        backing_raw="$(task_status_raw "$STATUS_CMD" "$backing_id")"
+        status="$(task_status_bucket "$backing_raw")"
 
         # pin: WHO holds a reserved-but-idle lane, and in what state. Only a
         # lane that is both ASSIGNED and not LIVE is pinned -- a live lane is
@@ -1455,7 +1419,7 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
             if [ "$pin_id" = "$backing_id" ]; then
                 pin_raw="$backing_raw"   # same task -- don't ask the oracle twice
             else
-                pin_raw="$(_task_status_raw "$pin_id")"
+                pin_raw="$(task_status_raw "$STATUS_CMD" "$pin_id")"
             fi
             pin="${pin_raw:-unknown}"
         fi

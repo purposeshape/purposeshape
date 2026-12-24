@@ -39,6 +39,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib_warm_lane_worktrees.sh
 source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
 
+# The status-oracle consumer contract (raw read, terminal bucket, task/NNNN
+# parse) that Check 6 reads its oracle through.
+# shellcheck source=scripts/lib_task_status.sh
+source "$SCRIPT_DIR/lib_task_status.sh"
+
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
@@ -193,8 +198,9 @@ ok "warm-lane-preflight: all checks passed."
 
 # ── Check 6 (advisory, opt-in): terminal-task lane-leak detector ───────────────
 # Enable by setting REIFY_LANE_LEAK_STATUS_CMD to a command that accepts a task
-# id ($1) and prints its status (e.g. "done", "cancelled", "pending") to stdout,
-# exiting 0. A non-zero exit or empty output is treated as unknown (non-terminal).
+# id ($1) and prints its status (e.g. "done", "cancelled", "pending") to stdout.
+# How its answer is read, and which answers are terminal: the contract in
+# scripts/lib_task_status.sh.
 # REIFY_WARM_LANE_WORKTREES overrides the default scan directory
 # (<mount>/worktrees, where MOUNT is this script's own resolved XFS mount); the
 # retired REIFY_LANE_LEAK_WORKTREES was refused (exit 2) right after parsing.
@@ -210,23 +216,15 @@ if [ -n "$_leak_status_cmd" ] && [ -d "$_leak_worktrees" ]; then
         [ -d "$_lane" ] || continue
         # Guard: non-zero exit from symbolic-ref (detached HEAD, non-git dir) → skip.
         _br="$(git -C "$_lane" symbolic-ref --short HEAD 2>/dev/null || true)"
-        case "$_br" in
-            task/*) _tid="${_br#task/}" ;;
-            *) continue ;;
-        esac
-        # Guard: task id must be purely numeric (no alpha/punct).
-        case "$_tid" in
-            ''|*[!0-9]*) continue ;;
-        esac
-        # Guard: non-zero oracle exit or empty output → treat as unknown (non-terminal).
-        _st="$("$_leak_status_cmd" "$_tid" 2>/dev/null | tr -d '[:space:]' || true)"
-        case "$_st" in
-            done|cancelled)
-                _leak_count=$((_leak_count + 1))
-                _leak_table="${_leak_table}$(printf '  %-12s -> task %-6s status=%s' \
-                    "$(basename "$_lane")" "$_tid" "$_st")"$'\n'
-                ;;
-        esac
+        # Guard: only a task/NNNN branch with a purely numeric id is checked.
+        _tid="$(task_branch_id "$_br")"
+        [ -n "$_tid" ] || continue
+        _st="$(task_status_raw "$_leak_status_cmd" "$_tid")"
+        if [ "$(task_status_bucket "$_st")" = terminal ]; then
+            _leak_count=$((_leak_count + 1))
+            _leak_table="${_leak_table}$(printf '  %-12s -> task %-6s status=%s' \
+                "$(basename "$_lane")" "$_tid" "$_st")"$'\n'
+        fi
     done
     if [ "$_leak_count" -gt 0 ]; then
         err "Check 6 (advisory): LANE LEAK detected — $_leak_count lane(s) checked out on a terminal task branch."

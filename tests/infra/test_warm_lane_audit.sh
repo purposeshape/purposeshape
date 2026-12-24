@@ -447,8 +447,6 @@ _add_ahead_commit() {
 
 # leak-oracle.sh: given task-id $1, looks up status in ORACLE_MAP file (one
 # "id status" pair per line). Exits 0 with empty output for unknown ids.
-# Mirrors tests/infra/test_warm_lane_preflight.sh Block D / test_warm_lane_gc.sh
-# byte-for-byte (the shared task-4749 status-oracle contract).
 ORACLE_STUB_DIR="$(mktemp -d /tmp/test-warm-lane-audit-oracle-stub-XXXXXX)"
 _TMPDIRS+=("$ORACLE_STUB_DIR")
 cat > "$ORACLE_STUB_DIR/leak-oracle.sh" << 'STUB_EOF'
@@ -1257,7 +1255,7 @@ else
 fi
 
 # ── L10: with NO status oracle at all, a pinned lane's holder is unresolvable.
-# That is _task_status_raw's `unset STATUS_CMD` early return, a DIFFERENT branch
+# That is task_status_raw's empty-cmd early return (scripts/lib_task_status.sh), a DIFFERENT branch
 # from M9's failing-oracle path, and it must reach the same pin=unknown sentinel
 # rather than a blank column or an aborted run.
 REIFY_LANE_LEAK_STATUS_CMD= run_helper --mount "$L_MOUNT"
