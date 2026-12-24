@@ -400,6 +400,32 @@ $(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL_OUTPUT_LIB" | head -1)"
         | sed 's/^-e "\$//; s/"$//' || true
 }
 
+# A6i: the A6 derivation must be a pure predicate on the captured source. A
+# reader that quits early (grep -q) behind a printf, under this suite's
+# pipefail, reports a PRESENT array reference as absent via SIGPIPE 141. Real
+# sanitizing bodies are ~240 bytes, so they lose that race only under load; the
+# ~1.1 MB tail here overflows the 64 KiB pipe buffer, which makes it certain
+# (task 12844). Counts only in the description (SELF-POLLUTION DISCIPLINE).
+A6I_FIXTURE="$TMPA/a6i-run_all_output_lib.sh"
+{
+    printf '%s\n' \
+        "_A6I_A='s/x/X/'" \
+        "_A6I_B='s/y/Y/'" \
+        "_A6I_C='s/z/Z/'" \
+        '_RA_SANITIZE_SED=(-e "$_A6I_A" -e "$_A6I_B" -e "$_A6I_C")' \
+        '_a6i_sanitized() {' \
+        '    sed "${_RA_SANITIZE_SED[@]}" "$1"'
+    awk 'BEGIN{for(i=0;i<110000;i++) print "    : pad"}'
+    printf '%s\n' '}'
+} > "$A6I_FIXTURE"
+A6I_NAMES="$(RUN_ALL_OUTPUT_LIB="$A6I_FIXTURE" _a6_rules_of _a6i_sanitized)"
+A6I_N="$(grep -c . <<<"$A6I_NAMES" || true)"
+_a6i_names_ok() {  # <derived-list>
+    [ "$1" = "$(printf '%s\n%s\n%s' _A6I_A _A6I_B _A6I_C)" ]
+}
+assert "A6i: the derivation finds the hoisted chain behind a function body larger than a pipe buffer (derived $A6I_N)" \
+    _a6i_names_ok "$A6I_NAMES"
+
 A6_EMIT_NAMES="$(_a6_rules_of _ra_emit_sanitized)"
 A6_DETAIL_NAMES="$(_a6_rules_of _ra_collect_fail_detail)"
 
