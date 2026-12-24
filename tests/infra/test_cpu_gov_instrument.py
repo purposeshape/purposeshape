@@ -594,5 +594,128 @@ class Row2VerdictCli(unittest.TestCase):
         self.assertTrue(proc.stdout.startswith("PASS "), proc.stdout)
 
 
+class SaturationMeetsFloor(unittest.TestCase):
+    """Ports ROW1-1-VACUITY-1/2 onto the production comparison."""
+
+    def test_just_below_the_floor_is_rejected(self):
+        self.assertIs(cgi.saturation_meets_floor(849999 / 1000000, 0.85), False)
+
+    def test_at_the_floor_is_accepted(self):
+        self.assertIs(cgi.saturation_meets_floor(850000 / 1000000, 0.85), True)
+
+
+class MeasurementInactive(unittest.TestCase):
+    """Ports ROW1-1-INACTIVE-VACUITY-1..4."""
+
+    def test_cases(self):
+        cases = [
+            ((0.001, 0.001, 0.02), True),
+            ((0.5, 0.001, 0.02), False),
+            ((0.001, 0.9, 0.02), False),
+            ((0.001, None, 0.02), False),
+        ]
+        for args, want in cases:
+            with self.subTest(args=args):
+                self.assertIs(cgi.measurement_inactive(*args), want)
+
+
+class StallFraction(unittest.TestCase):
+    def test_windowed_fraction(self):
+        self.assertAlmostEqual(cgi.stall_fraction(0, 900000, 1000000), 0.9, places=9)
+
+    def test_degenerate_cases_are_zero(self):
+        self.assertEqual(cgi.stall_fraction(500000, 100000, 1000000), 0.0)
+        self.assertEqual(cgi.stall_fraction(0, 900000, 0), 0.0)
+
+
+# ROW1-1 defaults: 2 cores, floor 0.85, stall threshold 0.5, inactive floor
+# 0.02; a saturating 3 s window (6.0 CPU-s) with near-zero stall.
+ROW1_DEFAULTS = dict(
+    usage_before="0 0",
+    usage_after="6000000 3000000",
+    stall_before="0",
+    stall_after="1000",
+    cores=2,
+    saturation_floor=0.85,
+    stall_threshold=0.5,
+    inactive_floor=0.02,
+)
+
+
+def row1(**overrides):
+    return cgi.row1_verdict(**{**ROW1_DEFAULTS, **overrides})
+
+
+class Row1Verdict(unittest.TestCase):
+    def assertVerdict(self, verdict, outcome, reason=None):
+        self.assertIs(verdict.outcome, outcome, verdict.line())
+        if reason is not None:
+            self.assertIs(verdict.reason, reason, verdict.line())
+
+    def test_unreadable_or_non_advancing_samples_skip(self):
+        for overrides in (
+            dict(usage_before="unavailable"),
+            dict(usage_after="unavailable"),
+            dict(usage_before="100 5000000", usage_after="200 5000000"),
+        ):
+            with self.subTest(**overrides):
+                self.assertVerdict(row1(**overrides), cgi.Outcome.SKIP, cgi.Reason.UNREADABLE_SAMPLE)
+
+    def test_zero_delta_skips(self):
+        self.assertVerdict(
+            row1(usage_before="9000000 1000000", usage_after="100 4000000"), cgi.Outcome.SKIP, cgi.Reason.ZERO_DELTA
+        )
+
+    def test_contended_stall_skips(self):
+        # ROW1-1-STALL-VACUITY-1: 0.9 of a 1 s window stalled.
+        self.assertVerdict(
+            row1(usage_after="1000000 1000000", stall_after="900000"), cgi.Outcome.SKIP, cgi.Reason.CONTENDED
+        )
+
+    def test_counter_wrap_is_not_contended(self):
+        verdict = row1(stall_before="500000", stall_after="100000")
+        self.assertIsNot(verdict.reason, cgi.Reason.CONTENDED, verdict.line())
+
+    def test_near_zero_usage_and_stall_skip_inactive(self):
+        self.assertVerdict(
+            row1(usage_after="6000 3000000", stall_after="1000"), cgi.Outcome.SKIP, cgi.Reason.INACTIVE
+        )
+
+    def test_unavailable_stall_falls_through_to_saturation(self):
+        # Neither contended nor inactive: the low usage still FAILs.
+        self.assertVerdict(row1(usage_after="6000 3000000", stall_after="unavailable"), cgi.Outcome.FAIL)
+
+    def test_measured_window_deficit_fails(self):
+        # ROW1-1-WINDOW-VACUITY-1's crux: 6.0 CPU-s over a MEASURED 3.6 s
+        # window on 2 cores is 0.833333 < 0.85; a nominal 3 s budget read 1.0.
+        self.assertVerdict(
+            row1(usage_before="1000000 5000000", usage_after="7000000 8600000"),
+            cgi.Outcome.FAIL,
+            cgi.Reason.BELOW_SATURATION,
+        )
+
+    def test_saturation_at_or_above_the_floor_passes(self):
+        self.assertVerdict(row1(), cgi.Outcome.PASS, cgi.Reason.SATURATED)
+
+
+class Row1VerdictCli(unittest.TestCase):
+    def test_row1_verb(self):
+        args = [
+            "row1-verdict",
+            "--usage-before=0 0",
+            "--usage-after=6000000 3000000",
+            "--stall-before=0",
+            "--stall-after=1000",
+            "--cores=2",
+            "--saturation-floor=0.85",
+            "--stall-threshold=0.5",
+            "--inactive-floor=0.02",
+        ]
+        proc = run_verb(*args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("PASS "), proc.stdout)
+        proc = run_verb(*[a if a != "--usage-after=6000000 3000000" else "--usage-after=4000000 3000000" for a in args])
+        self.assertTrue(proc.stdout.startswith("FAIL "), proc.stdout)
+
 if __name__ == "__main__":
     unittest.main()
