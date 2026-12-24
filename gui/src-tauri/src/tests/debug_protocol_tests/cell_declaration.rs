@@ -25,6 +25,27 @@ fn cell_declaration_engine(dir: &std::path::Path) -> (Arc<Mutex<EngineSession>>,
     (engine, canonical)
 }
 
+/// One param with a literal default, one whose default is a formula, and one
+/// whose literal is in a module-declared unit the write-back cannot re-emit.
+fn cell_declaration_refusal_source() -> &'static str {
+    r#"// task 12441 cell_declaration refusal fixture
+unit mil : Length = 0.0000254
+structure def Part {
+    param base: Length = 10mm
+    param w: Length = base * 2
+    param thickness: Length = 200mil
+    let body = box(base, w, thickness)
+}"#
+}
+
+/// [`cell_declaration_engine`] over [`cell_declaration_refusal_source`].
+fn cell_declaration_refusal_engine(dir: &std::path::Path) -> (Arc<Mutex<EngineSession>>, String) {
+    let canonical = write_and_canonicalize(dir, "part.ri", cell_declaration_refusal_source());
+    let engine = crate::tests::make_test_engine();
+    launch_via_load_file(&engine, &canonical);
+    (engine, canonical)
+}
+
 async fn read(engine: &Arc<Mutex<EngineSession>>, cell_id: &str) -> Result<Value, String> {
     cell_declaration_on_engine(engine, cell_id.into()).await
 }
@@ -146,5 +167,42 @@ async fn the_read_follows_the_write() {
     assert!(
         disk.contains("= 120mm"),
         "disk must hold the spliced literal:\n{disk}"
+    );
+}
+
+/// Reproduces defect `review:12441:2677c705f530`: a default reify_set_parameter
+/// refuses to rewrite reads a null literal, so the read never reports a span
+/// the write would not splice.
+#[tokio::test]
+async fn a_default_the_write_refuses_reads_a_null_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, canonical) = cell_declaration_refusal_engine(dir.path());
+
+    assert_eq!(
+        read(&engine, "Part.w").await,
+        Ok(json!({"cell_id": "Part.w", "kind": "Param", "default_literal": null}))
+    );
+    assert_eq!(
+        read(&engine, "Part.thickness").await,
+        Ok(json!({"cell_id": "Part.thickness", "kind": "Param", "default_literal": null}))
+    );
+    // Control: an admitted literal still reads its text.
+    assert_eq!(
+        read(&engine, "Part.base").await,
+        Ok(json!({"cell_id": "Part.base", "kind": "Param", "default_literal": "10mm"}))
+    );
+
+    // Read and write agree: the write refuses both, and the disk is untouched.
+    let before = std::fs::read_to_string(&canonical).expect("part.ri must be readable");
+    let last_state: std::sync::Mutex<Option<crate::types::GuiState>> = std::sync::Mutex::new(None);
+    for cell_id in ["Part.w", "Part.thickness"] {
+        reify_set_parameter_on_engine_and_refresh_baseline(&engine, &last_state, cell_id, "30mm")
+            .await
+            .expect_err(&format!("reify_set_parameter must refuse {cell_id}"));
+    }
+    let after = std::fs::read_to_string(&canonical).expect("part.ri must be readable");
+    assert_eq!(
+        after, before,
+        "a refused write must leave the disk byte-identical"
     );
 }

@@ -5,7 +5,10 @@
 use reify_ast::{MemberDecl, ParsedModule};
 use reify_core::{ModulePath, ValueCellId};
 
-use crate::param_default::{entity_members, param_default_expr, param_default_literal};
+use crate::param_default::{
+    UnrewritableDefault, admit_rewritable_literal, entity_members, param_default_expr,
+    param_default_literal,
+};
 
 const PRINTER_RI: &str = include_str!("../../../../prj/printer_v01/printer.ri");
 const SLIDER_WRITE_BACK_RI: &str = include_str!("../../../test/fixtures/slider_write_back.ri");
@@ -17,6 +20,43 @@ const SYNTHETIC: &str = "structure def Part {
 }
 occurrence def Machining { param feed_rate : Real = 100 }
 ";
+
+/// Default shapes the write-back refuses or admits; this file's own copy of
+/// engine_tests.rs's writeback_rejection_source shapes.
+const DEFAULT_SHAPES: &str = r#"unit mil : Length = 0.0000254
+structure def Part {
+    param width: Length = 80mm
+    param computed: Length = width * 2
+    param aliased: Length = width
+    param scaled: Length = abs(width)
+    param solved: Length = auto
+    param thickness: Length = 200mil
+    param flag: Bool = true
+    param label: String = "unset"
+    param count: Int = 4
+    param ratio: Real = 0.5
+}
+"#;
+
+/// The five defaults the write-back admits, with the text each reads.
+const ADMITTED: [(&str, &str); 5] = [
+    ("Part.width", "80mm"),
+    ("Part.flag", "true"),
+    ("Part.label", "\"unset\""),
+    ("Part.count", "4"),
+    ("Part.ratio", "0.5"),
+];
+
+/// Defaults that are not literals: a formula, a name, a call, `auto`.
+const NOT_A_LITERAL: [&str; 4] = [
+    "Part.computed",
+    "Part.aliased",
+    "Part.scaled",
+    "Part.solved",
+];
+
+/// A literal in a module-declared unit the emitter cannot re-emit.
+const UNEMITTABLE_UNIT: &str = "Part.thickness";
 
 /// The parse `engine.rs::parse_entry` runs: no compile, no evaluation.
 fn parse(source: &str, stem: &str) -> ParsedModule {
@@ -136,4 +176,63 @@ fn slider_write_back_width_carries_the_rewritable_literal() {
         ),
         Some("40mm")
     );
+}
+
+// ─── (c) the write-back's literal admission ─────────────────────────────────
+
+/// Reproduces defect `review:12441:2677c705f530`: a default reify_set_parameter
+/// refuses (a formula, a name, a call, `auto`, an unemittable unit) has a
+/// default expression but reads no literal.
+#[test]
+fn a_default_the_write_back_refuses_reads_no_literal() {
+    let parsed = parse(DEFAULT_SHAPES, "part");
+    for id in NOT_A_LITERAL.into_iter().chain([UNEMITTABLE_UNIT]) {
+        // The walk finds it; admission is what refuses it.
+        assert!(param_default_expr(&parsed, &cell(id)).is_some(), "{id}");
+        assert_eq!(
+            param_default_literal(&parsed, DEFAULT_SHAPES, &cell(id)),
+            None,
+            "{id}"
+        );
+    }
+}
+
+/// Reproduces defect `review:12441:2677c705f530`: every literal kind the
+/// write-back admits still reads its text.
+#[test]
+fn every_admitted_literal_kind_reads_its_text() {
+    let parsed = parse(DEFAULT_SHAPES, "part");
+    for (id, text) in ADMITTED {
+        assert_eq!(
+            param_default_literal(&parsed, DEFAULT_SHAPES, &cell(id)),
+            Some(text),
+            "{id}"
+        );
+    }
+}
+
+/// Reproduces defect `review:12441:2677c705f530`: admission sorts the
+/// write-back's two refusals apart, not-a-literal from unemittable-unit.
+#[test]
+fn admission_sorts_the_two_refusals() {
+    let parsed = parse(DEFAULT_SHAPES, "part");
+    let default_of = |id: &str| {
+        param_default_expr(&parsed, &cell(id)).unwrap_or_else(|| panic!("{id} has a default"))
+    };
+    for (id, _) in ADMITTED {
+        assert!(admit_rewritable_literal(default_of(id)).is_ok(), "{id}");
+    }
+    for id in NOT_A_LITERAL {
+        assert!(
+            matches!(
+                admit_rewritable_literal(default_of(id)),
+                Err(UnrewritableDefault::NotALiteral(_))
+            ),
+            "{id}"
+        );
+    }
+    assert!(matches!(
+        admit_rewritable_literal(default_of(UNEMITTABLE_UNIT)),
+        Err(UnrewritableDefault::UnemittableUnit(_))
+    ));
 }
