@@ -184,9 +184,11 @@ impl std::fmt::Display for ToolpathRefusal {
     }
 }
 
-/// The R0 field domain of `toolpath`: its bead-centerline AABB `[min, max]`
-/// in SI metres. Refused when it lays no bead or its bead widths sum to a
-/// non-finite total.
+/// The R0 field domain of `toolpath` for the `fdm::as_printed_material_r0`
+/// producer, which has no body: its bead-centerline AABB `[min, max]` in SI
+/// metres. Refused when it lays no bead or its bead widths sum to a
+/// non-finite total. The fidelity ladder calls it only as that usability
+/// check: its R0 field takes the body's AABB.
 pub(crate) fn toolpath_domain(toolpath: &Toolpath) -> Result<[[f64; 3]; 2], ToolpathRefusal> {
     let aabb = toolpath_aabb(toolpath).ok_or(ToolpathRefusal::NoBead)?;
     let total_width: f64 = toolpath.beads.iter().map(|bead| bead.width.abs()).sum();

@@ -426,8 +426,9 @@ const SLICE_CANCEL_GRACE: Duration = Duration::from_millis(500);
 /// default.
 ///
 /// The `FDMSliceOptions` at `value_inputs[2]` is decoded too, for validation
-/// only: its `target_fidelity` rung does not change the slice, because every
-/// rung up to R0 consumes the same full slice.
+/// only: its `target_fidelity` must name a fidelity rung (0 or 1, otherwise a
+/// coded error) and is not otherwise used, because the slice is the same
+/// whatever the rung.
 fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDecodeError> {
     let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
     FdmSliceOptions::decode(positional(value_inputs, 2, "options")?)?;
@@ -469,8 +470,8 @@ fn settings_hash(s: &SliceSettings) -> u64 {
 ///
 /// NOTE: `value_inputs[2]` (`FDMSliceOptions`, currently just `target_fidelity`)
 /// is deliberately EXCLUDED from the key — and is safe to exclude — ONLY because
-/// `target_fidelity` is validated ([`read_slice_settings`]) but does not reach
-/// the slicer: every rung up to R0 consumes the same full slice. Any options
+/// `target_fidelity` is validated ([`read_slice_settings`]) but never reaches
+/// the slicer: the slice is the same whatever the rung. Any options
 /// field that changes slicer output MUST be folded into `settings_hash` (or
 /// otherwise into this key); otherwise a HIT keyed only on `(body, process)`
 /// would silently return a Toolpath sliced with the wrong settings.

@@ -169,8 +169,8 @@ impl DecodeStdlibInput for AsPrintedOptions {
 }
 
 /// The `FDMSliceOptions` params `fdm_slice` reads. `target_fidelity` is
-/// validated but does not change the slice: every rung up to R0 consumes the
-/// same full slice.
+/// validated (it must name a [`Rung`]) and not otherwise used: the slice is the
+/// same whatever the rung, so it stays out of the slice cache key.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FdmSliceOptions {
     pub(crate) target_fidelity: Rung,

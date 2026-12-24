@@ -4,6 +4,11 @@
 //! producer of a heterogeneous `Field<Point3<Length>, AnisotropicMaterial>`
 //! for an FDM-printed body (task δ / 3786).
 //!
+//! It is a rung producer registered under its own key, and no stdlib function
+//! routes to it. The stdlib `as_printed_material` reaches the
+//! `fdm::as_printed_material` fidelity ladder (`super::as_printed_ladder`),
+//! which builds its R-fast rung with this module's `r_fast_field`.
+//!
 //! # Why a ComputeNode and not a plain builtin
 //!
 //! Computing the wall / skin / infill zones needs the body's geometry — its
@@ -55,7 +60,8 @@ use super::stdlib_inputs::{
 use super::structure;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
-/// `@optimized("fdm::as_printed_material_r_fast")` ComputeNode trampoline.
+/// The ComputeNode trampoline of the `fdm::as_printed_material_r_fast` rung
+/// producer, registered under its own key (see the module docs).
 ///
 /// Returns [`ComputeOutcome::Completed`] with a
 /// `Value::Field { source: AsPrintedZones }`, or the [`degraded_field`] while
