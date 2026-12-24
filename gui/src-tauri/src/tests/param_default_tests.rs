@@ -21,7 +21,11 @@ occurrence def Machining { param feed_rate : Real = 100 }
 /// The parse `engine.rs::parse_entry` runs: no compile, no evaluation.
 fn parse(source: &str, stem: &str) -> ParsedModule {
     let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(stem));
-    assert!(parsed.errors.is_empty(), "{stem}: parse errors: {:?}", parsed.errors);
+    assert!(
+        parsed.errors.is_empty(),
+        "{stem}: parse errors: {:?}",
+        parsed.errors
+    );
     parsed
 }
 
@@ -46,7 +50,10 @@ fn literal_is_the_default_expression_only() {
 fn expr_and_literal_agree_on_the_span() {
     let parsed = parse(SYNTHETIC, "part");
     let expr = param_default_expr(&parsed, &cell("Part.width")).expect("Part.width has a default");
-    assert_eq!(&SYNTHETIC[expr.span.start as usize..expr.span.end as usize], "120mm");
+    assert_eq!(
+        &SYNTHETIC[expr.span.start as usize..expr.span.end as usize],
+        "120mm"
+    );
 }
 
 #[test]
@@ -62,7 +69,11 @@ fn an_occurrence_member_resolves() {
 fn non_rewritable_cells_read_none() {
     let parsed = parse(SYNTHETIC, "part");
     for id in ["Nosuch.width", "Part.nosuch", "Part.half", "Part.bare"] {
-        assert_eq!(param_default_literal(&parsed, SYNTHETIC, &cell(id)), None, "{id}");
+        assert_eq!(
+            param_default_literal(&parsed, SYNTHETIC, &cell(id)),
+            None,
+            "{id}"
+        );
         assert!(param_default_expr(&parsed, &cell(id)).is_none(), "{id}");
     }
 }
@@ -70,8 +81,14 @@ fn non_rewritable_cells_read_none() {
 #[test]
 fn entity_members_covers_structures_and_occurrences_only() {
     let parsed = parse(SYNTHETIC, "part");
-    assert_eq!(entity_members(&parsed, "Part").map(<[MemberDecl]>::len), Some(3));
-    assert_eq!(entity_members(&parsed, "Machining").map(<[MemberDecl]>::len), Some(1));
+    assert_eq!(
+        entity_members(&parsed, "Part").map(<[MemberDecl]>::len),
+        Some(3)
+    );
+    assert_eq!(
+        entity_members(&parsed, "Machining").map(<[MemberDecl]>::len),
+        Some(1)
+    );
     assert!(entity_members(&parsed, "Nosuch").is_none());
 }
 
@@ -82,7 +99,11 @@ fn printer_rail_cells_carry_the_rewritable_literal() {
     let parsed = parse(PRINTER_RI, "printer");
     // The rail gate's two edits rewrite these literals through reify_set_parameter.
     for id in ["CoreXY.y_rail_len", "AFrame.rail_span_m"] {
-        assert_eq!(param_default_literal(&parsed, PRINTER_RI, &cell(id)), Some("800mm"), "{id}");
+        assert_eq!(
+            param_default_literal(&parsed, PRINTER_RI, &cell(id)),
+            Some("800mm"),
+            "{id}"
+        );
     }
 }
 
@@ -90,7 +111,10 @@ fn printer_rail_cells_carry_the_rewritable_literal() {
 fn printer_x_rail_len_is_a_let() {
     let parsed = parse(PRINTER_RI, "printer");
     // B7's no-default refusal subject: a let, so it has no rewritable default.
-    assert_eq!(param_default_literal(&parsed, PRINTER_RI, &cell("CoreXY.x_rail_len")), None);
+    assert_eq!(
+        param_default_literal(&parsed, PRINTER_RI, &cell("CoreXY.x_rail_len")),
+        None
+    );
     let members = entity_members(&parsed, "CoreXY").expect("printer.ri declares CoreXY");
     assert!(
         members
@@ -105,7 +129,11 @@ fn slider_write_back_width_carries_the_rewritable_literal() {
     let parsed = parse(SLIDER_WRITE_BACK_RI, "slider_write_back");
     // The slider gate's write-back precondition (task 7680).
     assert_eq!(
-        param_default_literal(&parsed, SLIDER_WRITE_BACK_RI, &cell("SliderWriteBack.width")),
+        param_default_literal(
+            &parsed,
+            SLIDER_WRITE_BACK_RI,
+            &cell("SliderWriteBack.width")
+        ),
         Some("40mm")
     );
 }

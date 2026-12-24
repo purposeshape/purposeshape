@@ -2858,7 +2858,7 @@ impl EngineSession {
         let parsed = self.parsed_cache.as_ref().ok_or_else(|| {
             format!("cannot rewrite '{cell_id_str}': this session has no parsed entry source")
         })?;
-        if !entry_declares_entity(parsed, &cell_id.entity) {
+        if crate::param_default::entity_members(parsed, &cell_id.entity).is_none() {
             return Err(format!(
                 "cannot write '{cell_id_str}' back to source: '{}' is not declared as a \
                  top-level structure or occurrence in the entry file (it is declared in an \
@@ -5020,16 +5020,9 @@ impl EngineSession {
     /// under EITHER spelling, and returning a span for its bare name would hand
     /// a caller a range it must not splice.
     ///
-    /// The entity-bearing variant set — `Structure` and `Occurrence` — is
-    /// deliberately identical to
-    /// `reify_eval::source_location::find_parsed_decl_containing_offset`, whose
-    /// own doc calls out that a single shared variant list is what keeps these
-    /// traversals from drifting when a new `Declaration` variant is added. The
-    /// OTHER two member-bearing top-level declarations, `TraitDecl` and
-    /// `PurposeDef` (which additionally nests `structures: Vec<StructureDef>`),
-    /// are deliberately out of reach, matching that same helper: neither is an
-    /// entity a `cell_id` names, so reaching into them could only produce a span
-    /// belonging to a different declaration than the caller asked about.
+    /// The entity-bearing variant set — `Structure` and `Occurrence` — and why
+    /// `TraitDecl` and `PurposeDef` are out of reach are stated once, on
+    /// [`crate::param_default::entity_members`], which this walk delegates to.
     ///
     /// Unlike [`Self::get_containing_definition`] and
     /// [`Self::get_entity_at_source_location`], this method does NOT gate on
@@ -5066,37 +5059,8 @@ impl EngineSession {
         // about what a cell_id denotes.
         let cell = parse_cell_id(cell_id_str).ok()?;
         let parsed = self.parsed_cache.as_ref()?;
-        parsed.declarations.iter().find_map(|decl| match decl {
-            reify_ast::Declaration::Structure(s) if s.name == cell.entity => {
-                reify_ast::find_param_default_expr(&s.members, &cell.member)
-            }
-            reify_ast::Declaration::Occurrence(o) if o.name == cell.entity => {
-                reify_ast::find_param_default_expr(&o.members, &cell.member)
-            }
-            _ => None,
-        })
+        crate::param_default::param_default_expr(parsed, &cell)
     }
-}
-
-/// Does the ENTRY module's parse declare `entity` as a top-level structure or
-/// occurrence?
-///
-/// The existence half of `EngineSession::resolve_param_default_expr`'s walk,
-/// separated out so `resolve_rewritable_default_span` can tell "this cell
-/// belongs to an imported module" apart from "this cell's param has no default"
-/// — two rejections with different answers for the caller, which the walk's
-/// single `Option::None` cannot distinguish.
-///
-/// The variant set is `Structure | Occurrence`, deliberately IDENTICAL to that
-/// walk's: a name this predicate accepted but the walk did not reach (or the
-/// reverse) would put `resolve_rewritable_default_span` back to reporting the
-/// wrong category, which is the whole point of splitting them.
-fn entry_declares_entity(parsed: &reify_ast::ParsedModule, entity: &str) -> bool {
-    parsed.declarations.iter().any(|decl| match decl {
-        reify_ast::Declaration::Structure(s) => s.name == entity,
-        reify_ast::Declaration::Occurrence(o) => o.name == entity,
-        _ => false,
-    })
 }
 
 // ---- GUI-state helpers -------------------------------------------------------
