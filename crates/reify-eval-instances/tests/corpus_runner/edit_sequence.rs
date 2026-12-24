@@ -506,6 +506,36 @@ fn an_edited_default_re_runs_only_the_cells_that_read_it() {
     );
 }
 
+/// Contract G0 on the entry `edits/nan-cells-read-by-a-set-match-fresh-
+/// evaluation`: its edit makes `x` read `b` instead of `a`, two cells whose
+/// arithmetic overflows. Were an overflow a NaN, `a` and `b` would be two NaNs
+/// with different bits; the early cutoff would see `x`'s content unchanged
+/// and not re-run `s`, so the session's set would differ from a fresh
+/// evaluation's. Because a non-finite result is undefined, the edited session
+/// answers every path as a fresh evaluation of the edited text does.
+#[test]
+fn a_set_reading_cells_that_would_hold_different_nans_matches_a_fresh_evaluation_after_an_edit() {
+    const ENTRY: &str = "nan-cells-read-by-a-set-match-fresh-evaluation";
+
+    let (ready, _) = ready_entries();
+    let entry = &ready
+        .iter()
+        .find(|ready| ready.entry.id.theme == "edits" && ready.entry.id.name == ENTRY)
+        .unwrap_or_else(|| panic!("`edits/{ENTRY}` is a ready entry of the corpus"))
+        .entry;
+    let sequence = edit_sequence(entry).unwrap_or_else(|problem| panic!("{problem}"));
+    let problems: Vec<String> = fresh_problems(entry, &sequence)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "`{}`'s edited session differs from a fresh evaluation:\n{}",
+        entry.id,
+        problems.join("\n")
+    );
+}
+
 /// Scenario H5 (PRD section 10): an edited session equals a fresh one.
 /// After each edit of each entry with edits, every answer equals a fresh
 /// evaluation's of the same text, in both orders of request.
