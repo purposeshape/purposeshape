@@ -9630,14 +9630,14 @@ impl Engine {
                             if let Some(waived) =
                                 crate::mesh_handoff::waiver_error(&vm, terminal.kernel)
                             {
-                                diagnostics.push(Diagnostic::warning(format!(
+                                diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
                                     "VolumeMesh realization {realization_id}: {waived}"
                                 )));
                             }
                             Some(vm)
                         }
                         Err(e) => {
-                            diagnostics.push(Diagnostic::warning(format!(
+                            diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
                                 "VolumeMesh realization {realization_id}: {e}; leaving the \
                                  BRep/Mesh fallback"
                             )));
@@ -9925,14 +9925,14 @@ impl Engine {
                             if let Some(waived) =
                                 crate::mesh_handoff::waiver_error(&vm, terminal.kernel)
                             {
-                                diagnostics.push(Diagnostic::warning(format!(
+                                diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
                                     "Voxel realization {realization_id}: {waived}"
                                 )));
                             }
                             Some(vm)
                         }
                         Err(e) => {
-                            diagnostics.push(Diagnostic::warning(format!(
+                            diagnostics.push(Diagnostic::warning(format!( // pdiag:allow — matches this edge's code-less degradation warnings; ζ₂ mints no code
                                 "Voxel realization {realization_id}: {e}; leaving the \
                                  BRep/Mesh fallback"
                             )));
