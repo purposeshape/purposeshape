@@ -7,6 +7,7 @@ import {
   NON_GUI_TEST_DIRECTORIES,
   SHARED_MODULES_PROJECT,
 } from './vitest-project-partition';
+import { verifyLanePool } from './vitest-verify-lane';
 
 // FM2 mitigation (esc-4853-42 / task 4856): under verify-lane cargo
 // contention the Node main process is starved for 60+ s, causing vitest's
@@ -20,8 +21,7 @@ import {
 // teardownTimeout is also raised from the default 10 000 ms: under severe
 // starvation, graceful worker shutdown takes longer than 10 s, and a
 // force-kill during teardown compounds the RPC-timeout failures.
-const isVerifyLane =
-  process.env.DF_VERIFY_ROLE === 'task' || process.env.DF_VERIFY_ROLE === 'merge';
+const verifyLane = verifyLanePool(process.env.DF_VERIFY_ROLE);
 
 // Test files that may share a reused fork worker's module graph; every other
 // test file gets a fresh module graph (task 7642, see
@@ -77,7 +77,7 @@ export default defineConfig({
     // Raised from the default 10 000 ms so workers have time to complete
     // their teardown (including the snapshotSaved RPC) under verify-lane
     // starvation before the pool force-terminates them (esc-4853-42 / task 4856).
-    teardownTimeout: isVerifyLane ? 120_000 : 10_000,
+    teardownTimeout: verifyLane.teardownTimeout,
     environment: 'jsdom',
     globals: true,
     // Global jsdom Range rectangle-measurement polyfills (task #5361 /
@@ -119,7 +119,7 @@ export default defineConfig({
     // the 60 s birpc timeout. Local dev (DF_VERIFY_ROLE unset) keeps full
     // parallelism.
     poolOptions: {
-      forks: { isolate: false, ...(isVerifyLane ? { maxForks: 4 } : {}) },
+      forks: { isolate: false, ...verifyLane.forks },
     },
     projects:
       SHARED_MODULE_TEST_FILES.length === 0
