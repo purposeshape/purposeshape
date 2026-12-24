@@ -50,6 +50,26 @@ def lib_env(**overrides):
     return env
 
 
+def fixture_git(repo, *args, **env):
+    """`git -C repo args` for a fixture repo: hooks off, its own identity, no signing.
+
+    Runs under lib_env(**env), raises on failure, returns stdout.
+    """
+    return subprocess.run(
+        ["git", "-C", str(repo),
+         "-c", "core.hooksPath=/dev/null",
+         "-c", "commit.gpgsign=false",
+         "-c", "user.name=run-all-lib-probe",
+         "-c", "user.email=run-all-lib-probe@example.invalid",
+         *map(str, args)],
+        env=lib_env(**env),
+        capture_output=True,
+        text=True,
+        timeout=HANG_GUARD_S,
+        check=True,
+    ).stdout
+
+
 def run_lib(lib, body, *args, cwd=None, stdin=None, **env):
     """Source `lib` in a fresh strict bash and run `body`, with `args` as $1...
 

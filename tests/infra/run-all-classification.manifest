@@ -282,6 +282,7 @@ test_run_all_clock_marker_sanitize.sh pool
 test_run_all_content_skip.sh pool
 # pool: temp fixtures with private pool locks and a per-test FLAKY ledger in the fixture's temp dir; no real CPU burn, no cgroups.
 test_run_all_flaky.sh pool
+test_run_all_flaky_ledger_lib.sh pool
 # pool: temp fixtures with a private REIFY_LANE_X_FLOCK_LOCK and private pool locks; no real CPU burn, no cgroups.
 test_run_all_host_infra.sh pool
 test_run_all_ledger_paths.sh pool
