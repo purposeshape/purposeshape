@@ -312,6 +312,16 @@ selector-resolution-attribute-table-walk | \(attr\.local_index, *kernel_handle\.
 # script, lock or not.
 lane-lock-path-construction | ([^n}0-9]|[^e]n|[^g]en|[${][0-9])[}]?[.]lock[}]?" | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
 lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
+# status-oracle-invocation / done-cancelled-arm (S20 L3 #8641, PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L3, R7 M7):
+# scripts/lib_task_status.sh is the one home of the status-oracle invocation
+# (task_status_raw) and of the done|cancelled terminal predicate
+# (task_status_bucket), so no warm-lane script pipes an oracle's answer through
+# `tr -d` itself or spells a done|cancelled case arm. Row 1 matches the quoted
+# `"$cmd" "$id" 2>/dev/null | tr -d` pipeline, bare or braced; row 2 matches the
+# arm in either order.
+status-oracle-invocation | "[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?" +"[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?" +2> */dev/null *[|] *tr -d | scripts/warm-lane-*.sh | 0 | S20 L3 #8641
+done-cancelled-arm | (done[|]cancelled|cancelled[|]done) *[)] | scripts/warm-lane-*.sh | 0 | S20 L3 #8641
 # wallclock-engine-in-test: the Rust wall-clock guard's engine has one home,
 # tests/infra/wallclock_rust_guard_lib.sh, which the live gate sources; so the
 # gate file defines no detector of its own.

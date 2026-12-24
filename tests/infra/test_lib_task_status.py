@@ -12,6 +12,11 @@ each case runs under the same shell options as the consumers:
   task_status_bucket <raw>     terminal | non-terminal | unknown
   task_branch_id <branch>      the numeric id of a task/NNNN branch
 
+ThreeCliAgreement carries the user-observable signal: the three consumers
+(warm-lane-audit.sh, warm-lane-preflight.sh Check 6 and
+warm-lane-degenerate-ref-check.sh --audit), run against one fixture lane with
+one oracle stub, agree on whether the lane's task is terminal.
+
 Every subprocess env is the hermetic env minus every REIFY_* key, so an
 inherited status-oracle or worktrees variable never reaches a case. Every
 oracle stub is an executable in a private temp dir the case removes.
@@ -34,7 +39,21 @@ from verify_ledger_env import hermetic_env  # noqa: E402  (imported after sys.pa
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIB = REPO_ROOT / "scripts" / "lib_task_status.sh"
+AUDIT = REPO_ROOT / "scripts" / "warm-lane-audit.sh"
+PREFLIGHT = REPO_ROOT / "scripts" / "warm-lane-preflight.sh"
+DEGENERATE = REPO_ROOT / "scripts" / "warm-lane-degenerate-ref-check.sh"
 BASH = shutil.which("bash")
+
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "lib-task-status fixture",
+    "GIT_AUTHOR_EMAIL": "fixture@lib-task-status.invalid",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00",
+    "GIT_COMMITTER_NAME": "lib-task-status fixture",
+    "GIT_COMMITTER_EMAIL": "fixture@lib-task-status.invalid",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00",
+}
 
 # $1 is the lib; the remaining words are the function and its arguments.
 SEAM = 'set -euo pipefail; source "$1"; shift; "$@"'
@@ -226,6 +245,130 @@ class Purity(StubDirCase):
         after = self.lines(read, "fns.after")
         self.assertEqual(after - before, LIB_FUNCTIONS)
         self.assertEqual(before - after, set())
+
+
+def fields(line):
+    """`key=value` tokens of one report line, as a dict."""
+    return dict(tok.split("=", 1) for tok in line.split() if "=" in tok)
+
+
+class ThreeCliAgreement(unittest.TestCase):
+    """One assigned, idle lane on a degenerate task/4242, read by all three CLIs.
+
+    MOUNT/base/target is non-empty with empty .invocation / .rustflags stamps
+    and RUSTFLAGS='', and PATH stubs `mountpoint` and `cp` exit 0, so preflight
+    reaches Check 6. MOUNT/worktrees/_lane-1 is checked out on task/4242 with no
+    commit of its own (so the ref is degenerate), and its lane-state record
+    says assigned to 4242 with no lock file beside it (so the audit pins it).
+    """
+
+    CASES = (
+        ("superseded", "non-terminal"),
+        ("done", "terminal"),
+        ("cancelled", "terminal"),
+        ("", "unknown"),
+        (" done \n", "terminal"),
+    )
+
+    def setUp(self):
+        self.root = Path(os.path.realpath(tempfile.mkdtemp(prefix="three-cli-")))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.mount = self.root / "mount"
+        self.worktrees = self.mount / "worktrees"
+        self.lane = self.worktrees / "_lane-1"
+        base = self.mount / "base"
+        (base / "target").mkdir(parents=True)
+        (base / "target" / "seeded").write_text("seeded\n")
+        (base / "target.invocation").write_text("")
+        (base / "target.rustflags").write_text("")
+
+        self.lane.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+        (self.lane / "README").write_text("fixture\n")
+        self.git("add", "README")
+        self.git("commit", "-q", "-m", "initial")
+        self.git("checkout", "-q", "-b", "task/4242")
+        self.tip = self.git("rev-parse", "refs/heads/task/4242").strip()
+
+        state = self.worktrees / ".lane-state"
+        state.mkdir()
+        (state / "_lane-1.json").write_text('{"state": "assigned", "task_id": "4242"}\n')
+
+        self.stubs = self.root / "stubs"
+        self.stubs.mkdir()
+        for tool in ("mountpoint", "cp"):
+            write_executable(self.stubs / tool, "#!/usr/bin/env bash\nexit 0\n")
+
+    def git(self, *args):
+        run = subprocess.run(
+            ["git", "-C", str(self.lane), *args],
+            env=lib_env(**GIT_ENV), capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    def oracle(self, n, text):
+        answer = self.root / f"answer-{n}"
+        answer.write_text(text)
+        return write_executable(
+            self.root / f"oracle-{n}.sh", f"#!/usr/bin/env bash\ncat '{answer}'\n")
+
+    def cli(self, script, *args, **env):
+        run = subprocess.run(
+            [BASH, str(script), *args],
+            env=lib_env(RUSTFLAGS="", **GIT_ENV, **env),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, 0, f"{script.name}: {run.stderr}")
+        return run
+
+    def audit(self, oracle):
+        run = self.cli(AUDIT, "--mount", str(self.worktrees), "--status-cmd", str(oracle))
+        lines = run.stdout.splitlines()
+        (row,) = [line for line in lines if line.startswith("lane=_lane-1 ")]
+        (pinned,) = [line for line in lines if line.startswith("PINNED ")]
+        return fields(row), fields(pinned)
+
+    def preflight_terminal(self, oracle):
+        run = self.cli(
+            PREFLIGHT, "--mount", str(self.mount),
+            PATH=f"{self.stubs}:{os.environ.get('PATH', '')}",
+            REIFY_LANE_LEAK_STATUS_CMD=str(oracle),
+        )
+        if "LANE LEAK detected" in run.stderr:
+            return True
+        self.assertIn("no terminal-task lane leaks detected", run.stderr)
+        return False
+
+    def degenerate(self, oracle):
+        run = self.cli(
+            DEGENERATE, "--audit", "--repo", str(self.lane), "--status-cmd", str(oracle))
+        lines = run.stdout.splitlines()
+        (summary,) = [line for line in lines if line.startswith("audit: ")]
+        rows = [line for line in lines if not line.startswith("audit: ")]
+        return rows, fields(summary)
+
+    def test_the_three_clis_agree_on_terminal_ness(self):
+        for n, (text, bucket) in enumerate(self.CASES):
+            with self.subTest(oracle_prints=text):
+                oracle = self.oracle(n, text)
+                row, _pinned = self.audit(oracle)
+                _rows, summary = self.degenerate(oracle)
+                observed = (
+                    row["status"],
+                    self.preflight_terminal(oracle),
+                    summary["flagged"] == "0",
+                )
+                terminal = bucket == "terminal"
+                self.assertEqual(observed, (bucket, terminal, terminal))
+
+    def test_a_non_terminal_status_reaches_the_pin_and_degenerate_columns(self):
+        oracle = self.oracle("superseded", "superseded")
+        row, pinned = self.audit(oracle)
+        self.assertEqual(row["pin"], "superseded")
+        self.assertEqual(pinned["other"], "1")
+        rows, _summary = self.degenerate(oracle)
+        self.assertEqual(rows, [f"4242 degenerate {self.tip} superseded"])
 
 
 if __name__ == "__main__":
