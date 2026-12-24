@@ -40,10 +40,10 @@
 # ---------------------------------------------------------------------------
 # WHY THIS ENUMERATED SET, NOT A WHOLESALE `GIT_*` CLEAR
 # ---------------------------------------------------------------------------
-# See REPO_REDIRECT_VARS's doc in crates/reify-git-env/src/lib.rs — that doc is the
-# workspace's ONE copy of the argument, living with the constant it justifies,
-# and this list is the bash mirror of its REPO_REDIRECT_VARS.  It is
-# deliberately NOT restated here.  tests/infra/test_infra_git_env_isolation.sh
+# See docs/notes/git-env-sanitization.md, "Why an enumerated set" — that note is
+# the workspace's ONE copy of the argument for the set REPO_REDIRECT_VARS (in
+# crates/reify-git-env/src/lib.rs) defines, and this list is the bash mirror of
+# that constant.  It is deliberately NOT restated here.  tests/infra/test_infra_git_env_isolation.sh
 # carries a one-way drift guard that re-derives REPO_REDIRECT_VARS from that
 # Rust source on every infra run and fails if the Rust set gains a variable
 # this list lacks.

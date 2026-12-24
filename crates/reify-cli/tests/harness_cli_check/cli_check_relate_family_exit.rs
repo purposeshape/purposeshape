@@ -4,9 +4,9 @@
 //!
 //! These pins add no relate-specific exit logic. The unit-level guard lives in
 //! crates/reify-cli/src/check_verdict/check_error_gate_tests.rs
-//! (`relate_family_errors_are_never_excused`,
-//! `check_gating_error_agrees_with_has_error_diagnostic`), because the gate
-//! helpers are private to the binary.
+//! (`relate_family_errors_are_never_excused`, over `has_error_diagnostic`,
+//! the one exit-gate predicate), because the gate helper is private to the
+//! binary.
 
 use crate::common;
 

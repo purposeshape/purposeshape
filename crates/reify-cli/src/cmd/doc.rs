@@ -2,9 +2,8 @@
 
 use std::process::ExitCode;
 
-use reify_core::Severity;
-
 use crate::args::{doc_usage_error, split_cfg_args_or_usage};
+use crate::check_verdict::has_error_diagnostic;
 use crate::help::DOC_USAGE;
 use crate::parse_and_compile_program;
 
@@ -173,12 +172,7 @@ pub(crate) fn cmd_doc(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
 
-    if program
-        .entry()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.entry().diagnostics) {
         return ExitCode::FAILURE;
     }
 

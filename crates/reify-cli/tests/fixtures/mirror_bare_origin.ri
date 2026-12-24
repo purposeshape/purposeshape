@@ -44,7 +44,7 @@ module mirror_bare_origin
 // module carrying no Conforms / RepresentationWithin / DFMRule constraint.  Leaf
 // β (D1 geometry routing + D2 build-diagnostic merge) is what makes it truthful,
 // and D2's accumulating dedup is what pins the 'ox' line at exactly one
-// occurrence.  `check` exits non-zero because `check_gating_error` gates on
+// occurrence.  `check` exits non-zero because `has_error_diagnostic` gates on
 // every Severity::Error in the merged set (#5403), and nothing excuses the
 // plane_yz producer rejection or the geometry-compile family — deliberately:
 // they are genuine design errors, as `reify eval` agrees.  All of this is

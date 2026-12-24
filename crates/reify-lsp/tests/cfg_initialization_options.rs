@@ -5,7 +5,8 @@
 //! User-observable signal: an entry whose `#cfg(feature = "pulleys")`-gated
 //! import is the only source of `Pulley` publishes an unknown-type Error under
 //! the host default, and none when the client initializes with
-//! `{"cfg": ["feature=pulleys"]}`.
+//! `{"cfg": ["feature=pulleys"]}`. Cross-file goto-definition follows only
+//! the imports that cfg keeps.
 
 use std::sync::{Arc, Mutex};
 
@@ -80,9 +81,31 @@ async fn start_session(
     parts_src: &str,
     entry_src: &str,
 ) -> OpenSession {
+    start_session_over(
+        initialization_options,
+        &[("parts.ri", parts_src)],
+        entry_src,
+        false,
+    )
+    .await
+}
+
+/// [`start_session`] over any set of written `files`, and, when
+/// `as_workspace_root`, with the session directory sent as the workspace
+/// root, which the cross-file requests resolve imports from.
+async fn start_session_over(
+    initialization_options: Option<serde_json::Value>,
+    files: &[(&str, &str)],
+    entry_src: &str,
+    as_workspace_root: bool,
+) -> OpenSession {
     let dir = reify_test_support::prefixed_tempdir("reify-lsp-cfg-option-");
-    std::fs::write(dir.path().join("parts.ri"), parts_src).expect("write parts.ri");
+    for (name, src) in files {
+        std::fs::write(dir.path().join(name), src).expect("write a session file");
+    }
     let uri = Url::from_file_path(dir.path().join("main.ri")).expect("absolute path");
+    let root_uri =
+        as_workspace_root.then(|| Url::from_file_path(dir.path()).expect("absolute path"));
 
     let sink = Arc::new(RecordingSink::default());
     let (service, socket) =
@@ -91,6 +114,7 @@ async fn start_session(
     server
         .initialize(InitializeParams {
             initialization_options,
+            root_uri,
             ..InitializeParams::default()
         })
         .await
@@ -307,5 +331,41 @@ async fn completion_compiles_under_the_session_cfg() {
         !labels.iter().any(|label| label == "d"),
         "under the host default the gated import is inert, so completion after `p.` has no \
          Pulley member `d` to offer, got {labels:?}"
+    );
+}
+
+/// Two `#cfg`-gated imports bind the same `Pulley`; feature `b` keeps
+/// `parts_b`'s. Line 6 is `    param marker : Pulley`.
+const ENTRY_OVER_GATED_PAIR: &str = "module main\n#cfg(feature = \"a\")\nimport parts_a.{Pulley}\n#cfg(feature = \"b\")\nimport parts_b.{Pulley}\nstructure def Rig {\n    param marker : Pulley\n}\n";
+
+const PARTS_A: &str = "module parts_a\npub structure def Pulley {\n    param x : Real\n}\n";
+const PARTS_B: &str = "module parts_b\npub structure def Pulley {\n    param x : Real\n}\n";
+
+#[tokio::test]
+async fn goto_definition_follows_the_import_the_session_cfg_keeps() {
+    let session = start_session_over(
+        Some(json!({"cfg": ["feature=b"]})),
+        &[("parts_a.ri", PARTS_A), ("parts_b.ri", PARTS_B)],
+        ENTRY_OVER_GATED_PAIR,
+        true,
+    )
+    .await;
+
+    let response = session
+        .server()
+        .goto_definition(GotoDefinitionParams {
+            text_document_position_params: session.at(Position::new(6, 21)),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        })
+        .await
+        .expect("goto_definition must not fail");
+    let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+        panic!("goto_definition on `Pulley` must answer one location, got {response:?}");
+    };
+    assert_eq!(
+        location.uri,
+        session.file_uri("parts_b.ri"),
+        "under feature=b the session must follow the feature-b import to parts_b.ri"
     );
 }

@@ -25,12 +25,12 @@
 /// `box(...)` realization op + the `geometry : Solid` cell) and absent for
 /// all existing non-geometry eval fixtures.
 ///
-/// Used by [`geometry_routed_front_end`](crate::geometry_routing::geometry_routed_front_end),
-/// which serves `cmd_eval` and `cmd_check --purpose`, to decide whether to
-/// realize the module on a kernel-backed engine (so that geometry-query value
-/// cells such as `mass`/`centroid` are resolved by
-/// `run_post_processes`/`post_process_geometry_queries`) or to evaluate it on a
-/// kernel-less one; and by `cmd_check`'s no-purpose kernel gate.
+/// Used by [`module_needs_realization`], the routing rule shared by
+/// [`geometry_routed_front_end`](crate::geometry_routing::geometry_routed_front_end)
+/// (`cmd_eval`, `cmd_check --purpose`) and `cmd_check`'s no-purpose kernel
+/// gates: geometry-query value cells such as `mass`/`centroid` are resolved
+/// only by `run_post_processes`/`post_process_geometry_queries`, on the
+/// realizing path.
 pub(crate) fn module_has_geometry(module: &reify_compiler::CompiledModule) -> bool {
     module.templates.iter().any(|t| {
         t.realizations.iter().any(|r| !r.operations.is_empty())
@@ -38,6 +38,16 @@ pub(crate) fn module_has_geometry(module: &reify_compiler::CompiledModule) -> bo
                 .iter()
                 .any(|vc| vc.cell_type == reify_core::Type::Geometry)
     })
+}
+
+/// Returns `true` when the module has cells only the realizing path resolves:
+/// geometry-query cells ([`module_has_geometry`], resolved by
+/// `post_process_geometry_queries`) or `relate` blocks
+/// ([`reify_eval::relate_solve::module_declares_relations`], solved only by
+/// `solve_scopes`). Such a module is loaded on a kernel-backed engine and
+/// realized rather than only evaluated.
+pub(crate) fn module_needs_realization(module: &reify_compiler::CompiledModule) -> bool {
+    module_has_geometry(module) || reify_eval::relate_solve::module_declares_relations(module)
 }
 
 /// Returns `true` when any template in the module carries at least one
@@ -281,6 +291,50 @@ structure def Plain {
             module_has_geometry(&geo_cell_only),
             "Module with a Type::Geometry value cell (no realization ops) should be \
              detected as geometry (clause (b) of module_has_geometry)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod needs_realization_gate_tests {
+    use reify_compiler::cfg::CfgSet;
+    use tempfile::TempDir;
+
+    use super::module_needs_realization;
+
+    fn needs_realization_at(path: &str) -> bool {
+        let program = crate::parse_and_prepare_program(path, &CfgSet::default())
+            .unwrap_or_else(|code| panic!("{path} must compile, got exit {code:?}"));
+        module_needs_realization(program.evaluated())
+    }
+
+    fn fixture(name: &str) -> String {
+        format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// A module needs realization when it has geometry OR declares relations:
+    /// both carry cells only the realizing path resolves. A plain module
+    /// needs neither.
+    #[test]
+    fn module_needs_realization_covers_geometry_and_relations() {
+        assert!(
+            needs_realization_at(&fixture("relate_static_violated_datum_only.ri")),
+            "relate_static_violated_datum_only.ri has no geometry but declares relations, \
+             which only the realizing path solves"
+        );
+        assert!(
+            needs_realization_at(&fixture("geometry_query_violated.ri")),
+            "geometry_query_violated.ri carries geometry, whose query cells only the \
+             realizing path resolves"
+        );
+
+        let dir = TempDir::new().expect("a temp dir must be creatable");
+        let plain = dir.path().join("plain.ri");
+        std::fs::write(&plain, "structure def Plain { param x : Real = 1.0 }\n")
+            .expect("the temp source must be writable");
+        assert!(
+            !needs_realization_at(plain.to_str().expect("temp paths are UTF-8")),
+            "a plain module with neither geometry nor relations must not need realization"
         );
     }
 }

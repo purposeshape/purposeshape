@@ -217,9 +217,8 @@ fn host_load() -> String {
 }
 
 fn head_sha(root: &Path) -> String {
-    std::process::Command::new("git")
+    reify_git_env::command(root)
         .args(["rev-parse", "--short=10", "HEAD"])
-        .current_dir(root)
         .output()
         .ok()
         .filter(|out| out.status.success())

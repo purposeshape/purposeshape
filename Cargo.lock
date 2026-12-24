@@ -4715,6 +4715,7 @@ dependencies = [
  "reify-eval",
  "reify-exec-lookup",
  "reify-geometry",
+ "reify-git-env",
  "reify-ir",
  "reify-kernel-occt",
  "reify-kernel-openvdb",
