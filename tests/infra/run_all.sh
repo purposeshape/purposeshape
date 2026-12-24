@@ -308,7 +308,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # here; only this site's own reasoning is.
 #
 # Sourced HERE, at the top, rather than beside the pool wiring it was first
-# written for. The runner makes SEVEN repo-targeting `git -C` calls of its OWN
+# written for. The runner makes six repo-targeting `git -C` calls of its OWN
 # (the flaky ledger's branch read, and the content-skip engine's toplevel /
 # diff / status / HEAD reads), and every one of them is the same `git -C is
 # outranked` class. Since task 8689 they live in run_all_flaky_ledger_lib.sh
