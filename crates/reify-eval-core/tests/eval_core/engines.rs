@@ -10,11 +10,11 @@
 use std::any::type_name;
 
 use reify_eval_core::{
-    Answer, Builder, Core, Erased, Input, InputKey, Kind, OutsideFailure, Path, Read, Snapshot,
-    Store,
+    Answer, Builder, Core, Cx, Declaration, Erased, Hash128, Input, InputKey, Kind, KindId, Outcome,
+    OutsideFailure, Path, Produced, Read, Ref, Section, Snapshot, Store, Substitution,
 };
 
-use crate::toy::{self, Cell, Part, Scope, Solution, Solve, Solved};
+use crate::toy::{self, Cell, Contented, Part, Scope, Solution, Solve, Solved};
 use crate::versioned::{self, EngineCell, Versioned};
 
 /// `root { e = engine_cell[x], c = cell[x] }`, at x = `x`.
@@ -318,4 +318,100 @@ fn a_solve_rerun_under_another_engine_version_is_found_again_under_that_version(
         0,
         "the solve stored under version 2 is found under it"
     );
+}
+
+/// A view-opener that runs a section after its first read through a
+/// view: it opens a view supposing u to be 5, reads k through it, then
+/// answers what the `Versioned` engine makes of what it read.
+struct SupposeThenCompute;
+
+impl Kind for SupposeThenCompute {
+    type Out = i64;
+    const ID: KindId = KindId("engines.suppose_then_compute");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(5))]));
+        let read = match view.read::<i64>(&Ref::binding("k")).await.outcome {
+            Outcome::Value(read) => *read,
+            other => return Produced::Deterministic(other),
+        };
+        let computed = cx
+            .exclusive(move |engine: &mut Versioned, _: &Section<Versioned>| engine.compute(read))
+            .await;
+        Produced::Deterministic(Outcome::of(computed))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A core with the toy cell, scopes and `SupposeThenCompute`, on `store`,
+/// its `Versioned` stating `versioned::ENGINE` at `version`.
+fn opening_at(store: Store, version: &str) -> Core {
+    let mut core = toy::with_scope()
+        .kind::<SupposeThenCompute>()
+        .expect("a kind of the test's own")
+        .on_store(store)
+        .build();
+    versioned::add_versioned(&mut core, version);
+    core
+}
+
+/// The i64 at root/opener, a `SupposeThenCompute` over the cells u = x
+/// and k = u, at x = 1, on a fresh snapshot: k is 5 under its view.
+fn opened(core: &mut Core) -> i64 {
+    let mut inputs = vec![toy::named("x", 1_i64)];
+    let opener = Declaration::new(SupposeThenCompute::ID)
+        .bind("u", toy::sibling(&["u"]))
+        .bind("k", toy::sibling(&["k"]));
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("opener", opener),
+            ("u", toy::cell(&["x"])),
+            ("k", toy::cell_over([toy::sibling(&["u"])])),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    value(answer_alone(core, &snapshot, &toy::member("opener")))
+}
+
+fn opener_runs(core: &Core) -> u64 {
+    core.counters().body_runs(SupposeThenCompute::ID)
+}
+
+#[test]
+fn a_view_opener_that_ran_a_section_after_its_first_read_through_a_view_is_not_found_on_a_core_whose_resource_states_another_engine_version()
+ {
+    let mut first = opening_at(Store::default(), "1");
+    assert_eq!(opened(&mut first), 5, "version 1 gives what k read");
+
+    let mut fresh = opening_at(Store::default(), "2");
+    assert_eq!(opened(&mut fresh), -5, "version 2 negates it");
+
+    let mut second = opening_at(first.into_store(), "2");
+    assert_eq!(
+        opened(&mut second),
+        -5,
+        "the opener's own section ran on version 1 after its first read through a view, so its \
+         record does not apply"
+    );
+    assert_eq!(opener_runs(&second), 1);
+}
+
+#[test]
+fn a_view_opener_that_ran_a_section_after_its_first_read_through_a_view_is_found_on_a_core_whose_resource_states_the_same_engine()
+ {
+    let mut first = opening_at(Store::default(), "1");
+    assert_eq!(opened(&mut first), 5);
+
+    let mut second = opening_at(first.into_store(), "1");
+    assert_eq!(opened(&mut second), 5);
+    assert_eq!(opener_runs(&second), 0, "its record applies");
 }
