@@ -23,3 +23,29 @@ fn check_accepts_test_eval_in_the_test_build() {
         );
     }
 }
+
+/// The positive signal: only a registered `@test_eval` declares a
+/// materialization-time argument, so only then does `reify eval` evaluate the
+/// fixture's unresolvable `undefined_ident * 1.0` and report the
+/// `AnnotationEvalFailed` diagnostic. An unknown annotation is never evaluated.
+#[test]
+fn eval_drives_test_eval_through_materialization_in_the_test_build() {
+    let fixture = common::workspace_root()
+        .join("crates/reify-compiler/tests/fixtures/eval_annotation_fail.ri");
+    let (_status, stdout, stderr) = common::run_subcommand("eval", &fixture.to_string_lossy());
+
+    let output = format!("{stdout}{stderr}");
+    assert!(
+        output.lines().any(|line| {
+            line.contains("annotation @test_eval arg 'value' on '")
+                && line.contains("materialization-time evaluation failed (eval returned Undef)")
+        }),
+        "`reify eval` on {} must evaluate the @test_eval argument at materialization \
+         and report its failure.\nstdout: {stdout}\nstderr: {stderr}",
+        fixture.display()
+    );
+    assert!(
+        !output.contains("unknown annotation @test_eval"),
+        "the test build must register @test_eval.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
