@@ -149,6 +149,14 @@ coordinates, the nearest-node distance, and `h_max`.
 - There is **no rigid-body guard** (coordinate-target-fea C5). Free and
   partially free modal analysis is legitimate, and it is already reported by
   `W_ModalRigidBodyMode` (or `E_ModalNoModesComputed`).
+- A Completed modal solve reports where each point resolved (ζ #8252,
+  coordinate-target-fea §11): one `FeaPointTargetResolved` Info per point,
+  naming `PointSupport #<i>` (its 0-based position in `boundary_conditions`),
+  its `at`, the patch's node count and centroid, with the same facts as a
+  structured `FeaDetail::PointTargetResolved` payload the GUI lists. The
+  patch is resolved over the order-correct node set (P2 midside nodes
+  included). A refused or failed solve reports none. The static solve does
+  not emit it yet.
 
 ## Diagnostic codes
 
@@ -160,6 +168,8 @@ coordinates, the nearest-node distance, and `h_max`.
 | `FeaPointTargetRequiresTet` | Error | static only: points on a solve forced onto the shell route |
 | `FeaPointTargetShellFallback` | Warning | static only: a shell-classified body with points, routed to tets under `Auto` |
 | `FeaAdaptiveDeclinedPointTarget` | Warning | static only: `adaptive: true` with points |
+| `FeaSyntheticGridCapped` | Warning | static and modal: a point's synthetic grid capped at the DOF ceiling (see Limits) |
+| `FeaPointTargetResolved` | Info | modal only: where each point resolved on a Completed solve |
 
 support-realization-policy δ #9383 folds `FeaPointSupportsUnderRestrained`
 into `FeaSupportsUnderRestrained`.

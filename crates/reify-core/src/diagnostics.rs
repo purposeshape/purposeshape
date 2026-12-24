@@ -4419,6 +4419,24 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaSyntheticGridCapped,
 
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`,
+    /// `resolution_reports`, emitted by the modal trampoline
+    /// (`modal_ops::run_modal_analysis`; ζ #8252; coordinate-target-fea C8/§11).
+    /// `Severity::Info` (never upgraded), emitted once per coordinate target
+    /// of a Completed solve: where the target resolved on the solved mesh.
+    /// The message names the kind and the target's 0-based list index
+    /// (`PointSupport #<i>`), its `at`, the patch's node count and the
+    /// patch centroid; the same facts travel as the structured
+    /// `FeaDetail::PointTargetResolved` payload beside it. A refused or
+    /// failed solve emits none.
+    ///
+    /// θ #8257 reuses it per adaptive iteration.
+    ///
+    /// The PRD-prose mnemonic for this code is `fea_point_target_resolved`
+    /// (lowercase, an Info notice, as for `HexWedgePromoted`; the `E_*`/`W_*`
+    /// bridge table carries no row for it).
+    FeaPointTargetResolved,
+
 
     /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
     /// (ambient-default collection pre-pass — ambient-default-material task B).

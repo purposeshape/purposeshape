@@ -55,6 +55,7 @@ use crate::arg_acceptance::{
     angle_spec, dimensionless_spec, force_spec, frequency_spec, impulse_spec, length_spec,
     time_spec,
 };
+use crate::compute_targets::fea_diagnostics::fea_detail_of;
 use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
@@ -71,7 +72,7 @@ use crate::compute_targets::stdlib_inputs::{
     required_value, structure_fields, support_structure_name,
 };
 use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
-use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
+use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail};
 
 // ---------------------------------------------------------------------------
 // Beam mesh
@@ -1480,7 +1481,11 @@ pub(crate) fn run_modal_analysis(
     };
     // ── (4) ModalOptions: eigen knobs, excitation direction, damping, BCs ────
     // Partitioned BEFORE the mesh build: a point support selects the C8 grid.
-    let PartitionedSupports { faces, points } = partition_supports(options.boundary_conditions);
+    let PartitionedSupports {
+        faces,
+        points,
+        point_indices,
+    } = partition_supports(options.boundary_conditions);
     let element_order = options.element_order;
     // The one grid this solve meshes (C8, ζ #8252): legacy without a point,
     // y resolved (or the thin-P2 quadratic rule) with one. Build the beam mesh
@@ -1547,6 +1552,14 @@ pub(crate) fn run_modal_analysis(
     // the promoted P2 node set, whichever `modal_mesh` carries.
     let DirichletRealization { bcs, diagnostics: bc_diagnostics } =
         build_dirichlet_bcs(&supports, &points, modal_mesh.nodes(), length, width, height);
+    // Where each PointSupport resolved (ζ #8252, coordinate-target-fea §11),
+    // over the SAME order-correct node set the Dirichlet BCs just used. Built
+    // here, while `modal_mesh` is still borrowed (the assembly below consumes
+    // it), but emitted at (9) on a Completed solve only.
+    let resolutions = point_support::resolution_reports(
+        point_indices.iter().copied().zip(&points),
+        modal_mesh.nodes(),
+    );
     let eigen_opts = EigenSolverOptions {
         n_modes: options.n_modes,
         tol: options.tol,
@@ -1700,8 +1713,26 @@ pub(crate) fn run_modal_analysis(
     } else {
         None
     };
-    let outcome =
-        ComputeOutcome::completed_with_warm_state(result, diagnostics, state, cost_per_byte);
+
+    // ── (9) where each PointSupport resolved (ζ #8252, coordinate-target-fea
+    // §11): only a Completed solve reports it, so a refused or failed one above
+    // emits none. Each Info is appended after every note above, each payload
+    // in support-list order beside it.
+    let mut structured_detail = Vec::with_capacity(resolutions.len());
+    for (info, detail) in resolutions {
+        diagnostics.push(info);
+        structured_detail.extend(fea_detail_of(detail).map(StructuredComputeDetail::Fea));
+    }
+    // A literal, not `completed_with_warm_state`, so the payload rides along
+    // (the `elastic_static::tet_completed` idiom); no note above is an Error,
+    // because an Error-carrying eigensolve returned through `modal_failure`.
+    let outcome = ComputeOutcome::Completed {
+        result,
+        new_warm_state: Some(state),
+        cost_per_byte,
+        diagnostics,
+        structured_detail,
+    };
     ModalTrampolineRun {
         outcome,
         reused_assembly,
@@ -8699,7 +8730,8 @@ mod tests {
         // One element of the (1, 3, 6) coordinate grid: L/nx, W/ny, H/nz.
         let element = [dims[0] / 1.0, dims[1] / 3.0, dims[2] / 6.0];
         assert_eq!(structured_detail.len(), 2, "{structured_detail:#?}");
-        for (detail, (expected_index, at)) in structured_detail.iter().zip([(1u32, ats[0]), (2, ats[1])])
+        for (detail, (expected_index, at)) in
+            structured_detail.iter().zip([(1u32, ats[0]), (2, ats[1])])
         {
             let StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
                 kind,
@@ -8734,7 +8766,10 @@ mod tests {
             ..
         } = &face_only.outcome
         else {
-            panic!("the face-only solve must complete, got {:?}", face_only.outcome);
+            panic!(
+                "the face-only solve must complete, got {:?}",
+                face_only.outcome
+            );
         };
         assert!(
             diagnostics
@@ -8764,7 +8799,10 @@ mod tests {
             ..
         } = &refused.outcome
         else {
-            panic!("an off-body PointSupport must fail, got {:?}", refused.outcome);
+            panic!(
+                "an off-body PointSupport must fail, got {:?}",
+                refused.outcome
+            );
         };
         assert!(
             diagnostics

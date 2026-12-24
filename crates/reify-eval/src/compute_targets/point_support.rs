@@ -8,16 +8,18 @@
 
 use std::collections::BTreeSet;
 
-use reify_compute_contract::PointTargetKind;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
+use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind};
 
 use super::node_patch::{OffBody, PointTarget, check_on_body, distance2, patch_nodes};
 
 /// The stdlib structure a [`PointTarget`] is decoded from, as its
 /// diagnostics name it. Derived from the contract's
-/// [`PointTargetKind::stdlib_name`], so the name has one home for the decoder,
-/// the diagnostics and the structured payload a front end reads.
-pub(crate) const POINT_SUPPORT: &str = PointTargetKind::Support.stdlib_name();
+/// [`reify_compute_contract::PointTargetKind::stdlib_name`], so the name has
+/// one home for the decoder, the diagnostics and the structured payload a
+/// front end reads.
+pub(crate) const POINT_SUPPORT: &str =
+    reify_compute_contract::PointTargetKind::Support.stdlib_name();
 
 /// The three translational DOFs of every node in the union of the targets'
 /// patches, sorted and duplicate-free (Dirichlet elimination requires both).
@@ -29,6 +31,51 @@ pub(crate) fn point_support_dofs(targets: &[PointTarget], coords: &[[f64; 3]]) -
     nodes
         .into_iter()
         .flat_map(|n| [3 * n, 3 * n + 1, 3 * n + 2])
+        .collect()
+}
+
+/// Where each `PointSupport` resolved on the solved mesh `coords`
+/// (coordinate-target-fea ζ #8252): one `FeaPointTargetResolved` Info, labelled
+/// at the target's span, and the matching solver-neutral
+/// [`FeaDiagnosticDetail::PointTargetResolved`] payload per `(index, target)`,
+/// in the order given. `index` is the target's 0-based position in its solve's
+/// supports list. The patch is [`patch_nodes`]'s, over the order-correct node
+/// set the Dirichlet BCs use, and the centroid is the arithmetic mean of its
+/// nodes: the resolved node itself for a radius-0 target.
+pub(crate) fn resolution_reports<'a>(
+    points: impl IntoIterator<Item = (usize, &'a PointTarget)>,
+    coords: &[[f64; 3]],
+) -> Vec<(Diagnostic, FeaDiagnosticDetail)> {
+    points
+        .into_iter()
+        .map(|(index, target)| {
+            let nodes = patch_nodes(target, coords);
+            let node_count = nodes.len();
+            let centroid: [f64; 3] = std::array::from_fn(|k| {
+                nodes.iter().map(|&n| coords[n][k]).sum::<f64>() / node_count as f64
+            });
+            let noun = if node_count == 1 {
+                "mesh node"
+            } else {
+                "mesh nodes"
+            };
+            let message = format!(
+                "{POINT_SUPPORT} #{index} at {at:?} m resolved to {node_count} {noun}, \
+                 centroid {centroid:?} m",
+                at = target.at
+            );
+            let info = labelled(
+                Diagnostic::info(message).with_code(DiagnosticCode::FeaPointTargetResolved),
+                target.span,
+            );
+            let detail = FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index,
+                node_count,
+                centroid,
+            };
+            (info, detail)
+        })
         .collect()
 }
 
@@ -326,7 +373,10 @@ mod tests {
             panic!("expected one report per target, got {reports:?}");
         };
 
-        assert_coded_info(first_info, &["PointSupport #1", "[1.0, 0.0, 0.0]", "1 mesh node"]);
+        assert_coded_info(
+            first_info,
+            &["PointSupport #1", "[1.0, 0.0, 0.0]", "1 mesh node"],
+        );
         assert!(
             first_info.labels.iter().any(|label| label.span == span),
             "the Info is labelled at the target's span: {first_info:?}"
@@ -344,7 +394,12 @@ mod tests {
         // Radius 0 off a node: the patch is the nearest node, (2, 1, 0).
         assert_coded_info(
             second_info,
-            &["PointSupport #3", "[1.9, 0.9, 0.2]", "1 mesh node", "[2.0, 1.0, 0.0]"],
+            &[
+                "PointSupport #3",
+                "[1.9, 0.9, 0.2]",
+                "1 mesh node",
+                "[2.0, 1.0, 0.0]",
+            ],
         );
         assert_eq!(
             *second,
@@ -362,12 +417,19 @@ mod tests {
         let (row, _) = freudenthal_row(2);
         let patch = target([0.0, 0.0, 0.0], 1.0);
         let expected_nodes = patch_nodes(&patch, &row);
-        assert_eq!(expected_nodes, vec![0, 1, 3, 6], "the origin's unit-radius patch");
+        assert_eq!(
+            expected_nodes,
+            vec![0, 1, 3, 6],
+            "the origin's unit-radius patch"
+        );
         let reports = resolution_reports([(0, &patch)], &row);
         let [(info, detail)] = reports.as_slice() else {
             panic!("expected one report, got {reports:?}");
         };
-        assert_coded_info(info, &["PointSupport #0", "4 mesh nodes", "[0.25, 0.25, 0.25]"]);
+        assert_coded_info(
+            info,
+            &["PointSupport #0", "4 mesh nodes", "[0.25, 0.25, 0.25]"],
+        );
         assert_eq!(
             *detail,
             FeaDiagnosticDetail::PointTargetResolved {

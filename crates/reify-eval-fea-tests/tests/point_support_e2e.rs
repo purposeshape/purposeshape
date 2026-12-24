@@ -621,7 +621,12 @@ fn modal_plate_on_three_points_reports_each_support_s_resolution() {
         .iter()
         .filter(|d| d.code == Some(DiagnosticCode::FeaPointTargetResolved))
         .collect();
-    assert_eq!(infos.len(), 3, "one Info per support: {:#?}", eval.diagnostics);
+    assert_eq!(
+        infos.len(),
+        3,
+        "one Info per support: {:#?}",
+        eval.diagnostics
+    );
     assert!(
         infos.iter().all(|d| d.severity == Severity::Info),
         "{infos:#?}"
@@ -654,7 +659,10 @@ fn modal_plate_on_three_points_reports_each_support_s_resolution() {
     assert_eq!(indices, vec![0, 1, 2]);
     for (kind, index, node_count, centroid) in resolved {
         assert_eq!(kind, PointTargetKind::Support);
-        assert_eq!(node_count, 1, "PointSupport #{index}: radius 0 resolves one node");
+        assert_eq!(
+            node_count, 1,
+            "PointSupport #{index}: radius 0 resolves one node"
+        );
         assert!(
             (centroid[2] - 0.006).abs() <= 1e-12,
             "PointSupport #{index}: a node of the mid-thickness plane, got z = {}",

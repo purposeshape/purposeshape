@@ -268,8 +268,9 @@ mod tests {
     /// element order never entered either.
     #[test]
     fn no_coordinate_kind_keeps_each_solves_legacy_counts_for_every_order() {
+        type Counts = (usize, usize, usize);
         // (dims, static counts, modal counts)
-        let rows: [([f64; 3], (usize, usize, usize), (usize, usize, usize)); 4] = [
+        let rows: [([f64; 3], Counts, Counts); 4] = [
             ([1.0, 0.1, 0.1], (60, 1, 6), (60, 1, 6)),
             ([1.0, 0.05, 0.04], (120, 1, 6), (150, 1, 6)),
             ([0.02, 0.05, 0.1], (1, 1, 6), (1, 1, 6)),

@@ -740,7 +740,7 @@ fn decode_elastic_inputs<'a>(
     } = collect_loads(&loads, density);
     let supports = decode_supports(&value_inputs[5]).map_err(decode_failed)?;
     let support_count = supports.len();
-    let PartitionedSupports { faces, points } = partition_supports(supports);
+    let PartitionedSupports { faces, points, .. } = partition_supports(supports);
 
     // ── (3a) Point supports (task 7189) ──────────────────────────────────────
     //
