@@ -26,6 +26,7 @@ wrapper tests/infra/test_lib_task_status.sh.
 """
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -176,38 +177,68 @@ class TaskBranchId(unittest.TestCase):
                 self.assertEqual(run.stdout, "")
 
 
-# Records the sourcing shell's state before and after `source "$1"` into the
-# dir named by $2. Every name this script itself creates exists before the
-# first snapshot, so a variable or function the lib adds is the only diff.
-# compgen exits 1 when nothing matches (no function exists before the source),
-# which pipefail would turn into the probe's own failure, hence the `|| true`.
+# Records the sourcing shell's state at three points into the dir named by $2:
+# before `source "$1"`, after it (`sourced`), and after `eval "$3"` (`called`),
+# which runs every lib function at least once. The snapshot function and every
+# name this script itself creates exist before the first snapshot, so a
+# variable or function the lib's source or one of its calls adds is the only
+# diff. compgen exits 1 when nothing matches (no function but `snapshot` exists
+# before the source), which pipefail would turn into the probe's own failure,
+# hence the `|| true`. Under set -e a call that returns non-zero fails the probe.
 PURITY_PROBE = r"""
 set -euo pipefail
-lib="$1" out="$2"
-printf '%s\n' "$-" > "$out/flags.before"
-shopt -po > "$out/set-o.before"
-shopt -p > "$out/shopt.before"
-compgen -v | sort > "$out/vars.before"
-{ compgen -A function || true; } | sort > "$out/fns.before"
+lib="$1" out="$2" calls="$3"
+snapshot() {
+    printf '%s\n' "$-" > "$out/flags.$1"
+    shopt -po > "$out/set-o.$1"
+    shopt -p > "$out/shopt.$1"
+    compgen -v | sort > "$out/vars.$1"
+    { compgen -A function || true; } | sort > "$out/fns.$1"
+}
+snapshot before
 source "$lib" > "$out/source.stdout" 2> "$out/source.stderr"
-printf '%s\n' "$-" > "$out/flags.after"
-shopt -po > "$out/set-o.after"
-shopt -p > "$out/shopt.after"
-compgen -v | sort > "$out/vars.after"
-{ compgen -A function || true; } | sort > "$out/fns.after"
+snapshot sourced
+eval "$calls" > "$out/calls.stdout" 2> "$out/calls.stderr"
+snapshot called
 """
+
+STAGES = ("before", "sourced", "called")
+SNAPSHOTS = ("flags", "set-o", "shopt", "vars", "fns")
+
+
+def every_function_call(oracle):
+    """A probe `calls` script running each lib function, every branch taken once."""
+    o = shlex.quote(str(oracle))
+    return "\n".join((
+        f"task_status_raw {o} 4242",
+        "task_status_raw '' 4242",
+        f"task_status_raw {o} ''",
+        "task_status_bucket done",
+        "task_status_bucket ''",
+        "task_status_bucket pending",
+        "task_branch_id task/4242",
+        "task_branch_id task/12a",
+        "task_branch_id feature/4242",
+    ))
 
 
 class Purity(StubDirCase):
-    def probe(self, lib):
+    def setUp(self):
+        super().setUp()
+        self.out = self.dir / "snapshots"
+        self.out.mkdir()
+        self.calls = every_function_call(self.stub("echo ' done '"))
+
+    def probe(self, lib, calls=None):
         run = subprocess.run(
-            [BASH, "-c", PURITY_PROBE, "purity-probe", str(lib), str(self.dir)],
+            [BASH, "-c", PURITY_PROBE, "purity-probe", str(lib), str(self.out),
+             self.calls if calls is None else calls],
             env=lib_env(),
             capture_output=True,
             text=True,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
-        return lambda name: (self.dir / name).read_text()
+        return lambda name: (self.out / name).read_text()
 
     def lines(self, read, name):
         return set(read(name).splitlines())
@@ -216,12 +247,20 @@ class Purity(StubDirCase):
         # Control: the snapshots themselves add nothing, so a diff below is the lib's.
         empty = self.dir / "empty.sh"
         empty.write_text("")
-        read = self.probe(empty)
-        for before, after in (
-            ("vars.before", "vars.after"),
-            ("fns.before", "fns.after"),
-        ):
-            self.assertEqual(self.lines(read, before), self.lines(read, after))
+        read = self.probe(empty, calls=":")
+        for stem in SNAPSHOTS:
+            for stage in STAGES[1:]:
+                with self.subTest(snapshot=stem, stage=stage):
+                    self.assertEqual(read(f"{stem}.before"), read(f"{stem}.{stage}"))
+
+    def test_the_probe_sees_a_global_a_called_function_leaves_behind(self):
+        # Control: the `called` snapshot really runs after the calls, so a
+        # function that assigns a global without `local` is caught.
+        leaky = self.dir / "leaky.sh"
+        leaky.write_text("leaky_fn() { leaked=1; }\n")
+        read = self.probe(leaky, calls="leaky_fn")
+        added = self.lines(read, "vars.called") - self.lines(read, "vars.sourced")
+        self.assertEqual(added, {"leaked"})
 
     def test_sourcing_prints_nothing(self):
         read = self.probe(LIB)
@@ -232,19 +271,44 @@ class Purity(StubDirCase):
         read = self.probe(LIB)
         for stem in ("flags", "set-o", "shopt"):
             with self.subTest(snapshot=stem):
-                self.assertEqual(read(f"{stem}.before"), read(f"{stem}.after"))
+                self.assertEqual(read(f"{stem}.before"), read(f"{stem}.sourced"))
 
     def test_sourcing_adds_no_shell_variable(self):
         read = self.probe(LIB)
-        added = self.lines(read, "vars.after") - self.lines(read, "vars.before")
+        added = self.lines(read, "vars.sourced") - self.lines(read, "vars.before")
         self.assertEqual(added, set())
 
     def test_sourcing_adds_exactly_the_three_functions(self):
         read = self.probe(LIB)
         before = self.lines(read, "fns.before")
-        after = self.lines(read, "fns.after")
+        after = self.lines(read, "fns.sourced")
         self.assertEqual(after - before, LIB_FUNCTIONS)
         self.assertEqual(before - after, set())
+
+    def test_the_calls_reach_every_function_and_print_no_stderr(self):
+        # Guards the probe's own input: a calls script that skipped a function
+        # would let a leak in that function go unseen by the cases below.
+        for fn in LIB_FUNCTIONS:
+            with self.subTest(function=fn):
+                self.assertIn(fn, self.calls)
+        read = self.probe(LIB)
+        self.assertEqual(read("calls.stdout"), "doneterminalunknownnon-terminal4242")
+        self.assertEqual(read("calls.stderr"), "")
+
+    def test_calling_every_function_leaves_shell_options_unchanged(self):
+        read = self.probe(LIB)
+        for stem in ("flags", "set-o", "shopt"):
+            with self.subTest(snapshot=stem):
+                self.assertEqual(read(f"{stem}.sourced"), read(f"{stem}.called"))
+
+    def test_calling_every_function_leaves_no_variable_behind(self):
+        read = self.probe(LIB)
+        added = self.lines(read, "vars.called") - self.lines(read, "vars.sourced")
+        self.assertEqual(added, set())
+
+    def test_calling_every_function_defines_no_function(self):
+        read = self.probe(LIB)
+        self.assertEqual(read("fns.sourced"), read("fns.called"))
 
 
 def fields(line):
