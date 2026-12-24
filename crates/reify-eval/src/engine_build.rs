@@ -9615,6 +9615,36 @@ impl Engine {
                         None
                     }
                 };
+                // Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): admit the surface
+                // through the mesh-contract front door before it reaches a kernel.
+                // NonDegenerate tol 0.0 (this consumer had no check before ζ₂);
+                // a refusal degrades like the edge's other failures.
+                let surface = surface.and_then(|mesh| {
+                    match crate::mesh_handoff::admit_mesh(
+                        mesh,
+                        0.0,
+                        mesh_contract_mode,
+                        terminal.kernel,
+                    ) {
+                        Ok(vm) => {
+                            if let Some(waived) =
+                                crate::mesh_handoff::waiver_error(&vm, terminal.kernel)
+                            {
+                                diagnostics.push(Diagnostic::warning(format!(
+                                    "VolumeMesh realization {realization_id}: {waived}"
+                                )));
+                            }
+                            Some(vm)
+                        }
+                        Err(e) => {
+                            diagnostics.push(Diagnostic::warning(format!(
+                                "VolumeMesh realization {realization_id}: {e}; leaving the \
+                                 BRep/Mesh fallback"
+                            )));
+                            None
+                        }
+                    }
+                });
                 // (2)+(3) Route the surface through `dispatch_volume_mesh` (tet
                 // path) bound to the gmsh `mesh_surface_to_volume` trait method,
                 // then `store_volume_mesh` the produced tet VolumeMesh and push
@@ -9668,7 +9698,7 @@ impl Engine {
                                         // inter-face spacing (faces never cross-match).
                                         let mut lo = [f64::INFINITY; 3];
                                         let mut hi = [f64::NEG_INFINITY; 3];
-                                        for v in surface.vertices.chunks_exact(3) {
+                                        for v in surface.mesh().vertices.chunks_exact(3) {
                                             for k in 0..3 {
                                                 let c = v[k] as f64;
                                                 if c < lo[k] {
@@ -9706,7 +9736,7 @@ impl Engine {
                             if let Some((anchors, match_tol)) = &attributed {
                                 match kernel_calls::mesh_surface_to_volume_attributed(
                                     gmsh.as_ref(),
-                                    &surface,
+                                    surface.mesh(),
                                     ElementOrderTag::P1,
                                     anchors,
                                     *match_tol,
@@ -9772,7 +9802,7 @@ impl Engine {
                                 || {
                                     kernel_calls::mesh_surface_to_volume(
                                         gmsh.as_ref(),
-                                        &surface,
+                                        surface.mesh(),
                                         ElementOrderTag::P1,
                                     )
                                 },
@@ -9880,10 +9910,42 @@ impl Engine {
                         None
                     }
                 };
+                // Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): admit the surface
+                // through the mesh-contract front door before it reaches a kernel.
+                // NonDegenerate tol 0.0 (this consumer had no check before ζ₂);
+                // a refusal degrades like the edge's other failures.
+                let surface = surface.and_then(|mesh| {
+                    match crate::mesh_handoff::admit_mesh(
+                        mesh,
+                        0.0,
+                        mesh_contract_mode,
+                        terminal.kernel,
+                    ) {
+                        Ok(vm) => {
+                            if let Some(waived) =
+                                crate::mesh_handoff::waiver_error(&vm, terminal.kernel)
+                            {
+                                diagnostics.push(Diagnostic::warning(format!(
+                                    "Voxel realization {realization_id}: {waived}"
+                                )));
+                            }
+                            Some(vm)
+                        }
+                        Err(e) => {
+                            diagnostics.push(Diagnostic::warning(format!(
+                                "Voxel realization {realization_id}: {e}; leaving the \
+                                 BRep/Mesh fallback"
+                            )));
+                            None
+                        }
+                    }
+                });
                 if let Some(surface) = surface {
                     match kernels.get_mut(KernelId::OpenVdb.as_registry_name()) {
-                        Some(openvdb) => match kernel_calls::ingest_mesh(openvdb.as_mut(), &surface)
-                        {
+                        Some(openvdb) => match kernel_calls::ingest_mesh(
+                            openvdb.as_mut(),
+                            surface.mesh(),
+                        ) {
                             Ok(handle) => {
                                 step_handles.push(KernelHandle {
                                     kernel: KernelId::OpenVdb,

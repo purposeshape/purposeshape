@@ -135,13 +135,15 @@ impl crate::Engine {
     /// fabricated number):
     ///  1. `subject.realization_ref` absent from `realization_handles` AND
     ///     `subject.kernel_handle == GeometryHandleId::INVALID` (resolution fails).
-    ///  2. No `default_kernel_name` configured (no source kernel to tessellate).
+    ///  2. No `default_kernel_name` configured (no source kernel to tessellate),
+    ///     or it is not a canonical kernel registry name (`KernelId`).
     ///  3. No kernel registered under `openvdb_kernel_name()` — absent when the
     ///     OpenVDB kernel is not linked into this binary or was never loaded.
     ///     This is the D5 mechanism.
     ///  4. Either tessellation (the fixed-chord pass or the refinement),
     ///     `ingest_mesh_at_resolution`, or `densify_grid_to_sampled` returns
-    ///     `Err` (chain failure).
+    ///     `Err` (chain failure), or the mesh-contract front door refuses the
+    ///     tessellation under the engine's posture (logged at `warn`).
     ///  5. `resolution` is invalid (non-finite / non-positive), coarser than the
     ///     body's thinnest bounding-box extent, or implies a grid beyond the
     ///     kernel's dense-grid budget — the kernel rejects it and the `Err`
@@ -197,6 +199,7 @@ impl crate::Engine {
         // Clone to release the immutable borrow on `self` before the `get_mut`
         // calls below (mirrors the source-kernel selection pattern in measure_dfm_rules.rs).
         let source = self.default_kernel_name.clone()?;
+        let source_id = reify_core::KernelId::from_registry_name(&source)?;
 
         // ── 3. OpenVDB presence guard ─────────────────────────────────────────
         // Absence means the kernel is not linked into this binary (D5) or was
@@ -223,6 +226,29 @@ impl crate::Engine {
             resolution,
         )?;
 
+        // Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): admit the tessellation
+        // through the mesh-contract front door under the engine's posture.
+        // NonDegenerate tol 0.0: this consumer had no check before ζ₂.
+        let vm =
+            match crate::mesh_handoff::admit_mesh(mesh, 0.0, self.mesh_contract_mode, source_id) {
+                Ok(vm) => vm,
+                Err(e) => {
+                    tracing::warn!(
+                        target: "reify_eval::realize_solid_sdf",
+                        error = %e,
+                        "the tessellation was refused by the mesh contract"
+                    );
+                    return None;
+                }
+            };
+        if let Some(waived) = crate::mesh_handoff::waiver_error(&vm, source_id) {
+            tracing::warn!(
+                target: "reify_eval::realize_solid_sdf",
+                waiver = %waived,
+                "the tessellation was admitted with a waived mesh-contract violation"
+            );
+        }
+
         // Ingest Mesh→Voxel at the requested resolution.
         //
         // A request-driven resolution is a caller CHOICE, so an `Err` under one
@@ -236,7 +262,7 @@ impl crate::Engine {
         // request from a raw FFI failure and must not claim to.
         let voxel = reify_ir::kernel_calls::ingest_mesh_at_resolution(
             self.geometry_kernels.get_mut(openvdb_name)?.as_mut(),
-            &mesh,
+            vm.mesh(),
             resolution,
         )
         .inspect_err(|e| {
@@ -1040,8 +1066,13 @@ mod tests {
     /// and `indices`, so the stamp reaches the voxelizer without changing the
     /// grid it builds.
     fn chord_stamp(chord: f64) -> Option<Vec<f32>> {
-        Some(vec![chord as f32])
+        Some(vec![chord as f32; CUBE_VERTEX_BUFFER_LEN])
     }
+
+    /// Length of `test_fixtures::box_mesh`'s vertex buffer. A normals buffer
+    /// must match it (the mesh contract refuses any other length as
+    /// IndexValid), so the stamp fills one.
+    const CUBE_VERTEX_BUFFER_LEN: usize = 24;
 
     /// Source-slot kernel whose `tessellate` records the tolerance it is asked
     /// for and returns a closed cube stamped with it ([`chord_stamp`]). With
