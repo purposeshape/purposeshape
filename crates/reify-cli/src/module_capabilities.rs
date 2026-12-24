@@ -227,7 +227,7 @@ pub(crate) fn module_has_geometric_conforms(module: &reify_compiler::CompiledMod
     })
 }
 
-/// Returns `true` when `reify build -o <mesh format>` may acquire Manifold for
+/// Returns `true` when `reify build -o <x>.stl|<x>.3mf` may acquire Manifold for
 /// `module` (task 5317): its batch difference (the `difference` peephole's
 /// `CompiledGeometryOp::BatchDifference`) is then realized by
 /// `manifold::batch_difference`, and the batch body is the only thing Manifold

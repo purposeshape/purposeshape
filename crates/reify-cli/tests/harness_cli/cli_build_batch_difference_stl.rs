@@ -118,6 +118,44 @@ fn build_perforated_plate_step_stays_on_occt() {
     );
 }
 
+/// The gate admits 3MF as well as STL: the 3MF build of the same file also
+/// realizes the plate on Manifold and writes the file.
+#[test]
+fn build_perforated_plate_3mf_routes_the_batch_difference_to_manifold() {
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let (stdout, path) = build_plate(dir.path(), "plate.3mf");
+    let provenance = plate_provenance_line(&stdout);
+    assert!(
+        provenance.contains("kernel: manifold, repr: Mesh"),
+        "the 3MF build must realize the plate on Manifold as a Mesh; got {provenance:?}\nstdout: {stdout}"
+    );
+    let len = std::fs::metadata(&path)
+        .expect("failed to stat the 3MF")
+        .len();
+    assert!(len > 0, "the written 3MF must not be empty");
+}
+
+/// OBJ is not admitted: `ManifoldKernel::export` has no OBJ arm, so an OBJ
+/// build must never route the plate to Manifold, whatever its exit status.
+#[test]
+fn build_perforated_plate_obj_does_not_route_to_manifold() {
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let output_path = dir.path().join("plate.obj");
+    let example = common::example_path("perforated_plate.ri");
+    let (status, stdout, stderr) = common::run_with_args(&[
+        "build",
+        &example,
+        "-o",
+        output_path.to_str().expect("temp path is not valid UTF-8"),
+        "--verbose",
+    ]);
+    assert!(
+        !stdout.contains("kernel: manifold") && !stderr.contains("on manifold kernel"),
+        "an OBJ build must not route to Manifold (exit {:?})\nstdout: {stdout}\nstderr: {stderr}",
+        status.code()
+    );
+}
+
 /// Two instances of the batch plate, the second posed 100 mm along +x. The
 /// plate body is the batch difference, so an STL build of this assembly must
 /// either write both instances or write nothing: a failing build must never

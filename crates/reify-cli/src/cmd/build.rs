@@ -132,12 +132,13 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     if module_has_isosurface(&evaluated) {
         engine.ensure_openvdb_kernel();
     }
-    // Task 5317: a Mode (A) mesh-format build of a module whose batch difference is the only
+    // Task 5317: a Mode (A) STL or 3MF build of a module whose batch difference is the only
     // thing Manifold can be handed acquires Manifold, so that op realizes in one
     // `batch_difference` pass. The static gate is what keeps every other module, Mode (B)
     // (`: Output` exports through the default kernel, #6366) and the STEP route on the
-    // single-pick OCCT engine.
-    if let Some((_, ExportFormat::Stl | ExportFormat::Obj | ExportFormat::ThreeMF)) = output_target
+    // single-pick OCCT engine. OBJ is not admitted: `ManifoldKernel::export` writes only STL
+    // and 3MF, so an OBJ build keeps main's behaviour.
+    if let Some((_, ExportFormat::Stl | ExportFormat::ThreeMF)) = output_target
         && module_routes_batch_difference_to_manifold(&evaluated)
     {
         engine.ensure_manifold_kernel();
