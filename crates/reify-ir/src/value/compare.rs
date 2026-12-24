@@ -1,8 +1,10 @@
-//! `Value`'s equality, total order and content hashes: one contract, `a == b` ⇔ `a.cmp(&b) == Equal`, which `content_hash` follows bar NaN payloads and `exact_content_hash` follows bar the printed forms its doc names; the order, too, reads a `Field`'s types by their printed form where `==` compares them as types.
+//! `Value`'s equality, total order and content hash: one contract, `a == b` ⇔ `a.cmp(&b) == Equal` ⇒ equal `content_hash`, with every float told apart by its bits and every NaN the one canonical NaN (`crate::float_identity`); the hash follows `==` bar the printed forms `content_hash`'s doc names, and the order, too, reads a `Field`'s types by their printed form where `==` compares them as types.
 
 use reify_core::ElementKey;
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
+
+use crate::float_identity;
 
 use super::value_type::{Value, ValueMap, normalize_range_flags, user_fields};
 
@@ -20,8 +22,10 @@ use super::value_type::{Value, ValueMap, normalize_range_flags, user_fields};
 //     *below* positive values. -0.0 sorts just below +0.0. NaN still sorts
 //     after +Infinity. This matches mathematical intuition.
 //
-// `Value::Real`, `Value::Scalar`, `Value::Complex`, and `Value::Orientation`
-// all use `total_cmp()` in their `Ord` impls (see `impl Ord for Value`).
+// `Value::Real`, `Value::Scalar`, `Value::Complex`, `Value::Orientation` and
+// `Value::AffineMap` order their floats by `float_identity::order`, which is
+// `total_cmp()` over the canonical floats: every NaN is `f64::NAN` and sorts
+// after +Infinity (see `impl Ord for Value`).
 //
 // Migration note: any persisted or long-lived `BTreeSet<Value>` or
 // `BTreeMap<Value, _>` containing NaN or negative-float keys created under the
@@ -30,73 +34,27 @@ use super::value_type::{Value, ValueMap, normalize_range_flags, user_fields};
 // ─────────────────────────────────────────────────────────────────────────────
 
 impl Value {
-    /// Compute a content hash for incremental caching.
-    ///
-    /// # NaN canonicalization and hash-equality invariant exception
-    ///
-    /// All float-bearing variants (`Real`, `Scalar`, `Complex`, `Orientation`)
-    /// canonicalize every NaN bit pattern to `f64::NAN.to_bits()` before hashing.
-    /// This means two NaN values that carry different IEEE 754 payloads — and are
-    /// therefore **not equal** under `PartialEq` (which uses `to_bits()`) — will
-    /// produce **identical** content hashes.  In short:
-    ///
-    /// ```text
-    /// a != b  (PartialEq)   yet   content_hash(a) == content_hash(b)   (NaN payloads)
-    /// ```
-    ///
-    /// This is a **deliberate exception** to the usual hash-equality invariant
-    /// (`a == b  ⟹  content_hash(a) == content_hash(b)`).  The rationale is
-    /// content-addressed deduplication: NaN values that differ only in payload
-    /// are semantically equivalent for caching purposes, so collapsing them avoids
-    /// spurious cache misses.
-    ///
-    /// **Contrast with `-0.0`/`+0.0`**: those *do* maintain the invariant.
-    /// `-0.0 != +0.0` under `PartialEq` AND their hashes differ (the `-0.0` bit
-    /// pattern is preserved).  See `real_neg_zero_hash_differs_from_pos_zero`,
-    /// `scalar_neg_zero_hash_differs_from_pos_zero`, and
-    /// `hash_equality_invariant_real` for those tests.
-    ///
-    /// **Caller guidance**: when performing a content-addressed lookup for a
-    /// NaN-bearing `Value`, treat a hash-hit as "possibly equal" and re-check
-    /// `PartialEq` if exact bit-pattern identity of the NaN payload matters.
-    /// A key that must follow equality itself, such as one naming a set's
-    /// member, is `exact_content_hash`. See
-    /// `nan_payload_hash_equality_invariant_exception` for the invariant
-    /// exception test.
-    ///
-    /// **Known intentional exception — incremental cache**: the incremental
-    /// evaluation cache (`CacheStore::record_evaluation` in
-    /// `crates/reify-eval/src/cache.rs`) performs hash-only comparison for its
-    /// early-cutoff check and does *not* follow the "re-check `PartialEq`"
-    /// guidance above.  This is deliberate: two results that differ only in NaN
-    /// payload are considered equivalent for the purposes of invalidating
-    /// downstream nodes, so collapsing them via the canonical hash is the
-    /// correct behaviour there, not a bug.
-    pub fn content_hash(&self) -> ContentHash {
-        self.hash_with(NanPayloads::Merged)
-    }
-
-    /// The content hash with every NaN payload kept, which keys a set's
-    /// members ([`Value::element_key`]). It tells apart two values `==`
-    /// tells apart, bar a 128-bit collision and two printed forms that are
-    /// not one to one, where `==` compares what they print: a `Field`'s
-    /// types, which a structure, a type parameter and a trait object of one
-    /// name print alike, and a lambda's parameter and capture cells, which
-    /// print as `entity.member` and so alike for two cells whose names hold
-    /// a `.`. A NaN-free value hashes as under `content_hash`.
-    pub fn exact_content_hash(&self) -> ContentHash {
-        self.hash_with(NanPayloads::Kept)
-    }
-
     /// The key this value stands at as an element of a set in a call chain:
-    /// its `exact_content_hash`, a function of the value alone and the same
-    /// in every run, which tells two members of one set apart as far as that
+    /// its `content_hash`, a function of the value alone and the same in
+    /// every run, which tells two members of one set apart as far as that
     /// hash does. The one place the key is made.
     pub fn element_key(&self) -> ElementKey {
-        ElementKey::new(self.exact_content_hash().0)
+        ElementKey::new(self.content_hash().0)
     }
 
-    fn hash_with(&self, nan: NanPayloads) -> ContentHash {
+    /// The value's content hash: a function of the value alone and the same
+    /// in every run, which follows `==`. Every float is hashed by its bits,
+    /// every NaN being the canonical NaN (`crate::float_identity`), so two
+    /// values `==` holds for hash alike, and `-0.0` and `+0.0` hash apart, as
+    /// `==` tells them apart.
+    ///
+    /// It tells apart two values `==` tells apart, bar a 128-bit collision
+    /// and two printed forms that are not one to one, where `==` compares what
+    /// they print: a `Field`'s types, which a structure, a type parameter and a
+    /// trait object of one name print alike, and a lambda's parameter and
+    /// capture cells, which print as `entity.member` and so alike for two
+    /// cells whose names hold a `.`.
+    pub fn content_hash(&self) -> ContentHash {
         // Content-hash tag registry (first byte of every ContentHash payload):
         // 0=Bool, 1=Int, 2=Real, 3=String, 4=Scalar, 5=Undef, 6=Enum, 7=List,
         // 8=Set, 9=Map, 10=Satisfaction(reserved), 11=Option, 12=Lambda, 13=Field,
@@ -115,7 +73,7 @@ impl Value {
             Value::Real(r) => {
                 let mut buf = [0u8; 9];
                 buf[0] = 2;
-                let bits = nan.bits(*r);
+                let bits = float_identity::bits(*r);
                 buf[1..].copy_from_slice(&bits.to_le_bytes());
                 ContentHash::of(&buf)
             }
@@ -124,7 +82,7 @@ impl Value {
                 si_value,
                 dimension,
             } => {
-                let bits = nan.bits(*si_value);
+                let bits = float_identity::bits(*si_value);
                 let mut buf = [0u8; 9];
                 buf[0] = 4;
                 buf[1..].copy_from_slice(&bits.to_le_bytes());
@@ -146,7 +104,7 @@ impl Value {
                     h = h.combine(ContentHash::of(&(entries.len() as u64).to_le_bytes()));
                     for (name, val) in entries {
                         h = h.combine(ContentHash::of_str(name));
-                        h = h.combine(val.hash_with(nan));
+                        h = h.combine(val.content_hash());
                     }
                 }
                 h
@@ -155,7 +113,7 @@ impl Value {
                 let mut h = ContentHash::of(&[7]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.hash_with(nan));
+                    h = h.combine(item.content_hash());
                 }
                 h
             }
@@ -163,7 +121,7 @@ impl Value {
                 let mut h = ContentHash::of(&[8]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.hash_with(nan));
+                    h = h.combine(item.content_hash());
                 }
                 h
             }
@@ -171,14 +129,14 @@ impl Value {
                 let mut h = ContentHash::of(&[9]);
                 h = h.combine(ContentHash::of(&(entries.len() as u64).to_le_bytes()));
                 for (k, v) in entries {
-                    h = h.combine(k.hash_with(nan)).combine(v.hash_with(nan));
+                    h = h.combine(k.content_hash()).combine(v.content_hash());
                 }
                 h
             }
             Value::Option(inner) => match inner {
                 // Tag [11] — tag [10] is exclusively reserved for Satisfaction
                 None => ContentHash::of(&[11, 0]),
-                Some(v) => ContentHash::of(&[11, 1]).combine(v.hash_with(nan)),
+                Some(v) => ContentHash::of(&[11, 1]).combine(v.content_hash()),
             },
             Value::Field {
                 domain_type,
@@ -190,7 +148,7 @@ impl Value {
                 h = h.combine(ContentHash::of_str(&format!("{}", domain_type)));
                 h = h.combine(ContentHash::of_str(&format!("{}", codomain_type)));
                 h = h.combine(ContentHash::of_str(&format!("{:?}", source)));
-                h = h.combine(lambda.hash_with(nan));
+                h = h.combine(lambda.content_hash());
                 h
             }
             Value::Lambda {
@@ -207,7 +165,7 @@ impl Value {
                 h = h.combine(body.content_hash);
                 for (id, val) in sorted_captures(captures) {
                     h = h.combine(ContentHash::of_str(&format!("{}", id)));
-                    h = h.combine(val.hash_with(nan));
+                    h = h.combine(val.content_hash());
                 }
                 h
             }
@@ -215,7 +173,7 @@ impl Value {
                 let mut h = ContentHash::of(&[14]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.hash_with(nan));
+                    h = h.combine(item.content_hash());
                 }
                 h
             }
@@ -223,7 +181,7 @@ impl Value {
                 let mut h = ContentHash::of(&[18]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.hash_with(nan));
+                    h = h.combine(item.content_hash());
                 }
                 h
             }
@@ -231,14 +189,14 @@ impl Value {
                 let mut h = ContentHash::of(&[19]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.hash_with(nan));
+                    h = h.combine(item.content_hash());
                 }
                 h
             }
             Value::Complex { re, im, dimension } => {
                 // tag=15; combine with dimension hash
-                let re_bits = nan.bits(*re);
-                let im_bits = nan.bits(*im);
+                let re_bits = float_identity::bits(*re);
+                let im_bits = float_identity::bits(*im);
                 let mut buf = [0u8; 17];
                 buf[0] = 15;
                 buf[1..9].copy_from_slice(&re_bits.to_le_bytes());
@@ -247,7 +205,7 @@ impl Value {
             }
             Value::Orientation { w, x, y, z } => {
                 // tag=16
-                let canon = |v: &f64| nan.bits(*v);
+                let canon = |v: &f64| float_identity::bits(*v);
                 let mut buf = [0u8; 33];
                 buf[0] = 16;
                 buf[1..9].copy_from_slice(&canon(w).to_le_bytes());
@@ -259,8 +217,8 @@ impl Value {
             Value::Frame { origin, basis } => {
                 // tag=20; combine origin and basis content hashes
                 ContentHash::of(&[20])
-                    .combine(origin.hash_with(nan))
-                    .combine(basis.hash_with(nan))
+                    .combine(origin.content_hash())
+                    .combine(basis.content_hash())
             }
             Value::Transform {
                 rotation,
@@ -268,20 +226,20 @@ impl Value {
             } => {
                 // tag=21; combine rotation and translation content hashes
                 ContentHash::of(&[21])
-                    .combine(rotation.hash_with(nan))
-                    .combine(translation.hash_with(nan))
+                    .combine(rotation.content_hash())
+                    .combine(translation.content_hash())
             }
             Value::Plane { origin, normal } => {
                 // tag=22; combine origin and normal content hashes
                 ContentHash::of(&[22])
-                    .combine(origin.hash_with(nan))
-                    .combine(normal.hash_with(nan))
+                    .combine(origin.content_hash())
+                    .combine(normal.content_hash())
             }
             Value::Axis { origin, direction } => {
                 // tag=23; combine origin and direction content hashes
                 ContentHash::of(&[23])
-                    .combine(origin.hash_with(nan))
-                    .combine(direction.hash_with(nan))
+                    .combine(origin.content_hash())
+                    .combine(direction.content_hash())
             }
             Value::Direction(u) => {
                 // tag=30; UnitVec3 holds no NaN, so plain bits suffice.
@@ -296,8 +254,8 @@ impl Value {
             Value::BoundingBox { min, max } => {
                 // tag=24; combine min and max content hashes
                 ContentHash::of(&[24])
-                    .combine(min.hash_with(nan))
-                    .combine(max.hash_with(nan))
+                    .combine(min.content_hash())
+                    .combine(max.content_hash())
             }
             Value::Range {
                 lower,
@@ -312,11 +270,11 @@ impl Value {
                 let mut h = ContentHash::of(&[17, lower_inclusive as u8, upper_inclusive as u8]);
                 match lower {
                     None => h = h.combine(ContentHash::of(&[0])),
-                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.hash_with(nan)),
+                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.content_hash()),
                 }
                 match upper {
                     None => h = h.combine(ContentHash::of(&[0])),
-                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.hash_with(nan)),
+                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.content_hash()),
                 }
                 h
             }
@@ -327,7 +285,7 @@ impl Value {
                 for row in rows {
                     h = h.combine(ContentHash::of(&(row.len() as u64).to_le_bytes()));
                     for elem in row {
-                        h = h.combine(elem.hash_with(nan));
+                        h = h.combine(elem.content_hash());
                     }
                 }
                 h
@@ -342,7 +300,7 @@ impl Value {
                 let hash_floats = |slice: &[f64]| -> ContentHash {
                     let mut hh = ContentHash::of(&(slice.len() as u64).to_le_bytes());
                     for f in slice {
-                        hh = hh.combine(ContentHash::of(&nan.bits(*f).to_le_bytes()));
+                        hh = hh.combine(ContentHash::of(&float_identity::bits(*f).to_le_bytes()));
                     }
                     hh
                 };
@@ -374,7 +332,7 @@ impl Value {
                 h = h.combine(ContentHash::of(&(entries.len() as u64).to_le_bytes()));
                 for (k, v) in entries {
                     h = h.combine(ContentHash::of_str(k));
-                    h = h.combine(v.hash_with(nan));
+                    h = h.combine(v.content_hash());
                 }
                 h
             }
@@ -398,44 +356,26 @@ impl Value {
                 let mut offset = 1usize;
                 for row in linear.iter() {
                     for &v in row.iter() {
-                        let bits = nan.bits(v);
+                        let bits = float_identity::bits(v);
                         buf[offset..offset + 8].copy_from_slice(&bits.to_le_bytes());
                         offset += 8;
                     }
                 }
                 for &v in translation.iter() {
-                    let bits = nan.bits(v);
+                    let bits = float_identity::bits(v);
                     buf[offset..offset + 8].copy_from_slice(&bits.to_le_bytes());
                     offset += 8;
                 }
                 ContentHash::of(&buf)
             }
-            // tag=30; Selector equality IS this hash, so both policies keep it.
+            // tag=30; Selector equality IS this hash.
             Value::Selector(sv) => sv.content_hash(),
             // tag=31: next free after Selector=30; content_hash_bytes is the frozen FeatureId encoding
             Value::Feature(fid) => ContentHash::of(&[31]).combine(ContentHash::of(&fid.content_hash_bytes())),
-            // tag=32; a description's equality IS its content, so both policies keep it
-            // (the content folds each input's exact hash).
+            // tag=32; a description's equality IS its content (which folds each
+            // input's content hash).
             Value::Geometry(description) => ContentHash::of(&[32]).combine(description.content()),
             Value::Undef => ContentHash::of(&[5]),
-        }
-    }
-}
-
-/// How a hash treats a NaN's payload: `content_hash` merges every NaN into
-/// the canonical one, `exact_content_hash` keeps each NaN's own bits. Either
-/// way `-0.0` and `+0.0` hash apart, as `==` tells them apart.
-#[derive(Clone, Copy)]
-enum NanPayloads {
-    Merged,
-    Kept,
-}
-
-impl NanPayloads {
-    fn bits(self, f: f64) -> u64 {
-        match self {
-            NanPayloads::Merged if f.is_nan() => f64::NAN.to_bits(),
-            NanPayloads::Merged | NanPayloads::Kept => f.to_bits(),
         }
     }
 }
@@ -449,36 +389,21 @@ fn sorted_captures(captures: &ValueMap) -> Vec<(&ValueCellId, &Value)> {
 
 /// Bit-identity equality for `Value`.
 ///
-/// Float-bearing variants (`Real`, `Scalar`, `Complex`, `Orientation`) compare via
-/// `to_bits()`, giving bit-pattern identity: `-0.0 != +0.0` and `NaN == NaN`
-/// (for the same canonical NaN bit pattern).
+/// Float-bearing variants (`Real`, `Scalar`, `Complex`, `Orientation`,
+/// `AffineMap`) compare their floats by `float_identity::same`: by bits, every
+/// NaN being the canonical NaN. So `-0.0 != +0.0`, and any NaN equals any
+/// other NaN, whatever its payload or sign.
 ///
-/// **Float-sign and NaN payload behaviour — important caveat:**
-///
-/// - **`-0.0` vs `+0.0`**: `PartialEq` considers them **not equal** (different
-///   `to_bits()`), and `content_hash()` also produces different hashes.  The
-///   hash-equality invariant (`a == b ⟹ same hash`) is **maintained**.
-///
-/// - **NaN payloads**: `PartialEq` considers two NaN values with different
-///   payloads **not equal** (different `to_bits()`).  However, `content_hash()`
-///   canonicalizes all NaN bit patterns to `f64::NAN.to_bits()`, so they
-///   **hash identically**.  This is a **deliberate exception** to the hash-equality
-///   invariant — see `content_hash()` for the rationale and caller guidance.
-///
-/// The earlier claim that "two `Value`s that differ only in float sign or NaN
-/// payload are distinct keys" is only true for `PartialEq`; it does **not** hold
-/// for `content_hash()` in the NaN-payload case.
-///
-/// **Eq/Ord contract:** this impl and `impl Ord for Value` both define equality
-/// as bit-pattern identity, preserving the invariant: `a == b` iff
-/// `a.cmp(&b) == Ordering::Equal`. Any change to either impl must preserve this
-/// contract — update both impls together.
+/// **Eq/Ord/hash contract:** this impl and `impl Ord for Value` define one
+/// equality, `a == b` iff `a.cmp(&b) == Ordering::Equal`, and `a == b`
+/// implies `a.content_hash() == b.content_hash()`. Any change to one of the
+/// three must keep the others in step.
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Int(a), Value::Int(b)) => a == b,
-            (Value::Real(a), Value::Real(b)) => a.to_bits() == b.to_bits(),
+            (Value::Real(a), Value::Real(b)) => float_identity::same(*a, *b),
             (Value::String(a), Value::String(b)) => a == b,
             (
                 Value::Scalar {
@@ -489,7 +414,7 @@ impl PartialEq for Value {
                     si_value: b,
                     dimension: bd,
                 },
-            ) => a.to_bits() == b.to_bits() && ad == bd,
+            ) => float_identity::same(*a, *b) && ad == bd,
             (
                 Value::Enum {
                     type_name: a,
@@ -569,7 +494,7 @@ impl PartialEq for Value {
                     im: bi,
                     dimension: bd,
                 },
-            ) => ar.to_bits() == br.to_bits() && ai.to_bits() == bi.to_bits() && ad == bd,
+            ) => float_identity::same(*ar, *br) && float_identity::same(*ai, *bi) && ad == bd,
             (
                 Value::Orientation {
                     w: aw,
@@ -584,10 +509,10 @@ impl PartialEq for Value {
                     z: bz,
                 },
             ) => {
-                aw.to_bits() == bw.to_bits()
-                    && ax.to_bits() == bx.to_bits()
-                    && ay.to_bits() == by.to_bits()
-                    && az.to_bits() == bz.to_bits()
+                float_identity::same(*aw, *bw)
+                    && float_identity::same(*ax, *bx)
+                    && float_identity::same(*ay, *by)
+                    && float_identity::same(*az, *bz)
             }
             (
                 Value::Frame {
@@ -695,14 +620,16 @@ impl PartialEq for Value {
                     translation: tb,
                 },
             ) => {
-                // Bit-identity equality: +0.0 != -0.0, NaN == NaN (same canonical bits)
-                la.iter().zip(lb.iter()).all(|(ra, rb)| {
-                    ra.iter().zip(rb.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
-                }) && ta.iter().zip(tb.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
+                // Bit-identity equality: +0.0 != -0.0, every NaN is one value
+                la.iter()
+                    .zip(lb.iter())
+                    .all(|(ra, rb)| float_identity::same_slices(ra, rb))
+                    && float_identity::same_slices(ta, tb)
             }
             // Value::Selector equality goes through content_hash (Lambda-body pattern):
             // LeafQuery carries f64, so derived PartialEq would make NaN-bearing selectors
-            // non-reflexive — breaking Value's `impl Eq`. content_hash canonicalizes NaN.
+            // non-reflexive — breaking Value's `impl Eq`. content_hash reads every
+            // float through float_identity.
             (Value::Selector(a), Value::Selector(b)) => {
                 a.content_hash() == b.content_hash() // task 4116 / α
             }
@@ -733,14 +660,13 @@ impl PartialOrd for Value {
 
 /// Total order for `Value`, consistent with `impl PartialEq for Value`.
 ///
-/// Float-bearing variants use IEEE 754 `total_cmp()`, giving a deterministic
-/// total order that agrees with bit-identity equality:
-/// `-0.0` and `+0.0` sort differently (`-0.0 < +0.0` under `total_cmp()`),
-/// and `NaN` occupies a fixed position after `+Infinity` in the order.
+/// Float-bearing variants order their floats by `float_identity::order`, IEEE
+/// 754 `total_cmp()` over the canonical floats: `-0.0` sorts just below `+0.0`,
+/// and every NaN, of any payload or sign, is one value after `+Infinity`.
 ///
-/// **Eq/Ord contract:** Both `PartialEq` and `Ord` define equality as
-/// bit-pattern identity, so the contract `a == b` iff `a.cmp(&b) == Ordering::Equal`
-/// is preserved.
+/// **Eq/Ord contract:** `a == b` iff `a.cmp(&b) == Ordering::Equal`, since
+/// `float_identity::order` is `Equal` exactly when `float_identity::same`
+/// holds.
 impl Ord for Value {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         use std::cmp::Ordering;
@@ -798,9 +724,9 @@ impl Ord for Value {
             (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
             (Value::Int(a), Value::Int(b)) => a.cmp(b),
             (Value::Real(a), Value::Real(b)) => {
-                // IEEE 754 total order — see module-level "Float ordering strategy"
-                // doc for to_bits() vs total_cmp() rationale.
-                a.total_cmp(b)
+                // IEEE 754 total order over the canonical floats — see the
+                // module-level "Float ordering strategy" note.
+                float_identity::order(*a, *b)
             }
             (
                 Value::Scalar {
@@ -813,7 +739,7 @@ impl Ord for Value {
                 },
             ) => {
                 // Compare by dimension first, then by value with IEEE 754 total order
-                ad.cmp(bd).then_with(|| a.total_cmp(b))
+                ad.cmp(bd).then_with(|| float_identity::order(*a, *b))
             }
             (Value::String(a), Value::String(b)) => a.cmp(b),
             (
@@ -893,8 +819,8 @@ impl Ord for Value {
                 },
             ) => ad
                 .cmp(bd)
-                .then_with(|| ar.total_cmp(br))
-                .then_with(|| ai.total_cmp(bi)),
+                .then_with(|| float_identity::order(*ar, *br))
+                .then_with(|| float_identity::order(*ai, *bi)),
             (
                 Value::Orientation {
                     w: aw,
@@ -909,11 +835,11 @@ impl Ord for Value {
                     z: bz,
                 },
             ) => {
-                // Lexicographic: w → x → y → z (IEEE 754 total_cmp per component)
-                aw.total_cmp(bw)
-                    .then_with(|| ax.total_cmp(bx))
-                    .then_with(|| ay.total_cmp(by))
-                    .then_with(|| az.total_cmp(bz))
+                // Lexicographic: w → x → y → z (float_identity::order per component)
+                float_identity::order(*aw, *bw)
+                    .then_with(|| float_identity::order(*ax, *bx))
+                    .then_with(|| float_identity::order(*ay, *by))
+                    .then_with(|| float_identity::order(*az, *bz))
             }
             (
                 Value::Range {
@@ -1032,23 +958,15 @@ impl Ord for Value {
                     translation: tb,
                 },
             ) => {
-                // Lexicographic: row 0 → row 1 → row 2 (each element total_cmp),
-                // then translation[0..2]. Agrees with bit-identity PartialEq.
-                for (ra, rb) in la.iter().zip(lb.iter()) {
-                    for (a, b) in ra.iter().zip(rb.iter()) {
-                        let c = a.total_cmp(b);
-                        if c != Ordering::Equal {
-                            return c;
-                        }
-                    }
-                }
-                for (a, b) in ta.iter().zip(tb.iter()) {
-                    let c = a.total_cmp(b);
-                    if c != Ordering::Equal {
-                        return c;
-                    }
-                }
-                Ordering::Equal
+                // Lexicographic: row 0 → row 1 → row 2 (each element by
+                // float_identity::order), then translation[0..2]. Agrees with
+                // PartialEq.
+                la.iter()
+                    .zip(lb.iter())
+                    .map(|(ra, rb)| float_identity::order_slices(ra, rb))
+                    .chain(std::iter::once(float_identity::order_slices(ta, tb)))
+                    .find(|c| c.is_ne())
+                    .unwrap_or(Ordering::Equal)
             }
             // Selector ordering: compare by content_hash bytes (same pattern as Lambda body).
             // Eq/Ord contract: Equal iff == (both delegate to content_hash).

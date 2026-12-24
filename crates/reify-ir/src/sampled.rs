@@ -123,8 +123,8 @@ impl SampledField {
 
     /// Whether `self` and `other` sample the same physical grid: equal kind,
     /// interpolation, bounds, spacing and axis grids, with floats compared by
-    /// bit pattern as `PartialEq` does (`+0.0` and `-0.0` differ, same-bit
-    /// NaNs match).
+    /// bit pattern as `PartialEq` does (`+0.0` and `-0.0` differ, and every
+    /// NaN matches every other NaN).
     ///
     /// The predicate ignores `name`, `data` and `oob_emitted`, so a caller
     /// that needs equal payload lengths checks `data.len()` itself.
@@ -180,7 +180,7 @@ impl SampledField {
 }
 
 fn floats_bit_eq(xs: &[f64], ys: &[f64]) -> bool {
-    xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.to_bits() == y.to_bits())
+    crate::float_identity::same_slices(xs, ys)
 }
 
 /// Maximum number of intervals allowed per axis in [`linspace_inclusive`].

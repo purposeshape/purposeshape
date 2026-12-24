@@ -118,7 +118,7 @@ impl DescriptionCall {
         let mut h = ContentHash::of_str(&self.builtin)
             .combine(ContentHash::of_u64(self.inputs.len() as u64));
         for input in &self.inputs {
-            h = h.combine(input.exact_content_hash());
+            h = h.combine(input.content_hash());
         }
         h
     }
@@ -398,7 +398,7 @@ fn content_of(form: &DescriptionForm) -> ContentHash {
     match form {
         DescriptionForm::Operation(call) => ContentHash::of(&[0]).combine(call.content()),
         DescriptionForm::Placed { at, operand } => ContentHash::of(&[1])
-            .combine(at.exact_content_hash())
+            .combine(at.content_hash())
             .combine(operand.content()),
         DescriptionForm::Selector { kind, query } => {
             let h = ContentHash::of(&[2, selector_kind_byte(*kind)]);
