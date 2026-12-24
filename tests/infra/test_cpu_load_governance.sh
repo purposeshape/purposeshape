@@ -21,7 +21,7 @@
 # through _cpu_gov_report_verdict.
 #
 # Cycles: CLEANUP-CLONE, FIXTURE, SLICE-HYGIENE, NAMING/CONFINE, the ROW4
-# pin/launch guards, ROW1, ROW2_3, ROW4, ROW4-BYPASS.  Elsewhere:
+# pin/launch guards, VERDICT-ROUTE, ROW1, ROW2_3, ROW4, ROW4-BYPASS.  Elsewhere:
 #   tests/infra/test_cpu_gov_instrument.py       the instrument's unit tests
 #   tests/infra/cpu_gov_cycle_lib.sh             run lifecycle + confined quota
 #   tests/infra/test_cpu_load_governance_classify.sh  this file's manifest bucket
@@ -1906,6 +1906,72 @@ _cpu_gov_report_verdict() {
         *) assert "${row_id}: ${detail}${suffix}" test "$outcome" = PASS ;;
     esac
 }
+
+# ============================================================================
+# Cycle VERDICT-ROUTE — _cpu_gov_report_verdict fails safe.  Always runs: it
+# plants verdict lines, so it needs no PSI, python3 or cgroup substrate.
+# Every live ROW verdict reaches PASS, FAIL or SKIP only through this router,
+# and on a governance host it only ever sees well-formed lines, so its
+# fail-safe routes are pinned here: an empty capture, a non-verdict line, two
+# lines, a malformed reason, an unknown outcome and a FAIL each report RED;
+# only a well-formed SKIP echoes a SKIP, and only a well-formed PASS is green.
+# ============================================================================
+echo ""
+echo "--- Cycle VERDICT-ROUTE: _cpu_gov_report_verdict fails safe (always-on) ---"
+
+# _verdict_route_probe <line>: what the router prints for <line>, then "counts <PASS> <FAIL>".  It
+#   runs in a subshell with its own test_helpers counters, so a planted RED never reaches this run's.
+_verdict_route_probe() {
+    (
+        PASS=0
+        FAIL=0
+        _cpu_gov_report_verdict ROUTE-PROBE "$1"
+        echo "counts $PASS $FAIL"
+    )
+}
+
+# _verdict_routed_red <out>: the probe output is one RED assert and nothing else, never a SKIP echo.
+#   Each checker prints the probe output it judged: assert shows it only on a FAIL, so a green run
+#   never prints the planted FAIL lines.
+_verdict_routed_red() {
+    local out="$1"
+    printf 'probe output:\n%s\n' "$out"
+    [[ "$out" == "  FAIL: ROUTE-PROBE: "* ]] || return 1
+    [[ "$out" != *$'\n  SKIP '* ]] || return 1
+    [ "${out##*$'\n'}" = "counts 0 1" ]
+}
+# _verdict_routed_as <want> <out>: the probe output is exactly <want>.
+_verdict_routed_as() {
+    printf 'probe output:\n%s\n' "$2"
+    [ "$2" = "$1" ]
+}
+# Non-vacuity: the RED check rejects what a SKIP route prints, so VERDICT-ROUTE-1 can fail.
+_verdict_not_routed_red() { ! _verdict_routed_red "$1"; }
+
+_verdict_route_red_lines=(
+    ''
+    'garbage'
+    $'PASS within-bound d\nPASS within-bound d'
+    'SKIP Not_A_Reason d'
+    'SKIP probe-unusable'
+    'MAYBE within-bound d'
+    'FAIL above-bound d'
+)
+for _verdict_route_line in "${_verdict_route_red_lines[@]}"; do
+    _verdict_route_out="$(_verdict_route_probe "$_verdict_route_line")"
+    assert "VERDICT-ROUTE-1: '${_verdict_route_line//$'\n'/\\n}' reports RED, never SKIP" \
+        _verdict_routed_red "$_verdict_route_out"
+done
+
+_verdict_route_out="$(_verdict_route_probe 'SKIP probe-unusable d')"
+assert "VERDICT-ROUTE-2: a well-formed SKIP echoes exactly '  SKIP <row>: <detail>' and counts nothing" \
+    _verdict_routed_as $'  SKIP ROUTE-PROBE: d\ncounts 0 0' "$_verdict_route_out"
+assert "VERDICT-ROUTE-2b: the RED check rejects a SKIP-routed line" \
+    _verdict_not_routed_red "$_verdict_route_out"
+
+_verdict_route_out="$(_verdict_route_probe 'PASS within-bound d')"
+assert "VERDICT-ROUTE-3: a well-formed PASS asserts green" \
+    _verdict_routed_as $'  PASS: ROUTE-PROBE: d\ncounts 1 0' "$_verdict_route_out"
 
 # ============================================================================
 # Cycle ROW1 — §8 Row 1: lone governed source, box idle.
