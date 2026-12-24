@@ -482,7 +482,7 @@ assert "D6: missing source is reported even with no bus (pre-flight precedes fai
 #       legitimately carry `jcodemunch-serve` in their own basenames and bodies,
 #       so a repo-wide absence grep for that token false-REDs a healthy tree.
 #       E3 already carves them out by name for exactly this reason.
-#   (b) docs/legibility/confusion-codebook.yaml's absence-check entry — a test
+#   (b) docs/legibility/confusion-codebook.yaml entry `cand-20260821-8` — a test
 #       that itself carries the forbidden token becomes the only remaining source
 #       occurrence, and so self-defeats a manifest `expect: absent` grep the
 #       moment that grep is broadened. THIS FILE carries every token banned
@@ -581,7 +581,7 @@ assert "E-DOC4: activation doc names the forced lever JCODEMUNCH_GIT_ROOT_IDENTI
 # superseded sentence is DESCRIBED above and deliberately never spelled: a check's
 # own text is raw content like any other, so spelling a banned literal here would
 # make this file the occurrence that defeats a later broadened absence scan
-# (docs/legibility/confusion-codebook.yaml's absence-check entry).
+# (docs/legibility/confusion-codebook.yaml entry `cand-20260821-8`).
 #
 # The capability manifest separately RECORDS that absence as
 # `stale-degradation-contract-removed`

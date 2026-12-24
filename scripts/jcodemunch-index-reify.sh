@@ -478,7 +478,7 @@ hijack_note() {
         meta_root="$(jc_sqlite3 "file:${db}?mode=ro" \
             "select value from meta where key='source_root'" 2>/dev/null)" || continue
         [ "$meta_root" = "$PROJECT_ROOT" ] || continue
-        printf ' NOTE: %s already indexes this exact source_root, i.e. identity resolution landed on %s instead. Almost always one of: (a) JCODEMUNCH_GIT_ROOT_IDENTITY=0 did not reach the indexer, or (b) that pre-existing index short-circuits (jcodemunch-mcp@1.108.54 git_root.py::resolve_index_identity) ahead of the configured mode — delete it and re-run.' \
+        printf ' NOTE: %s already indexes this exact source_root, i.e. identity resolution landed on %s instead. Almost always one of: (a) JCODEMUNCH_GIT_ROOT_IDENTITY=0 did not reach the indexer, or (b) that pre-existing index short-circuits identity resolution ahead of the configured mode (the `requested == "config"` arm of jcodemunch-mcp@1.108.54 git_root.py::resolve_index_identity) — delete it and re-run.' \
             "$db" "$(basename -- "${db%.db}" | sed 's/-/\//')"
         return 0
     done
@@ -624,8 +624,9 @@ headroom_note() {
 # β-specific and deliberately stays here: it is why the per-path identity is
 # worth forcing for the INDEXER, which is not the lib's business.
 #
-# NOT SUFFICIENT ON ITS OWN: `resolve_index_identity` returns an ALREADY-EXISTING
-# git-identity index (`jcodemunch-mcp@1.108.54 git_root.py::resolve_index_identity`) BEFORE it ever consults the configured
+# NOT SUFFICIENT ON ITS OWN: `jcodemunch-mcp@1.108.54
+# git_root.py::resolve_index_identity` returns an ALREADY-EXISTING git-identity
+# index from its `requested == "config"` arm BEFORE it ever consults the configured
 # mode, so a stray `leodearden/reify` index in the store overrides this var. That
 # is what `E_JC_INDEX_MISSING`'s hijack diagnostic exists to name.
 #

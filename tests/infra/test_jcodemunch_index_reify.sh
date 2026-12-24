@@ -222,7 +222,8 @@ mk_index_db() {
 #
 # WHY THE REMOTE EXISTS, and why this is NOT the shape the ratified description
 # bans: the remote is read by the identity-dispatch STUB only, which needs it to
-# mimic jcodemunch-mcp@1.108.54 storage/git_root.py::_read_origin_url's git branch and produce the
+# mimic the git branch of jcodemunch-mcp@1.108.54 storage/git_root.py::detect_git_root
+# (the `_read_origin_url` probe, then `_parse_owner_repo`) and produce the
 # `leodearden-reify` slug the hijack diagnostic must name. The script under test
 # is deliberately GIT-BLIND — its derivation (scripts/jcodemunch-index-reify.sh's
 # "Identity resolution" block) is a pure function of the path string — so asserting that the
@@ -736,7 +737,8 @@ p = pathlib.Path(root).expanduser().resolve()
 # The LOCAL, per-path branch (jcodemunch-mcp@1.108.54 git_root.py::_local_repo_name) — git is never consulted.
 local_slug = f"local-{p.name}-{hashlib.sha1(str(p).encode()).hexdigest()[:8]}"
 
-# The GIT branch (`git_root.py::_read_origin_url`) — <owner>-<name> off origin's URL.
+# The GIT branch (`git_root.py::detect_git_root`: the `_read_origin_url` probe,
+# then `_parse_owner_repo`) — <owner>-<name> off origin's URL.
 url = subprocess.run(
     ["git", "-C", str(p), "config", "--get", "remote.origin.url"],
     capture_output=True, text=True,
@@ -788,7 +790,8 @@ if [ -z "$slug" ]; then
     exit 9
 fi
 
-# The real 1.108.54 table shapes (jcodemunch-mcp@1.108.54 storage/sqlite_store.py, the `symbols` and `files` CREATE TABLE statements)
+# The real 1.108.54 table shapes (the `symbols` and `files` tables of
+# jcodemunch-mcp@1.108.54 storage/sqlite_store.py::_SCHEMA_SQL)
 # plus meta.source_root — the key the script's hijack_note matches on, so the
 # negative assertion depends on it being written here.
 #
@@ -1536,8 +1539,9 @@ else
     # (b) drives cause (a) of the script's own hijack NOTE: "JCODEMUNCH_GIT_
     # ROOT_IDENTITY=0 did not reach the indexer". Cause (b) of that same NOTE is
     # different in kind — the lever DOES reach the child, unmodified, and is
-    # overridden anyway, because resolve_index_identity returns an
-    # ALREADY-EXISTING index for this source_root (jcodemunch-mcp@1.108.54 git_root.py::resolve_index_identity) before
+    # overridden anyway, because jcodemunch-mcp@1.108.54
+    # git_root.py::resolve_index_identity returns an ALREADY-EXISTING index for
+    # this source_root (its `requested == "config"` arm) before
     # the configured mode is ever consulted. Verified first-hand against the
     # pinned 1.108.54 wheel: the `requested == "config"` arm returns
     # local_existing, then existing_git, and only then assigns
