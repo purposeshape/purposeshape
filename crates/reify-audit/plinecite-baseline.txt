@@ -1178,7 +1178,6 @@ crates/reify-kernel-manifold/tests/queries.rs :: boolean_ops_integration.rs:34
 crates/reify-kernel-manifold/tests/queries.rs :: crates/reify-kernel-manifold/Cargo.toml:54
 crates/reify-kernel-manifold/tests/queries.rs :: crates/reify-kernel-occt/src/lib.rs:3279
 crates/reify-kernel-manifold/tests/queries.rs :: crates/reify-kernel-occt/src/lib.rs:619
-crates/reify-kernel-occt/src/op_args.rs :: crates/reify-eval/src/geometry_ops.rs:482
 crates/reify-kernel-occt/src/tessellate_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-occt/src/tessellate_options.rs :: crates/reify-types/src/hash.rs:27
 crates/reify-kernel-occt/tests/common/mod.rs :: crates/reify-kernel-occt/src/lib.rs:3673
