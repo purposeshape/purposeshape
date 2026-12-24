@@ -31,8 +31,8 @@ use reify_solver_elastic::{
 };
 
 use reify_solver_elastic::{
-    AdaptiveEstimate, AdaptiveProblem, DORFLER_THETA, DualWeightedIndicator, QoiError, QoiEstimate,
-    RefinementBudget, run_adaptive_refinement,
+    AdaptiveEstimate, AdaptiveProblem, DORFLER_THETA, DualSolveError, DualWeightedIndicator,
+    QoiError, QoiEstimate, RefinementBudget, run_adaptive_refinement,
 };
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 
@@ -864,10 +864,81 @@ fn solve_dual_cg_zeroes_the_dual_load_at_constrained_dofs_and_refuses_an_unresol
     .expect_err("a QoI outside the body has no dual load to solve with");
     assert_eq!(
         err,
-        QoiError::PointOutsideBody { at: outside },
+        DualSolveError::Qoi(QoiError::PointOutsideBody { at: outside }),
         "the typed error must come back verbatim rather than as a zero g \
          solved to a zero adjoint field",
     );
+}
+
+/// A dual solve that exhausts its CG cap is not an adjoint: `solve_dual_cg`
+/// reports the cap verdict instead of handing back the capped iterate.
+///
+/// The fixture is the clamped beam above with a QoI ball on the loaded tip;
+/// one iteration against a tolerance no f64 residual reaches cannot solve it.
+#[test]
+fn solve_dual_cg_reports_an_exhausted_cap_instead_of_a_capped_iterate() {
+    let material = IsotropicElastic {
+        youngs_modulus: 1.0,
+        poisson_ratio: 0.3,
+    };
+    let opts = CgSolverOptions::default();
+    let (lx, ly, lz) = (2.0_f64, 1.0, 1.0);
+    let (nodes, conns) = box_p1_mesh(lx, ly, lz, 4, 2, 2);
+    let mesh = P1TetMeshRef {
+        coords: &nodes,
+        tets: &conns,
+    };
+    let tol = 1e-9;
+    let end = end_face_nodes(&nodes, lx, tol);
+    let raw_f = rhs_from_point_loads(nodes.len(), &distributed_tip_load(&end, 1.0e-3));
+    let RetainedSolve {
+        k_eliminated: k,
+        bcs_deduped: bcs,
+        primal,
+        ..
+    } = assemble_p1_eliminate_and_solve(
+        &nodes,
+        &conns,
+        &material,
+        dirichlet_fix_face(&nodes, 0, 0.0, tol),
+        &raw_f,
+        opts,
+    );
+    let qoi = LocalDisplacementQoi {
+        at: [lx, ly / 2.0, lz / 2.0],
+        radius: 0.6 * ly,
+        direction: [0.0, -1.0, 0.0],
+    };
+    let capped = CgSolverOptions {
+        max_iter: 1,
+        tolerance: 1e-30,
+    };
+
+    match solve_dual_cg(
+        &k,
+        &qoi,
+        mesh,
+        &material,
+        primal.u(),
+        &bcs,
+        capped,
+        SolverMode::Deterministic,
+    ) {
+        Err(DualSolveError::CgCapExhausted(cap)) => {
+            assert_eq!(cap.max_iter, 1);
+            assert_eq!(cap.iterations, 1);
+            assert!(
+                cap.relative_residual > cap.tolerance,
+                "a capped dual's residual is above its tolerance, got {cap:?}",
+            );
+        }
+        Err(other) => panic!("a one-iteration cap must be CgCapExhausted, got {other}"),
+        Ok(dual) => panic!(
+            "a one-iteration cap cannot solve the dual, yet it returned an iterate \
+             (converged = {})",
+            dual.converged,
+        ),
+    }
 }
 
 /// A BC set that outruns the mesh is reported by name, not as a bare slice
@@ -962,10 +1033,11 @@ struct ShrinkingDomainProblem {
 }
 
 impl AdaptiveProblem for ShrinkingDomainProblem {
-    /// The QoI error IS the seam error here. γ widens the eval-side problems
-    /// to a `RefineError | QoiError` union; β only needs the seam to admit a
+    /// The dual solve's error IS the seam error here, and an unresolvable QoI
+    /// arrives as its `Qoi` arm. γ widens the eval-side problems to a
+    /// `RefineError | QoiError` union; β only needs the seam to admit a
     /// non-`Infallible` error at all.
-    type Error = QoiError;
+    type Error = DualSolveError;
 
     fn solve_and_estimate(&mut self) -> Result<AdaptiveEstimate, Self::Error> {
         self.solves += 1;
@@ -1122,7 +1194,7 @@ fn bt4_a_qoi_that_stops_resolving_mid_run_ends_the_loop_with_its_typed_error() {
 
     assert_eq!(
         outcome,
-        Err(QoiError::PointOutsideBody { at }),
+        Err(DualSolveError::Qoi(QoiError::PointOutsideBody { at })),
         "the loop must surface the QoI's OWN typed error, not a status and \
          not a panic",
     );

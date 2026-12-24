@@ -1695,11 +1695,40 @@ mod tests {
     fn a_singular_shift_fails_with_a_coded_error_naming_sigma() {
         use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
         use reify_core::DiagnosticCode;
-        use reify_solver_elastic::ShiftInvertFailure;
-        let outcome = super::eigensolve_failure_outcome(ShiftInvertFailure::ShiftAtEigenvalue {
-            sigma: 1234.5,
-        });
+        use reify_solver_elastic::{BucklingKernelFailure, ShiftInvertFailure};
+        let outcome = super::kernel_failure_outcome(BucklingKernelFailure::Eigensolve(
+            ShiftInvertFailure::ShiftAtEigenvalue { sigma: 1234.5 },
+        ));
         assert_one_coded_error(&outcome, DiagnosticCode::ShiftAtEigenvalue, "1234.5");
+    }
+
+    /// task 12420: a pre-stress CG solve that exhausts its cap fails the
+    /// buckling solve with the FEA cap code, naming the run's own numbers.
+    #[test]
+    fn a_capped_pre_stress_solve_fails_with_the_cg_cap_code() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode;
+        use reify_solver_elastic::{BucklingKernelFailure, CgCapExhausted};
+        let cap = CgCapExhausted {
+            iterations: 10_000,
+            max_iter: 10_000,
+            relative_residual: 4.5e-7,
+            tolerance: 1e-10,
+        };
+        let outcome =
+            super::kernel_failure_outcome(BucklingKernelFailure::PreStressCgCapExhausted(cap));
+        let error = assert_one_coded_error(&outcome, DiagnosticCode::FeaCgCapExhausted, "10000/10000");
+        assert!(
+            error.message.contains(&format!("{:.3e}", 4.5e-7)),
+            "the message must name the residual: {}",
+            error.message,
+        );
+        assert!(
+            !error.message.contains("ElasticOptions"),
+            "the buckling trampoline fixes its own CG cap, so no ElasticOptions knob \
+             is a remedy: {}",
+            error.message,
+        );
     }
 
     /// INV-PD-2 C1′: the `BucklingResult` and `BucklingMode` declarations

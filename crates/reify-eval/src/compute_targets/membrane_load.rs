@@ -450,6 +450,25 @@ mod tests {
         );
     }
 
+    /// task 12420: a capped inner CG pass is reported as the cap it is — the
+    /// iteration count and the residual — never as a singular system.
+    #[test]
+    fn describe_cg_cap_exhausted_names_the_cap_and_the_residual() {
+        let cap = reify_solver_elastic::CgCapExhausted {
+            iterations: 1000,
+            max_iter: 1000,
+            relative_residual: 2.5e-3,
+            tolerance: 1e-8,
+        };
+        let msg = describe(MembraneLoadError::CgCapExhausted(cap));
+        assert!(msg.contains("1000/1000"), "must name the iteration cap: {msg:?}");
+        assert!(
+            msg.contains(&format!("{:.3e}", 2.5e-3)),
+            "must name the residual: {msg:?}",
+        );
+        assert!(!msg.contains("singular"), "a cap is not a singular system: {msg:?}");
+    }
+
     /// INV-PD-2 C1′: the declaration partitions its structure and names a
     /// registered compute target.
     #[test]

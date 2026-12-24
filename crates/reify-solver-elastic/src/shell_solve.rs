@@ -291,7 +291,7 @@ mod tests {
             max_iter: 1,
         };
         match solve_flat_plate_shell(0.05, 0.01, 0.001, &material, 10.0, one_iteration) {
-            Err(crate::diagnostics::FeaFailure::CgCapExhausted { max_iter: 1, .. }) => {}
+            Err(crate::diagnostics::FeaFailure::CgCapExhausted(cap)) if cap.max_iter == 1 => {}
             Err(other) => panic!("expected CgCapExhausted at the cap of 1, got {other:?}"),
             Ok(_) => panic!("a one-iteration cap cannot solve the flat plate"),
         }

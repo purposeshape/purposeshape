@@ -778,4 +778,53 @@ mod tests {
              (not a panic), got {result:?}",
         );
     }
+
+    // ---- task 12420 (Item 2): a capped inner CG pass is CgCapExhausted ------
+
+    /// A well-posed prestressed cable chain 0–1–2–3 with anchors 0 and 3 and
+    /// off-axis free nodes 1 and 2, coupled through cable (1,2), under an
+    /// oblique load: no single CG iteration reaches the solution.
+    fn coupled_chain_problem() -> (Vec<[f64; 3]>, Vec<BarMember>, Vec<[f64; 3]>, Vec<usize>) {
+        let (e, a, n0) = (200.0e9_f64, 1.0e-4_f64, 5_000.0_f64);
+        let nodes = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.3, 0.2],
+            [2.0, -0.1, 0.4],
+            [3.0, 0.0, 0.0],
+        ];
+        let members = vec![cable(0, 1, e, a, n0), cable(1, 2, e, a, n0), cable(2, 3, e, a, n0)];
+        let mut loads = vec![[0.0, 0.0, 0.0]; nodes.len()];
+        loads[1] = [10.0, 20.0, -5.0];
+        (nodes, members, loads, vec![0, 3])
+    }
+
+    #[test]
+    fn a_capped_inner_cg_pass_is_cg_cap_exhausted_not_singular() {
+        let (nodes, members, loads, fixed) = coupled_chain_problem();
+        let options = TensegrityLoadOptions {
+            cg: CgSolverOptions { max_iter: 1, tolerance: 1e-30 },
+            ..guard_options(64)
+        };
+        match tensegrity_load_analysis(&nodes, &members, &loads, &fixed, &options) {
+            Err(TensegrityLoadError::CgCapExhausted(cap)) => {
+                assert_eq!(cap.max_iter, 1);
+                assert_eq!(cap.iterations, 1);
+                assert!(
+                    cap.relative_residual > cap.tolerance,
+                    "a capped pass's residual is above its tolerance, got {cap:?}",
+                );
+            }
+            other => panic!("a one-iteration cap must be CgCapExhausted, got {other:?}"),
+        }
+    }
+
+    /// Control: the same problem with a working cap solves, so the failure
+    /// above is the cap and not an infeasible problem.
+    #[test]
+    fn the_coupled_chain_solves_under_a_working_cap() {
+        let (nodes, members, loads, fixed) = coupled_chain_problem();
+        let solve = tensegrity_load_analysis(&nodes, &members, &loads, &fixed, &guard_options(64))
+            .expect("the coupled chain is well posed");
+        assert!(solve.converged);
+    }
 }

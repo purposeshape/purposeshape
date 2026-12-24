@@ -579,8 +579,8 @@ mod tests {
         crate::solver::solve_cg(&k, &f, options, crate::solver::SolverMode::Deterministic)
     }
 
-    fn cap_exhausted() -> FeaFailure {
-        FeaFailure::CgCapExhausted {
+    fn cap() -> CgCapExhausted {
+        CgCapExhausted {
             iterations: 50,
             max_iter: 50,
             relative_residual: 3.25e-4,
@@ -588,25 +588,57 @@ mod tests {
         }
     }
 
+    fn cap_exhausted() -> FeaFailure {
+        FeaFailure::CgCapExhausted(cap())
+    }
+
     #[test]
     fn cg_cap_failure_names_a_capped_run_with_its_own_numbers() {
         let options = cg_options(1e-12, 3);
         let result = solve_laplacian(options);
 
-        match cg_cap_failure(&result, &options) {
-            Some(FeaFailure::CgCapExhausted {
-                iterations,
-                max_iter,
-                relative_residual,
-                tolerance,
-            }) => {
-                assert_eq!(iterations, result.iterations);
-                assert_eq!(max_iter, 3);
-                assert_eq!(relative_residual, result.relative_residual);
-                assert_eq!(tolerance, 1e-12);
-            }
-            other => panic!("a capped run must be CgCapExhausted, got {other:?}"),
+        assert_eq!(
+            cg_cap_failure(&result, &options),
+            Some(CgCapExhausted {
+                iterations: result.iterations,
+                max_iter: 3,
+                relative_residual: result.relative_residual,
+                tolerance: 1e-12,
+            }),
+            "a capped run must be CgCapExhausted with the run's own numbers",
+        );
+    }
+
+    /// The FEA failure a solid or shell route reports for a capped run keeps
+    /// the E_FEA_CG_CAP_EXHAUSTED text it always had, and states the verdict
+    /// through the verdict's own rendering rather than a second copy of it.
+    #[test]
+    fn the_fea_failure_wrapping_a_cap_verdict_keeps_its_text() {
+        let failure = FeaFailure::from(cap());
+        assert!(matches!(failure, FeaFailure::CgCapExhausted(c) if c == cap()));
+        assert_eq!(
+            failure.message(),
+            format!(
+                "E_FEA_CG_CAP_EXHAUSTED: the conjugate-gradient solve reached its iteration cap \
+                 (50/50 iterations) with relative residual {:.3e} above cg_tolerance {:.3e}; \
+                 the iterate is not a solution, so no result is returned. Raise \
+                 ElasticOptions.max_iter or loosen ElasticOptions.cg_tolerance.",
+                3.25e-4, 1e-6,
+            ),
+        );
+        assert!(failure.message().contains(&cap().to_string()));
+    }
+
+    /// The verdict's own rendering names the counts and the residual, and no
+    /// route's knob: the buckling, membrane, tensegrity, dual and morph solves
+    /// each read their cap from somewhere else.
+    #[test]
+    fn a_cap_verdict_renders_its_numbers_and_no_route_knob() {
+        let text = cap().to_string();
+        for needle in ["50/50", &format!("{:.3e}", 3.25e-4), &format!("{:.3e}", 1e-6)] {
+            assert!(text.contains(needle), "must contain {needle:?}, got: {text}");
         }
+        assert!(!text.contains("ElasticOptions"), "{text}");
     }
 
     #[test]

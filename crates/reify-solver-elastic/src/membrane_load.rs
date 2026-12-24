@@ -1037,4 +1037,56 @@ mod tests {
             "patch B slackens, patch A stays taut",
         );
     }
+
+    // ---- task 12420 (Item 2): a capped inner CG pass is CgCapExhausted ------
+
+    /// A well-posed two-patch square: nodes 0 and 1 anchored, the free nodes 2
+    /// and 3 coupled through the shared diagonal patch edge, and an oblique load
+    /// on node 2, so no single CG iteration reaches the solution.
+    fn coupled_square_problem() -> KernelProblem {
+        let nodes = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let patches = vec![patch(0, 1, 2), patch(0, 2, 3)];
+        let mut loads = vec![[0.0, 0.0, 0.0]; nodes.len()];
+        loads[2] = [0.3, 0.5, -0.2];
+        (nodes, patches, loads, vec![0, 1])
+    }
+
+    #[test]
+    fn a_capped_inner_cg_pass_is_cg_cap_exhausted_not_singular() {
+        let (nodes, patches, loads, fixed) = coupled_square_problem();
+        let options = MembraneLoadOptions {
+            cg: CgSolverOptions {
+                max_iter: 1,
+                tolerance: 1e-30,
+            },
+            ..guard_options(64)
+        };
+        match membrane_load_analysis(&nodes, &[], &patches, &loads, &fixed, &options) {
+            Err(MembraneLoadError::CgCapExhausted(cap)) => {
+                assert_eq!(cap.max_iter, 1);
+                assert_eq!(cap.iterations, 1);
+                assert!(
+                    cap.relative_residual > cap.tolerance,
+                    "a capped pass's residual is above its tolerance, got {cap:?}",
+                );
+            }
+            other => panic!("a one-iteration cap must be CgCapExhausted, got {other:?}"),
+        }
+    }
+
+    /// Control: the same problem with a working cap solves, so the failure
+    /// above is the cap and not an infeasible problem.
+    #[test]
+    fn the_coupled_square_solves_under_a_working_cap() {
+        let (nodes, patches, loads, fixed) = coupled_square_problem();
+        let solve =
+            membrane_load_analysis(&nodes, &[], &patches, &loads, &fixed, &guard_options(64))
+                .expect("the coupled square is well posed");
+        assert!(solve.converged);
+    }
 }

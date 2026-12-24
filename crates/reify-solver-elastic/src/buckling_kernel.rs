@@ -1469,4 +1469,103 @@ mod tests {
             result_mpc.modes[0].mode_shape[3 * 5 + 2],
         );
     }
+
+    // -----------------------------------------------------------------------
+    // task 12420 (Item 2): a pre-stress CG solve that exhausts its cap is a
+    // typed failure, not a panic.
+    // -----------------------------------------------------------------------
+
+    /// Options whose pre-stress CG cannot converge: one iteration against a
+    /// tolerance no f64 residual reaches.
+    fn capped_pre_stress_options() -> BucklingKernelOptions {
+        BucklingKernelOptions {
+            n_modes: 1,
+            cg_max_iter: 1,
+            cg_tolerance: 1e-30,
+            ..BucklingKernelOptions::default()
+        }
+    }
+
+    /// The kernel stopped at the pre-stress solve with the cap verdict, carrying
+    /// the run's own numbers.
+    fn assert_pre_stress_cap(
+        outcome: Result<BucklingKernelResult, BucklingKernelFailure>,
+        label: &str,
+    ) {
+        match outcome {
+            Err(BucklingKernelFailure::PreStressCgCapExhausted(cap)) => {
+                assert_eq!(cap.max_iter, 1, "{label}: the cap is the caller's cg_max_iter");
+                assert_eq!(cap.iterations, 1, "{label}: a capped run used the whole cap");
+                assert_eq!(cap.tolerance, 1e-30, "{label}: the tolerance is the caller's");
+                assert!(
+                    cap.relative_residual > cap.tolerance,
+                    "{label}: a capped run's residual is above its tolerance, got {cap:?}",
+                );
+            }
+            Err(other) => panic!("{label}: expected PreStressCgCapExhausted, got {other:?}"),
+            Ok(_) => panic!("{label}: one CG iteration cannot solve the pre-stress system"),
+        }
+    }
+
+    #[test]
+    fn a_capped_p1_pre_stress_solve_is_a_typed_failure() {
+        let nodes = unit_brick_nodes();
+        let tets = unit_brick_tets();
+        let material = IsotropicElastic { youngs_modulus: 1.0, poisson_ratio: 0.0 };
+        let bcs = shape_test_bcs();
+        let mut f = vec![0.0_f64; 3 * nodes.len()];
+        for top_node in 4..8_usize {
+            f[3 * top_node + 2] = -0.25;
+        }
+
+        assert_pre_stress_cap(
+            solve_buckling_kernel(
+                &nodes,
+                &tets,
+                &material,
+                &bcs,
+                &f,
+                &[],
+                capped_pre_stress_options(),
+            ),
+            "P1",
+        );
+    }
+
+    #[test]
+    fn a_capped_p2_pre_stress_solve_is_a_typed_failure() {
+        let (nodes_p2, tets_p2) = unit_brick_p2();
+        let material = IsotropicElastic { youngs_modulus: 1.0, poisson_ratio: 0.0 };
+        let bcs = shape_test_bcs_p2(&nodes_p2);
+        let mut f = vec![0.0_f64; 3 * nodes_p2.len()];
+        for top_node in 4..8_usize {
+            f[3 * top_node + 2] = -0.25;
+        }
+
+        assert_pre_stress_cap(
+            solve_buckling_kernel_p2(
+                &nodes_p2,
+                &tets_p2,
+                &material,
+                &bcs,
+                &f,
+                &[],
+                capped_pre_stress_options(),
+            ),
+            "P2",
+        );
+    }
+
+    /// The eigensolve's own domain failures keep their type inside the kernel's
+    /// failure: `?` over `try_solve_eigen_shift_invert` goes through this `From`.
+    #[test]
+    fn an_eigensolve_failure_surfaces_as_the_kernels_eigensolve_arm() {
+        let shift = ShiftInvertFailure::ShiftAtEigenvalue { sigma: 2.5 };
+        assert_eq!(
+            BucklingKernelFailure::from(shift),
+            BucklingKernelFailure::Eigensolve(ShiftInvertFailure::ShiftAtEigenvalue {
+                sigma: 2.5
+            }),
+        );
+    }
 }
