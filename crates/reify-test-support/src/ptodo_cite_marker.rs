@@ -11,21 +11,26 @@
 //! then 1 to 5 digits, value at least 1, as reify-audit's `cite_occurrences`
 //! reads it. Some comment-only line (trimmed, it starts with `//`) contains
 //! `// TODO` immediately followed by the parenthesised cite. That cite is the
-//! line's sole `#`-then-digit occurrence, and the line carries no `ptodo:allow`
-//! escape. The last two rules come from `docs/prds/reify-audit-ptodo-detector.md`.
+//! line's sole cite-shaped `#N` occurrence as `cite_occurrences` counts them (so
+//! a `#0` or a six-digit `#N` is no second cite), and the line carries no
+//! `ptodo:allow` escape. The last two rules come from
+//! `docs/prds/reify-audit-ptodo-detector.md`.
 //! Under §8.2 one live cite tracks the whole line, so a co-cited live task
 //! would mask a closed one. Under §6.8 an escaped line is skipped entirely.
 //!
 //! PTODO tracks every accepted line by that cite alone, so the marker is
 //! orphaned once the task closes. The converse does not hold. PTODO also tracks
 //! `FIXME`/`HACK` markers, markers trailing code, and lines whose other
-//! `#`-then-digit text is not a cite (a PRD-relative `§`-index, say), and this
+//! `#N` is not a task cite (a PRD-relative `§`-index, say), and this
 //! predicate refuses all of them. The comment-only rule is what keeps out an
 //! `#[ignore = "..."]` line, which PTODO judges by its reason string alone. To
 //! fix a refusal, write the marker in the accepted form on a line of its own.
 //!
 //! A table whose rows carry task cites pins each distinct cite through this
 //! predicate over its own source.
+//!
+//! This crate may not depend on reify-audit, so the grammar here is a copy;
+//! reify-audit's `cite_grammar::test_support_parity` test holds the two in step.
 
 /// `true` iff some line of `source` is a marker comment that keeps `cite`
 /// liveness-checked by PTODO, per the module-level rules.
@@ -40,26 +45,50 @@ pub fn has_liveness_marker(source: &str, cite: &str) -> bool {
 }
 
 fn is_canonical_cite(cite: &str) -> bool {
-    let Some(digits) = cite.strip_prefix('#') else {
-        return false;
-    };
-    (1..=5).contains(&digits.len())
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && digits.parse::<u32>().is_ok_and(|id| id >= 1)
+    let bytes = cite.as_bytes();
+    bytes.first() == Some(&b'#') && digit_run_len(bytes, 1) == Some(bytes.len() - 1)
+}
+
+/// The length of the digit run at `start` when it is a task id: the maximal
+/// ASCII digit run, 1 to 5 digits long, value at least 1. A longer run is not
+/// read on its 5-digit prefix.
+fn digit_run_len(bytes: &[u8], start: usize) -> Option<usize> {
+    let run = bytes.get(start..)?;
+    let len = run.iter().take_while(|b| b.is_ascii_digit()).count();
+    if !(1..=5).contains(&len) {
+        return None;
+    }
+    let id = run[..len]
+        .iter()
+        .fold(0u32, |acc, &d| acc * 10 + u32::from(d - b'0'));
+    (id >= 1).then_some(len)
 }
 
 fn is_sole_cite_marker(line: &str, needle: &str) -> bool {
     line.trim_start().starts_with("//")
         && line.contains(needle)
         && !line.contains("ptodo:allow")
-        && hash_digit_occurrences(line) == 1
+        && cite_occurrence_count(line) == 1
 }
 
-fn hash_digit_occurrences(text: &str) -> usize {
-    text.as_bytes()
-        .windows(2)
-        .filter(|pair| pair[0] == b'#' && pair[1].is_ascii_digit())
-        .count()
+/// How many cites `text` holds, counted as `cite_occurrences` counts them: at
+/// each `#`, a [`digit_run_len`] run is one cite and the scan resumes after it;
+/// anything else advances one byte.
+fn cite_occurrence_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut count = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let run = (bytes[i] == b'#').then(|| digit_run_len(bytes, i + 1));
+        match run.flatten() {
+            Some(len) => {
+                count += 1;
+                i += 1 + len;
+            }
+            None => i += 1,
+        }
+    }
+    count
 }
 
 #[cfg(test)]
