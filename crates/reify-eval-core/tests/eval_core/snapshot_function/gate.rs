@@ -24,7 +24,7 @@ use super::families::{
     a_solve_whose_trials_read_a_member_past_a_depth_setting, two_cells_apart,
     two_cells_one_reading_the_other, two_solves_on_a_ring_while_g_is_present,
 };
-use super::family::{Rule, SnapshotNo};
+use super::family::Rule;
 use super::gate_walk::{FIRST, GATE_MERGING, GateWalk, demands, gate_walk_list, open};
 use super::moves::{Alphabet, Move, On};
 use super::reached::Count;
@@ -182,8 +182,6 @@ pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
 /// their sessions are walked only here. A test in `gate_tests` holds the
 /// list to the walk.
 pub(crate) const WITH_BUDGETS_OPENED_FIRST: [&str; 3] = ["[x]", "[y]", "[x, y]"];
-
-pub(crate) const SECOND: SnapshotNo = SnapshotNo(1);
 
 /// Edits in a row from the latest snapshot, each request for [r] or [ri],
 /// on an edit of d and bs together or of u, which nothing reads. No index

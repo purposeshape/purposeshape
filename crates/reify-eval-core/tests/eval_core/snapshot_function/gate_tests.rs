@@ -10,6 +10,9 @@ use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, gate_walk_tests, open};
 use super::moves::{Move, On, RequestNo};
 use super::reached::Count;
 
+/// The snapshot an edit from the first makes; only these tests name it.
+const SECOND: SnapshotNo = SnapshotNo(1);
+
 gate_walks!(gate_walk_tests);
 
 #[test]
