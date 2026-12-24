@@ -23,13 +23,14 @@ use std::time::{Duration, Instant};
 
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_fdm::{
-    Bead, BeadRole, Layer, SliceError, SliceSettings, Toolpath, infill_pattern_arg,
-    serialize_toolpath_canonical, slice_body,
+    Bead, BeadRole, Layer, SliceError, SliceSettings, Toolpath, infill_pattern_arg, slice_body,
 };
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{OpaqueState, Value};
 
-use super::stdlib_inputs::{DecodeStdlibInput, FdmProcess, InputDecodeError, positional};
+use super::stdlib_inputs::{
+    DecodeStdlibInput, FdmProcess, FdmSliceOptions, InputDecodeError, positional,
+};
 use super::structure;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -311,8 +312,8 @@ pub(crate) fn fdm_slice_dispatch(
     prior_warm_state: Option<&OpaqueState>,
     cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    // A faulty FDMProcess fails the node whether or not a slicer is installed,
-    // and an unresolved one fails quietly.
+    // A faulty FDMProcess or FDMSliceOptions fails the node whether or not a
+    // slicer is installed, and an unresolved one fails quietly.
     let settings = match read_slice_settings(value_inputs) {
         Ok(settings) => settings,
         Err(err) => return err.into_failed("fdm_slice"),
@@ -341,11 +342,7 @@ pub(crate) fn fdm_slice_dispatch(
     // realization-less bodies and confuse a genuine content_hash == 0 realization.
     // A realization-less dispatch is therefore NON-CACHEABLE: no HIT lookup and
     // no warm-state donation. The slicer still runs and cost_per_byte is reported.
-    let cache_key: Option<FdmSliceCacheKey> =
-        realization_inputs.first().map(|h| FdmSliceCacheKey {
-            body_hash: h.content_hash.0,
-            settings_hash: settings_hash(&settings),
-        });
+    let cache_key = slice_cache_key(realization_inputs, &settings);
 
     // Cache HIT: a prior warm state keyed identically → reuse the cached Toolpath
     // value and skip the subprocess entirely (the η "full-reslice-with-cache"
@@ -360,49 +357,61 @@ pub(crate) fn fdm_slice_dispatch(
 
     // Cache MISS: export the body realization to a temp STL (the slicer's input
     // model), then slice + parse with cooperative cancellation.
-    let (_body_dir, body_path) = match export_body_stl(realization_inputs) {
-        Ok(p) => p,
-        Err(e) => {
-            return slice_failure(format_args!(
-                "failed to export the body to an STL for slicing: {e}"
-            ));
-        }
-    };
-
-    let cancel_poll = || cancellation.is_cancelled();
     let start = Instant::now();
-    match slice_body(
-        Some(bin),
-        &body_path,
-        &settings,
-        &cancel_poll,
-        SLICE_CANCEL_GRACE,
-    ) {
+    match slice_realized_body(realization_inputs, &settings, bin, cancellation) {
         Ok(toolpath) => {
-            // cost_per_byte = measured wall-clock / serialized Toolpath size.
-            let elapsed = start.elapsed().as_secs_f64();
-            let serialized_len = serialize_toolpath_canonical(&toolpath).len();
+            let elapsed = start.elapsed();
             let value = toolpath_to_value(&toolpath);
-            let cost_per_byte =
-                (elapsed > 0.0 && serialized_len > 0).then(|| elapsed / serialized_len as f64);
             match cache_key {
                 Some(key) => {
                     let cache = FdmSliceCache {
                         key,
                         result: Arc::new(value),
                     };
+                    let cost_per_byte = fresh_slice_cost(elapsed, cache.estimated_size_bytes());
                     completed_with_cache(cache, cost_per_byte)
                 }
-                None => completed_no_cache(value, cost_per_byte),
+                // Non-cacheable: the cost is measured against the size the
+                // toolpath value would occupy as this node's warm state.
+                None => {
+                    let size =
+                        std::mem::size_of::<FdmSliceCacheKey>() + value_size_estimate(&value);
+                    completed_no_cache(value, fresh_slice_cost(elapsed, size))
+                }
             }
         }
         // Cancellation: the engine's Cancelled arm already leaves the prior cache +
         // output VCs intact — the trampoline only signals the outcome.
         Err(SliceError::Cancelled) => ComputeOutcome::Cancelled,
-        // A genuine slicer / parse / io failure surfaces as Failed (an Error
-        // diagnostic); SlicerUnavailable never reaches here (bin is Some).
+        // A genuine export / slicer / parse / io failure surfaces as Failed (an
+        // Error diagnostic); SlicerUnavailable never reaches here (bin is Some).
         Err(e) => slice_failure(e),
     }
+}
+
+/// Export the body realization to a temp STL (the slicer's input model), then
+/// slice it with `bin` and parse the G-code, polling `cancellation`
+/// cooperatively. A failed STL export is a [`SliceError::Io`]. Shared by
+/// [`fdm_slice_dispatch`] and the `fdm::as_printed_material` ladder's R0 rung.
+pub(crate) fn slice_realized_body(
+    realization_inputs: &[RealizationReadHandle],
+    settings: &SliceSettings,
+    bin: &Path,
+    cancellation: &CancellationHandle,
+) -> Result<Toolpath, SliceError> {
+    let (_body_dir, body_path) = export_body_stl(realization_inputs).map_err(|e| {
+        SliceError::Io(format!(
+            "failed to export the body to an STL for slicing: {e}"
+        ))
+    })?;
+    let cancel_poll = || cancellation.is_cancelled();
+    slice_body(
+        Some(bin),
+        &body_path,
+        settings,
+        &cancel_poll,
+        SLICE_CANCEL_GRACE,
+    )
 }
 
 // ── present-slicer helpers: settings, cache key, warm state, STL export ─────────
@@ -415,9 +424,20 @@ const SLICE_CANCEL_GRACE: Duration = Duration::from_millis(500);
 /// `value_inputs[1]` (the stdlib `fdm_slice(body, process, options)` arg
 /// order), decoded once through [`FdmProcess`]: no field falls back to a
 /// default.
+///
+/// The `FDMSliceOptions` at `value_inputs[2]` is decoded too, for validation
+/// only: its `target_fidelity` must name a fidelity rung (0 or 1, otherwise a
+/// coded error) and is not otherwise used, because the slice is the same
+/// whatever the rung.
 fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDecodeError> {
     let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
-    Ok(SliceSettings {
+    FdmSliceOptions::decode(positional(value_inputs, 2, "options")?)?;
+    Ok(slice_settings(&process))
+}
+
+/// The mechanically-relevant [`SliceSettings`] of a decoded `FDMProcess`.
+pub(crate) fn slice_settings(process: &FdmProcess) -> SliceSettings {
+    SliceSettings {
         // `SliceSettings.layer_height` is in mm, passed verbatim to PrusaSlicer
         // `--layer-height`: the outbound m -> mm boundary.
         layer_height: process.layer_height * 1000.0,
@@ -425,7 +445,7 @@ fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDec
         top_bottom_layers: process.top_bottom_layers,
         infill_density: process.infill_density,
         infill_pattern: process.infill_pattern,
-    })
+    }
 }
 
 /// Deterministic hash of the slicing-relevant settings — the "composed-settings
@@ -450,15 +470,39 @@ fn settings_hash(s: &SliceSettings) -> u64 {
 ///
 /// NOTE: `value_inputs[2]` (`FDMSliceOptions`, currently just `target_fidelity`)
 /// is deliberately EXCLUDED from the key — and is safe to exclude — ONLY because
-/// `target_fidelity` is presently an inert no-op placeholder that does not reach
-/// the slicer. The moment any options field actually influences slicer output, it
-/// MUST be folded into `settings_hash` (or otherwise into this key); otherwise a
-/// HIT keyed only on `(body, process)` would silently return a Toolpath sliced at
-/// the wrong fidelity.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FdmSliceCacheKey {
+/// `target_fidelity` is validated ([`read_slice_settings`]) but never reaches
+/// the slicer: the slice is the same whatever the rung. Any options
+/// field that changes slicer output MUST be folded into `settings_hash` (or
+/// otherwise into this key); otherwise a HIT keyed only on `(body, process)`
+/// would silently return a Toolpath sliced with the wrong settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FdmSliceCacheKey {
     body_hash: u128,
     settings_hash: u64,
+}
+
+/// The reslice cache key of slicing `realization_inputs[0]` with `settings`,
+/// or `None` with no body realization handle: the content hash is the only
+/// input distinguishing two bodies under identical settings, so a
+/// realization-less slice is non-cacheable rather than keyed on a sentinel.
+pub(crate) fn slice_cache_key(
+    realization_inputs: &[RealizationReadHandle],
+    settings: &SliceSettings,
+) -> Option<FdmSliceCacheKey> {
+    realization_inputs
+        .first()
+        .map(|body| body_slice_cache_key(body, settings))
+}
+
+/// The reslice cache key of slicing the realized `body` with `settings`.
+pub(crate) fn body_slice_cache_key(
+    body: &RealizationReadHandle,
+    settings: &SliceSettings,
+) -> FdmSliceCacheKey {
+    FdmSliceCacheKey {
+        body_hash: body.content_hash.0,
+        settings_hash: settings_hash(settings),
+    }
 }
 
 /// Warm-state cache entry for a completed slice: the key it was computed for plus
@@ -477,9 +521,19 @@ impl FdmSliceCache {
     }
 }
 
+/// `cost_per_byte` for a fresh slice: its measured wall-clock time over the
+/// size in bytes of the warm state it donates, the cache's
+/// `estimated_cold_compute_time_secs / size_bytes`. `None` when either is
+/// zero. The one fresh-slice cost policy, shared by `fdm::slice` and the
+/// `fdm::as_printed_material` ladder.
+pub(crate) fn fresh_slice_cost(elapsed: Duration, warm_state_bytes: usize) -> Option<f64> {
+    let secs = elapsed.as_secs_f64();
+    (secs > 0.0 && warm_state_bytes > 0).then(|| secs / warm_state_bytes as f64)
+}
+
 /// `cost_per_byte` for a cache HIT re-donation: the inverse heap size (the
 /// `trajectory_ops::completed_donating` convention for a cheap reuse). The fresh
-/// MISS path uses the measured wall-clock / serialized-size cost instead.
+/// MISS path uses [`fresh_slice_cost`] instead.
 fn hit_cost(cache: &FdmSliceCache) -> Option<f64> {
     let size = cache.estimated_size_bytes();
     (size > 0).then(|| 1.0 / size as f64)
@@ -582,14 +636,19 @@ mod tests {
     use reify_core::DimensionVector;
 
     use super::super::stdlib_inputs::test_support::{
-        assert_one_coded_error, assert_quiet_failure, fdm_process, with_field, without_field,
+        assert_one_coded_error, assert_quiet_failure, fdm_process, fdm_slice_options, with_field,
+        without_field,
+    };
+    #[cfg(unix)]
+    use crate::compute_targets::slicer_stub::{
+        emit_fixture_body, emit_fixture_counting_body, run_count, write_stub_script,
     };
 
     /// The `[body, FDMProcess, FDMSliceOptions]` value inputs: a complete
-    /// FDMProcess, which `read_slice_settings` decodes; the body and options
-    /// are not read from `value_inputs`.
+    /// FDMProcess and FDMSliceOptions, which `read_slice_settings` decodes;
+    /// the body is not read from `value_inputs`.
     fn slice_inputs() -> [Value; 3] {
-        [Value::Undef, fdm_process(), Value::Undef]
+        [Value::Undef, fdm_process(), fdm_slice_options()]
     }
 
     /// A hand-built 2-bead / 2-layer Toolpath with one in-layer and one
@@ -1082,39 +1141,6 @@ mod tests {
             .unwrap_or_else(|e| panic!("canonicalize fixture {}: {e}", rel.display()))
     }
 
-    /// Write a `#!/bin/sh` stub "slicer" with `body`, mark it +x, return its path.
-    #[cfg(unix)]
-    fn write_stub_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write stub");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod +x stub");
-        path
-    }
-
-    /// A stub body: copy `fixture` to whatever `-o <path>` the composed args
-    /// carry, and exit 0 — a successful slice.
-    #[cfg(unix)]
-    fn emit_fixture_body(fixture: &Path) -> String {
-        format!(
-            "out=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  \
-             if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{f}' \"$out\"\n",
-            f = fixture.display(),
-        )
-    }
-
-    /// [`emit_fixture_body`], first appending one line to `counter` (the
-    /// run-count seam) — a successful slice that records that it ran.
-    #[cfg(unix)]
-    fn emit_fixture_counting_body(fixture: &Path, counter: &Path) -> String {
-        format!(
-            "echo x >> '{c}'\n{body}",
-            c = counter.display(),
-            body = emit_fixture_body(fixture),
-        )
-    }
-
     /// One realization handle carrying a fixed content hash (the body-hash half of
     /// the `FdmSliceCacheKey`) and no mesh content (the trampoline exports an empty
     /// STL, which the stub ignores).
@@ -1329,9 +1355,7 @@ mod tests {
             }
             other => panic!("dispatch 1 expected Completed, got {other:?}"),
         };
-        let runs_after_first = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let runs_after_first = run_count(&counter);
         assert_eq!(runs_after_first, 1, "the slicer ran exactly once on the MISS");
 
         // ── dispatch 2: cache HIT — prior warm state + identical inputs ──────────
@@ -1345,9 +1369,7 @@ mod tests {
             ComputeOutcome::Completed { result, .. } => result,
             other => panic!("dispatch 2 expected Completed, got {other:?}"),
         };
-        let runs_after_second = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let runs_after_second = run_count(&counter);
         assert_eq!(runs_after_second, 1, "the cache HIT must NOT re-run the slicer");
         assert_eq!(result1, result2, "the HIT returns the cached Toolpath value");
     }
@@ -1402,9 +1424,7 @@ mod tests {
         // The stub really ran: these Values came from parsing the fixture TEXT, not
         // from the empty `degraded_toolpath_value` (whose fields would vacuously pass
         // every per-bead assertion below).
-        let runs = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let runs = run_count(&counter);
         assert_eq!(runs, 1, "the stub slicer ran exactly once");
 
         let beads = as_list(field(&result, "beads").expect("beads field"));
@@ -1626,7 +1646,7 @@ mod tests {
     #[test]
     fn read_slice_settings_rejects_a_bare_layer_height() {
         let process = with_field(fdm_process(), "layer_height", Value::Real(0.2));
-        let Err(err) = read_slice_settings(&[Value::Undef, process, Value::Undef]) else {
+        let Err(err) = read_slice_settings(&[Value::Undef, process, fdm_slice_options()]) else {
             unreachable!("a bare layer_height must be rejected");
         };
         assert_one_coded_error(
@@ -1641,7 +1661,7 @@ mod tests {
     /// `FdmSlicerUnavailable` Info, and an unresolved one fails quietly.
     fn dispatch_without_a_slicer(process: Value) -> ComputeOutcome {
         fdm_slice_dispatch(
-            &[Value::Undef, process, Value::Undef],
+            &[Value::Undef, process, fdm_slice_options()],
             &[],
             None,
             None,
@@ -1671,6 +1691,43 @@ mod tests {
     #[test]
     fn an_unresolved_process_fails_quietly() {
         assert_quiet_failure(&dispatch_without_a_slicer(Value::Undef));
+    }
+
+    /// `fdm::slice` decodes its FDMSliceOptions before the slicer check, so an
+    /// off-ladder `target_fidelity` fails with one coded Error whether or not a
+    /// slicer is installed. A missing binary proves the refusal precedes any
+    /// spawn: spawning it would fail with the uncoded `fdm_slice: ...` error.
+    #[test]
+    fn an_off_ladder_slice_target_fidelity_fails_naming_it_before_any_spawn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("no-such-slicer");
+        for fidelity in [5, -1] {
+            let options = with_field(fdm_slice_options(), "target_fidelity", Value::Int(fidelity));
+            for slicer_bin in [None, Some(missing.as_path())] {
+                assert_one_coded_error(
+                    &fdm_slice_dispatch(
+                        &[Value::Undef, fdm_process(), options.clone()],
+                        &[],
+                        slicer_bin,
+                        None,
+                        &CancellationHandle::new(),
+                    ),
+                    DiagnosticCode::ComputeInputMalformed,
+                    "FDMSliceOptions.target_fidelity",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_slice_options_fail_quietly() {
+        assert_quiet_failure(&fdm_slice_dispatch(
+            &[Value::Undef, fdm_process(), Value::Undef],
+            &[],
+            None,
+            None,
+            &CancellationHandle::new(),
+        ));
     }
 
     /// REVIEW-FIX (blocking issue 2/2, robustness_unit_mismatch): the STL
@@ -1795,9 +1852,7 @@ mod tests {
             }
             other => panic!("dispatch 1 expected Completed, got {other:?}"),
         };
-        let count_after_first = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let count_after_first = run_count(&counter);
         assert_eq!(count_after_first, 1, "slicer ran exactly once on dispatch 1");
 
         // ── dispatch 2: no realization; prior warm state is the hash-0 donation ──
@@ -1807,9 +1862,7 @@ mod tests {
             ComputeOutcome::Completed { .. } => {}
             other => panic!("dispatch 2 expected Completed, got {other:?}"),
         }
-        let count_after_second = std::fs::read_to_string(&counter)
-            .map(|s| s.lines().count())
-            .unwrap_or(0);
+        let count_after_second = run_count(&counter);
         assert_eq!(
             count_after_second, 2,
             "realization-less dispatch must NOT hit the hash-0 warm state; slicer must re-run"

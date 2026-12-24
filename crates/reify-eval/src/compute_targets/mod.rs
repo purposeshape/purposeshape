@@ -9,6 +9,9 @@
 //! Their ruled home is the `reify-analysis` crate; the target layout and the
 //! move plan are in `docs/prds/v0_6/analysis-stratum.md`.
 
+/// The `fdm::as_printed_material` fidelity ladder: `target_fidelity` picks the
+/// R-fast or R0 rung synchronously, slicing the body when R0 is selected.
+pub mod as_printed_ladder;
 /// Task δ (3786): the `fdm::as_printed_material_r_fast` ComputeNode producing a
 /// heterogeneous `Field<Point3<Length>, AnisotropicMaterial>` for an FDM body.
 pub mod as_printed_material;
@@ -59,6 +62,10 @@ pub(crate) mod shift_diagnostics;
 /// compute target's INV-PD-2 field-disposition declarations.
 #[cfg(test)]
 pub(crate) mod test_support;
+/// The `#!/bin/sh` stub slicers the `fdm::slice` and fidelity-ladder unit
+/// tests hand to their dispatch seams.
+#[cfg(all(test, unix))]
+pub(crate) mod slicer_stub;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
 /// the one point where a decode error becomes a `Failed` outcome.
 pub(crate) mod stdlib_inputs;
@@ -600,6 +607,14 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
         "solver::buckling_multi_case",
         buckling_multi_case::solve_buckling_multi_case_trampoline as crate::ComputeFn,
     );
+    // The FDM as-printed fidelity ladder the stdlib `as_printed_material`
+    // routes to: `target_fidelity` picks the R-fast or R0 rung synchronously,
+    // slicing the body for R0 and building each rung with the producers below,
+    // which stay registered under their own keys.
+    engine.register_compute_fn(
+        "fdm::as_printed_material",
+        as_printed_ladder::as_printed_material_trampoline as crate::ComputeFn,
+    );
     // FDM δ (task 3786): the R-fast as-printed material-field producer. Derives
     // the body AABB from its realization mesh, classifies wall/skin/infill zones
     // (γ), runs the β effective-property correlation per zone, and emits a
@@ -613,8 +628,8 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
     // (PrusaSlicer G-code) and maps it to per-zone *orthotropic* constants
     // (Rodríguez 2003 + Halpin-Tsai fibre + lumped-cooling build-Z knockdown),
     // emitting the same `Value::Field{source: AsPrintedZones}` of
-    // `AnisotropicMaterial`. Both rungs coexist; the progressive R-fast→R0
-    // selection + warm-start is the integration gate ι's concern.
+    // `AnisotropicMaterial`. Both rungs coexist; the ladder above selects
+    // between them.
     engine.register_compute_fn(
         "fdm::as_printed_material_r0",
         as_printed_material_r0::as_printed_material_r0_trampoline as crate::ComputeFn,
