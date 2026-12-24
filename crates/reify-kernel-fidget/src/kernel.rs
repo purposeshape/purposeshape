@@ -145,17 +145,18 @@ impl FidgetKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(Tree, Tree), GeometryError> {
-        let a = self
-            .trees
-            .get(&left)
-            .ok_or(GeometryError::InvalidReference(left))?
-            .clone();
-        let b = self
-            .trees
-            .get(&right)
-            .ok_or(GeometryError::InvalidReference(right))?
-            .clone();
+        let a = self.lookup(left)?;
+        let b = self.lookup(right)?;
         Ok((a, b))
+    }
+
+    /// Look up one handle, cloning its Tree; `InvalidReference(id)` when it
+    /// is not stored.
+    fn lookup(&self, id: GeometryHandleId) -> Result<Tree, GeometryError> {
+        self.trees
+            .get(&id)
+            .cloned()
+            .ok_or(GeometryError::InvalidReference(id))
     }
 
     /// Build the SDF of a sphere of radius `r` centred at the origin:
@@ -478,6 +479,16 @@ impl GeometryKernel for FidgetKernel {
                 // half-space outside `right` intersected with `left`.
                 let (a, b) = self.lookup_pair(*left, *right)?;
                 let tree = a.max(b.neg());
+                Ok(self.insert_tree(tree))
+            }
+            GeometryOp::BatchDifference { operands } => {
+                // `operands[0]` minus every later operand: the Difference
+                // arm's `max(a, neg(b))`, folded over the tools in order.
+                let (base, tools) = reify_ir::geometry::split_batch_difference_operands(operands)?;
+                let mut tree = self.lookup(base)?;
+                for &tool in tools {
+                    tree = tree.max(self.lookup(tool)?.neg());
+                }
                 Ok(self.insert_tree(tree))
             }
             other => Err(unsupported_op(other, KernelId::Fidget)),
