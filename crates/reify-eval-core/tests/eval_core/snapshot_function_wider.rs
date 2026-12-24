@@ -243,11 +243,14 @@ fn two_cells_one_reading_the_other_walked_with_edits_alone() {
 }
 
 /// The gate's siblings walk one move longer, ending only the oldest
-/// request where the gate's ends any. It leaves out every session that
-/// ends a request other than the oldest: the gate walk plays those of up
-/// to four moves, and those of five, one move past the gate, no test
-/// walks. So it stays within the heavy tier's false-kill floor, and the
-/// file within B_wider (DA6 of docs/prds/offline-deep-test-lane.md).
+/// request where the gate's ends any, and with three requests live at
+/// most where the gate's allows four; in the four snapshots the gate's
+/// allows, which the source's two sibling edits need. It leaves out every
+/// session that ends a request other than the oldest or has four live:
+/// the gate walk plays those of up to four moves, and those of five, one
+/// move past the gate, no test walks. So it stays within the heavy tier's
+/// false-kill floor, and the file within B_wider (DA6 of
+/// docs/prds/offline-deep-test-lane.md).
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_narrowed_on_siblings() {
