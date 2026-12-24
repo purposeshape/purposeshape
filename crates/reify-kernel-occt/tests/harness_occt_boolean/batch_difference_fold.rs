@@ -243,19 +243,26 @@ fn single_tool_batch_difference_matches_the_binary_difference() {
 }
 
 /// A one-operand op built directly, bypassing `GeometryOp::batch_difference`,
-/// is refused at use with the shared invariant's error.
+/// is refused at use with the shared invariant's error
+/// (`split_batch_difference_operands`), on both entry points.
 #[test]
 fn one_operand_batch_difference_is_rejected() {
     let mut kernel = OcctKernel::new();
     let base = plate(&mut kernel);
     match kernel.execute(&batch(vec![base])) {
-        Err(GeometryError::OperationFailed(_)) => {}
-        other => panic!("a one-operand BatchDifference must be OperationFailed, got {other:?}"),
+        Err(GeometryError::OperationFailed(msg))
+            if msg.contains("a base and at least one tool") => {}
+        other => panic!(
+            "a one-operand BatchDifference must fail with the shared operand invariant, \
+             got {other:?}"
+        ),
     }
     match kernel.execute_with_history(&batch(vec![base])) {
-        Err(GeometryError::OperationFailed(_)) => {}
+        Err(GeometryError::OperationFailed(msg))
+            if msg.contains("a base and at least one tool") => {}
         other => panic!(
-            "a one-operand BatchDifference must be OperationFailed with history too, got {other:?}"
+            "a one-operand BatchDifference must fail with the shared operand invariant \
+             with history too, got {other:?}"
         ),
     }
 }

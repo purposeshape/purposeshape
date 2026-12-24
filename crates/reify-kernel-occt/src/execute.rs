@@ -4,7 +4,6 @@
 //!
 //! Module DAG: `docs/prds/v0_6/occt-crate-internals.md` §3.
 
-use reify_ir::geometry::split_batch_difference_operands;
 use reify_ir::{
     AttributeHistory, BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, BRepKind, GeometryError,
     GeometryHandle, GeometryHandleId, GeometryOp, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
@@ -353,8 +352,7 @@ pub(crate) fn execute(
             ArmOutcome::Stored(history::boolean_cut_with_history(store, *left, *right, port)?.0)
         }
         GeometryOp::BatchDifference { operands } => {
-            let (base, tools) = split_batch_difference_operands(operands)?;
-            ArmOutcome::Stored(history::batch_cut_with_history(store, base, tools, port)?.0)
+            ArmOutcome::Stored(history::batch_cut_with_history(store, operands, port)?.0)
         }
         GeometryOp::Intersection { left, right } => {
             ArmOutcome::Stored(history::boolean_common_with_history(store, *left, *right, port)?.0)
@@ -1222,8 +1220,7 @@ pub(crate) fn execute_with_history(
                 .map(|(h, recs)| (h, AttributeHistory::Boolean(recs)))
         }
         GeometryOp::BatchDifference { operands } => {
-            let (base, tools) = split_batch_difference_operands(operands)?;
-            history::batch_cut_with_history(store, base, tools, port)
+            history::batch_cut_with_history(store, operands, port)
                 .map(|(h, recs)| (h, AttributeHistory::Boolean(recs)))
         }
         GeometryOp::Intersection { left, right } => {

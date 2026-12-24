@@ -13,6 +13,7 @@
 //!
 //! Module DAG: `docs/prds/v0_6/occt-crate-internals.md` §3.
 
+use reify_ir::geometry::split_batch_difference_operands;
 use reify_ir::{
     BRepKind, BooleanOpHistoryRecords, GeometryError, GeometryHandle, GeometryHandleId,
     LocalFeatureOpHistoryRecords, LoftOpHistoryRecords, SweepOpHistoryRecords,
@@ -66,10 +67,14 @@ pub(crate) fn boolean_cut_with_history(
 }
 
 /// `base − (tools[0] ∪ tools[1] ∪ …)`: the batch difference
-/// (`GeometryOp::BatchDifference`), stored under [`ReprPolicy::Classify`].
+/// (`GeometryOp::BatchDifference`) over its `operands = [base, tools…]`,
+/// stored under [`ReprPolicy::Classify`].
 ///
-/// Contract: every returned record's `parent_index` i names `operands[i]` of
-/// the op, where `operands = [base, tools…]`.
+/// The operand invariant (a base and at least one tool) is checked by
+/// [`split_batch_difference_operands`], its one definition, so a short
+/// operand list errs exactly as it does in every other kernel's arm.
+///
+/// Contract: every returned record's `parent_index` i names `operands[i]`.
 ///
 /// - One tool: exactly [`boolean_cut_with_history`]`(base, tools[0])`, so
 ///   its records name the base (0) and the tool (1).
@@ -80,16 +85,11 @@ pub(crate) fn boolean_cut_with_history(
 ///   `silent_drop_count`; the base's records (parent 0) are kept.
 pub(crate) fn batch_cut_with_history(
     store: &mut ShapeStore,
-    base: GeometryHandleId,
-    tools: &[GeometryHandleId],
+    operands: &[GeometryHandleId],
     port: &BooleanProgressPort,
 ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
+    let (base, tools) = split_batch_difference_operands(operands)?;
     let (result_shape, mut records) = match tools {
-        [] => {
-            return Err(GeometryError::OperationFailed(
-                "batch_cut_with_history: a batch difference needs at least one tool".into(),
-            ));
-        }
         [tool] => return boolean_cut_with_history(store, base, *tool, port),
         _ => {
             let base_shape = store.get(base)?;
