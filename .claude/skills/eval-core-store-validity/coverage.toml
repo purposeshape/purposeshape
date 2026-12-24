@@ -71,7 +71,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+blob = 'de7abec618dee8f60be56d3dfebf3fe7a75968ef'
 what = '''
 `Task::answer_read`: the dependence flags of a read through a view, hashed into
 the chain; `Task::filed_at`'''
@@ -242,7 +242,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
+blob = '55fa6ad9f219232de9d5886e7952c4935b3e61ac'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -289,7 +289,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/builder.rs'
-blob = 'de73fc1dfeef141fbd1f6e432e928a5f1b221cb4'
+blob = 'b5ee0a9a7b1920678d074eb451b3d22471ac1f4a'
 what = '''
 `Builder::on_store`'''
 

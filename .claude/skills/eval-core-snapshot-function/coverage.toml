@@ -27,7 +27,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '136f4ffc1243d3e3d05294c2521c1a7827d2c306'
+blob = '55fa6ad9f219232de9d5886e7952c4935b3e61ac'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -301,7 +301,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '64506e9dd6d6211e3b41631de204d8b33841af42'
+blob = '0254ef02346f646faaa9976462be265e9336e85d'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
 `results_trimmed`, which the work checks and counts read; `bookkeeping_steps`
@@ -457,10 +457,12 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
-blob = '445c0a90921035c4320ad5d6a772f602cc944893'
+blob = '0529dae0e08e4ec5462284a1728157b53a1c3677'
 what = '''
-`impl Fingerprinted for Reruns`: what it describes of itself and what it leaves
-out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+`impl Fingerprinted for Reruns` and, since #11889, `for Sample`, which says
+which run offered next each of the two debug-mode samples draws: what they
+describe of themselves and what they leave out by name, judged by the soundness
+test and `tests/eval_core/fingerprint.rs`,
 and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
@@ -494,7 +496,7 @@ fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+blob = 'de7abec618dee8f60be56d3dfebf3fe7a75968ef'
 what = '''
 `impl Fingerprinted for Task`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
