@@ -145,12 +145,18 @@ _lacks_text() { ! grep -qF -- "$2" "$1"; }   # <file> <literal> -> 0 if ABSENT
 # CAUSALLY guarantees the holder owns `flock -x` before the contended acquire
 # starts -- without it the exactly-one-sentinel assertions can go green-on-a-lie
 # under host load. Modelled on tests/infra/test_verify_semaphore_e2e.sh:1119-1123.
-# The 45s hold deliberately outlives every outer `timeout` below.
+# The hold is tied to an EVENT, not to the clock: the holder `exec`s into a sleep
+# that only _reap_slot / the EXIT trap ends, so it outlives every outer `timeout`
+# below (Section C's nested run_all.sh runs under `timeout 300`) however slow the
+# host is. A fixed `sleep 45` could release before a throttled worker tried to
+# acquire, and C1/C5 would then see no contention (task 12844). The 1800s is only
+# an anti-hang cap for a holder orphaned by a SIGKILLed suite, above run_all's
+# 1200s member budget; no run reaches it.
 _HOLDER_PID=""
 _hold_slot() {  # <lock-base> <slot-n>
     local _lock="$1" _slot="$2" _ready="$1.ready-$2" _i=0
     rm -f "$_ready"
-    ( flock -x 9; : > "$_ready"; sleep 45 ) 9>>"${_lock}.slot-${_slot}" &
+    ( flock -x 9; : > "$_ready"; exec sleep 1800 ) 9>>"${_lock}.slot-${_slot}" &
     _HOLDER_PID=$!
     _HOLDERS+=("$_HOLDER_PID")
     while [ ! -e "$_ready" ]; do
