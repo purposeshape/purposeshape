@@ -13,6 +13,7 @@ import { testMode, setTestMode } from './testMode';
 import { getConsoleErrors, clearConsoleErrors } from './consoleErrors';
 import { toPng } from 'html-to-image';
 import { createLspClient, extractHoverMarkdown } from '../editor/lspClient';
+import { runWhenCurrent } from '../editor/lspDocumentSession';
 import { pathToUri } from '../utils/pathUtils';
 import { LAYOUT_DIMENSIONS } from '../stores/layoutStore';
 import { isDocumentLoaded } from '../stores/launcherStore';
@@ -232,8 +233,7 @@ function dispatchPointer(target: Element, type: string, x: number, y: number): v
  *  1. params.viewportId present → look up in ctx.viewports; error if unknown.
  *  2. First entry in ctx.viewports whose getMeshes().size > 0 (insertion order).
  *  3. First registered entry in ctx.viewports (any registered).
- *  4. Legacy ctx.viewport single slot (backward compat with direct-stub tests).
- *  5. { error: 'viewport not ready' }.
+ *  4. { error: 'viewport not ready' }.
  */
 function pickViewport(
   ctx: ReifyDebugContext,
@@ -261,9 +261,6 @@ function pickViewport(
     const first = Object.values(ctx.viewports)[0];
     if (first) return { viewport: first };
   }
-
-  // Legacy single slot (preserves existing direct-stub tests).
-  if (ctx.viewport) return { viewport: ctx.viewport };
 
   return { error: 'viewport not ready' };
 }
@@ -721,7 +718,8 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
   // One lspClient instance shared across all three F2 probe handlers; created
   // once per buildHandlers() call and closed over by hover_at/completion_at/
   // definition_at.  createLspClient() returns a plain object, so hoisting is
-  // cost-free — this makes the comment below accurate.
+  // cost-free.  Each probe's request runs through runWhenCurrent, so it is
+  // answered against the text on screen.
   const lsp = createLspClient();
 
   return {
@@ -732,8 +730,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
 
       // Build the viewports map from ctx.viewports (the DebugViewport map populated by
       // each <Viewport> on mount, keyed by viewportId — same map pickViewport reads).
-      // Falls back to {} when no viewports are registered (legacy single-slot ctx.viewport
-      // adds no keyed id, so empty is the correct result for that legacy path).
+      // Empty when no viewports are registered.
       const viewports: Record<string, { meshCount: number }> = {};
       if (ctx.viewports) {
         for (const [id, vp] of Object.entries(ctx.viewports)) {
@@ -1243,18 +1240,10 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       // therefore absent on the single-toolbar path. That guarantees the store
       // checked is the one that toolbar actually drives, closing the "silently
       // read the wrong pane's store" hole a global slot would leave open with N
-      // panes mounted (#5670). The legacy scalar `ctx.feaMode` is the fallback
-      // ONLY for a select carrying no id — the pre-#5670 single-toolbar wiring.
-      //
-      // A KEYED select deliberately does NOT fall back: App registers both
-      // slots (`feaMode` = design-main's store, `feaModes` = the live record),
-      // so falling back on a missing keyed entry would resolve to design-main's
-      // store and, whenever its channel already equalled the requested one,
-      // report {ok:true} having verified nothing about the pane it actually
-      // drove — the exact false-success this read-back exists to eliminate. A
-      // stamped select whose entry is absent is a wiring anomaly; fail loudly.
+      // panes mounted (#5670). There is no fallback: a select with no id, or
+      // whose id has no entry, is a wiring anomaly and returns storeUnavailable.
       const selectViewportId = select.getAttribute('data-viewport-id');
-      const feaStore = selectViewportId ? ctx.feaModes?.[selectViewportId] : ctx.feaMode;
+      const feaStore = selectViewportId ? ctx.feaModes?.[selectViewportId] : undefined;
       if (!feaStore) return { error: SET_FEA_CHANNEL_ERRORS.storeUnavailable };
       if (feaStore.state.channel !== channel) {
         return { error: SET_FEA_CHANNEL_ERRORS.didNotReachStore(feaStore.state.channel, channel) };
@@ -1829,13 +1818,15 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
     // --- F2 LSP probe tools (task-4304) ---
     // `lsp` is the single client instance hoisted before this return; see above.
     // It calls the in-process LSP via the Tauri lsp_request command, reusing its
-    // response normalisation (completion list→array, null-handling).
+    // response normalisation (completion list→array, null-handling). Each request
+    // waits for the editor's gate, so a probe straight after type_in_editor sees
+    // the typed text.
 
     hover_at: async (params) => {
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const hover = await lsp.hover(uri, line, col);
+      const hover = await runWhenCurrent(ctx.whenLspCurrent, () => lsp.hover(uri, line, col));
       if (!hover) {
         return { markdown: '', markdownLength: 0, contents: null, range: null };
       }
@@ -1852,7 +1843,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const items = await lsp.completion(uri, line, col);
+      const items = await runWhenCurrent(ctx.whenLspCurrent, () => lsp.completion(uri, line, col));
       return { items, itemCount: items.length };
     },
 
@@ -1860,7 +1851,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const loc = await lsp.gotoDefinition(uri, line, col);
+      const loc = await runWhenCurrent(ctx.whenLspCurrent, () => lsp.gotoDefinition(uri, line, col));
       return { uri: loc?.uri ?? null, range: loc?.range ?? null, found: loc !== null };
     },
 

@@ -799,7 +799,6 @@ describe('App selective-demand enforcement sync — failure path (task 6045)', (
 // before parent onMount) and leave the slot pointing at a store no rendered
 // toolbar drives — dissolved with #5670: DualViewport neither creates nor
 // registers a store, so there is exactly one writer and nothing to clobber.
-// `ctx.feaMode` survives as the legacy scalar mirror of feaModes['design-main'].
 
 describe('App feaMode debug-context registration (keyed, #5670)', () => {
   beforeEach(() => {
@@ -905,7 +904,7 @@ describe('App feaMode debug-context registration (keyed, #5670)', () => {
     expect(designMain.state.channel).toBe('errorIndicator');
   });
 
-  it('(d) legacy scalar slot mirrors feaModes[design-main]', async () => {
+  it('(d) design-main is registered only in the keyed map, with no legacy scalar slot', async () => {
     vi.mocked(bridge.getInitialState).mockResolvedValue(published(makeGuiState({
       meshes: [makeMesh('A#realization[0]'), makeMesh('B#realization[0]')],
       display_panes: [
@@ -916,12 +915,9 @@ describe('App feaMode debug-context registration (keyed, #5670)', () => {
 
     await renderAndWaitForReady();
 
-    // `feaMode` is retained beside `feaModes` exactly as `viewport` is retained
-    // beside `viewports`: the debug bridge's fallback path and the
-    // direct-stub-injection tests in debugBridge.test.tsx resolve through it.
     const ctx = (window as any).__REIFY_DEBUG__;
-    expect(ctx.feaMode).toBeDefined();
-    expect(ctx.feaMode).toBe(ctx.feaModes['design-main']);
+    expect(ctx.feaModes['design-main']).toBeDefined();
+    expect('feaMode' in ctx).toBe(false);
   });
 });
 
