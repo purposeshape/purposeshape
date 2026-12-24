@@ -1,3 +1,35 @@
+//! The front door of INV-GEO-1: the one place reify-eval mints the
+//! `ValidatedMesh` every mesh-consuming kernel method takes
+//! (`docs/prds/v0_6/kernel-interface-typed-seam.md` §4.3).
+
+use reify_core::KernelId;
+use reify_ir::GeometryError;
+use reify_ir::Mesh;
+use reify_ir::geometry::{MeshContractMode, ValidatedMesh};
+
+/// Admit `mesh` through the mesh contract under `posture`, checking
+/// NonDegenerate at twice-area epsilon `tol`. A refusal names
+/// `source_kernel` (the kernel that produced the mesh) and drops the mesh.
+pub(crate) fn admit_mesh(
+    mesh: Mesh,
+    tol: f64,
+    posture: MeshContractMode,
+    source_kernel: KernelId,
+) -> Result<ValidatedMesh, GeometryError> {
+    mesh.into_validated(tol, posture).map_err(|boxed| {
+        let (_, violation) = *boxed;
+        GeometryError::from_mesh_violation(source_kernel.as_registry_name(), violation)
+    })
+}
+
+/// The violation `vm`'s minting posture waived, as the error value a Warn
+/// diagnostic renders, naming `source_kernel`; `None` for a waiver-free witness.
+pub(crate) fn waiver_error(vm: &ValidatedMesh, source_kernel: KernelId) -> Option<GeometryError> {
+    vm.waiver().map(|violation| {
+        GeometryError::from_mesh_violation(source_kernel.as_registry_name(), *violation)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::KernelId;

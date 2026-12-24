@@ -8660,53 +8660,60 @@ impl Engine {
                                                 break 'convert;
                                             }
                                         };
-                                        // Tasks #5103 (β) / #5105 (δ), INV-GEO-1: check the
-                                        // interchange Mesh against the mesh contract
-                                        // (PRD docs/prds/kernel-seam-contracts.md §4 site 1)
-                                        // right after it's produced by the Tessellate
-                                        // (BRep→Mesh) source. β wired this warn-only; δ makes
-                                        // it mode-governed and flips the default to ENFORCE.
+                                        // Tasks #5103 (β) / #5105 (δ), INV-GEO-1: admit the
+                                        // interchange Mesh through the front door,
+                                        // `mesh_handoff::admit_mesh` (kernel-interface ζ₂),
+                                        // which mints the `ValidatedMesh` the ingest
+                                        // methods take (PRD docs/prds/kernel-seam-contracts.md
+                                        // §4 site 1).
                                         //
-                                        // Enforce (default): feed the violation into the
+                                        // Posture (R3): Enforce (default) refuses every
+                                        // violation; Warn (`REIFY_MESH_CONTRACT=warn`,
+                                        // break-glass) waives only NonDegenerate, Closed
+                                        // and ConsistentWinding into the witness and still
+                                        // refuses Finite and IndexValid. A refusal feeds the
                                         // existing `conversion_error`/`break 'convert` abort
-                                        // path, which pushes the Severity::Error diagnostic,
-                                        // sets `kernel_error_out`, and triggers the
-                                        // intermediate-cache rollback — no parallel abort
-                                        // machinery. Note this aborts BEFORE the ingest below.
+                                        // path (Severity::Error diagnostic,
+                                        // `kernel_error_out`, intermediate-cache rollback),
+                                        // BEFORE the ingest below. A waiver is pushed as a
+                                        // Severity::Warning and the ingest proceeds.
                                         //
-                                        // Warn (`REIFY_MESH_CONTRACT=warn`, break-glass):
-                                        // push a Severity::Warning and fall through to ingest
-                                        // as normal, never aborting — the pre-δ behavior.
-                                        //
-                                        // Scoped to the tessellate producer only — the
-                                        // MarchingCubes (Voxel→Mesh) producer is task γ's
-                                        // domain and is backstopped by PRD site 2
-                                        // (Manifold-ingest validation).
-                                        if !from_marching_cubes
-                                            && let Err(violation) =
-                                                mesh.check_mesh_contract(per_stage_tol)
-                                        {
-                                            let message = GeometryError::from_mesh_violation(
-                                                source_name,
-                                                violation,
-                                            )
-                                            .to_string();
-                                            match mesh_contract_mode {
-                                                reify_ir::geometry::MeshContractMode::Enforce => {
-                                                    conversion_error = Some(message);
-                                                    break 'convert;
-                                                }
-                                                reify_ir::geometry::MeshContractMode::Warn => {
-                                                    diagnostics.push(
-                                                        Diagnostic::warning(message).with_label(
-                                                            DiagnosticLabel::new(
-                                                                realization_span,
-                                                                "in this realization",
-                                                            ),
-                                                        ),
-                                                    );
-                                                }
+                                        // Exemption: MarchingCubes (Voxel→Mesh) output is
+                                        // minted under Warn whatever the engine posture,
+                                        // and its waiver is not surfaced, so it passes no
+                                        // semantic gate (Finite/IndexValid still apply).
+                                        // Removing this exemption is owned by #8973.
+                                        let posture = if !from_marching_cubes {
+                                            mesh_contract_mode
+                                        } else {
+                                            reify_ir::geometry::MeshContractMode::Warn
+                                        };
+                                        let vm = match crate::mesh_handoff::admit_mesh(
+                                            mesh,
+                                            per_stage_tol,
+                                            posture,
+                                            source_kernel,
+                                        ) {
+                                            Ok(vm) => vm,
+                                            Err(e) => {
+                                                conversion_error = Some(e.to_string());
+                                                break 'convert;
                                             }
+                                        };
+                                        if !from_marching_cubes
+                                            && let Some(waived) = crate::mesh_handoff::waiver_error(
+                                                &vm,
+                                                source_kernel,
+                                            )
+                                        {
+                                            diagnostics.push(
+                                                Diagnostic::warning(waived.to_string()).with_label(
+                                                    DiagnosticLabel::new(
+                                                        realization_span,
+                                                        "in this realization",
+                                                    ),
+                                                ),
+                                            );
                                         }
                                         // Ingest into the target kernel (`&mut`).
                                         // For a Manifold kernel this is Mesh→Mesh;
@@ -8731,10 +8738,13 @@ impl Engine {
                                         {
                                             kernel_calls::register_mesh_handle(
                                                 target_kernel.as_mut(),
-                                                &mesh,
+                                                vm.mesh(),
                                             )
                                         } else {
-                                            kernel_calls::ingest_mesh(target_kernel.as_mut(), &mesh)
+                                            kernel_calls::ingest_mesh(
+                                                target_kernel.as_mut(),
+                                                vm.mesh(),
+                                            )
                                         };
                                         match ingested {
                                             Ok(handle) => {
