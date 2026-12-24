@@ -257,6 +257,12 @@ builtin-arity-guard-arm | " if type_args\.len\(\) == [0-9] | crates/reify-compil
 type-arg-arity-site | \.len\(\) *(!=|>|<|>=|<=|==) *[A-Za-z_.]*type_params\.len\(\) | crates/reify-compiler/src/**/*.rs | 2 | α₁ #9358 (α₂ #9359 takes it to 0)
 # gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
 gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
+# mesh-mint-eval: a ValidatedMesh is minted in reify-eval production code only at the INV-GEO-1 front door, mesh_handoff::admit_mesh (kernel-interface ζ₂ #8971); tests mint through reify_test_support::validated.
+mesh-mint-eval | ^[^/]*[.]into_validated[(] | crates/reify-eval/src/**/*.rs | 1 | ζ₂ #8971
+# mesh-mint-kernels: kernels never mint a ValidatedMesh; they take the witness their caller minted at reify-eval's admit_mesh (kernel-interface ζ₂ #8971).
+mesh-mint-kernels | ^[^/]*[.]into_validated[(] | crates/reify-kernel-*/src/**/*.rs | 0 | ζ₂ #8971
+# hand-rolled-mesh-length-check: a mesh's flat-buffer layout is checked by the mint (IndexValid, Mesh::into_validated); the two left are the inherent OpenVdbKernel::realize_voxel_from_mesh_with_options(&Mesh) entry's own checks for direct callers (kernel-interface ζ₂ #8971).
+hand-rolled-mesh-length-check | ^[^/]*is not a multiple of 3 | crates/reify-kernel-openvdb/src/**/*.rs | 2 | ζ₂ #8971
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
 # member initialises a private counter of its own. The one hit the ceiling
 # admits is test_helpers.sh's own `PASS=0`, the real counter init, which the
