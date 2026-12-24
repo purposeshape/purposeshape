@@ -2600,6 +2600,9 @@ fn compiled_geometry_op_to_operation(op: &CompiledGeometryOp) -> Operation {
             BooleanOp::Difference => Operation::BooleanDifference,
             BooleanOp::Intersection => Operation::BooleanIntersection,
         },
+        // Shares the binary difference's classifier, as its runtime
+        // `GeometryOp::BatchDifference` descriptor row does.
+        CompiledGeometryOp::BatchDifference { .. } => Operation::BooleanDifference,
         CompiledGeometryOp::Modify { kind, .. } => match kind {
             ModifyKind::Fillet => Operation::ModifyFillet,
             ModifyKind::Chamfer => Operation::ModifyChamfer,
@@ -2706,6 +2709,13 @@ pub(crate) fn sub_refs_in_op(op: &CompiledGeometryOp) -> Vec<&str> {
         CompiledGeometryOp::Isosurface { grid, .. } => {
             if let GeomRef::Sub(n) = grid {
                 refs.push(n.as_str());
+            }
+        }
+        CompiledGeometryOp::BatchDifference { base, tools } => {
+            for r in std::iter::once(base).chain(tools) {
+                if let GeomRef::Sub(n) = r {
+                    refs.push(n.as_str());
+                }
             }
         }
         CompiledGeometryOp::Primitive { .. }
@@ -13450,8 +13460,8 @@ fn expr_contains_selector_ctor(expr: &reify_ir::CompiledExpr) -> bool {
     found
 }
 
-/// The `args` slice of a compiled geometry op, or empty for the one arm that
-/// has none.
+/// The `args` slice of a compiled geometry op, or empty for the two arms that
+/// have none.
 ///
 /// Exhaustive by construction (no `_ =>` catch-all) so a newly-added
 /// `CompiledGeometryOp` arm is a compile error rather than a silently
@@ -13470,8 +13480,8 @@ fn geometry_op_arg_exprs(
         | Op::Surface { args, .. }
         | Op::Sweep { args, .. }
         | Op::Isosurface { args, .. } => args,
-        // The sole arm carrying no `CompiledExpr`: pure `GeomRef` operands.
-        Op::Boolean { .. } => &[],
+        // The arms carrying no `CompiledExpr`: pure `GeomRef` operands.
+        Op::Boolean { .. } | Op::BatchDifference { .. } => &[],
     }
 }
 
@@ -14450,7 +14460,8 @@ pub(crate) fn compute_realization_upstream_values_hash_from_ops(
             reify_compiler::CompiledGeometryOp::Profile { args, .. } => args,
             reify_compiler::CompiledGeometryOp::Surface { args, .. } => args,
             reify_compiler::CompiledGeometryOp::Isosurface { args, .. } => args,
-            reify_compiler::CompiledGeometryOp::Boolean { .. } => &[],
+            reify_compiler::CompiledGeometryOp::Boolean { .. }
+            | reify_compiler::CompiledGeometryOp::BatchDifference { .. } => &[],
         };
         for (arg_name, expr) in args {
             // CrossSubGeometryRef (`self.<sub>.<member>`) is a geometry-ref arg

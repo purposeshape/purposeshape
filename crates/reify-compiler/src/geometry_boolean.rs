@@ -122,6 +122,259 @@ fn resolve_boolean_arg(
     Some((GeomRef::Step(step), ops))
 }
 
+/// The operand expressions of a `union_all` / `intersection_all` fold.
+enum FoldOperands<'a> {
+    /// The call's own arguments.
+    Written(&'a [reify_ast::Expr]),
+    /// The elements of the call's single geometry-list argument.
+    Expanded(std::rc::Rc<Vec<reify_ast::Expr>>),
+}
+
+impl FoldOperands<'_> {
+    fn exprs(&self) -> &[reify_ast::Expr] {
+        match self {
+            FoldOperands::Written(args) => args,
+            FoldOperands::Expanded(elements) => elements,
+        }
+    }
+}
+
+/// Expand and validate the arguments of the fold `name` (`union_all` /
+/// `intersection_all`) into the operand expressions it combines, or report
+/// why it cannot fold and return `None`.
+///
+/// Shared by the fold's own left-fold lowering and by the `difference`
+/// peephole, which batches the same operands, so both report the same
+/// diagnostics for the same arguments.
+fn fold_operand_exprs<'a>(
+    name: &str,
+    args: &'a [reify_ast::Expr],
+    expr_span: SourceSpan,
+    scope: &CompilationScope,
+    functions: &[CompiledFunction],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<FoldOperands<'a>> {
+    // Task #5385: a SINGLE `List<Geometry>` argument expands to its
+    // element expressions here, BEFORE the arity gate, and then runs
+    // the existing left-fold verbatim — no new fold logic, no IR
+    // change. Each element compiles inline exactly as it does today
+    // for `union(a, b)` over geometry lets.
+    //
+    // That inline re-compilation means an element's geometry is built
+    // twice: once for its own `<list>#k` realization and once inside
+    // the fold. Reviewed (esc-5385-3) and kept deliberately, because
+    // it is NOT a deviation this task introduced — `compile_geometry_call`'s
+    // `Ident` arm (geometry.rs) recursively compiles a geometry let's
+    // INITIALIZER, so `union(a, b)` over two geometry lets already
+    // duplicates both operands the same way. `resolve_boolean_arg`
+    // lowers to a zero-op reference only what `geometry_operand`
+    // classifies as a sub's realized member or a let-instance's
+    // geometry member, never a sibling let. Referencing the
+    // already-emitted `<list>#k` realizations instead is a worthwhile
+    // change to the whole boolean-arg path — and only worthwhile there,
+    // since scoping it to geometry lists alone would leave the identical
+    // duplication in place for every other operand shape.
+    let mut operands = FoldOperands::Written(args);
+    let mut expanded_from_list = false;
+    if args.len() == 1 {
+        match resolve_geometry_list_arg(&args[0], scope, functions) {
+            GeometryListArg::Elements(elements) => {
+                if elements.is_empty() {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "{name}() over an empty geometry list has nothing \
+                             to fold; it needs at least one element"
+                        ))
+                        .with_code(DiagnosticCode::GeometryListFoldEmpty)
+                        .with_label(DiagnosticLabel::new(
+                            args[0].span,
+                            "this geometry list is empty",
+                        )),
+                    );
+                    return None;
+                }
+                operands = FoldOperands::Expanded(elements);
+                expanded_from_list = true;
+            }
+            GeometryListArg::NotGeometry => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "{name}()'s single argument must be a geometry list \
+                         (a list literal of geometry, or generate(<literal>, \
+                         |i| <geometry>))"
+                    ))
+                    .with_code(DiagnosticCode::GeometryListFoldArgNotGeometry)
+                    .with_label(DiagnosticLabel::new(
+                        args[0].span,
+                        "this collection's elements are not geometry",
+                    )),
+                );
+                return None;
+            }
+            // An INLINE list over the element cap (review esc-5385-6).
+            // It has no declaring let to own the cap Error, so report it
+            // here — and as a cap problem: its elements ARE geometry, so
+            // the `NotGeometry` label above would send the user looking
+            // for a type error that does not exist.
+            GeometryListArg::OverCap { subject, count } => {
+                push_element_cap_error(subject, count, args[0].span, diagnostics);
+                return None;
+            }
+            // The declaring let already reported its own Error; a
+            // second one here would point at the fold rather than at
+            // the real defect (review esc-5385-3).
+            GeometryListArg::AlreadyDiagnosed => return None,
+            // Not a collection at all (e.g. `union_all(box(…))`) — fall
+            // through to the unchanged arity diagnostic below.
+            GeometryListArg::NotAList => {}
+        }
+    }
+    // A geometry list MIXED INTO a multi-argument fold (review
+    // esc-5385-7): `union_all(holes, box(1mm,1mm,1mm))` clears the >= 2
+    // arity gate, then `resolve_boolean_arg` reaches
+    // `compile_geometry_call`'s `Ident` arm, which returns `None` with NO
+    // diagnostic for a name absent from `geometry_lets`. The enclosing
+    // let then emits no realization and no error whatsoever. The
+    // behaviour predates this task, but this task is what makes `holes` a
+    // plausible thing to write there, so say so rather than lower nothing
+    // silently.
+    //
+    // Diagnose rather than flatten: splicing a list into a
+    // partially-written fold guesses at an ordering the user did not
+    // write, and the fold is not commutative for `difference`-shaped
+    // future operators. `NotGeometry` / `NotAList` are deliberately NOT
+    // caught — a non-geometry collection here keeps its existing
+    // behaviour, so this arm can only fire on an argument the
+    // single-argument form would have accepted.
+    //
+    // Cost is bounded: `resolve_geometry_list_arg` returns `NotAList`
+    // immediately for anything that is not an `Ident`, a `ListLiteral` or
+    // a `generate(…)` call, so an ordinary `union_all(a, b, c)` pays one
+    // cheap scope lookup per argument and expands nothing.
+    if !expanded_from_list && args.len() > 1 {
+        for arg in args {
+            match resolve_geometry_list_arg(arg, scope, functions) {
+                GeometryListArg::Elements(_) | GeometryListArg::OverCap { .. } => {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "{name}() takes a geometry list only as its SOLE \
+                             argument; fold this list on its own, or write out \
+                             its elements alongside the other arguments"
+                        ))
+                        .with_code(DiagnosticCode::GeometryListFoldMixedArgs)
+                        .with_label(DiagnosticLabel::new(
+                            arg.span,
+                            "this geometry list is mixed with other arguments",
+                        )),
+                    );
+                    return None;
+                }
+                // The declaring let already reported its own Error.
+                GeometryListArg::AlreadyDiagnosed => return None,
+                GeometryListArg::NotGeometry | GeometryListArg::NotAList => {}
+            }
+        }
+    }
+    // A list that expanded to exactly ONE element folds to that element
+    // with zero Boolean ops, which is well-defined — so the >= 2 gate
+    // applies only to a literally-written argument list. The empty case
+    // was already rejected above with its own specific message.
+    if !expanded_from_list
+        && !check_arg_count_at_least(name, args.len(), 2, expr_span, diagnostics)
+    {
+        return None;
+    }
+    Some(operands)
+}
+
+/// A `difference`'s right operand that the batch peephole subtracts operand by
+/// operand: a `union_all(..)` call, written inline or as the initializer of the
+/// geometry let the operand names.
+struct BatchFoldSource<'a> {
+    /// The `union_all(..)` call expression.
+    fold: &'a reify_ast::Expr,
+    /// The geometry let the operand names, when it is not the call itself.
+    via_let: Option<&'a str>,
+}
+
+/// The batch peephole's source for `difference`'s right operand `arg`, or
+/// `None` when `arg` keeps the ordinary binary lowering.
+///
+/// Only ONE level of geometry-let indirection is followed, and nested folds
+/// are not flattened: a `union_all` operand that is itself a union stays one
+/// tool.
+fn batch_fold_source<'a>(
+    arg: &'a reify_ast::Expr,
+    geometry_lets: &HashMap<&str, &'a reify_ast::Expr>,
+) -> Option<BatchFoldSource<'a>> {
+    let is_union_all_call = |e: &reify_ast::Expr| {
+        matches!(&e.kind, reify_ast::ExprKind::FunctionCall { name, .. } if name == "union_all")
+    };
+    match &arg.kind {
+        reify_ast::ExprKind::FunctionCall { .. } if is_union_all_call(arg) => {
+            Some(BatchFoldSource {
+                fold: arg,
+                via_let: None,
+            })
+        }
+        reify_ast::ExprKind::Ident(name) => {
+            let init: &'a reify_ast::Expr = geometry_lets.get(name.as_str())?;
+            is_union_all_call(init).then_some(BatchFoldSource {
+                fold: init,
+                via_let: Some(name.as_str()),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Compile the operands of the `union_all(..)` call `fold` as batch-difference
+/// tools, starting at step `step_offset`: one `GeomRef` per fold operand, in
+/// argument order, plus the ops that build them.
+///
+/// The operands are expanded and validated by [`fold_operand_exprs`] and each
+/// is resolved in the fold's own slot (op `union_all`, its 1-based position),
+/// so every diagnostic matches the one the fold itself would report.
+#[allow(clippy::too_many_arguments)]
+fn compile_batch_tools(
+    fold: &reify_ast::Expr,
+    scope: &CompilationScope,
+    enum_defs: &crate::type_resolution::EnumTable,
+    functions: &[CompiledFunction],
+    diagnostics: &mut Vec<Diagnostic>,
+    step_offset: usize,
+    geometry_lets: &HashMap<&str, &reify_ast::Expr>,
+    visiting: &mut HashSet<String>,
+    constraint_sink: &mut GeometryConstraintSink<'_>,
+) -> Option<(Vec<GeomRef>, Vec<CompiledGeometryOp>)> {
+    let reify_ast::ExprKind::FunctionCall { name, args, .. } = &fold.kind else {
+        unreachable!("batch_fold_source yields only a union_all call");
+    };
+    let operands = fold_operand_exprs(name, args, fold.span, scope, functions, diagnostics)?;
+    let mut tool_refs = Vec::new();
+    let mut tool_ops = Vec::new();
+    let mut offset = step_offset;
+    for (i, arg) in operands.exprs().iter().enumerate() {
+        let (tool_ref, ops) = resolve_boolean_arg(
+            arg,
+            name,
+            i + 1,
+            scope,
+            enum_defs,
+            functions,
+            diagnostics,
+            offset,
+            geometry_lets,
+            visiting,
+            &mut constraint_sink.reborrow(),
+        )?;
+        offset += ops.len();
+        tool_ops.extend(ops);
+        tool_refs.push(tool_ref);
+    }
+    Some((tool_refs, tool_ops))
+}
+
 /// Compile a boolean geometry operation into CompiledGeometryOps.
 ///
 /// Boolean ops (union, intersection, difference, union_all, intersection_all)
@@ -166,6 +419,43 @@ pub(crate) fn compile_boolean_op(
                 &mut constraint_sink.reborrow(),
             )?;
             let right_offset = step_offset + left_ops.len();
+            // Task 5317: `difference(x, union_all(..))`, the fold written
+            // inline or reached through one geometry let, subtracts every fold
+            // operand in ONE batch op rather than unioning them first.
+            if bool_op == BooleanOp::Difference
+                && let Some(source) = batch_fold_source(&args[1], geometry_lets)
+            {
+                // Mirror `compile_geometry_call`'s `Ident` arm: guard the let
+                // against cycles while its fold is compiled. A failed insert
+                // falls through to the ordinary path, which reports the cycle.
+                let entered = source
+                    .via_let
+                    .is_none_or(|n| visiting.insert(n.to_string()));
+                if entered {
+                    let tools = compile_batch_tools(
+                        source.fold,
+                        scope,
+                        enum_defs,
+                        functions,
+                        diagnostics,
+                        right_offset,
+                        geometry_lets,
+                        visiting,
+                        &mut constraint_sink.reborrow(),
+                    );
+                    if let Some(n) = source.via_let {
+                        visiting.remove(n);
+                    }
+                    let (tool_refs, tool_ops) = tools?;
+                    let mut all_ops = left_ops;
+                    all_ops.extend(tool_ops);
+                    all_ops.push(CompiledGeometryOp::BatchDifference {
+                        base: left_geom_ref,
+                        tools: tool_refs,
+                    });
+                    return Some(all_ops);
+                }
+            }
             let (right_geom_ref, right_ops) = resolve_boolean_arg(
                 &args[1],
                 name,
@@ -179,148 +469,30 @@ pub(crate) fn compile_boolean_op(
                 visiting,
                 &mut constraint_sink.reborrow(),
             )?;
+            // Task 5317: a right operand that ends in a pattern op is one
+            // compound of tool instances; subtract it in the batch op too.
+            let batch_pattern = bool_op == BooleanOp::Difference
+                && matches!(right_ops.last(), Some(CompiledGeometryOp::Pattern { .. }));
             let mut all_ops = left_ops;
             all_ops.extend(right_ops);
-            all_ops.push(CompiledGeometryOp::Boolean {
-                op: bool_op,
-                left: left_geom_ref,
-                right: right_geom_ref,
-            });
+            if batch_pattern {
+                all_ops.push(CompiledGeometryOp::BatchDifference {
+                    base: left_geom_ref,
+                    tools: vec![right_geom_ref],
+                });
+            } else {
+                all_ops.push(CompiledGeometryOp::Boolean {
+                    op: bool_op,
+                    left: left_geom_ref,
+                    right: right_geom_ref,
+                });
+            }
             Some(all_ops)
         }
         "union_all" | "intersection_all" => {
-            // Task #5385: a SINGLE `List<Geometry>` argument expands to its
-            // element expressions here, BEFORE the arity gate, and then runs
-            // the existing left-fold verbatim — no new fold logic, no IR
-            // change. Each element compiles inline exactly as it does today
-            // for `union(a, b)` over geometry lets.
-            //
-            // That inline re-compilation means an element's geometry is built
-            // twice: once for its own `<list>#k` realization and once inside
-            // the fold. Reviewed (esc-5385-3) and kept deliberately, because
-            // it is NOT a deviation this task introduced — `compile_geometry_call`'s
-            // `Ident` arm (geometry.rs) recursively compiles a geometry let's
-            // INITIALIZER, so `union(a, b)` over two geometry lets already
-            // duplicates both operands the same way. `resolve_boolean_arg`
-            // lowers to a zero-op reference only what `geometry_operand`
-            // classifies as a sub's realized member or a let-instance's
-            // geometry member, never a sibling let. Referencing the
-            // already-emitted `<list>#k` realizations instead is a worthwhile
-            // change to the whole boolean-arg path — and only worthwhile there,
-            // since scoping it to geometry lists alone would leave the identical
-            // duplication in place for every other operand shape.
-            let expanded: std::rc::Rc<Vec<reify_ast::Expr>>;
-            let mut args = args;
-            let mut expanded_from_list = false;
-            if args.len() == 1 {
-                match resolve_geometry_list_arg(&args[0], scope, functions) {
-                    GeometryListArg::Elements(elements) => {
-                        if elements.is_empty() {
-                            diagnostics.push(
-                                Diagnostic::error(format!(
-                                    "{name}() over an empty geometry list has nothing \
-                                     to fold; it needs at least one element"
-                                ))
-                                .with_code(DiagnosticCode::GeometryListFoldEmpty)
-                                .with_label(DiagnosticLabel::new(
-                                    args[0].span,
-                                    "this geometry list is empty",
-                                )),
-                            );
-                            return None;
-                        }
-                        expanded = elements;
-                        args = &expanded;
-                        expanded_from_list = true;
-                    }
-                    GeometryListArg::NotGeometry => {
-                        diagnostics.push(
-                            Diagnostic::error(format!(
-                                "{name}()'s single argument must be a geometry list \
-                                 (a list literal of geometry, or generate(<literal>, \
-                                 |i| <geometry>))"
-                            ))
-                            .with_code(DiagnosticCode::GeometryListFoldArgNotGeometry)
-                            .with_label(DiagnosticLabel::new(
-                                args[0].span,
-                                "this collection's elements are not geometry",
-                            )),
-                        );
-                        return None;
-                    }
-                    // An INLINE list over the element cap (review esc-5385-6).
-                    // It has no declaring let to own the cap Error, so report it
-                    // here — and as a cap problem: its elements ARE geometry, so
-                    // the `NotGeometry` label above would send the user looking
-                    // for a type error that does not exist.
-                    GeometryListArg::OverCap { subject, count } => {
-                        push_element_cap_error(subject, count, args[0].span, diagnostics);
-                        return None;
-                    }
-                    // The declaring let already reported its own Error; a
-                    // second one here would point at the fold rather than at
-                    // the real defect (review esc-5385-3).
-                    GeometryListArg::AlreadyDiagnosed => return None,
-                    // Not a collection at all (e.g. `union_all(box(…))`) — fall
-                    // through to the unchanged arity diagnostic below.
-                    GeometryListArg::NotAList => {}
-                }
-            }
-            // A geometry list MIXED INTO a multi-argument fold (review
-            // esc-5385-7): `union_all(holes, box(1mm,1mm,1mm))` clears the >= 2
-            // arity gate, then `resolve_boolean_arg` reaches
-            // `compile_geometry_call`'s `Ident` arm, which returns `None` with NO
-            // diagnostic for a name absent from `geometry_lets`. The enclosing
-            // let then emits no realization and no error whatsoever. The
-            // behaviour predates this task, but this task is what makes `holes` a
-            // plausible thing to write there, so say so rather than lower nothing
-            // silently.
-            //
-            // Diagnose rather than flatten: splicing a list into a
-            // partially-written fold guesses at an ordering the user did not
-            // write, and the fold is not commutative for `difference`-shaped
-            // future operators. `NotGeometry` / `NotAList` are deliberately NOT
-            // caught — a non-geometry collection here keeps its existing
-            // behaviour, so this arm can only fire on an argument the
-            // single-argument form would have accepted.
-            //
-            // Cost is bounded: `resolve_geometry_list_arg` returns `NotAList`
-            // immediately for anything that is not an `Ident`, a `ListLiteral` or
-            // a `generate(…)` call, so an ordinary `union_all(a, b, c)` pays one
-            // cheap scope lookup per argument and expands nothing.
-            if !expanded_from_list && args.len() > 1 {
-                for arg in args {
-                    match resolve_geometry_list_arg(arg, scope, functions) {
-                        GeometryListArg::Elements(_) | GeometryListArg::OverCap { .. } => {
-                            diagnostics.push(
-                                Diagnostic::error(format!(
-                                    "{name}() takes a geometry list only as its SOLE \
-                                     argument; fold this list on its own, or write out \
-                                     its elements alongside the other arguments"
-                                ))
-                                .with_code(DiagnosticCode::GeometryListFoldMixedArgs)
-                                .with_label(DiagnosticLabel::new(
-                                    arg.span,
-                                    "this geometry list is mixed with other arguments",
-                                )),
-                            );
-                            return None;
-                        }
-                        // The declaring let already reported its own Error.
-                        GeometryListArg::AlreadyDiagnosed => return None,
-                        GeometryListArg::NotGeometry | GeometryListArg::NotAList => {}
-                    }
-                }
-            }
-            // A list that expanded to exactly ONE element folds to that element
-            // with zero Boolean ops, which is well-defined — so the >= 2 gate
-            // applies only to a literally-written argument list. The empty case
-            // was already rejected above with its own specific message.
-            if !expanded_from_list
-                && !check_arg_count_at_least(name, args.len(), 2, expr_span, diagnostics)
-            {
-                return None;
-            }
+            let operands =
+                fold_operand_exprs(name, args, expr_span, scope, functions, diagnostics)?;
+            let args = operands.exprs();
             let bool_op = match name {
                 "union_all" => BooleanOp::Union,
                 "intersection_all" => BooleanOp::Intersection,
