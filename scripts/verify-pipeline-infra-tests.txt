@@ -1124,6 +1124,10 @@ scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc_sweep.sh
 scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_preflight.sh
 scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_pool.sh
 
+# Task 8641 (S20 L3): scripts/lib_task_status.sh owns the status-oracle consumer
+# contract; its own member, keyed here on its exact .py path too.
+tests/infra/test_lib_task_status.py    tests/infra/test_lib_task_status.sh
+
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
 # core.hooksPath re-pinning helper had no row anywhere in this map, so a
 # task-scope verify whose diff touched ONLY scripts/setup-main-gate-worktree-config.sh
