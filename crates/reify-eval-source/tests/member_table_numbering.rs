@@ -1,10 +1,14 @@
 //! The numbers a member table assigns across the tables nested in it
 //! (docs/prds/instances-on-the-core.md section 5.2), seen through
-//! `compile_entry`.
+//! `compile_entry`; the order rule E reads the names a table declares in
+//! (the name of a sub or a port before those its braces or body declare); and
+//! the order the units of a sub are numbered in (its placement before its
+//! braces' arguments).
 
 use std::path::Path;
 
-use reify_eval_source::{CollectionMember, Guard, MemberOrigin, SourceOutput};
+use reify_core::DiagnosticCode;
+use reify_eval_source::{At, CollectionMember, Guard, MemberOrigin, SourceOutput};
 
 mod common;
 #[path = "common/members.rs"]
@@ -179,4 +183,101 @@ structure def Plate : Gated { param t : Length = 2mm where on }
     );
     assert_eq!(numbered(s.guard), Some((0, true)));
     assert_eq!(numbered(member(plate, "t").guard), Some((1, true)));
+}
+
+/// The name each rule-E report of `output` is about, in report order. The
+/// message of both reports starts with the backquoted name.
+fn rule_e_names(output: &SourceOutput) -> Vec<&str> {
+    output
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.code,
+                Some(
+                    DiagnosticCode::OneNameDifferentMemberKinds
+                        | DiagnosticCode::OneNameDeclaredTwiceInOneContext
+                )
+            )
+        })
+        .map(|d| {
+            d.message
+                .strip_prefix('`')
+                .and_then(|rest| rest.split('`').next())
+                .unwrap_or_else(|| panic!("a rule-E report names its name first: {d:#?}"))
+        })
+        .collect()
+}
+
+/// Rule E reports names in the order they were first declared, and a sub's
+/// name is declared before the names its braces declare.
+#[test]
+fn rule_e_reports_a_subs_name_before_the_names_its_braces_declare() {
+    let output = accepted(
+        r#"
+structure def Part { param t : Length = 1mm }
+structure def Asm {
+    sub s : Part { let k : Length = 1mm   let k : Length = 2mm }
+    param s : Length = 1mm
+}
+"#,
+    );
+    assert_eq!(
+        rule_e_names(&output),
+        vec!["s", "s", "k"],
+        "the sub's name was declared first: {:#?}",
+        output.diagnostics
+    );
+}
+
+/// The same holds of a port's body: the port's name is declared before the
+/// names its body declares.
+#[test]
+fn rule_e_reports_a_ports_name_before_the_names_its_body_declares() {
+    let output = accepted(
+        r#"
+trait Flow {}
+structure def Box {
+    port p : in Flow { param c : Length = 1mm   param c : Length = 2mm }
+    param p : Length = 1mm
+}
+"#,
+    );
+    assert_eq!(
+        rule_e_names(&output),
+        vec!["p", "p", "c"],
+        "the port's name was declared first: {:#?}",
+        output.diagnostics
+    );
+}
+
+/// A sub's placement is lowered before its braces, so its unit is numbered
+/// before the units of the braces' arguments, though the grammar has the
+/// braces written first.
+#[test]
+fn a_subs_placement_unit_is_numbered_before_its_braces_arguments() {
+    let output = accepted(
+        r#"
+structure def Beam { param len : Length = 1mm }
+structure def Asm { let p : Length = 2mm   sub b : Beam { len = 3mm } at p }
+"#,
+    );
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "the source lowers with no error: {:#?}",
+        output.diagnostics
+    );
+    let b = member(table(&output, "Asm"), "b");
+    let Some(At::Pose(Some(at_unit))) = &b.at else {
+        panic!("`b` is placed at a pose with a unit: {b:#?}");
+    };
+    let [argument] = b.arguments.as_slice() else {
+        panic!("`b` writes one argument: {b:#?}");
+    };
+    let arg_unit = argument.unit.expect("the argument has a unit");
+    assert!(
+        *at_unit < arg_unit,
+        "the placement's unit {at_unit:?} comes before the argument's {arg_unit:?}"
+    );
 }
