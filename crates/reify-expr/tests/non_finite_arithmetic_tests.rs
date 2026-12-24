@@ -167,11 +167,7 @@ fn mul_with_a_non_finite_result_is_undef() {
 /// apart from the arms that recurse through scalar `*` and `+`.
 #[test]
 fn mul_of_a_transform_with_a_non_finite_result_is_undef() {
-    assert_undef(
-        BinOp::Mul,
-        translation(MAX, 0.0, 0.0),
-        point(MAX, 0.0, 0.0),
-    );
+    assert_undef(BinOp::Mul, translation(MAX, 0.0, 0.0), point(MAX, 0.0, 0.0));
     assert_undef(
         BinOp::Mul,
         translation(MAX, 0.0, 0.0),
@@ -186,11 +182,7 @@ fn mul_with_a_finite_result_is_unchanged() {
         Value::Real(1e301)
     );
     assert_eq!(
-        eval_binop(
-            BinOp::Mul,
-            translation(1.0, 2.0, 3.0),
-            point(4.0, 5.0, 6.0)
-        ),
+        eval_binop(BinOp::Mul, translation(1.0, 2.0, 3.0), point(4.0, 5.0, 6.0)),
         point(5.0, 7.0, 9.0)
     );
     assert_eq!(

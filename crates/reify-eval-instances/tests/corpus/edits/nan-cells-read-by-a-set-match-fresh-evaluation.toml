@@ -2,7 +2,7 @@ tests = "an arithmetic result that is not finite is undefined, so after an edit 
 rule = "contract G0 (an edited session answers as a fresh evaluation of the edited text) and O7; ruling esc-11415-1 (`+`, `-` and `*` turn a non-finite result into undefined, as `^`, `/` and the stdlib do)."
 provenance = "task 12214, from esc-11415-1 item 25: an overflow in a `let` made NaNs whose bits differed, a set keyed them apart, and the core's early cutoff, which merges every NaN in a cell's content, kept a stale set after an edit."
 needs = ["instance", "edits", "value"]
-answer_basis = "traced. `1e308 * 10.0` overflows, so `big` is undefined rather than +Inf. `a` = `big - big` and `b` = `-(big - big)` read an undefined operand and are undefined, rather than two NaNs with different sign bits. `x` reads `a`, so `s` = `set{x}` holds the one undefined element. The edit makes `x` read `b`, which is undefined too, so `big`, `x` and `s` answer as before, and as a fresh evaluation of the edited text."
+answer_basis = "traced. `1e308 * 10.0` overflows, so `big` is undefined rather than +Inf. `a` = `big - big` and `b` = `-(big - big)` read an undefined operand and are undefined, rather than two NaNs with different sign bits. `x` reads `a`, so `s` = `set{x}` holds the one undefined element, as `t` = `set{b}` does: the answer notation writes no set, so `s` is stated as the same as `t`. The edit makes `x` read `b`, which is undefined too, so `big`, `x` and `s` answer as before, and `s` is still the same as `t`, which is what a fresh evaluation of the edited text gives."
 today = "before task 12214, `big` was +Inf, `a` the processor's default NaN and `b` that NaN negated; after the edit the session kept `set{a}` while a fresh evaluation gave `set{b}`, a different set member (run)."
 
 [[edits]]
@@ -15,8 +15,16 @@ path = "Holder.big"
 value = "undefined"
 
 [[expect]]
-path = "Holder.s"
+path = "Holder.a"
 value = "undefined"
+
+[[expect]]
+path = "Holder.b"
+value = "undefined"
+
+[[expect]]
+path = "Holder.s"
+same_as = "Holder.t"
 
 [[expect]]
 path = "Holder.big"
@@ -31,4 +39,4 @@ value = "undefined"
 [[expect]]
 path = "Holder.s"
 after_edit = 1
-value = "undefined"
+same_as = "Holder.t"

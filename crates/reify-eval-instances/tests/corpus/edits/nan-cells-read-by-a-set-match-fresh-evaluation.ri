@@ -4,4 +4,5 @@ structure def Holder {
     let b = -(big - big)
     let x = a
     let s = set{x}
+    let t = set{b}
 }
