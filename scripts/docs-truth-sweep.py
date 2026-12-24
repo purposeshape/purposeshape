@@ -27,6 +27,14 @@ Flags:
                         arguments instead of filing them; no network contact
                         and no state write.
 
+Environment:
+  ESCALATION_IDENTITY   the X-Escalation-Identity header the escalate_info /
+                        promote_to_l2 session sends on every post;
+                        `interactive` when unset or empty, as in the tracked
+                        .mcp.json. promote_to_l2 refuses an identity outside
+                        the server's PROMOTE_ALLOWED, and a whitespace-only
+                        value is refused before any post (exit 1).
+
 Only a set holding a (detector, doc) identity absent from the last observed
 set is raised; every fully-checked run records what it observed.
 
@@ -70,6 +78,8 @@ from escalation_mcp import (  # noqa: E402  (after sys.path manipulation)
 from reify_audit_findings import detector_preamble, parse_findings, run_pattern  # noqa: E402
 
 AGENT_ROLE = "docs-truth-sweep"
+IDENTITY_ENV = "ESCALATION_IDENTITY"
+DEFAULT_IDENTITY = "interactive"
 LOG_PREFIX = "docs-truth-sweep:"
 SUBJECT = "audit"
 CATEGORY = "risk_identified"
@@ -353,9 +363,16 @@ def filed_record(tool_name, reply):
     return reply
 
 
-def raise_sitting(url, sitting):
-    """escalate_info then promote_to_l2 in ONE session; both filed server records."""
-    session = McpSession(url, AGENT_ROLE)
+def caller_identity(environ):
+    """The X-Escalation-Identity the sweep sends: $ESCALATION_IDENTITY when set
+    and non-empty, else `interactive` -- .mcp.json's ${ESCALATION_IDENTITY:-interactive}."""
+    return environ.get(IDENTITY_ENV) or DEFAULT_IDENTITY
+
+
+def raise_sitting(url, identity, sitting):
+    """escalate_info then promote_to_l2 in ONE session, sending `identity` on
+    every post; both filed server records."""
+    session = McpSession(url, AGENT_ROLE, identity=identity)
     session.open()
     member = filed_record(
         "escalate_info", session.call_tool("escalate_info", escalation_arguments(sitting))
@@ -406,12 +423,12 @@ def stay_silent(args, runs, observed):
     return 0
 
 
-def raise_and_record(url, sitting, state_path, observed):
+def raise_and_record(url, identity, sitting, state_path, observed):
     """Book the sitting and report it, then record the observation; a failed
     raise records nothing. The report precedes the state write, so a booked
     sitting is never lost from the log to a write failure."""
     try:
-        member, promotion = raise_sitting(url, sitting)
+        member, promotion = raise_sitting(url, identity, sitting)
     except (EscalationError, *TRANSPORT_ERRORS) as error:
         print(
             f"{LOG_PREFIX} could not book the sitting at {url}: {error}; "
@@ -441,6 +458,7 @@ def sweep(args):
     project_root = os.path.abspath(args.project_root)
     seen = load_seen(args.state_file)
     url = endpoint_url(args)
+    identity = caller_identity(os.environ)
     runs = sweep_family(args.reify_audit, project_root)
     observed = identities(all_findings(runs))
     new_count = len(new_identities(observed, seen))
@@ -450,7 +468,7 @@ def sweep(args):
     if args.dry_run:
         print(json.dumps(planned_raise(sitting), indent=2))
         return 0
-    return raise_and_record(url, sitting, args.state_file, observed)
+    return raise_and_record(url, identity, sitting, args.state_file, observed)
 
 
 def main(argv=None):
