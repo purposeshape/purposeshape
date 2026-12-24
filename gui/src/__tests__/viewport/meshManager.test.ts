@@ -3373,16 +3373,6 @@ describe('meshManager', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// T6 end-to-end acceptance: meshCount signal (step-8)
-// ---------------------------------------------------------------------------
-// Wire viewStateStore → meshManager and verify that:
-//   (a) aux child is excluded from getSceneMeshes() (meshCount === 1) when
-//       default_visible:false and the default auto:default view is active.
-//   (b) toggling setVisibility on the aux path → meshCount === 2.
-// This locks the full pipeline: defaultVisibilityFor → getAllEffective →
-// meshManager.setVisibility → getSceneMeshes() (the bridge's meshCount source).
-
 describe('removing an entity frees every facet, and a re-arrival inherits none', () => {
   const BARY: [number, number, number] = [1 / 3, 1 / 3, 1 / 3];
   const APPEARANCE: MeshAppearance = { color: [0.9, 0.1, 0.1, 1], metalness: 0.8, roughness: 0.3, finish: 1 };
@@ -3469,6 +3459,16 @@ describe('removing an entity frees every facet, and a re-arrival inherits none',
     expect(manager.getGhostMeshes().has('late')).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// T6 end-to-end acceptance: meshCount signal (step-8)
+// ---------------------------------------------------------------------------
+// Wire viewStateStore → meshManager and verify that:
+//   (a) aux child is excluded from getSceneMeshes() (meshCount === 1) when
+//       default_visible:false and the default auto:default view is active.
+//   (b) toggling setVisibility on the aux path → meshCount === 2.
+// This locks the full pipeline: defaultVisibilityFor → getAllEffective →
+// meshManager.setVisibility → getSceneMeshes() (the bridge's meshCount source).
 
 describe('T6 meshCount acceptance: aux excluded by default, revealed on toggle', () => {
   // Lazy import so the mock is in place when the module loads.
