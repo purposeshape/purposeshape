@@ -319,7 +319,13 @@ pub enum DiagnosticCode {
     /// or Jacobian entry was NaN or ±∞ where the solve stood, so it could judge
     /// nothing there.
     ConstraintUnsatisfiable,
-    /// Origin: three producers, all carrying the shared "not uniquely determined" phrase:
+    /// Origin: four producers, all carrying the shared "not uniquely determined" phrase:
+    /// - `crates/reify-constraints/src/cpsat/strict_auto.rs` (`StrictWitnesses::non_uniqueness_error`),
+    ///   emitted when an exact CP-SAT enumeration with no objective finds two solutions that
+    ///   disagree on a strict auto (P3 §3.4, interim). Severity::Error, one per CP-SAT
+    ///   component solve. Its message names both solutions' strict projections as
+    ///   `{<id> = <value>, ...}; {<id> = <value>, ...}`, claims no total count, and suggests
+    ///   adding a selecting constraint or declaring the parameters `auto(free)`.
     /// - `crates/reify-constraints/src/solver.rs::verify_uniqueness`, perturbation re-solve
     ///   (`Determinedness::NotDetermined`). Canonical message:
     ///   `"strict auto parameter resolution is not uniquely determined — consider using auto(free) for exploration"`.
