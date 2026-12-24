@@ -289,6 +289,7 @@ test_run_all_ledger_paths.sh pool
 test_run_all_markers.sh pool
 test_run_all_member_lifetime.sh pool
 test_run_all_member_tmpdir.sh pool
+test_run_all_output_lib.sh pool
 test_run_all_phase_log.sh pool
 # pool: temp fixtures with private pool locks, PSI disabled or read from a fake file; no real CPU burn, no cgroups.
 test_run_all_pool.sh pool
