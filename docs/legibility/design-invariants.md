@@ -176,11 +176,13 @@ its `solve_ranked` argmin override, and #5469 (PRD2 γ) made
 `SolverRegistry::production()` install `CpSatSolver` (Logical slot)
 and `DiscreteFirstFallback` (CrossDomain fallback), so an all-discrete
 component is enumerated by CP-SAT in both shipped binaries and its
-objective picks the configuration. The live successor on that seam: a
-STRICT `auto` over a multi-model all-discrete component resolves
-silently — CP-SAT reports `unique: false` but no diagnostic reaches
-the user (#6554; see `verdict_from_enumeration` in
-`crates/reify-constraints/src/cpsat.rs`).
+objective picks the configuration. Its successor on that seam, a STRICT
+`auto` over a multi-model all-discrete component resolving silently, was
+discharged by #6554 for components with no objective: such a solve is an
+Error (`ConstraintNonUnique`) naming two of its solutions (see
+`StrictWitnesses` in `crates/reify-constraints/src/cpsat/strict_auto.rs`).
+A strict `auto` whose objective optimum is TIED still resolves silently,
+owned by #8026.
 
 **House pattern**: the #5014 collateral-observability diagnostic (names a
 whole unresolved cluster when a merged solve is skipped); the relate
