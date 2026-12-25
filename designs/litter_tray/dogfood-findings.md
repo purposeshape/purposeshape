@@ -812,10 +812,10 @@ wall. Everything else on the route goes 5.31 s → 18.19 s, exponent 0.89
 (0.68–1.07): OCCT tessellation 1.04, mint / weld 1.01, Manifold ingest 0.81, the
 other boolean stages 0.76 together, export no CPU samples, attribute propagation
 about 0.14 s even though its `is_empty()` is the call that forces the lazy
-boolean. So the answer to the 5317 addendum's open question is none of the
-three stages it listed as such: the super-linear share is inside
-`batch_difference`'s boolean, in its polygon triangulation, and it surfaces at
-the attribute hook's first query.
+boolean. So, of the three candidates the 5317 addendum listed, the
+super-linear share is `batch_difference` itself, not the ingest or the export:
+inside its boolean, in the polygon triangulation, and it surfaces at the
+attribute hook's first query rather than inside the call.
 
 The lever the measurement names is on the input side and in reify: pre-refine
 or tile the base mesh before the Manifold boolean so that each input triangle
