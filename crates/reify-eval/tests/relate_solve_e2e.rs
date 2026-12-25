@@ -2231,3 +2231,31 @@ fn realized_operand_datums_carry_the_source_surface_attributes() {
         Some(Value::Plane { .. })
     ));
 }
+
+/// solver-unification α — an alias operand (`let shank_axis2 : Axis =
+/// shank_axis`) realizes to the same `Value::Axis` as the projection it names,
+/// but carries no attributes: only a feature-datum projection's cell is
+/// re-derived, and an alias is no projection.
+#[test]
+fn an_alias_operand_realizes_its_datum_without_attributes() {
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping alias operand attributes: OCCT not available");
+        return;
+    }
+    let projection = "    let shank_axis : Axis = shank.axis\n";
+    let source = bolt_plate_with_third("parallel(bolt.shank_axis2, plate.hole_axis)").replace(
+        projection,
+        &format!("{projection}    let shank_axis2 : Axis = shank_axis\n"),
+    );
+    assert!(source.contains("shank_axis2 : Axis"), "{source}");
+    let (_scope, realized) = realize_bolt_plate(&source);
+
+    let alias = realized.get("bolt", "shank_axis2");
+    assert!(matches!(alias, Some(Value::Axis { .. })), "{alias:?}");
+    assert_eq!(alias, realized.get("bolt", "shank_axis"));
+    assert_eq!(realized.attrs("bolt", "shank_axis2"), None);
+    assert!(
+        realized.attrs("bolt", "shank_axis").is_some(),
+        "the projection beside it keeps its attrs"
+    );
+}

@@ -34,13 +34,14 @@ use reify_constraints::relate_solve::{
 use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
-use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, DatumAttrs, GeometryHandleId, InfeasibilityCertificate,
-    JointKind, NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, DatumAttrs, InfeasibilityCertificate, JointKind,
+    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
 use crate::Engine;
+
+mod operand_attrs;
 
 /// One `at auto` Frame unknown in a relate-solve scope.
 ///
@@ -332,14 +333,13 @@ pub fn realize_operand_datums(
     // Decode this scope's operands, realize their structures in ONE filtered
     // sub-build, then resolve each operand to its realized local datum. (The
     // build-pass entry [`solve_scopes`] shares a SINGLE such build across every
-    // relate scope; this single-scope path is the same two helpers over one scope.)
+    // relate scope; this single-scope path is the same helpers over one scope.)
     let refs = scope_operand_refs(scope);
     if refs.is_empty() {
         return RealizedDatums::default();
     }
-    let values = realize_structures(&refs, module, engine);
-    let attrs = operand_attrs(&refs, module, &values, engine);
-    resolve_operands(&refs, &values, &attrs)
+    let realized = realize_operands(&refs, module, engine);
+    resolve_operands(&refs, &realized)
 }
 
 /// Decode every relation operand in `scope` into its `(sub, structure, member)`
@@ -385,119 +385,54 @@ fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut
     engine.realize_for_check(&sub_module).values
 }
 
-/// Resolve each operand `ref` to its realized LOCAL datum from a built `values` map.
+/// One realize-only sub-build of the structures a set of operands names
+/// ([`realize_operands`]): its value map, and each operand's analytic attributes
+/// re-derived from that same build, keyed `(structure, member)` like the cells.
+struct RealizedStructures {
+    values: ValueMap,
+    attrs: HashMap<(String, String), DatumAttrs>,
+}
+
+/// Realize every structure `refs` names in ONE sub-build ([`realize_structures`])
+/// and re-derive each operand's analytic attributes from it
+/// ([`operand_attrs::derive`]). The derivation reads the build's live kernel
+/// shapes and swept-kind table, so the two run in this one call: no caller can
+/// skip the derivation or put another build between them.
+fn realize_operands(
+    refs: &[OperandRef],
+    module: &CompiledModule,
+    engine: &mut Engine,
+) -> RealizedStructures {
+    let values = realize_structures(refs, module, engine);
+    let cells = refs
+        .iter()
+        .map(|r| (r.structure.as_str(), r.member.as_str()));
+    let attrs = operand_attrs::derive(cells, module, &values, engine);
+    RealizedStructures { values, attrs }
+}
+
+/// Resolve each operand `ref` to its realized LOCAL datum from a built value map.
 /// A structure's local datum cell is keyed `ValueCellId { entity: <Struct>, member:
 /// <datum> }`; the result is re-keyed by `(sub-instance, member)` for the solve. An
-/// operand whose structure datum is absent resolves to `Value::Undef`. `attrs`,
-/// keyed `(structure, member)` like the cells, is re-keyed the same way.
-fn resolve_operands(
-    refs: &[OperandRef],
-    values: &ValueMap,
-    attrs: &HashMap<(String, String), DatumAttrs>,
-) -> RealizedDatums {
+/// operand whose structure datum is absent resolves to `Value::Undef`. The
+/// attributes, keyed `(structure, member)` like the cells, are re-keyed the same way.
+fn resolve_operands(refs: &[OperandRef], realized: &RealizedStructures) -> RealizedDatums {
     let mut operands = HashMap::new();
     let mut operand_attrs = HashMap::new();
     for r in refs {
-        let datum = values
+        let datum = realized
+            .values
             .get(&ValueCellId::new(&r.structure, &r.member))
             .cloned()
             .unwrap_or(Value::Undef);
         operands.insert((r.sub.clone(), r.member.clone()), datum);
-        if let Some(a) = attrs.get(&(r.structure.clone(), r.member.clone())) {
+        if let Some(a) = realized.attrs.get(&(r.structure.clone(), r.member.clone())) {
             operand_attrs.insert((r.sub.clone(), r.member.clone()), *a);
         }
     }
     RealizedDatums {
         operands,
         attrs: operand_attrs,
-    }
-}
-
-/// The analytic attributes of each operand's datum, keyed `(structure,
-/// member)`, re-derived from the realize-only sub-build that `values` came from.
-/// Run it right after that sub-build, while its kernel shapes and swept-kind
-/// table are live.
-///
-/// An operand gets attributes only when its template cell is a feature-datum
-/// projection (`<receiver>.axis` / `.plane` / `.point` / `.dir`) over a
-/// realized geometry handle, and the receiver's re-derived bundle projects
-/// uniquely to the very datum the sub-build wrote. A selector receiver, an
-/// alias or a user-fn result gets none.
-fn operand_attrs(
-    refs: &[OperandRef],
-    module: &CompiledModule,
-    values: &ValueMap,
-    engine: &mut Engine,
-) -> HashMap<(String, String), DatumAttrs> {
-    let mut out = HashMap::new();
-    for r in refs {
-        let key = (r.structure.clone(), r.member.clone());
-        if out.contains_key(&key) {
-            continue;
-        }
-        if let Some(attrs) = realized_operand_attrs(r, module, values, engine) {
-            out.insert(key, attrs);
-        }
-    }
-    out
-}
-
-/// [`operand_attrs`] for one operand.
-fn realized_operand_attrs(
-    r: &OperandRef,
-    module: &CompiledModule,
-    values: &ValueMap,
-    engine: &mut Engine,
-) -> Option<DatumAttrs> {
-    let cell_id = ValueCellId::new(&r.structure, &r.member);
-    let template = module.templates.iter().find(|t| t.name == r.structure)?;
-    let cell = template.value_cells.iter().find(|c| c.id == cell_id)?;
-    let CompiledExprKind::MethodCall {
-        object,
-        method,
-        args,
-    } = &cell.default_expr.as_ref()?.kind
-    else {
-        return None;
-    };
-    if !args.is_empty() {
-        return None;
-    }
-    let member = FeatureDatumMember::from_name(method)?;
-    let CompiledExprKind::ValueRef(receiver) = &object.kind else {
-        return None;
-    };
-    let Value::GeometryHandle {
-        kernel_handle: Some(handle),
-        ..
-    } = values.get(receiver)?
-    else {
-        return None;
-    };
-    let bundle = engine.realized_feature_datum_bundle(*handle)?;
-    let datum = bundle.unique(member)?;
-    if crate::feature_datum::datum_to_value(datum) != *values.get(&cell_id)? {
-        return None;
-    }
-    datum.attrs()
-}
-
-impl Engine {
-    /// The feature-datum bundle of `handle` on the default kernel, with the
-    /// swept-kind history the last realization recorded for it. `None` with no
-    /// default kernel. Read right after a sub-build, while its shapes are live.
-    fn realized_feature_datum_bundle(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Option<crate::feature_datum::FeatureDatumBundle> {
-        let history = self.swept_kind_table.lookup(handle).cloned();
-        let name = self.default_kernel_name.as_deref()?;
-        let kernel = self.geometry_kernels.get_mut(name)?;
-        Some(crate::feature_datum::feature_datum_bundle(
-            handle,
-            kernel.as_mut(),
-            history.as_ref(),
-        ))
     }
 }
 
@@ -1548,10 +1483,7 @@ pub fn solve_scopes(
     let scope_refs: Vec<Vec<OperandRef>> =
         scopes.iter().map(|(_, s)| scope_operand_refs(s)).collect();
     let all_refs: Vec<OperandRef> = scope_refs.iter().flatten().cloned().collect();
-    let values = realize_structures(&all_refs, module, engine);
-    // Re-derive each operand's analytic attributes while the sub-build's kernel
-    // shapes and swept-kind table are still live.
-    let attrs = operand_attrs(&all_refs, module, &values, engine);
+    let realized_structures = realize_operands(&all_refs, module, engine);
 
     // Process each scope against the shared realized datums. Zero-auto scopes join
     // the SAME union sub-build rather than getting one of their own — which is what
@@ -1560,7 +1492,7 @@ pub fn solve_scopes(
         .iter()
         .zip(scope_refs.iter())
         .map(|((name, scope), refs)| {
-            let realized = resolve_operands(refs, &values, &attrs);
+            let realized = resolve_operands(refs, &realized_structures);
             let solution = if scope.auto_unknowns.is_empty() {
                 // Nothing to determine — render a verdict on the fixed placements.
                 verify_static_scope(scope, &realized)
