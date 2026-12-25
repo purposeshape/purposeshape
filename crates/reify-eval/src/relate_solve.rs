@@ -2190,7 +2190,7 @@ structure MechFixed {
 mod test_fixtures {
     use std::collections::HashMap;
 
-    use reify_ir::Value;
+    use reify_ir::{DatumAttrs, Value};
     use reify_test_support::{direction_val, bootstrap_parse_and_compile_with_stdlib};
 
     use super::{RealizedDatums, RelateScope, collect_relate_scope};
@@ -2237,6 +2237,26 @@ mod test_fixtures {
             operands.insert(((*sub).to_string(), (*member).to_string()), v.clone());
         }
         RealizedDatums { operands }
+    }
+
+    /// [`realized`] with each operand's analytic attributes beside its datum.
+    pub(super) fn realized_with_attrs(
+        entries: &[(&str, &str, Value, Option<DatumAttrs>)],
+    ) -> RealizedDatums {
+        let mut realized = realized(
+            &entries
+                .iter()
+                .map(|(sub, member, v, _)| (*sub, *member, v.clone()))
+                .collect::<Vec<_>>(),
+        );
+        for (sub, member, _, attrs) in entries {
+            if let Some(attrs) = attrs {
+                realized
+                    .attrs
+                    .insert(((*sub).to_string(), (*member).to_string()), *attrs);
+            }
+        }
+        realized
     }
 
     /// Collect the scope of `source`'s template `name`, panicking with the

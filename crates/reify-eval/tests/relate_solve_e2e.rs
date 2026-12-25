@@ -44,7 +44,8 @@ use reify_eval::relate_solve::{
     realize_operand_datums, solve_relate_scope, solve_relate_scope_within, trace_to_ground,
 };
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, ExportFormat, ResidualSource, SolveFailureCause, Value,
+    CompiledExpr, CompiledExprKind, DatumForm, ExportFormat, FaceSurfaceKind, ResidualSource,
+    SolveFailureCause, Value,
 };
 use reify_test_support::{bootstrap_compile_source_with_stdlib, frame_val, orientation_val, point3};
 
@@ -2185,4 +2186,46 @@ fn a_side_drilled_hole_seats_the_bolt() {
     // under-reads its rank; the reported count must be the solved placement's.
     assert_eq!(solution.free as usize, solution.free_twists.len(), "{solution:?}");
     assert_eq!(solution.spent + solution.free, 6, "{solution:?}");
+}
+
+/// solver-unification α — a cylindrical face's radius rides BESIDE the realized
+/// datum: [`RealizedDatums::attrs`] carries the analytic attributes of each
+/// operand's source surface, while [`RealizedDatums::get`] still returns the
+/// same geometry-only datum `Value`. The §1 example's bolt shank is
+/// `cylinder(3mm, 20mm)` and the plate's hole `cylinder(3.2mm, 5mm)`.
+#[test]
+fn realized_operand_datums_carry_the_source_surface_attributes() {
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping realized operand attributes: OCCT not available");
+        return;
+    }
+    let (_scope, realized) = realize_bolt_plate(&bolt_plate_source());
+    let cylinder = DatumForm::Surface(FaceSurfaceKind::Cylinder);
+
+    for (sub, member, radius) in [
+        ("bolt", "shank_axis", 0.003),
+        ("plate", "hole_axis", 0.0032),
+    ] {
+        let attrs = realized
+            .attrs(sub, member)
+            .unwrap_or_else(|| panic!("{sub}.{member} must carry attrs"));
+        assert_eq!(attrs.form, cylinder, "{sub}.{member}: {attrs:?}");
+        let r = attrs.radius.expect("a cylinder axis carries its radius");
+        assert!((r - radius).abs() < 1e-12, "{sub}.{member} radius {r}");
+        assert!(
+            matches!(realized.get(sub, member), Some(Value::Axis { .. })),
+            "{sub}.{member} still realizes to a bare Value::Axis: {:?}",
+            realized.get(sub, member)
+        );
+    }
+
+    let seat = realized
+        .attrs("bolt", "seat_plane")
+        .expect("bolt.seat_plane must carry attrs");
+    assert_eq!(seat.form, DatumForm::Surface(FaceSurfaceKind::Plane));
+    assert_eq!(seat.radius, None);
+    assert!(matches!(
+        realized.get("bolt", "seat_plane"),
+        Some(Value::Plane { .. })
+    ));
 }
