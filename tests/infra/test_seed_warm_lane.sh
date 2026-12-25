@@ -1208,12 +1208,15 @@ assert "G4: sidecar records INVOCATION=my-invocation" \
 assert "G5: STDOUT is exactly the sidecar path" \
     bash -c '[ "$1" = "'"$EXPECTED_SIDECAR"'" ]' _ "$OUT"
 
-# G6: round-trip — a subsequent seed against the recorded base passes the guards
+# G6: a seed against the recorded base passes the guards once the base carries
+# the build-config stamp they read (task 9317: --record-base's sidecar no
+# longer feeds them).
+_write_build_config_stamp "$G_BASE" "RUSTFLAGS=my-rustflags" "INVOCATION=my-invocation"
 G_LANE="$(make_isolated_lane G-lane)"
 reset_calls
 RUSTFLAGS="my-rustflags" REIFY_WARM_LANE_INVOCATION="my-invocation" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$G_BASE" "$G_LANE" --fresh-checkout
-assert "G6: round-trip: matching env passes both guards → cp invoked" \
+assert "G6: matching env passes both guards against the stamp → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # G7: round-trip mismatch — different RUSTFLAGS is still refused after record-base
@@ -1221,7 +1224,7 @@ G_LANE2="$(make_isolated_lane G-lane2)"
 reset_calls
 RUSTFLAGS="wrong-flags" REIFY_WARM_LANE_INVOCATION="my-invocation" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$G_BASE" "$G_LANE2" --fresh-checkout
-assert "G7: round-trip: mismatched RUSTFLAGS still refused after record-base" \
+assert "G7: mismatched RUSTFLAGS is refused against the stamp" \
     test "$RC" -ne 0
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1549,6 +1552,7 @@ I_SC_BASE_PARENT="$(make_isolated_lane I-sc-parent)"
 I_SC_BASE="$I_SC_BASE_PARENT/target"
 mkdir -p "$I_SC_BASE"
 printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_SC_BASE_PARENT/.warm-base-meta"
+_write_build_config_stamp "$I_SC_BASE"
 # LANE_DIR = I_SC_BASE_PARENT → LANE_TARGET = I_SC_BASE_PARENT/target = I_SC_BASE = BASE_TARGET_DIR
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \

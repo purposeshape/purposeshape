@@ -123,12 +123,13 @@
 #   (task 11508); fields, grammar and reader: scripts/seed_timing_record.py.
 #
 # Guards (seed mode, checked before any work):
-#   D4/B5: ${RUSTFLAGS:-} must match the RUSTFLAGS recorded in the sidecar beside
-#          base_target_dir ($(dirname base_target_dir)/.warm-base-meta). Missing
-#          sidecar → defaults recorded value to "" (§9.2).
-#   S1:    ${REIFY_WARM_LANE_INVOCATION:-} must match the recorded invocation
-#          fingerprint.  Mismatch → actionable stderr, non-zero exit, nothing on
-#          stdout, no cp invoked.
+#   D4/B5: ${RUSTFLAGS:-} must match the RUSTFLAGS= line of the gen's build-config
+#          stamp <base_target_dir>.buildconfig, which refresh-warm-base.sh writes
+#          beside every gen it promotes, before its swap (§9.2).
+#   S1:    ${REIFY_WARM_LANE_INVOCATION:-} must match that stamp's INVOCATION=
+#          fingerprint.  Mismatch → actionable stderr naming both values, FAILED,
+#          nothing on stdout, no cp invoked.  An absent stamp, or a stamp without
+#          one of the two keys, → FAILED the same way ("no build-config stamp").
 #
 # Clone (S2):
 #   cp -a --reflink=always <base_target_dir> <lane_dir>/target
@@ -411,8 +412,11 @@ Stdout:  resolved <lane_dir>/target (seed mode) or sidecar path (record-base mod
 Stderr:  all diagnostics.
 
 Guards (seed mode, fail-closed before any work):
-  B5/D4: ${RUSTFLAGS:-} must equal recorded RUSTFLAGS (default "").
-  S1:    ${REIFY_WARM_LANE_INVOCATION:-} must equal recorded invocation (default "").
+  B5/D4: ${RUSTFLAGS:-} must equal the RUSTFLAGS= of the gen's build-config stamp
+         <base_target_dir>.buildconfig, written by refresh-warm-base.sh before
+         its swap.
+  S1:    ${REIFY_WARM_LANE_INVOCATION:-} must equal that stamp's INVOCATION=.
+         An absent stamp (or key) is FAILED: no build-config stamp.
   S2:    clone uses cp --reflink=always; non-reflink FS is a hard error.
          --fresh-checkout: non-empty <lane_dir>/target is replaced (mv+cp+rm).
          Trash sidecar: dirname(lane_dir)/.reseed-trash/basename(lane_dir).PID
@@ -612,6 +616,16 @@ _sidecar_read() {
     val="$(grep -m1 "^${key}=" "$sidecar" 2>/dev/null || true)"
     # Strip the KEY= prefix
     echo "${val#${key}=}"
+}
+
+# _build_config_value <stamp> <KEY>: print the rest of the first `KEY=` line of
+# the build-config stamp refresh-warm-base.sh writes beside every gen it
+# promotes (<gen>.buildconfig, its header item 4b); return 1 when there is no
+# such line. No '' default and no absence handling: the caller decides.
+_build_config_value() {
+    local line
+    line="$(grep -m1 -- "^$2=" "$1" 2>/dev/null)" || return 1
+    printf '%s\n' "${line#"$2"=}"
 }
 
 # Read the authoritative per-gen landed-commit stamp written by refresh-warm-base.sh.
@@ -1243,13 +1257,12 @@ info "seed-warm-lane.sh: base=$BASE_TARGET_DIR  lane=$LANE_DIR"
 # sent down a reflink/filesystem dead-end (the actual cp error would be
 # "cannot stat <base>/target: No such file or directory").
 #
-# MUST run before the sidecar read / RUSTFLAGS / invocation guards below: on a
-# full teardown (base parent dir — and its sidecar — gone entirely, not just the
-# target dir), _sidecar_read would see a missing sidecar and default both
-# recorded values to "". Under a typical non-empty env RUSTFLAGS, that would
-# make the RUSTFLAGS guard fire first with a misleading "RUSTFLAGS mismatch"
-# message instead of the true "base is missing" cause — exactly the wrong signal
-# for DF's BASE_ABSENT discriminant this guard exists to serve.
+# MUST run before the build-config stamp read / RUSTFLAGS / invocation guards
+# below: on a full teardown (the gen dir — and its sibling stamp — gone
+# entirely), the stamp read would find no stamp and refuse with a misleading
+# "no build-config stamp" (FAILED) instead of the true "base is missing" cause
+# (BASE_ABSENT) — exactly the wrong signal for DF's BASE_ABSENT discriminant this
+# guard exists to serve.
 if [ ! -d "$BASE_TARGET_DIR" ]; then
     err "Warm base target dir absent/unresolvable: $BASE_TARGET_DIR"
     err "The warm base is missing — run scripts/refresh-warm-base.sh (or scripts/seed-warm-base-initial.sh for first standup) to (re)establish it."
@@ -1257,26 +1270,44 @@ if [ ! -d "$BASE_TARGET_DIR" ]; then
     exit "$RC_BASE_ABSENT"
 fi
 
-# ── read sidecar ──────────────────────────────────────────────────────────────
-SIDECAR="$(_sidecar_path "$BASE_TARGET_DIR")"
-RECORDED_RUSTFLAGS="$(_sidecar_read "$SIDECAR" "RUSTFLAGS")"
-RECORDED_INVOCATION="$(_sidecar_read "$SIDECAR" "INVOCATION")"
+# ── read the gen's build-config stamp (fail-closed, before any work) ─────────
+# The one stamp refresh-warm-base.sh writes for every gen it promotes, before
+# its swap: <gen>.buildconfig, a RUSTFLAGS= and an INVOCATION= line. Per the D8
+# resolve convention BASE_TARGET_DIR is the concrete gen, so this is the same
+# derivation as _read_basecommit_stamp and reads THIS gen's own build config.
+BUILD_CONFIG_STAMP="${BASE_TARGET_DIR}.buildconfig"
+if [ ! -f "$BUILD_CONFIG_STAMP" ]; then
+    err "no build-config stamp: $BUILD_CONFIG_STAMP is absent, so the base's RUSTFLAGS and invocation fingerprint are unknown."
+    err "scripts/refresh-warm-base.sh writes it beside every gen it promotes; re-promote the base with it."
+    err "A caller that passes the <base> symlink instead of its concrete <base>.gen.<N> breaks the D8 resolve convention: the stamp sits beside the gen, not the link."
+    exit "$RC_FAILED"
+fi
+if ! RECORDED_RUSTFLAGS="$(_build_config_value "$BUILD_CONFIG_STAMP" RUSTFLAGS)"; then
+    err "Build-config stamp has no RUSTFLAGS= line: $BUILD_CONFIG_STAMP"
+    err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
+    exit "$RC_FAILED"
+fi
+if ! RECORDED_INVOCATION="$(_build_config_value "$BUILD_CONFIG_STAMP" INVOCATION)"; then
+    err "Build-config stamp has no INVOCATION= line: $BUILD_CONFIG_STAMP"
+    err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
+    exit "$RC_FAILED"
+fi
 
 # ── B5/D4: RUSTFLAGS guard (fail-closed, before any work) ────────────────────
 ENV_RUSTFLAGS="${RUSTFLAGS:-}"
 if [ "$ENV_RUSTFLAGS" != "$RECORDED_RUSTFLAGS" ]; then
-    err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but base recorded RUSTFLAGS=${RECORDED_RUSTFLAGS@Q}"
+    err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but the base gen's build-config stamp records RUSTFLAGS=${RECORDED_RUSTFLAGS@Q} ($BUILD_CONFIG_STAMP)"
     err "The base artifact was built with different RUSTFLAGS — seeding would produce a cold rebuild."
-    err "Re-build the warm base with matching RUSTFLAGS, or update the base sidecar via --record-base."
+    err "Re-promote the base with scripts/refresh-warm-base.sh under the RUSTFLAGS the lanes use, or seed under the recorded one."
     exit "$RC_FAILED"
 fi
 
 # ── S1: invocation fingerprint guard (fail-closed, before any work) ──────────
 ENV_INVOCATION="${REIFY_WARM_LANE_INVOCATION:-}"
 if [ "$ENV_INVOCATION" != "$RECORDED_INVOCATION" ]; then
-    err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but base recorded INVOCATION=${RECORDED_INVOCATION@Q}"
+    err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but the base gen's build-config stamp records INVOCATION=${RECORDED_INVOCATION@Q} ($BUILD_CONFIG_STAMP)"
     err "The base artifact was built with a different invocation fingerprint — seeding would produce a cold rebuild."
-    err "Re-build the warm base with matching REIFY_WARM_LANE_INVOCATION, or update via --record-base."
+    err "Re-promote the base with scripts/refresh-warm-base.sh under the fingerprint the lanes use, or seed under the recorded one."
     exit "$RC_FAILED"
 fi
 
@@ -1657,6 +1688,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
             info "delta-touch base from authoritative .basecommit: $EFFECTIVE_BASE_COMMIT"
         else
             [ -f "${BASE_TARGET_DIR}.basecommit" ] && _BASE_COMMIT_TIER2_STATUS="present but empty"
+            SIDECAR="$(_sidecar_path "$BASE_TARGET_DIR")"
             EFFECTIVE_BASE_COMMIT="$(_sidecar_read "$SIDECAR" "BASE_COMMIT")"
             if [ -n "$EFFECTIVE_BASE_COMMIT" ]; then
                 # Tier 3: legacy fallback.  Stamp absent means either a pre-fix base
