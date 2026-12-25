@@ -27,6 +27,9 @@
 #   W — scripts/lib_lane_entry.sh at its own seam (task 8641): each helper's
 #       answers called directly, and the lib's purity contract (sourcing and
 #       calling change no shell option, variable or function).
+#   X — scripts/warm_lane_records.py at its own seam (task 8647): the
+#       lane-state and plan readers' fields by position, one per line, and
+#       their 0/3/4/2 exit table.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -3686,5 +3689,237 @@ assert "W15: sourcing adds exactly the two helpers" \
 assert "W15: ...removes no function, and the calls define none" \
     bash -c '[ -z "$1$2" ]' _ "$(_w_added lib sourced before fns)" \
     "$(_w_added lib sourced called fns)"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block X — scripts/warm_lane_records.py at its own seam (task 8647)
+#
+# The audit reads dark-factory's two records -- <state_dir>/<lane>.json and a
+# lane's .task/plan.json -- through this one stdlib reader. Its contract is BY
+# FIELD POSITION, one field per line (lane-state: 1 state, 2 task_id; plan:
+# 1 task_id, 2 anchor_id, 3 anchor_commit), with an empty field written as an
+# empty line, and its exit table is 0 parsed / 3 unparseable / 4 unreadable /
+# 2 usage. Block Y covers the audit consuming it; X calls it directly. PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D12 puts the
+# coverage here, beside Block W.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block X: warm_lane_records.py at its own seam ---"
+
+READER="$REPO_ROOT/scripts/warm_lane_records.py"
+X_DIR="$(mktemp -d /tmp/test-warm-lane-audit-x-XXXXXX)"
+_TMPDIRS+=("$X_DIR")
+X_STDOUT="$X_DIR/stdout"
+X_RC=0
+
+# run_records KIND FILE — runs the reader, stdout to X_STDOUT (a FILE, so a
+# trailing empty field survives, where `$(...)` would strip it), stderr to
+# ERR_FILE, and the exit code in X_RC.
+run_records() {
+    local rc=0
+    > "$ERR_FILE"
+    python3 -I "$READER" "$@" > "$X_STDOUT" 2>"$ERR_FILE" || rc=$?
+    X_RC=$rc
+}
+
+# _x_seen — what the last run_records produced, for a failing assert's dump.
+_x_seen() {
+    printf 'rc=%s\nstdout bytes:\n' "$X_RC"
+    od -An -c "$X_STDOUT"
+    printf 'stderr=[%s]\n' "$(cat "$ERR_FILE")"
+}
+
+# _x_fields RC FIELD... — the last run exited RC and its stdout is EXACTLY one
+# line per FIELD, in order; an empty FIELD is asserted as an empty line.
+_x_fields() {
+    local want_rc="$1"
+    shift
+    printf '%s\n' "$@" > "$X_DIR/expected"
+    if [ "$X_RC" -eq "$want_rc" ] && cmp -s "$X_DIR/expected" "$X_STDOUT"; then
+        return 0
+    fi
+    printf 'want rc=%s, bytes:\n' "$want_rc"
+    od -An -c "$X_DIR/expected"
+    _x_seen
+    return 1
+}
+
+# _x_refused RC — the last run exited RC and wrote nothing on stdout.
+_x_refused() {
+    if [ "$X_RC" -eq "$1" ] && [ ! -s "$X_STDOUT" ]; then
+        return 0
+    fi
+    printf 'want rc=%s and empty stdout\n' "$1"
+    _x_seen
+    return 1
+}
+
+X_MOUNT="$X_DIR/mount"
+X_STATE="$X_MOUNT/.lane-state"
+
+# -- X(a): lane-state -----------------------------------------------------------
+make_lane_state "$X_MOUNT" _lane-x1 assigned 7001
+run_records lane-state "$X_STATE/_lane-x1.json"
+assert "X1: a producer-shaped record gives [state, task_id] one per line" \
+    _x_fields 0 assigned 7001
+
+make_lane_state "$X_MOUNT" _lane-x2 released
+run_records lane-state "$X_STATE/_lane-x2.json"
+assert "X2: a null task_id is an empty second line (bytes 'released\\n\\n')" \
+    _x_fields 0 released ""
+
+make_lane_state_raw "$X_MOUNT" _lane-x3 '{"task_id":"7001","state":"assigned"}'
+run_records lane-state "$X_STATE/_lane-x3.json"
+assert "X3: a compact record with task_id before state gives the same fields" \
+    _x_fields 0 assigned 7001
+
+# X4: each shape exits 3 (unparseable) and writes nothing.
+X4_CASES=(
+    'notjson|not json{'
+    'array|[]'
+    'state-null|{"state": null, "task_id": "7001"}'
+    'state-absent|{"task_id": "7001"}'
+    'state-number|{"state": 7, "task_id": "7001"}'
+    'task-number|{"state": "assigned", "task_id": 7001}'
+)
+for x_case in "${X4_CASES[@]}"; do
+    make_lane_state_raw "$X_MOUNT" "_lane-x4-${x_case%%|*}" "${x_case#*|}"
+    run_records lane-state "$X_STATE/_lane-x4-${x_case%%|*}.json"
+    assert "X4: lane-state '${x_case%%|*}' exits 3 with empty stdout" _x_refused 3
+done
+
+# X5: a control character inside an emitted field would break the one-field-
+# per-line contract, so it is refused rather than written.
+make_lane_state_raw "$X_MOUNT" _lane-x5-tab '{"state": "assi\tgned", "task_id": "7001"}'
+run_records lane-state "$X_STATE/_lane-x5-tab.json"
+assert "X5: a state holding a JSON \\t escape exits 3 with empty stdout" _x_refused 3
+make_lane_state_raw "$X_MOUNT" _lane-x5-lf '{"state": "assigned", "task_id": "70\n01"}'
+run_records lane-state "$X_STATE/_lane-x5-lf.json"
+assert "X5: a task_id holding a JSON \\n escape exits 3 with empty stdout" _x_refused 3
+
+# X6: a record that cannot be read at all exits 4.
+run_records lane-state "$X_STATE/_lane-x6-missing.json"
+assert "X6: a missing lane-state file exits 4 with empty stdout" _x_refused 4
+mkdir -p "$X_STATE/_lane-x6-dir.json"
+run_records lane-state "$X_STATE/_lane-x6-dir.json"
+assert "X6: a directory passed as the file exits 4 with empty stdout" _x_refused 4
+if [ "$(id -u)" -ne 0 ]; then
+    make_lane_state "$X_MOUNT" _lane-x6-mode000 assigned 7001
+    chmod 000 "$X_STATE/_lane-x6-mode000.json"
+    run_records lane-state "$X_STATE/_lane-x6-mode000.json"
+    chmod 644 "$X_STATE/_lane-x6-mode000.json"
+    assert "X6: a mode-000 file exits 4 with empty stdout" _x_refused 4
+else
+    echo "  SKIP: X6 mode-000 (running as root — mode 000 does not make a file unreadable)"
+fi
+
+# -- X(b): plan -----------------------------------------------------------------
+# Literal hex shas: the reader resolves nothing in git, so no repo is needed.
+X_A=0a1b2c3d4e
+X_B=1b2c3d4e5f
+X_C=2c3d4e5f60
+X_P=3d4e5f6071
+X_S=4e5f607182
+
+make_plan "$X_MOUNT/p7" 9001 \
+    "prereq:pre-1:done:$X_A" "step:step-1:done:$X_B" "step:step-2:pending:"
+run_records plan "$X_MOUNT/p7/.task/plan.json"
+assert "X7: the anchor is the last done entry with a commit: [task_id, id, commit]" \
+    _x_fields 0 9001 step-1 "$X_B"
+
+make_plan_raw "$X_MOUNT/p8" "$(printf '{
+  "task_id": "9001",
+  "prerequisites": [
+    {"id": "pre-1", "status": "done", "commit": "%s"}
+  ],
+  "steps": [
+    {"id": "step-1", "commit": "%s", "status": "done"},
+    {"id": "step-2", "status": "pending", "commit": null}
+  ]
+}' "$X_A" "$X_B")"
+run_records plan "$X_MOUNT/p8/.task/plan.json"
+assert "X8: a done step writing \"commit\" BEFORE \"status\" still anchors (X7's fields)" \
+    _x_fields 0 9001 step-1 "$X_B"
+
+make_plan_raw "$X_MOUNT/p9" "$(printf '{
+  "task_id": "9001",
+  "steps": [
+    {"id": "step-1", "status": "done", "commit": "%s"}
+  ],
+  "prerequisites": [
+    {"id": "pre-1", "status": "done", "commit": "%s"}
+  ]
+}' "$X_S" "$X_P")"
+run_records plan "$X_MOUNT/p9/.task/plan.json"
+assert "X9: steps written before prerequisites still anchor on the step (by key, not document order)" \
+    _x_fields 0 9001 step-1 "$X_S"
+
+make_plan_raw "$X_MOUNT/p10" "$(printf '{
+  "title": "no task_id key",
+  "steps": [
+    {"id": "step-1", "status": "done", "commit": "%s"}
+  ]
+}' "$X_C")"
+run_records plan "$X_MOUNT/p10/.task/plan.json"
+assert "X10: no task_id leaves an empty FIRST line, never a shifted field (bytes '\\nstep-1\\n<C>\\n')" \
+    _x_fields 0 "" step-1 "$X_C"
+
+make_plan "$X_MOUNT/p11" 9008 \
+    "prereq:pre-1:pending:" "step:step-1:pending:" "step:step-2:pending:"
+run_records plan "$X_MOUNT/p11/.task/plan.json"
+assert "X11: an all-pending plan gives exactly '9008\\n\\n\\n'" \
+    _x_fields 0 9008 "" ""
+
+make_plan_raw "$X_MOUNT/p12" "$(printf '{
+  "task_id": "9001",
+  "steps": [
+    {"id": "step-1", "status": "done", "commit": "%s"},
+    {"id": "step-2", "status": "done", "commit": null},
+    {"id": "step-3", "status": "done", "commit": ""}
+  ]
+}' "$X_B")"
+run_records plan "$X_MOUNT/p12/.task/plan.json"
+assert "X12: done entries with a null or empty commit are neither an anchor nor an error" \
+    _x_fields 0 9001 step-1 "$X_B"
+
+# X13: each shape exits 3 (unparseable) and writes nothing. The truncated
+# record is R5's, byte for byte.
+X13_CASES=(
+    'commit-number|{"task_id": "9001", "steps": [{"id": "step-1", "status": "done", "commit": 123}]}'
+    'task-number|{"task_id": 9001, "steps": []}'
+    'status-number|{"task_id": "9001", "steps": [{"id": "step-1", "status": 1, "commit": null}]}'
+    'steps-object|{"task_id": "9001", "steps": {"id": "step-1"}}'
+    'entry-string|{"task_id": "9001", "steps": ["step-1"]}'
+    'array|[{"task_id": "9001"}]'
+    'truncated|{
+  "task_id": "9005",
+  "steps": [
+    {
+      "id": "step-1",
+      "status": "done",
+      "com'
+)
+for x_case in "${X13_CASES[@]}"; do
+    make_plan_raw "$X_MOUNT/p13-${x_case%%|*}" "${x_case#*|}"
+    run_records plan "$X_MOUNT/p13-${x_case%%|*}/.task/plan.json"
+    assert "X13: plan '${x_case%%|*}' exits 3 with empty stdout" _x_refused 3
+done
+
+make_plan_raw "$X_MOUNT/p14-commit" \
+    '{"task_id": "9001", "steps": [{"id": "step-1", "status": "done", "commit": "0a1b\n2c3d"}]}'
+run_records plan "$X_MOUNT/p14-commit/.task/plan.json"
+assert "X14: an anchor commit holding a JSON \\n escape exits 3 with empty stdout" _x_refused 3
+make_plan_raw "$X_MOUNT/p14-id" \
+    '{"task_id": "9001", "steps": [{"id": "step\t1", "status": "done", "commit": "'"$X_B"'"}]}'
+assert "X14: fixture control — the anchor id carries a literal backslash-t escape" \
+    grep -qF 'step\t1' "$X_MOUNT/p14-id/.task/plan.json"
+run_records plan "$X_MOUNT/p14-id/.task/plan.json"
+assert "X14: an anchor id holding a JSON \\t escape exits 3 with empty stdout" _x_refused 3
+
+run_records plan "$X_MOUNT/p15-missing/.task/plan.json"
+assert "X15: a missing plan file exits 4 with empty stdout" _x_refused 4
+
+run_records nonsense "$X_MOUNT/p7/.task/plan.json"
+assert "X16: an unknown kind exits 2 (outside the audit's 0/3/4 contract) with empty stdout" \
+    _x_refused 2
 
 test_summary
