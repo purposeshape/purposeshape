@@ -97,6 +97,10 @@ name = "harness_langcore"
 path = "tests/harness_langcore/main.rs"
 
 [[test]]
+name = "harness_langcore_specialization_scope"
+path = "tests/harness_langcore_specialization_scope/main.rs"
+
+[[test]]
 name = "harness_langcore_type_args"
 path = "tests/harness_langcore_type_args/main.rs"
 
