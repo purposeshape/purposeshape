@@ -2198,16 +2198,16 @@ assert "J8: LIFECYCLE_ONLY without REIFY_GOVTEST_TEST_MODE is refused loudly and
 # tests/infra/test_target_per_lane_independence.sh:74,293.
 #
 # K2 (NEGATIVE) — the map never routes the lib to a target classified
-# host-exclusive in run-all-classification.manifest (bucket looked up via
+# host-exclusive by its `# run-all-bucket:` pragma (bucket looked up via
 # run-all-classification-lib.sh's classification_bucket accessor, the single
-# parse implementation for that file, rather than re-parsing it here).
+# parse implementation of the pragma, rather than re-parsing it here).
 #
 # Scoped to THIS artifact's own rows only — NOT a repo-wide "no map row
 # targets host-exclusive" invariant. That broader claim is false today
 # independent of this task: map lines 39/40/45/50 already route
 # provision-warm-lane-fs.sh / seed-warm-lane.sh / refresh-warm-base.sh /
-# warm-lane-preflight.sh to test_warm_lane_pool.sh, host-exclusive at
-# manifest:71, so asserting the broad form would be a doomed RED no
+# warm-lane-preflight.sh to test_warm_lane_pool.sh, host-exclusive by its
+# own pragma, so asserting the broad form would be a doomed RED no
 # implementer could turn green. That precedent is cheap by construction
 # (two-layer arm-with-a-knob: the always-run half is hermetic, the real
 # end-to-end half is substrate-gated and skips gracefully absent
@@ -2262,22 +2262,24 @@ _map_selects_this_test() {
 }
 
 # _map_never_targets_bucket <artifact-path> <bucket> — success if NONE of
-# <artifact-path>'s mapped targets are classified <bucket> in
-# run-all-classification.manifest.
+# <artifact-path>'s mapped targets carry a `# run-all-bucket: <bucket>`
+# pragma in tests/infra.
 #
-# Self-anchored: classification_bucket() returns rc 0 with EMPTY output both
-# when the manifest is absent/renamed (`[ -f "$_manifest" ] || return 0` in
-# run-all-classification-lib.sh) and when <bucket> is a typo'd token that
-# matches no manifest row — either way `_members` would be empty and the
-# scan loop below could never match, making the assertion pass vacuously
-# instead of catching the regression it exists to catch. Fail loudly instead
-# of silently in both cases: an empty bucket lookup means this check's own
-# input has disappeared, not that the artifact is clean.
+# Self-anchored: a non-zero classification_bucket (an unknown bucket token,
+# or an unclassified member making the partition incomplete) fails the check,
+# and so does an empty member set: either way the scan loop below could never
+# match, making the assertion pass vacuously instead of catching the
+# regression it exists to catch. An empty or failed bucket lookup means this
+# check's own input has disappeared, not that the artifact is clean.
 _map_never_targets_bucket() {
-    local _want="$1" _bucket="$2" _t _base _members
-    _members="$(classification_bucket "$_bucket")"
+    local _want="$1" _bucket="$2" _t _base _members _rc=0
+    _members="$(classification_bucket "$_bucket" "$SCRIPT_DIR")" || _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+        echo "classification_bucket $_bucket $SCRIPT_DIR exited $_rc; cannot assert a negative against an incomplete partition"
+        return 1
+    fi
     if [ -z "$_members" ]; then
-        echo "bucket '$_bucket' resolved to no members — manifest missing/renamed or bucket token typo'd; cannot assert a negative against an empty set"
+        echo "bucket '$_bucket' resolved to no members; cannot assert a negative against an empty set"
         return 1
     fi
     while IFS= read -r _t; do

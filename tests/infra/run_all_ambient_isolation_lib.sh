@@ -47,7 +47,7 @@
 #     directly. Both spawns start from the SAME minimal `env -i` baseline, so
 #     the answer is identical standalone and inside the merge gate's ambient
 #     env, and bash-maintained SHLVL/PWD/_ cancel with no exclusion list. The
-#     member is classified `pool` by a fixture manifest and the pool lock is
+#     member is stamped `pool` by its own bucket pragma and the pool lock is
 #     private, so the nested run takes the real concurrent-pool spawn path
 #     without contending with the outer pool the caller holds a slot in.
 #
@@ -103,6 +103,13 @@ if ! declare -F plan_match >/dev/null 2>&1; then
     }
     source "$_RUN_ALL_AMBIENT_ISOLATION_LIB_DIR/plan_capture_lib.sh"
 fi
+
+# classification_stamp_bucket — stamps the probe member's bucket pragma.
+[ -f "$_RUN_ALL_AMBIENT_ISOLATION_LIB_DIR/run-all-classification-lib.sh" ] || {
+    echo "ERROR: run-all-classification-lib.sh not found at $_RUN_ALL_AMBIENT_ISOLATION_LIB_DIR/run-all-classification-lib.sh" >&2
+    return 1 2>/dev/null || exit 1
+}
+source "$_RUN_ALL_AMBIENT_ISOLATION_LIB_DIR/run-all-classification-lib.sh"
 
 # ambient_isolation_check_one <target> <key> <val> <manifest_keys>
 ambient_isolation_check_one() {
@@ -184,7 +191,6 @@ _ambient_probe_baseline() {
         PATH="${PATH:-/usr/bin:/bin}"
         HOME="${HOME:-}"
         TMPDIR="${TMPDIR:-/tmp}"
-        RUN_ALL_CLASSIFICATION_MANIFEST="$1/classification.manifest"
         REIFY_RUN_ALL_POOL_LOCK="$1/pool.lock"
         REIFY_RUN_ALL_POOL_CONCURRENCY=1
         REIFY_RUN_ALL_POOL_PSI_DISABLE=1
@@ -208,7 +214,7 @@ _ambient_probe_via_runner() {
 #!/usr/bin/env bash
 env -0 > "$(dirname "${BASH_SOURCE[0]}")/../member.env"
 SH
-    echo "test_ambient_env_probe.sh pool" > "$_scratch/classification.manifest"
+    classification_stamp_bucket pool "$_scratch/infra/test_ambient_env_probe.sh" || return 1
 
     local -a _baseline=()
     _ambient_probe_baseline "$_scratch" _baseline

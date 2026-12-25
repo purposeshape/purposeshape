@@ -51,8 +51,6 @@ echo "--- Test 24: pool slot_acquire wait emits a live clock-stop reason marker 
 TMPDIR_T24="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T24")
 
-MANIFEST_T24="$TMPDIR_T24/classification.manifest"
-printf 'test_pool_1.sh pool\n' > "$MANIFEST_T24"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T24/test_pool_1.sh"
 chmod +x "$TMPDIR_T24/test_pool_1.sh"
 
@@ -81,8 +79,8 @@ holder_wait_until_held "${LOCK_T24}.slot-1" || true
 T24_STDOUT="$TMPDIR_T24/stdout.txt"
 T24_STDERR="$TMPDIR_T24/stderr.txt"
 t24_rc=0
+classification_stamp_bucket pool "$TMPDIR_T24/test_pool_1.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T24" \
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T24" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=1 \
     REIFY_RUN_ALL_POOL_WAIT=2 \
@@ -176,11 +174,6 @@ _TMPDIRS+=("$TMPDIR_T25")
 T25_HANG_DIR="$TMPDIR_T25/hang"
 mkdir -p "$T25_HANG_DIR"
 
-MANIFEST_T25="$TMPDIR_T25/classification.manifest"
-cat > "$MANIFEST_T25" <<'EOF'
-test_pool_boom.sh pool
-test_pool_hang.sh pool
-EOF
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T25/test_pool_boom.sh"
 chmod +x "$TMPDIR_T25/test_pool_boom.sh"
 _t25_write_hold_member "$TMPDIR_T25/test_pool_hang.sh" "$T25_HANG_DIR"
@@ -196,8 +189,9 @@ t25_rc=0
 # reacts as soon as the record lands rather than always waiting the full
 # window. A background SIGKILL fallback mirrors `timeout`'s -k grace
 # period, in case the TERM trap somehow doesn't reap it.
+classification_stamp_bucket pool "$TMPDIR_T25/test_pool_boom.sh"
+classification_stamp_bucket pool "$TMPDIR_T25/test_pool_hang.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T25" \
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T25" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=1 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -303,14 +297,12 @@ fi
 TMPDIR_T25B="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T25B")
 
-MANIFEST_T25B="$TMPDIR_T25B/classification.manifest"
-printf 'test_pool_1.sh pool\n' > "$MANIFEST_T25B"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T25B/test_pool_1.sh"
 chmod +x "$TMPDIR_T25B/test_pool_1.sh"
 
 t25b_rc=0
+classification_stamp_bucket pool "$TMPDIR_T25B/test_pool_1.sh"
 t25b_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T25B" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T25B/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_VERIFY_EVENT_LOG="$TMPDIR_T25B/events.jsonl" \
@@ -376,11 +368,6 @@ mkdir -p "$T25S_HANG_DIR"
 # nothing behind in it when the deferred TERM trap ends the run.
 mkdir "$TMPDIR_T25S/tmp"
 
-MANIFEST_T25S="$TMPDIR_T25S/classification.manifest"
-cat > "$MANIFEST_T25S" <<'EOF'
-test_pool_boom.sh pool
-test_serial_hang.sh intra-run-serial
-EOF
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T25S/test_pool_boom.sh"
 chmod +x "$TMPDIR_T25S/test_pool_boom.sh"
 _t25_write_hold_member "$TMPDIR_T25S/test_serial_hang.sh" "$T25S_HANG_DIR"
@@ -390,9 +377,10 @@ T25S_ERR="$TMPDIR_T25S/stderr.txt"
 T25S_CHANNEL="$TMPDIR_T25S/events.jsonl"
 t25s_rc=0
 
+classification_stamp_bucket pool "$TMPDIR_T25S/test_pool_boom.sh"
+classification_stamp_bucket intra-run-serial "$TMPDIR_T25S/test_serial_hang.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY \
     -u REIFY_RUN_ALL_CONTENT_SKIP -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T25S" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T25S/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_VERIFY_EVENT_LOG="$T25S_CHANNEL" \
@@ -503,18 +491,16 @@ T25L_HANG_DIR="$TMPDIR_T25L/hang"
 mkdir -p "$T25L_HANG_DIR"
 mkdir "$TMPDIR_T25L/tmp"
 
-MANIFEST_T25L="$TMPDIR_T25L/classification.manifest"
-printf 'test_legacy_hang.sh pool\n' > "$MANIFEST_T25L"
 _t25_write_hold_member "$TMPDIR_T25L/test_legacy_hang.sh" "$T25L_HANG_DIR"
 
 T25L_OUT="$TMPDIR_T25L/stdout.txt"
 T25L_ERR="$TMPDIR_T25L/stderr.txt"
 t25l_rc=0
 
+classification_stamp_bucket pool "$TMPDIR_T25L/test_legacy_hang.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY \
     -u REIFY_RUN_ALL_CONTENT_SKIP -u REIFY_RUN_ALL_SKIP_STATE \
     REIFY_RUN_ALL_POOL_DISABLE=1 \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T25L" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T25L/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_VERIFY_EVENT_LOG="$TMPDIR_T25L/events.jsonl" \
@@ -607,8 +593,6 @@ _t25_wait_for_text() {
 TMPDIR_T25Q="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T25Q")
 
-MANIFEST_T25Q="$TMPDIR_T25Q/classification.manifest"
-printf 'test_queued.sh pool\n' > "$MANIFEST_T25Q"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T25Q/test_queued.sh"
 chmod +x "$TMPDIR_T25Q/test_queued.sh"
 
@@ -620,9 +604,9 @@ t25q_rc=0
 t25q_holder_pid="$(holder_spawn_gated "${LOCK_T25Q}.slot-1" "$TMPDIR_T25Q/holder.ready" "$TMPDIR_T25Q/holder.release")"
 if holder_wait_until_held "${LOCK_T25Q}.slot-1"; then t25q_slot_held=1; else t25q_slot_held=0; fi
 
+classification_stamp_bucket pool "$TMPDIR_T25Q/test_queued.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY \
     -u REIFY_RUN_ALL_CONTENT_SKIP -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T25Q" \
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T25Q" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=1 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -693,8 +677,6 @@ TMPDIR_T26A="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T26A")
 touch "$TMPDIR_T26A/run_all.sh"
 
-MANIFEST_T26A="$TMPDIR_T26A/classification.manifest"
-printf 'test_nuke_pool.sh pool\n' > "$MANIFEST_T26A"
 cat > "$TMPDIR_T26A/test_nuke_pool.sh" <<'MOCKBODY'
 #!/usr/bin/env bash
 rm -rf "$NUKE_DIR"
@@ -703,7 +685,8 @@ MOCKBODY
 chmod +x "$TMPDIR_T26A/test_nuke_pool.sh"
 
 t26a_rc=0
-t26a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T26A" \
+classification_stamp_bucket pool "$TMPDIR_T26A/test_nuke_pool.sh"
+t26a_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T26A/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     NUKE_DIR="$TMPDIR_T26A" \
@@ -737,9 +720,11 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T26B/test_b_second.sh"
 chmod +x "$TMPDIR_T26B/test_b_second.sh"
 
 t26b_rc=0
+classification_stamp_bucket host-exclusive "$TMPDIR_T26B/test_a_nuke.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T26B/test_b_second.sh"
 t26b_out="$(REIFY_RUN_ALL_POOL_DISABLE=1 \
     NUKE_DIR="$TMPDIR_T26B" \
-    bash "$RUN_ALL" "$TMPDIR_T26B" 2>&1)" || t26b_rc=$?
+    env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T26B" 2>&1)" || t26b_rc=$?
 
 if grep -qE '^=== INTERRUPTED \(worktree removed\) ===$' <<<"$t26b_out"; then
     assert "T26b: LEGACY path -- worktree removal between members emits the INTERRUPTED marker" true
@@ -756,13 +741,12 @@ TMPDIR_T26C="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T26C")
 touch "$TMPDIR_T26C/run_all.sh"
 
-MANIFEST_T26C="$TMPDIR_T26C/classification.manifest"
-printf 'test_pool_ok.sh pool\n' > "$MANIFEST_T26C"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T26C/test_pool_ok.sh"
 chmod +x "$TMPDIR_T26C/test_pool_ok.sh"
 
 t26c_rc=0
-t26c_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T26C" \
+classification_stamp_bucket pool "$TMPDIR_T26C/test_pool_ok.sh"
+t26c_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T26C/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$TMPDIR_T26C" 2>&1)" || t26c_rc=$?
@@ -803,15 +787,14 @@ _TMPDIRS+=("$TMPDIR_T26D")
 T26D_INFRA="$TMPDIR_T26D/infra"
 mkdir "$T26D_INFRA"
 _mk_t26_nuke_fixture "$T26D_INFRA"
-MANIFEST_T26D="$TMPDIR_T26D/classification.manifest"
-printf 'test_a_nuke.sh host-exclusive\ntest_b_second.sh host-exclusive\n' > "$MANIFEST_T26D"
 LOCK_T26D="$TMPDIR_T26D/lane-x.lock"
 
 t26d_rc=0
+classification_stamp_bucket host-exclusive "$T26D_INFRA/test_a_nuke.sh"
+classification_stamp_bucket host-exclusive "$T26D_INFRA/test_b_second.sh"
 t26d_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T26D" \
     REIFY_LANE_X_FLOCK_LOCK="$LOCK_T26D" \
     NUKE_DIR="$T26D_INFRA" \
     bash "$RUN_ALL" --scope host-infra "$T26D_INFRA" 2>&1)" || t26d_rc=$?
@@ -822,6 +805,8 @@ _TMPDIRS+=("$TMPDIR_T26E")
 _mk_t26_nuke_fixture "$TMPDIR_T26E"
 
 t26e_rc=0
+classification_stamp_bucket host-exclusive "$TMPDIR_T26E/test_a_nuke.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T26E/test_b_second.sh"
 t26e_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \

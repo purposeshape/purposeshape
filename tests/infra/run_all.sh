@@ -1171,7 +1171,7 @@ _ra_select_bucket() {
     while IFS= read -r _name; do
         [ -n "$_name" ] || continue
         _declared["$_name"]=1
-    done < <(classification_bucket "$_bucket")
+    done < <(classification_bucket "$_bucket" "$INFRA_DIR")
     for _name in "$@"; do
         [ "${_declared[$_name]:-0}" = "$_want" ] || continue
         printf '%s\n' "$_name"
@@ -1527,7 +1527,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     declare -A _h2_is_pool=()
     while IFS= read -r _h2_name; do
         [ -n "$_h2_name" ] && _h2_is_pool["$_h2_name"]=1
-    done < <(classification_bucket pool)
+    done < <(classification_bucket pool "$INFRA_DIR")
 
     # W5b (task #5261): membership map for the `intra-run-serial` bucket,
     # mirroring the _h2_is_pool idiom above. Used to extend Phase 2.5's
@@ -1539,7 +1539,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     declare -A _h2_is_intra_serial=()
     while IFS= read -r _h2_name; do
         [ -n "$_h2_name" ] && _h2_is_intra_serial["$_h2_name"]=1
-    done < <(classification_bucket intra-run-serial)
+    done < <(classification_bucket intra-run-serial "$INFRA_DIR")
 
     _h2_pool_members=()
     _h2_serial_members=()

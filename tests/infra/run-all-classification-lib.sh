@@ -21,11 +21,12 @@
 #                                     (RUN_ALL_CLASSIFICATION_MANIFEST).
 #   classification_infra_dir         prints the default infra dir (the
 #                                     directory containing this library).
-#   classification_bucket <b> [m]    prints the test basenames declared in
-#                                     bucket <b> (one per line), reading
-#                                     manifest [m] (default: the real
-#                                     manifest) with comments/blank lines
-#                                     stripped.
+#   classification_bucket <b> <d>    prints the discovered members of dir
+#                                     <d> (required) whose one valid pragma
+#                                     names bucket <b>; rc 1, naming them on
+#                                     stderr, when any member is
+#                                     unclassified; rc 64 for a missing dir
+#                                     or an unknown bucket.
 #   classification_declared_union [m]  prints the sorted-unique union of
 #                                     test basenames across the three VALID
 #                                     buckets only, from manifest [m]
@@ -147,12 +148,10 @@ classification_infra_dir() {
     printf '%s\n' "$_RUN_ALL_CLASSIFICATION_LIB_DIR"
 }
 
-# classification_bucket <bucket> [manifest] — print the test basenames
-# declared in <bucket>, one per line, reading [manifest] (default: the real
-# manifest).
-classification_bucket() {
-    local _bucket="$1"
-    local _manifest="${2:-$(classification_manifest_path)}"
+# _classification_manifest_bucket <bucket> <manifest> — the test basenames a
+# manifest declares in <bucket>; read only by the manifest drift accessors.
+_classification_manifest_bucket() {
+    local _bucket="$1" _manifest="$2"
     [ -f "$_manifest" ] || return 0
     grep -v '^[[:space:]]*#' "$_manifest" \
         | grep -v '^[[:space:]]*$' \
@@ -170,7 +169,7 @@ classification_declared_union() {
     [ -f "$_manifest" ] || return 0
     local _b
     while IFS= read -r _b; do
-        classification_bucket "$_b" "$_manifest"
+        _classification_manifest_bucket "$_b" "$_manifest"
     done < <(classification_all_buckets) | LC_ALL=C sort -u
 }
 
@@ -287,6 +286,33 @@ classification_unclassified() {
             printf "%s\tmore than one \047# %s\047 line in its first %d lines; exactly one is allowed\n", $1, key, window
         }
     ' <<< "$_scan"
+}
+
+# classification_bucket <bucket> <dir> — print the discovered members of
+# <dir> whose one valid pragma names <bucket>, in discovered order. The dir is
+# required: no call classifies against a tree it did not name. A member with
+# a missing, unknown or duplicate pragma is in no bucket; the call then names
+# each such member on stderr and returns rc 1, after printing the classified
+# members. rc 64, printing nothing, for a missing or non-directory <dir> or a
+# bucket outside classification_all_buckets.
+classification_bucket() {
+    local _bucket="${1:-}" _valid _scan _bad
+    _valid="$(classification_all_buckets)"
+    if ! grep -qxF -- "$_bucket" <<< "$_valid"; then
+        echo "classification_bucket: unknown bucket '$_bucket' (valid: $(tr '\n' ' ' <<< "$_valid"))" >&2
+        return 64
+    fi
+    _classification_require_dir classification_bucket "${2:-}" || return
+    _scan="$(_classification_scan "$2")" || return 1
+    [ -n "$_scan" ] || return 0
+    awk -F '\t' -v b="$_bucket" '$2 == "ok" && $3 == b { print $1 }' <<< "$_scan"
+    _bad="$(awk -F '\t' '$2 != "ok" {
+        printf "classification_bucket: %s has no valid bucket pragma (%s)\n", $1, $2
+    }' <<< "$_scan")"
+    if [ -n "$_bad" ]; then
+        printf '%s\n' "$_bad" >&2
+        return 1
+    fi
 }
 
 # classification_stamp_bucket <bucket> <file> — the pragma line's one writer.

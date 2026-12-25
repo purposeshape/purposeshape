@@ -35,6 +35,9 @@ LOAD_TOLERANCE_LIB="$SCRIPT_DIR/load_tolerance_lib.sh"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found"; exit 1; }
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
+# classification_stamp_bucket: stamps each fixture member's bucket pragma.
+# shellcheck source=tests/infra/run-all-classification-lib.sh
+source "$SCRIPT_DIR/run-all-classification-lib.sh"
 
 # The marker prefix under test, assembled at runtime so THIS file's own stdout
 # (assert descriptions below deliberately avoid the raw token) is never itself a
@@ -80,16 +83,13 @@ MARKEREOF
 }
 
 TMPD="$(mktemp -d)"; _TMPDIRS+=("$TMPD")
-cat > "$TMPD/classification.manifest" <<'EOF'
-test_marker_pass.sh pool
-test_marker_flaky.sh pool
-EOF
 _write_marker_fixture "$TMPD/test_marker_pass.sh" 0
 _write_marker_fixture "$TMPD/test_marker_flaky.sh" 1
 
 RA_OUT_FILE="$TMPD/ra_out.txt"
-RUN_ALL_CLASSIFICATION_MANIFEST="$TMPD/classification.manifest" \
-    REIFY_RUN_ALL_POOL_LOCK="$TMPD/pool.lock" \
+classification_stamp_bucket pool "$TMPD/test_marker_pass.sh"
+classification_stamp_bucket pool "$TMPD/test_marker_flaky.sh"
+REIFY_RUN_ALL_POOL_LOCK="$TMPD/pool.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$TMPD" > "$RA_OUT_FILE" 2>&1 || true

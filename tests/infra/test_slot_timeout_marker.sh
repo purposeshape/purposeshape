@@ -75,6 +75,9 @@ RUN_ALL_OUTPUT_LIB="$SCRIPT_DIR/run_all_output_lib.sh"
 }
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
+# classification_stamp_bucket: stamps each fixture member's bucket pragma.
+# shellcheck source=tests/infra/run-all-classification-lib.sh
+source "$SCRIPT_DIR/run-all-classification-lib.sh"
 
 # The sentinel under test, assembled at runtime (see SELF-POLLUTION DISCIPLINE).
 # SP is the live prefix; SENTINEL is the whole token, which exists only as a
@@ -713,7 +716,7 @@ fi
 
 TMPC="$(mktemp -d)"; _TMPDIRS+=("$TMPC")
 
-# One trivial passing fixture + a PRIVATE classification manifest, so discovery
+# One trivial passing fixture stamped `pool` in a private dir, so discovery
 # sees exactly this member and nothing from the real suite.
 cat > "$TMPC/test_marker_member.sh" <<'MEMBEREOF'
 #!/usr/bin/env bash
@@ -721,9 +724,6 @@ echo "marker member fixture ran"
 exit 0
 MEMBEREOF
 chmod +x "$TMPC/test_marker_member.sh"
-cat > "$TMPC/classification.manifest" <<'EOF'
-test_marker_member.sh pool
-EOF
 
 C_POOL_LOCK="$TMPC/pool.lock"
 RA_OUT="$TMPC/ra_out.txt"
@@ -737,8 +737,8 @@ _hold_slot "$C_POOL_LOCK" 1
 # member runs, so every one of them would still pass if a pool-slot deadline
 # became fatal (the regression run_all.sh's own soft-admission comment guards).
 C_RC=0
-RUN_ALL_CLASSIFICATION_MANIFEST="$TMPC/classification.manifest" \
-    REIFY_RUN_ALL_POOL_LOCK="$C_POOL_LOCK" \
+classification_stamp_bucket pool "$TMPC/test_marker_member.sh"
+REIFY_RUN_ALL_POOL_LOCK="$C_POOL_LOCK" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=1 \
     REIFY_RUN_ALL_POOL_WAIT=1 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -796,7 +796,7 @@ echo "=== H: run_all.sh neutralises the SLOT family in re-emitted member output 
 # sentinel is its ONLY classification route.
 #
 # Shape mirrors tests/infra/test_run_all_clock_marker_sanitize.sh (the same pin
-# for the clock family): temp fixture dir + PRIVATE classification manifest +
+# for the clock family): temp fixture dir of `pool`-stamped members +
 # the pool env knobs, with pool-path/fixture-ran preconditions asserted FIRST,
 # because H drives the deferred-replay site specifically.
 #
@@ -860,10 +860,6 @@ SLOTFIXEOF
     chmod +x "$1"
 }
 
-cat > "$TMPH/classification.manifest" <<'EOF'
-test_slot_pass.sh pool
-test_slot_flaky.sh pool
-EOF
 _write_slot_fixture "$TMPH/test_slot_pass.sh" 0
 # The FAILING twin drives the OTHER two re-emit shapes: the Phase-2.5 serial
 # retry's dual-attempt emission, and _ra_collect_fail_detail -> the Summary
@@ -872,8 +868,9 @@ _write_slot_fixture "$TMPH/test_slot_pass.sh" 0
 _write_slot_fixture "$TMPH/test_slot_flaky.sh" 1
 
 H_OUT="$TMPH/ra_out.txt"
-RUN_ALL_CLASSIFICATION_MANIFEST="$TMPH/classification.manifest" \
-    REIFY_RUN_ALL_POOL_LOCK="$TMPH/pool.lock" \
+classification_stamp_bucket pool "$TMPH/test_slot_pass.sh"
+classification_stamp_bucket pool "$TMPH/test_slot_flaky.sh"
+REIFY_RUN_ALL_POOL_LOCK="$TMPH/pool.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     timeout 300 bash "$RUN_ALL" "$TMPH" > "$H_OUT" 2>&1 || true

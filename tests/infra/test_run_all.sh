@@ -63,7 +63,7 @@ echo "--- Test 2: test_helpers.sh excluded from discovery ---"
 TMPDIR_T2="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T2")
 cp "$SCRIPT_DIR/test_helpers.sh" "$TMPDIR_T2/test_helpers.sh"
-t2_output="$(bash "$RUN_ALL" "$TMPDIR_T2" 2>&1)" || true
+t2_output="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T2" 2>&1)" || true
 rm -rf "$TMPDIR_T2"
 
 if ! echo "$t2_output" | grep -q "Running: test_helpers\.sh"; then
@@ -82,12 +82,14 @@ echo "--- Test 3: test_*.sh discovery (mock dir) ---"
 TMPDIR_T3="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T3")
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T3/test_portable_sha256.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T3/test_portable_sha256.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T3/test_test_helpers.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T3/test_test_helpers.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T3/test_helpers.sh"
 chmod +x "$TMPDIR_T3/test_portable_sha256.sh" \
           "$TMPDIR_T3/test_test_helpers.sh" \
           "$TMPDIR_T3/test_helpers.sh"
-t3_output="$(bash "$RUN_ALL" "$TMPDIR_T3" 2>&1)" || true
+t3_output="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T3" 2>&1)" || true
 rm -rf "$TMPDIR_T3"
 
 # Use bash-native substring matching (`[[ == *substr* ]]`) rather than
@@ -127,11 +129,13 @@ echo "--- Test 4: exit-code aggregation ---"
 TMPDIR_PASS="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_PASS")
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_PASS/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_PASS/test_alpha.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_PASS/test_beta.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_PASS/test_beta.sh"
 chmod +x "$TMPDIR_PASS/test_alpha.sh" "$TMPDIR_PASS/test_beta.sh"
 
 t4a_rc=0
-bash "$RUN_ALL" "$TMPDIR_PASS" >/dev/null 2>&1 || t4a_rc=$?
+env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_PASS" >/dev/null 2>&1 || t4a_rc=$?
 rm -rf "$TMPDIR_PASS"
 
 assert "run_all.sh exits 0 when all tests pass" \
@@ -141,11 +145,13 @@ assert "run_all.sh exits 0 when all tests pass" \
 TMPDIR_FAIL="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_FAIL")
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_FAIL/test_pass.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_FAIL/test_pass.sh"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_FAIL/test_fail.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_FAIL/test_fail.sh"
 chmod +x "$TMPDIR_FAIL/test_pass.sh" "$TMPDIR_FAIL/test_fail.sh"
 
 t4b_rc=0
-bash "$RUN_ALL" "$TMPDIR_FAIL" >/dev/null 2>&1 || t4b_rc=$?
+env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_FAIL" >/dev/null 2>&1 || t4b_rc=$?
 rm -rf "$TMPDIR_FAIL"
 
 assert "run_all.sh exits 1 when any test fails" \
@@ -155,7 +161,7 @@ assert "run_all.sh exits 1 when any test fails" \
 TMPDIR_EMPTY="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_EMPTY")
 t4c_rc=0
-bash "$RUN_ALL" "$TMPDIR_EMPTY" >/dev/null 2>&1 || t4c_rc=$?
+env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_EMPTY" >/dev/null 2>&1 || t4c_rc=$?
 rm -rf "$TMPDIR_EMPTY"
 
 assert "run_all.sh exits 0 when no test_*.sh files found" \
@@ -203,9 +209,11 @@ echo "--- Test 7: failed-test diagnostic naming in summary ---"
 TMPDIR_T7A="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T7A")
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T7A/test_pass.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T7A/test_pass.sh"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T7A/test_boom.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T7A/test_boom.sh"
 chmod +x "$TMPDIR_T7A/test_pass.sh" "$TMPDIR_T7A/test_boom.sh"
-t7a_out="$(bash "$RUN_ALL" "$TMPDIR_T7A" 2>&1)" || true
+t7a_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T7A" 2>&1)" || true
 rm -rf "$TMPDIR_T7A"
 
 if grep -qE '^=== FAILED:' <<<"$t7a_out"; then
@@ -230,9 +238,11 @@ fi
 TMPDIR_T7B="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T7B")
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T7B/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T7B/test_alpha.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T7B/test_beta.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T7B/test_beta.sh"
 chmod +x "$TMPDIR_T7B/test_alpha.sh" "$TMPDIR_T7B/test_beta.sh"
-t7b_out="$(bash "$RUN_ALL" "$TMPDIR_T7B" 2>&1)" || true
+t7b_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T7B" 2>&1)" || true
 rm -rf "$TMPDIR_T7B"
 
 if ! grep -qE '^=== FAILED:' <<<"$t7b_out"; then
@@ -245,8 +255,9 @@ fi
 TMPDIR_T7C="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T7C")
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T7C/test_fail2.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T7C/test_fail2.sh"
 chmod +x "$TMPDIR_T7C/test_fail2.sh"
-t7c_out="$(bash "$RUN_ALL" "$TMPDIR_T7C" 2>&1)" || true
+t7c_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T7C" 2>&1)" || true
 rm -rf "$TMPDIR_T7C"
 
 if grep -qE '^=== Summary:' <<<"$t7c_out"; then
@@ -265,9 +276,10 @@ echo "--- Test 8: failure-path classifier marker ---"
 TMPDIR_T8A="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T8A")
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T8A/test_boom.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T8A/test_boom.sh"
 chmod +x "$TMPDIR_T8A/test_boom.sh"
 t8a_rc=0
-t8a_out="$(bash "$RUN_ALL" "$TMPDIR_T8A" 2>&1)" || t8a_rc=$?
+t8a_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T8A" 2>&1)" || t8a_rc=$?
 rm -rf "$TMPDIR_T8A"
 
 if grep -qE '^FAILED ' <<<"$t8a_out"; then
@@ -295,9 +307,11 @@ fi
 TMPDIR_T8B="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T8B")
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T8B/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T8B/test_alpha.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T8B/test_beta.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T8B/test_beta.sh"
 chmod +x "$TMPDIR_T8B/test_alpha.sh" "$TMPDIR_T8B/test_beta.sh"
-t8b_out="$(bash "$RUN_ALL" "$TMPDIR_T8B" 2>&1)" || true
+t8b_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T8B" 2>&1)" || true
 rm -rf "$TMPDIR_T8B"
 
 if ! grep -qE '^FAILED ' <<<"$t8b_out"; then
@@ -313,7 +327,7 @@ fi
 # predicate can disagree on: a test_*.sh directory, a symlinked member, a
 # dangling symlink, a failing test_helpers.sh (any path that ever runs it reds
 # its Summary), and mixed-case names that a collating locale orders
-# differently from C. 32k holds the classification-gate accessors to the same
+# differently from C. 32k holds the classification accessors to the same
 # collation, so pinning C on only some of the lib's sorts cannot pass.
 echo ""
 echo "--- Test 32: one discovery predicate -- pool, legacy, subset, count-only and host-infra agree ---"
@@ -341,36 +355,22 @@ TMPDIR_T32="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T32")
 T32_INFRA="$TMPDIR_T32/infra"
 mkdir "$T32_INFRA"
-mk_test_mock "$T32_INFRA/test_alpha.sh" 0
-mk_test_mock "$T32_INFRA/test_B.sh" 0
-mk_test_mock "$T32_INFRA/test_a_b.sh" 0
-mk_test_mock "$T32_INFRA/test_helpers.sh" 1
+# One classification serves every leg: the pool leg mixes pool, intra-run-serial
+# and host-exclusive members, and H9 runs host-exclusive INTERSECT discovered,
+# which test_helpers.sh's own host-exclusive pragma must not widen.
+mk_test_mock "$T32_INFRA/test_alpha.sh" 0 host-exclusive
+mk_test_mock "$T32_INFRA/test_B.sh" 0 intra-run-serial
+mk_test_mock "$T32_INFRA/test_a_b.sh" 0 pool
+mk_test_mock "$T32_INFRA/test_helpers.sh" 1 host-exclusive
 mkdir "$T32_INFRA/test_dir.sh"
-mk_test_mock "$TMPDIR_T32/linked_target.sh" 0
+mk_test_mock "$TMPDIR_T32/linked_target.sh" 0 pool
 ln -s "$TMPDIR_T32/linked_target.sh" "$T32_INFRA/test_linked.sh"
 ln -s "$TMPDIR_T32/no_such_target.sh" "$T32_INFRA/test_dangling.sh"
 
 t32_expected=$'test_B.sh\ntest_a_b.sh\ntest_alpha.sh\ntest_linked.sh'
 t32_expected_flat="${t32_expected//$'\n'/ }"
 
-MANIFEST_T32="$TMPDIR_T32/classification.manifest"
-cat > "$MANIFEST_T32" <<'EOF'
-test_alpha.sh pool
-test_linked.sh pool
-test_a_b.sh pool
-test_B.sh intra-run-serial
-EOF
 
-MANIFEST_T32_H9="$TMPDIR_T32/classification-h9.manifest"
-cat > "$MANIFEST_T32_H9" <<'EOF'
-test_alpha.sh host-exclusive
-test_helpers.sh host-exclusive
-test_dir.sh host-exclusive
-test_dangling.sh host-exclusive
-test_B.sh pool
-test_a_b.sh pool
-test_linked.sh pool
-EOF
 
 # (pool) default path.
 t32p_rc=0
@@ -378,7 +378,6 @@ t32p_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBS
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
     LC_ALL="$T32_LC" \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T32" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T32/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$T32_INFRA" 2>&1)" || t32p_rc=$?
@@ -389,7 +388,6 @@ t32l_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBS
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE \
     LC_ALL="$T32_LC" \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T32" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T32/legacy.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_POOL_DISABLE=1 \
@@ -401,7 +399,6 @@ t32s_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
     LC_ALL="$T32_LC" \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T32" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T32/subset.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_MEMBER_SUBSET="test_alpha.sh test_B.sh test_a_b.sh test_linked.sh" \
@@ -412,21 +409,19 @@ t32c_rc=0
 t32c_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
     LC_ALL="$T32_LC" \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T32" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T32/count.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_SUBSET_COUNT_ONLY=1 \
     REIFY_RUN_ALL_MEMBER_SUBSET="test_alpha.sh test_B.sh test_a_b.sh test_linked.sh test_helpers.sh test_dir.sh test_dangling.sh" \
     bash "$RUN_ALL" "$T32_INFRA" 2>&1)" || t32c_rc=$?
 
-# (host-infra) H9 over a manifest that also declares non-members host-exclusive.
+# (host-infra) H9, with the non-member test_helpers.sh also stamped host-exclusive.
 LOCK_T32="$TMPDIR_T32/lane-x.lock"
 t32h_rc=0
 t32h_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
     LC_ALL="$T32_LC" \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T32_H9" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T32/host-infra.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_LANE_X_FLOCK_LOCK="$LOCK_T32" \
@@ -515,13 +510,22 @@ else
     assert "T32j: --scope host-infra runs host-exclusive INTERSECT discovered (test_alpha.sh only) (got: $t32h_flat; summary: '$t32h_summary', rc=$t32h_rc)" false
 fi
 
+# 32k: the classification accessors list members in the same C order. Two
+# pool members and two unstamped ones, each pair a collating locale reorders.
+T32K_INFRA="$TMPDIR_T32/k-infra"
+mkdir "$T32K_INFRA"
+mk_test_mock "$T32K_INFRA/test_B.sh" 0 pool
+mk_test_mock "$T32K_INFRA/test_a_b.sh" 0 pool
+mk_test_mock "$T32K_INFRA/test_Z_bare.sh" 0
+mk_test_mock "$T32K_INFRA/test_a_bare.sh" 0
+t32k_want=$'test_B.sh\ntest_a_b.sh\n--\ntest_Z_bare.sh\ntest_a_bare.sh'
 t32k_rc=0
-t32k_out="$(LC_ALL="$T32_LC" bash -c 'source "$1"; classification_undeclared "$2" "$3"; classification_orphaned "$2" "$3"; classification_coverage_diff "$2" "$3"' \
-    _ "$SCRIPT_DIR/run-all-classification-lib.sh" "$MANIFEST_T32" "$T32_INFRA" 2>&1)" || t32k_rc=$?
-if [ -z "$t32k_out" ] && [ "$t32k_rc" -eq 0 ]; then
-    assert "T32k: classification undeclared/orphaned/coverage_diff agree with discovery under LC_ALL=$T32_LC" true
+t32k_out="$(LC_ALL="$T32_LC" bash -c 'source "$1"; classification_bucket pool "$2" 2>/dev/null; echo "--"; classification_unclassified "$2" | cut -f1' \
+    _ "$SCRIPT_DIR/run-all-classification-lib.sh" "$T32K_INFRA" 2>&1)" || t32k_rc=$?
+if [ "$t32k_out" = "$t32k_want" ] && [ "$t32k_rc" -eq 0 ]; then
+    assert "T32k: classification_bucket and classification_unclassified list members in C order under LC_ALL=$T32_LC" true
 else
-    assert "T32k: classification undeclared/orphaned/coverage_diff agree with discovery under LC_ALL=$T32_LC (got: $t32k_out, rc=$t32k_rc)" false
+    assert "T32k: classification_bucket and classification_unclassified list members in C order under LC_ALL=$T32_LC (got: ${t32k_out//$'\n'/ }, rc=$t32k_rc)" false
 fi
 
 # -- Test 33: one output contract across all four branches (task #8681, B6) -----
@@ -573,19 +577,15 @@ exit 0
 T33EOF
 chmod +x "$T33_INFRA"/test_*.sh
 
-MANIFEST_T33="$TMPDIR_T33/classification.manifest"
-cat > "$MANIFEST_T33" <<'EOF'
-test_a_pool_pass.sh pool
-test_b_hx_fail.sh host-exclusive
-test_c_hx_pass.sh host-exclusive
-EOF
 
 # (pool) default path.
 t33p_rc=0
+classification_stamp_bucket pool "$T33_INFRA/test_a_pool_pass.sh"
+classification_stamp_bucket host-exclusive "$T33_INFRA/test_b_hx_fail.sh"
+classification_stamp_bucket host-exclusive "$T33_INFRA/test_c_hx_pass.sh"
 t33p_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T33" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T33/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
@@ -596,7 +596,6 @@ t33l_rc=0
 t33l_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T33" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T33/legacy.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
@@ -608,7 +607,6 @@ t33s_rc=0
 t33s_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T33" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T33/subset.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
@@ -621,7 +619,6 @@ t33h_rc=0
 t33h_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T33" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T33/host-infra.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
@@ -787,15 +784,14 @@ T34EOF
     chmod +x "$T34_INFRA/$_t34_name"
 done
 
-MANIFEST_T34="$TMPDIR_T34/classification.manifest"
-printf 'test_p_pool.sh pool\ntest_q_hx.sh host-exclusive\n' > "$MANIFEST_T34"
 
 # (pool) default path; the subset knob is set but whitespace-only.
 t34p_rc=0
+classification_stamp_bucket pool "$T34_INFRA/test_p_pool.sh"
+classification_stamp_bucket host-exclusive "$T34_INFRA/test_q_hx.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T34" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T34/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_MEMBER_SUBSET=' ' \
@@ -807,7 +803,6 @@ t34l_rc=0
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T34" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T34/legacy.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_POOL_DISABLE=1 \
@@ -820,7 +815,6 @@ t34s_rc=0
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T34" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T34/subset.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_MEMBER_SUBSET="test_p_pool.sh test_q_hx.sh" \
@@ -833,7 +827,6 @@ t34h_rc=0
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T34" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T34/host-infra.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_MEMBER_SUBSET="test_q_hx.sh" \
@@ -885,15 +878,14 @@ exit 0
 T35EOF
 chmod +x "$T35_INFRA"/test_*.sh
 
-MANIFEST_T35="$TMPDIR_T35/classification.manifest"
-printf 'test_a_holder.sh host-exclusive\ntest_b_next.sh host-exclusive\n' > "$MANIFEST_T35"
 
 # (legacy) break-glass all-serial path.
 t35l_rc=0
+classification_stamp_bucket host-exclusive "$T35_INFRA/test_a_holder.sh"
+classification_stamp_bucket host-exclusive "$T35_INFRA/test_b_next.sh"
 t35l_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T35" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T35/legacy.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_POOL_DISABLE=1 \
@@ -904,7 +896,6 @@ t35s_rc=0
 t35s_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T35" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T35/subset.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_MEMBER_SUBSET="test_a_holder.sh test_b_next.sh" \
@@ -916,7 +907,6 @@ t35h_rc=0
 t35h_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_MEMBER_SUBSET \
     -u REIFY_RUN_ALL_SUBSET_COUNT_ONLY -u REIFY_RUN_ALL_CONTENT_SKIP \
     -u REIFY_RUN_ALL_SKIP_STATE -u REIFY_RUN_ALL_POOL_DISABLE \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T35" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T35/host-infra.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_LANE_X_FLOCK_LOCK="$LOCK_T35" \

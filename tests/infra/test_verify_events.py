@@ -10,7 +10,8 @@ scripts/lib_event_log.sh, from bash and read its output back with that reader.
 SlotTimeoutRecordTests force real finite-WAIT deadlines through
 scripts/lib_slot_acquire.sh and every wrapper that calls it (PRD §9 R-1).
 RunAllChannelTests EXECUTE the real tests/infra/run_all.sh on tempdir fixture
-INFRA_DIRs (private manifest, pool lock, Lane-X lock, flaky ledger and TMPDIR)
+INFRA_DIRs (members stamped with their bucket pragma, private pool lock, Lane-X
+lock, flaky ledger and TMPDIR)
 in each of its four branches.
 
 SELF-POLLUTION: a forced deadline prints a live slot-timeout sentinel on the
@@ -30,7 +31,6 @@ import os
 import re
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -44,6 +44,7 @@ sys.path.insert(0, str(INFRA_DIR.parents[1] / "scripts"))
 import verify_events  # noqa: E402  (imported after sys.path manipulation)
 from verify_events_lib import read_events  # noqa: E402
 from verify_ledger_env import hermetic_env  # noqa: E402
+from run_all_fixture import write_member  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 READER = INFRA_DIR / "verify_events.py"
@@ -1088,12 +1089,6 @@ B1_MEMBERS = {
     "test_pass.sh": PASS_MEMBER,
     "test_skippable.sh": PASS_MEMBER,
 }
-B1_ROWS = {name: "pool" for name in B1_MEMBERS}
-
-
-def write_executable(path, text):
-    path.write_text(text)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
 def summary_counts(stdout):
@@ -1118,7 +1113,7 @@ def by_member(records):
 class RunAllFixture:
     """A tempdir INFRA_DIR of members plus every private path run_all.sh needs."""
 
-    def __init__(self, test, members):
+    def __init__(self, test, members, buckets=None):
         self.root = Path(tempfile.mkdtemp(prefix="ra-events-"))
         test.addCleanup(shutil.rmtree, self.root, True)
         self.infra = self.root / "infra"
@@ -1128,20 +1123,12 @@ class RunAllFixture:
         for directory in (self.infra, self.state, self.tmp, self.cwd):
             directory.mkdir()
         for name, body in members.items():
-            write_executable(self.infra / name, body)
+            write_member(self.infra / name, (buckets or {}).get(name, "pool"), body)
         self.channel = self.root / "channel.jsonl"
-        self._manifests = 0
 
-    def manifest(self, rows):
-        self._manifests += 1
-        path = self.root / f"classification-{self._manifests}.manifest"
-        path.write_text("".join(f"{name} {bucket}\n" for name, bucket in rows.items()))
-        return path
-
-    def env(self, manifest, channel=True, **overrides):
+    def env(self, channel=True, **overrides):
         env = acquire_env(self.channel if channel else None)
         env.update(
-            RUN_ALL_CLASSIFICATION_MANIFEST=str(manifest),
             REIFY_RUN_ALL_POOL_LOCK=str(self.root / "pool.lock"),
             REIFY_RUN_ALL_POOL_CONCURRENCY="2",
             REIFY_RUN_ALL_POOL_PSI_DISABLE="1",
@@ -1157,8 +1144,8 @@ class RunAllFixture:
     def argv(self, *flags):
         return ["bash", str(RUN_ALL), str(self.infra), *flags]
 
-    def run(self, *flags, manifest, channel=True, **overrides):
-        return run(self.argv(*flags), env=self.env(manifest, channel, **overrides), cwd=self.cwd)
+    def run(self, *flags, channel=True, **overrides):
+        return run(self.argv(*flags), env=self.env(channel, **overrides), cwd=self.cwd)
 
     def start(self, test, env):
         """Start run_all.sh in its own session, stderr merged into the stdout pipe.
@@ -1221,7 +1208,7 @@ class RunAllChannelTests(unittest.TestCase):
         for branch, knobs in B1_BRANCHES:
             with self.subTest(branch=branch):
                 fx = RunAllFixture(self, B1_MEMBERS)
-                result = fx.run(manifest=fx.manifest(B1_ROWS), **knobs)
+                result = fx.run(**knobs)
                 self.assertEqual(result.returncode, 1)
                 events = fx.events()
                 self.assertEqual(events.skipped_lines, 0)
@@ -1252,7 +1239,7 @@ class RunAllChannelTests(unittest.TestCase):
 
     def test_b1_a_pool_member_that_passes_its_retry_is_one_flaky_pass(self):
         fx = RunAllFixture(self, {"test_flaky.sh": FLAKY_MEMBER, "test_pass.sh": PASS_MEMBER})
-        result = fx.run(manifest=fx.manifest({"test_flaky.sh": "pool", "test_pass.sh": "pool"}))
+        result = fx.run()
         self.assertEqual(result.returncode, 0)
         events = fx.events()
         finish = self.assert_one_run(result, events, "pool")
@@ -1272,7 +1259,6 @@ class RunAllChannelTests(unittest.TestCase):
     def test_b1_subset_branch_records_the_skipped_member(self):
         fx = RunAllFixture(self, B1_MEMBERS)
         result = fx.run(
-            manifest=fx.manifest(B1_ROWS),
             REIFY_RUN_ALL_MEMBER_SUBSET="test_pass.sh test_fail.sh",
         )
         self.assertEqual(result.returncode, 1)
@@ -1292,7 +1278,6 @@ class RunAllChannelTests(unittest.TestCase):
     def test_fail_detail_text_block_and_record_share_one_bound(self):
         fx = RunAllFixture(self, {"test_many.sh": TWELVE_FAILS_MEMBER})
         result = fx.run(
-            manifest=fx.manifest({"test_many.sh": "pool"}),
             REIFY_RUN_ALL_POOL_DISABLE="1",
             REIFY_RUN_ALL_FAIL_DETAIL_MAX="10",
         )
@@ -1324,8 +1309,8 @@ class RunAllChannelTests(unittest.TestCase):
         ]
         for branch, bucket, flags, knobs in branches:
             with self.subTest(branch=branch):
-                fx = RunAllFixture(self, {"test_deadline.sh": DEADLINE_MEMBER})
-                result = fx.run(*flags, manifest=fx.manifest({"test_deadline.sh": bucket}), **knobs)
+                fx = RunAllFixture(self, {"test_deadline.sh": DEADLINE_MEMBER}, {"test_deadline.sh": bucket})
+                result = fx.run(*flags, **knobs)
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual((fx.state / "deadline-rc").read_text(), "75\n")
                 events = fx.events()
@@ -1342,13 +1327,12 @@ class RunAllChannelTests(unittest.TestCase):
 
     def test_b5_an_unset_channel_leaves_no_file_and_the_same_text(self):
         fx = RunAllFixture(self, B1_MEMBERS)
-        manifest = fx.manifest(B1_ROWS)
-        env = fx.env(manifest, channel=False)
+        env = fx.env(channel=False)
         assert_channel_unset(self, env)
         unset = run(fx.argv(), env=env, cwd=fx.cwd)
         self.assertEqual((list(fx.tmp.iterdir()), list(fx.cwd.iterdir())), ([], []))
         self.assertFalse(fx.channel.exists())
-        channel_set = fx.run(manifest=manifest)
+        channel_set = fx.run()
         self.assertEqual(unset.returncode, channel_set.returncode)
         self.assertEqual(unset.stdout, channel_set.stdout)
         self.assertTrue(fx.events().channel_present)
@@ -1358,7 +1342,6 @@ class RunAllChannelTests(unittest.TestCase):
         pool_lock = fx.root / "pool.lock"
         with holding_slot(pool_lock):
             result = fx.run(
-                manifest=fx.manifest({"test_pass.sh": "pool"}),
                 REIFY_RUN_ALL_POOL_CONCURRENCY="1",
                 REIFY_RUN_ALL_POOL_WAIT="1",
             )
@@ -1382,7 +1365,7 @@ class RunAllChannelTests(unittest.TestCase):
 
     def test_a_terminated_run_still_closes_with_an_interrupted_run_finish(self):
         fx = RunAllFixture(self, {"test_hang.sh": HANG_MEMBER})
-        proc = fx.start(self, fx.env(fx.manifest({"test_hang.sh": "pool"})))
+        proc = fx.start(self, fx.env())
         self.assertTrue(verify_events.wait_for(fx.channel, event="run_start", deadline_s=120))
         self.assertTrue(
             verify_events.wait_for(
@@ -1408,7 +1391,6 @@ class RunAllChannelTests(unittest.TestCase):
         closures = fx.root / "skip-closures.manifest"
         closures.write_text("")
         env = fx.env(
-            fx.manifest({"test_pass.sh": "pool"}),
             DF_VERIFY_ROLE="merge",
             REIFY_RUN_ALL_CONTENT_SKIP="1",
             REIFY_RUN_ALL_SKIP_STATE=str(skip_state),
@@ -1432,7 +1414,6 @@ class RunAllChannelTests(unittest.TestCase):
         )
         (fx.infra / "run_all.sh").write_text("# arms run_all.sh's worktree self-check\n")
         result = fx.run(
-            manifest=fx.manifest({"test_a_nuke.sh": "pool", "test_b_second.sh": "pool"}),
             REIFY_RUN_ALL_POOL_DISABLE="1",
         )
         self.assertEqual(result.returncode, 99)
@@ -1449,7 +1430,6 @@ class RunAllChannelTests(unittest.TestCase):
     def test_the_count_only_probe_writes_no_record(self):
         fx = RunAllFixture(self, B1_MEMBERS)
         result = fx.run(
-            manifest=fx.manifest(B1_ROWS),
             REIFY_RUN_ALL_SUBSET_COUNT_ONLY="1",
             REIFY_RUN_ALL_MEMBER_SUBSET="test_pass.sh",
         )

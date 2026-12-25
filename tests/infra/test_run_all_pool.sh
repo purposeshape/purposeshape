@@ -43,16 +43,7 @@ _TMPDIRS+=("$TMPDIR_T9")
 PROBE_POOL_T9="$TMPDIR_T9/probe-pool"
 PROBE_SERIAL_T9="$TMPDIR_T9/probe-serial"
 
-# Fixture manifest: 3 `pool` (one fails), 2 `intra-run-serial`, 1 `host-exclusive`.
-MANIFEST_T9="$TMPDIR_T9/classification.manifest"
-cat > "$MANIFEST_T9" <<'EOF'
-test_pool_1.sh pool
-test_pool_2.sh pool
-test_pool_3.sh pool
-test_serial_1.sh intra-run-serial
-test_serial_2.sh intra-run-serial
-test_hostx_1.sh host-exclusive
-EOF
+# Fixture buckets: 3 `pool` (one fails), 2 `intra-run-serial`, 1 `host-exclusive`.
 
 # _h2t9_probe_group_reset <dir> <budget_base>
 # (Re)initialise a probe group: live/peak overlap (cur, max), cumulative
@@ -147,8 +138,13 @@ _h2t9_probe_group_reset "$PROBE_SERIAL_T9" 3
 LOCK_T9A="$TMPDIR_T9/pool-semaphore-a.lock"
 
 t9a_rc=0
+classification_stamp_bucket pool "$TMPDIR_T9/test_pool_1.sh"
+classification_stamp_bucket pool "$TMPDIR_T9/test_pool_2.sh"
+classification_stamp_bucket pool "$TMPDIR_T9/test_pool_3.sh"
+classification_stamp_bucket intra-run-serial "$TMPDIR_T9/test_serial_1.sh"
+classification_stamp_bucket intra-run-serial "$TMPDIR_T9/test_serial_2.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T9/test_hostx_1.sh"
 t9a_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T9" \
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T9A" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=4 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -204,7 +200,6 @@ LOCK_T9B="$TMPDIR_T9/pool-semaphore-b.lock"
 
 t9b_rc=0
 t9b_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T9" \
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T9B" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=1 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -228,15 +223,14 @@ echo "--- Test 10: H2 pool N observability (INFO line) ---"
 
 TMPDIR_T10="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T10")
-MANIFEST_T10="$TMPDIR_T10/classification.manifest"
-printf 'test_pool_only.sh pool\n' > "$MANIFEST_T10"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T10/test_pool_only.sh"
 chmod +x "$TMPDIR_T10/test_pool_only.sh"
 
 # 10a: explicit REIFY_RUN_ALL_POOL_CONCURRENCY=7 -- INFO line echoes N=7.
 LOCK_T10A="$TMPDIR_T10/pool-a.lock"
 t10a_rc=0
-t10a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T10" \
+classification_stamp_bucket pool "$TMPDIR_T10/test_pool_only.sh"
+t10a_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T10A" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=7 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -251,7 +245,7 @@ fi
 # 10b: knob unset -- INFO line still reports a positive-integer default N.
 LOCK_T10B="$TMPDIR_T10/pool-b.lock"
 t10b_rc=0
-t10b_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T10" \
+t10b_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T10B" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$TMPDIR_T10" 2>&1)" || t10b_rc=$?
@@ -272,8 +266,6 @@ echo "--- Test 11: H2 PSI soft-gate ---"
 
 TMPDIR_T11="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T11")
-MANIFEST_T11="$TMPDIR_T11/classification.manifest"
-printf 'test_pool_p1.sh pool\ntest_pool_p2.sh pool\n' > "$MANIFEST_T11"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T11/test_pool_p1.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T11/test_pool_p2.sh"
 chmod +x "$TMPDIR_T11/test_pool_p1.sh" "$TMPDIR_T11/test_pool_p2.sh"
@@ -286,7 +278,9 @@ printf 'some avg10=95.00 avg60=90.00 avg300=80.00 total=1\nfull avg10=0.00 avg60
 
 LOCK_T11A="$TMPDIR_T11/pool-a.lock"
 t11a_rc=0
-t11a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T11" \
+classification_stamp_bucket pool "$TMPDIR_T11/test_pool_p1.sh"
+classification_stamp_bucket pool "$TMPDIR_T11/test_pool_p2.sh"
+t11a_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T11A" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=4 \
     REIFY_RUN_ALL_POOL_PSI_PROC_PATH="$PSI_HOT_T11" \
@@ -309,7 +303,7 @@ fi
 # 11b: fail-open -- nonexistent PSI source -> no gating, run completes normally.
 LOCK_T11B="$TMPDIR_T11/pool-b.lock"
 t11b_rc=0
-t11b_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T11" \
+t11b_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$LOCK_T11B" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=4 \
     REIFY_RUN_ALL_POOL_PSI_PROC_PATH="$TMPDIR_T11/does-not-exist/psi" \
@@ -358,14 +352,7 @@ echo "--- Test 13: H3 exclusion seam (pool path) ---"
 TMPDIR_T13="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T13")
 
-# Fixture manifest: 3 `pool` + 1 `host-exclusive` (full discovered = 4).
-MANIFEST_T13="$TMPDIR_T13/classification.manifest"
-cat > "$MANIFEST_T13" <<'EOF'
-test_pool_1.sh pool
-test_pool_2.sh pool
-test_pool_3.sh pool
-test_hostx_1.sh host-exclusive
-EOF
+# Fixture buckets: 3 `pool` + 1 `host-exclusive` (full discovered = 4).
 
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T13/test_pool_1.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T13/test_pool_2.sh"
@@ -376,7 +363,11 @@ chmod +x "$TMPDIR_T13/test_pool_1.sh" "$TMPDIR_T13/test_pool_2.sh" \
 
 # 13a: knob=1 -- excludes the host-exclusive member.
 t13a_rc=0
-t13a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T13" \
+classification_stamp_bucket pool "$TMPDIR_T13/test_pool_1.sh"
+classification_stamp_bucket pool "$TMPDIR_T13/test_pool_2.sh"
+classification_stamp_bucket pool "$TMPDIR_T13/test_pool_3.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T13/test_hostx_1.sh"
+t13a_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T13/pool-a.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 \
@@ -412,7 +403,6 @@ assert "T13a: knob=1 run_all.sh exits 0" \
 
 # 13b: knob UNSET -- full set runs (strictly additive default).
 t13b_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T13" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T13/pool-b.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$TMPDIR_T13" 2>&1)" || true
@@ -430,7 +420,7 @@ else
 fi
 
 # 13c: knob="0" -- strict-1 negative assertion: full set runs.
-t13c_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T13" \
+t13c_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T13/pool-c.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=0 \
@@ -443,7 +433,7 @@ else
 fi
 
 # 13d: knob="" (empty string) -- full set runs.
-t13d_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T13" \
+t13d_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T13/pool-d.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA="" \
@@ -457,7 +447,7 @@ fi
 
 # 13e/13f: garbage values ("2", "true") -- full set runs (malformed knob
 # never drops coverage).
-t13e_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T13" \
+t13e_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T13/pool-e.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=2 \
@@ -469,7 +459,7 @@ else
     assert "T13e: knob=2 (garbage) runs full set (got: $t13e_out)" false
 fi
 
-t13f_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T13" \
+t13f_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T13/pool-f.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=true \
@@ -483,7 +473,7 @@ fi
 
 # 13g: knob=" 1 " (whitespace-padded) -- strict equality, not a loose
 # match: full set runs.
-t13g_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T13" \
+t13g_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T13/pool-g.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=" 1 " \
@@ -506,12 +496,7 @@ echo "--- Test 14: H3 exclusion seam (legacy fallback path) ---"
 TMPDIR_T14="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T14")
 
-# Fixture manifest: 1 `pool` + 1 `host-exclusive` (full discovered = 2).
-MANIFEST_T14="$TMPDIR_T14/classification.manifest"
-cat > "$MANIFEST_T14" <<'EOF'
-test_pool_1.sh pool
-test_hostx_1.sh host-exclusive
-EOF
+# Fixture buckets: 1 `pool` + 1 `host-exclusive` (full discovered = 2).
 
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T14/test_pool_1.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T14/test_hostx_1.sh"
@@ -519,7 +504,9 @@ chmod +x "$TMPDIR_T14/test_pool_1.sh" "$TMPDIR_T14/test_hostx_1.sh"
 
 # 14a: knob=1 + legacy fallback -- excludes the host-exclusive member.
 t14a_rc=0
-t14a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T14" \
+classification_stamp_bucket pool "$TMPDIR_T14/test_pool_1.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T14/test_hostx_1.sh"
+t14a_out="$(
     REIFY_RUN_ALL_POOL_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 \
     bash "$RUN_ALL" "$TMPDIR_T14" 2>&1)" || t14a_rc=$?
@@ -541,7 +528,6 @@ assert "T14a: knob=1 + legacy fallback run_all.sh exits 0" \
 
 # 14b: knob UNSET + legacy fallback -- full set runs.
 t14b_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T14" \
     REIFY_RUN_ALL_POOL_DISABLE=1 \
     bash "$RUN_ALL" "$TMPDIR_T14" 2>&1)" || true
 
@@ -558,7 +544,7 @@ else
 fi
 
 # 14c: knob="0" + legacy fallback -- strict-1 negative assertion: full set runs.
-t14c_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T14" \
+t14c_out="$(
     REIFY_RUN_ALL_POOL_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=0 \
     bash "$RUN_ALL" "$TMPDIR_T14" 2>&1)" || true
@@ -671,8 +657,6 @@ echo "--- Test 19: pool discovery/partition-stage death diagnostic ---"
 TMPDIR_T19="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T19")
 
-MANIFEST_T19="$TMPDIR_T19/classification.manifest"
-printf 'test_pool_1.sh pool\n' > "$MANIFEST_T19"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T19/test_pool_1.sh"
 chmod +x "$TMPDIR_T19/test_pool_1.sh"
 
@@ -691,8 +675,8 @@ printf 'some avg10=95.00 avg60=90.00 avg300=80.00 total=1\nfull avg10=0.00 avg60
 TMPDIR_T19_POISON="$TMPDIR_T19/nope/deeper"
 
 t19_rc=0
+classification_stamp_bucket pool "$TMPDIR_T19/test_pool_1.sh"
 t19_out="$(TMPDIR="$TMPDIR_T19_POISON" \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T19" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T19/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_PROC_PATH="$PSI_HOT_T19" \
     REIFY_VERIFY_EVENT_LOG="$TMPDIR_T19/events-poisoned.jsonl" \
@@ -756,7 +740,6 @@ TMPDIR_T19_GOOD="$TMPDIR_T19/good-tmp"
 mkdir -p "$TMPDIR_T19_GOOD"
 t19h_rc=0
 t19h_out="$(TMPDIR="$TMPDIR_T19_GOOD" \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T19" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T19/pool-good.lock" \
     REIFY_RUN_ALL_POOL_PSI_PROC_PATH="$PSI_HOT_T19" \
     REIFY_VERIFY_EVENT_LOG="$TMPDIR_T19/events-good.jsonl" \
@@ -810,15 +793,6 @@ _TMPDIRS+=("$TMPDIR_T20")
 # Fixture: 6 `pool` members, REIFY_RUN_ALL_POOL_CONCURRENCY=2 (N=2) --
 # members > N so the throttle is actually exercised; a fork-storm
 # regression (no throttle) would peak at 6 concurrent worker shells.
-MANIFEST_T20="$TMPDIR_T20/classification.manifest"
-cat > "$MANIFEST_T20" <<'EOF'
-test_pool_1.sh pool
-test_pool_2.sh pool
-test_pool_3.sh pool
-test_pool_4.sh pool
-test_pool_5.sh pool
-test_pool_6.sh pool
-EOF
 
 # Reuse Test 9's successor-rendezvous probe (all 6 members pass -- this
 # test is about spawn-footprint/observability, not failure
@@ -836,8 +810,13 @@ _h2t9_write_probe_mock "$TMPDIR_T20/test_pool_6.sh" 0 "$PROBE_T20" 6
 SLOT_LOG_T20="$TMPDIR_T20/slot-events.log"
 
 t20_rc=0
+classification_stamp_bucket pool "$TMPDIR_T20/test_pool_1.sh"
+classification_stamp_bucket pool "$TMPDIR_T20/test_pool_2.sh"
+classification_stamp_bucket pool "$TMPDIR_T20/test_pool_3.sh"
+classification_stamp_bucket pool "$TMPDIR_T20/test_pool_4.sh"
+classification_stamp_bucket pool "$TMPDIR_T20/test_pool_5.sh"
+classification_stamp_bucket pool "$TMPDIR_T20/test_pool_6.sh"
 t20_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T20" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T20/pool-semaphore.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -901,20 +880,16 @@ _TMPDIRS+=("$TMPDIR_T21")
 # (VERBATIM, INV-2), and that retry DOES run the real exit-1 mock body --
 # so the degraded member lands deterministically in hard FAILED, not
 # FLAKY. test_pool_1/3 are ordinary exit-0 mocks.
-MANIFEST_T21="$TMPDIR_T21/classification.manifest"
-cat > "$MANIFEST_T21" <<'EOF'
-test_pool_1.sh pool
-test_pool_2.sh pool
-test_pool_3.sh pool
-EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T21/test_pool_1.sh"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T21/test_pool_2.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T21/test_pool_3.sh"
 chmod +x "$TMPDIR_T21/test_pool_1.sh" "$TMPDIR_T21/test_pool_2.sh" "$TMPDIR_T21/test_pool_3.sh"
 
 t21_rc=0
+classification_stamp_bucket pool "$TMPDIR_T21/test_pool_1.sh"
+classification_stamp_bucket pool "$TMPDIR_T21/test_pool_2.sh"
+classification_stamp_bucket pool "$TMPDIR_T21/test_pool_3.sh"
 t21_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T21" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T21/pool.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -969,20 +944,16 @@ fi
 # exits 0.
 TMPDIR_T21H="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T21H")
-MANIFEST_T21H="$TMPDIR_T21H/classification.manifest"
-cat > "$MANIFEST_T21H" <<'EOF'
-test_pool_1.sh pool
-test_pool_2.sh pool
-test_pool_3.sh pool
-EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T21H/test_pool_1.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T21H/test_pool_2.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T21H/test_pool_3.sh"
 chmod +x "$TMPDIR_T21H/test_pool_1.sh" "$TMPDIR_T21H/test_pool_2.sh" "$TMPDIR_T21H/test_pool_3.sh"
 
 t21h_rc=0
+classification_stamp_bucket pool "$TMPDIR_T21H/test_pool_1.sh"
+classification_stamp_bucket pool "$TMPDIR_T21H/test_pool_2.sh"
+classification_stamp_bucket pool "$TMPDIR_T21H/test_pool_3.sh"
 t21h_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA -u REIFY_RUN_ALL_POOL_FORK_FAIL_MEMBER \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T21H" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T21H/pool.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -1022,18 +993,14 @@ T22_CP='@@REIFY_CLOCK_'
 # SEPARATE files so the INV-4 stream assertion (b) is meaningful.
 TMPDIR_T22="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T22")
-MANIFEST_T22="$TMPDIR_T22/classification.manifest"
-cat > "$MANIFEST_T22" <<'EOF'
-test_pool_1.sh pool
-EOF
 printf '#!/usr/bin/env bash\nsleep 3\nexit 0\n' > "$TMPDIR_T22/test_pool_1.sh"
 chmod +x "$TMPDIR_T22/test_pool_1.sh"
 
 T22_STDOUT="$TMPDIR_T22/stdout.txt"
 T22_STDERR="$TMPDIR_T22/stderr.txt"
 t22_rc=0
+classification_stamp_bucket pool "$TMPDIR_T22/test_pool_1.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T22" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T22/pool.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -1078,17 +1045,13 @@ assert "T22f: run_all.sh exits 0 (slow pool member passes)" \
 # (conditional / non-vacuous -- proves the printer doesn't spam every run).
 TMPDIR_T22F="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T22F")
-MANIFEST_T22F="$TMPDIR_T22F/classification.manifest"
-cat > "$MANIFEST_T22F" <<'EOF'
-test_pool_1.sh pool
-EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T22F/test_pool_1.sh"
 chmod +x "$TMPDIR_T22F/test_pool_1.sh"
 
 T22F_STDERR="$TMPDIR_T22F/stderr.txt"
 t22f_rc=0
+classification_stamp_bucket pool "$TMPDIR_T22F/test_pool_1.sh"
 env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T22F" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T22F/pool.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \

@@ -30,25 +30,22 @@ echo "=== run_all.sh --scope host-infra tests ==="
 
 # -- H9 shared fixture helper (Tests 15 and 17; mk_test_mock is the preamble lib's)
 # _mk_hostinfra_fixture_3x2x2 <dir>: writes the standard H9 fixture (3 pool +
-# 2 intra-run-serial + 2 host-exclusive, all exit 0) as
-# <dir>/classification.manifest plus matching mock files. Tests 15 and 17
+# 2 intra-run-serial + 2 host-exclusive, all exit 0) as mock files stamped
+# with their bucket pragma. Tests 15 and 17
 # deliberately share this EXACT fixture shape (T17's exactly-once-partition
 # assertion needs the same 7 members T15 already proved the host-infra
 # behavior against), so a change to the fixture shape is a single edit
 # instead of two.
 _mk_hostinfra_fixture_3x2x2() {
     local _dir="$1" _name
-    cat > "$_dir/classification.manifest" <<'EOF'
-test_pool_1.sh pool
-test_pool_2.sh pool
-test_pool_3.sh pool
-test_serial_1.sh intra-run-serial
-test_serial_2.sh intra-run-serial
-test_hostx_1.sh host-exclusive
-test_hostx_2.sh host-exclusive
-EOF
-    for _name in test_pool_1 test_pool_2 test_pool_3 test_serial_1 test_serial_2 test_hostx_1 test_hostx_2; do
-        mk_test_mock "$_dir/${_name}.sh" 0
+    for _name in test_pool_1 test_pool_2 test_pool_3; do
+        mk_test_mock "$_dir/${_name}.sh" 0 pool
+    done
+    for _name in test_serial_1 test_serial_2; do
+        mk_test_mock "$_dir/${_name}.sh" 0 intra-run-serial
+    done
+    for _name in test_hostx_1 test_hostx_2; do
+        mk_test_mock "$_dir/${_name}.sh" 0 host-exclusive
     done
 }
 
@@ -67,7 +64,6 @@ _TMPDIRS+=("$TMPDIR_T15")
 # Fixture: 3 `pool` + 2 `intra-run-serial` + 2 `host-exclusive` (full
 # discovered = 7; host-infra scope should touch only the 2). Shared
 # helper defined above Test 15 (also used by Test 17).
-MANIFEST_T15="$TMPDIR_T15/classification.manifest"
 _mk_hostinfra_fixture_3x2x2 "$TMPDIR_T15"
 
 # Every host-infra invocation overrides REIFY_LANE_X_FLOCK_LOCK to a temp
@@ -76,8 +72,7 @@ _mk_hostinfra_fixture_3x2x2 "$TMPDIR_T15"
 LOCK_T15="$TMPDIR_T15/lane-x.lock"
 
 t15_rc=0
-t15_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T15" \
-    REIFY_LANE_X_FLOCK_LOCK="$LOCK_T15" \
+t15_out="$(REIFY_LANE_X_FLOCK_LOCK="$LOCK_T15" \
     bash "$RUN_ALL" --scope host-infra "$TMPDIR_T15" 2>&1)" || t15_rc=$?
 rm -f "$LOCK_T15" "${LOCK_T15}.slot-1"
 
@@ -103,8 +98,7 @@ assert "T15c: --scope host-infra exits 0" \
 # the runner meant to catch it off-path.
 LOCK_T15D="$TMPDIR_T15/lane-x-d.lock"
 t15d_rc=0
-t15d_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T15" \
-    REIFY_LANE_X_FLOCK_LOCK="$LOCK_T15D" \
+t15d_out="$(REIFY_LANE_X_FLOCK_LOCK="$LOCK_T15D" \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 \
     bash "$RUN_ALL" --scope host-infra "$TMPDIR_T15" 2>&1)" || t15d_rc=$?
 rm -f "$LOCK_T15D" "${LOCK_T15D}.slot-1"
@@ -137,17 +131,11 @@ echo "--- Test 16: H9 --scope host-infra (failure contract + flock single-flight
 TMPDIR_T16="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T16")
 
-# Fixture manifest: 1 `pool` (must NOT run under --scope host-infra) + 2
+# Fixture buckets: 1 `pool` (must NOT run under --scope host-infra) + 2
 # `host-exclusive` (one passes, one fails). Different shape than the
 # T15/T17 3x2x2 fixture (needs a failing member), so it stays inline;
 # mock-file creation reuses the shared mk_test_mock helper (from
 # run_all_test_preamble_lib.sh).
-MANIFEST_T16="$TMPDIR_T16/classification.manifest"
-cat > "$MANIFEST_T16" <<'EOF'
-test_pool_1.sh pool
-test_hostx_ok.sh host-exclusive
-test_hostx_boom.sh host-exclusive
-EOF
 
 mk_test_mock "$TMPDIR_T16/test_pool_1.sh" 0
 mk_test_mock "$TMPDIR_T16/test_hostx_ok.sh" 0
@@ -156,7 +144,10 @@ mk_test_mock "$TMPDIR_T16/test_hostx_boom.sh" 1
 # -- 16a: failure contract -----------------------------------------------
 LOCK_T16A="$TMPDIR_T16/lane-x-a.lock"
 t16a_rc=0
-t16a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T16" \
+classification_stamp_bucket pool "$TMPDIR_T16/test_pool_1.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T16/test_hostx_ok.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T16/test_hostx_boom.sh"
+t16a_out="$(
     REIFY_LANE_X_FLOCK_LOCK="$LOCK_T16A" \
     bash "$RUN_ALL" --scope host-infra "$TMPDIR_T16" 2>&1)" || t16a_rc=$?
 rm -f "$LOCK_T16A" "${LOCK_T16A}.slot-1"
@@ -200,7 +191,7 @@ assert "T16b: Lane-X holder confirmed holding slot-1 before run_all starts (caus
 
 _ERR_T16B="$(mktemp)"
 t16f_rc=0
-t16f_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T16" \
+t16f_out="$(
     REIFY_LANE_X_FLOCK_LOCK="$LOCK_T16B" \
     REIFY_LANE_X_FLOCK_WAIT=0 \
     timeout 30 bash "$RUN_ALL" --scope host-infra "$TMPDIR_T16" 2>"$_ERR_T16B")" || t16f_rc=$?
@@ -244,19 +235,16 @@ _TMPDIRS+=("$TMPDIR_T17")
 # Fixture: 3 pool + 2 intra-run-serial + 2 host-exclusive (7 discovered
 # total). Shared helper defined above Test 15 (identical fixture shape
 # to Test 15, deliberately — see the helper's doc comment).
-MANIFEST_T17="$TMPDIR_T17/classification.manifest"
 _mk_hostinfra_fixture_3x2x2 "$TMPDIR_T17"
 
 # -- 17a/b: exactly-once partition ---------------------------------------
-t17_hot_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T17" \
-    REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T17/pool-hot.lock" \
+t17_hot_out="$(REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T17/pool-hot.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 \
     bash "$RUN_ALL" "$TMPDIR_T17" 2>&1)" || true
 
 LOCK_T17HI="$TMPDIR_T17/lane-x-hi.lock"
-t17_hi_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T17" \
-    REIFY_LANE_X_FLOCK_LOCK="$LOCK_T17HI" \
+t17_hi_out="$(REIFY_LANE_X_FLOCK_LOCK="$LOCK_T17HI" \
     bash "$RUN_ALL" --scope host-infra "$TMPDIR_T17" 2>&1)" || true
 rm -f "$LOCK_T17HI" "${LOCK_T17HI}.slot-1"
 
@@ -287,7 +275,6 @@ assert "T17HP: Lane-X holder confirmed holding slot-1 before run_all starts (cau
 
 t17c_rc=0
 t17c_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T17" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T17/pool-hp.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     REIFY_LANE_X_FLOCK_LOCK="$LOCK_T17HP" \

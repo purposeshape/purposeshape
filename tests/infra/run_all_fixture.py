@@ -9,8 +9,9 @@ The gate runs every infra suite as a run_all.sh member, so a suite inherits the
 outer run's REIFY_RUN_ALL_* knobs, and each one would change which path,
 members or budgets the fixture run takes. run_all_env drops every one of them,
 so a knob added to run_all.sh later needs no edit here. It then points the
-fixture run at state of its own: its classification manifest, a private pool
-lock and flaky ledger, and the PSI gate off.
+fixture run at state of its own: a private pool lock and flaky ledger, and
+the PSI gate off. A fixture member takes its bucket from its own
+`# run-all-bucket:` line, which write_member stamps through the lib.
 """
 
 import stat
@@ -47,11 +48,10 @@ def write_member(path, bucket, text):
     )
 
 
-def run_all_env(root, manifest, **overrides):
+def run_all_env(root, **overrides):
     """hermetic_env() without REIFY_RUN_ALL_*, pointed at <root>'s private state, then `overrides`."""
     env = {k: v for k, v in hermetic_env().items() if not k.startswith("REIFY_RUN_ALL_")}
     env.update(
-        RUN_ALL_CLASSIFICATION_MANIFEST=str(manifest),
         REIFY_RUN_ALL_POOL_LOCK=str(Path(root) / "pool.lock"),
         REIFY_RUN_ALL_POOL_PSI_DISABLE="1",
         REIFY_RUN_ALL_FLAKY_LEDGER=str(Path(root) / "flaky-ledger.jsonl"),

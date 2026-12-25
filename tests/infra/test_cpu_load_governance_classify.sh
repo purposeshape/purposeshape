@@ -32,16 +32,16 @@ else
     assert "CLASSIFY-1: ${GOVERNANCE_SUITE} is declared host-exclusive in run-all-classification.manifest" \
         bash -c '
             source "$1"
-            members="$(classification_bucket host-exclusive)"
+            members="$(classification_bucket host-exclusive "$3")"
             grep -qxF -- "$2" <<< "$members"
-        ' _ "$CLASSIFICATION_LIB" "$GOVERNANCE_SUITE"
+        ' _ "$CLASSIFICATION_LIB" "$GOVERNANCE_SUITE" "$SCRIPT_DIR"
 
     assert "CLASSIFY-2: ${GOVERNANCE_SUITE} is NOT declared pool in run-all-classification.manifest" \
         bash -c '
             source "$1"
-            members="$(classification_bucket pool)"
+            members="$(classification_bucket pool "$3")"
             ! grep -qxF -- "$2" <<< "$members"
-        ' _ "$CLASSIFICATION_LIB" "$GOVERNANCE_SUITE"
+        ' _ "$CLASSIFICATION_LIB" "$GOVERNANCE_SUITE" "$SCRIPT_DIR"
 
     # Moved from test_run_all_classification.sh's Test 7 (task 9303): the
     # deflake harness sibling does the same real CPU burn, so it stays
@@ -49,9 +49,9 @@ else
     assert "CLASSIFY-3: ${DEFLAKE_SUITE} is declared host-exclusive" \
         bash -c '
             source "$1"
-            members="$(classification_bucket host-exclusive)"
+            members="$(classification_bucket host-exclusive "$3")"
             grep -qxF -- "$2" <<< "$members"
-        ' _ "$CLASSIFICATION_LIB" "$DEFLAKE_SUITE"
+        ' _ "$CLASSIFICATION_LIB" "$DEFLAKE_SUITE" "$SCRIPT_DIR"
 fi
 
 test_summary
