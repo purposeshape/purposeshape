@@ -111,18 +111,6 @@ fn grid_count_for_fixture() -> usize {
 /// `Value::Map` where each per-case is a fully-populated
 /// `Value::StructureInstance("ElasticResult")` with real Sampled-Field
 /// `displacement` and `stress`.
-///
-/// # RED until step-2
-///
-/// Before step-2:
-///   - `solve_load_cases` has no `@optimized` annotation → no ComputeNode with
-///     `"solver::multi_case"` is created (the graph-node assertion fails).
-///   - The per-case values come from `eval_solve_load_cases` via
-///     `invoke_solve_elastic_static` (contract-body evaluation), which returns
-///     an empty `Value::StructureInstance("ElasticResult")` stub without
-///     `displacement` / `stress` fields (those field-presence assertions fail).
-///   - Additionally, `reify_eval::compute_targets::multi_case` does not exist,
-///     so this file fails to **compile** until step-2 creates the module.
 #[test]
 fn two_case_solve_returns_populated_multi_case_result() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(TWO_CASE_SOURCE);
@@ -146,7 +134,7 @@ fn two_case_solve_returns_populated_multi_case_result() {
     // ── (2) A ComputeNode with target "solver::multi_case" must exist ─────────
     //
     // Confirms @optimized lowering fired (engine_eval.rs §8-η path), NOT
-    // body-inline / reify-expr interceptor fallback.
+    // the body-inline fallback.
     let snapshot = engine
         .eval_state()
         .expect("eval_state must be Some after eval()")
