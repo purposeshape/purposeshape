@@ -282,6 +282,13 @@ scripts/seed-warm-lane.sh    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/test_seed_clone_failure_cause.py    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_clone_failure_cause.sh
+# Task 9317: the warm base's one build-config stamp, end to end from its writer (refresh) to its two readers (seed, preflight).
+scripts/refresh-warm-base.sh    tests/infra/test_warm_base_build_config_stamp.sh
+scripts/seed-warm-lane.sh    tests/infra/test_warm_base_build_config_stamp.sh
+scripts/warm-lane-preflight.sh    tests/infra/test_warm_base_build_config_stamp.sh
+tests/infra/test_warm_base_build_config_stamp.py    tests/infra/test_warm_base_build_config_stamp.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_warm_base_build_config_stamp.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_warm_base_build_config_stamp.sh
 # Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
 # race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
 # also selects every suite that imports it.

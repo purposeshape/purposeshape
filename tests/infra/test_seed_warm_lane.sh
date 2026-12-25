@@ -26,11 +26,12 @@
 #
 # Blocks:
 #   A — CLI guard (step-1 / step-2)
-#   B — RUSTFLAGS guard / B5 (step-3 / step-4)
+#   B — RUSTFLAGS guard / B5 against the gen's build-config stamp; no stamp, a
+#       missing key or an unresolved base symlink fails closed (task 9317)
 #   C — reflink clone + fail-closed / S2 (step-5 / step-6)
 #   D — fresh-checkout mtime / D5 (step-7 / step-8)
 #   E — reset-in-place / no bulk stamp (step-9 / step-10)
-#   F — invocation fingerprint guard / S1 (step-11 / step-12)
+#   F — invocation fingerprint guard / S1 against the build-config stamp (task 9317)
 #   G — --record-base writer (step-13 / step-14)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
@@ -788,26 +789,32 @@ run_helper --exc-not-a-flag
 assert "EXC-c: an unknown flag exits USAGE ($(_exc_code USAGE))" test "$RC" -eq "$(_exc_code USAGE)"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Block B — RUSTFLAGS guard (B5 / D4)
+# Block B — RUSTFLAGS guard (B5 / D4) against the gen's build-config stamp
+#
+# The guard compares against the one build-config stamp refresh-warm-base.sh
+# writes beside every gen it promotes, <base_target_dir>.buildconfig (task
+# 9317), and fails closed when that stamp, or a key in it, is absent.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block B: RUSTFLAGS guard (B5) ---"
 
-# Fixture: a base dir with a sidecar recording RUSTFLAGS
-# Write sidecar with recorded RUSTFLAGS=old-flags
+# Fixture: a base whose stamp $B_BASE.buildconfig records RUSTFLAGS=old-flags.
+# Its .warm-base-meta is overwritten with a decoy: the stamp, not that legacy
+# sidecar, is what the guards read.
 B_BASE_PARENT="$(_make_base B RUSTFLAGS=old-flags INVOCATION=)"
 B_BASE="$B_BASE_PARENT/target"
 B_LANE="$(make_isolated_lane B-lane)"
 mkdir -p "$B_BASE"
+printf '%s\n' RUSTFLAGS=decoy-meta-flags INVOCATION=decoy-meta-invocation > "$B_BASE_PARENT/.warm-base-meta"
 
 # B1: RUSTFLAGS mismatch → non-zero exit
 reset_calls
 RUSTFLAGS="new-flags" run_helper "$B_BASE" "$B_LANE" --fresh-checkout
 assert "B1: RUSTFLAGS mismatch exits non-zero" test "$RC" -ne 0
 
-# B2: stderr names the RUSTFLAGS mismatch (actionable message)
-assert "B2: stderr names RUSTFLAGS mismatch" \
-    bash -c 'printf "%s\n" "$1" | grep -qi "RUSTFLAGS"' _ "$ERR_OUT"
+# B2: stderr names the mismatch with BOTH values: the env's and the stamp's
+assert "B2: stderr names RUSTFLAGS, the env value new-flags and the stamp's old-flags" \
+    bash -c 'printf "%s\n" "$1" | grep -i "RUSTFLAGS" | grep -F "new-flags" | grep -qF "old-flags"' _ "$ERR_OUT"
 
 # B3: STDOUT is EMPTY on mismatch (fail-closed: no path emitted)
 assert "B3: STDOUT is EMPTY on RUSTFLAGS mismatch (fail-closed)" \
@@ -817,25 +824,57 @@ assert "B3: STDOUT is EMPTY on RUSTFLAGS mismatch (fail-closed)" \
 assert "B4: cp NEVER invoked on RUSTFLAGS mismatch" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# B5: matching RUSTFLAGS (recorded "old-flags" == env "old-flags") → guard passes → cp IS called
+# B5: matching RUSTFLAGS (stamp "old-flags" == env "old-flags") → guard passes → cp IS called
 B_LANE2="$(make_isolated_lane B-lane2)"
 reset_calls
 RUSTFLAGS="old-flags" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$B_BASE" "$B_LANE2" --fresh-checkout
-assert "B5: matching RUSTFLAGS passes guard → cp invoked" \
+assert "B5: RUSTFLAGS matching the stamp passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# B6: also test: no sidecar → recorded RUSTFLAGS defaults to "" → empty-env RUSTFLAGS matches
+# B6: no build-config stamp → REFUSED (no '' default): fail-closed before any work
 B_BASE2_PARENT="$(_make_base B2 --no-sidecar)"
 B_BASE2="$B_BASE2_PARENT/target"
 B_LANE3="$(make_isolated_lane B-lane3)"
 mkdir -p "$B_BASE2"
-# No sidecar: recorded defaults to ""
 reset_calls
-RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
+RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$B_BASE2" "$B_LANE3" --fresh-checkout
-assert "B6: no sidecar + empty RUSTFLAGS matches default → cp invoked" \
-    bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B6: no build-config stamp exits non-zero (fail-closed)" test "$RC" -ne 0
+assert "B6: STDOUT is EMPTY without a stamp" bash -c '[ -z "$1" ]' _ "$OUT"
+assert "B6: cp NEVER invoked without a stamp" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B6: stderr says 'no build-config stamp' and names $B_BASE2.buildconfig" \
+    bash -c 'printf "%s\n" "$1" | grep -F "no build-config stamp" | grep -qF "$2"' _ "$ERR_OUT" "$B_BASE2.buildconfig"
+
+# B7: a stamp without an INVOCATION= line → REFUSED, naming the key and the stamp
+B_BASE3_PARENT="$(_make_base B3 --no-sidecar)"
+B_BASE3="$B_BASE3_PARENT/target"
+B_LANE4="$(make_isolated_lane B-lane4)"
+mkdir -p "$B_BASE3"
+_write_build_config_stamp "$B_BASE3" "RUSTFLAGS="
+reset_calls
+RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$B_BASE3" "$B_LANE4" --fresh-checkout
+assert "B7: a stamp with no INVOCATION= line exits non-zero" test "$RC" -ne 0
+assert "B7: cp NEVER invoked on a key-less stamp" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B7: stderr names the missing key INVOCATION and the stamp path" \
+    bash -c 'printf "%s\n" "$1" | grep -F "INVOCATION" | grep -qF "$2"' _ "$ERR_OUT" "$B_BASE3.buildconfig"
+
+# B8: the D8 resolve convention, fail-closed — a caller that passes the base
+# SYMLINK instead of its concrete gen finds no stamp beside the link: refused.
+B_BASE4_PARENT="$(_make_base B4 --no-sidecar)"
+B_BASE4="$B_BASE4_PARENT/target"
+B_LANE5="$(make_isolated_lane B-lane5)"
+mkdir -p "$B_BASE4_PARENT/target.gen.1"
+ln -s target.gen.1 "$B_BASE4"
+_write_build_config_stamp "$B_BASE4_PARENT/target.gen.1" "RUSTFLAGS=" "INVOCATION="
+reset_calls
+RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$B_BASE4" "$B_LANE5" --fresh-checkout
+assert "B8: an unresolved base symlink is refused (its stamp is on the gen)" test "$RC" -ne 0
+assert "B8: cp NEVER invoked through an unresolved symlink" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B8: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block C — reflink clone + fail-closed (S2)
@@ -1081,15 +1120,17 @@ assert "E3: STDOUT is exactly <lane_dir>/target" \
     bash -c '[ "$1" = "'"$E_LANE/target"'" ]' _ "$OUT"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Block F — invocation fingerprint guard (S1)
+# Block F — invocation fingerprint guard (S1) against the gen's build-config stamp
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block F: invocation fingerprint guard (S1) ---"
 
-# Fixture: base with sidecar recording a specific invocation fingerprint
+# Fixture: a base whose stamp records a specific invocation fingerprint; its
+# .warm-base-meta is a decoy, as in Block B.
 F_BASE_PARENT="$(_make_base F RUSTFLAGS= INVOCATION=my-invocation-fingerprint)"
 F_BASE="$F_BASE_PARENT/target"
 mkdir -p "$F_BASE"
+printf '%s\n' RUSTFLAGS= INVOCATION=decoy-meta-invocation > "$F_BASE_PARENT/.warm-base-meta"
 
 # F1: invocation mismatch → non-zero exit
 F_LANE1="$(make_isolated_lane F-lane1)"
@@ -1098,9 +1139,9 @@ RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="wrong-invocation" \
     run_helper "$F_BASE" "$F_LANE1" --fresh-checkout
 assert "F1: invocation mismatch exits non-zero" test "$RC" -ne 0
 
-# F2: stderr names the invocation mismatch (actionable)
-assert "F2: stderr names invocation mismatch" \
-    bash -c 'printf "%s\n" "$1" | grep -qi "invocation"' _ "$ERR_OUT"
+# F2: stderr names the mismatch with BOTH fingerprints: the env's and the stamp's
+assert "F2: stderr names invocation, wrong-invocation and my-invocation-fingerprint" \
+    bash -c 'printf "%s\n" "$1" | grep -i "invocation" | grep -F "wrong-invocation" | grep -qF "my-invocation-fingerprint"' _ "$ERR_OUT"
 
 # F3: STDOUT is EMPTY on mismatch (fail-closed)
 assert "F3: STDOUT is EMPTY on invocation mismatch" \
@@ -1110,25 +1151,27 @@ assert "F3: STDOUT is EMPTY on invocation mismatch" \
 assert "F4: cp NEVER invoked on invocation mismatch" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# F5: matching invocation → guard passes → cp IS called
+# F5: invocation matching the stamp → guard passes → cp IS called
 F_LANE2="$(make_isolated_lane F-lane2)"
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="my-invocation-fingerprint" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$F_BASE" "$F_LANE2" --fresh-checkout
-assert "F5: matching invocation passes guard → cp invoked" \
+assert "F5: invocation matching the stamp passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# F6: no sidecar recorded invocation → defaults "" → empty env matches
+# F6: no build-config stamp → REFUSED even under an empty invocation: the old
+# '' default is gone
 F_BASE2_PARENT="$(_make_base F2 --no-sidecar)"
 F_BASE2="$F_BASE2_PARENT/target"
 F_LANE3="$(make_isolated_lane F-lane3)"
 mkdir -p "$F_BASE2"
-# No sidecar → recorded invocation defaults to ""
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$F_BASE2" "$F_LANE3" --fresh-checkout
-assert "F6: no sidecar + empty invocation matches default → cp invoked" \
-    bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "F6: no stamp + empty invocation is refused (no '' default)" test "$RC" -ne 0
+assert "F6: cp NEVER invoked without a stamp" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "F6: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block G — --record-base writer
