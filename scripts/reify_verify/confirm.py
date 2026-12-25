@@ -468,8 +468,7 @@ def _planner_env(confirm_run: ConfirmRun, recorded: Recorded, config: str) -> di
 def _scratch_dir(confirm_run: ConfirmRun) -> str:
     """Where the runs the confirm plans keep their own recordings: SCRATCH_DIR beside the report, made
     when it can be. Both legs record there, so neither overwrites the detect run's recording."""
-    junit = confirm_run.junit
-    scratch = f"{junit.rpartition('/')[0] if '/' in junit else junit}/{SCRATCH_DIR}"
+    scratch = str(Path(confirm_run.junit).parent / SCRATCH_DIR)
     with contextlib.suppress(OSError):
         (confirm_run.repo_root / scratch).mkdir(parents=True, exist_ok=True)
     return scratch
