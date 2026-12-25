@@ -55,7 +55,7 @@ impl SourceSpan {
     ///
     /// # Renderer behaviour
     ///
-    /// - Both `reify_types::byte_offset_to_line_col` and the GUI/LSP fast path
+    /// - Both `reify_core::byte_offset_to_line_col` and the GUI/LSP fast path
     ///   (`gui::engine::offset_to_line_col_fast`) short-circuit the prelude
     ///   sentinel ([`SourceSpan::PRELUDE_SENTINEL_OFFSET`]) to `(1, 1)` — the
     ///   same "no user-file location" fallback the GUI's `diagnostics_to_info`
@@ -146,14 +146,21 @@ impl fmt::Display for Severity {
 /// Typed identifier for the *kind* of diagnostic emitted, decoupled from the
 /// human-readable message text.
 ///
-/// Test assertions and downstream tooling (e.g. the MCP wire layer) match on
-/// `DiagnosticCode` rather than on substrings of `Diagnostic.message`, so
-/// reword-the-message changes do not break tests or downstream consumers.
+/// Consumers (tests, the MCP wire layer, the LSP) match on the code, never on
+/// the text of `Diagnostic.message`, so rewording a message breaks none of
+/// them. The serde wire form is the variant identifier
+/// (`rename_all = "PascalCase"`, feature-gated like [`Severity`]). It is
+/// pinned for every variant by
+/// `tests::every_code_has_one_wire_name_and_attaches_at_every_severity`.
 ///
-/// `#[non_exhaustive]` lets future variants be added without breaking external
-/// match exhaustiveness. The serde derives are feature-gated to mirror the
-/// `Severity` enum, and `rename_all = "PascalCase"` keeps the wire identifier
-/// stable (e.g. `"TraitNotImplemented"`).
+/// Adding a variant is non-breaking (`#[non_exhaustive]`). Its doc is one
+/// `///` line, `<Severity>: <meaning>.`, naming the severity its emitters
+/// use, since severity is set where a diagnostic is built, not derived from
+/// the code. A variant's emitters are `git grep DiagnosticCode::<Name>`. Its
+/// PRD-prose mnemonic, if it has one, is its [`Self::MNEMONICS`] row. The
+/// `diagnostic-code-*` rows of
+/// `tests/infra/adoption-ratchet.manifest` keep Origin lines, doc mnemonics
+/// and per-variant tests out of this file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "PascalCase"))]
@@ -865,19 +872,16 @@ pub enum DiagnosticCode {
 }
 
 impl DiagnosticCode {
-    /// The E_*/W_* mnemonic bridge: the ONE table mapping the PRD-prose
-    /// mnemonics to typed codes (spec-conformance ι, #6907).
+    /// The mnemonic bridge: the ONE home of the PRD-prose mnemonics, each
+    /// mapped to its typed code (spec-conformance ι). Variant docs do not
+    /// repeat them.
     ///
     /// Rows are grouped per code, primary spelling first. A code may carry
-    /// several rows (a severity-dependent spelling such as `ShellTooThick`'s
-    /// `E_SHELL_TOO_THICK` / `W_SHELL_TOO_THICK`), but a mnemonic names exactly
-    /// one code. Codes whose doc names no mnemonic have no row.
-    ///
-    /// The rows are seeded from each variant's doc comment, not derived from
-    /// its name (`Shadowing` is `W_SHADOW`). `tests/diagnostic_mnemonic_bridge.rs`
-    /// reconciles the two: a row whose mnemonic its variant's doc does not name,
-    /// or a doc mnemonic with no row, reds it. A new variant whose doc names a
-    /// mnemonic therefore adds its row here.
+    /// several rows, such as `ShellTooThick`'s severity-dependent `E_`/`W_`
+    /// pair, but a mnemonic names exactly one code, as
+    /// `tests/diagnostic_mnemonic_bridge.rs` pins. A row is written by hand,
+    /// not derived from its code's name, and a code with no mnemonic has no
+    /// row. A new variant that has a mnemonic adds its row here.
     pub const MNEMONICS: &'static [(DiagnosticCode, &'static str)] = &[
         (
             DiagnosticCode::ShadowedNameTraitObligation,
@@ -2181,7 +2185,7 @@ mod tests {
 ///
 /// This is a presentation type — it holds 1-based `line`/`column` positions
 /// derived from `SourceSpan` byte-offsets via `byte_offset_to_line_col`.
-/// It lives in reify-types (not reify-mcp) so that the engine layer can produce
+/// It lives in reify-core (not reify-mcp) so that the engine layer can produce
 /// it without importing from the MCP adapter layer.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
