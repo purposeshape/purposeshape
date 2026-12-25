@@ -1205,12 +1205,28 @@ while IFS= read -r _ra_name; do
 done < <(classification_discovered_set "$INFRA_DIR")
 
 # υ (#9303): a member without exactly one valid `# run-all-bucket:` line is
-# discovered, counted and recorded, but never run: _ra_run_member writes its
-# reason as a FAIL line instead of spawning it.
+# discovered, counted and recorded, but never run: _ra_spawn_or_refuse writes
+# its reason as a FAIL line instead of spawning it.
+#
+# classification_unclassified exits 0 whether or not members are unclassified;
+# a non-zero rc means the scan itself failed (one awk pass reads every
+# member, so one unreadable member fails it all, and a vanished INFRA_DIR is
+# rc 64). Every bucket map below would then be empty and every member would
+# fall to the serial phase and run, so the run stops here, before any member
+# runs, with the lib's own stderr left on the run's stderr. A gutted worktree
+# keeps its exit 99 class.
 declare -A _ra_unclassified_reason=()
+_ra_classify_rc=0
+_ra_unclassified_rows="$(classification_unclassified "$INFRA_DIR")" || _ra_classify_rc=$?
+if [ "$_ra_classify_rc" -ne 0 ]; then
+    _ra_interrupt_if_worktree_gone
+    echo "ERROR: run_all.sh: classifying the members of $INFRA_DIR failed (classification_unclassified rc $_ra_classify_rc; its error is above); no member was run" >&2
+    exit 1
+fi
 while IFS=$'\t' read -r _ra_name _ra_reason; do
     [ -n "$_ra_name" ] && _ra_unclassified_reason["$_ra_name"]="$_ra_reason"
-done < <(classification_unclassified "$INFRA_DIR" 2>/dev/null)
+done <<< "$_ra_unclassified_rows"
+unset _ra_unclassified_rows _ra_classify_rc
 
 # H3 flip-seam (task 4925): REIFY_RUN_ALL_EXCLUDE_HOST_INFRA set to EXACTLY
 # "1" drops the host-exclusive bucket from the members the pool and legacy

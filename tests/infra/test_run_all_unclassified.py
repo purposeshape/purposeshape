@@ -22,6 +22,7 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_run_all_unclassified.sh.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -186,6 +187,65 @@ class RunAllUnclassified(unittest.TestCase):
                 default, _ = self.run_all(REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=exclude)
                 for name in BAD:
                     self.assertIn(f"  RESULT: FAIL ({name})", default.stdout.splitlines())
+
+
+class RunAllClassifierFailure(unittest.TestCase):
+    """The classifier scan itself failing is not "some members unclassified".
+
+    One awk pass reads every member's header, so a single unreadable member
+    makes the whole scan fail, leaving no reason map and no bucket maps. The
+    run must stop with an ERROR that shows the scan's own message, before any
+    member runs, rather than drop every member to the serial phase and run it.
+    """
+
+    UNREADABLE = "test_unreadable.sh"
+
+    def setUp(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a mode-000 file, so it cannot make the scan fail")
+        self.root = Path(tempfile.mkdtemp(prefix="ra-classifier-failure-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.infra = self.root / "infra"
+        self.state = self.root / "state"
+        self.tmp = self.root / "tmp"
+        for d in (self.infra, self.state, self.tmp):
+            d.mkdir()
+        for name, bucket in GOOD.items():
+            write_member(self.infra / name, bucket, marker_body(""))
+        unreadable = self.infra / self.UNREADABLE
+        write_member(unreadable, "pool", marker_body(""))
+        unreadable.chmod(0)
+        self.addCleanup(unreadable.chmod, 0o755)
+
+    def run_all(self, **knobs):
+        env = run_all_env(
+            self.root,
+            TMPDIR=str(self.tmp),
+            FIXTURE_STATE=str(self.state),
+            REIFY_LANE_X_FLOCK_LOCK=str(self.root / "lane-x.lock"),
+            **knobs,
+        )
+        return subprocess.run(
+            ["bash", str(RUN_ALL), str(self.infra)],
+            env=env, capture_output=True, text=True, timeout=HANG_GUARD_S,
+        )
+
+    def test_a_failed_scan_stops_the_run_before_any_member_runs(self):
+        for label, knobs in (("pool", {"REIFY_RUN_ALL_POOL_CONCURRENCY": "2"}),
+                             ("legacy", {"REIFY_RUN_ALL_POOL_DISABLE": "1"})):
+            with self.subTest(path=label):
+                for marker in self.state.glob("*.ran"):
+                    marker.unlink()
+                result = self.run_all(**knobs)
+                both = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, both)
+                ran = sorted(p.name for p in self.state.glob("*.ran"))
+                self.assertEqual(ran, [], both)
+                self.assertNotIn("--- Running:", result.stdout)
+                errors = [ln for ln in result.stderr.splitlines() if ln.startswith("ERROR: run_all.sh")]
+                self.assertNotEqual(errors, [], both)
+                # The scan's own message, which names the member, is shown.
+                self.assertIn(self.UNREADABLE, result.stderr)
 
 
 if __name__ == "__main__":
