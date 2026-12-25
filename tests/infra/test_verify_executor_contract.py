@@ -31,9 +31,13 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
+    ALL_PASS_JUNIT,
     CONFIRM_JUNIT,
     CONFIRM_LOG,
     CONFIRM_SUMMARY,
+    NEXTEST_BUILD,
+    NEXTEST_BUILD_CALL,
+    NEXTEST_CALL,
     STILL_FAILING,
     SWEEP_LEDGER,
     Handshake,
@@ -59,8 +63,10 @@ from executor_harness import (  # noqa: E402
     kill_pids,
     last_line,
     launch,
+    nextest_reports,
     nextest_reports_red_in,
     nextest_reports_two_failures,
+    nextest_test_runs,
     open_fifo,
     plan_steps,
     plant_release_artifacts,
@@ -109,6 +115,7 @@ RUN_ID = re.compile(r"^[0-9]+-[0-9]+-[0-9]+$")
 JOURNAL_GLOB = "reify-verify-journal.*"
 MAIN_CHECKOUT = "main-checkout"
 TIMEOUT_WARNING = "verify.sh: WARNING: invalid REIFY_VERIFY_TEST_TIMEOUT=soon; using default 13h"
+NO_RUN = " --no-run "
 
 
 def tearDownModule():
@@ -1210,6 +1217,112 @@ def _red_debug_pass(inputs: Path):
 
 
 @dataclass(frozen=True)
+class BuildSeen:
+    """A test run's ledger record and stub log, read before its scratch dir is deleted."""
+
+    runs: tuple[dict, ...]
+    stub_log: str
+
+    def step(self, phase: str) -> dict:
+        (run,) = self.runs
+        (step,) = [step for step in run["steps"] if step["phase"] == phase]
+        return step
+
+    def phases(self) -> list[str]:
+        (run,) = self.runs
+        return [step["phase"] for step in run["steps"]]
+
+
+def _build_seen(side) -> BuildSeen:
+    return BuildSeen(
+        runs=tuple(json.loads(line) for line in _lines(side.run_ledger)),
+        stub_log=_read(side.root / "stub.log"),
+    )
+
+
+class TestDebugBuildStep(unittest.TestCase):
+    """The debug pass's build is its own step in the run's ledger record, ahead of the run: a cargo step with
+    its own sccache and concurrency snapshots and no JUnit split, whose failure ends a fail-fast run before the
+    debug pass begins, and is deferred by a role that does not fail fast, whose passes then still run
+    (task 12901, plan.DEFERRING_COMMANDS)."""
+
+    MERGE = {"DF_VERIFY_ROLE": "merge"}
+    PASS = stubbed("a merge test run", *TEST_ALL, **MERGE, setup=_attempt_sidecar)
+    BUILD_KILLED = stubbed(
+        "a merge test run whose debug build exits 124",
+        *TEST_ALL,
+        **MERGE,
+        setup=_attempt_sidecar,
+        **{cargo_knob(NEXTEST_BUILD): "124"},
+    )
+    OFFLINE_BUILD_RED = stubbed(
+        "an offline test run whose debug build exits 101 and whose passes are green",
+        *TEST_ALL,
+        **OFFLINE,
+        setup=nextest_reports(ALL_PASS_JUNIT, 0),
+        **{cargo_knob(NEXTEST_BUILD): "101"},
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        plant_release_artifacts(clone)
+        apply_overlay([cls.PASS, cls.OFFLINE_BUILD_RED])
+        cls.passed, cls.killed, cls.deferred = run_many_py(
+            [cls.PASS, cls.BUILD_KILLED, cls.OFFLINE_BUILD_RED], _build_seen
+        )
+
+    def test_the_build_step_precedes_the_debug_pass(self):
+        side, seen = self.passed
+        self.assertEqual(side.outcome.returncode, 0, side.outcome.stderr)
+        phases = seen.phases()
+        self.assertEqual(phases.count("debug_nextest_build"), 1, phases)
+        self.assertEqual(phases.index("debug_nextest_build"), phases.index("debug_nextest") - 1, phases)
+        cargo = [line for line in seen.stub_log.splitlines() if line.startswith(NEXTEST_CALL)]
+        self.assertTrue(cargo[0].startswith(f"{NEXTEST_BUILD_CALL}--workspace "), cargo)
+        self.assertTrue(cargo[1].startswith("cargo nextest run --workspace"), cargo)
+
+    def test_the_build_step_takes_its_own_snapshots_and_no_junit_split(self):
+        _, seen = self.passed
+        build, run = seen.step("debug_nextest_build"), seen.step("debug_nextest")
+        self.assertEqual(build["rc"], 0, build)
+        self.assertIsNotNone(build["began_at"], build)
+        self.assertEqual(set(build.get("sccache") or {}), {"before", "after"}, build)
+        self.assertEqual(set(build.get("concurrency") or {}), {"before", "after"}, build)
+        self.assertNotIn("nextest", build)
+        self.assertIn("nextest", run, "premise: the debug pass's record carries its JUnit split")
+
+    def test_a_killed_build_fails_the_run_before_the_debug_pass_begins(self):
+        side, seen = self.killed
+        self.assertEqual(side.outcome.returncode, 124, side.outcome.stderr)
+        self.assertEqual(seen.step("debug_nextest_build")["rc"], 124)
+        self.assertIsNone(seen.step("debug_nextest")["began_at"])
+        last = last_line(side.outcome.stderr)
+        self.assertTrue(last.startswith("verify.sh: FAILED (exit 124): "), last)
+        self.assertIn("cargo nextest run --no-run --workspace", last)
+
+    def test_a_deferred_red_build_still_runs_both_passes(self):
+        _, seen = self.deferred
+        self.assertEqual(seen.step("debug_nextest_build")["rc"], 101, seen.runs)
+        for phase in ("debug_nextest", "release_nextest"):
+            with self.subTest(phase=phase):
+                self.assertIsNotNone(seen.step(phase)["began_at"], seen.runs)
+        runs = nextest_test_runs(seen.stub_log.splitlines())
+        self.assertEqual(len(runs), 2, seen.stub_log)
+        self.assertNotIn(" --release ", f"{runs[0]} ")
+        self.assertIn(" --release ", runs[1])
+
+    def test_a_deferred_red_build_is_the_runs_status_and_its_one_failed_line(self):
+        side, _ = self.deferred
+        self.assertEqual(side.outcome.returncode, 101, side.outcome.stderr)
+        self.assertNotIn("verify.sh: all checks passed", side.outcome.stderr)
+        (failed,) = failed_lines(side.outcome)
+        self.assertTrue(failed.startswith("verify.sh: FAILED (exit 101): "), failed)
+        self.assertIn(NEXTEST_BUILD_CALL.removeprefix("cargo "), failed)
+
+
+@dataclass(frozen=True)
 class DeferredSeen:
     """What a run whose debug pass reds left, read before its scratch dir is deleted; a manifest
     the run never wrote is None."""
@@ -1223,7 +1336,8 @@ class DeferredSeen:
 
     @property
     def nextest_runs(self) -> tuple[str, ...]:
-        return tuple(line for line in self.stub_log.splitlines() if line.startswith("cargo nextest run "))
+        """The stub log's `cargo nextest run` calls that run tests; a `--no-run` build runs none."""
+        return nextest_test_runs(self.stub_log.splitlines())
 
     def phases_begun(self) -> list[str]:
         """The phase of each step the run's one ledger record says began, in plan order."""
@@ -1290,7 +1404,7 @@ class TestDeferredRedPass(unittest.TestCase):
         echoes = [
             line.removeprefix("verify.sh: + ")
             for line in outcome.stderr.splitlines()
-            if line.startswith("verify.sh: + ") and "cargo nextest run " in line
+            if line.startswith("verify.sh: + ") and "cargo nextest run " in line and NO_RUN not in line
         ]
         self.assertNotIn(" --release ", echoes[0], "premise: the first pass echoed is the debug pass")
         self.assertEqual(failed_lines(outcome), [f"verify.sh: FAILED (exit 100): {echoes[0]}"], outcome.stderr)

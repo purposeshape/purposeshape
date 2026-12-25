@@ -161,8 +161,13 @@ such a step, carries a cargo-bearing phase.
 
 - **Cargo-bearing** (these carry sccache and concurrency snapshots):
   `debug_nextest`, `release_nextest`, `gui_feature_nextest`,
-  `clippy`, `gui_feature_check`, `cargo_check`, `release_prebuild`,
-  `mesh_worker_prebuild`.
+  `debug_nextest_build`, `clippy`, `gui_feature_check`, `cargo_check`,
+  `release_prebuild`, `mesh_worker_prebuild`. Of these, only the three
+  `*_nextest` phases are nextest phases, whose JUnit report is split (below).
+  `debug_nextest_build` (task 12901) is the debug pass's build, `cargo nextest
+  run --no-run`, as a step of its own right before `debug_nextest`, under
+  `REIFY_VERIFY_TEST_BUILD_TIMEOUT`. It has its own wall, rc and
+  sccache/concurrency pair, and no `nextest` split.
 - **Other phases:** `test_slot_acquire` and `test_slot_release` (the semaphore
   markers), `release_skip_marker`, `infra_pool`, `infra_selective`,
   `infra_static`, `psi_gate`, `compile_gate`, `gui_node_launch`,
@@ -192,7 +197,14 @@ because the debug and release passes share the file. Fields:
 
 - `exec_started_at`, `exec_secs`;
 - `pre_exec_secs`: step begin → test execution start. This is **build plus
-  nextest's test listing**, not compile time alone;
+  nextest's test listing**, not compile time alone. Exception: from task
+  12901's landing on main, a debug pass's build is its own
+  `debug_nextest_build` step, so `debug_nextest`'s `pre_exec_secs` is then
+  listing plus a freshness check. Across that cutover, compare the earlier
+  `pre_exec_secs` with the later `debug_nextest_build.wall_secs +
+  pre_exec_secs`, never with the raw later value
+  (`docs/notes/debug-nextest-build-budget.md`). The release and gui-feature
+  passes keep the old meaning;
 - `post_exec_secs`: execution end → step end;
 - `tests`, `failures`, `errors`.
 
@@ -346,6 +358,15 @@ population.
   for the wall and each phase, with a seeded percentile bootstrap 95% interval
   (`--bootstrap-reps`, default 2000; `--seed`, default 0). A stratum or phase
   below `--min-samples` in either arm reports `null`.
+- **Across task 12901's landing on main**, the debug pass's build left the
+  `debug_nextest` step for a `debug_nextest_build` step of its own. A window
+  or `--compare` pair that spans the landing then shows a drop in the
+  `debug_nextest` phase total and in its pre-exec median, and a new
+  `debug_nextest_build` phase, both from that change alone. Compare the
+  earlier `debug_nextest` total with the later `debug_nextest` plus
+  `debug_nextest_build` totals, and do not read the `debug_nextest` pre-exec
+  median across the landing: `phase-report` adds no build wall to it
+  (`pre_exec_secs` above; `docs/notes/debug-nextest-build-budget.md`).
 - **Discards** are counted under `discarded`: `malformed-record` (a line that
   is not a JSON object), `untimed` (a population record whose `started_at` or
   `wall_secs` is not a number), `outside-windows` and `no-concurrency`.
@@ -492,7 +513,8 @@ python3 -c 'import json,sys; F={}; [F.setdefault(r["lane_seed"]["seed"]["seed_id
 
 **E11 / E12: debug nextest `pre_exec_secs` before vs after a cutover epoch**
 (E12: group by `steps[].sccache.before.reason == "rustc-wrapper-not-sccache"`
-instead):
+instead). For a window that reaches past task 12901's landing, add each later
+record's `debug_nextest_build` `wall_secs` first; the recipe below does not:
 
 ```bash
 python3 -c 'import json,sys,statistics as st; T=float(sys.argv[2]); R=[(r["started_at"], s["nextest"]["pre_exec_secs"]) for r in map(json.loads, open(sys.argv[1])) if r["role"]=="merge" and r["verdict"]=="pass" for s in r["steps"] if s["phase"]=="debug_nextest" and "pre_exec_secs" in s.get("nextest", {})]; [print(k, len(v), v and st.median(v)) for k, v in (("before", [x for t, x in R if t < T]), ("after", [x for t, x in R if t >= T]))]' "$L" <cutover-epoch>

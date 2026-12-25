@@ -162,15 +162,20 @@ def _resolved(
 ) -> tuple[dict, list[str]]:
     role_policy = policy.ROLE_TABLE[role]
     walls = {profile: policy.test_wall(role_policy, profile, env) for profile in policy.Profile}
+    builds = {profile: policy.test_build_wall(role_policy, profile, env) for profile in policy.Profile}
     prio = policy.resolve_prio(role_policy, role.value, has_nice, has_ionice)
     resolved = {
         "walls": {profile.value: wall.value for profile, wall in walls.items()},
+        "build_walls": {
+            profile.value: None if build is None else build.value for profile, build in builds.items()
+        },
         "prio_prefix": prio.prefix,
         "prio_warning": prio.warning,
         "jobserver_fifo": policy.jobserver_fifo(role_policy, env),
         "heavy_partition": policy.heavy_partition(role_policy, env).value,
     }
-    return resolved, [wall.warning for wall in walls.values() if wall.warning]
+    resolutions = (*walls.values(), *(build for build in builds.values() if build is not None))
+    return resolved, [wall.warning for wall in resolutions if wall.warning]
 
 
 def _default_json(default: str | knobs.DerivedDefault) -> str | dict:

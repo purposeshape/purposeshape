@@ -1,0 +1,383 @@
+# The debug nextest pass's build budget (task 12901)
+
+Why the workstation's debug nextest step (`debug_nextest`) was killed at its
+60-minute wall, and why its build now runs as its own step under its own wall.
+
+Sources, tagged inline:
+
+- **[ledger]** `data/verify-logs/verify-runs.jsonl` in the main checkout,
+  read 2026-12-25T09:01Z (6,260 records, 1 malformed line skipped) with the
+  probe in the appendix.
+- **[seed]** `lane_seed` blocks of those records, and `/home/leo/src/warm-lanes/base/`.
+- **[obs]** `data/verify-logs/build-cache-observations.jsonl`.
+- **[git]** this repository's history.
+
+Lines that start with **Hypothesis** are readings, not measurements.
+
+## (a) Population
+
+These are `debug_nextest` steps that carry an rc, in the 7 days 2026-12-17T20:45Z
+to 2026-12-24T20:45Z, by step start [ledger]:
+
+| role | lanes | steps | killed (rc 124) | rc 100 | rc 0 |
+|---|---|---|---|---|---|
+| merge | `_merge-verify` | 12 | 5 | 1 | 6 |
+| merge | `_spec-*` | 4 | 3 | 0 | 1 |
+| merge | `_mainprobe-*` | 16 | 8 | 0 | 8 |
+| task | `_lane-*` | 52 | 18 | 1 | 33 |
+| offline | `_offline-deep` | 55 | 0 | 2 | 53 |
+
+The `_mainprobe-*` lanes also run as role merge. The offline role's
+`test_wall_default` is 13h, so it is never killed at 60m.
+
+Since 2026-12-01 [ledger], 68 of 691 `debug_nextest` steps were killed: 32 merge,
+35 task and 1 background. No `release_nextest` step (449) and no
+`gui_feature_nextest` step (371) was killed. This is a workstation-wide shape
+of the debug pass, in every role whose wall is 60m. It is neither a merge-lane
+problem nor a few task instances.
+
+## (b) Q1: why the build is slow in a warm lane
+
+**Volume.** The debug pass rebuilds the workspace's test binaries.
+sccache cannot cache a test binary: its `not_cached` reason is `crate-type`
+(PRD `docs/prds/warmer-builds-merge-verify.md` §2 counts about 745 of them). The
+five `_mainprobe` debug steps of 2026-12-21 each recorded 751 to 754
+`crate-type` requests [ledger], so each step rebuilt every test binary. Their
+pre-exec seconds (the build plus nextest's listing) were 451, 628, 1,142, 1,001
+and 2,797, and the last three were killed.
+
+Warm base generations advanced about one a day [seed]. A generation's first seed
+record is dated: 665 12-16, 666 12-18, 667 12-19, 668 and 669 12-20, 670 12-22,
+671 12-23, 672 12-24 and 673 12-25 02:30. Generation 673's directory was written
+at 01:28 to 01:30Z, with basecommit `84868dd1a1`.
+
+The two 2026-12-25 `_mainprobe` kills ran on heads that generation 673 did not
+cover [git]. Head `5f694d1fac` was 5 first-parent commits past `84868dd1a1` and
+`638ae55769` was 22. Their crate diffs against the base touch reify-audit,
+reify-eval-core, reify-lsp and reify-test-support, and the second also touches
+reify-eval-instances and reify-eval-solve. reify-test-support is named in the
+manifests of 26 of the 48 crates under `crates/` [git], so a change to it
+rebuilds the test binaries of all of them.
+
+`_merge-verify` has no `lane_seed` record. It is never reseeded and carries
+whatever its previous verify built.
+
+The `lane_seed.fingerprint.units_written_since_seed` field does **not**
+separate fast builds from slow ones. A step whose pre-exec took 24 s had 1,638
+units, and one that took 2,947 s had 1,138. The field counts everything the
+lane wrote since its seed, not the step's own work.
+
+**Contention.** The same work, about 751 test units, took from 451 to 2,797 s
+across the 12-21 series. The one-minute load at step start (160, 181, 89, 156
+and 139) does not order them, because it is a single sample at the start of a
+build that ran for minutes.
+Hypothesis: CPU and memory share over the build's whole span sets the spread.
+The ledger's concurrency snapshot is taken only at the step's two edges, so it
+cannot show this.
+
+**Only a previous debug pass warms these units.** The same merge's clippy leg
+builds check-mode metadata, and its release pre-builds build the release
+profile. Neither builds a debug test binary. The retry on the same head after a
+kill built in seconds [ledger]:
+
+| head | lane | killed pre-exec (s) | retry pre-exec (s) |
+|---|---|---|---|
+| fd8f9d00cf | `_merge-verify` | 685 | 63 |
+| 53f4eeaa97 | `_merge-verify` | 978 | 70 (the retry then red, rc 100) |
+| 344d51b38e | `_merge-verify` | 2,900 | 27 |
+| 7e8f404d82 | task lane | 1,518 | 50 |
+| 53b51e6f21 | `_merge-verify` | never reached execution | 1,783, killed again; next retry 189 |
+
+**Listing is small.** A warm retry's pre-exec is the freshness check plus
+listing of about 780 binaries, and took 27 to 189 s.
+
+**Builds over the wall.** Five killed steps in the window never reached test
+execution, because their build alone used the 3,600 s. They ran at 12-19 17:25,
+12-23 13:03, 16:55 and 18:47 (task lanes) and 12-23 17:20 (`_merge-verify`).
+The killed steps that did reach execution had pre-exec of 685 to 3,442 s.
+
+**The sccache view went dark on 2026-12-22.** `~/.config/reify-canon/host.toml`
+was set to `policy = "incremental"` (file mtime 2026-12-22 12:47:11Z). From then
+on [obs], the workstation's (`leo-MS-7C35`) rows read `backend: none, policy:
+incremental` (task rows from 12-22, merge rows from 12-23), against
+`backend: shared` on 12-21. The killed steps' `crate-type` deltas read 0 to 130
+from 12-23 13:03 on [ledger]. Hypothesis: canon builds no longer go through
+sccache, so the ledger's sccache snapshot no longer sees the build. That is an
+instrument gap, not evidence that the rebuild stopped.
+
+## (c) Q2: did the 2026-12-23 dev-profile change end it?
+
+The 2026-12-23 Cargo.toml change landed on main in merge `9970ef37b18` ("Merge
+task/11516 into main", 2026-12-23T09:26:33Z) [git]. It carries two commits:
+
+- `d377b6f869a`, authored 2026-12-20: `[profile.dev.package.reify-eval-core]
+  opt-level = 1`. This is the one setting change.
+- `16eebf247d0`: comment lines only.
+
+It did not end the kills. After that landing there were 12 debug kills
+[ledger]: 4 merge (`_merge-verify` 12-23 17:20 and 18:43, `_mainprobe` 12-25
+03:41 and 05:33) and 8 task.
+
+From 2026-12-24 08:37Z on, 9 merge-role debug steps ran. Seven passed, with walls
+of 2,556 to 3,549 s. Two were killed: the 12-25 `_mainprobe` steps above, in
+lanes seeded from generation 673, with pre-exec of 1,127 and 1,923 s, killed
+2,474 and 1,677 s into execution.
+
+## (d) Q3: the fix, and what it leaves
+
+**What changed.** The debug profile pass now runs as two steps inside the held
+test slot (task 12901):
+
+1. `timeout --kill-after=60 <REIFY_VERIFY_TEST_BUILD_TIMEOUT> <prio>cargo nextest run
+   --no-run <selector>[ --release][ --features f] --config-file <cfg>`. This is
+   ledger phase `debug_nextest_build`.
+2. The run, unchanged and still under `REIFY_VERIFY_TEST_TIMEOUT`. For it, the
+   build is now a freshness check.
+
+Both walls default to 60m, and a role's `test_wall_default` replaces both
+defaults (offline: 13h). The build carries the run's cargo-side arguments and
+config, and none of its run-only flags. nextest applies a filterset after
+listing, so a filtered or retry-narrowed run builds the same thing.
+
+The release (90m) and gui-feature (45m) passes keep one wall over build and
+run, since neither was killed in the period above.
+
+**Why splitting is safe.** Each half gets the wall the whole pass had, so no
+step that the old wall passed can be killed by the new one. Before the split, a
+slow build turned into a kill. That kill cost the whole leg plus a retry, and
+the retry passed only because the killed attempt had left the build warm.
+
+In the window, passing runs' execution took 947 to 2,946 s (merge) and up to
+2,894 s (task) [ledger], so each would fit a run wall of its own. The two 12-25
+kills had built for 1,127 and 1,923 s, and had run 2,474 and 1,677 s of
+execution when the wall fired.
+Hypothesis: under the split, both runs would have finished inside their own
+60m. The kill cut their execution short, so its full length is not in the
+record.
+
+**What it does not fix.**
+
+- **Build length.** A build over 60m is still killed: those five steps would
+  be killed now too, by the build step. The kill now reads as rc 124 on
+  `debug_nextest_build`, which names the build.
+- **The leg's outer wall.** `verify_command_timeout_secs` is 7200 and
+  `merge_verify_cold_command_timeout_secs` is 10800 in
+  `dark-factory-orchestrator.yaml`. A task leg that spends 60m on the build and
+  60m on the run reaches the 7200 s outer wall first. For a merge leg, the
+  worst-case terminal sum is now 60m build + 60m run + 90m release = 12,600 s,
+  over 10,800 s. `tests/infra/test_verify_role_policy.py` bounds only the run
+  walls, by design: it is a necessary-condition lower bound. Raising either
+  outer wall is an orchestrator-config decision and is not made here.
+
+**Levers left to dark-factory.** Reify ships the primitive; dark-factory wires
+the invocation.
+
+- **A warmer seed**: a faster base refresh cadence, or reseeding the
+  `_merge-verify` / `_spec-*` / `_mainprobe-*` lanes near the head. Measurement
+  it needs: per seeded debug build, the first-parent distance from the seed's
+  basecommit to the head, and which crates that diff touches, joined to the
+  build step's wall (`debug_nextest_build.wall_secs`, available from this
+  change on). A single landing that touches reify-test-support still rebuilds
+  every test binary, so no seed policy replaces the budget split.
+- **Admission during a local merge** (DF 9984). Measurement it needs: the build
+  step's wall against the number of concurrent verifies over its whole span,
+  not only at its edges.
+
+## (e) Ledger semantics change
+
+From this task's landing on main, a debug pass's build has its own
+`debug_nextest_build` step: cargo-bearing, so it gets its own sccache and
+concurrency pair, its own wall and its own rc, and no JUnit split. The
+`debug_nextest` step's `nextest.pre_exec_secs` is then only listing plus a
+freshness check.
+
+To compare debug pre-exec across the cutover, add the build step's
+`wall_secs` to the later records' `pre_exec_secs`. Never compare the two raw
+values. The E11/E12 recipe in `docs/notes/verify-instrumentation-ledger.md`
+assumes the old meaning.
+
+## (f) Appendix: the probe
+
+Read-only, stdlib only: `python3 -I probe.py <verify-runs.jsonl> [window-end-iso]`.
+It prints the tables above (window end defaults to 2026-12-24T20:45:00).
+
+```python
+"""Read-only probe of verify-runs.jsonl: the debug nextest pass's kills and their build/run split.
+
+Usage: python3 -I 12901-probe.py <verify-runs.jsonl> [window-end-iso]
+Prints the tables of docs/notes/debug-nextest-build-budget.md. Reads one file, writes nothing.
+"""
+
+import json
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+
+
+def epoch(iso):
+    return datetime.fromisoformat(iso).replace(tzinfo=timezone.utc).timestamp()
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%m-%d %H:%M")
+
+
+def lane_class(lane):
+    name = (lane or "").rstrip("/").rsplit("/", 1)[-1]
+    for prefix in ("_merge-verify", "_spec-", "_mainprobe-"):
+        if name.startswith(prefix):
+            return prefix.rstrip("-")
+    return "task-lane" if name.startswith("_lane-") else name or "?"
+
+
+def stat_delta(step, *keys):
+    pair = step.get("sccache") or {}
+    try:
+        values = []
+        for edge in ("before", "after"):
+            node = pair[edge]["stats"]
+            for key in keys:
+                node = node.get(key, 0) if isinstance(node, dict) else 0
+            values.append(node or 0)
+        return values[1] - values[0]
+    except (KeyError, TypeError):
+        return None
+
+
+def load_before(step):
+    try:
+        return step["concurrency"]["before"]["host"]["loadavg_1"]
+    except (KeyError, TypeError):
+        return None
+
+
+def records(path):
+    bad = 0
+    out = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                bad += 1
+    return out, bad
+
+
+def split(step):
+    n = step.get("nextest") or {}
+    return n.get("pre_exec_secs"), n.get("exec_secs")
+
+
+def fmt(value):
+    return "-" if value is None else f"{value:,.0f}"
+
+
+def main():
+    path = sys.argv[1]
+    end = epoch(sys.argv[2]) if len(sys.argv) > 2 else epoch("2026-12-24T20:45:00")
+    start = end - 7 * 86400
+    since = epoch("2026-12-01T00:00:00")
+    runs, bad = records(path)
+    print(f"records {len(runs)}, malformed lines skipped {bad}; window {iso(start)} .. {iso(end)} UTC")
+
+    steps = []  # (record, step)
+    for run in runs:
+        for step in run.get("steps") or []:
+            if step.get("rc") is not None:
+                steps.append((run, step))
+
+    print("\n(a) debug_nextest steps with an rc in the 7-day window, by role and lane class")
+    table = defaultdict(Counter)
+    for run, step in steps:
+        if step.get("phase") != "debug_nextest" or not (start <= (step.get("began_at") or 0) < end):
+            continue
+        key = (run.get("role"), lane_class(run.get("lane")))
+        table[key]["steps"] += 1
+        table[key][f"rc {step['rc']}" if step["rc"] in (124, 100) else ("rc 0" if step["rc"] == 0 else "rc other")] += 1
+    for key in sorted(table, key=str):
+        print(f"  {key[0]:<10} {key[1]:<14} {dict(table[key])}")
+
+    print("\n(a) since 12-01: rc 124 per phase and role, of steps with an rc")
+    kills, totals = defaultdict(Counter), Counter()
+    for run, step in steps:
+        phase = step.get("phase")
+        if phase not in ("debug_nextest", "release_nextest", "gui_feature_nextest", "debug_nextest_build"):
+            continue
+        if (step.get("began_at") or 0) < since:
+            continue
+        totals[phase] += 1
+        if step["rc"] == 124:
+            kills[phase][run.get("role")] += 1
+    for phase in sorted(totals):
+        print(f"  {phase:<20} steps {totals[phase]:>4}  killed {dict(kills[phase])}")
+
+    print("\n(b) killed debug_nextest steps in the window (pre-exec = build + listing; '-' = never reached execution)")
+    print("  began        role/lane              head        wall   pre-exec  units_since_seed  base_gen  crate-type  load")
+    killed = []
+    for run, step in steps:
+        if step.get("phase") != "debug_nextest" or step["rc"] != 124:
+            continue
+        if not (start <= (step.get("began_at") or 0) < end + 86400):
+            continue
+        killed.append((run, step))
+        pre, _ = split(step)
+        seed = run.get("lane_seed") or {}
+        fp = seed.get("fingerprint") or {}
+        gen = ((seed.get("seed") or {}).get("base_gen") or "").rsplit(".", 1)[-1] or "-"
+        print(
+            f"  {iso(step['began_at'])}  {run.get('role')}/{lane_class(run.get('lane')):<14} {run.get('head', '')[:10]}  "
+            f"{fmt(step.get('wall_secs')):>6}  {fmt(pre):>8}  {fmt(fp.get('units_written_since_seed')):>16}  {gen:>8}  "
+            f"{fmt(stat_delta(step, 'not_cached', 'crate-type')):>10}  {fmt(load_before(step))}"
+        )
+
+    print("\n(b) the next debug_nextest step on the same head after a kill (the retry)")
+    by_head = defaultdict(list)
+    for run, step in steps:
+        if step.get("phase") == "debug_nextest":
+            by_head[run.get("head")].append((step["began_at"], run, step))
+    for run, step in killed:
+        later = sorted(item for item in by_head[run.get("head")] if item[0] > step["began_at"])
+        if later:
+            _, retry_run, retry = later[0]
+            pre, _ = split(step)
+            retry_pre, _ = split(retry)
+            print(
+                f"  {run.get('head', '')[:10]} {lane_class(run.get('lane'))} -> {lane_class(retry_run.get('lane'))}: "
+                f"pre-exec {fmt(pre)} -> {fmt(retry_pre)} s (retry rc {retry['rc']})"
+            )
+
+    print("\n(b) passing debug_nextest steps in the window: execution and pre-exec seconds, by role")
+    passing = defaultdict(list)
+    for run, step in steps:
+        if step.get("phase") == "debug_nextest" and step["rc"] == 0 and start <= step["began_at"] < end:
+            pre, exe = split(step)
+            if exe is not None:
+                passing[run.get("role")].append((exe, pre, step.get("wall_secs")))
+    for role, rows in sorted(passing.items(), key=str):
+        exes = sorted(r[0] for r in rows)
+        pres = sorted(r[1] for r in rows if r[1] is not None)
+        print(f"  {role:<10} n={len(rows):>3} exec {fmt(exes[0])}..{fmt(exes[-1])}  pre-exec {fmt(pres[0])}..{fmt(pres[-1])}")
+
+    print("\n(b) seeded lanes: units written since seed vs debug pre-exec (rc 0 or 124, window)")
+    seeded = []
+    for run, step in steps:
+        fp = ((run.get("lane_seed") or {}).get("fingerprint") or {})
+        pre, _ = split(step)
+        if step.get("phase") == "debug_nextest" and start <= step["began_at"] < end and fp.get("units_written_since_seed") is not None:
+            seeded.append((pre if pre is not None else float("inf"), fp["units_written_since_seed"], step["rc"], lane_class(run.get("lane"))))
+    for pre, units, rc, lane in sorted(seeded)[:6] + [("...", "", "", "")] + sorted(seeded)[-6:]:
+        print(f"  pre-exec {pre if isinstance(pre, str) else fmt(pre):>8}  units {units}  rc {rc}  {lane}")
+
+    print("\n(c) debug_nextest steps from 12-24 08:37Z on (merge role)")
+    for run, step in steps:
+        if step.get("phase") == "debug_nextest" and run.get("role") == "merge" and step["began_at"] >= epoch("2026-12-24T08:37:00"):
+            pre, exe = split(step)
+            gen = (((run.get("lane_seed") or {}).get("seed") or {}).get("base_gen") or "").rsplit(".", 1)[-1] or "-"
+            print(
+                f"  {iso(step['began_at'])} {lane_class(run.get('lane')):<14} rc {step['rc']:>3}  wall {fmt(step.get('wall_secs')):>6}  "
+                f"pre-exec {fmt(pre):>6}  exec {fmt(exe):>6}  base_gen {gen}  head {run.get('head', '')[:10]}"
+            )
+
+
+main()
+```

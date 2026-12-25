@@ -41,6 +41,7 @@ from executor_harness import (  # noqa: E402
     failed_lines,
     head_tree,
     nextest_reports_red_in,
+    nextest_test_runs,
     normalise_text,
     plan_steps,
     plant_recording,
@@ -81,7 +82,8 @@ class Recording:
 
     @property
     def nextest_runs(self) -> tuple[str, ...]:
-        return tuple(line for line in self.stub_log.splitlines() if line.startswith("cargo nextest run "))
+        """The stub log's `cargo nextest run` calls that run tests; the debug pass's `--no-run` build runs none."""
+        return nextest_test_runs(self.stub_log.splitlines())
 
     def manifest_ids(self, profile: str) -> list[str]:
         return sorted(line for line in (self.manifests[profile] or "").splitlines() if line)

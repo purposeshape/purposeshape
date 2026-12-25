@@ -140,11 +140,18 @@ assert "both-profile plan: every test pass carries trailing ' 9<&-'" \
 # TestStepEnvironment.test_the_test_region_holds_its_slot_through_the_semaphore_lib
 # in tests/infra/test_verify_plan_structure.py.
 
-# (1m) NO --no-run compile line anywhere in the plan (task 4862 revert: build+test
+# (1m) NO --no-run compile line outside the held slot (task 4862 revert: build+test
 # are one unbroken block inside the held slot; no separate compile pass outside).
-assert "task plan: NO 'cargo (test|nextest run) ... --no-run' line appears anywhere in the plan" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run).*--no-run"' \
-    _ "$TASK_CMDS"
+# The debug pass's own --no-run build step (task 12901) runs inside it, right
+# before the run.
+assert "task plan: every 'cargo (test|nextest run) ... --no-run' line falls BETWEEN acquire and release markers" \
+    bash -c '
+        ACQ_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
+        REL_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
+        BUILDS=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run).*--no-run" | grep -v "^[0-9]*:#" | cut -d: -f1)
+        [ -n "$ACQ_IDX" ] && [ -n "$REL_IDX" ] && [ -n "$BUILDS" ] || exit 1
+        for ln in $BUILDS; do [ "$ln" -gt "$ACQ_IDX" ] && [ "$ln" -lt "$REL_IDX" ] || exit 1; done
+    ' _ "$TASK_FULL"
 
 # (1o) all build+exec test passes fall BETWEEN ACQUIRE and RELEASE (task 4862 revert).
 # There is no separate compile pass outside the slot; every test pass is inside.

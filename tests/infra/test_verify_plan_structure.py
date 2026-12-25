@@ -43,6 +43,8 @@ from executor_harness import (  # noqa: E402
     json_plan,
     kill_pids,
     launch,
+    nextest_builds,
+    nextest_test_runs,
     open_fifo,
     plan_steps,
     run_both,
@@ -65,7 +67,7 @@ from verify_package_query import query_env, role_policy_records  # noqa: E402
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 STEP_KINDS = ("cargo", "tool", "builtin", "main_shell", "sentinel")
 UNSCRUBBED_KINDS = ("cargo", "builtin", "sentinel")
-CARGO_COMMANDS = frozenset({"Cargo", "NextestRun"})
+CARGO_COMMANDS = frozenset({"Cargo", "NextestRun", "NextestBuild"})
 PRINT_JSON = "--print-plan=json"
 WIDE = ("--scope", "all", "--profile", "both")
 CORPUS_ACTIONS = (("all", "--include-infra"), ("test",), ("lint",), ("typecheck",))
@@ -912,12 +914,17 @@ class TestStepEnvironment(unittest.TestCase):
                 self.assertNotIn("print-plan-placeholder", config)
 
     def test_every_nextest_pass_carries_the_cli_test_threads(self):
+        """A pass's run carries it; the debug pass's `--no-run` build (task 12901) runs no test and carries none."""
         for side, run in self.runs.items():
             with self.subTest(side=side):
-                passes = nextest_runs(run)
+                passes = [line.split()[1:] for line in nextest_test_runs(run.stub_log)]
+                builds = [line.split()[1:] for line in nextest_builds(run.stub_log)]
                 self.assertTrue(passes, "non-vacuity: a nextest pass ran")
+                self.assertTrue(builds, "non-vacuity: the debug pass's build ran")
                 for argv in passes:
                     self.assertIn(CLI_TEST_THREADS, argv)
+                for argv in builds:
+                    self.assertNotIn(CLI_TEST_THREADS, argv)
 
     def test_the_vitest_runner_inherits_the_defaulted_role(self):
         self.assertNotIn("DF_VERIFY_ROLE", self.SCENARIO.env, "premise: the caller exports no role")

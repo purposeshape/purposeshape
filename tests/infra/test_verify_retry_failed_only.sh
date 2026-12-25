@@ -282,10 +282,11 @@ echo "--- B1/B4/B5: α/β/γ command-line shapes cohere with the δ marker (inte
 # B1 (locks α): under the narrowed nextest retry (PLAN_MARK) the debug
 # `cargo nextest run` line carries the exact-match subset for BOTH filter ids —
 # the α primitive the marker's nextest_debug count is derived from. The debug
-# pass is the nextest line WITHOUT ` --release`.
+# pass is the nextest line WITHOUT ` --release` and without ` --no-run`, the debug
+# pass's build line (task 12901), which carries no filter.
 assert "B1: debug nextest line carries the exact-match subset test(=$ID1) AND test(=$ID2) (locks α)" \
     bash -c '
-        L=$(printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)
+        L=$(printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -v -- " --no-run " | head -1)
         printf "%s\n" "$L" | grep -qF -- "test(=$2)" && \
         printf "%s\n" "$L" | grep -qF -- "test(=$3)"
     ' _ "$PLAN_MARK" "$ID1" "$ID2"

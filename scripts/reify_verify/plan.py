@@ -326,6 +326,19 @@ class NextestRun:
     config_file: str
 
 
+@dataclass(frozen=True)
+class NextestBuild:
+    """`timeout <wall> <prio>cargo nextest run --no-run <selector>[ --release][ --features f] --config-file <path>`:
+    a test pass's build, without running it; its run's cargo options and config, and none of its run-only flags."""
+
+    selector: Selector
+    release: bool
+    features: tuple[str, ...]
+    wall: str
+    prio: str
+    config_file: str
+
+
 CONFIRM_RECORDER = "scripts/confirm-failed-manifest.sh"
 
 
@@ -362,18 +375,22 @@ def _is_guarded_test_pass(command) -> bool:
 
 @dataclass(frozen=True)
 class SlotFdClosed:
-    """`<body> 9<&-`: the test pass runs without the semaphore slot's descriptor.
+    """`<body> 9<&-`: the test pass, or its build, runs without the semaphore slot's descriptor.
 
-    The body is one test pass, bare or behind its crate's guard: a CARGO step
-    admits this record, so it must not carry any other command past that check.
+    The body is one test pass, bare or behind its crate's guard, or one bare
+    test-pass build: a CARGO step admits this record, so it must not carry any
+    other command past that check.
     """
 
-    body: "TestPass | Guarded"
+    body: "TestPass | NextestBuild | Guarded"
 
     def __post_init__(self):
-        if not (isinstance(self.body, TestPass) or _is_guarded_test_pass(self.body)):
+        if not (
+            isinstance(self.body, TestPass | NextestBuild) or _is_guarded_test_pass(self.body)
+        ):
             raise ValueError(
-                f"SlotFdClosed: the body is one test pass, bare or guarded, not {self.body!r}"
+                "SlotFdClosed: the body is one test pass, bare or guarded, or one bare "
+                f"test-pass build (NextestBuild), not {self.body!r}"
             )
 
 
@@ -426,6 +443,7 @@ Command = (
     | ArtifactAssertion
     | InfraLeafLoop
     | NextestRun
+    | NextestBuild
     | ConfirmRecorded
     | SlotFdClosed
     | Marker
@@ -470,8 +488,12 @@ COUNTED_COMMANDS = MappingProxyType(
     }
 )
 
-# The commands whose step may defer its failure: a test pass, and the node lane's projects and join; no later
-# step depends on any of them (PRD D10).
+# The commands whose step may defer its failure: a test pass or its build, and the node lane's projects and
+# join. No later step depends on a test pass or a node lane step (PRD D10). The pass after a build does: it
+# builds again, so on a role that does not fail fast a failed build is followed by its pass, which fails on
+# the same compile error (a second FAILED line), or after a build killed at its wall builds for up to its own
+# wall more. The build defers all the same (task 12901), so a debug compile error still lets the release pass
+# run, as it did while the debug build ran inside the debug pass; the run exits with the build's status.
 DEFERRING_COMMANDS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin)
 
 
@@ -499,6 +521,15 @@ class Step:
                 f"a {self.kind.value} step counted by {self.counted_by.value}",
                 COUNTED_COMMANDS[self.counted_by],
                 self.command,
+            )
+        if (
+            self.counted_by is CountedBy.NEXTEST_JUNIT
+            and isinstance(self.command, SlotFdClosed)
+            and isinstance(self.command.body, NextestBuild)
+        ):
+            raise ValueError(
+                f"Step: a step counted by its JUnit report ({CountedBy.NEXTEST_JUNIT.value}) runs tests, and a "
+                f"test-pass build runs none (body {self.command.body!r})"
             )
         if self.phase.cargo_bearing != (self.kind is StepKind.CARGO):
             raise ValueError(
