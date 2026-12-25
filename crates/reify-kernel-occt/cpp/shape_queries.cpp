@@ -359,6 +359,61 @@ double surface_angle(const OcctShape& face_a, const OcctShape& face_b) {
     });
 }
 
+// The one GeomAbs surface switch. The byte is the `FaceSurfaceKind::index()`
+// of reify-ir (declaration order), shared by the analytic-datum record's kind
+// byte and its Rust decode. Surfaces of revolution and extrusion collapse into
+// Other (8), as do future GeomAbs variants.
+uint8_t surface_kind_index(GeomAbs_SurfaceType type) {
+    switch (type) {
+        case GeomAbs_Plane:           return 0;
+        case GeomAbs_Cylinder:        return 1;
+        case GeomAbs_Cone:            return 2;
+        case GeomAbs_Sphere:          return 3;
+        case GeomAbs_Torus:           return 4;
+        case GeomAbs_BezierSurface:   return 5;
+        case GeomAbs_BSplineSurface:  return 6;
+        case GeomAbs_OffsetSurface:   return 7;
+        default:                      return 8;
+    }
+}
+
+// Canonical wire-format names documented on `GeometryQuery::FaceSurfaceKind`
+// and decoded by `FaceSurfaceKind::try_from_str`, indexed by
+// `surface_kind_index` so the name and the byte cannot drift.
+const char* surface_kind_name(GeomAbs_SurfaceType type) {
+    static const char* const names[] = {
+        "Plane", "Cylinder", "Cone", "Sphere", "Torus",
+        "BezierSurface", "BSplineSurface", "OffsetSurface", "Other",
+    };
+    return names[surface_kind_index(type)];
+}
+
+// The one GeomAbs curve switch, in `EdgeCurveKind::index()` order.
+// `GeomAbs_OtherCurve` and future GeomAbs variants collapse into Other (8).
+uint8_t curve_kind_index(GeomAbs_CurveType type) {
+    switch (type) {
+        case GeomAbs_Line:         return 0;
+        case GeomAbs_Circle:       return 1;
+        case GeomAbs_Ellipse:      return 2;
+        case GeomAbs_Hyperbola:    return 3;
+        case GeomAbs_Parabola:     return 4;
+        case GeomAbs_BezierCurve:  return 5;
+        case GeomAbs_BSplineCurve: return 6;
+        case GeomAbs_OffsetCurve:  return 7;
+        default:                   return 8;
+    }
+}
+
+// Canonical wire-format names documented on `GeometryQuery::EdgeCurveKind`
+// and decoded by `EdgeCurveKind::try_from_str`, indexed by `curve_kind_index`.
+const char* curve_kind_name(GeomAbs_CurveType type) {
+    static const char* const names[] = {
+        "Line", "Circle", "Ellipse", "Hyperbola", "Parabola",
+        "BezierCurve", "BSplineCurve", "OffsetCurve", "Other",
+    };
+    return names[curve_kind_index(type)];
+}
+
 rust::String face_surface_kind(const OcctShape& shape) {
     return wrap_occt_call("face_surface_kind", [&]() -> rust::String {
         if (shape.shape.ShapeType() != TopAbs_FACE) {

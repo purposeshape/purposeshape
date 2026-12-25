@@ -195,20 +195,11 @@ impl FaceSurfaceKind {
         FaceSurfaceKind::Other,
     ];
 
-    /// This kind's position in declaration order: the one ordering the OCCT
-    /// kernel's C++ kind byte, its FFI decode and the analytic-datum wire share.
+    /// This kind's position in declaration order, its discriminant: the one
+    /// ordering the OCCT kernel's C++ kind byte, its FFI decode and the
+    /// analytic-datum wire share. [`Self::ALL`] lists it.
     pub const fn index(self) -> u8 {
-        match self {
-            FaceSurfaceKind::Plane => 0,
-            FaceSurfaceKind::Cylinder => 1,
-            FaceSurfaceKind::Cone => 2,
-            FaceSurfaceKind::Sphere => 3,
-            FaceSurfaceKind::Torus => 4,
-            FaceSurfaceKind::BezierSurface => 5,
-            FaceSurfaceKind::BSplineSurface => 6,
-            FaceSurfaceKind::OffsetSurface => 7,
-            FaceSurfaceKind::Other => 8,
-        }
+        self as u8
     }
 
     /// The canonical name [`FaceSurfaceKind::try_from_str`] decodes.
@@ -232,20 +223,10 @@ impl FaceSurfaceKind {
     /// [`GeometryQuery::FaceSurfaceKind`](crate::geometry::GeometryQuery::FaceSurfaceKind) and consumed by
     /// `selector_vocabulary_v2::faces_by_surface_kind`. Returns the
     /// originating string (so callers can embed it in error diagnostics)
-    /// when the name is not one of the documented canonical strings.
+    /// when the name is not one of the documented canonical strings. It
+    /// searches [`Self::ALL`] by [`Self::name`], the one name table.
     pub fn try_from_str(s: &str) -> Result<Self, &str> {
-        match s {
-            "Plane" => Ok(FaceSurfaceKind::Plane),
-            "Cylinder" => Ok(FaceSurfaceKind::Cylinder),
-            "Cone" => Ok(FaceSurfaceKind::Cone),
-            "Sphere" => Ok(FaceSurfaceKind::Sphere),
-            "Torus" => Ok(FaceSurfaceKind::Torus),
-            "BezierSurface" => Ok(FaceSurfaceKind::BezierSurface),
-            "BSplineSurface" => Ok(FaceSurfaceKind::BSplineSurface),
-            "OffsetSurface" => Ok(FaceSurfaceKind::OffsetSurface),
-            "Other" => Ok(FaceSurfaceKind::Other),
-            _ => Err(s),
-        }
+        Self::ALL.into_iter().find(|k| k.name() == s).ok_or(s)
     }
 }
 
@@ -286,19 +267,10 @@ impl EdgeCurveKind {
         EdgeCurveKind::Other,
     ];
 
-    /// This kind's position in declaration order (see [`FaceSurfaceKind::index`]).
+    /// This kind's position in declaration order, its discriminant (see
+    /// [`FaceSurfaceKind::index`]). [`Self::ALL`] lists it.
     pub const fn index(self) -> u8 {
-        match self {
-            EdgeCurveKind::Line => 0,
-            EdgeCurveKind::Circle => 1,
-            EdgeCurveKind::Ellipse => 2,
-            EdgeCurveKind::Hyperbola => 3,
-            EdgeCurveKind::Parabola => 4,
-            EdgeCurveKind::BezierCurve => 5,
-            EdgeCurveKind::BSplineCurve => 6,
-            EdgeCurveKind::OffsetCurve => 7,
-            EdgeCurveKind::Other => 8,
-        }
+        self as u8
     }
 
     /// The canonical name [`EdgeCurveKind::try_from_str`] decodes.
@@ -322,20 +294,10 @@ impl EdgeCurveKind {
     /// [`GeometryQuery::EdgeCurveKind`](crate::geometry::GeometryQuery::EdgeCurveKind) and consumed by
     /// `selector_vocabulary_v2::edges_by_curve_kind`. Returns the
     /// originating string (so callers can embed it in error diagnostics)
-    /// when the name is not one of the documented canonical strings.
+    /// when the name is not one of the documented canonical strings. It
+    /// searches [`Self::ALL`] by [`Self::name`], the one name table.
     pub fn try_from_str(s: &str) -> Result<Self, &str> {
-        match s {
-            "Line" => Ok(EdgeCurveKind::Line),
-            "Circle" => Ok(EdgeCurveKind::Circle),
-            "Ellipse" => Ok(EdgeCurveKind::Ellipse),
-            "Hyperbola" => Ok(EdgeCurveKind::Hyperbola),
-            "Parabola" => Ok(EdgeCurveKind::Parabola),
-            "BezierCurve" => Ok(EdgeCurveKind::BezierCurve),
-            "BSplineCurve" => Ok(EdgeCurveKind::BSplineCurve),
-            "OffsetCurve" => Ok(EdgeCurveKind::OffsetCurve),
-            "Other" => Ok(EdgeCurveKind::Other),
-            _ => Err(s),
-        }
+        Self::ALL.into_iter().find(|k| k.name() == s).ok_or(s)
     }
 }
 

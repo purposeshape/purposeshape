@@ -54,18 +54,18 @@ TopoDS_Shape unwrap_boolean_compound(const TopoDS_Shape& raw);
 /// Defined in boolean_ops.cpp.
 TopoDS_Shape fuse_shape_list(const TopTools_ListOfShape& shapes, BooleanBuildProgress& progress);
 
-/// Defined in offset_ops.cpp: the one GeomAbs surface switch, returning the
+/// Defined in shape_queries.cpp: the one GeomAbs surface switch, returning the
 /// reify-ir `FaceSurfaceKind::index()` (declaration order, Other = 8).
 uint8_t surface_kind_index(GeomAbs_SurfaceType type);
 
-/// Defined in offset_ops.cpp: the canonical name of `surface_kind_index(type)`.
+/// Defined in shape_queries.cpp: the canonical name of `surface_kind_index(type)`.
 const char* surface_kind_name(GeomAbs_SurfaceType type);
 
-/// Defined in offset_ops.cpp: the one GeomAbs curve switch, returning the
+/// Defined in shape_queries.cpp: the one GeomAbs curve switch, returning the
 /// reify-ir `EdgeCurveKind::index()` (declaration order, Other = 8).
 uint8_t curve_kind_index(GeomAbs_CurveType type);
 
-/// Defined in offset_ops.cpp: the canonical name of `curve_kind_index(type)`.
+/// Defined in shape_queries.cpp: the canonical name of `curve_kind_index(type)`.
 const char* curve_kind_name(GeomAbs_CurveType type);
 
 /// Defined in transform_ops.cpp.

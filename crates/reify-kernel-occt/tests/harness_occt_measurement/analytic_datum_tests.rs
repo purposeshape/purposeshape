@@ -14,7 +14,7 @@
 //!
 //! The record's form and the `FaceSurfaceKind` / `EdgeCurveKind` queries come
 //! from two C++ switches, so the vocabulary-alignment tests below cross-check
-//! them over every face and edge of seven bodies.
+//! them over every face and edge of eight bodies.
 
 use crate::common::{self, Xyz};
 use reify_core::dimension::DimensionVector;
@@ -130,6 +130,32 @@ fn revolved_ellipse_kernel() -> (OcctKernel, GeometryHandleId) {
             angle_rad: 2.0 * std::f64::consts::PI,
         })
         .expect("revolve should succeed");
+    (kernel, body.id)
+}
+
+/// A solid lofted through three coaxial circles of radii 5, 6 and 5 mm at
+/// z = 0, 5 and 10 mm. The loft interpolates the sections, so its side face is
+/// a `GeomAbs_BSplineSurface`; its end circles stay `GeomAbs_Circle` edges.
+fn lofted_kernel() -> (OcctKernel, GeometryHandleId) {
+    let mut kernel = OcctKernel::new();
+    let profiles = [(0.005, 0.0), (0.006, 0.005), (0.005, 0.010)]
+        .into_iter()
+        .map(|(radius, z)| {
+            kernel
+                .execute(&GeometryOp::Arc {
+                    center: [0.0, 0.0, z],
+                    radius,
+                    start_angle: 0.0,
+                    end_angle: 2.0 * std::f64::consts::PI,
+                    axis: [0.0, 0.0, 1.0],
+                })
+                .expect("circle section creation should succeed")
+                .id
+        })
+        .collect();
+    let body = kernel
+        .execute(&GeometryOp::Loft { profiles })
+        .expect("loft should succeed");
     (kernel, body.id)
 }
 
@@ -362,7 +388,7 @@ fn circular_edge_answers_circle_with_radius() {
 
 // ── Vocabulary alignment ─────────────────────────────────────────────────────
 
-/// The seven bodies whose every face and edge the alignment tests visit.
+/// The eight bodies whose every face and edge the alignment tests visit.
 fn alignment_bodies() -> Vec<(&'static str, (OcctKernel, GeometryHandleId))> {
     vec![
         ("cylinder", cylinder_kernel(0.003, 0.010)),
@@ -372,7 +398,35 @@ fn alignment_bodies() -> Vec<(&'static str, (OcctKernel, GeometryHandleId))> {
         ("torus", body_kernel(torus_op(0.02, 0.005))),
         ("revolved rectangle", revolved_rectangle_kernel()),
         ("revolved ellipse", revolved_ellipse_kernel()),
+        ("loft", lofted_kernel()),
     ]
+}
+
+/// The alignment bodies reach a freeform kind on each side, past the five
+/// elementary surfaces and two conics: a misordered BSpline entry in the C++
+/// switch or name table would otherwise go unvisited.
+#[test]
+fn alignment_bodies_cover_a_bspline_face_and_a_bspline_edge() {
+    let mut surfaces = Vec::new();
+    let mut curves = Vec::new();
+    for (_, (mut kernel, body)) in alignment_bodies() {
+        for face in kernel.extract_faces(body).expect("extract_faces") {
+            surfaces.push(face_datum(&mut kernel, face).form());
+        }
+        for edge in kernel.extract_edges(body).expect("extract_edges") {
+            if let Ok(wire) = kernel.query(&GeometryQuery::EdgeAnalyticDatum(edge)) {
+                curves.push(AnalyticDatum::from_wire(&wire).expect("decodes").form());
+            }
+        }
+    }
+    assert!(
+        surfaces.contains(&DatumForm::Surface(FaceSurfaceKind::BSplineSurface)),
+        "{surfaces:?}"
+    );
+    assert!(
+        curves.contains(&DatumForm::Curve(EdgeCurveKind::BSplineCurve)),
+        "{curves:?}"
+    );
 }
 
 /// For every face, the analytic record's form is the `FaceSurfaceKind` query's
