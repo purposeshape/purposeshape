@@ -238,7 +238,7 @@ use super::stdlib_inputs::{
     material_density, partition_supports, read_component, read_point3, read_positional,
     required_field, structure_fields, support_structure_name, declared_cg_solver_options,
 };
-use super::synthetic_grid::{SyntheticSolve, synthetic_grid};
+use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
     FeaFailure, SupportKind, cg_cap_failure, find_degenerate_tet, thin_body_advisory,
@@ -1205,38 +1205,22 @@ impl DispatchProgress {
 /// point supports that are off the body or under-restrained (task 7189),
 /// then the selector-resolved node sets (task 4092).
 ///
+/// The point supports are validated on `route_mesh`, the mesh `solve_tet_route`
+/// decided once and the single-shot solve runs on (ζ #8252); this computes no
+/// grid of its own.
+///
 /// Each Load/Support `target` (already-resolved face handles) maps onto the
 /// realized boundary → clamp/load node sets that supersede the coordinate
 /// cantilever BC. On the synthetic box, or when no Load/Support carries a
 /// `target`, the override is `None` and the coordinate path runs unchanged.
 fn tet_boundary_conditions(
     inputs: &DecodedElasticInputs<'_>,
-    provided_mesh: Option<&SolverMesh>,
+    route_mesh: &TetRouteMesh,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> BcNodeSetOverride {
-    let validation_mesh = match provided_mesh {
-        Some(mesh) => ValidationMesh::Provided(mesh),
-        None => {
-            // The grid the single-shot solve meshes: `solve_cantilever_fea`
-            // applies the same rule to the same inputs (its `bcs` carry
-            // `inputs.points`). A capped grid warns once, here.
-            let dims = [inputs.length, inputs.width, inputs.height];
-            let grid = synthetic_grid(
-                dims,
-                !inputs.points.is_empty(),
-                ElementOrder::P1,
-                SyntheticSolve::ElasticStatic,
-            );
-            route_diagnostics.extend(grid.capped_warning());
-            ValidationMesh::Synthetic {
-                dims,
-                counts: grid.counts,
-            }
-        }
-    };
     route_diagnostics.extend(point_support_violations(
         &inputs.points,
-        validation_mesh,
+        route_mesh,
         inputs.apply_face_clamp,
     ));
     let handle = inputs.realized_handle?;
@@ -1277,7 +1261,10 @@ fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), 
 /// It solves on `provided_mesh`, the realized tet `VolumeMesh` projected into
 /// `realization_inputs` (task 4091), or, when that is `None` (no handle
 /// carries a usable P1 tet mesh: an empty slice, content-None / BRep-only,
-/// surface-only, or a P2 / malformed mesh), on the synthetic box: honest
+/// surface-only, or a P2 / malformed mesh), on the synthetic box at
+/// `grid_override`: the grid `solve_tet_route` decided once
+/// ([`TetRouteMesh`]), validated point supports on and warned about (ζ
+/// #8252), so exactly one of the two is `Some`. The synthetic box is honest
 /// degradation, numerically identical to the pre-4091 solver (the result
 /// grid bounds equal the scalar dims to within floating-point round-off, not
 /// necessarily bit-for-bit; realization-read-api §3.2-5). The `body : Solid`
@@ -1298,6 +1285,7 @@ fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), 
 fn solve_single_shot(
     inputs: &DecodedElasticInputs<'_>,
     provided_mesh: Option<SolverMesh>,
+    grid_override: Option<(usize, usize, usize)>,
     prior_warm_state: Option<&OpaqueState>,
     bcs: &CantileverBcs,
     progress: &DispatchProgress,
@@ -1327,7 +1315,7 @@ fn solve_single_shot(
             .as_mut()
             .map(|callback| callback as &mut dyn FnMut(usize, f64) -> CgIterationControl),
         bcs,
-        None,
+        grid_override,
         inputs.cg,
     )
     .map_err(|failure| {
@@ -1454,20 +1442,33 @@ fn solve_tet_route(
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
     let progress = DispatchProgress::current();
-    let bc_override =
-        tet_boundary_conditions(inputs, provided_mesh.as_ref(), &mut route_diagnostics);
-    refuse_accrued_errors(&mut route_diagnostics)?;
-    let bcs = CantileverBcs {
-        // Cloned (not moved): the adaptive branch reuses `bc_override` to
-        // seed `CantileverAdaptiveProblem` with the SAME BC selection this
-        // single-shot solve used.
-        node_override: bc_override.clone(),
+    // The point-support part of the BCs decides the synthetic grid, ONCE: the
+    // cap Warning, the point-support validation and the single-shot solve
+    // all read this one `route_mesh` (ζ #8252).
+    let point_bcs = CantileverBcs {
+        node_override: None,
         apply_face_clamp: inputs.apply_face_clamp,
         point_supports: inputs.points.clone(),
     };
+    let route_mesh = TetRouteMesh::decide(
+        provided_mesh,
+        &point_bcs,
+        [inputs.length, inputs.width, inputs.height],
+    );
+    route_diagnostics.extend(route_mesh.capped_warning());
+    let node_override = tet_boundary_conditions(inputs, &route_mesh, &mut route_diagnostics);
+    refuse_accrued_errors(&mut route_diagnostics)?;
+    // The adaptive branch seeds its problem from `bcs.node_override`, the
+    // SAME BC selection this single-shot solve uses.
+    let bcs = CantileverBcs {
+        node_override,
+        ..point_bcs
+    };
+    let (provided_mesh, grid_override) = route_mesh.into_solve_mesh();
     let (fea, fresh_warm) = solve_single_shot(
         inputs,
         provided_mesh,
+        grid_override,
         prior_warm_state,
         &bcs,
         &progress,
@@ -1498,9 +1499,10 @@ fn solve_tet_route(
 /// loop's final iterate when it refined. A lane failure is `Cancelled` when
 /// the dispatch was cancelled, else the failure carrying `route_diagnostics`.
 ///
-/// Four-way branch on `(adaptive, point supports, model)`:
-///   - `adaptive && PointSupport` → declined with a
-///     FeaAdaptiveDeclinedPointTarget warning (task 7189): both lanes
+/// Four-way branch on `(adaptive, coordinate kind, model)`:
+///   - `adaptive && bcs.has_coordinate_kind()` (a PointSupport today) →
+///     declined with a FeaAdaptiveDeclinedPointTarget warning (task 7189),
+///     on the same predicate that selects the coordinate grid: both lanes
 ///     re-derive their BCs by a root-face rule (a root-clamped synthetic
 ///     box, or a remesh), so their estimates would describe another model.
 ///     θ #8257 lifts this.
@@ -1519,7 +1521,9 @@ fn solve_tet_route(
 /// Performance. Both lanes pay the coarse solve twice: the uniform lane's
 /// `CantileverAdaptiveProblem` seeds its grid at the exact legacy
 /// `synthetic_grid` resolution the single-shot `fea` solve already ran at
-/// (the lane never sees a coordinate kind), and the localized lane's FIRST
+/// (the lane is never entered when `bcs.has_coordinate_kind()`, the
+/// predicate the decline above reads, so the legacy grid IS the grid `fea`
+/// meshed), and the localized lane's FIRST
 /// `solve_and_estimate` re-solves the very realized mesh `fea` was computed
 /// on. Eliminating this would need either `run_adaptive_refinement` /
 /// `AdaptiveProblem` (in `reify_solver_elastic::adaptive`) to accept a
@@ -1565,7 +1569,7 @@ fn adaptive_refinement(
 ) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
     let adaptive_request = inputs.options.map(|options| options.adaptive);
     let adaptive = adaptive_request.is_some_and(|params| params.adaptive);
-    if adaptive && !bcs.point_supports.is_empty() {
+    if adaptive && bcs.has_coordinate_kind() {
         route_diagnostics.push(
             Diagnostic::warning(
                 "adaptive refinement is not yet supported with PointSupport; returning the \
@@ -2098,11 +2102,27 @@ impl Default for CantileverBcs {
 
 impl CantileverBcs {
     /// Whether any boundary condition is addressed by coordinate (a point
-    /// support today), which selects the C8 synthetic grid
-    /// ([`synthetic_grid`]). The one predicate the later coordinate kinds
+    /// support today). It selects the C8 synthetic grid
+    /// ([`CantileverBcs::synthetic_grid`]), and so the tet route's validation
+    /// mesh and cap Warning, and it declines adaptive refinement
+    /// (`adaptive_refinement`). The one predicate the later coordinate kinds
     /// (point forces, point masses) extend.
     pub(crate) fn has_coordinate_kind(&self) -> bool {
         !self.point_supports.is_empty()
+    }
+
+    /// The synthetic box grid a static solve under these BCs meshes over
+    /// `dims` (`[L, W, H]`, SI metres): the C8 rule ([`synthetic_grid`]) at
+    /// [`Self::has_coordinate_kind`], P1 because the static solve reads no
+    /// element order until #7075. The static path's only call into the rule
+    /// that reads a predicate.
+    pub(crate) fn synthetic_grid(&self, dims: [f64; 3]) -> SyntheticGrid {
+        synthetic_grid(
+            dims,
+            self.has_coordinate_kind(),
+            ElementOrder::P1,
+            SyntheticSolve::ElasticStatic,
+        )
     }
 }
 
@@ -3050,14 +3070,46 @@ pub(crate) fn synthetic_cantilever_mesh(
     }
 }
 
-/// The mesh point-support validation runs on: the realized mesh, or the
-/// synthetic box over `dims` at the `counts` the single-shot solve meshes.
-enum ValidationMesh<'a> {
-    Provided(&'a SolverMesh),
-    Synthetic {
-        dims: [f64; 3],
-        counts: (usize, usize, usize),
-    },
+/// The mesh the tet route validates point supports on AND solves on, decided
+/// once (ζ #8252): the realized mesh, or, when none reaches the solve, the
+/// synthetic box over `dims` at the grid its BCs select. One value, so the
+/// pairing "a synthetic grid iff no realized mesh" holds by type and the
+/// cap Warning, the validation and the solve cannot see different grids.
+enum TetRouteMesh {
+    Provided(SolverMesh),
+    Synthetic { dims: [f64; 3], grid: SyntheticGrid },
+}
+
+impl TetRouteMesh {
+    /// `provided_mesh`, else the synthetic box over `dims` at
+    /// [`CantileverBcs::synthetic_grid`] for the route's point-support BCs.
+    fn decide(provided_mesh: Option<SolverMesh>, bcs: &CantileverBcs, dims: [f64; 3]) -> Self {
+        match provided_mesh {
+            Some(mesh) => Self::Provided(mesh),
+            None => Self::Synthetic {
+                dims,
+                grid: bcs.synthetic_grid(dims),
+            },
+        }
+    }
+
+    /// The `FeaSyntheticGridCapped` Warning when the synthetic grid was
+    /// coarsened under the DOF ceiling; `None` for a realized mesh.
+    fn capped_warning(&self) -> Option<Diagnostic> {
+        match self {
+            Self::Provided(_) => None,
+            Self::Synthetic { grid, .. } => grid.capped_warning(),
+        }
+    }
+
+    /// The `(provided_mesh, grid_override)` pair `solve_cantilever_fea`
+    /// takes; exactly one side is `Some`.
+    fn into_solve_mesh(self) -> (Option<SolverMesh>, Option<(usize, usize, usize)>) {
+        match self {
+            Self::Provided(mesh) => (Some(mesh), None),
+            Self::Synthetic { grid, .. } => (None, Some(grid.counts)),
+        }
+    }
 }
 
 /// Point-support validation (task 7189) on the mesh the single-shot solve
@@ -3068,7 +3120,7 @@ enum ValidationMesh<'a> {
 /// instead of snapping silently or reaching CG singular.
 fn point_support_violations(
     points: &[PointTarget],
-    mesh: ValidationMesh<'_>,
+    mesh: &TetRouteMesh,
     apply_face_clamp: bool,
 ) -> Vec<Diagnostic> {
     if points.is_empty() {
@@ -3076,12 +3128,12 @@ fn point_support_violations(
     }
     let synthetic;
     let (coords, tets) = match mesh {
-        ValidationMesh::Provided((coords, tets)) => (coords, tets),
-        ValidationMesh::Synthetic {
+        TetRouteMesh::Provided((coords, tets)) => (coords, tets),
+        TetRouteMesh::Synthetic {
             dims: [length, width, height],
-            counts,
+            grid,
         } => {
-            synthetic = synthetic_cantilever_mesh(length, width, height, counts);
+            synthetic = synthetic_cantilever_mesh(*length, *width, *height, grid.counts);
             (&synthetic.coords, &synthetic.tet_connectivity)
         }
     };
@@ -3224,13 +3276,13 @@ pub(crate) fn solve_cantilever_fea(
     // task 7189: `bcs.apply_face_clamp` / `bcs.point_supports` — see
     // [`CantileverBcs`] and the Dirichlet block below.
     bcs: &CantileverBcs,
-    // task 4902: mesh-free UNIFORM grid-resolution override for the synthetic
-    // (`provided_mesh = None`) arm ONLY. `None` (every pre-4902 call site) keeps
-    // the `synthetic_grid` rule (C8, ζ #8252; the legacy grid when `bcs` has no
-    // coordinate kind).
-    // `Some((nx, ny, nz))` replaces it outright, letting
-    // `CantileverAdaptiveProblem::refine` (step-14) grow the mesh each adaptive
-    // iteration without touching the realized-mesh path.
+    // task 4902: the synthetic (`provided_mesh = None`) arm's grid, ignored on
+    // the realized-mesh path. `Some((nx, ny, nz))` is a grid the caller
+    // already decided: the tet route's validated grid (ζ #8252), or the
+    // adaptive lane's refined one (`CantileverAdaptiveProblem::refine` grows
+    // the mesh each iteration through it). `None` derives it from `bcs`
+    // (`CantileverBcs::synthetic_grid`, C8; the legacy grid when `bcs` has
+    // no coordinate kind).
     grid_override: Option<(usize, usize, usize)>,
     // task 8244: the CG limits, the decoded ElasticOptions.max_iter /
     // cg_tolerance (or the stdlib's declared ones for an options-less overload).
@@ -3297,18 +3349,10 @@ pub(crate) fn solve_cantilever_fea(
         }
         // ── Synthetic path (pre-4091 solver; C8 grid with a coordinate kind) ───
         None => {
-            // Grid counts from the shared C8 rule, unless the caller supplied
-            // an explicit override (task 4902 adaptive-refinement seam). P1:
-            // the static solve reads no element order until #7075.
-            let grid = grid_override.unwrap_or_else(|| {
-                synthetic_grid(
-                    [length, width, height],
-                    bcs.has_coordinate_kind(),
-                    ElementOrder::P1,
-                    SyntheticSolve::ElasticStatic,
-                )
-                .counts
-            });
+            // The grid the caller already decided, else the one `bcs` select
+            // (`CantileverBcs::synthetic_grid`, the shared C8 rule).
+            let grid =
+                grid_override.unwrap_or_else(|| bcs.synthetic_grid([length, width, height]).counts);
             let (nx, ny, nz) = grid;
             let SyntheticCantileverMesh {
                 coords,
@@ -3963,8 +4007,10 @@ impl CantileverAdaptiveProblem {
         bc_override: BcNodeSetOverride,
         cg: CgSolverOptions,
     ) -> Self {
-        // No coordinate kind: the lane is never entered with one
-        // (`adaptive_refinement` declines first) until θ #8257 threads it.
+        // No coordinate kind: `adaptive_refinement` declines on
+        // `CantileverBcs::has_coordinate_kind`, the predicate that selects the
+        // coordinate grid, before the lane is entered, until θ #8257 threads
+        // the boundary through it.
         let grid = synthetic_grid(
             [length, width, height],
             false,
