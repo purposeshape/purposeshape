@@ -6,7 +6,7 @@
 #   Cycle A — DF_VERIFY_ROLE validation / exit-64 contract (step-1 / step-2)
 #   Cycle B — CARGO_PRIO prefix-wrapping contract         (step-3 / step-4)
 #   Cycle C — PROFILE default by DF_VERIFY_ROLE            (task-4078 step-1 / step-2)
-#             merge+no-profile=>both; explicit --profile wins; task/unset=>debug
+#             merge=>both, a narrower --profile widened (R436); task/unset=>debug
 #   Cycle D — offline role recognition + idle-class CARGO_PRIO + profile=both
 #             (task 4913/A2 step-1 / step-2)
 #   Cycle E — offline positive heavy filter + --run-ignored all + jobserver detach
@@ -198,14 +198,14 @@ capture_print_plan C1_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
 assert "C1: plan capture is complete" plan_capture_complete "$C1_FULL"
 C1_CMDS="$(plan_strip_comments "$C1_FULL")"
 
-# C2: merge + explicit --profile debug => profile=debug (explicit wins)
+# C2: merge + explicit --profile debug => profile=both (the merge role forces both, R436)
 C2_FULL=""
 capture_print_plan C2_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile debug --print-plan 2>/dev/null || true
 assert "C2: plan capture is complete" plan_capture_complete "$C2_FULL"
 C2_CMDS="$(plan_strip_comments "$C2_FULL")"
 
-# C2b: merge + explicit --profile release => profile=release (explicit wins; never coerced to both)
+# C2b: merge + explicit --profile release => profile=both (the merge role forces both, R436)
 C2B_FULL=""
 capture_print_plan C2B_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile release --print-plan 2>/dev/null || true
@@ -239,19 +239,31 @@ assert "C1: merge+no-profile: a non-release (debug) pass is also present" \
     bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
     _ "$C1_CMDS"
 
-# --- C2: merge + explicit --profile debug => debug (explicit wins) ---
-assert "C2: merge+--profile debug: header shows profile=debug (explicit wins)" \
-    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=debug"' \
+# --- C2: merge + explicit --profile debug => both (the role widens it) ---
+assert "C2: merge+--profile debug: header shows profile=both (merge role forces both)" \
+    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=both"' \
     _ "$C2_FULL"
 
-assert "C2: merge+--profile debug: no release workspace pass (explicit wins)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace.*--release"' \
+assert "C2: merge+--profile debug: a release test pass is present (widened to both)" \
+    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "cargo (test|nextest run).*--release"' \
     _ "$C2_CMDS"
 
-# --- C2b: merge + explicit --profile release => release (fully authoritative) ---
-assert "C2b: merge+--profile release: header shows profile=release (explicit fully authoritative)" \
-    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=release"' \
+assert "C2: merge+--profile debug: a non-release (debug) --workspace pass is present" \
+    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+    _ "$C2_CMDS"
+
+# --- C2b: merge + explicit --profile release => both (the role widens it) ---
+assert "C2b: merge+--profile release: header shows profile=both (merge role forces both)" \
+    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=both"' \
     _ "$C2B_FULL"
+
+assert "C2b: merge+--profile release: a release test pass is present" \
+    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "cargo (test|nextest run).*--release"' \
+    _ "$C2B_CMDS"
+
+assert "C2b: merge+--profile release: a non-release (debug) --workspace pass is present (widened to both)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+    _ "$C2B_CMDS"
 
 # --- C3: task + no --profile => debug ---
 assert "C3: task+no-profile: header shows profile=debug" \
