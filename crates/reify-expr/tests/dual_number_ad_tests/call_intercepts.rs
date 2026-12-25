@@ -5,10 +5,9 @@
 //! call, `dual_eval` must intercept it in the same place, on the same operand
 //! shapes.  That rule was scoped to interception before
 //! `reify_stdlib::eval_builtin` — the field reductions — so nothing ever
-//! checked the FOUR families `eval_expr` intercepts before
+//! checked the THREE families `eval_expr` intercepts before
 //! `eval_user_function_call`:
 //!
-//!   lib.rs:751  `solve_load_cases`/5 and /6
 //!   lib.rs:783  every `option_recovery::is_combinator` name
 //!   lib.rs:803  `map_or`/3
 //!   lib.rs:824  `map_err`/2
