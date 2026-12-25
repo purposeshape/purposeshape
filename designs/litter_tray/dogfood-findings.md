@@ -800,3 +800,41 @@ main-thread wall shares, which do not have that bias, put re-triangulation at
 28.8 % of the 4,608-hole run and give the same exponent of about 2. The
 sampled-attribution scripts, sieves and raw samples are scratch files under
 `/tmp`, not committed.
+
+**Lever.** "Near-linear" here means a local CPU exponent of 1.1 or less between
+1,152 and 4,608 holes; the route measures 1.37. The excess is carried by one
+bucket, the face re-triangulation inside Manifold's boolean
+(`Face2Tri` → `TriangulateIdxHalfedges` → `EarClip::Triangulate` and its
+`EarCost` ear test): 0.55 s → 20.82 s of CPU, local exponent 2.63 (90 %
+interval 2.09–3.69), which is 18.6 s against a total excess of 15.6 s, and
+28.8 % of the main thread's samples in the 4,608-hole run, about 12 s of its
+wall. Everything else on the route goes 5.31 s → 18.19 s, exponent 0.89
+(0.68–1.07): OCCT tessellation 1.04, mint / weld 1.01, Manifold ingest 0.81, the
+other boolean stages 0.76 together, export no CPU samples, attribute propagation
+about 0.14 s even though its `is_empty()` is the call that forces the lazy
+boolean. So the answer to the 5317 addendum's open question is none of the
+three stages it listed as such: the super-linear share is inside
+`batch_difference`'s boolean, in its polygon triangulation, and it surfaces at
+the attribute hook's first query.
+
+The lever the measurement names is on the input side and in reify: pre-refine
+or tile the base mesh before the Manifold boolean so that each input triangle
+of the plate's large faces is cut by O(1) hole loops, which keeps every
+per-face `EarClip` job small and the total linear in the hole count. It would
+live in the Manifold kernel's `BatchDifference` arm or its mesh ingest
+(`crates/reify-kernel-manifold/src/kernel.rs`). A `manifold-csg-sys` pin bump
+is not named: no evidence turned up here that a newer Manifold changed the
+triangulator's hole handling (one web search found nothing, and upstream's
+history was not read), so only a new sampled run at a bumped pin could say.
+Taking the re-triangulation row to a linear extrapolation of its 1,152-hole
+figure (0.55 s × 4 = 2.2 s) would leave about 20.4 s of CPU at 4,608 holes and
+a route exponent of about 0.90; that rests on a 1,152-hole share of 8 running
+thread-stacks, so it is an order-of-magnitude statement, and nothing here
+tested the lever itself. It would not touch OCCT tessellation, which is
+the largest single wall share at 4,608 holes (38.6 %) and is already linear.
+It would NOT need any change to `module_routes_batch_difference_to_manifold`
+(`crates/reify-cli/src/module_capabilities.rs`), to the #5220 general
+mesh-boolean route, or to the export or attribute-propagation code.
+
+The scratch sieves, sampler, classifier and raw samples were not committed and
+can be regenerated from the sieve recipe and sampling method above.
