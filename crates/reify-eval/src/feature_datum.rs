@@ -36,8 +36,8 @@ use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::kernel_calls;
 use reify_ir::{
-    AnalyticDatum, DatumAttrs, DatumForm, EdgeCurveKind, GeometryHandleId, GeometryKernel,
-    GeometryQuery, UnitVec3, Value,
+    AnalyticDatum, DatumAttrs, DatumForm, GeometryHandleId, GeometryKernel, GeometryQuery,
+    UnitVec3, Value,
 };
 
 /// SI-metre fallback length scale used to convert the linear dedup tolerance
@@ -288,7 +288,7 @@ impl Datum {
 /// relative order of the survivors. The representative keeps its attributes'
 /// form, and each attribute scalar survives only while every merged candidate
 /// that also carries it agrees ([`reconcile_attrs`]).
-pub(crate) fn dedup_datums(datums: Vec<Datum>, lin_tol: f64) -> Vec<Datum> {
+fn dedup_datums(datums: Vec<Datum>, lin_tol: f64) -> Vec<Datum> {
     let mut canonical: Vec<Datum> = Vec::new();
     for d in datums {
         match canonical.iter_mut().find(|c| c.equivalent_to(&d, lin_tol)) {
@@ -383,6 +383,12 @@ pub struct FeatureDatumBundle {
     /// (a torus, an unparameterized surface or curve), each listed once. A
     /// non-unique projection names them (`W_DATUM_ATTRIBUTE_UNAVAILABLE`).
     pub refused: Vec<DatumForm>,
+    /// One entry per sub-shape the kernel failed to classify, naming the
+    /// failure: its analytic-datum query erred, or its answer did not decode.
+    /// The kernel classifies every surface and curve form, so an entry is a
+    /// kernel fault or a wire mismatch, never a form. A non-unique projection
+    /// reports them in its `FeatureDatumAmbiguous` error.
+    pub unclassified: Vec<String>,
 }
 
 impl FeatureDatumBundle {
@@ -405,9 +411,10 @@ impl FeatureDatumBundle {
         }
     }
 
-    /// Append `other`'s four groups and its refused forms (each form kept once).
-    /// The groups are not re-deduplicated; see [`FeatureDatumBundle::dedup`].
-    pub fn absorb(&mut self, other: FeatureDatumBundle) {
+    /// Append `other`'s four groups, its refused forms (each form kept once)
+    /// and its unclassified sub-shapes. The groups are not re-deduplicated;
+    /// see [`FeatureDatumBundle::dedup`].
+    pub(crate) fn absorb(&mut self, other: FeatureDatumBundle) {
         self.axes.extend(other.axes);
         self.planes.extend(other.planes);
         self.points.extend(other.points);
@@ -415,16 +422,44 @@ impl FeatureDatumBundle {
         for form in other.refused {
             self.refuse(form);
         }
+        self.unclassified.extend(other.unclassified);
     }
 
     /// Each group deduplicated by [`dedup_datums`] at `lin_tol`.
-    pub fn dedup(self, lin_tol: f64) -> Self {
+    pub(crate) fn dedup(self, lin_tol: f64) -> Self {
         FeatureDatumBundle {
             axes: dedup_datums(self.axes, lin_tol),
             planes: dedup_datums(self.planes, lin_tol),
             points: dedup_datums(self.points, lin_tol),
             directions: dedup_datums(self.directions, lin_tol),
             refused: self.refused,
+            unclassified: self.unclassified,
+        }
+    }
+
+    /// Append `d` to the group its kind projects to.
+    fn push(&mut self, d: Datum) {
+        match d {
+            Datum::Axis { .. } => self.axes.push(d),
+            Datum::Plane { .. } => self.planes.push(d),
+            Datum::Point { .. } => self.points.push(d),
+            Datum::Direction { .. } => self.directions.push(d),
+        }
+    }
+
+    /// Classify the `sub` sub-shape (`"face"` / `"edge"`) by its analytic-datum
+    /// `query` and place the decoded answer ([`place_analytic`]); a query or
+    /// decode error is recorded in [`FeatureDatumBundle::unclassified`].
+    fn classify(&mut self, kernel: &mut dyn GeometryKernel, sub: &str, query: &GeometryQuery) {
+        let answer = match kernel.query(query) {
+            Ok(wire) => AnalyticDatum::from_wire(&wire).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match answer.map(|a| (place_analytic(&a), a.form())) {
+            Ok((Placement::Candidate(d), _)) => self.push(d),
+            Ok((Placement::NotACandidate, _)) => {}
+            Ok((Placement::Refused, form)) => self.refuse(form),
+            Err(e) => self.unclassified.push(format!("{sub}: {e}")),
         }
     }
 
@@ -443,10 +478,11 @@ impl FeatureDatumBundle {
 ///     (`extract_faces` / `extract_edges`), classify each via the kernel's
 ///     [`FaceAnalyticDatum`] / [`EdgeAnalyticDatum`] queries, and map the
 ///     decoded [`AnalyticDatum`] onto the datum lattice with its attributes
-///     ([`datum_from_analytic`]). A form with no lattice datum — a torus, or a
-///     `GeomAbs_SurfaceOfRevolution` face — contributes no candidate and is
-///     recorded in [`FeatureDatumBundle::refused`]; a query or decode error
-///     contributes nothing.
+///     ([`place_analytic`]). A straight edge contributes nothing: a line is
+///     not a feature's symmetry axis. A form with no lattice datum — a torus,
+///     or a `GeomAbs_SurfaceOfRevolution` face — contributes no candidate and
+///     is recorded in [`FeatureDatumBundle::refused`]; a query or decode error
+///     is recorded in [`FeatureDatumBundle::unclassified`].
 ///  2. **construction history** — the recovered [`SweptKind`] contributes the
 ///     revolution **Axis** (`Revolve`) or extrusion **Direction** (`Extrude`),
 ///     restoring robustness for the non-analytic tail (PRD §7.2: "analytic ∪
@@ -478,8 +514,7 @@ pub fn feature_datum_bundle(
     kernel: &mut dyn GeometryKernel,
     history: Option<&SweptKind>,
 ) -> FeatureDatumBundle {
-    let mut candidates: Vec<Datum> = Vec::new();
-    let mut refused: Vec<DatumForm> = Vec::new();
+    let mut bundle = FeatureDatumBundle::default();
     // Bundle-wide linear tolerance, folded from each queried sub-shape's local
     // modelling tolerance; seeded at the confusion floor.
     let mut lin_tol = dedup_tolerance(0.0, 0.0);
@@ -487,70 +522,34 @@ pub fn feature_datum_bundle(
     // (1a) Analytic sub-FACE datums.
     if let Ok(faces) = kernel_calls::extract_faces(kernel, feature_handle) {
         for f in faces {
-            if let Ok(v) = kernel.query(&GeometryQuery::FaceAnalyticDatum(f))
-                && let Ok(a) = AnalyticDatum::from_wire(&v)
-            {
-                match datum_from_analytic(&a) {
-                    Some(d) => candidates.push(d),
-                    None => refused.push(a.form()),
-                }
-            }
-            if let Ok(t) = kernel.query(&GeometryQuery::ShapeLocalTolerance(f))
-                && let Some(tol) = t.as_f64()
-            {
-                lin_tol = dedup_tolerance(lin_tol, tol);
-            }
+            bundle.classify(kernel, "face", &GeometryQuery::FaceAnalyticDatum(f));
+            lin_tol = dedup_tolerance(lin_tol, local_tolerance(kernel, f));
         }
     }
     // (1b) Analytic sub-EDGE datums.
     if let Ok(edges) = kernel_calls::extract_edges(kernel, feature_handle) {
         for e in edges {
-            // Skip straight boundary/seam edges: a GeomAbs_Line edge is not a
-            // rotational-symmetry axis — only Circle/Ellipse edges (plus
-            // Cylinder/Cone faces and Revolve/Extrude history) define a
-            // feature's symmetry axis. This matches `feature_datum_axis.ri`'s
-            // documented intent (axis candidates = the two end-arc circles +
-            // the Revolve history; no straight line edges). On
-            // `EdgeCurveKind` query `Err` or any non-Line/unknown kind, fall
-            // through to the existing analytic path (do NOT skip) so mock
-            // tests that stage axis values without curve kinds are unaffected.
-            if let Ok(Value::String(ref kind_str)) = kernel.query(&GeometryQuery::EdgeCurveKind(e))
-                && let Ok(EdgeCurveKind::Line) = EdgeCurveKind::try_from_str(kind_str)
-            {
-                continue;
-            }
-            if let Ok(v) = kernel.query(&GeometryQuery::EdgeAnalyticDatum(e))
-                && let Ok(a) = AnalyticDatum::from_wire(&v)
-            {
-                match datum_from_analytic(&a) {
-                    Some(d) => candidates.push(d),
-                    None => refused.push(a.form()),
-                }
-            }
-            if let Ok(t) = kernel.query(&GeometryQuery::ShapeLocalTolerance(e))
-                && let Some(tol) = t.as_f64()
-            {
-                lin_tol = dedup_tolerance(lin_tol, tol);
-            }
+            bundle.classify(kernel, "edge", &GeometryQuery::EdgeAnalyticDatum(e));
+            lin_tol = dedup_tolerance(lin_tol, local_tolerance(kernel, e));
         }
     }
     // (2) Construction-history datum-trait (Revolve → Axis, Extrude → Direction).
-    candidates.extend(history.and_then(swept_kind_datum_trait));
+    if let Some(d) = history.and_then(swept_kind_datum_trait) {
+        bundle.push(d);
+    }
 
-    // (3) Dedup (kind-partitioned by `dedup_datums`), then group by target.
-    let mut bundle = FeatureDatumBundle::default();
-    for d in dedup_datums(candidates, lin_tol) {
-        match d {
-            Datum::Axis { .. } => bundle.axes.push(d),
-            Datum::Plane { .. } => bundle.planes.push(d),
-            Datum::Point { .. } => bundle.points.push(d),
-            Datum::Direction { .. } => bundle.directions.push(d),
-        }
-    }
-    for form in refused {
-        bundle.refuse(form);
-    }
-    bundle
+    // (3) Dedup each projection group.
+    bundle.dedup(lin_tol)
+}
+
+/// `sub`'s local modelling tolerance (`ShapeLocalTolerance`), or `0.0`, which
+/// [`dedup_tolerance`] floors, when the query fails.
+fn local_tolerance(kernel: &mut dyn GeometryKernel, sub: GeometryHandleId) -> f64 {
+    kernel
+        .query(&GeometryQuery::ShapeLocalTolerance(sub))
+        .ok()
+        .and_then(|t| t.as_f64())
+        .unwrap_or(0.0)
 }
 
 /// Project a realized feature's deduplicated [`FeatureDatumBundle`] to the single
@@ -569,6 +568,8 @@ pub fn feature_datum_bundle(
 ///     [`DiagnosticCode::FeatureDatumAmbiguous`] `Severity::Error`
 ///     select-a-subfeature diagnostic is pushed and the projection evaluates to
 ///     [`Value::Undef`] (the runtime analogue of β's compile-time poison literal).
+///     The error names the bundle's
+///     [`unclassified`](FeatureDatumBundle::unclassified) sub-shapes, if any.
 ///     Each of the bundle's [`refused`](FeatureDatumBundle::refused) forms then
 ///     adds one [`DiagnosticCode::DatumAttributeUnavailable`] warning naming it.
 pub fn feature_datum_projection(
@@ -586,10 +587,18 @@ pub fn feature_datum_projection(
     } else {
         format!("{} candidate {name} datums", group.len())
     };
+    let unclassified = match bundle.unclassified.as_slice() {
+        [] => String::new(),
+        [only] => format!(", and one sub-shape the kernel could not classify ({only})"),
+        [first, ..] => format!(
+            ", and {} sub-shapes the kernel could not classify (first: {first})",
+            bundle.unclassified.len()
+        ),
+    };
     diagnostics.push(
         Diagnostic::error(format!(
             "ambiguous feature datum projection '.{name}': the feature carries \
-             {detail} — select a sub-feature to disambiguate"
+             {detail}{unclassified} — select a sub-feature to disambiguate"
         ))
         .with_code(DiagnosticCode::FeatureDatumAmbiguous),
     );
@@ -656,40 +665,52 @@ fn point_value(p: [f64; 3]) -> Value {
     ])
 }
 
+/// Where a kernel [`AnalyticDatum`] lands in a feature's datum bundle.
+enum Placement {
+    /// A datum candidate, carrying its source's attributes.
+    Candidate(Datum),
+    /// A straight edge. A line is a lattice form but not a feature's
+    /// rotational-symmetry axis: a box's edges and a revolved body's seam
+    /// would otherwise turn every `.axis` ambiguous. It contributes nothing.
+    NotACandidate,
+    /// A form with no datum in the lattice (a torus, an unparameterized form),
+    /// recorded in [`FeatureDatumBundle::refused`].
+    Refused,
+}
+
 /// Map a kernel [`AnalyticDatum`] onto the datum lattice with its attributes
-/// (design §2.2's trait bundle): a cylinder, cone, line, circle or ellipse is
-/// an Axis, a plane a Plane, and a sphere a Point. A circle's and a
-/// cylinder's radius, a cone's semi-angle and apex, a sphere's radius, and an
-/// ellipse's major (as `radius`) and minor radii ride in the [`DatumAttrs`].
-///
-/// `None` for a form with no lattice datum: a torus, or an unparameterized
-/// form.
-fn datum_from_analytic(d: &AnalyticDatum) -> Option<Datum> {
+/// (design §2.2's trait bundle): a cylinder, cone, circle or ellipse is an
+/// Axis, a plane a Plane, and a sphere a Point. A circle's and a cylinder's
+/// radius, a cone's semi-angle and apex, a sphere's radius, and an ellipse's
+/// major (as `radius`) and minor radii ride in the [`DatumAttrs`]. A line is
+/// [`Placement::NotACandidate`]; a torus or an unparameterized form is
+/// [`Placement::Refused`].
+fn place_analytic(d: &AnalyticDatum) -> Placement {
     let form = DatumAttrs::of(d.form());
-    match *d {
-        AnalyticDatum::Plane { origin, normal } => Some(Datum::Plane {
+    let datum = match *d {
+        AnalyticDatum::Plane { origin, normal } => Datum::Plane {
             origin,
             normal,
             attrs: Some(form),
-        }),
+        },
         AnalyticDatum::Cylinder {
             origin,
             axis,
             radius,
-        } => Some(Datum::Axis {
+        } => Datum::Axis {
             origin,
             direction: axis,
             attrs: Some(DatumAttrs {
                 radius: Some(radius),
                 ..form
             }),
-        }),
+        },
         AnalyticDatum::Cone {
             origin,
             axis,
             semi_angle,
             apex,
-        } => Some(Datum::Axis {
+        } => Datum::Axis {
             origin,
             direction: axis,
             attrs: Some(DatumAttrs {
@@ -697,37 +718,32 @@ fn datum_from_analytic(d: &AnalyticDatum) -> Option<Datum> {
                 apex: Some(apex),
                 ..form
             }),
-        }),
-        AnalyticDatum::Sphere { centre, radius } => Some(Datum::Point {
+        },
+        AnalyticDatum::Sphere { centre, radius } => Datum::Point {
             position: centre,
             attrs: Some(DatumAttrs {
                 radius: Some(radius),
                 ..form
             }),
-        }),
-        AnalyticDatum::Line { origin, direction } => Some(Datum::Axis {
-            origin,
-            direction,
-            attrs: Some(form),
-        }),
+        },
         AnalyticDatum::Circle {
             centre,
             axis,
             radius,
-        } => Some(Datum::Axis {
+        } => Datum::Axis {
             origin: centre,
             direction: axis,
             attrs: Some(DatumAttrs {
                 radius: Some(radius),
                 ..form
             }),
-        }),
+        },
         AnalyticDatum::Ellipse {
             centre,
             axis,
             major_radius,
             minor_radius,
-        } => Some(Datum::Axis {
+        } => Datum::Axis {
             origin: centre,
             direction: axis,
             attrs: Some(DatumAttrs {
@@ -735,9 +751,13 @@ fn datum_from_analytic(d: &AnalyticDatum) -> Option<Datum> {
                 minor_radius: Some(minor_radius),
                 ..form
             }),
-        }),
-        AnalyticDatum::Torus { .. } | AnalyticDatum::Unparameterized(_) => None,
-    }
+        },
+        AnalyticDatum::Line { .. } => return Placement::NotACandidate,
+        AnalyticDatum::Torus { .. } | AnalyticDatum::Unparameterized(_) => {
+            return Placement::Refused;
+        }
+    };
+    Placement::Candidate(datum)
 }
 
 /// The construction-history datum-trait a recovered [`SweptKind`] contributes
@@ -922,7 +942,7 @@ mod equivalence_tests {
 #[cfg(test)]
 mod dedup_tests {
     use super::*;
-    use reify_ir::{DatumForm, FaceSurfaceKind};
+    use reify_ir::{DatumForm, EdgeCurveKind, FaceSurfaceKind};
 
     const TOL: f64 = 1e-6;
 

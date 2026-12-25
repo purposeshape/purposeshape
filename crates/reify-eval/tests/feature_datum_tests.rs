@@ -69,6 +69,12 @@ fn plane_datum(origin: [f64; 3], normal: [f64; 3]) -> AnalyticDatum {
     }
 }
 
+/// The kernel's answer for a face whose surface has no family
+/// (`GeomAbs_SurfaceOfRevolution`, a BSpline, …).
+fn unparameterized_surface() -> AnalyticDatum {
+    AnalyticDatum::Unparameterized(DatumForm::Surface(FaceSurfaceKind::Other))
+}
+
 /// Assert a `Datum::Axis` is coaxial with the world Z axis: origin on the Z
 /// line (x ≈ y ≈ 0) and direction parallel to ±Z (|z| ≈ 1, x ≈ y ≈ 0).
 fn assert_axis_is_z_line(d: &Datum) {
@@ -92,16 +98,14 @@ fn assert_axis_is_z_line(d: &Datum) {
     }
 }
 
-/// A revolved-rectangle cylinder's feature → datum bundle gathers axis
-/// candidates from BOTH the analytic end-arc edges AND the construction-history
-/// Revolve trait, and dedups them to **exactly one** Axis (B8's dedup, in
-/// miniature).
+/// A revolved body's feature → datum bundle gathers axis candidates from BOTH
+/// the analytic end-arc edges AND the construction-history Revolve trait, and
+/// dedups them to **exactly one** Axis (B8's dedup, in miniature).
 ///
 /// Staging models a revolve about the world Z axis:
-///   * side face (`GeomAbs_SurfaceOfRevolution`, "Other") — NON-analytic, so no
-///     `FaceAnalyticDatum` is staged; the query misses and the face contributes
-///     no analytic axis (the exact non-analytic-tail case the history trait
-///     exists to cover);
+///   * side face — answers `Unparameterized(Surface(Other))`, a form with no
+///     lattice datum, so it contributes no analytic axis (the non-analytic-tail
+///     case the history trait exists to cover);
 ///   * two cap faces — planar, `z = ±h`, opposite parallel planes;
 ///   * two end-arc edges — `GeomAbs_Circle`, axis on Z with OPPOSITE direction
 ///     sense (the load-bearing sign-insensitive merge);
@@ -123,8 +127,8 @@ fn revolved_cylinder_bundle_unions_analytic_and_history_to_one_axis() {
     let mut kernel = MockGeometryKernel::new()
         .with_extracted_faces(feature, vec![side_face, cap_top, cap_bottom])
         .with_extracted_edges(feature, vec![arc_top, arc_bottom])
-        // side_face: GeomAbs_SurfaceOfRevolution → non-analytic; intentionally
-        // NOT staged so `FaceAnalyticDatum(side_face)` misses (→ skipped).
+        // side_face: a form with no lattice datum → no analytic candidate.
+        .with_face_analytic_datum_result(side_face, unparameterized_surface())
         .with_face_analytic_datum_result(cap_top, plane_datum([0.0, 0.0, h], [0.0, 0.0, 1.0]))
         .with_face_analytic_datum_result(cap_bottom, plane_datum([0.0, 0.0, -h], [0.0, 0.0, 1.0]))
         // Two end-arc circles: coaxial on Z with OPPOSITE direction sense.
@@ -170,26 +174,16 @@ fn revolved_cylinder_bundle_unions_analytic_and_history_to_one_axis() {
     );
 }
 
-/// Once `extract_edges` reaches a real OCCT kernel, the revolved-rectangle
-/// cylinder exposes a LATERAL SEAM edge (`GeomAbs_Line`, parallel to the
-/// revolution axis but offset by the cylinder's radius).  OCCT's
-/// `EdgeAnalyticDatum` handler classifies this straight edge as a
-/// `Line` datum — which is geometrically a DIFFERENT infinite line and
-/// cannot be coaxially merged with the revolution axis.  The feature-datum
-/// bundle must skip `GeomAbs_Line` edges (identified via
-/// `GeometryQuery::EdgeCurveKind`) so that only the two arc circles + the
-/// `Revolve` construction-history axis contribute, deduplicating to
-/// **exactly one** Z axis.
+/// A revolved cylinder exposes a LATERAL SEAM edge (`GeomAbs_Line`, parallel
+/// to the revolution axis but offset by the cylinder's radius), which the
+/// kernel's `EdgeAnalyticDatum` answers as a `Line` — geometrically a
+/// DIFFERENT infinite line, which cannot merge coaxially with the revolution
+/// axis. The bundle skips every edge whose answer is a `Line`, so only the two
+/// arc circles + the `Revolve` construction-history axis contribute,
+/// deduplicating to **exactly one** Z axis.
 ///
-/// Staging adds a third extracted edge `seam_line` that is classified as
-/// `"Line"` (via `with_edge_curve_kind_result`) and carries a non-coaxial
-/// `Line` datum (parallel to Z but offset 20 mm to the right).  The two
-/// rim-arc edges are classified as `"Circle"`.
-///
-/// RED today: `feature_datum_bundle` does not yet query `EdgeCurveKind`, so
-/// the seam line's offset axis is pushed as a 2nd non-coaxial candidate and
-/// `axes.len() == 2`.  GREEN after step-2 adds the `EdgeCurveKind::Line`
-/// skip.
+/// Staging adds a third extracted edge `seam_line` answering a `Line` parallel
+/// to Z but offset 20 mm to the right.
 #[test]
 fn revolved_cylinder_bundle_with_seam_line_dedups_to_one_axis() {
     let feature = GeometryHandleId(1);
@@ -214,11 +208,7 @@ fn revolved_cylinder_bundle_with_seam_line_dedups_to_one_axis() {
         )
         // Seam edge: GeomAbs_Line parallel to Z but offset by the radius —
         // a genuinely non-coaxial infinite line (perp distance = 20 mm ≫ tol).
-        .with_edge_analytic_datum_result(seam_line, line_datum([r, 0.0, 0.0], [0.0, 0.0, 1.0]))
-        // Curve kinds so the filter can distinguish arcs from the seam line.
-        .with_edge_curve_kind_result(arc_top, Value::String("Circle".into()))
-        .with_edge_curve_kind_result(arc_bottom, Value::String("Circle".into()))
-        .with_edge_curve_kind_result(seam_line, Value::String("Line".into()));
+        .with_edge_analytic_datum_result(seam_line, line_datum([r, 0.0, 0.0], [0.0, 0.0, 1.0]));
 
     let history = SweptKind::Revolve {
         axis_origin: [0.0, 0.0, 0.0],
@@ -346,7 +336,7 @@ fn assert_value_axis_is_z_line(v: &Value) {
     }
 }
 
-/// Build the revolved-rectangle cylinder's feature → datum bundle (the staging of
+/// Build the revolved cylinder's feature → datum bundle (the staging of
 /// `revolved_cylinder_bundle_unions_analytic_and_history_to_one_axis`): the
 /// analytic end-arc axes (±Z) ∪ the `Revolve`-history axis dedup to exactly ONE
 /// coaxial Z axis. Factored so the projection test reuses the same realized-feature
@@ -364,6 +354,7 @@ fn revolved_cylinder_bundle() -> reify_eval::feature_datum::FeatureDatumBundle {
     let mut kernel = MockGeometryKernel::new()
         .with_extracted_faces(feature, vec![side_face, cap_top, cap_bottom])
         .with_extracted_edges(feature, vec![arc_top, arc_bottom])
+        .with_face_analytic_datum_result(side_face, unparameterized_surface())
         .with_face_analytic_datum_result(cap_top, plane_datum([0.0, 0.0, h], [0.0, 0.0, 1.0]))
         .with_face_analytic_datum_result(cap_bottom, plane_datum([0.0, 0.0, -h], [0.0, 0.0, 1.0]))
         .with_edge_analytic_datum_result(
@@ -404,28 +395,36 @@ fn cylinder_axis_projection_resolves_to_single_axis() {
     );
 }
 
-/// The ambiguous arm: a box-like feature exposes several non-coaxial straight
-/// edges, so its bundle carries multiple axis candidates. `plate.axis` cannot
-/// refine to a single `Axis`, so the projection emits a select-a-subfeature
-/// diagnostic (`FeatureDatumAmbiguous`, `Severity::Error`) and evaluates to
-/// `Value::Undef`.
+/// The ambiguous arm: a plate with two holes exposes two non-coaxial hole
+/// rims, so its bundle carries two axis candidates (its straight edges add
+/// none). `plate.axis` cannot refine to a single `Axis`, so the projection
+/// emits a select-a-subfeature diagnostic (`FeatureDatumAmbiguous`,
+/// `Severity::Error`) and evaluates to `Value::Undef`.
 #[test]
-fn box_axis_projection_is_ambiguous_select_a_subfeature() {
+fn two_hole_plate_axis_projection_is_ambiguous_select_a_subfeature() {
     let feature = GeometryHandleId(3);
-    let edge_x = GeometryHandleId(30);
-    let edge_y = GeometryHandleId(31);
+    let (edge_x, edge_y) = (GeometryHandleId(30), GeometryHandleId(31));
+    let (rim_a, rim_b) = (GeometryHandleId(32), GeometryHandleId(33));
 
-    // Two genuinely non-coaxial straight edges (an X-axis edge and an offset
-    // Y-axis edge): a box's many parallel-but-offset / perpendicular edges, in
-    // miniature. No construction history (a box is a primitive, not a swept body).
+    // Two straight plate edges (no candidate) and two hole rims on parallel
+    // but offset axes. No construction history.
     let mut kernel = MockGeometryKernel::new()
         .with_extracted_faces(feature, vec![])
-        .with_extracted_edges(feature, vec![edge_x, edge_y])
+        .with_extracted_edges(feature, vec![edge_x, edge_y, rim_a, rim_b])
         .with_edge_analytic_datum_result(edge_x, line_datum([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]))
-        .with_edge_analytic_datum_result(edge_y, line_datum([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]));
+        .with_edge_analytic_datum_result(edge_y, line_datum([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]))
+        .with_edge_analytic_datum_result(
+            rim_a,
+            circle_datum([0.01, 0.01, 0.0], [0.0, 0.0, 1.0], 0.002),
+        )
+        .with_edge_analytic_datum_result(
+            rim_b,
+            circle_datum([0.03, 0.01, 0.0], [0.0, 0.0, 1.0], 0.002),
+        );
 
     let bundle = feature_datum_bundle(feature, &mut kernel, None);
-    // Precondition: the two edges are distinct axes (no over-merge).
+    // Precondition: the two rims are distinct axes (no over-merge), and the
+    // straight edges contribute none.
     assert_eq!(
         bundle.axes.len(),
         2,
@@ -760,7 +759,7 @@ fn ellipse_edge_maps_to_an_axis_carrying_major_as_radius_and_minor() {
 }
 
 #[test]
-fn plane_face_and_line_edge_carry_their_form_only() {
+fn plane_face_carries_its_form_only() {
     let planes = one_face_bundle(AnalyticDatum::Plane {
         origin: [0.0, 0.0, 0.005],
         normal: unit([0.0, 0.0, 1.0]),
@@ -770,17 +769,17 @@ fn plane_face_and_line_edge_carry_their_form_only() {
         plane.attrs(),
         Some(DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Plane)))
     );
+}
 
+/// A straight edge is no symmetry axis: it contributes no candidate, and as a
+/// lattice form it is not refused either.
+#[test]
+fn a_line_edge_contributes_no_candidate_and_no_refused_form() {
     let lines = one_edge_bundle(AnalyticDatum::Line {
         origin: [0.0, 0.0, 0.0],
         direction: unit([0.0, 0.0, 1.0]),
     });
-    let line = only(&lines.axes, &lines);
-    assert_axis_is_z_line(&line);
-    assert_eq!(
-        line.attrs(),
-        Some(DatumAttrs::of(DatumForm::Curve(EdgeCurveKind::Line)))
-    );
+    assert_eq!(lines, FeatureDatumBundle::default(), "{lines:?}");
 }
 
 /// The lattice has no toroidal row (design §2.2), and an unparameterized form
@@ -895,8 +894,8 @@ fn an_ambiguous_projection_names_the_refused_torus_form() {
     );
 }
 
-/// A refused form on a feature whose projection is unique stays quiet: the
-/// revolved-rectangle shape, an unparameterized side face beside a unique axis.
+/// A refused form on a feature whose projection is unique stays quiet: an
+/// unparameterized side face beside a unique axis.
 #[test]
 fn a_unique_projection_reports_no_refused_form() {
     let feature = GeometryHandleId(1);
@@ -923,5 +922,42 @@ fn a_unique_projection_reports_no_refused_form() {
             .iter()
             .all(|d| d.code != Some(DiagnosticCode::DatumAttributeUnavailable)),
         "{diagnostics:?}"
+    );
+}
+
+// ── Unclassified sub-shapes: a kernel fault is reported, not swallowed ───────
+
+/// A sub-shape whose analytic-datum query errs, or whose answer does not
+/// decode, is recorded on the bundle, and a non-unique projection names it in
+/// its `FeatureDatumAmbiguous` error.
+#[test]
+fn a_failed_or_undecodable_classification_is_named_by_the_ambiguous_error() {
+    let feature = GeometryHandleId(1);
+    let (face, edge) = (GeometryHandleId(10), GeometryHandleId(20));
+    // `face` has no staged answer, so its query errs; `edge` answers a value
+    // that is no analytic-datum record.
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![face])
+        .with_extracted_edges(feature, vec![edge])
+        .with_query_result(edge, Value::String("not a datum record".into()));
+    let bundle = feature_datum_bundle(feature, &mut kernel, None);
+    assert_eq!(bundle.unclassified.len(), 2, "{bundle:?}");
+    assert!(bundle.unclassified[0].starts_with("face: "), "{bundle:?}");
+    assert!(bundle.unclassified[1].starts_with("edge: "), "{bundle:?}");
+
+    let mut diagnostics = Vec::new();
+    let value = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
+    assert_eq!(value, Value::Undef);
+    let ambiguous: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeatureDatumAmbiguous))
+        .collect();
+    assert_eq!(ambiguous.len(), 1, "{diagnostics:?}");
+    assert!(
+        ambiguous[0]
+            .message
+            .contains("2 sub-shapes the kernel could not classify"),
+        "{}",
+        ambiguous[0].message
     );
 }

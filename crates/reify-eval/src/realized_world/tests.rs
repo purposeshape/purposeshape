@@ -211,8 +211,8 @@ impl Fixture {
         fixture
     }
 
-    /// A box-like feature: two non-coaxial straight edges, no history, so its
-    /// `.axis` is ambiguous.
+    /// A box-like feature: two straight edges, which are no symmetry axis, and
+    /// no history, so its `.axis` has no candidate and is ambiguous.
     fn box_like(feature: GeometryHandleId) -> Self {
         Self::new(
             MockGeometryKernel::new()

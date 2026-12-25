@@ -315,6 +315,7 @@ fn single_datum_bundle() -> FeatureDatumBundle {
         }],
         directions: vec![Datum::Direction { direction: z }],
         refused: vec![],
+        unclassified: vec![],
     }
 }
 
