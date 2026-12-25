@@ -245,7 +245,7 @@ verify_command_timeout_secs: 7200
 # step, not a budget allocation: in a healthy run every step finishes far below
 # its ceiling, so the ceilings do not sum into anything meaningful. There is
 # therefore no "remaining margin" to defend here, and no inner budget is capped
-# by 10800 minus the others — an earlier revision of this comment claimed a
+# by this wall minus the others — an earlier revision of this comment claimed a
 # 300s margin and was wrong on both the model and the arithmetic.
 #
 # What the merge outer-wall check in tests/infra/test_verify_role_policy.py

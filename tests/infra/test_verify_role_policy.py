@@ -268,7 +268,7 @@ class MergeOuterWallShortfall:
         total = sum(seconds for _, seconds in self.walls)
         return (
             f"merge outer wall ({self.outer}s, merge_verify_cold_command_timeout_secs) is below "
-            f"the merge role's test-slot nextest walls ({passes} = {total}s), so it can fire "
+            f"the merge role's default-profile test-slot walls ({passes} = {total}s), so it can fire "
             f"before the last pass reaches its own wall"
         )
 
@@ -326,7 +326,7 @@ class TestGateResidentReachability(unittest.TestCase):
 
 
 class TestMergeOuterWall(unittest.TestCase):
-    """The merge outer wall covers the merge role's test-slot nextest walls (formerly T10).
+    """The merge outer wall covers the merge role's default-profile test-slot walls (formerly T10).
 
     A NECESSARY-CONDITION lower bound, not a worst-case sum, over a subset: the walls
     of the default profiles' passes in the held test slot, each pass's own build step
@@ -341,7 +341,7 @@ class TestMergeOuterWall(unittest.TestCase):
     def test_floor(self):
         self.assertTrue(merge_row(self.rows).profiles)
 
-    def test_outer_wall_covers_the_terminal_passes(self):
+    def test_outer_wall_covers_the_default_profiles_test_slot_walls(self):
         shortfall = merge_outer_wall_shortfall(self.rows, merge_outer_wall_seconds(ORCH_YAML))
         self.assertIsNone(shortfall, shortfall and shortfall.render())
 
