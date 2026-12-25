@@ -833,6 +833,8 @@ _b11_concurrent_clone_during_flip() {
 #   _B13_TREAT_DEP_FRESH — tri-state "true"/"false"/"" for the treatment build's
 #                          warm_dep unit freshness (also "" when the seed
 #                          refused to certify and no treatment build ran)
+#   _B13_GEN_STAMP       — path of the promoted gen's build-config stamp
+#                          (<gen>.buildconfig), the file the treatment seed reads
 
 # _b13_build_fresh_counts(lane_dir, json_out_path) — run `cargo build
 # --message-format=json` on lane_dir's workspace (same env as every other
@@ -878,15 +880,10 @@ _b13_reseed_vs_resetinplace() {
     CARGO_INCREMENTAL=0 RUSTC_WRAPPER="" RUSTFLAGS="" \
         cargo build --manifest-path "$_b13_base_ws/Cargo.toml" >/dev/null 2>&1
 
-    # The build-config stamp seed-warm-lane.sh's guards read: RUSTFLAGS and the
-    # invocation fingerprint both empty, as the build above ran (task 9317).
-    # rc captured via `|| rc=$?`: a bare failing command is a plain simple
-    # command under this file's `set -euo pipefail`, so an unguarded non-zero
-    # exit here would abort the whole suite exactly like the seed-mode call
-    # sites (task #5880 amendment). Block B13 asserts it.
-    _B13_STAMP_RC=0
-    _write_build_config_stamp "$_b13_base_ws/target" "RUSTFLAGS=" "INVOCATION=" \
-        || _B13_STAMP_RC=$?
+    # No fixture-written build-config stamp here: the seed below reads the
+    # stamp of the gen the real refresh promotes (${_b13_gen}.buildconfig,
+    # which refresh writes before its swap), never one beside base_ws/target.
+    # Block B13 asserts that gen stamp (task 9317).
 
     # git-init base_ws at the mtime-2020-01-01 state so provenance guard passes
     _b7_init_git_lane "$_b13_base_ws"
@@ -902,6 +899,10 @@ _b13_reseed_vs_resetinplace() {
     # Resolve base symlink → concrete gen path (D10: cp -a on symlink copies link)
     local _b13_gen
     _b13_gen="$(readlink "$_b13_base")"
+    # The build-config stamp the treatment seed's guards read (seed resolves
+    # it as <base_target_dir>.buildconfig). Exported for Block B13's contract
+    # assert, so a missing or keyless stamp is its own diagnosable FAIL line.
+    _B13_GEN_STAMP="${_b13_gen}.buildconfig"
 
     # Step 2: create the staled lane by CLONING the already-committed base
     # workspace, rather than an independent copy + standalone `git init`. The
@@ -3288,12 +3289,14 @@ _TMPDIRS+=("$_B13_WS_ROOT")
 
 _b13_reseed_vs_resetinplace "$_B13_WS_ROOT"
 
-# ── (contract) The base's build-config stamp was written successfully ────────
-# Guards the stamp write inside the helper above (task #5880 amendment):
-# without this, a failed write would surface only as seed's "no build-config
-# stamp" refusal further down, instead of as its own diagnosable FAIL line.
-assert "B13: the at-head base's build-config stamp was written (exits 0)" \
-    test "$_B13_STAMP_RC" -eq 0
+# ── (contract) The promoted gen carries the build-config stamp seed reads ────
+# The real refresh inside the helper above writes <gen>.buildconfig before its
+# swap, and the treatment seed reads exactly that file (task 9317). Asserting
+# it here means a missing or keyless stamp surfaces as its own diagnosable FAIL
+# line, not only as seed's "no build-config stamp" refusal further down.
+assert "B13: the promoted gen's build-config stamp exists with RUSTFLAGS= and INVOCATION= lines" \
+    bash -c '[ -f "$1" ] && grep -q "^RUSTFLAGS=" "$1" && grep -q "^INVOCATION=" "$1"' \
+        _ "$_B13_GEN_STAMP"
 
 # ── (contract) Treatment honoured seed-warm-lane.sh's caller obligation ───────
 # Non-empty stdout (with exit 0) is the ONLY signal the seed considers the lane
