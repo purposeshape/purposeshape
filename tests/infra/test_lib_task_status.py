@@ -343,8 +343,8 @@ class ThreeCliAgreement(unittest.TestCase):
         base = self.mount / "base"
         (base / "target").mkdir(parents=True)
         (base / "target" / "seeded").write_text("seeded\n")
-        (base / "target.invocation").write_text("")
-        (base / "target.rustflags").write_text("")
+        # The build-config stamp warm-lane-preflight.sh Checks 4/5 read.
+        (base / "target.buildconfig").write_text("RUSTFLAGS=\nINVOCATION=\n")
 
         self.lane.mkdir(parents=True)
         self.git("init", "-q", "-b", "main")
