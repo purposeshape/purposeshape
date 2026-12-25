@@ -1070,6 +1070,21 @@ class TestForcedProfile(unittest.TestCase):
                         outcome.stderr,
                     )
 
+    def test_an_action_without_tests_announces_no_widening(self):
+        # --profile steers only the test family; lint and typecheck ignore it.
+        for action in ("lint", "typecheck"):
+            with self.subTest(action=action):
+                outcome = run_shim(
+                    [action, "--scope", "all", "--profile", "debug", "--print-plan=json"],
+                    base_env(DF_VERIFY_ROLE="merge"),
+                )
+                self.assertEqual(outcome.returncode, 0, outcome.stderr)
+                self.assertEqual(
+                    [line for line in outcome.stderr.splitlines() if "forcing --profile both" in line],
+                    [],
+                    outcome.stderr,
+                )
+
 
 class TestPrioDegradedTools(unittest.TestCase):
     """Without ionice, or without nice, the prio prefix and warning degrade as the shim's plan shows."""

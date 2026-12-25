@@ -285,6 +285,7 @@ def _decide(
 ) -> Decided | Refused:
     """The scope (MERGE_HEAD and the merge base under the raw env), then everything else under
     the planning env. A refusal keeps the diagnostics printed before it."""
+    families = Families.of(action)
     resolved = scope.resolve_scope(invocation, repo_root, env)
     profile = resolve_profile(invocation.role, invocation.profile_arg)
     step_env = environment.build(invocation.role, role_policy, env, repo_root)
@@ -296,7 +297,9 @@ def _decide(
     )
     diagnostics = (
         *resolved.notices,
-        *profile.notices,
+        # --profile steers only the test family: lint and typecheck ignore it, so a widening
+        # that changes nothing they run is not announced.
+        *(profile.notices if families.test else ()),
         *step_env.warnings,
         *gather_warnings,
         *selection_warnings,
@@ -307,7 +310,7 @@ def _decide(
         return Refused((*diagnostics, *declared.lines), declared.exit_code)
     skips, delta_diagnostics = releasescope.decide_release_delta(role_policy, repo_root, planning)
     return Decided(
-        Families.of(action), decision, profile, step_env, selected, narrowed, declared, skips,
+        families, decision, profile, step_env, selected, narrowed, declared, skips,
         (*diagnostics, *delta_diagnostics),
     )
 
