@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import type { FeaDiagnosticInfo } from '../types';
+import type { FeaDiagnosticInfo, PointTargetKindName } from '../types';
 
 import { feaDiagnosticRows } from '../panels/feaDiagnosticsView';
 import type { FeaDiagnosticRow } from '../panels/feaDiagnosticsView';
@@ -181,6 +181,26 @@ describe('feaDiagnosticRows', () => {
       expect(row.detail).toContain('4 nodes');
       expect(row.detail).toContain('0.25');
       expect(row.detail).toContain('0.012');
+    });
+
+    it('label names each of the three stdlib target kinds', () => {
+      const kinds: PointTargetKindName[] = ['PointSupport', 'PointForce', 'PointMass'];
+      const rows = feaDiagnosticRows(
+        kinds.map(
+          (target_kind): FeaDiagnosticInfo => ({
+            kind: 'PointTargetResolved',
+            target_kind,
+            index: 2,
+            node_count: 1,
+            centroid: [0.1, 0.148, 0.006],
+          }),
+        ),
+      );
+      expect(rows.map((row) => row.label)).toEqual([
+        'PointSupport #2 resolved',
+        'PointForce #2 resolved',
+        'PointMass #2 resolved',
+      ]);
     });
   });
 

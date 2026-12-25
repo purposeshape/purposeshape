@@ -627,6 +627,13 @@ export type DofDirectionInfo =
   | 'RotationZ';
 
 /**
+ * The stdlib structure name of a coordinate target, exactly the three values
+ * the Rust `PointTargetKind::stdlib_name` produces, so a consumer can branch
+ * on it with exhaustiveness checking.
+ */
+export type PointTargetKindName = 'PointSupport' | 'PointForce' | 'PointMass';
+
+/**
  * FEA diagnostic entry describing a failure, a warning or an Info-level
  * resolution produced during a solve.
  *
@@ -641,7 +648,7 @@ export type DofDirectionInfo =
  *   List-only this batch; no ghost geometry rendered (DATA-DEFERRED, P2/#4092).
  * - `PointTargetResolved` — where one coordinate target resolved on the solved
  *   mesh (coordinate-target-fea ζ #8252). `target_kind` is the stdlib name
- *   (`'PointSupport'`), `index` its 0-based support-list position,
+ *   ({@link PointTargetKindName}), `index` its 0-based support-list position,
  *   `node_count` the patch size and `centroid` the patch mean in SI metres.
  *   Populated on `Completed` modal results.
  *
@@ -654,7 +661,7 @@ export type FeaDiagnosticInfo =
   | { kind: 'UnresolvedSelector'; selector_path: string }
   | {
       kind: 'PointTargetResolved';
-      target_kind: string;
+      target_kind: PointTargetKindName;
       index: number;
       node_count: number;
       centroid: [number, number, number];
