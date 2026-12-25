@@ -685,7 +685,21 @@ class TestNextestConfigPath(unittest.TestCase):
         default = config["profile"]["default"]
         self.assertEqual(default["test-threads"], 3)
         self.assertIsInstance(config["test-groups"]["occt"]["max-threads"], int)
-        self.assertEqual(default["junit"]["path"], "reify-confirm.xml")
+
+    def test_the_generated_config_and_the_readers_name_one_confirm_report(self):
+        env = base_env(TMPDIR=str(self.tmpdir), REIFY_NEXTEST_TEST_THREADS="2")
+        self.assertNotIn("REIFY_VERIFY_CONFIRM_JUNIT", env)
+        config = nextest.generate_config(env, None, REPO_ROOT)
+        self.assertIsInstance(config, nextest.NextestConfig)
+        self.addCleanup(Path(config.path).unlink, missing_ok=True)
+        generated = tomllib.loads(Path(config.path).read_text())
+        # nextest resolves a profile's report under <target dir>/nextest/<profile>/.
+        written = Path("target") / "nextest" / "default" / generated["profile"]["default"]["junit"]["path"]
+        self.assertEqual(written, Path(nextest.confirm_report(env)))
+
+    def test_the_confirm_report_test_seam_is_taken_verbatim(self):
+        env = base_env(REIFY_VERIFY_CONFIRM_JUNIT="some/where/else.xml")
+        self.assertEqual(nextest.confirm_report(env), "some/where/else.xml")
 
     def test_a_callers_mesh_worker_is_named_verbatim(self):
         config = self.generated_config(
