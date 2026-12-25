@@ -622,7 +622,8 @@ _sidecar_read() {
 # read with no symlink traversal.  Returns "" if the stamp is absent (pre-fix base
 # or any mode where refresh has not yet run the Step 4b write).
 # Consumed by the EFFECTIVE_BASE_COMMIT resolution below with higher priority than
-# the drift-prone .warm-base-meta BASE_COMMIT (see esc-3468-75 and design decisions).
+# the drift-prone .warm-base-meta BASE_COMMIT (docs/prds/warm-lane-pool-cow-seeding.md
+# §9.5 inv.9).
 _read_basecommit_stamp() {
     local base_target_dir="$1"
     local stamp="${base_target_dir}.basecommit"
@@ -632,15 +633,10 @@ _read_basecommit_stamp() {
         # Trim trailing whitespace: a stamp write interrupted mid-`printf`
         # (refresh-warm-base.sh Step 4b) or padded with a stray trailing
         # newline/space must not smuggle a whitespace-only value past the
-        # caller's [ -n ] check as a falsely-resolved base (task 5632
-        # amendment). The caller's presence-vs-empty attribution for this
-        # stamp is built at the resolve site below, not here: this reader
-        # returns a VALUE, the resolver owns presence-vs-empty.
-        # Pinned from both sides by Block U — U4b (a whitespace-only stamp must
-        # not resolve) and U4d (a real sha padded with trailing whitespace must
-        # still resolve, trimmed). U4d's pad is a SPACE, not a newline, because
-        # $(...) already strips trailing newlines and a newline-only fixture
-        # would stay green with this trim deleted.
+        # caller's [ -n ] check as a falsely-resolved base. The caller's
+        # presence-vs-empty attribution for this stamp is built at the resolve
+        # site below, not here: this reader returns a VALUE, the resolver owns
+        # presence-vs-empty.
         printf '%s' "${content%"${content##*[![:space:]]}"}"
     else
         echo ""
@@ -679,8 +675,8 @@ _sed_escape() {
 # Seed-time post-condition: assert no file listed by `git diff --name-only <sha>`
 # still carries the 2020-01-01 bulk-stamp epoch after the delta-touch.
 # This is defense-in-depth against any future regression of _touch_git_delta
-# (path with spaces, symlink quirk, partial touch) — the exact failure class
-# that produced esc-3468-75.
+# (path with spaces, symlink quirk, partial touch) — the failure class
+# docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.9 records.
 #
 # Implementation:
 #   - The bulk-stamp epoch is computed via `date -d 2020-01-01T00:00:00 +%s`,
@@ -735,8 +731,7 @@ _assert_no_stale_delta_stamp() {
 # Implementation notes (local to this site):
 #   - Compares with bash's `-nt`, NOT `stat -c '%Y'` integers: `-nt` resolves at
 #     nanosecond precision and calls an exact tie "not newer", matching cargo's
-#     strict `>`. Pinned by Block S/S2e (tie) and S2f (sub-second) — an integer
-#     comparison keeps S2a/S2d green while re-opening both holes.
+#     strict `>`.
 #   - `-maxdepth 5`: the same bound and rationale as the relocation sweep's walk
 #     (depth 4 for <profile>/build/<pkg>-<hash>/output, depth 5 for a
 #     cross-compile <triple>/ prefix), so the guard's coverage cannot drift apart
@@ -744,10 +739,7 @@ _assert_no_stale_delta_stamp() {
 #     a newest-`output` tracked inside the sweep loop: the guard's whole value is
 #     observing the FINAL mtimes, and a value captured before the later
 #     mtime-mutating steps would be blind to exactly the class of regression it
-#     exists to catch. Measured cost on a 185 GB lane target (53.6k entries under
-#     the depth bound, 219 `output` files): 0.27–0.64 s, and a build-dir-scoped
-#     two-stage walk measured no faster (0.24–0.41 s) — dentry-cache-warm from
-#     the sweep either way, so the simpler final-state walk stands.
+#     exists to catch.
 #   - Skips vacuously (info, return 0) when there is no delta path on disk or no
 #     `output` file: nothing was rescued from the bulk stamp, so there is no
 #     inversion to detect and nothing to assert.
@@ -814,12 +806,7 @@ _assert_delta_newer_than_build_outputs() {
 # above), and the operator remedy — lives in ONE place —
 # docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13 — deliberately NOT
 # restated here (G7 no-lockstep-duplication), exactly as
-# _assert_delta_newer_than_build_outputs points at inv.12. Pinned by Block U:
-# U1/U1b the .fingerprint gate, U1e the probe's own find-traversal-failure
-# branch (find exits non-zero without ever assigning fingerprint_dir),
-# U1c/U1d the -maxdepth 3 bound, U2/U2b what the guard keys on, U3/U3b/U3c the
-# opt-out knob's exact-"1" contract, U4/U4b/U4c the per-tier attribution this
-# err shares with the resolve site's warn.
+# _assert_delta_newer_than_build_outputs points at inv.12.
 #
 # Implementation notes (local to this site):
 #   - -maxdepth 3 mirrors the non-relocatable build-dir deletion sweep's walk
@@ -1026,7 +1013,7 @@ _relocate_baked_build_root() {
                     # not evidence the build script ran, and `sed -i` replaces
                     # via temp+rename so the file would otherwise land at SEED
                     # time, above the sources delta-touched two find-walks
-                    # earlier. Pinned by Block S/S1c.
+                    # earlier.
                     # `stat -c '%y'` + GNU `touch -d` round-trip full sub-second
                     # precision: required, since cargo compares at nanosecond
                     # resolution. Deliberately NOT `|| true`-guarded — under
@@ -1093,9 +1080,8 @@ _relocate_depinfo_inputs() {
 # DIFFERENT worktree, the frozen 2020-01-01 source mtime makes cargo treat
 # the test/bench binary as Fresh and it keeps serving the BASE's baked
 # path — a deterministic runtime NotFound (Cargo.toml missing) once that
-# worktree is deleted or holds different content (esc-4906-57; confirmed
-# manual fix: touching the offending sources forces cargo to recompile and
-# relink).
+# worktree is deleted or holds different content (confirmed manual fix:
+# touching the offending sources forces cargo to recompile and relink).
 #
 # Fix: touch (to now) only the seeded tests/ and benches/ .rs sources that
 # contain one of these macros, forcing cargo to recompile+relink ONLY those
@@ -1133,8 +1119,8 @@ _relink_env_path_tests() {
     # _lane-K, so these roots always DIFFER and the relink below fires on
     # every acquire — correctly, because the baked path is never the lane's
     # own, and trusting that the base's original build worktree still exists
-    # with identical content is exactly the esc-4906-57 failure mode (that
-    # worktree gets refreshed or deleted out from under the stale baked
+    # with identical content is exactly the failure mode this relink fixes
+    # (that worktree gets refreshed or deleted out from under the stale baked
     # path). ABSENT (no stamp — pre-fix base, or refresh has not yet run the
     # Step 4b write) fails safe and relinks too, since the baked path's
     # provenance is unknown. Only an EXACT match (the base was built under
@@ -1250,7 +1236,7 @@ fi
 
 info "seed-warm-lane.sh: base=$BASE_TARGET_DIR  lane=$LANE_DIR"
 
-# ── Base-absent guard (distinct from reflink-unsupported; esc-triaged 2026-07-03) ──
+# ── Base-absent guard (distinct from reflink-unsupported) ──
 # A MISSING CoW base (absent dir / removed-or-dangling base symlink / non-dir) is
 # NOT a reflink-capability fault. Fail with a distinct code (RC_BASE_ABSENT) and an accurate
 # diagnostic BEFORE the clone so operators + DF's BASE_ABSENT discriminant are not
@@ -1507,7 +1493,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     # Crash-safe ordering: rename-then-clone-then-rm ensures a crash leaves a
     # recoverable trash dir, never a half-seeded target.
     #
-    # WHY THE SIBLING PATH (#4896, esc-4892-99):
+    # WHY THE SIBLING PATH (#4896):
     #   1. SAME XFS MOUNT — dirname(LANE_DIR) already holds the lane on the same
     #      filesystem, so `mv` stays a pure atomic rename (a cross-FS path would
     #      silently degrade mv to a slow non-atomic copy+delete).
@@ -1642,7 +1628,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         _touch_explicit_delta "${TOUCH_PATHS[@]}"
     fi
 
-    # Resolve the delta-touch base commit with 3-tier priority (esc-3468-75):
+    # Resolve the delta-touch base commit with 3-tier priority (§9.5 inv.9):
     #   1. CLI --base-commit (highest trust: caller is explicit)
     #   2. <base_target_dir>.basecommit (authoritative, refresh-written, gen-bound,
     #      TOCTOU-free; see refresh-warm-base.sh Step 4b)
@@ -1653,20 +1639,12 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     # messages below so an operator is told "present but empty" rather than a
     # false "absent" when a stamp/sidecar file exists but its value read back
     # blank (e.g. a write truncated mid-printf) — the file is right there, and
-    # the fix is to inspect it, not to `ls` for something already present
-    # (task 5632 amendment). Pinned by Block U's U4/U4b/U4c.
+    # the fix is to inspect it, not to `ls` for something already present.
     #
-    # set -e SAFETY of the two `[ -f X ] && VAR=...` promotions below — measured,
-    # not assumed. In an `A && B` list a failing A is exempt from errexit (only
-    # the command after the FINAL && is not), so a false `[ -f X ]` leaves the
-    # status at "absent" and execution continues; verified against the exact
-    # nested if/else shape used here. That exemption is POSITIONAL, not a
-    # property of the idiom: the same list as the LAST command of a function
-    # makes the function return non-zero, and errexit then kills the seed at the
-    # CALL site (measured: `set -e; g(){ [ -f /nonexistent ] && FOO=1; }; g`
-    # exits 1 without reaching the next statement). So no `|| true` is needed
-    # where these lines sit today, but moving either one to a function's tail
-    # makes one mandatory.
+    # set -e SAFETY of the two `[ -f X ] && VAR=...` promotions below: a false
+    # `[ -f X ]` in an `&&` list is exempt from errexit only where the list is
+    # not a function's last command, so moving either promotion to a function's
+    # tail makes a `|| true` mandatory.
     _BASE_COMMIT_TIER2_STATUS="absent"
     _BASE_COMMIT_TIER3_STATUS="absent"
     if [ -n "$BASE_COMMIT" ]; then
@@ -1805,8 +1783,7 @@ fi
 # pool caller.  The history (the merge-spec pool seeded --reset-in-place until
 # dark_factory:5380) is normative in PRD §9.5's 2026-09-11 and 2026-10-11 ledger
 # entries — amend it THERE, not here.
-# Resolve both by SYMBOL, never by line number: the cross-repo coordinates this note
-# used to carry drifted 26 lines in twelve days, which is why they are gone.
+# Resolve both by SYMBOL, never by line number.
 # Whether the `_spec-` pool runs at all is deployment state that can flip: re-read
 # `git.merge_spec_warm_lane_pool` in `dark-factory-orchestrator.yaml` (cited by KEY;
 # that file is tracked in THIS repo, so one grep re-checks it), never trust a date.
