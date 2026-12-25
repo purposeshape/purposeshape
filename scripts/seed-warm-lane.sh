@@ -80,9 +80,6 @@
 #     FAULT). Mutually exclusive with --lane-lock (passing both exits USAGE).
 #     Every exit code, by name: `seed-warm-lane.sh --exit-codes`.
 #
-# Usage (record-base mode):
-#   sidecar=$(scripts/seed-warm-lane.sh --record-base <base_target_dir>)
-#
 # Stdout (seed mode):   resolved <lane_dir>/target path on success.
 #
 #   CALLER OBLIGATION on an EMPTY stdout. Non-empty stdout is the ONLY signal
@@ -117,7 +114,6 @@
 #   through -- without blocking on that background rm of a possibly large
 #   tree, and without the rm outliving the caller's own lock release.
 #
-# Stdout (record mode): resolved sidecar path on success.
 # Stderr:               all diagnostics, progress messages, and errors.
 #   Every successful seed ends with one `REIFY_SEED_TIMING {json}` stderr line
 #   (task 11508); fields, grammar and reader: scripts/seed_timing_record.py.
@@ -151,7 +147,8 @@
 #                     then touch delta (--touch paths + git diff --name-only <base_commit>) to now.
 #                     Delta paths that do not exist are skipped, never created: silently
 #                     for a git-diff deletion, with a [warn] for an explicit --touch path.
-#                     No base resolved from any of the three tiers → nothing is
+#                     No base resolved from either tier (--base-commit, then the
+#                     gen's <base_target_dir>.basecommit) → nothing is
 #                     delta-touched, so every tracked source keeps the 2020-01-01
 #                     stamp; warns, and `_assert_delta_touch_base_substantiated`
 #                     then REFUSES if the clone carries recorded prior
@@ -318,7 +315,6 @@ Usage:
   seed-warm-lane.sh <base_target_dir> <lane_dir> (--fresh-checkout|--reset-in-place) \
       [--base-commit <sha>] [--touch <path>]... [--lane-lock] [--assume-lane-lock-held] \
       [--distinct-lock-refusal-rc]
-  seed-warm-lane.sh --record-base <base_target_dir>
   seed-warm-lane.sh --capabilities
   seed-warm-lane.sh --exit-codes
 
@@ -386,16 +382,13 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
                       dark-factory arm) lives in ONE place — see
                       docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.11.
                       ACCEPTED-BUT-INERT wherever no refusal is reachable
-                      (--assume-lane-lock-held, --record-base, WAIT=unlimited) --
+                      (--assume-lane-lock-held, WAIT=unlimited) --
                       never exits USAGE, so a caller may pass it unconditionally
                       without replicating this script's internal mode logic.
                       INDEPENDENT of this flag, both refusal arms ALWAYS prefix
                       `LANE_LOCK_CONTENDED:` onto the first stderr line, so
                       `grep LANE_LOCK_CONTENDED` separates lock contention from disk
                       pressure even on a fleet still receiving LANE_LOCK_REFUSED.
-
-Record-base mode: stamp provenance beside the base target dir.
-  --record-base dir   Write sidecar at $(dirname dir)/.warm-base-meta; print path on stdout.
 
 Capabilities mode: print the optional flags a caller must probe per lane vintage.
   --capabilities      Print the capability-gated flags, one per line, on stdout and
@@ -412,7 +405,7 @@ Exit-codes mode: print this script's exit-code table.
 Options:
   -h, --help          Print this message and exit (0).
 
-Stdout:  resolved <lane_dir>/target (seed mode) or sidecar path (record-base mode).
+Stdout:  resolved <lane_dir>/target (seed mode).
 Stderr:  all diagnostics.
 
 Guards (seed mode, fail-closed before any work):
@@ -451,7 +444,7 @@ EOF
 # tests/infra/test_seed_warm_lane.sh checks this by running seed (rule: PRD
 # docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
 # dark-factory's git_ops._seed_script_supports still probes by substring search of this file's text until dark_factory:6855 lands: keep every capability flag spelled literally here.
-readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch --record-base)
+readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch)
 readonly CAPABILITIES=(--assume-lane-lock-held --distinct-lock-refusal-rc)
 
 # _seed_flag_known <flag>: 0 iff <flag> is listed in BASE_FLAGS or CAPABILITIES.
@@ -477,12 +470,10 @@ for _arg in "$@"; do
     esac
 done
 
-MODE=""             # set to "seed" or "record-base" after validation
 FRESH_CHECKOUT=""
 RESET_IN_PLACE=""
 BASE_COMMIT=""
 TOUCH_PATHS=()
-RECORD_BASE_DIR=""
 LANE_LOCK_OPT=""
 ASSUME_LANE_LOCK_HELD=""
 DISTINCT_LOCK_REFUSAL_RC=""
@@ -533,12 +524,6 @@ while [ $# -gt 0 ]; do
             TOUCH_PATHS+=("$2")
             shift 2
             ;;
-        --record-base)
-            [ $# -ge 2 ] || { err "--record-base requires a value"; exit "$RC_USAGE"; }
-            RECORD_BASE_DIR="$2"
-            MODE="record-base"
-            shift 2
-            ;;
         -*)
             # Reached only by a flag BASE_FLAGS or CAPABILITIES lists with no
             # arm above: the script itself is miswired.
@@ -552,76 +537,43 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# ── validate mode + args ──────────────────────────────────────────────────────
-if [ "$MODE" = "record-base" ]; then
-    # record-base mode: no positionals or mode flags allowed
-    if [ "${#_POSITIONALS[@]}" -gt 0 ]; then
-        err "--record-base mode: unexpected positional arguments: ${_POSITIONALS[*]}"
-        exit "$RC_USAGE"
-    fi
-    if [ -n "$FRESH_CHECKOUT" ] || [ -n "$RESET_IN_PLACE" ]; then
-        err "--record-base mode: --fresh-checkout/--reset-in-place are invalid here"
-        exit "$RC_USAGE"
-    fi
-else
-    # seed mode: require exactly 2 positionals + exactly one of the mode flags
-    MODE="seed"
-    if [ "${#_POSITIONALS[@]}" -lt 2 ]; then
-        err "seed mode requires <base_target_dir> and <lane_dir> as positional arguments"
-        err "Run '$(basename "$0") --help' for usage."
-        exit "$RC_USAGE"
-    fi
-    if [ "${#_POSITIONALS[@]}" -gt 2 ]; then
-        err "seed mode: unexpected extra positional arguments: ${_POSITIONALS[*]:2}"
-        exit "$RC_USAGE"
-    fi
-    if [ -n "$FRESH_CHECKOUT" ] && [ -n "$RESET_IN_PLACE" ]; then
-        err "Specify exactly one of --fresh-checkout or --reset-in-place, not both."
-        exit "$RC_USAGE"
-    fi
-    if [ -z "$FRESH_CHECKOUT" ] && [ -z "$RESET_IN_PLACE" ]; then
-        err "Specify exactly one of --fresh-checkout or --reset-in-place."
-        err "Run '$(basename "$0") --help' for usage."
-        exit "$RC_USAGE"
-    fi
-    # --assume-lane-lock-held (opt-out for callers that already hold the lane
-    # lock) and --lane-lock (tell seed to acquire it) are contradictory: one
-    # asserts the caller already holds ${LANE_DIR}.lock so seed must NOT acquire,
-    # the other tells seed to acquire it. Reject loudly (naming BOTH flags)
-    # rather than silently pick a precedence — a both-passed argv is caller
-    # confusion, exactly what this guard exists to surface (esc-5214/task 5354).
-    if [ -n "$ASSUME_LANE_LOCK_HELD" ] && [ -n "$LANE_LOCK_OPT" ]; then
-        err "--assume-lane-lock-held and --lane-lock are mutually exclusive: --assume-lane-lock-held asserts the caller already holds \${LANE_DIR}.lock (seed must NOT acquire), while --lane-lock tells seed to acquire it. Pass at most one."
-        err "Run '$(basename "$0") --help' for usage."
-        exit "$RC_USAGE"
-    fi
-
-    BASE_TARGET_DIR="${_POSITIONALS[0]}"
-    LANE_DIR="${_POSITIONALS[1]}"
+# ── validate args ─────────────────────────────────────────────────────────────
+# Seed mode is the only mode: require exactly 2 positionals + exactly one of
+# the mode flags.
+if [ "${#_POSITIONALS[@]}" -lt 2 ]; then
+    err "seed mode requires <base_target_dir> and <lane_dir> as positional arguments"
+    err "Run '$(basename "$0") --help' for usage."
+    exit "$RC_USAGE"
+fi
+if [ "${#_POSITIONALS[@]}" -gt 2 ]; then
+    err "seed mode: unexpected extra positional arguments: ${_POSITIONALS[*]:2}"
+    exit "$RC_USAGE"
+fi
+if [ -n "$FRESH_CHECKOUT" ] && [ -n "$RESET_IN_PLACE" ]; then
+    err "Specify exactly one of --fresh-checkout or --reset-in-place, not both."
+    exit "$RC_USAGE"
+fi
+if [ -z "$FRESH_CHECKOUT" ] && [ -z "$RESET_IN_PLACE" ]; then
+    err "Specify exactly one of --fresh-checkout or --reset-in-place."
+    err "Run '$(basename "$0") --help' for usage."
+    exit "$RC_USAGE"
+fi
+# --assume-lane-lock-held (opt-out for callers that already hold the lane
+# lock) and --lane-lock (tell seed to acquire it) are contradictory: one
+# asserts the caller already holds ${LANE_DIR}.lock so seed must NOT acquire,
+# the other tells seed to acquire it. Reject loudly (naming BOTH flags)
+# rather than silently pick a precedence — a both-passed argv is caller
+# confusion, exactly what this guard exists to surface (esc-5214/task 5354).
+if [ -n "$ASSUME_LANE_LOCK_HELD" ] && [ -n "$LANE_LOCK_OPT" ]; then
+    err "--assume-lane-lock-held and --lane-lock are mutually exclusive: --assume-lane-lock-held asserts the caller already holds \${LANE_DIR}.lock (seed must NOT acquire), while --lane-lock tells seed to acquire it. Pass at most one."
+    err "Run '$(basename "$0") --help' for usage."
+    exit "$RC_USAGE"
 fi
 
-# ── sidecar helpers ───────────────────────────────────────────────────────────
-# Sidecar lives BESIDE the base target dir: $(dirname base_target_dir)/.warm-base-meta
-_sidecar_path() {
-    local base_target_dir="$1"
-    echo "$(dirname "$base_target_dir")/.warm-base-meta"
-}
+BASE_TARGET_DIR="${_POSITIONALS[0]}"
+LANE_DIR="${_POSITIONALS[1]}"
 
-# Read a KEY from the sidecar; print "" if sidecar absent or key missing.
-_sidecar_read() {
-    local sidecar="$1"
-    local key="$2"
-    if [ ! -f "$sidecar" ]; then
-        echo ""
-        return
-    fi
-    local val
-    # Match "KEY=<rest of line>" (key names are UPPER_SNAKE_CASE)
-    val="$(grep -m1 "^${key}=" "$sidecar" 2>/dev/null || true)"
-    # Strip the KEY= prefix
-    echo "${val#${key}=}"
-}
-
+# ── per-gen stamp readers ─────────────────────────────────────────────────────
 # _build_config_value <stamp> <KEY>: print the rest of the first `KEY=` line of
 # the build-config stamp refresh-warm-base.sh writes beside every gen it
 # promotes (<gen>.buildconfig, its header item 4b); return 1 when there is no
@@ -664,9 +616,8 @@ _legacy_build_config() {
 # concrete gen path before passing base_target_dir here, so this is a direct file
 # read with no symlink traversal.  Returns "" if the stamp is absent (pre-fix base
 # or any mode where refresh has not yet run the Step 4b write).
-# Consumed by the EFFECTIVE_BASE_COMMIT resolution below with higher priority than
-# the drift-prone .warm-base-meta BASE_COMMIT (docs/prds/warm-lane-pool-cow-seeding.md
-# §9.5 inv.9).
+# Consumed by the EFFECTIVE_BASE_COMMIT resolution below as its second and last
+# tier, after CLI --base-commit (docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.9).
 _read_basecommit_stamp() {
     local base_target_dir="$1"
     local stamp="${base_target_dir}.basecommit"
@@ -1249,32 +1200,6 @@ _drop_canon_invocation_files() {
     fi
 }
 
-# ── main: record-base mode ────────────────────────────────────────────────────
-if [ "$MODE" = "record-base" ]; then
-    SIDECAR="$(_sidecar_path "$RECORD_BASE_DIR")"
-    info "Recording base provenance at $SIDECAR ..."
-
-    # Resolve base commit: prefer CLI --base-commit, else git rev-parse HEAD
-    RESOLVED_BASE_COMMIT="${BASE_COMMIT:-}"
-    if [ -z "$RESOLVED_BASE_COMMIT" ]; then
-        RESOLVED_BASE_COMMIT="$(git -C "$RECORD_BASE_DIR" rev-parse HEAD 2>/dev/null || true)"
-    fi
-
-    # Write sidecar atomically (write to tmp, then move into place)
-    SIDECAR_TMP="${SIDECAR}.tmp.$$"
-    {
-        printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
-        printf 'INVOCATION=%s\n' "${REIFY_WARM_LANE_INVOCATION:-}"
-        [ -n "$RESOLVED_BASE_COMMIT" ] && printf 'BASE_COMMIT=%s\n' "$RESOLVED_BASE_COMMIT"
-    } > "$SIDECAR_TMP"
-    mv "$SIDECAR_TMP" "$SIDECAR"
-
-    ok "Base provenance recorded at $SIDECAR"
-    # STDOUT contract: print sidecar path on success
-    echo "$SIDECAR"
-    exit "$RC_OK"
-fi
-
 # ── main: seed mode ───────────────────────────────────────────────────────────
 
 info "seed-warm-lane.sh: base=$BASE_TARGET_DIR  lane=$LANE_DIR"
@@ -1432,8 +1357,8 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
         LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_CONTENDED"
     fi
     # The flag is ACCEPTED-BUT-INERT, never a usage error, wherever no refusal
-    # is reachable (--assume-lane-lock-held, --record-base, WAIT=unlimited), so
-    # a caller may pass it unconditionally. (Q11d/Q11e/Q11f pin the inert
+    # is reachable (--assume-lane-lock-held, WAIT=unlimited), so
+    # a caller may pass it unconditionally. (Q11d/Q11f pin the inert
     # paths; contrast --assume-lane-lock-held + --lane-lock, which IS a usage
     # error because those two contradict each other.) The `LANE_LOCK_CONTENDED:`
     # stderr prefix both arms emit (lane_lock_acquire prints it) is
@@ -1695,25 +1620,23 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         _touch_explicit_delta "${TOUCH_PATHS[@]}"
     fi
 
-    # Resolve the delta-touch base commit with 3-tier priority (§9.5 inv.9):
+    # Resolve the delta-touch base commit with 2-tier priority (§9.5 inv.9):
     #   1. CLI --base-commit (highest trust: caller is explicit)
     #   2. <base_target_dir>.basecommit (authoritative, refresh-written, gen-bound,
     #      TOCTOU-free; see refresh-warm-base.sh Step 4b)
-    #   3. .warm-base-meta BASE_COMMIT (legacy fallback; drift-prone)
     # An empty result means no base is known → no delta-touch (Block D unchanged).
     EFFECTIVE_BASE_COMMIT=""
-    # Per-tier attribution for tiers 2/3, threaded into the no-base warn/err
-    # messages below so an operator is told "present but empty" rather than a
-    # false "absent" when a stamp/sidecar file exists but its value read back
-    # blank (e.g. a write truncated mid-printf) — the file is right there, and
-    # the fix is to inspect it, not to `ls` for something already present.
+    # Tier-2 attribution, threaded into the no-base warn/err messages below so
+    # an operator is told "present but empty" rather than a false "absent" when
+    # the stamp file exists but its value read back blank (e.g. a write
+    # truncated mid-printf) — the file is right there, and the fix is to
+    # inspect it, not to `ls` for something already present.
     #
-    # set -e SAFETY of the two `[ -f X ] && VAR=...` promotions below: a false
+    # set -e SAFETY of the `[ -f X ] && VAR=...` promotion below: a false
     # `[ -f X ]` in an `&&` list is exempt from errexit only where the list is
-    # not a function's last command, so moving either promotion to a function's
+    # not a function's last command, so moving the promotion to a function's
     # tail makes a `|| true` mandatory.
     _BASE_COMMIT_TIER2_STATUS="absent"
-    _BASE_COMMIT_TIER3_STATUS="absent"
     if [ -n "$BASE_COMMIT" ]; then
         EFFECTIVE_BASE_COMMIT="$BASE_COMMIT"
         # Tier 1 (CLI --base-commit): source is self-evident; logged below.
@@ -1724,17 +1647,6 @@ if [ -n "$FRESH_CHECKOUT" ]; then
             info "delta-touch base from authoritative .basecommit: $EFFECTIVE_BASE_COMMIT"
         else
             [ -f "${BASE_TARGET_DIR}.basecommit" ] && _BASE_COMMIT_TIER2_STATUS="present but empty"
-            SIDECAR="$(_sidecar_path "$BASE_TARGET_DIR")"
-            EFFECTIVE_BASE_COMMIT="$(_sidecar_read "$SIDECAR" "BASE_COMMIT")"
-            if [ -n "$EFFECTIVE_BASE_COMMIT" ]; then
-                # Tier 3: legacy fallback.  Stamp absent means either a pre-fix base
-                # (refresh has not yet written Step 4b) or the caller passed an
-                # unresolved symlink instead of the concrete .gen.N path (D8 seam
-                # contract violation).  Either way, this is diagnosable from logs.
-                warn "delta-touch base from legacy .warm-base-meta BASE_COMMIT (authoritative stamp absent — caller may have passed an unresolved symlink): $EFFECTIVE_BASE_COMMIT"
-            else
-                [ -f "$SIDECAR" ] && grep -q "^BASE_COMMIT=" "$SIDECAR" 2>/dev/null && _BASE_COMMIT_TIER3_STATUS="present but empty"
-            fi
         fi
     fi
     # Single attribution string shared by the warn below and by
@@ -1742,7 +1654,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     # "present but empty" instead of "absent" for a tier whose file exists
     # sends an operator to inspect the file's CONTENT, not to hunt for a file
     # that was there all along.
-    _BASE_COMMIT_ATTRIBUTION="--base-commit absent, ${BASE_TARGET_DIR}.basecommit ${_BASE_COMMIT_TIER2_STATUS}, .warm-base-meta BASE_COMMIT ${_BASE_COMMIT_TIER3_STATUS}"
+    _BASE_COMMIT_ATTRIBUTION="--base-commit absent, ${BASE_TARGET_DIR}.basecommit ${_BASE_COMMIT_TIER2_STATUS}"
 
     if [ -n "$EFFECTIVE_BASE_COMMIT" ]; then
         info "Touching git diff --name-only $EFFECTIVE_BASE_COMMIT paths to now ..."
@@ -1752,7 +1664,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         # epoch. Violations abort the seed (fail-closed → stdout empty → cold rebuild).
         _assert_no_stale_delta_stamp "$EFFECTIVE_BASE_COMMIT"
     else
-        # All three resolution tiers came back empty, so NOTHING is delta-touched
+        # Both resolution tiers came back empty, so NOTHING is delta-touched
         # and every tracked source keeps the 2020-01-01 bulk stamp above. Report
         # the condition and what it implies; do not diagnose why it happened,
         # then refuse via _assert_delta_touch_base_substantiated immediately

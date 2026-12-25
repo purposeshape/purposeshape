@@ -106,14 +106,13 @@ def write_build_config_stamp(target, rustflags="", invocation=""):
 
 
 def stage_base_gen(target, *, base_commit, build_root):
-    """Write `<target>.basecommit`, `<target>.buildroot`, the build-config
-    stamp `<target>.buildconfig` and the base dir's .warm-base-meta (empty
-    RUSTFLAGS and INVOCATION in both) for the base `target`."""
+    """Write `<target>.basecommit`, `<target>.buildroot` and the build-config
+    stamp `<target>.buildconfig` (empty RUSTFLAGS and INVOCATION) for the base
+    `target`."""
     target = Path(target)
     Path(f"{target}.basecommit").write_text(f"{base_commit}\n")
     Path(f"{target}.buildroot").write_text(f"{build_root}\n")
     write_build_config_stamp(target)
-    (target.parent / ".warm-base-meta").write_text("RUSTFLAGS=\nINVOCATION=\n")
 
 
 def hermetic_env(tmp, stub_dir):
@@ -181,7 +180,6 @@ class Pool:
         Path(f"{self.gen}.buildroot").write_text(f"{self.build_root}\n")
         Path(f"{self.gen}.basecommit").write_text(f"{self.base_commit}\n")
         write_build_config_stamp(self.gen)
-        (self.gen.parent / ".warm-base-meta").write_text("RUSTFLAGS=\nINVOCATION=\n")
 
     def add_lane(self, name, branch=None):
         lane = self.lanes / name

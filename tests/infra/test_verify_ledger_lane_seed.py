@@ -5,9 +5,8 @@ test_verify_ledger_lane_seed.py — the lane seed stamp and the agent cargo star
 SeedStampTests EXECUTES the real scripts/seed-warm-lane.sh `<base> <lane>
 --fresh-checkout` on a tempdir fixture (the run_helper_real recipe of
 test_seed_warm_lane.sh: a `cp` stub that physically copies, a `git` stub with
-an empty diff and a fixed rev-parse, a hand-written .warm-base-meta and
-build-config stamp) and reads
-the <lane>.seed-stamp.json it leaves beside the lane dir. Its failed-clone case
+an empty diff and a fixed rev-parse, a hand-written build-config stamp) and
+reads the <lane>.seed-stamp.json it leaves beside the lane dir. Its failed-clone case
 also runs warm-lane-gc.sh's skip gate (scripts/lib_lane_seed.sh) on that lane.
 
 ShimStartLogTests EXECUTES scripts/agent-bin/cargo with a stub real cargo
@@ -115,7 +114,6 @@ class SeedFixture:
         for d in (self.stubs, self.pool, self.base / "debug"):
             d.mkdir(parents=True)
         (self.base / "debug" / "base_artifact.a").write_text("base artifact\n")
-        (self.base.parent / ".warm-base-meta").write_text("RUSTFLAGS=\nINVOCATION=\n")
         # The build-config stamp refresh-warm-base.sh writes beside each gen.
         Path(f"{self.base}.buildconfig").write_text("RUSTFLAGS=\nINVOCATION=\n")
         write_executable(self.stubs / "cp", STUB_CP)

@@ -323,8 +323,8 @@ exec /bin/cp "${_args[@]}"
 SOAK_CP_EOF
 chmod +x "$SOAK_STUB_DIR/cp"
 
-# Shared base fixture: an empty .warm-base-meta sidecar so the RUSTFLAGS and
-# invocation-fingerprint guards pass.
+# Shared base fixture: _make_base's default build-config stamp (empty RUSTFLAGS=
+# and INVOCATION=) so the RUSTFLAGS and invocation-fingerprint guards pass.
 SOAK_BASE_PARENT="$(_make_base lock-soak)"
 SOAK_BASE="$SOAK_BASE_PARENT/target"
 mkdir -p "$SOAK_BASE/debug"

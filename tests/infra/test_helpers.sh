@@ -293,13 +293,13 @@ _write_build_config_stamp() {
     printf '%s\n' "$@" > "${dir}.buildconfig" || return 1
 }
 
-# _make_base <tag> [sidecar-line... | --no-sidecar] — mktemps a seed BASE parent
-# under $_LANE_ROOT and echoes it. It writes the same lines to two files:
-# <parent>/target.buildconfig (the build-config stamp of the base target dir
-# <parent>/target, via _write_build_config_stamp) and <parent>/.warm-base-meta.
-# By default they hold the empty RUSTFLAGS=/INVOCATION= guard pair
-# seed-warm-lane.sh validates, else the given lines verbatim; under --no-sidecar
-# neither is written. <parent>/target itself is left to the caller, since
+# _make_base <tag> [stamp-line... | --no-stamp] — mktemps a seed BASE parent
+# under $_LANE_ROOT and echoes it. It writes <parent>/target.buildconfig, the
+# build-config stamp of the base target dir <parent>/target, via
+# _write_build_config_stamp. By default the stamp holds the empty
+# RUSTFLAGS=/INVOCATION= guard pair seed-warm-lane.sh validates, else the given
+# lines verbatim; under --no-stamp it is not written, which seed refuses as "no
+# build-config stamp". <parent>/target itself is left to the caller, since
 # absent-base, symlink and gen-dir fixtures each need control of it.
 # Subshell-safe and registered nowhere, for the reason make_isolated_lane gives
 # above.
@@ -318,9 +318,8 @@ _make_base() {
     if [ "$#" -eq 0 ]; then
         set -- RUSTFLAGS= INVOCATION=
     fi
-    if [ "$#" -ne 1 ] || [ "$1" != "--no-sidecar" ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != "--no-stamp" ]; then
         _write_build_config_stamp "$parent/target" "$@" || return 1
-        printf '%s\n' "$@" > "$parent/.warm-base-meta" || return 1
     fi
     printf '%s\n' "$parent"
 }

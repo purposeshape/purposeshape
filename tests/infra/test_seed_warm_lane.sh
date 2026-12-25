@@ -796,7 +796,7 @@ assert "EXC-c: an unknown flag exits USAGE ($(_exc_code USAGE))" test "$RC" -eq 
 # production reader once the build-config stamp refresh-warm-base.sh writes
 # replaced it, so the flag is now unknown like any other: USAGE, and nothing
 # is written beside the dir it names.
-RB_PARENT="$(_make_base RB --no-sidecar)"
+RB_PARENT="$(_make_base RB --no-stamp)"
 RB_BASE="$RB_PARENT/target"
 mkdir -p "$RB_BASE"
 reset_calls
@@ -854,7 +854,7 @@ assert "B5: RUSTFLAGS matching the stamp passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # B6: no build-config stamp → REFUSED (no '' default): fail-closed before any work
-B_BASE2_PARENT="$(_make_base B2 --no-sidecar)"
+B_BASE2_PARENT="$(_make_base B2 --no-stamp)"
 B_BASE2="$B_BASE2_PARENT/target"
 B_LANE3="$(make_isolated_lane B-lane3)"
 mkdir -p "$B_BASE2"
@@ -868,7 +868,7 @@ assert "B6: stderr says 'no build-config stamp' and names $B_BASE2.buildconfig" 
     bash -c 'printf "%s\n" "$1" | grep -F "no build-config stamp" | grep -qF "$2"' _ "$ERR_OUT" "$B_BASE2.buildconfig"
 
 # B7: a stamp without an INVOCATION= line → REFUSED, naming the key and the stamp
-B_BASE3_PARENT="$(_make_base B3 --no-sidecar)"
+B_BASE3_PARENT="$(_make_base B3 --no-stamp)"
 B_BASE3="$B_BASE3_PARENT/target"
 B_LANE4="$(make_isolated_lane B-lane4)"
 mkdir -p "$B_BASE3"
@@ -886,7 +886,7 @@ assert "B7: stderr names the missing key INVOCATION and the stamp path" \
 # Folds in the former J5 (task 9317): the gen's .basecommit is just as
 # unreachable through the link, and the refusal comes before any base-commit
 # resolution, so no git diff runs at all.
-B_BASE4_PARENT="$(_make_base B4 --no-sidecar)"
+B_BASE4_PARENT="$(_make_base B4 --no-stamp)"
 B_BASE4="$B_BASE4_PARENT/target"
 B_LANE5="$(make_isolated_lane B-lane5)"
 mkdir -p "$B_BASE4_PARENT/target.gen.1"
@@ -1188,7 +1188,7 @@ assert "F5: invocation matching the stamp passes guard → cp invoked" \
 
 # F6: no build-config stamp → REFUSED even under an empty invocation: the old
 # '' default is gone
-F_BASE2_PARENT="$(_make_base F2 --no-sidecar)"
+F_BASE2_PARENT="$(_make_base F2 --no-stamp)"
 F_BASE2="$F_BASE2_PARENT/target"
 F_LANE3="$(make_isolated_lane F-lane3)"
 mkdir -p "$F_BASE2"
@@ -1215,7 +1215,7 @@ echo "--- Block GF: bounded grandfather of a pre-stamp base ---"
 
 # _gf_case <tag>: a fresh base parent with an unstamped gen dir. Sets GF_P and GF_GEN.
 _gf_case() {
-    GF_P="$(_make_base "$1" --no-sidecar)"
+    GF_P="$(_make_base "$1" --no-stamp)"
     GF_GEN="$GF_P/target.gen.7"
     mkdir -p "$GF_GEN"
 }
@@ -1613,7 +1613,6 @@ assert "I10b: outside-mount: stderr names mount/misuse" \
 I_SC_BASE_PARENT="$(make_isolated_lane I-sc-parent)"
 I_SC_BASE="$I_SC_BASE_PARENT/target"
 mkdir -p "$I_SC_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_SC_BASE_PARENT/.warm-base-meta"
 _write_build_config_stamp "$I_SC_BASE"
 # LANE_DIR = I_SC_BASE_PARENT → LANE_TARGET = I_SC_BASE_PARENT/target = I_SC_BASE = BASE_TARGET_DIR
 reset_calls
@@ -3976,7 +3975,7 @@ echo ""
 echo "--- Block T: run_helper_real stub-dir lifetime guard (task #5633) ---"
 
 # Fixture: direct copy of I14's recipe (L1199-1221) — a base with a real
-# artifact + .warm-base-meta, and a lane with a NON-EMPTY target so seed
+# artifact + its build-config stamp, and a lane with a NON-EMPTY target so seed
 # takes the rename-to-trash path and REIFY_TEST_PIN_RESEED_TRASH has
 # something to pin.
 T_BASE_PARENT="$(_make_base T)"
@@ -4690,7 +4689,7 @@ echo ""
 echo "--- Block V: detached trash-rm holds no caller FD (task #6219) ---"
 
 # Fixture: direct copy of the I14/Block T recipe (:3627-3643) — a base with a
-# real artifact + .warm-base-meta (RUSTFLAGS="" to match the sidecar), and a
+# real artifact + its build-config stamp (RUSTFLAGS="" to match it), and a
 # lane with a NON-EMPTY target so seed takes the rename-to-trash path. No
 # .fingerprint/ dir anywhere in the base, so inv.13's delta-touch-base guard
 # takes its vacuous skip (scripts/seed-warm-lane.sh:597-606) and neither

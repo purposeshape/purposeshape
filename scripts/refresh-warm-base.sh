@@ -115,8 +115,8 @@
 #      the instant the symlink flips.  PER-GEN (sibling of the gen dir, NOT a single
 #      shared file) so any clone pinning gen.N via `flock -s` reads gen.N's OWN
 #      immutable commit — TOCTOU-free under concurrent refreshes (inv.8).
-#      Consumed by seed-warm-lane.sh as the authoritative delta-touch base (priority
-#      over the drift-prone legacy .warm-base-meta BASE_COMMIT, esc-3468-75).
+#      Consumed by seed-warm-lane.sh as the authoritative delta-touch base (below
+#      only an explicit --base-commit, esc-3468-75).
 #   4b.Write per-gen build-worktree stamp: <base_dir>.gen.<N>.buildroot = realpath of
 #      the advancing worktree ROOT (dirname(advancing_target_dir), the same _prov_wt
 #      resolved by the inv.9 provenance guard).  Written alongside .basecommit (same
@@ -172,10 +172,9 @@
 # adjacent to the base dir (sibling files, NOT inside the dir).
 # warm-lane-preflight.sh Checks 4/5 read the live gen's .buildconfig;
 # seed-warm-lane.sh reads the gen's .buildconfig for its build-config guards,
-# .basecommit (authoritative) and the legacy .warm-base-meta for delta-touch
-# provenance, and .buildroot to detect a build-worktree mismatch for the
-# env!()-baked-path test relink (task 4983); a consuming clone holds .lock
-# shared (item 6).
+# .basecommit (authoritative) for delta-touch provenance, and .buildroot to
+# detect a build-worktree mismatch for the env!()-baked-path test relink
+# (task 4983); a consuming clone holds .lock shared (item 6).
 
 set -euo pipefail
 
@@ -759,8 +758,8 @@ mv "$_new_gen_partial" "$_new_gen_dir"
 # with the exact artifacts it is cloning, even while a concurrent refresh advances
 # to gen.N+1 (inv.8 base-coherence, TOCTOU-free).
 #
-# Consumed by seed-warm-lane.sh as the authoritative delta-touch base (priority
-# over the legacy .warm-base-meta BASE_COMMIT, which is drift-prone).
+# Consumed by seed-warm-lane.sh as the authoritative delta-touch base (below
+# only an explicit --base-commit).
 # See design decision in .task/plan.json and esc-3468-75.
 printf '%s' "$BUILT_AT" > "${_new_gen_dir}.basecommit"
 

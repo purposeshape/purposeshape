@@ -331,11 +331,12 @@ _BASE_TARGET="$_BASE_WS/target"
 mkdir -p "$_BASE_TARGET" "$_LANE_A" "$_LANE_B"
 printf 'original-base-content\n' > "$_BASE_TARGET/base_file"
 
-# Stamp the base sidecar with the CURRENT env so the seed calls' fail-closed
-# RUSTFLAGS/INVOCATION guards pass regardless of ambient RUSTFLAGS (design
-# decision: record-base + reset-in-place, see .task/plan.json).
+# Write the base's build-config stamp from the CURRENT env, so the seed calls'
+# fail-closed RUSTFLAGS/INVOCATION guards pass regardless of ambient RUSTFLAGS
+# (the stamp is what refresh-warm-base.sh writes beside every gen; task 9317
+# replaced the former `seed-warm-lane.sh --record-base` call here).
 #
-# All three invocations run with REIFY_WARM_LANE_MOUNT unset. When
+# Both seed invocations run with REIFY_WARM_LANE_MOUNT unset. When
 # detect_reflink_substrate falls through to the rung-2 TMPDIR scratch probe
 # (e.g. a caller-supplied REIFY_WARM_LANE_MOUNT is set but its own reflink
 # probe failed), _GATE_DIR resolves under TMPDIR while the ambient
@@ -345,9 +346,6 @@ printf 'original-base-content\n' > "$_BASE_TARGET/base_file"
 # guard today, but unsetting the var decouples the fixture from that
 # mode-specific exemption holding forever (belt-and-suspenders) rather than
 # risk a spurious hard failure under `set -e` if it's ever tightened.
-env -u REIFY_WARM_LANE_MOUNT bash "$SEED_SCRIPT" --record-base "$_BASE_TARGET" >/dev/null
-# The build-config stamp seed-warm-lane.sh's guards read, with the values the
-# call above recorded from the current env.
 _write_build_config_stamp "$_BASE_TARGET" \
     "RUSTFLAGS=${RUSTFLAGS:-}" "INVOCATION=${REIFY_WARM_LANE_INVOCATION:-}"
 

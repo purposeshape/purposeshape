@@ -878,20 +878,15 @@ _b13_reseed_vs_resetinplace() {
     CARGO_INCREMENTAL=0 RUSTC_WRAPPER="" RUSTFLAGS="" \
         cargo build --manifest-path "$_b13_base_ws/Cargo.toml" >/dev/null 2>&1
 
-    # Record base provenance sidecar (RUSTFLAGS guard for seed)
-    # rc captured via `|| rc=$?` (record-base mode has no stdout-emptiness
-    # caller obligation like seed mode — the sidecar path this prints is
-    # discarded here, unused — but a bare failing command is still a plain
-    # simple command under this file's `set -euo pipefail`, so an unguarded
-    # non-zero exit here would abort the whole suite exactly like the
-    # seed-mode call sites; task #5880 amendment).
-    _B13_RECORD_BASE_RC=0
-    RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
-        bash "$SEED_SCRIPT" --record-base "$_b13_base_ws/target" >/dev/null \
-            || _B13_RECORD_BASE_RC=$?
-    # The build-config stamp seed-warm-lane.sh's guards read, with the values
-    # recorded above.
-    _write_build_config_stamp "$_b13_base_ws/target" "RUSTFLAGS=" "INVOCATION="
+    # The build-config stamp seed-warm-lane.sh's guards read: RUSTFLAGS and the
+    # invocation fingerprint both empty, as the build above ran (task 9317).
+    # rc captured via `|| rc=$?`: a bare failing command is a plain simple
+    # command under this file's `set -euo pipefail`, so an unguarded non-zero
+    # exit here would abort the whole suite exactly like the seed-mode call
+    # sites (task #5880 amendment). Block B13 asserts it.
+    _B13_STAMP_RC=0
+    _write_build_config_stamp "$_b13_base_ws/target" "RUSTFLAGS=" "INVOCATION=" \
+        || _B13_STAMP_RC=$?
 
     # git-init base_ws at the mtime-2020-01-01 state so provenance guard passes
     _b7_init_git_lane "$_b13_base_ws"
@@ -1296,8 +1291,8 @@ run_passset() {
 # given workspace manifest and count compiler-artifact lines reporting "fresh":true.
 # Outputs the integer count on stdout.
 # Env: CARGO_INCREMENTAL=0, RUSTC_WRAPPER="", RUSTFLAGS="" (deterministic; must
-# match the RUSTFLAGS recorded by seed-warm-lane.sh --record-base for the guards
-# to pass on the seeded lane).
+# match the RUSTFLAGS= of the base's build-config stamp for the guards to pass
+# on the seeded lane).
 build_count_fresh() {
     local manifest="$1"
     CARGO_INCREMENTAL=0 RUSTC_WRAPPER="" RUSTFLAGS="" \
@@ -1580,7 +1575,7 @@ scripts/seed-warm-lane.sh|scripts/refresh-warm-base.sh|scripts/warm-lane-preflig
 echo ""
 echo "--- Block FC: fail-closed wiring (B5/B2/preflight) ---"
 
-# ── FC fixture: a base dir whose .warm-base-meta records a DIFFERENT RUSTFLAGS
+# ── FC fixture: a base dir whose build-config stamp records a DIFFERENT RUSTFLAGS
 FC_BASE_PARENT="$(mktemp -d /tmp/test-warm-pool-FC-base-XXXXXX)"
 FC_BASE="$FC_BASE_PARENT/target"
 # FC_LANE/FC_LANE2 are LANE_DIR args passed to run_helper -> SEED_SCRIPT, whose
@@ -1597,10 +1592,6 @@ FC_LANE_ROOT="$(mktemp -d /tmp/test-warm-pool-FC-lane-root-XXXXXX)"
 _TMPDIRS+=("$FC_BASE_PARENT" "$FC_LANE_ROOT")
 FC_LANE="$(mktemp -d "$FC_LANE_ROOT/FC-lane-XXXXXX")"
 mkdir -p "$FC_BASE"
-cat > "$FC_BASE_PARENT/.warm-base-meta" <<'SIDECAR_EOF'
-RUSTFLAGS=original-flags
-INVOCATION=
-SIDECAR_EOF
 _write_build_config_stamp "$FC_BASE" "RUSTFLAGS=original-flags" "INVOCATION="
 
 # ── FC1: B5 — RUSTFLAGS mismatch → non-zero exit, actionable stderr, empty stdout, cp not called
@@ -2846,23 +2837,18 @@ _WS_LANE="$_GATE_WS_ROOT/synth-lane"
 gen_synth_workspace "$_WS_BASE"
 echo "B3+B4: workspace generated at $_WS_BASE (${REIFY_WARM_LANE_GATE_DEP_FNS:-500} dep fns)" >&2
 
-# ── Stamp base provenance so seed-warm-lane.sh RUSTFLAGS guard passes ─────────
-# rc captured via `|| rc=$?` (record-base mode has no stdout-emptiness caller
-# obligation like seed mode — the sidecar path this prints is discarded here,
-# unused — but a bare failing command is still a plain simple command under
-# this file's `set -euo pipefail`, so an unguarded non-zero exit here would
-# abort the whole suite exactly like the seed-mode call sites below; task
-# #5880 amendment).
-_B34_RECORD_BASE_RC=0
-RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
-    bash "$SEED_SCRIPT" --record-base "$_WS_BASE/target" >/dev/null \
-        || _B34_RECORD_BASE_RC=$?
-# The build-config stamp seed-warm-lane.sh's guards read, with the values
-# recorded above.
-_write_build_config_stamp "$_WS_BASE/target" "RUSTFLAGS=" "INVOCATION="
+# ── Stamp the base's build config so seed-warm-lane.sh's guards pass ──────────
+# RUSTFLAGS and the invocation fingerprint both empty, as the builds here run
+# (task 9317). rc captured via `|| rc=$?`: a bare failing command is a plain
+# simple command under this file's `set -euo pipefail`, so an unguarded
+# non-zero exit here would abort the whole suite exactly like the seed-mode
+# call sites below (task #5880 amendment).
+_B34_STAMP_RC=0
+_write_build_config_stamp "$_WS_BASE/target" "RUSTFLAGS=" "INVOCATION=" \
+    || _B34_STAMP_RC=$?
 
-assert "B3+B4: record-base stamped the base's provenance sidecar (exits 0)" \
-    test "$_B34_RECORD_BASE_RC" -eq 0
+assert "B3+B4: the base's build-config stamp was written (exits 0)" \
+    test "$_B34_STAMP_RC" -eq 0 -a -f "$_WS_BASE/target.buildconfig"
 
 # ── Cold control build: empty target → all from scratch (B3 wall baseline) ───
 _B3_COLD_WALL="$(build_walltime "$_WS_BASE/Cargo.toml")"
@@ -3302,13 +3288,12 @@ _TMPDIRS+=("$_B13_WS_ROOT")
 
 _b13_reseed_vs_resetinplace "$_B13_WS_ROOT"
 
-# ── (contract) Base provenance sidecar was recorded successfully ─────────────
-# Guards the --record-base call inside the helper above (task #5880
-# amendment): without this, a record-base failure would just silently
-# proceed (missing sidecar → RUSTFLAGS guard below defaults to "", which may
-# or may not matter) instead of surfacing as its own diagnosable FAIL line.
-assert "B13: record-base stamped the at-head base's provenance sidecar (exits 0)" \
-    test "$_B13_RECORD_BASE_RC" -eq 0
+# ── (contract) The base's build-config stamp was written successfully ────────
+# Guards the stamp write inside the helper above (task #5880 amendment):
+# without this, a failed write would surface only as seed's "no build-config
+# stamp" refusal further down, instead of as its own diagnosable FAIL line.
+assert "B13: the at-head base's build-config stamp was written (exits 0)" \
+    test "$_B13_STAMP_RC" -eq 0
 
 # ── (contract) Treatment honoured seed-warm-lane.sh's caller obligation ───────
 # Non-empty stdout (with exit 0) is the ONLY signal the seed considers the lane
