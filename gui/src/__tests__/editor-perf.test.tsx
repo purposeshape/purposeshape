@@ -119,7 +119,7 @@ describe('Editor per-keystroke invariants', () => {
     // (b) All 100 keystrokes coalesce into exactly one debounced call after 300ms
     vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
     expect(updateSourceSpy).toHaveBeenCalledTimes(1);
-    expect(updateSourceSpy).toHaveBeenCalledWith(LARGE_FILE.path, expect.any(String));
+    expect(updateSourceSpy).toHaveBeenCalledWith(LARGE_FILE.path, 'x'.repeat(100) + LARGE_FILE.content);
   });
 });
 
