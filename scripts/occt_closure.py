@@ -36,7 +36,12 @@ broken; each problem on stderr names expected and found and every copy's path.
 found, an unrecognised libTKernel line); the reason on stderr.
 
 `pinned` prints PROCESS_OCCT, so tests derive the pin instead of restating
-it. Stdlib only; callers run it as `python3 -I`.
+it. `lock-version <pkg>` prints the version environment.linux-64.lock pins for
+one conda package, read from its URL's `<name>-<version>-<build>` file name;
+comment lines and lookalike names (`libocct-…` for occt) do not count, and a
+package the lock holds zero or several times is exit 2. It is the lock reader
+scripts/setup-dev.sh's deps detection uses (#12857). Stdlib only; callers run
+it as `python3 -I`.
 """
 
 import argparse
@@ -59,6 +64,15 @@ TKERNEL_PREFIX = "libTKernel.so."
 LOADER_ENV = ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT")
 
 _RESOLVED = re.compile(r"^(?P<path>\S.*?) \(0x[0-9a-fA-F]+\)$")
+
+# The committed explicit lock setup-dev.sh creates /opt/reify-deps from.
+DEFAULT_LOCK = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "environment.linux-64.lock"
+)
+
+# A conda package file name ends in one of these; what precedes it is
+# `<name>-<version>-<build>`, where only <name> may contain a `-`.
+_CONDA_SUFFIXES = (".conda", ".tar.bz2")
 
 
 class WalkError(RuntimeError):
@@ -183,6 +197,46 @@ def binary_problems(copies, linked):
     return problems
 
 
+def lock_versions(lock_text, pkg):
+    """Every version the explicit lock text pins for conda package `pkg`."""
+    versions = []
+    for raw in lock_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "@")):
+            continue
+        filename = line.split("#", 1)[0].rsplit("/", 1)[-1]
+        for suffix in _CONDA_SUFFIXES:
+            if filename.endswith(suffix):
+                filename = filename[: -len(suffix)]
+                break
+        else:
+            continue
+        parts = filename.rsplit("-", 2)
+        if len(parts) == 3 and parts[0] == pkg:
+            versions.append(parts[1])
+    return versions
+
+
+def _lock_version(pkg, lock):
+    try:
+        with open(lock, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as err:
+        print("occt_closure: lock-version: cannot read {}: {}".format(lock, err), file=sys.stderr)
+        return 2
+    versions = lock_versions(text, pkg)
+    if len(versions) != 1:
+        print(
+            "occt_closure: lock-version: {} pins {} '{}' package(s), expected exactly one: {}".format(
+                lock, len(versions), pkg, ", ".join(versions) or "none"
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    print(versions[0])
+    return 0
+
+
 def _report(elf, copies, problems, record):
     if problems:
         for problem in problems:
@@ -203,11 +257,16 @@ def main(argv=None):
     binary.add_argument("elf")
     binary.add_argument("--linked", required=True, help="the SONAME version the build links")
     sub.add_parser("pinned", help="print the process OCCT pin")
+    lock = sub.add_parser("lock-version", help="print the version the deps lock pins for a package")
+    lock.add_argument("pkg")
+    lock.add_argument("--lock", default=DEFAULT_LOCK, help="the explicit lock (default: the repo's)")
     args = parser.parse_args(argv)
 
     if args.command == "pinned":
         print(PROCESS_OCCT)
         return 0
+    if args.command == "lock-version":
+        return _lock_version(args.pkg, args.lock)
     try:
         copies = occt_copies(bare_ldd(args.elf))
     except WalkError as err:

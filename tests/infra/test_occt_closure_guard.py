@@ -97,6 +97,69 @@ class PinnedTest(unittest.TestCase):
         self.assertNotEqual(major_minor(FOREIGN), PIN_MAJMIN)
 
 
+# A lock in the shape `micromamba env export --explicit` writes. The comment
+# line names an occt package URL that must not count, and libocct-extra ends in
+# occt without being it.
+LOCK_TEXT = (
+    "# a header comment naming https://x/linux-64/occt-9.9.9-h0_0.conda\n"
+    "# platform: linux-64\n"
+    "@EXPLICIT\n"
+    "https://conda.anaconda.org/conda-forge/linux-64/occt-8.0.2-all_h8c344e9_201.conda#0a1b\n"
+    "https://conda.anaconda.org/conda-forge/linux-64/gmsh-4.15.2-hc0d6055_13.conda#2c3d\n"
+    "https://conda.anaconda.org/conda-forge/linux-64/libocct-extra-1.2.3-h0_0.conda#4e5f\n"
+    "https://conda.anaconda.org/conda-forge/linux-64/tbb-2023.2.0-h1_0.tar.bz2#6a7b\n"
+)
+
+
+class LockVersionTest(FixtureDirTestCase):
+    """`lock-version <pkg>`: the one reader of environment.linux-64.lock's
+    package versions that scripts/setup-dev.sh's deps detection uses."""
+
+    def write_lock(self, text):
+        path = self.path("environment.linux-64.lock")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def lock_version(self, pkg, text=LOCK_TEXT):
+        return run_walker("lock-version", pkg, "--lock", self.write_lock(text))
+
+    def test_prints_the_named_packages_version_alone(self):
+        for pkg, version in (("occt", "8.0.2"), ("gmsh", "4.15.2"), ("tbb", "2023.2.0")):
+            with self.subTest(pkg=pkg):
+                result = self.lock_version(pkg)
+                self.assert_walker(result, 0)
+                self.assertEqual(result.stdout, version + "\n")
+
+    def test_comment_lines_and_lookalike_names_do_not_count(self):
+        result = self.lock_version("occt")
+        self.assert_walker(result, 0)
+        self.assertNotIn("9.9.9", result.stdout)
+        self.assertNotIn("1.2.3", result.stdout)
+
+    def test_a_package_the_lock_lacks_is_exit_2_naming_it(self):
+        result = self.lock_version("openvdb")
+        self.assert_walker(result, 2, stderr=("openvdb", "environment.linux-64.lock"))
+        self.assertEqual(result.stdout, "")
+
+    def test_two_packages_of_one_name_are_exit_2_naming_both(self):
+        text = LOCK_TEXT + (
+            "https://conda.anaconda.org/conda-forge/linux-64/occt-7.9.3-h1_0.conda#8c9d\n"
+        )
+        result = self.lock_version("occt", text)
+        self.assert_walker(result, 2, stderr=("occt", "8.0.2", "7.9.3"))
+        self.assertEqual(result.stdout, "")
+
+    def test_an_unreadable_lock_is_exit_2(self):
+        result = run_walker("lock-version", "occt", "--lock", self.path("absent.lock"))
+        self.assert_walker(result, 2, stderr=("absent.lock",))
+
+    def test_default_lock_is_the_repo_roots(self):
+        result = run_walker("lock-version", "occt")
+        self.assert_walker(result, 0)
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+
+
 class OcctCopiesParseTest(unittest.TestCase):
     def test_reads_only_libtkernel_lines(self):
         text = (

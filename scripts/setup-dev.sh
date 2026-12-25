@@ -276,9 +276,15 @@ fi
 #   - Create the env at /opt/reify-deps from environment.linux-64.lock, the
 #     exact builds environment.yml once solved to (see that file's header).
 #     The detection below reads the gmsh, openvdb and occt versions from that
-#     lock, so a bump edits no version here. Re-creating an existing prefix
-#     removes it whole, manifold/ and tbb-pin/ included (micromamba 2.6.0,
-#     measured by #12857), so build-manifold-deps.sh below rebuilds them.
+#     lock (scripts/occt_closure.py lock-version), so a bump edits no version
+#     here. When it misses on an existing env, the old prefix is MOVED ASIDE
+#     to /opt/reify-deps.occt-<old> and the env is created into a fresh,
+#     empty, user-owned /opt/reify-deps, as docs/notes/occt-dual-load.md
+#     "Cutting the hosts over" does: `micromamba create -p` on an existing
+#     prefix removes it whole, manifold/ and tbb-pin/ included (micromamba
+#     2.6.0, measured by #12857), and re-creating a removed prefix under the
+#     root-owned /opt is unmeasured. manifold/ is copied back, so
+#     build-manifold-deps.sh below only re-creates tbb-pin.
 #   - Per-crate build.rs in reify-kernel-{gmsh,openvdb,occt} embeds RPATH to
 #     /opt/reify-deps/lib so libgmsh + libopenvdb + libTK* + their transitive
 #     deps (TBB, Imath, Blosc) resolve at runtime, scoped to just the crates
@@ -316,13 +322,16 @@ if [ ! -d /opt/reify-deps ]; then
 fi
 
 # lock_version <package> — the version environment.linux-64.lock pins for
-# <package> (the `<package>-<version>-<build>` segment of its URL line).
+# <package>. One reader, scripts/occt_closure.py's `lock-version`, which
+# exits 2 naming the package unless the lock pins it exactly once. The
+# preflight's python3 (scripts/check-manifold-deps.sh) runs the same file.
 lock_version() {
-    sed -n "s#.*/$1-\([0-9][0-9.]*\)-[^/]*\$#\1#p" environment.linux-64.lock
+    python3 -I "$(dirname "${BASH_SOURCE[0]}")/occt_closure.py" \
+        lock-version "$1" --lock environment.linux-64.lock
 }
-GMSH_VER="$(lock_version gmsh)"
-OPENVDB_VER="$(lock_version openvdb)"
-OCCT_VER="$(lock_version occt)"
+GMSH_VER="$(lock_version gmsh)" || exit 1
+OPENVDB_VER="$(lock_version openvdb)" || exit 1
+OCCT_VER="$(lock_version occt)" || exit 1
 for _pkg_ver in "gmsh:$GMSH_VER" "openvdb:$OPENVDB_VER" "occt:$OCCT_VER"; do
     case "${_pkg_ver#*:}" in
         ""|*[!0-9.]*)
@@ -331,16 +340,55 @@ for _pkg_ver in "gmsh:$GMSH_VER" "openvdb:$OPENVDB_VER" "occt:$OCCT_VER"; do
     esac
 done
 
-# Detect whether the env already has the required versions.
-if [ -f "/opt/reify-deps/lib/libgmsh.so.$GMSH_VER" ] \
-    && [ -f "/opt/reify-deps/lib/libopenvdb.so.$OPENVDB_VER" ] \
-    && [ -f "/opt/reify-deps/lib/libTKernel.so.$OCCT_VER" ]; then
+# deps_env_matches_lock — the env already holds the lock's builds. ASSUMES each
+# package's library file carries its conda package version as its suffix
+# (gmsh-4.15.2-… ships libgmsh.so.4.15.2): true of gmsh, openvdb and occt,
+# false of tbb (tbb-2023.2.0 ships libtbb.so.12.20), so check a package before
+# adding it here. The re-check after the create below fails loudly if the
+# assumption breaks, rather than moving the env aside on every run.
+deps_env_matches_lock() {
+    [ -f "/opt/reify-deps/lib/libgmsh.so.$GMSH_VER" ] \
+        && [ -f "/opt/reify-deps/lib/libopenvdb.so.$OPENVDB_VER" ] \
+        && [ -f "/opt/reify-deps/lib/libTKernel.so.$OCCT_VER" ]
+}
+
+if deps_env_matches_lock; then
     ok "reify-deps env: gmsh $GMSH_VER + openvdb $OPENVDB_VER + occt $OCCT_VER"
 else
+    deps_aside=""
+    if [ -n "$(find /opt/reify-deps -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        # An env from another lock: keep it for rollback, never create over it
+        # (see the strategy note above).
+        old_occt="unknown"
+        for _tkernel in /opt/reify-deps/lib/libTKernel.so.*.*.*; do
+            if [ -f "$_tkernel" ]; then
+                old_occt="${_tkernel##*/libTKernel.so.}"
+            fi
+        done
+        deps_aside="/opt/reify-deps.occt-$old_occt"
+        if [ -e "$deps_aside" ]; then
+            deps_aside="$deps_aside.$(date -u +%Y%m%dT%H%M%SZ)"
+        fi
+        info "Moving the existing /opt/reify-deps aside to $deps_aside (kept for rollback)..."
+        need_sudo=true
+        sudo mv /opt/reify-deps "$deps_aside"
+        sudo mkdir /opt/reify-deps
+        sudo chown "$USER:$USER" /opt/reify-deps
+    fi
     info "Creating reify-deps conda-forge env (gmsh=$GMSH_VER + openvdb=$OPENVDB_VER + occt=$OCCT_VER) from environment.linux-64.lock..."
     info "  This downloads ~150 MB on first install (~3-5 min)."
     "$CONDA_BIN" create -y -p /opt/reify-deps --file environment.linux-64.lock
-    ok "reify-deps env created"
+    if [ -n "$deps_aside" ] && [ -d "$deps_aside/manifold" ]; then
+        cp -a "$deps_aside/manifold" /opt/reify-deps/
+        info "Copied manifold/ back from $deps_aside"
+    fi
+    if ! deps_env_matches_lock; then
+        err "the created env still misses the detection: a lib/ file is not named by its lock package version"
+        err "  (expected libgmsh.so.$GMSH_VER, libopenvdb.so.$OPENVDB_VER and libTKernel.so.$OCCT_VER in /opt/reify-deps/lib)."
+        err "  Fix deps_env_matches_lock before re-running.${deps_aside:+ The old env is at $deps_aside.}"
+        exit 1
+    fi
+    ok "reify-deps env created${deps_aside:+ (old env kept at $deps_aside)}"
 fi
 
 # Note: libgmsh + libopenvdb + OCCT resolution is handled by per-crate RPATH

@@ -88,8 +88,9 @@ subcommand.
 a verify host build against it. A deps move therefore lands as one
 maintenance window per verify host, run by a human. The verify hosts are the
 workstation (the local runner) and every host in dark-factory's private
-verify-runner roster (dark-factory `SETUP.md` §12); read the roster before
-the window, because a host it omits reds every preflight it runs. #12857 cut
+verify-runner roster (dark-factory `SETUP.md` §12). Read the roster before
+the window: once the move lands, a host left on the old tree reds every
+preflight it runs. #12857 cut
 over three: the laptop, verify-trial and the workstation (esc-12857-3). No
 agent writes `/opt/reify-deps`. Until the moving task lands, its own
 acceptance runs against a scratch prefix created from the new lock and
@@ -114,17 +115,21 @@ cargo runner). #12857 did that with `/tmp/t12857/deps-802`.
    manifold is OCCT-free and its VERSION stamp is unchanged, so the copy
    makes `build-manifold-deps.sh` a no-op build that only re-creates
    `tbb-pin`. `check-manifold-deps.sh` must exit 0, naming the new OCCT.
-3. Alternatively, `scripts/setup-dev.sh` re-creates the env when its
-   detection, which reads the gmsh, openvdb and occt versions from the lock,
-   misses. Measured by #12857 with micromamba 2.6.0: `micromamba create -y -p
-   <existing prefix> --file <lock>` removes the existing prefix whole, with
-   no prompt or warning, and `manifold/` and `tbb-pin/` go with it. A cold
-   manifold rebuild then follows in `build-manifold-deps.sh`. That was
-   measured on a scratch prefix whose parent directory was writable. Under
-   `/opt`, whose parent is root-owned, re-creating the removed prefix is
-   unmeasured. That is one reason step 2 moves the old tree aside and creates
-   into a fresh, empty, user-owned directory, the shape `setup-dev.sh` itself
-   creates on a new host.
+3. Alternatively, `scripts/setup-dev.sh` does step 2's move-aside itself when
+   its detection misses on an existing env, then runs `build-manifold-deps.sh`
+   (run `check-manifold-deps.sh` after it by hand). The detection reads the
+   gmsh, openvdb and occt versions from the lock (`scripts/occt_closure.py
+   lock-version`). The script moves the old prefix aside to
+   `/opt/reify-deps.occt-<old>` (with a UTC timestamp suffix if that name is
+   taken), creates into a fresh, empty, user-owned `/opt/reify-deps` and copies
+   `manifold/` back. If the new env still misses the detection, it exits 1 on
+   that first run, rather than moving the env aside again on every later run.
+   It never creates over an existing prefix. Measured by #12857 with
+   micromamba 2.6.0: `micromamba create -y -p <existing prefix> --file
+   <lock>` removes the existing prefix whole, with no prompt or warning, and
+   `manifold/` and `tbb-pin/` go with it. That was measured on a scratch
+   prefix whose parent directory was writable. Under `/opt`, whose parent is
+   root-owned, re-creating the removed prefix is unmeasured.
 4. Resume the task: VERIFY, REVIEW, MERGE.
 5. After landing, the warm-lane base rebuilds the OCCT crates once in each
    lane (build.rs reruns on the `Standard_Version.hxx` change). That lasts
