@@ -41,7 +41,10 @@ exactly the manifest's ids by the REIFY_VERIFY_RETRY_* inputs the merge-gate
 retry supplies, runs only the CARGO steps of its test region, and reads the
 failing ids from the JUnit report they leave. A step's failure is part of
 the answer, never the end of the run; a report missing afterwards is a
-refusal, since printing nothing would claim a clean tree.
+refusal, since printing nothing would claim a clean tree. A role whose
+policy forces --profile both never reaches this runner: cli refuses it,
+since its planner would widen each profile's run to both passes, which
+share one report.
 
 The confirm also re-checks the gui vitest record (REIFY_VERIFY_CONFIRM_RECORD_GUI,
 written by the offline plan's gui step; schema: vitestrecord). No record, or

@@ -476,7 +476,8 @@ sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }
 # WHY UNCONDITIONAL WITHIN VERIFY rather than gated on a role or a flag: the recording run
 # and the confirm run derive their failed-sets from the same JUnit reader, so
 # one capture path (not two) is a soundness property, and it keeps
-# `--confirm-failed` usable from any role.  The report is a pure side-channel
+# `--confirm-failed` usable from every role verify admits it under (cli
+# refuses one that forces --profile both).  The report is a pure side-channel
 # file write — invisible to the plan, the console and every exit code.
 #
 # ONLY A SUB-TABLE OF THE EXISTING profile.default, never a second named
