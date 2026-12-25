@@ -1498,6 +1498,29 @@ fi
 # ── emit: table (default) or json ─────────────────────────────────────────────
 # The machine report goes to stdout; all diagnostics above went to stderr
 # (unchanged stdout-contract convention, mirroring warm-lane-disk-guard.sh).
+#
+# Append-never-interpose: a new HEADROOM field is ONE name:VAR element appended here.
+HEADROOM_FIELDS=(resident:RESIDENT live:LIVE_COUNT pinned:PINNED_COUNT quarantined:QUARANTINED_COUNT free:FREE_COUNT assigned:ASSIGNED_COUNT state_unknown:STATE_UNKNOWN_COUNT reclaimable:RECLAIMABLE_COUNT leaked:LEAKED_COUNT leak_unknown:LEAK_UNKNOWN_COUNT divergent_gib:DIVERGENT_TOTAL_GIB free_gib:FREE_GIB budget_gib:BUDGET_GIB plan_stranded:PLAN_STRANDED_COUNT plan_unknown:PLAN_UNKNOWN_COUNT plan_rewritten:PLAN_REWRITTEN_COUNT plan_mismatch:PLAN_MISMATCH_COUNT stash_entries:STASH_ENTRIES stash_unknown:STASH_UNKNOWN)
+
+# _headroom_join <per-field printf template> <separator>
+# Prints every HEADROOM_FIELDS pair, formatted as `printf <template> name
+# value` with each value read by indirection, joined by <separator>. Both
+# emitters build their HEADROOM from this one list.
+_headroom_join() {
+    local tmpl="$1" sep="$2" pair var piece joined='' first=1
+    for pair in "${HEADROOM_FIELDS[@]}"; do
+        var="${pair#*:}"
+        printf -v piece "$tmpl" "${pair%%:*}" "${!var}"
+        if [ "$first" -eq 1 ]; then
+            joined="$piece"
+            first=0
+        else
+            joined="$joined$sep$piece"
+        fi
+    done
+    printf '%s' "$joined"
+}
+
 if [ "$FORMAT" = "json" ]; then
     lanes_json=""
     if [ "${#JSON_LANE_OBJS[@]}" -gt 0 ]; then
@@ -1508,9 +1531,6 @@ if [ "$FORMAT" = "json" ]; then
     # pinned_by_status sits ALONGSIDE headroom rather than inside it, and
     # carries only the six buckets: their total is headroom.pinned, so
     # repeating it here would be a second copy of a number that must agree.
-    # The plan_* counters land after budget_gib here too -- the same append
-    # position as the table's HEADROOM line -- so the two emitters stay
-    # structurally parallel and a future field has one obvious place in each.
     # `plan_sync` is a fixed enum (OK|REWRITTEN|STRANDED|UNKNOWN|-) so it needs
     # no _json_escape, consistent with the other enum columns; only the
     # free-form lane/branch/pin values are escaped.
@@ -1524,17 +1544,12 @@ if [ "$FORMAT" = "json" ]; then
         stash_json="${STASH_JSON_OBJS[*]}"
         unset IFS
     fi
-    printf '{"lanes":[%s],"headroom":{"resident":%d,"live":%d,"pinned":%d,"quarantined":%d,"free":%d,"assigned":%d,"state_unknown":%d,"reclaimable":%d,"leaked":%d,"leak_unknown":%d,"divergent_gib":%d,"free_gib":%d,"budget_gib":%d,"plan_stranded":%d,"plan_unknown":%d,"plan_rewritten":%d,"plan_mismatch":%d,"stash_entries":%d,"stash_unknown":%d},"pinned_by_status":{"pending":%d,"infra-hold":%d,"blocked":%d,"terminal":%d,"other":%d,"unknown":%d},"stash_stack":[%s]}\n' \
-        "$lanes_json" "$RESIDENT" "$LIVE_COUNT" "$PINNED_COUNT" "$QUARANTINED_COUNT" "$FREE_COUNT" "$ASSIGNED_COUNT" "$STATE_UNKNOWN_COUNT" "$RECLAIMABLE_COUNT" "$LEAKED_COUNT" "$LEAK_UNKNOWN_COUNT" "$DIVERGENT_TOTAL_GIB" "$FREE_GIB" "$BUDGET_GIB" "$PLAN_STRANDED_COUNT" "$PLAN_UNKNOWN_COUNT" "$PLAN_REWRITTEN_COUNT" "$PLAN_MISMATCH_COUNT" "$STASH_ENTRIES" "$STASH_UNKNOWN" \
+    printf '{"lanes":[%s],"headroom":{%s},"pinned_by_status":{"pending":%d,"infra-hold":%d,"blocked":%d,"terminal":%d,"other":%d,"unknown":%d},"stash_stack":[%s]}\n' \
+        "$lanes_json" "$(_headroom_join '"%s":%d' ',')" \
         "$PIN_PENDING_COUNT" "$PIN_INFRA_HOLD_COUNT" "$PIN_BLOCKED_COUNT" "$PIN_TERMINAL_COUNT" "$PIN_OTHER_COUNT" "$PIN_UNKNOWN_COUNT" "$stash_json"
 else
     printf '%s' "$TABLE_OUT"
-    # The plan_* cross-cuts are APPENDED after budget_gib, leaving every
-    # existing field's position untouched, so a consumer matching a prefix or a
-    # fixed field order keeps working (the runbook's append-never-interpose
-    # convention).
-    printf 'HEADROOM resident=%d live=%d pinned=%d quarantined=%d free=%d assigned=%d state_unknown=%d reclaimable=%d leaked=%d leak_unknown=%d divergent_gib=%d free_gib=%d budget_gib=%d plan_stranded=%d plan_unknown=%d plan_rewritten=%d plan_mismatch=%d stash_entries=%d stash_unknown=%d\n' \
-        "$RESIDENT" "$LIVE_COUNT" "$PINNED_COUNT" "$QUARANTINED_COUNT" "$FREE_COUNT" "$ASSIGNED_COUNT" "$STATE_UNKNOWN_COUNT" "$RECLAIMABLE_COUNT" "$LEAKED_COUNT" "$LEAK_UNKNOWN_COUNT" "$DIVERGENT_TOTAL_GIB" "$FREE_GIB" "$BUDGET_GIB" "$PLAN_STRANDED_COUNT" "$PLAN_UNKNOWN_COUNT" "$PLAN_REWRITTEN_COUNT" "$PLAN_MISMATCH_COUNT" "$STASH_ENTRIES" "$STASH_UNKNOWN"
+    printf 'HEADROOM %s\n' "$(_headroom_join '%s=%d' ' ')"
     # Always emitted, zeros included: a stable grep shape means "no pins" reads
     # as a value an operator can see, never as an absent line.
     printf 'PINNED total=%d pending=%d infra-hold=%d blocked=%d terminal=%d other=%d unknown=%d\n' \
