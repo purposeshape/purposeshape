@@ -1,36 +1,33 @@
 #!/usr/bin/env bash
-# scripts/check-infra-classification-manifest.sh — mechanical early gate (task 5252).
+# scripts/check-infra-classification-manifest.sh [infra-dir] — the bucket
+# pragma validator, verify's first plan entry (tasks 5252, 9303).
 #
-# Fails the build EARLY (naming the offending file) whenever a
-# tests/infra/test_*.sh exists on the tree with NO row in
-# tests/infra/run-all-classification.manifest — or, the reverse direction, a
-# manifest row whose test file no longer exists. This is the MECHANICAL
-# enforcement the prompt-only /prd authoring reminder (task 5160) could not
-# provide: it recurred twice post-landing (tasks 5247 & 5249; see esc-5252-1).
+# Every tests/infra member (a test_*.sh other than test_helpers.sh) declares
+# its run_all.sh bucket with exactly one `# run-all-bucket: <bucket>` line in
+# its first 20 lines (tests/infra/README.md "Member header"). This gate names
+# every member without one, with the reason, and exits 1; run_all.sh would
+# otherwise record each as a FAIL without running it. The grammar, discovery
+# and accessors are tests/infra/run-all-classification-lib.sh's; this script
+# only reports them.
 #
-# Shared derivation (cannot silently diverge by construction): this gate
-# sources tests/infra/run-all-classification-lib.sh and consumes
-# classification_undeclared / classification_orphaned — the SAME library the
-# pool drift test (tests/infra/test_run_all_classification.sh Test 5) derives
-# from. Catching BOTH drift directions makes the gate a strict superset of that
-# pool test, so this early, clearly-attributed check is always the FIRST to
-# fail — the late pool test can never be the one to surface the drift. Same
-# shared-lib pattern as scripts/release-scope-lib.sh (sourced by both
-# scripts/verify.sh and tests/infra/test_release_scoped_scope.sh).
+# [infra-dir] defaults to tests/infra. A missing directory, or one with no
+# members, is refused rather than passed vacuously. On success the per-bucket
+# counts, derived from the pragmas, go to stdout; nothing stores them.
 #
-# verify.sh runs this as the FIRST plan entry when Rust work is in scope
-# (RUN_RUST=1), before check-manifold-deps.sh and any compile. Fast: pure bash
-# + filesystem, no cargo. Honors RUN_ALL_CLASSIFICATION_MANIFEST (via the lib)
-# for testability.
-#
-# Exit 0 when clean; exit 1 with a clear per-file message otherwise.
+# Exit 0 clean; 1 on any unclassified member or a vacuous dir; 64 on usage.
 set -euo pipefail
 
 err() { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB="$REPO_ROOT/tests/infra/run-all-classification-lib.sh"
-MANIFEST_REL="tests/infra/run-all-classification.manifest"
+
+if [ "$#" -gt 1 ]; then
+    err "usage: $(basename "$0") [infra-dir]"
+    exit 64
+fi
+dir="${1:-$REPO_ROOT/tests/infra}"
+label="${1:-tests/infra}"
 
 if [ ! -f "$LIB" ]; then
     err "infra-classification gate: classification lib not found at $LIB"
@@ -39,54 +36,28 @@ fi
 # shellcheck source=tests/infra/run-all-classification-lib.sh
 source "$LIB"
 
-# Refuse to run against a MISSING manifest instead of passing vacuously. The
-# lib's accessors gracefully degrade to empty output when the manifest is absent
-# (`[ -f ] || return 0`), so a DELETED or renamed manifest would make BOTH
-# classification_undeclared and classification_orphaned empty — the gate would
-# report "clean" precisely when EVERY discovered tests/infra/test_*.sh is
-# undeclared (the single largest drift this gate exists to catch). Resolve the
-# path THROUGH the lib (classification_manifest_path) so the
-# RUN_ALL_CLASSIFICATION_MANIFEST override is honored — the check then targets
-# the exact file the accessors will read, closing the hole under the override
-# too, not only for the default path.
-manifest_path="$(classification_manifest_path)"
-if [ ! -f "$manifest_path" ]; then
-    err "infra-classification gate: manifest not found at $manifest_path"
-    err "  a deleted/renamed $MANIFEST_REL would let every tests/infra/test_*.sh"
-    err "  pass this gate vacuously — refusing to run without the manifest."
+if [ ! -d "$dir" ]; then
+    err "infra-classification gate: $label is not a directory"
+    exit 1
+fi
+members="$(classification_discovered_set "$dir")"
+if [ -z "$members" ]; then
+    err "infra-classification gate: $label has no test_*.sh members; refusing a vacuous pass"
     exit 1
 fi
 
-undeclared="$(classification_undeclared)"
-orphaned="$(classification_orphaned)"
-
-status=0
-
-if [ -n "$undeclared" ]; then
-    status=1
-    err "tests/infra classification drift — test file(s) present on disk with NO $MANIFEST_REL row:"
-    while IFS= read -r f; do
-        [ -z "$f" ] && continue
-        err "  tests/infra/$f exists but has no $MANIFEST_REL row"
-        err "    -> add a '$f <bucket>' row (bucket: pool | intra-run-serial | host-exclusive)"
-    done <<< "$undeclared"
-fi
-
-if [ -n "$orphaned" ]; then
-    status=1
-    err "tests/infra classification drift — $MANIFEST_REL row(s) with NO matching test file:"
-    while IFS= read -r f; do
-        [ -z "$f" ] && continue
-        err "  $MANIFEST_REL declares '$f' but tests/infra/$f does not exist"
-        err "    -> remove the stale '$f' row, or restore the file"
-    done <<< "$orphaned"
-fi
-
-if [ "$status" -ne 0 ]; then
-    err "This mechanical gate (task 5252) derives from the same"
-    err "tests/infra/run-all-classification-lib.sh as test_run_all_classification.sh."
-    err "See $MANIFEST_REL and docs/prds/run-all-host-infra-partition.md §3."
+unclassified="$(classification_unclassified "$dir")"
+if [ -n "$unclassified" ]; then
+    while IFS=$'\t' read -r name reason; do
+        err "$label/$name: $reason"
+    done <<< "$unclassified"
+    err "  -> give each one exactly one '# run-all-bucket: <bucket>' line on line 2, after the shebang (bucket: $(classification_all_buckets | tr '\n' ' ' | sed 's/ $//' | sed 's/ / | /g'))"
     exit 1
 fi
 
-exit 0
+counts=""
+while IFS= read -r bucket; do
+    n="$(classification_bucket "$bucket" "$dir" | grep -c . || true)"
+    counts+="$bucket=$n "
+done < <(classification_all_buckets)
+echo "infra-classification gate: $label clean: ${counts% }"

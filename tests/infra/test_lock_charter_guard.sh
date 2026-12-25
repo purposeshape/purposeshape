@@ -334,8 +334,8 @@ done <<< "$GUARD_OUT"
 #
 # 22 extensions that a git-ls-files sweep found on real tracked files across
 # reify + dark-factory, but which _EXTS misclassified as directories.  The
-# originating symptom: declaring tests/infra/run-all-classification.manifest in
-# a lock charter was REJECTed as a directory.
+# originating symptom: declaring a tracked tests/infra `.manifest` file in a
+# lock charter was REJECTed as a directory.
 #
 # 11 of the 12 reify-evidenced extensions below use REAL tracked paths
 # (verified with git ls-files --error-unmatch).  `.jq` lost reify's only
@@ -358,7 +358,7 @@ for _ext_path in \
     "gui/src-tauri/icons/icon.icns" \
     "gui/src-tauri/icons/icon.ico" \
     "scripts/example-filter.jq" \
-    "tests/infra/run-all-classification.manifest" \
+    "tests/infra/adoption-ratchet.manifest" \
     "tree-sitter-reify/.npmrc" \
     "deploy/systemd/reify-warm-lane-gc.timer" \
     "orchestrator/tests/fixtures/expected.diff" \
