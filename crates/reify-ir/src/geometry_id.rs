@@ -182,6 +182,50 @@ pub enum FaceSurfaceKind {
 }
 
 impl FaceSurfaceKind {
+    /// Every kind in declaration order, so `ALL[k.index() as usize] == k`.
+    pub const ALL: [FaceSurfaceKind; 9] = [
+        FaceSurfaceKind::Plane,
+        FaceSurfaceKind::Cylinder,
+        FaceSurfaceKind::Cone,
+        FaceSurfaceKind::Sphere,
+        FaceSurfaceKind::Torus,
+        FaceSurfaceKind::BezierSurface,
+        FaceSurfaceKind::BSplineSurface,
+        FaceSurfaceKind::OffsetSurface,
+        FaceSurfaceKind::Other,
+    ];
+
+    /// This kind's position in declaration order: the one ordering the OCCT
+    /// kernel's C++ kind byte, its FFI decode and the analytic-datum wire share.
+    pub const fn index(self) -> u8 {
+        match self {
+            FaceSurfaceKind::Plane => 0,
+            FaceSurfaceKind::Cylinder => 1,
+            FaceSurfaceKind::Cone => 2,
+            FaceSurfaceKind::Sphere => 3,
+            FaceSurfaceKind::Torus => 4,
+            FaceSurfaceKind::BezierSurface => 5,
+            FaceSurfaceKind::BSplineSurface => 6,
+            FaceSurfaceKind::OffsetSurface => 7,
+            FaceSurfaceKind::Other => 8,
+        }
+    }
+
+    /// The canonical name [`FaceSurfaceKind::try_from_str`] decodes.
+    pub const fn name(self) -> &'static str {
+        match self {
+            FaceSurfaceKind::Plane => "Plane",
+            FaceSurfaceKind::Cylinder => "Cylinder",
+            FaceSurfaceKind::Cone => "Cone",
+            FaceSurfaceKind::Sphere => "Sphere",
+            FaceSurfaceKind::Torus => "Torus",
+            FaceSurfaceKind::BezierSurface => "BezierSurface",
+            FaceSurfaceKind::BSplineSurface => "BSplineSurface",
+            FaceSurfaceKind::OffsetSurface => "OffsetSurface",
+            FaceSurfaceKind::Other => "Other",
+        }
+    }
+
     /// Decode a canonical surface-kind name into a [`FaceSurfaceKind`].
     ///
     /// Mirrors the wire format produced by
@@ -229,6 +273,49 @@ pub enum EdgeCurveKind {
 }
 
 impl EdgeCurveKind {
+    /// Every kind in declaration order, so `ALL[k.index() as usize] == k`.
+    pub const ALL: [EdgeCurveKind; 9] = [
+        EdgeCurveKind::Line,
+        EdgeCurveKind::Circle,
+        EdgeCurveKind::Ellipse,
+        EdgeCurveKind::Hyperbola,
+        EdgeCurveKind::Parabola,
+        EdgeCurveKind::BezierCurve,
+        EdgeCurveKind::BSplineCurve,
+        EdgeCurveKind::OffsetCurve,
+        EdgeCurveKind::Other,
+    ];
+
+    /// This kind's position in declaration order (see [`FaceSurfaceKind::index`]).
+    pub const fn index(self) -> u8 {
+        match self {
+            EdgeCurveKind::Line => 0,
+            EdgeCurveKind::Circle => 1,
+            EdgeCurveKind::Ellipse => 2,
+            EdgeCurveKind::Hyperbola => 3,
+            EdgeCurveKind::Parabola => 4,
+            EdgeCurveKind::BezierCurve => 5,
+            EdgeCurveKind::BSplineCurve => 6,
+            EdgeCurveKind::OffsetCurve => 7,
+            EdgeCurveKind::Other => 8,
+        }
+    }
+
+    /// The canonical name [`EdgeCurveKind::try_from_str`] decodes.
+    pub const fn name(self) -> &'static str {
+        match self {
+            EdgeCurveKind::Line => "Line",
+            EdgeCurveKind::Circle => "Circle",
+            EdgeCurveKind::Ellipse => "Ellipse",
+            EdgeCurveKind::Hyperbola => "Hyperbola",
+            EdgeCurveKind::Parabola => "Parabola",
+            EdgeCurveKind::BezierCurve => "BezierCurve",
+            EdgeCurveKind::BSplineCurve => "BSplineCurve",
+            EdgeCurveKind::OffsetCurve => "OffsetCurve",
+            EdgeCurveKind::Other => "Other",
+        }
+    }
+
     /// Decode a canonical curve-kind name into an [`EdgeCurveKind`].
     ///
     /// Mirrors the wire format produced by

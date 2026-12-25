@@ -2,6 +2,56 @@
 //! keeps its radius (docs/prds/v0_6/geometry-algebra-solver-unification.md
 //! §7.1 "Attributes, not kinds").
 
+use std::fmt;
+
+use crate::geometry_id::{EdgeCurveKind, FaceSurfaceKind};
+
+/// The surface or curve form a datum came from: a face's [`FaceSurfaceKind`] or
+/// an edge's [`EdgeCurveKind`]. Both vocabularies name an `Other`, so the form
+/// keeps which one it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DatumForm {
+    Surface(FaceSurfaceKind),
+    Curve(EdgeCurveKind),
+}
+
+/// The kind's canonical name, the one its `try_from_str` decodes.
+impl fmt::Display for DatumForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DatumForm::Surface(k) => k.name(),
+            DatumForm::Curve(k) => k.name(),
+        })
+    }
+}
+
+/// The analytic attributes of a datum's source surface or curve.
+///
+/// Lengths are SI metres and the semi-angle is radians. `apex` is a point in
+/// the datum's own frame and is posed with it. A `None` scalar means the source
+/// has no such attribute, or that sources merged into one datum disagreed on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DatumAttrs {
+    pub form: DatumForm,
+    pub radius: Option<f64>,
+    pub semi_angle: Option<f64>,
+    pub apex: Option<[f64; 3]>,
+    pub minor_radius: Option<f64>,
+}
+
+impl DatumAttrs {
+    /// The attributes of a `form` that carries no scalars.
+    pub const fn of(form: DatumForm) -> Self {
+        DatumAttrs {
+            form,
+            radius: None,
+            semi_angle: None,
+            apex: None,
+            minor_radius: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -24,7 +74,10 @@ mod tests {
             DatumForm::Surface(FaceSurfaceKind::Torus).to_string(),
             "Torus"
         );
-        assert_eq!(DatumForm::Curve(EdgeCurveKind::Ellipse).to_string(), "Ellipse");
+        assert_eq!(
+            DatumForm::Curve(EdgeCurveKind::Ellipse).to_string(),
+            "Ellipse"
+        );
     }
 
     #[test]
