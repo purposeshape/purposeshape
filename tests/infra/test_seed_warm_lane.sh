@@ -33,6 +33,9 @@
 #   E — reset-in-place / no bulk stamp (step-9 / step-10)
 #   F — invocation fingerprint guard / S1 against the build-config stamp (task 9317)
 #   G — --record-base writer (step-13 / step-14)
+#   GF — bounded grandfather: an unstamped .gen.<digits> beside BOTH legacy
+#        <base>.rustflags/.invocation takes its build config from them, with a
+#        [warn]; nothing else is grandfathered (task 9317 migration)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -1226,6 +1229,95 @@ RUSTFLAGS="wrong-flags" REIFY_WARM_LANE_INVOCATION="my-invocation" REIFY_TEST_RE
     run_helper "$G_BASE" "$G_LANE2" --fresh-checkout
 assert "G7: mismatched RUSTFLAGS is refused against the stamp" \
     test "$RC" -ne 0
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Block GF — bounded grandfather of a pre-stamp base (task 9317 migration)
+#
+# A concrete <base>.gen.<digits> with no build-config stamp, beside BOTH legacy
+# base-level files <base>.rustflags and <base>.invocation that a pre-stamp
+# refresh-warm-base.sh wrote, takes its build config from them with a [warn].
+# Nothing else is grandfathered: one legacy file alone, a non-gen base, or a gen
+# that HAS a stamp all keep the fail-closed stamp rules of Blocks B/F. The
+# bound closes itself once refresh removes the legacy files after its swap.
+# ─────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block GF: bounded grandfather of a pre-stamp base ---"
+
+# _gf_case <tag>: a fresh base parent with an unstamped gen dir. Sets GF_P and GF_GEN.
+_gf_case() {
+    GF_P="$(_make_base "$1" --no-sidecar)"
+    GF_GEN="$GF_P/target.gen.7"
+    mkdir -p "$GF_GEN"
+}
+
+# GF1: both legacy files, matching RUSTFLAGS → proceeds, with a [warn] naming them
+_gf_case GF1
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+printf '%s' "" > "$GF_P/target.invocation"
+GF_LANE1="$(make_isolated_lane GF-lane1)"
+reset_calls
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE1" --fresh-checkout
+assert "GF1: an unstamped gen with both legacy files and matching RUSTFLAGS passes the guards → cp invoked" \
+    bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF1: a [warn] line names $GF_P/target.rustflags and says the gen has no build-config stamp" \
+    bash -c 'printf "%s\n" "$1" | grep -F "[warn]" | grep -F "no build-config stamp" | grep -qF "$2"' \
+        _ "$ERR_OUT" "$GF_P/target.rustflags"
+
+# GF2: the same fixture under other RUSTFLAGS → refused, naming both values
+GF_LANE2="$(make_isolated_lane GF-lane2)"
+reset_calls
+RUSTFLAGS="-C other" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE2" --fresh-checkout
+assert "GF2: grandfathered RUSTFLAGS mismatch exits non-zero" test "$RC" -ne 0
+assert "GF2: cp NEVER invoked on a grandfathered mismatch" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF2: stderr names both '-C legacy' and '-C other'" \
+    bash -c 'printf "%s\n" "$1" | grep -F "RUSTFLAGS" | grep -F -- "-C legacy" | grep -qF -- "-C other"' _ "$ERR_OUT"
+
+# GF3: only the legacy .rustflags (no .invocation) → no grandfather: refused
+_gf_case GF3
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+GF_LANE3="$(make_isolated_lane GF-lane3)"
+reset_calls
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE3" --fresh-checkout
+assert "GF3: one legacy file alone is not grandfathered → exits non-zero" test "$RC" -ne 0
+assert "GF3: cp NEVER invoked" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF3: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
+
+# GF4: legacy files beside a NON-gen base (a real <base> dir, not .gen.<digits>) → refused
+_gf_case GF4
+mkdir -p "$GF_P/target"
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+printf '%s' "" > "$GF_P/target.invocation"
+GF_LANE4="$(make_isolated_lane GF-lane4)"
+reset_calls
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_P/target" "$GF_LANE4" --fresh-checkout
+assert "GF4: the grandfather applies only to a concrete .gen.<digits> → a real-dir base exits non-zero" \
+    test "$RC" -ne 0
+assert "GF4: cp NEVER invoked" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF4: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
+
+# GF5: a gen WITH a stamp ignores the legacy files
+_gf_case GF5
+_write_build_config_stamp "$GF_GEN" "RUSTFLAGS=stamped" "INVOCATION="
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+printf '%s' "" > "$GF_P/target.invocation"
+GF_LANE5="$(make_isolated_lane GF-lane5)"
+reset_calls
+RUSTFLAGS="stamped" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE5" --fresh-checkout
+assert "GF5: a stamped gen passes under the stamp's RUSTFLAGS → cp invoked" \
+    bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+GF_LANE6="$(make_isolated_lane GF-lane6)"
+reset_calls
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE6" --fresh-checkout
+assert "GF5: ... and refuses the legacy file's RUSTFLAGS" test "$RC" -ne 0
+assert "GF5: cp NEVER invoked under the legacy RUSTFLAGS" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block H — build-script output-dir invalidation (non-relocatable absolute paths)
