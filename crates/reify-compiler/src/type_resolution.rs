@@ -2227,13 +2227,8 @@ pub(crate) fn resolve_type_alias_expr(
                     // Both succeeded: real errors (if any from partial resolution
                     // side-effects) still surface.
                     diagnostics.extend(tmp_diags);
-                    let result_dim = if matches!(op, reify_ast::DimOp::Mul) {
-                        ld.mul(&rd)
-                    } else {
-                        ld.div(&rd)
-                    };
                     Some(Type::Scalar {
-                        dimension: result_dim,
+                        dimension: combine_dimensions(*op, ld, rd),
                     })
                 }
                 _ => {
@@ -2818,8 +2813,8 @@ fn resolve_entity_name_with_shadowing(
 ///
 /// Enums answer through the context's enum fallback, so a caller that cares
 /// about them must derive one ([`ResolutionCtx::with_enum_fallback`]) — the same
-/// channel the `resolve_type_expr` and alias-body tails read, rather than a second
-/// plumbing axis for the same question.
+/// channel `resolve_type_expr` reads (alias bodies included), rather than a
+/// second plumbing axis for the same question.
 ///
 /// Two disjuncts stay OUTSIDE the resolver, neither of them drift:
 ///
