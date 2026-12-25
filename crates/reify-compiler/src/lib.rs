@@ -775,9 +775,9 @@ pub fn compile_with_stdlib_with_config(
 
 /// The trait contracts `compile_entity` gives the entities of `parsed`, a
 /// module whose compile against `prelude` is `compiled`: every trait its scope
-/// binds, each with its member types. The module's resolution context is
-/// built as the full compile builds it, and its structure and trait names are
-/// those the entities phase resolves against.
+/// binds, each with its member types and each trait fn's signature as its
+/// trait's compile resolved it. The module's prelude references are built as
+/// the full compile builds them.
 #[doc(hidden)]
 // G-allow: reify-eval-source's ModuleContext::new calls this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub fn module_trait_contracts(
@@ -794,16 +794,7 @@ pub fn module_trait_contracts(
         &compiled.trait_defs,
         resolution.prelude_refs,
     );
-    TraitContracts::build(
-        &trait_registry,
-        &type_resolution::ResolutionCtx::module(
-            &resolution.ctx.alias_registry,
-            &resolution.ctx.resolution_ctors,
-            &resolution.ctx.resolution_trait_names,
-            &resolution.ctx.enum_shadow,
-        ),
-        |_| true,
-    )
+    TraitContracts::build(&trait_registry, |_| true)
 }
 
 /// Compile a parsed module with prelude definitions provided as references.

@@ -369,7 +369,7 @@ pub(crate) fn collect_all_requirements(
             // Attribution (trait_name per surviving default) is recorded by
             // `push_default` in `default_trait_by_idx` (index into ctx.defaults →
             // trait_name) because `TraitDefault` itself carries no originating-trait field.
-            if let DefaultKind::Fn(fn_def) = &default.kind {
+            if let DefaultKind::Fn { fn_def, .. } = &default.kind {
                 let dedup_key = (trait_name.to_string(), name.clone(), fn_def.content_hash);
                 if !ctx.seen_fn_default_keys.insert(dedup_key) {
                     continue; // diamond dedup: same (trait, fn, body) already collected
@@ -444,9 +444,9 @@ pub(crate) fn collect_all_requirements(
                 }
                 DefaultKind::Constraint(_) => (Type::Bool, DefaultKindTag::Constraint),
                 // Unreachable: all Fn defaults are handled by the early
-                // `if let DefaultKind::Fn(_)` block above, which always exits via
+                // `if let DefaultKind::Fn { .. }` block above, which always exits via
                 // `continue` (task 3939 δ, lossless re-key ε #3943).
-                DefaultKind::Fn(_) => {
+                DefaultKind::Fn { .. } => {
                     unreachable!(
                         "Fn defaults must be handled by the seen_fn_default_keys block above"
                     )
