@@ -799,7 +799,8 @@ _assert_delta_newer_than_build_outputs() {
 
 # Seed-time post-condition (task 5632): under --fresh-checkout, when both
 # delta-touch-base resolution tiers (--base-commit, <base_target_dir>.basecommit)
-# come back empty, the seed must REFUSE rather than return a lane whose freshness claim it cannot substantiate.
+# come back empty, the seed must REFUSE rather than return a lane whose
+# freshness claim it cannot substantiate.
 # Sibling of _assert_no_stale_delta_stamp and _assert_delta_newer_than_build_outputs
 # above, same defense-in-depth posture.
 #
