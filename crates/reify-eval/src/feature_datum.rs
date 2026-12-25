@@ -210,6 +210,17 @@ impl Datum {
         }
     }
 
+    /// Replace the attributes of a datum kind that carries them; a direction
+    /// carries none and is left unchanged.
+    fn set_attrs(&mut self, new: Option<DatumAttrs>) {
+        match self {
+            Datum::Axis { attrs, .. } | Datum::Plane { attrs, .. } | Datum::Point { attrs, .. } => {
+                *attrs = new;
+            }
+            Datum::Direction { .. } => {}
+        }
+    }
+
     /// Two datums are equivalent iff they are the **same kind** and their
     /// geometry coincides under the step-6 equivalence at `lin_tol`. Different
     /// kinds never merge — dedup is kind-partitioned.
@@ -274,15 +285,52 @@ impl Datum {
 /// candidates never merge, and within each kind candidates are canonicalized by
 /// the step-6 equivalence at `lin_tol`, **first-representative-wins** — the
 /// first occurrence is kept and later equivalents are dropped, preserving the
-/// relative order of the survivors.
+/// relative order of the survivors. The representative keeps its attributes'
+/// form, and each attribute scalar survives only while every merged candidate
+/// that also carries it agrees ([`reconcile_attrs`]).
 pub(crate) fn dedup_datums(datums: Vec<Datum>, lin_tol: f64) -> Vec<Datum> {
     let mut canonical: Vec<Datum> = Vec::new();
     for d in datums {
-        if !canonical.iter().any(|c| c.equivalent_to(&d, lin_tol)) {
-            canonical.push(d);
+        match canonical.iter_mut().find(|c| c.equivalent_to(&d, lin_tol)) {
+            Some(rep) => {
+                let merged = reconcile_attrs(rep.attrs(), d.attrs(), lin_tol);
+                rep.set_attrs(merged);
+            }
+            None => canonical.push(d),
         }
     }
     canonical
+}
+
+/// Fold a merged candidate's attributes `other` into its representative's
+/// `rep`. `None` on either side leaves `rep` unchanged; otherwise the form is
+/// `rep`'s, and each scalar `rep` carries is kept only if `other` lacks it or
+/// agrees within tolerance (`lin_tol` for the radii and the apex point,
+/// [`angular_tol`] for the semi-angle), else cleared. A scalar `rep` lacks is
+/// never imported.
+fn reconcile_attrs(
+    rep: Option<DatumAttrs>,
+    other: Option<DatumAttrs>,
+    lin_tol: f64,
+) -> Option<DatumAttrs> {
+    let (Some(rep), Some(other)) = (rep, other) else {
+        return rep;
+    };
+    let scalar = |mine: Option<f64>, theirs: Option<f64>, tol: f64| match (mine, theirs) {
+        (Some(m), Some(t)) => ((m - t).abs() <= tol).then_some(m),
+        (mine, _) => mine,
+    };
+    let apex = match (rep.apex, other.apex) {
+        (Some(m), Some(t)) => points_coincident(m, t, lin_tol).then_some(m),
+        (mine, _) => mine,
+    };
+    Some(DatumAttrs {
+        form: rep.form,
+        radius: scalar(rep.radius, other.radius, lin_tol),
+        semi_angle: scalar(rep.semi_angle, other.semi_angle, angular_tol(0.0, lin_tol)),
+        apex,
+        minor_radius: scalar(rep.minor_radius, other.minor_radius, lin_tol),
+    })
 }
 
 /// Linear dedup tolerance for comparing two datums whose source sub-shapes carry
