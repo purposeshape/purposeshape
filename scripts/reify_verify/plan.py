@@ -34,6 +34,7 @@ from reify_verify.policy import (
     HeavyPartition,
     Profile,
     ProfileSelection,
+    ProfileWidening,
     Role,
     refuse_unscoped_run_ignored,
 )
@@ -542,11 +543,14 @@ class Step:
 
 @dataclass(frozen=True)
 class PlanHeader:
+    """profile_widened: why profile_selection is wider than the --profile argument (None: it is not)."""
+
     action: Action
     profile_selection: ProfileSelection
     scope: Scope
     include_infra: bool
     role: Role
+    profile_widened: ProfileWidening | None
 
     @property
     def profiles(self) -> tuple[Profile, ...]:

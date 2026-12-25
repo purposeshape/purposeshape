@@ -1174,7 +1174,7 @@ class TestDeferredFailure(unittest.TestCase):
         cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
 
     def plan(self, steps) -> Plan:
-        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE)
+        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE, None)
         return Plan(
             retry_marker=None, header=header, selective_infra_note=False, scope=self.inputs.decision,
             narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,

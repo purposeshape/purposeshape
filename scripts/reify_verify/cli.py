@@ -104,6 +104,7 @@ USAGE = (
         f"--profile {_choices(ProfileSelection)}",
         "Build profile(s) to test; both = debug, then release.",
         "Default: the role's default_profile (DF_VERIFY_ROLE).",
+        "A role that forces both (merge) widens a narrower request to both.",
         "Ignored by lint and typecheck.",
     ),
     *_option(

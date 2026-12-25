@@ -104,7 +104,7 @@ from reify_verify.plan import (
     StepKind,
     VitestRecorded,
 )
-from reify_verify.policy import PROFILE_TABLE, ROLE_TABLE, Profile, ProfileSelection
+from reify_verify.policy import PROFILE_TABLE, ROLE_TABLE, Profile, ProfileSelection, resolve_profile
 from reify_verify.vitestrecord import Entry, GuiRecord
 
 RECORDER = ScriptCall(CONFIRM_RECORDER)
@@ -328,9 +328,9 @@ def _detect_answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
 
 
 def _recordings(confirm_run: ConfirmRun) -> Iterator[Recorded]:
-    """Each tested profile's recording: the --profile given, else the role's default profiles."""
+    """Each tested profile's recording: the profiles the planner resolves (policy.resolve_profile)."""
     invocation = confirm_run.invocation
-    selection = invocation.profile_arg or ROLE_TABLE[invocation.role].default_profile
+    selection = resolve_profile(invocation.role, invocation.profile_arg).selection
     for profile in selection.profiles:
         policy = PROFILE_TABLE[profile]
         yield Recorded(

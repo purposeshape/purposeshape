@@ -118,6 +118,7 @@ def _header_data(header: PlanHeader) -> dict:
         "action": header.action.value,
         "profile": header.profile_selection.value,
         "profiles": [profile.value for profile in header.profiles],
+        "profile_widened": None if header.profile_widened is None else header.profile_widened.value,
         "scope": header.scope.value,
         "include_infra": int(header.include_infra),
         "role": header.role.value,
