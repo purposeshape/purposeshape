@@ -1,0 +1,26 @@
+module solver_unification_torus_datum_attribute_unavailable
+// PRD evidence — docs/prds/v0_6/geometry-algebra-solver-unification.md §2.5
+// and §8 leaf α (#6668): a datum projected from a torus feature.
+//
+// The datum lattice has no toroidal row, so a torus face yields no datum
+// candidate, and the `.axis` group of this torus holds only its two seam
+// circles' axes (the equatorial circle about the torus axis, and a meridian
+// circle about a tangent line), which are not coaxial. The projection is
+// therefore ambiguous: E_FEATURE_DATUM_AMBIGUOUS.
+//
+// MEASURED 2026-12-25 on task 6668's branch just before its warning landed.
+// The kernel already classified the torus face by then, and the user-visible
+// output is unchanged from pre-α, where the kernel threw "non-analytic
+// surface" and `feature_datum_bundle` dropped the error. `reify eval` exits 1:
+//   TorusDatum.a = undef
+//   error: ambiguous feature datum projection '.axis': the feature carries
+//          2 candidate axis datums — select a sub-feature to disambiguate
+// and nothing names the torus.
+//
+// AFTER α `reify eval` also reports W_DATUM_ATTRIBUTE_UNAVAILABLE naming the
+// Torus surface form, so the user learns why the axis they expected is not a
+// candidate.
+structure TorusDatum {
+    let t = torus(20mm, 5mm)
+    let a : Axis = t.axis
+}

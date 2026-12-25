@@ -242,6 +242,33 @@ impl Fixture {
         )
     }
 
+    /// A body with two faces whose forms have no lattice datum: a torus face
+    /// (10) and an unparameterized surface face (11).
+    fn refused_faces(body: GeometryHandleId) -> Self {
+        let (torus, other) = (GeometryHandleId(10), GeometryHandleId(11));
+        Self::new(
+            MockGeometryKernel::new()
+                .with_extracted_faces(body, vec![torus, other])
+                .with_extracted_faces(torus, vec![torus])
+                .with_extracted_faces(other, vec![other])
+                .with_face_analytic_datum_result(
+                    torus,
+                    AnalyticDatum::Torus {
+                        origin: [0.0, 0.0, 0.0],
+                        axis: unit([0.0, 0.0, 1.0]),
+                        major_radius: 0.02,
+                        minor_radius: 0.005,
+                    },
+                )
+                .with_face_analytic_datum_result(
+                    other,
+                    AnalyticDatum::Unparameterized(reify_ir::DatumForm::Surface(
+                        reify_ir::FaceSurfaceKind::Other,
+                    )),
+                ),
+        )
+    }
+
     /// A body with three faces whose construction history names them by role:
     /// 10 is the side, 11 the top cap (a plane on world Z at `z = 0.005`) and
     /// 12 the bottom cap. The attributes are recorded under the BRep kernel's
@@ -527,6 +554,36 @@ fn a_realized_selector_receiver_answers_its_datum() {
         panic!("a realized selector's .axis must resolve; got {answer:?}");
     };
     assert_axis_on_world_z(&axis);
+}
+
+/// The selector arm unions the refused forms of every sub-handle: a selector
+/// over a torus face and an unparameterized face reports the ambiguity and one
+/// `W_DATUM_ATTRIBUTE_UNAVAILABLE` warning per form.
+#[test]
+fn a_selector_receiver_names_every_sub_handle_refused_form() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::refused_faces(body);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+
+    let answer = resolve_realized(&AXIS, &[all_faces_of("Body", Some(body))], &world);
+
+    assert!(is_datum_failure(&answer), "{answer:?}");
+    let reported = world.take_diagnostics();
+    assert_eq!(ambiguous_count(&reported), 1, "{reported:?}");
+    let unavailable: Vec<&Diagnostic> = reported
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::DatumAttributeUnavailable))
+        .collect();
+    assert_eq!(unavailable.len(), 2, "{reported:?}");
+    assert!(
+        unavailable.iter().all(|d| d.severity == Severity::Warning),
+        "{unavailable:?}"
+    );
+    assert!(
+        unavailable.iter().any(|d| d.message.contains("Torus")),
+        "{unavailable:?}"
+    );
 }
 
 // ── (b) a selector coerced to geometry ──────────────────────────────────────

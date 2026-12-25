@@ -61,3 +61,30 @@ fn eval_first_class_frame_datums_example_prints_every_projection() {
         );
     }
 }
+
+/// `reify eval` on a torus feature's datum projection names the refused
+/// surface form as coded `W_DATUM_ATTRIBUTE_UNAVAILABLE` (solver-unification
+/// α, docs/prds/v0_6/geometry-algebra-solver-unification.md §8 α). Before α
+/// the torus face's analytic query threw inside the kernel and nothing named
+/// it.
+#[test]
+fn eval_torus_datum_projection_reports_the_unavailable_torus_form() {
+    let path = common::workspace_root()
+        .join("tests/prd-gate/fixtures/solver_unification_torus_datum_attribute_unavailable.ri");
+    assert!(
+        path.exists(),
+        "{} is missing; if it was renamed or relocated, update this test",
+        path.display()
+    );
+    let (_status, stdout, stderr) = common::run_subcommand("eval", &path.to_string_lossy());
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("W_DATUM_ATTRIBUTE_UNAVAILABLE") && line.contains("Torus")),
+        "expected a W_DATUM_ATTRIBUTE_UNAVAILABLE line naming Torus.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("non-analytic surface"),
+        "the kernel must classify the torus face, not throw.\nstderr: {stderr}"
+    );
+}

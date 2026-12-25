@@ -825,3 +825,103 @@ fn revolve_history_axis_carries_no_attributes() {
     assert_axis_is_z_line(&axis);
     assert_eq!(axis.attrs(), None);
 }
+
+// ── Refused forms: W_DATUM_ATTRIBUTE_UNAVAILABLE (solver-unification α) ──────
+
+/// The bundle of a torus-like feature: two staged toroidal faces and two
+/// NON-coaxial circle edges (an equatorial and a meridian seam), so its
+/// `.axis` group holds two candidates.
+fn torus_like_bundle() -> FeatureDatumBundle {
+    let feature = GeometryHandleId(1);
+    let (face_a, face_b) = (GeometryHandleId(10), GeometryHandleId(11));
+    let (equator, meridian) = (GeometryHandleId(20), GeometryHandleId(21));
+    let torus = AnalyticDatum::Torus {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        major_radius: 0.02,
+        minor_radius: 0.005,
+    };
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![face_a, face_b])
+        .with_extracted_edges(feature, vec![equator, meridian])
+        .with_face_analytic_datum_result(face_a, torus)
+        .with_face_analytic_datum_result(face_b, torus)
+        .with_edge_analytic_datum_result(
+            equator,
+            circle_datum([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.025),
+        )
+        .with_edge_analytic_datum_result(
+            meridian,
+            circle_datum([0.02, 0.0, 0.0], [0.0, 1.0, 0.0], 0.005),
+        );
+    feature_datum_bundle(feature, &mut kernel, None)
+}
+
+/// A refused form is recorded on the bundle once, however many sub-shapes
+/// carry it.
+#[test]
+fn a_torus_face_is_recorded_as_a_refused_form_once() {
+    let bundle = torus_like_bundle();
+    assert_eq!(
+        bundle.refused,
+        vec![DatumForm::Surface(FaceSurfaceKind::Torus)],
+        "{bundle:?}"
+    );
+}
+
+/// A non-unique projection over a feature with a refused form reports the
+/// ambiguity AND one coded warning naming the member and the form.
+#[test]
+fn an_ambiguous_projection_names_the_refused_torus_form() {
+    let bundle = torus_like_bundle();
+    let mut diagnostics = Vec::new();
+    let value = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
+    assert_eq!(value, Value::Undef);
+    assert!(
+        diagnostics.iter().any(|d| d.severity == Severity::Error
+            && d.code == Some(DiagnosticCode::FeatureDatumAmbiguous)),
+        "{diagnostics:?}"
+    );
+    let unavailable: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::DatumAttributeUnavailable))
+        .collect();
+    assert_eq!(unavailable.len(), 1, "{diagnostics:?}");
+    assert_eq!(unavailable[0].severity, Severity::Warning);
+    assert!(
+        unavailable[0].message.contains("Torus") && unavailable[0].message.contains(".axis"),
+        "{}",
+        unavailable[0].message
+    );
+}
+
+/// A refused form on a feature whose projection is unique stays quiet: the
+/// revolved-rectangle shape, an unparameterized side face beside a unique axis.
+#[test]
+fn a_unique_projection_reports_no_refused_form() {
+    let feature = GeometryHandleId(1);
+    let side = GeometryHandleId(10);
+    let arc = GeometryHandleId(20);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![side])
+        .with_extracted_edges(feature, vec![arc])
+        .with_face_analytic_datum_result(
+            side,
+            AnalyticDatum::Unparameterized(DatumForm::Surface(FaceSurfaceKind::Other)),
+        )
+        .with_edge_analytic_datum_result(arc, circle_datum([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.02));
+    let bundle = feature_datum_bundle(feature, &mut kernel, None);
+    assert_eq!(
+        bundle.refused,
+        vec![DatumForm::Surface(FaceSurfaceKind::Other)]
+    );
+    let mut diagnostics = Vec::new();
+    let value = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
+    assert!(matches!(value, Value::Axis { .. }), "{value:?}");
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| d.code != Some(DiagnosticCode::DatumAttributeUnavailable)),
+        "{diagnostics:?}"
+    );
+}
