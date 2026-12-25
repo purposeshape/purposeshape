@@ -925,6 +925,8 @@ GATE_RESIDENT_FILTERS=(
     'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth::gate/)'
     'package(reify-eval-core) & binary(eval_core) & test(/^store_validity::gate/)'
     'package(reify-eval-core) & binary(eval_core) & test(/^released_once::gate/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::merging::tests::merging_is_sound_over_/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^must_not_compile::/)'
 )
 # Reachability of this tier under the walls of the roles that run it (DA6's rule)
 # is checked in tests/infra/test_verify_role_policy.py (task 9103).
