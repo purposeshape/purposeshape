@@ -14,9 +14,10 @@
 #
 # Callers:
 #   - scripts/refresh-warm-base.sh Step 3b: the warm-lane base's staging copy,
-#     with --prune-dead-unit-records.
+#     with --prune-dead-unit-records and one --evidence-target per sibling
+#     checkout's target (the lanes the base seeds).
 #   - deploy/systemd/reify-merge-verify-trim.service: leo-laptop's persistent
-#     _merge-verify target, without --prune-dead-unit-records.
+#     _merge-verify target, without --prune-dead-unit-records or evidence.
 #     dark_factory's install_laptop_merge_verify_trim.sh installs THIS FILE
 #     ALONE into ~/.local/lib/reify-verify-host/, so it must never source a
 #     sibling.
