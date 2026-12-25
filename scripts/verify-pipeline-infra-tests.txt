@@ -614,6 +614,22 @@ hooks/pre-commit                     tests/infra/test_canon_launch_sites.sh
 hooks/project-checks                 tests/infra/test_canon_launch_sites.sh
 scripts/seed-warm-base-initial.sh    tests/infra/test_canon_launch_sites.sh
 tests/infra/test_canon_launch_sites.py    tests/infra/test_canon_launch_sites.sh
+# Task 9194: a commit that concludes a merge into main runs the merge gate
+# (pre-commit hands it to pre-merge-commit); the suite runs all five real hooks.
+hooks/pre-commit                     tests/infra/test_pre_commit_merge_gate.sh
+hooks/pre-merge-commit               tests/infra/test_pre_commit_merge_gate.sh
+hooks/project-checks                 tests/infra/test_pre_commit_merge_gate.sh
+hooks/main-gate-lib.sh               tests/infra/test_pre_commit_merge_gate.sh
+hooks/reference-transaction          tests/infra/test_pre_commit_merge_gate.sh
+tests/infra/test_pre_commit_merge_gate.py    tests/infra/test_pre_commit_merge_gate.sh
+# It builds its tree through main_gate_hook_fixture.py, which builds on
+# canon_run_fixture.py (scratch_env, make_tree) and seed_warm_lane_harness.py
+# (isolated_git_env, write_executable); the latter imports
+# refresh_warm_base_harness.py at load, so an edit to any of the four selects it.
+tests/infra/main_gate_hook_fixture.py        tests/infra/test_pre_commit_merge_gate.sh
+tests/infra/canon_run_fixture.py             tests/infra/test_pre_commit_merge_gate.sh
+tests/infra/seed_warm_lane_harness.py        tests/infra/test_pre_commit_merge_gate.sh
+tests/infra/refresh_warm_base_harness.py     tests/infra/test_pre_commit_merge_gate.sh
 hooks/reference-transaction          tests/infra/test_reference_transaction_gate.sh
 hooks/main-gate-lib.sh               tests/infra/test_reference_transaction_gate.sh
 # Task 5981: the same two artifacts also carry the refs/stash arm (the guard

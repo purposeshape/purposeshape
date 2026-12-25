@@ -234,6 +234,7 @@ test_prd_gate_fixture_census.sh pool
 test_prd_gate_objective_inheritance.sh pool
 test_prd_gate_struct_ctor_conformance.sh pool
 test_prd_gate_substrate_guard.sh pool
+test_pre_commit_merge_gate.sh pool
 test_pre_commit_ts_guard.sh pool
 test_printer_v01_check_clean.sh pool
 test_proc_reaper.sh pool
