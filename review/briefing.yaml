@@ -205,6 +205,8 @@ subprojects:
         why: "A reify binary loads BOTH; STEP exports carry 'processor 7.8'. Reason about the STEP writer from 7.8 headers. reify-build-utils pins the exact .so filename and materializes a tbb-pin RUNPATH dir so bare ./reify launches resolve oneTBB without LD_LIBRARY_PATH."
       - decision: "Role timeouts are SILENCE bounds, not wall-clock bounds; the lane flock is a reseed mutex, not a liveness oracle"
         why: "A silent cargo call is killed as idle. Liveness is a per-lane live process-reference gate (warm-lane-gc.sh, thin-warm-lane.sh), not the flock."
+      - decision: "reify-build-utils carries the workspace-wide gate tests besides its native-dep helpers"
+        why: "A change to any per-crate manifest (crates/*/Cargo.toml, gui/src-tauri/Cargo.toml) unions reify-build-utils into the task-scoped affected set (DAG_GATE_CRATE in scripts/reify_path_attribution.py; docs/prds/verify-scope-contract.md §3), so the crate-DAG and feature-activation liveness gates hosted there run at task scope. Moving them out of the crate loses that trigger."
 
     known_gaps:
       - what: "Native test_*.py discovery (retiring the .sh-wrapper idiom) and Python-aware wall-clock ratchet grammar"

@@ -3,7 +3,12 @@ name = "reify-build-utils"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared build-script helpers: native-dep discovery and RPATH emission for Reify kernel adapters and binary packages"
+# The crate has a second role: its tests carry the workspace-wide gates. A
+# per-crate manifest change unions this crate into the task-scoped affected
+# set (DAG_GATE_CRATE in scripts/reify_path_attribution.py;
+# docs/prds/verify-scope-contract.md §3), which is how the crate-DAG and
+# feature-activation liveness gates run at task scope.
+description = "Shared build-script helpers: native-dep discovery and RPATH emission for Reify kernel adapters and binary packages. Its tests also carry the workspace-wide gates: crate DAG, module-SCC ratchet, feature-activation liveness and workspace feature union"
 
 # This crate is a `[build-dependencies]` entry across the workspace, so every
 # normal dep lands in each of those build-script graphs. They are limited to
