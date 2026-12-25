@@ -160,14 +160,32 @@ record.
 - **Build length.** A build over 60m is still killed: those five steps would
   be killed now too, by the build step. The kill now reads as rc 124 on
   `debug_nextest_build`, which names the build.
-- **The leg's outer wall.** `verify_command_timeout_secs` is 7200 and
-  `merge_verify_cold_command_timeout_secs` is 10800 in
-  `dark-factory-orchestrator.yaml`. A task leg that spends 60m on the build and
-  60m on the run reaches the 7200 s outer wall first. For a merge leg, the
-  worst-case terminal sum is now 60m build + 60m run + 90m release = 12,600 s,
-  over 10,800 s. `tests/infra/test_verify_role_policy.py` bounds only the run
-  walls, by design: it is a necessary-condition lower bound. Raising either
-  outer wall is an orchestrator-config decision and is not made here.
+- **The leg's outer wall.** Task 12907 decided it for each role. The figures
+  below are [ledger]: `verify-runs.jsonl`, action `test`, legs started since
+  2026-12-01, read 2026-12-25.
+  - **Merge.** Task 12907 raised `merge_verify_cold_command_timeout_secs` so
+    that it covers the debug build wall too. The arithmetic is in that key's
+    comment block in `dark-factory-orchestrator.yaml`, its single source.
+    `TestMergeOuterWall` in `tests/infra/test_verify_role_policy.py` now counts
+    each pass's build wall. The measured basis: merge legs (n=231) peaked at
+    8,268 s, and none reached the old wall. Net of admission waits, the segment
+    before the debug pass had p90 3,535 s, and the segment after a passing debug
+    pass had p90 1,683 s. A debug pass can now take up to 120m inside its two
+    walls. Between two such p90 segments, a debug pass over 5,582 s (about 93m)
+    takes the leg past 10,800 s, and a full 7,200 s pass makes it 12,418 s.
+  - **Task.** `verify_command_timeout_secs` stays 7200. Its value is a
+    temporary bump that Leo holds, and its recorded direction is down: task
+    4665's runbook, step 8, says not to re-add the 7200 s override. Raising it
+    is a human ruling and is not made here. It equals the task role's build wall
+    plus its run wall, 3,600 + 3,600 s. Task legs (n=353), net of the test-slot
+    and PSI-gate admission waits, peaked at 6,396 s.
+  - **Why no build wall was lowered instead.** Passing debug pre-exec (the
+    build plus listing) reached 2,751 s on task legs (17 of 297 over 30m) and
+    2,549 s on merge legs (3 of 131 over 30m). A shorter build wall would kill
+    builds that the old single wall passed.
+  - **The residual.** A task leg whose build and run both approach their walls
+    reaches the 7200 s outer wall first, and that kill names no step. Before
+    task 12901, the single 60m wall killed every debug pass over 60m.
 
 **Levers left to dark-factory.** Reify ships the primitive; dark-factory wires
 the invocation.
