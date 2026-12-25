@@ -443,6 +443,198 @@ class ConsultWitness(PruneHarness):
         self.assertPresent(live + anchor + third)
 
 
+def lane_target(tmp, lane):
+    """An evidence target laid out like a lane's: <tmp>/<lane>/target."""
+    return tmp / lane / "target"
+
+
+def make_evidence(target, profile, pkg, hash16, last_use):
+    """A consult of <pkg>-<hash16> recorded in an evidence target's
+    <profile>/.fingerprint, with an empty deps/."""
+    make_unit(target / profile, pkg, hash16, last_use, [])
+
+
+def unreadable(test, path):
+    """chmod 000 `path` for the rest of the test (restored by addCleanup), or
+    skip the test when that does not stop a read (running as root)."""
+    path.chmod(0)
+    test.addCleanup(path.chmod, 0o755)
+    if os.access(path, os.R_OK | os.X_OK):
+        test.skipTest(f"chmod 000 does not deny reads of {path} here (root?)")
+
+
+class ConsultEvidence(PruneHarness):
+    """--evidence-target TARGET_DIR...: another target's consults of the same
+    hash, read from <TARGET_DIR>/<basename PROFILE_DIR>/.fingerprint, extend a
+    unit's last_use. Evidence never moves the anchor, never makes a deps file a
+    candidate, and an unreadable target loses only its own evidence."""
+
+    def evidence_args(self, *targets):
+        return [arg for target in targets for arg in ("--evidence-target", target)]
+
+    def run_evidence(self, *targets, profiles=None, extra=()):
+        return self.run_prune("--window-days", 3, *extra, *self.evidence_args(*targets),
+                              *(profiles or [self.debug]))
+
+    def test_a_unit_an_evidence_target_consulted_inside_the_window_is_kept(self):
+        anchor = make_anchor(self.debug)
+        kept = make_unit(self.debug, "evid", "a100000000009520", ANCHOR - 5 * DAY,
+                         ["libevid-a100000000009520.rlib"])
+        control = make_unit(self.debug, "ctl", "a200000000009520", ANCHOR - 5 * DAY,
+                            ["libctl-a200000000009520.rlib"])
+        lane = lane_target(self.tmp, "lane-a")
+        make_evidence(lane, "debug", "evid", "a100000000009520", ANCHOR - 1 * DAY)
+
+        result = self.run_evidence(lane)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(kept + anchor)
+        self.assertAbsent(control)
+
+    def test_evidence_is_read_from_the_same_named_profile(self):
+        hash16 = "b100000000009520"
+        for consulted, other in (("release", "debug"), ("debug", "release")):
+            with self.subTest(consulted=consulted):
+                shutil.rmtree(self.target, ignore_errors=True)
+                shutil.rmtree(self.tmp / "lane-a", ignore_errors=True)
+                units = {}
+                for name in ("debug", "release"):
+                    profile = self.target / name
+                    make_anchor(profile)
+                    units[name] = make_unit(profile, "both", hash16, ANCHOR - 5 * DAY,
+                                            [f"libboth-{hash16}.rlib"])
+                lane = lane_target(self.tmp, "lane-a")
+                make_evidence(lane, consulted, "both", hash16, ANCHOR - 1 * DAY)
+
+                result = self.run_evidence(lane, profiles=[self.debug, self.release])
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertPresent(units[consulted])
+                self.assertAbsent(units[other])
+
+    def test_evidence_never_moves_the_anchor(self):
+        anchor = make_anchor(self.debug)
+        live = make_unit(self.debug, "live", "c100000000009520", ANCHOR - 2 * DAY,
+                         ["liblive-c100000000009520.rlib"])
+        other = make_unit(self.debug, "other", "c200000000009520", ANCHOR - 1 * DAY,
+                          ["libother-c200000000009520.rlib"])
+        lane = lane_target(self.tmp, "lane-a")
+        make_evidence(lane, "debug", "other", "c200000000009520", ANCHOR + 20 * DAY)
+        make_evidence(lane, "debug", "stranger", "c300000000009520", ANCHOR + 20 * DAY)
+
+        result = self.run_evidence(lane)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(live + other + anchor)
+
+    def test_an_older_evidence_consult_never_shortens_last_use(self):
+        anchor = make_anchor(self.debug)
+        live = make_unit(self.debug, "live", "d100000000009520", ANCHOR - 1 * DAY,
+                         ["liblive-d100000000009520.rlib"])
+        lane = lane_target(self.tmp, "lane-a")
+        make_evidence(lane, "debug", "live", "d100000000009520", ANCHOR - 30 * DAY)
+
+        result = self.run_evidence(lane)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(live + anchor)
+
+    def test_evidence_never_makes_a_file_a_candidate(self):
+        anchor = make_anchor(self.debug)
+        orphan = self.debug / "deps" / "liborphan-e100000000009520.rlib"
+        orphan.write_text("no fingerprint dir for this hash in the pruned profile\n")
+        os.utime(orphan, (ANCHOR - 30 * DAY, ANCHOR - 30 * DAY))
+        lane = lane_target(self.tmp, "lane-a")
+        make_evidence(lane, "debug", "orphan", "e100000000009520", ANCHOR - 30 * DAY)
+
+        result = self.run_evidence(lane)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent([orphan] + anchor)
+
+    def test_an_absent_or_unreadable_evidence_target_loses_only_its_own_evidence(self):
+        anchor = make_anchor(self.debug)
+        control = make_unit(self.debug, "ctl", "f100000000009520", ANCHOR - 5 * DAY,
+                            ["libctl-f100000000009520.rlib"])
+        kept = make_unit(self.debug, "kept", "f200000000009520", ANCHOR - 5 * DAY,
+                         ["libkept-f200000000009520.rlib"])
+        absent = lane_target(self.tmp, "lane-gone")
+        locked = lane_target(self.tmp, "lane-locked")
+        make_evidence(locked, "debug", "ctl", "f100000000009520", ANCHOR - 1 * DAY)
+        readable = lane_target(self.tmp, "lane-ok")
+        make_evidence(readable, "debug", "kept", "f200000000009520", ANCHOR - 1 * DAY)
+        unreadable(self, locked / "debug" / ".fingerprint")
+
+        result = self.run_evidence(absent, locked, readable)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertAbsent(control)
+        self.assertPresent(kept + anchor)
+
+    def test_reading_evidence_never_moves_its_atimes(self):
+        probe = self.tmp / "atime-probe"
+        probe.write_text("does a read move atime on this mount?\n")
+        os.utime(probe, (ANCHOR, ANCHOR))
+        probe_atime = probe.stat().st_atime_ns
+        probe.read_text()
+        if probe.stat().st_atime_ns == probe_atime:
+            self.skipTest("a read does not move atime on this mount (noatime?)")
+
+        anchor = make_anchor(self.debug)
+        live = make_unit(self.debug, "live", "a300000000009520", ANCHOR - 5 * DAY,
+                         ["liblive-a300000000009520.rlib"])
+        lane = lane_target(self.tmp, "lane-a")
+        names = fingerprint_names("live")
+        make_unit_files(lane / "debug", "live", "a300000000009520", {
+            names["hash"]: (ANCHOR - 1 * DAY, ANCHOR - 3 * DAY),
+            names["json"]: (ANCHOR - 2 * DAY, ANCHOR - 3 * DAY),
+            names["dep"]: (ANCHOR - 2 * DAY, ANCHOR - 3 * DAY),
+            names["invoked"]: (ANCHOR - 3 * DAY, ANCHOR - 3 * DAY),
+        }, [], ANCHOR - 3 * DAY)
+        evidence_files = sorted(p for p in (lane / "debug" / ".fingerprint").rglob("*")
+                                if p.is_file())
+        before = {p: (p.stat().st_atime_ns, p.stat().st_mtime_ns) for p in evidence_files}
+
+        result = self.run_evidence(lane)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(live + anchor)
+        after = {p: (p.stat().st_atime_ns, p.stat().st_mtime_ns) for p in evidence_files}
+        self.assertEqual(after, before, "reading the evidence moved its times")
+
+    def evidence_lines(self, stderr):
+        return re.findall(r"^.*\bevidence deps=\S+ .*$", stderr, re.M)
+
+    def test_the_evidence_line_reports_targets_and_failures(self):
+        for name in ("debug", "release"):
+            make_anchor(self.target / name)
+        lane = lane_target(self.tmp, "lane-a")
+        make_evidence(lane, "debug", "anchor", "00000000000000a1", ANCHOR)
+        make_evidence(lane, "release", "anchor", "00000000000000a1", ANCHOR)
+        absent = lane_target(self.tmp, "lane-gone")
+        locked = lane_target(self.tmp, "lane-locked")
+        make_evidence(locked, "debug", "anchor", "00000000000000a1", ANCHOR)
+        unreadable(self, locked / "debug" / ".fingerprint")
+
+        result = self.run_evidence(lane, absent, locked, profiles=[self.debug, self.release])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for profile, records, failed in ((self.debug, 2, 1), (self.release, 1, 0)):
+            deps = re.escape(str(profile / "deps"))
+            self.assertRegex(result.stderr, re.compile(
+                rf"evidence deps={deps} targets=3 with_records={records} failed={failed}$",
+                re.M))
+        self.assertEqual(len(self.evidence_lines(result.stderr)), 2, result.stderr)
+
+    def test_no_evidence_line_without_an_evidence_target(self):
+        make_core(self.debug)
+
+        result = self.run_evidence()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.evidence_lines(result.stderr), [])
+
+
 # An rm that fails, deleting nothing, on any call carrying an argument equal to
 # $REIFY_TEST_RM_FAIL_ON, and is the real rm otherwise.
 STUB_FAILING_RM = """#!/usr/bin/env bash
@@ -528,6 +720,19 @@ class DeadUnitRecords(PruneHarness):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertPresent(shapes["stray_shards"])
+
+    def test_an_evidence_kept_unit_keeps_its_record(self):
+        shapes = make_record_shapes(self.debug)
+        lane = lane_target(self.tmp, "lane-a")
+        make_evidence(lane, "debug", "gone", DEAD_HASH, ANCHOR - 1 * DAY)
+
+        result = self.run_prune("--window-days", 3, "--prune-dead-unit-records",
+                                "--evidence-target", lane, self.debug)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(shapes["gone_deps"] + shapes["gone_shards"]
+                           + shapes["gone_record_file"])
+        self.assertAbsent(shapes["guarded_deps"])
 
     def test_records_are_pruned_in_every_profile_given(self):
         debug = make_record_shapes(self.debug)
@@ -682,6 +887,10 @@ class Usage(PruneHarness):
             ("--window-days without a value", ["--window-days"]),
             ("no PROFILE_DIR", ["--window-days", 3]),
             ("unknown flag", ["--window-days", 3, "--bogus", self.debug]),
+            ("--evidence-target without a value", ["--window-days", 3, self.debug,
+                                                   "--evidence-target"]),
+            ("empty --evidence-target", ["--window-days", 3, "--evidence-target", "",
+                                         self.debug]),
         )
         make_core(self.debug)
         before = self.tree()
@@ -946,6 +1155,15 @@ class FreeSpaceEviction(PruneHarness):
         self.assertRegex(result.stderr, re.compile(
             r"prune deps=\S+ files=5 victim_bytes=\d+ records=3 dwo=1 "
             rf"free_floor_gib={FLOOR_GIB} protect_hours={PROTECT_HOURS}$", re.M))
+
+    def test_an_evidence_consult_inside_the_protect_window_protects_the_unit(self):
+        lane = lane_target(self.tmp, "lane-a")
+        make_evidence(lane, "debug", "aged50", aged_hash(50), ANCHOR - 10 * HOUR)
+
+        result = self.run_floor("--evidence-target", lane, self.debug, df=[GIB])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEvicted({40, 30})
 
     def test_without_the_flag_an_evicted_unit_keeps_its_record(self):
         result = self.run_floor(self.debug, df=[GIB])
