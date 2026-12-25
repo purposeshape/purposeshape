@@ -101,6 +101,37 @@ cargo runner). #12857 did that with `/tmp/t12857/deps-802`.
 1. Hold the merge queue and pause dispatch. Once a host is cut over, every
    lane whose branch still pins the old OCCT reds the preflight's SONAME and
    closure arms. That lasts until the branch rebases onto the landed move.
+
+   Neither hold stops the offline lane. It builds main against
+   `/opt/reify-deps` from its own `_offline-deep` worktree, starts a pass at
+   every advance of main (a direct commit included) and re-observes a held red
+   after `git.offline_lane_recheck_secs`. To stop its numeric leg, set
+   `git.offline_lane_legacy_numeric_enabled` to `false`. The key is absent from
+   `dark-factory-orchestrator.yaml` and defaults to `true`, so add the line
+   `offline_lane_legacy_numeric_enabled: false` under the `git:` mapping, beside
+   `offline_lane_infra_enabled`, then run `mcp__escalation__reload_config`.
+   The key is green tier: read the returned `applied`, not just `reloaded`.
+   Commit the edit before the reload, as CLAUDE.md "Deploying the
+   orchestrator" says, and reload promptly after committing. That commit is
+   itself an advance of main, and the numeric leg is still enabled until the
+   reload applies, so the lane may start a pass at the new head. Read the
+   records only after the reload returns, so the wait below covers that pass
+   too. The reload stops no pass that is already running, so
+   before moving the tree wait until the newest
+   `data/orchestrator/offline-lane/legacy_numeric/<pass>/record.json` under
+   project_root carries a non-null `effect`. Every pass writes that field
+   when it ends, green or red; `outcome` stays null on a green pass, so do
+   not wait on it. A pass cut off by an orchestrator stop writes neither
+   field. If `effect` stays null, check that nothing still runs from reify's
+   `_offline-deep` worktree, for example `pgrep -af '[_]offline-deep/scripts/'`
+   lists nothing, before moving the tree.
+
+   Evidence: in the #12857 window one pass built while the prefix was being
+   re-created (`openvdb` not found, then `-l:libTKernel.so.7.9.3` unresolved
+   at link). The next pass ran a 7.9-pinned head against the 8.0.2 tree and
+   the preflight refused it. The lane filed both as one red naming no test
+   (#12902). The infra leg (`legacy_infra`) stayed green through the same
+   window and needs no pause.
 2. Per host, from a checkout of the task branch:
 
    ```sh
@@ -135,7 +166,10 @@ cargo runner). #12857 did that with `/tmp/t12857/deps-802`.
    lane (build.rs reruns on the `Standard_Version.hxx` change). That lasts
    until `refresh-warm-base.sh` advances the base from the `_merge-verify`
    lane.
-6. Unpause dispatch and release the queue.
+6. Unpause dispatch and release the queue. Set
+   `git.offline_lane_legacy_numeric_enabled` back to `true`, or delete the line
+   step 1 added (the key then returns to its default, `true`), and run
+   `mcp__escalation__reload_config` again, reading `applied`.
 7. Rollback: swap the two directories back
    (`sudo mv /opt/reify-deps /opt/reify-deps.occt-<new>` and
    `sudo mv /opt/reify-deps.occt-<old> /opt/reify-deps`), then revert the
