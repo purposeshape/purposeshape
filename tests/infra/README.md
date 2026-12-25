@@ -69,7 +69,10 @@ with the reason, and reds the plan before any compile. If one reaches
 `run_all.sh` anyway, the runner records it as a named `FAIL` without running
 it, and runs the rest. The grammar, the discovery predicate and the bucket
 accessors live in `run-all-classification-lib.sh`; nothing stores the bucket
-anywhere else, so the same-diff manifest-row rule (D8) is retired.
+anywhere else, so the same-diff manifest-row rule (D8) is retired. The same
+gate also reds a `run-all-spawn-weights.manifest` row that names no pool
+member, so moving a weighted member out of `pool` fails at branch scope and
+not only in the merge gate's full run.
 
 **Fixture members.** A suite that runs `run_all.sh` on a fixture dir stamps
 each fixture member through the lib, never by spelling the line: bash uses

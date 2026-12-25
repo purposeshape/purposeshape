@@ -486,6 +486,11 @@ scripts/provision-warm-lane-fs.sh    tests/infra/test_warm_lane_sizing_lifecycle
 # bucket with (docs/prds/run-all-host-infra-partition.md). Note: this is itself
 # a load-bearing verify-pipeline row set (see CLAUDE.md) — editing the lib
 # routes the task through the full --scope all gate.
+# A reclassification edits the member's own pragma, which no exact-path row
+# here can key on, so the retired manifest's row selecting
+# test_run_all_spawn_order.sh (task 11180) has no successor. Its rule, that
+# every spawn-weights row names a pool member, is checked at branch scope by
+# scripts/check-infra-classification-manifest.sh instead.
 tests/infra/run-all-classification-lib.sh      tests/infra/test_run_all_classification.sh
 # Task 9441: run_all.sh's per-member budget lib; every run_all*-driving suite
 # spawns its members through it.
@@ -537,9 +542,11 @@ tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classifi
 # the scripts/reify_verify/build.py row runs the (e) plan-shape assertion as a
 # per-task pole whenever the planner's gate emission (STATIC_GATES and its
 # placement before the expensive poles) is edited. The scripts/verify.sh row
-# covers the shim the assertion plans through.
+# covers the shim the assertion plans through. The spawn-order lib row guards
+# the weights-row parse the gate's pool-member check reads.
 scripts/check-infra-classification-manifest.sh    tests/infra/test_infra_classification_manifest_gate.sh
 tests/infra/run-all-classification-lib.sh         tests/infra/test_infra_classification_manifest_gate.sh
+tests/infra/run-all-spawn-order-lib.sh            tests/infra/test_infra_classification_manifest_gate.sh
 scripts/reify_verify/build.py                     tests/infra/test_infra_classification_manifest_gate.sh
 scripts/verify.sh                                 tests/infra/test_infra_classification_manifest_gate.sh
 

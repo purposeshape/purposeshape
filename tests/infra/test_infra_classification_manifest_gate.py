@@ -147,6 +147,28 @@ class PragmaValidator(unittest.TestCase):
         proc = self.gate(self.infra, "extra")
         self.assertEqual(proc.returncode, 64, proc.stdout + proc.stderr)
 
+    # (8) Task 11180's rule that every spawn-weights row names a pool member.
+    # A reclassification edits the member's own pragma, which the infra-test
+    # map cannot route to test_run_all_spawn_order.sh, so the validator is
+    # that rule's branch-scope arm.
+    def test_every_spawn_weights_row_must_name_a_pool_member(self):
+        self.clean_fixture()
+        weights = self.infra / "run-all-spawn-weights.manifest"
+        weights.write_text("# expected seconds\ntest_p1.sh 30\n\ntest_p2.sh 10\n")
+        proc = self.gate(self.infra)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for label, name in (("an intra-run-serial member", "test_s1.sh"),
+                            ("a host-exclusive member", "test_h1.sh"),
+                            ("no member", "test_gone.sh")):
+            with self.subTest(row_names=label):
+                weights.write_text(f"test_p1.sh 30\n{name} 20\n")
+                proc = self.gate(self.infra)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                named = [ln for ln in proc.stderr.splitlines()
+                         if "run-all-spawn-weights.manifest" in ln and name in ln]
+                self.assertNotEqual(named, [], proc.stderr)
+                self.assertNotIn("test_p1.sh", proc.stderr)
+
     # (7)
     def test_with_no_argument_the_real_tree_passes(self):
         proc = self.gate()
