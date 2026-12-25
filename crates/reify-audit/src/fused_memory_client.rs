@@ -6,7 +6,7 @@
 //! adapter. Its production callers are `scripts/reify-audit-predone-wrapper.sh`
 //! (pre-done: one `get_task`) and the `/audit` skill (sweep: one `get_tasks`).
 //! `--tasks-file <path>` reads already-`TaskMetadata`-shaped test fixtures
-//! only; see `bin/reify-audit.rs`.
+//! only; see `cli.rs`.
 //!
 //! ## Wire protocol
 //!
