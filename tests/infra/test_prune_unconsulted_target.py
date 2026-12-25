@@ -77,19 +77,8 @@ def make_unit(profile, pkg, hash16, last_use, deps_names, size=None):
     """One cargo unit: <profile>/.fingerprint/<pkg>-<hash16>/lib-<pkg> last
     read and written at `last_use`, plus each named file under <profile>/deps,
     each exactly `size` bytes when given. Returns the deps paths."""
-    deps = profile / "deps"
-    deps.mkdir(parents=True, exist_ok=True)
-    paths = []
-    for name in deps_names:
-        path = deps / name
-        path.write_text(f"deps {name}\n" if size is None else "x" * size)
-        os.utime(path, (last_use, last_use))
-        paths.append(path)
-    fingerprint = profile / ".fingerprint" / f"{pkg}-{hash16}" / f"lib-{pkg}"
-    fingerprint.parent.mkdir(parents=True, exist_ok=True)
-    fingerprint.write_text(f"fingerprint {pkg}-{hash16}\n")
-    os.utime(fingerprint, (last_use, last_use))
-    return paths
+    return make_unit_files(profile, pkg, hash16, {f"lib-{pkg}": (last_use, last_use)},
+                           deps_names, last_use, size=size)
 
 
 def fingerprint_names(pkg):
@@ -100,17 +89,18 @@ def fingerprint_names(pkg):
             "invoked": "invoked.timestamp"}
 
 
-def make_unit_files(profile, pkg, hash16, files, deps_names, deps_time):
+def make_unit_files(profile, pkg, hash16, files, deps_names, deps_time, size=None):
     """One cargo unit whose .fingerprint/<pkg>-<hash16>/ holds each file of
     `files`, a map of file name -> (atime, mtime), plus each named file under
-    <profile>/deps at `deps_time`. Every fingerprint time is applied LAST
-    (FIXTURE TIMES). Returns the deps paths."""
+    <profile>/deps at `deps_time`, each exactly `size` bytes when given. Every
+    fingerprint time is applied LAST (FIXTURE TIMES), so this is the one
+    builder that encodes that ordering. Returns the deps paths."""
     deps = profile / "deps"
     deps.mkdir(parents=True, exist_ok=True)
     paths = []
     for name in deps_names:
         path = deps / name
-        path.write_text(f"deps {name}\n")
+        path.write_text(f"deps {name}\n" if size is None else "x" * size)
         os.utime(path, (deps_time, deps_time))
         paths.append(path)
     unit_dir = profile / ".fingerprint" / f"{pkg}-{hash16}"
@@ -472,8 +462,8 @@ class ConsultEvidence(PruneHarness):
     def evidence_args(self, *targets):
         return [arg for target in targets for arg in ("--evidence-target", target)]
 
-    def run_evidence(self, *targets, profiles=None, extra=()):
-        return self.run_prune("--window-days", 3, *extra, *self.evidence_args(*targets),
+    def run_evidence(self, *targets, profiles=None):
+        return self.run_prune("--window-days", 3, *self.evidence_args(*targets),
                               *(profiles or [self.debug]))
 
     def test_a_unit_an_evidence_target_consulted_inside_the_window_is_kept(self):
@@ -526,6 +516,42 @@ class ConsultEvidence(PruneHarness):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertPresent(live + other + anchor)
+
+    def make_witness_evidence(self, hash16, recent_keys):
+        """A primary unit `wit` last used at ANCHOR-5d, and lane-a's record of
+        the same hash whose hash, JSON and dep-info files are all written at
+        ANCHOR-5d and read then too, except that each fingerprint_names key in
+        `recent_keys` was read at ANCHOR-1d. Returns the primary deps paths."""
+        old, recent = ANCHOR - 5 * DAY, ANCHOR - 1 * DAY
+        unit = make_unit(self.debug, "wit", hash16, old, [f"libwit-{hash16}.rlib"])
+        names = fingerprint_names("wit")
+        make_unit_files(lane_target(self.tmp, "lane-a") / "debug", "wit", hash16, {
+            names[key]: (recent if key in recent_keys else old, old)
+            for key in ("hash", "json", "dep")
+        }, [], old)
+        return unit
+
+    def test_a_recent_read_of_only_the_evidence_json_and_dep_info_is_no_consult(self):
+        # Every seeded lane inherits its gen's *.json atimes from refresh Step 3c
+        # and relocate-depinfo-paths.py reads every lane dep-*: were their atime
+        # evidence, every unit would be kept forever.
+        anchor = make_anchor(self.debug)
+        unit = self.make_witness_evidence("a400000000009520", ("json", "dep"))
+
+        result = self.run_evidence(lane_target(self.tmp, "lane-a"))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertAbsent(unit)
+        self.assertPresent(anchor)
+
+    def test_a_recent_read_of_only_the_evidence_hash_file_is_a_consult(self):
+        anchor = make_anchor(self.debug)
+        unit = self.make_witness_evidence("a500000000009520", ("hash",))
+
+        result = self.run_evidence(lane_target(self.tmp, "lane-a"))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(unit + anchor)
 
     def test_an_older_evidence_consult_never_shortens_last_use(self):
         anchor = make_anchor(self.debug)
