@@ -486,7 +486,7 @@ impl Engine {
     /// The feature-datum bundle of `handle` on the default kernel, with the
     /// swept-kind history the last realization recorded for it. `None` with no
     /// default kernel. Read right after a sub-build, while its shapes are live.
-    pub(crate) fn realized_feature_datum_bundle(
+    fn realized_feature_datum_bundle(
         &mut self,
         handle: GeometryHandleId,
     ) -> Option<crate::feature_datum::FeatureDatumBundle> {

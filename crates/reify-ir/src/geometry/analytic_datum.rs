@@ -69,9 +69,11 @@ pub enum AnalyticDatum {
         major_radius: f64,
         minor_radius: f64,
     },
-    /// A form with no family above, named and carrying no geometry. Build it
-    /// with [`AnalyticDatum::unparameterized`], which refuses a form that has a
-    /// family.
+    /// A form with no family above, named and carrying no geometry. Built by
+    /// `from_wire` and each kernel's FFI transcriber (reify-kernel-occt
+    /// `query.rs::analytic_surface_datum` / `analytic_curve_datum`), whose
+    /// exhaustive, wildcard-free kind matches never put a form with a family
+    /// here; `from_wire` refuses a record that does, as it lacks the family's fields.
     Unparameterized(DatumForm),
 }
 
@@ -89,11 +91,6 @@ impl AnalyticDatum {
             AnalyticDatum::Ellipse { .. } => DatumForm::Curve(EdgeCurveKind::Ellipse),
             AnalyticDatum::Unparameterized(form) => *form,
         }
-    }
-
-    /// `Unparameterized(form)`, or `None` when `form` has a family of its own.
-    pub fn unparameterized(form: DatumForm) -> Option<Self> {
-        (!has_family(form)).then_some(AnalyticDatum::Unparameterized(form))
     }
 
     /// Encode as the transitional wire record `GeometryKernel::query` returns,
@@ -244,25 +241,6 @@ impl AnalyticDatum {
                 | C::Other,
             ) => AnalyticDatum::Unparameterized(form),
         })
-    }
-}
-
-/// Whether `form` has a family of its own in [`AnalyticDatum`].
-fn has_family(form: DatumForm) -> bool {
-    use EdgeCurveKind as C;
-    use FaceSurfaceKind as S;
-    match form {
-        DatumForm::Surface(S::Plane | S::Cylinder | S::Cone | S::Sphere | S::Torus)
-        | DatumForm::Curve(C::Line | C::Circle | C::Ellipse) => true,
-        DatumForm::Surface(S::BezierSurface | S::BSplineSurface | S::OffsetSurface | S::Other)
-        | DatumForm::Curve(
-            C::Hyperbola
-            | C::Parabola
-            | C::BezierCurve
-            | C::BSplineCurve
-            | C::OffsetCurve
-            | C::Other,
-        ) => false,
     }
 }
 

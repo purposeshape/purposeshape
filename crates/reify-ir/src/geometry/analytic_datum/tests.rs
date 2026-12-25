@@ -177,31 +177,3 @@ fn from_wire_refuses_unparameterized_with_a_parameterized_form() {
     assert!(err.to_string().contains("origin"), "{err}");
     assert!(err.to_string().contains("Cylinder"), "{err}");
 }
-
-#[test]
-fn unparameterized_constructor_refuses_every_parameterized_form() {
-    let parameterized = [
-        DatumForm::Surface(FaceSurfaceKind::Plane),
-        DatumForm::Surface(FaceSurfaceKind::Cylinder),
-        DatumForm::Surface(FaceSurfaceKind::Cone),
-        DatumForm::Surface(FaceSurfaceKind::Sphere),
-        DatumForm::Surface(FaceSurfaceKind::Torus),
-        DatumForm::Curve(EdgeCurveKind::Line),
-        DatumForm::Curve(EdgeCurveKind::Circle),
-        DatumForm::Curve(EdgeCurveKind::Ellipse),
-    ];
-    for form in parameterized {
-        assert_eq!(AnalyticDatum::unparameterized(form), None, "{form}");
-    }
-    let surfaces = FaceSurfaceKind::ALL.into_iter().map(DatumForm::Surface);
-    let curves = EdgeCurveKind::ALL.into_iter().map(DatumForm::Curve);
-    for form in surfaces.chain(curves) {
-        if !parameterized.contains(&form) {
-            assert_eq!(
-                AnalyticDatum::unparameterized(form),
-                Some(AnalyticDatum::Unparameterized(form)),
-                "{form}"
-            );
-        }
-    }
-}
