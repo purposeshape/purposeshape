@@ -39,11 +39,15 @@ pub(crate) const NX_MAX: usize = 120;
 /// - every near-cubic static box converges far inside half the CG cap at any
 ///   candidate (2112 / 2294 / 2824 iterations at 40,656 / 60,984 / 99,099
 ///   DOFs);
-/// - at this ceiling a near-cubic static box takes ~21 s wall (~15 s CPU) and
-///   a three-point P2 modal plate ~9 s wall (~6 s CPU); 60k and 100k roughly
-///   double and quadruple the static time, past the ~10 s design budget;
-/// - it admits the ζ gate plate (17×27×2 P2, 28,875 DOFs) and the 7189 beam
-///   (120×12×6, 33,033 DOFs, 961 iterations, ~6.6 s wall) uncapped.
+/// - 40k is the SMALLEST measured candidate that admits both gated fixtures
+///   uncapped: the ζ gate plate (17×27×2 P2, 28,875 DOFs) and the 7189 beam
+///   (120×12×6, 33,033 DOFs, 961 iterations, ~6.6 s wall);
+/// - it already EXCEEDS the ~10 s design budget on Jacobi-CG: a near-cubic
+///   static box at this ceiling takes ~21 s wall (~15 s CPU, ≈1.5× the
+///   budget); a three-point P2 modal plate takes ~9 s wall (~6 s CPU);
+/// - 60k and 100k roughly double and quadruple that static time;
+/// - revisit the budget, and this ceiling, when β #8374's tiered direct
+///   solve lands.
 ///
 /// Above `PARALLEL_DOF_THRESHOLD` (10,000) a static solve is bit-stable across
 /// thread counts only under `deterministic: true` until ξ #8375 removes the
