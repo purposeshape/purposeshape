@@ -3,30 +3,34 @@
 Introduced by #7440, which guarded a dual load of two OCCT builds; rewritten
 by #8269 (B1), which removed it. The filename is kept because several readers
 point here. This note holds the measured state, the guards that hold it, the
-re-baseline from OCCT 7.8.1 to 7.9.3, and the history.
+re-baselines from OCCT 7.8.1 to 7.9.3 (#8269) and from 7.9.3 to 8.0.2
+(#12857), the host cut-over runbook, and the history.
 
 ## What is loaded
 
 - A reify binary (`reify`, `reify-gui`) maps exactly one OCCT: the deps tree's
-  conda `occt-7.9.3` (`/opt/reify-deps/lib/libTK*.so.7.9.3`, SONAME
-  `libTK*.so.7.9`). It NEEDs it directly, and libgmsh's own RUNPATH
-  (`$ORIGIN/.:$ORIGIN/../lib`) reaches the same files, so the loader maps each
-  toolkit once.
+  conda `occt-8.0.2` (`/opt/reify-deps/lib/libTK*.so.8.0.2`, SONAME
+  `libTK*.so.8.0`), since #12857. It NEEDs it directly, and libgmsh's own
+  RUNPATH (`$ORIGIN/.:$ORIGIN/../lib`) reaches the same files, so the loader
+  maps each toolkit once. libgmsh is conda's build against the same OCCT
+  (`gmsh 4.15.2 hc0d6055_13`, which depends on `occt >=8.0.2,<8.0.3`).
 - The `occt` row of `crates/reify-build-utils/native-deps.toml` leads with
   `/opt/reify-deps/{include/opencascade,lib}`; `reify-kernel-occt/build.rs`
-  links the exact SONAME file it finds there (`:libTK*.so.7.9.3`), so no other
+  links the exact SONAME file it finds there (`:libTK*.so.8.0.2`), so no other
   `-L` dir of the link can supply OCCT. The row's system and snap entries are
   fallbacks the preflight refuses unless they carry the accepted SONAME.
 - The version is pinned in four places, held equal by
   `tests/infra/test_occt_deps_preflight.sh` section 7: `environment.yml`
-  (`occt=7.9.3`), `environment.linux-64.lock` (the package
-  `scripts/setup-dev.sh` installs), `OCCT_ACCEPTED_SONAMES=(7.9)` in
+  (`occt=8.0.2`), `environment.linux-64.lock` (the package
+  `scripts/setup-dev.sh` installs), `OCCT_ACCEPTED_SONAMES=(8.0)` in
   `scripts/check-manifold-deps.sh`, and `PROCESS_OCCT` in
   `scripts/occt_closure.py`.
-- Measured 2026-12-21 on the task-8269 branch: bare
-  `env -u LD_LIBRARY_PATH ldd target/debug/reify` lists one libTKernel line,
-  `libTKernel.so.7.9 => /opt/reify-deps/lib/libTKernel.so.7.9`;
-  `reify_kernel_occt::OCCT_KERNEL_VERSION` is `7.9.3`.
+- Measured 2026-12-24 on the task-12857 branch, against the scratch 8.0.2
+  prefix: bare `env -u LD_LIBRARY_PATH ldd target/debug/reify` lists one
+  libTKernel line (`libTKernel.so.8.0`, from that prefix), and
+  `reify_kernel_occt::OCCT_KERNEL_VERSION` is `8.0.2`. #8269's measurement on
+  7.9.3 (2026-12-21) read `libTKernel.so.7.9 =>
+  /opt/reify-deps/lib/libTKernel.so.7.9` and `7.9.3`.
 - The deps prefix is a conda prefix that also ships system sonames
   (libstdc++, libgcc_s, the glib/cairo/dbus family). Each workspace bin's
   RUNPATH therefore reaches `/usr/lib/x86_64-linux-gnu` before it
@@ -77,6 +81,56 @@ history golden), the reify-eval topology/STEP suites, and both rpath_smoke
 files; record every moved pin in a table like the one below. The closure
 tests never restate the pin: they read it from the walker's `pinned`
 subcommand.
+
+### Cutting the hosts over
+
+`/opt/reify-deps` is one host-global prefix: every lane and the merge gate on
+a verify host build against it. A deps move therefore lands as one
+maintenance window per host (the workstation, then the laptop), run by a
+human. No agent writes `/opt/reify-deps`. Until the moving task lands, its own
+acceptance runs against a scratch prefix created from the new lock and
+reached through the native-deps overrides (`OCCT_*`, `GMSH_*` and
+`OPENVDB_*` `_INCLUDE_DIR`/`_LIB_DIR`, plus `REIFY_NATIVE_LD_DEPS_DIR` for the
+cargo runner). #12857 did that with `/tmp/t12857/deps-802`.
+
+1. Hold the merge queue and pause dispatch. Once a host is cut over, every
+   lane whose branch still pins the old OCCT reds the preflight's SONAME and
+   closure arms. That lasts until the branch rebases onto the landed move.
+2. Per host, from a checkout of the task branch:
+
+   ```sh
+   sudo mv /opt/reify-deps /opt/reify-deps.occt-<old>
+   sudo mkdir /opt/reify-deps && sudo chown "$USER:$USER" /opt/reify-deps
+   micromamba create -y -p /opt/reify-deps --file environment.linux-64.lock
+   cp -a /opt/reify-deps.occt-<old>/manifold /opt/reify-deps/
+   scripts/build-manifold-deps.sh
+   scripts/check-manifold-deps.sh
+   ```
+
+   manifold is OCCT-free and its VERSION stamp is unchanged, so the copy
+   makes `build-manifold-deps.sh` a no-op build that only re-creates
+   `tbb-pin`. `check-manifold-deps.sh` must exit 0, naming the new OCCT.
+3. Alternatively, `scripts/setup-dev.sh` re-creates the env when its
+   detection, which reads the gmsh, openvdb and occt versions from the lock,
+   misses. Measured by #12857 with micromamba 2.6.0: `micromamba create -y -p
+   <existing prefix> --file <lock>` removes the existing prefix whole, with
+   no prompt or warning, and `manifold/` and `tbb-pin/` go with it. A cold
+   manifold rebuild then follows in `build-manifold-deps.sh`. That was
+   measured on a scratch prefix whose parent directory was writable. Under
+   `/opt`, whose parent is root-owned, re-creating the removed prefix is
+   unmeasured. That is one reason step 2 moves the old tree aside and creates
+   into a fresh, empty, user-owned directory, the shape `setup-dev.sh` itself
+   creates on a new host.
+4. Resume the task: VERIFY, REVIEW, MERGE.
+5. After landing, the warm-lane base rebuilds the OCCT crates once in each
+   lane (build.rs reruns on the `Standard_Version.hxx` change). That lasts
+   until `refresh-warm-base.sh` advances the base from the `_merge-verify`
+   lane.
+6. Unpause dispatch and release the queue.
+7. Rollback: swap the two directories back
+   (`sudo mv /opt/reify-deps /opt/reify-deps.occt-<new>` and
+   `sudo mv /opt/reify-deps.occt-<old> /opt/reify-deps`), then revert the
+   move on main. Running processes keep the mappings they already have.
 
 ## Re-baseline, OCCT 7.8.1 -> 7.9.3 (#8269)
 
@@ -314,6 +368,14 @@ read inputs and were left as they are.
 
 ## printer.ri and the tbb pin
 
+- On 8.0.2 (#12857, scratch prefix): `test_printer_v01_check_clean.sh` passed
+  2 of 2 against the 8.0.2 debug binary. None of the 52 `libTK*.so.8.0.2`
+  NEEDs libtbb, and only libopenvdb's own `$ORIGIN/` RUNPATH reaches the deps
+  `libtbb.so.12` (12.20 in the 8.0.2 lock). The pin's reason below is
+  unchanged.
+
+Measured by #8269 on 7.9.3:
+
 - `tests/infra/test_printer_v01_check_clean.sh`, #7383's gate probe for
   `reify check prj/printer_v01/printer.ri`, run against the 7.9.3 debug
   binary (`REIFY_BIN=target/debug/reify`): 2 passed, 0 failed. #7383's fix in
@@ -345,4 +407,3 @@ flipped the binary rule to exactly one OCCT, and renamed the pin
 - A gmsh worker binary that links no OCCT of its own (the meshing-service
   direction) would make the rule one OCCT per process rather than per
   workspace binary.
-- B2: OCCT 8.0.x, a `PROCESS_OCCT` bump as above.
