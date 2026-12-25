@@ -889,10 +889,9 @@ pub(crate) fn compile_entity(
         .iter()
         .flat_map(|tp| tp.bounds.iter().map(|b| b.as_str()))
         .collect();
-    let contracts =
-        crate::trait_contracts::TraitContracts::build(trait_registry, rctx, |trait_name| {
-            bound_trait_names.contains(trait_name)
-        });
+    let contracts = crate::trait_contracts::TraitContracts::build(trait_registry, |trait_name| {
+        bound_trait_names.contains(trait_name)
+    });
     contracts.apply(
         &mut scope,
         structure

@@ -13,7 +13,6 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
-#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopTools_ListOfShape.hxx>
 
@@ -129,7 +128,7 @@ std::unique_ptr<LocalFeatureOpHistory> make_fillet_edges_with_history(
                         std::to_string(edge_count) + " edges)");
                 }
                 // edge_indices are 0-based; the IndexedMap is 1-based.
-                fillet.Add(radius, TopoDS::Edge(edge_map.FindKey(idx + 1)));
+                fillet.Add(radius, TopoDS::Edge(edge_map.FindKey(static_cast<int>(idx + 1))));
             }
             fillet.Build();
             if (!fillet.IsDone()) {
@@ -196,7 +195,7 @@ std::unique_ptr<LocalFeatureOpHistory> make_chamfer_edges_with_history(
                         std::to_string(edge_count) + " edges)");
                 }
                 // edge_indices are 0-based; the IndexedMap is 1-based.
-                chamfer.Add(distance, TopoDS::Edge(edge_map.FindKey(idx + 1)));
+                chamfer.Add(distance, TopoDS::Edge(edge_map.FindKey(static_cast<int>(idx + 1))));
             }
             chamfer.Build();
             if (!chamfer.IsDone()) {
@@ -252,7 +251,7 @@ std::unique_ptr<LocalFeatureOpHistory> make_chamfer_asymmetric_edges_with_histor
                         std::to_string(edge_count) + " edges)");
                 }
                 // edge_indices are 0-based; the IndexedMap is 1-based.
-                const TopoDS_Shape& edge = edge_map.FindKey(idx + 1);
+                const TopoDS_Shape& edge = edge_map.FindKey(static_cast<int>(idx + 1));
                 // Reference face F = first adjacent face from the edge→face
                 // incidence map. Deterministic for a given shape; the test
                 // asserts the setback pair as an unordered {d1, d2}, robust to

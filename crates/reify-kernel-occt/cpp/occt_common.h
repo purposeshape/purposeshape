@@ -13,7 +13,6 @@
 #include <string>
 
 #include <Standard_Failure.hxx>
-#include <Standard_Type.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shape.hxx>
@@ -57,12 +56,18 @@ struct FfiFaultError : std::runtime_error {
 }
 
 /// A Standard_Failure's message, or its type name when it carries none.
+///
+/// OCCT 8.0 made Standard_Failure a std::exception: `what()` carries the
+/// message ("" when none was set; GetMessageString() is deprecated in its
+/// favour), and the virtual `ExceptionType()`, which DEFINE_STANDARD_EXCEPTION
+/// overrides in every exception class, names the concrete class (e.g.
+/// "Standard_ConstructionError"). The type no longer has a DynamicType().
 inline std::string standard_failure_detail(const Standard_Failure& e) {
-    const char* message = e.GetMessageString();
+    const char* message = e.what();
     if (message != nullptr && *message != '\0') {
         return message;
     }
-    return std::string(e.DynamicType()->Name()) + " (no message)";
+    return std::string(e.ExceptionType()) + " (no message)";
 }
 
 /// Call `fn()` inside the standard OCCT exception guard, the one encoder of
@@ -75,9 +80,10 @@ inline std::string standard_failure_detail(const Standard_Failure& e) {
 ///   - std::exception     → Internal: "OCCT <name>: unexpected: <what()>"
 ///   - catch-all          → Internal: "OCCT <name>: unknown C++ exception"
 ///
-/// The FfiFaultError and ContractViolation arms must precede the
-/// std::exception arm — both derive from std::runtime_error, so the broader
-/// arm would otherwise shadow them.
+/// The FfiFaultError, Standard_Failure and ContractViolation arms must
+/// precede the std::exception arm — the first and last derive from
+/// std::runtime_error, and since OCCT 8.0 Standard_Failure derives from
+/// std::exception, so the broader arm would otherwise shadow them.
 ///
 /// Return type is deduced from `fn()` via `decltype`, so this helper works
 /// uniformly across all wrapper return types (double, Point3, BBox,

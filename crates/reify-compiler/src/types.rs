@@ -10,6 +10,7 @@ use reify_ir::{
 
 use crate::conformance::ObligationProvenance;
 use crate::port_path::PortPath;
+use crate::type_resolution::is_dimension_kinded;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
 
@@ -214,13 +215,62 @@ pub enum DefaultKind {
     /// Injected into the compiled conformer's assoc-fn table when the
     /// conforming structure does not override it. Added by task 3939 δ (PRD
     /// `docs/prds/v0_6/trait-associated-functions.md` §4.3 / §5.4).
-    Fn(reify_ast::FnDef),
+    Fn {
+        /// The default as written; its body compiles at each conformer.
+        fn_def: reify_ast::FnDef,
+        /// The default's signature, resolved once in the trait's compile, in
+        /// the trait's module, with the fn's and the trait's type parameters
+        /// (see [`default_fn_type_param_names`]) in scope. Conformers and
+        /// `obj.(Trait::f)(…)` dispatch read it rather than resolving the
+        /// written types again in their own module (PRD
+        /// cross-module-lexical-scoping C-E8).
+        sig: CompiledAssocFnSig,
+    },
     /// A default-providing associated type: `type Material = Steel` in a trait body.
     ///
     /// Injected into the resolved assoc-type table when the conforming structure
     /// does not override it with its own `type Material = …` binding. Added by
     /// task 3972 ιβ (trait-assoc-type iota-β).
     AssocType(Type),
+}
+
+/// The type-parameter names a trait default fn's stored signature
+/// ([`DefaultKind::Fn`]'s `sig`) is resolved with: the fn's own, then its
+/// trait's. Both the trait's compile, which resolves the signature (through
+/// [`default_fn_type_param_scope`]), and the dispatch site, whose candidate is
+/// generic exactly when this set is non-empty, read the scope from here.
+pub(crate) fn default_fn_type_param_names<'a>(
+    fn_def: &'a reify_ast::FnDef,
+    trait_type_params: impl IntoIterator<Item = &'a str>,
+) -> HashSet<String> {
+    fn_def
+        .type_params
+        .iter()
+        .map(|tp| tp.name.as_str())
+        .chain(trait_type_params)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The whole scope the trait's compile resolves a default fn's stored
+/// signature with: `(names, dims)`, where `names` is
+/// [`default_fn_type_param_names`] and `dims` is its dimension-kinded subset
+/// (the fn's and the trait's type params bounded by `Dimension`), the two sets
+/// `ResolutionCtx::with_type_params` takes.
+pub(crate) fn default_fn_type_param_scope(
+    fn_def: &reify_ast::FnDef,
+    trait_type_params: &[reify_ast::TypeParamDecl],
+) -> (HashSet<String>, HashSet<String>) {
+    let names =
+        default_fn_type_param_names(fn_def, trait_type_params.iter().map(|tp| tp.name.as_str()));
+    let dims = fn_def
+        .type_params
+        .iter()
+        .chain(trait_type_params)
+        .filter(|tp| is_dimension_kinded(tp))
+        .map(|tp| tp.name.clone())
+        .collect();
+    (names, dims)
 }
 
 /// The compiled source of a field.
@@ -2849,5 +2899,81 @@ mod monomorph_collision_tests {
             !monomorph_name_would_collide(&templates, &empty, "Bearing$ORingSeal"),
             "should not report collision for a name absent from the template list"
         );
+    }
+}
+
+#[cfg(test)]
+mod default_fn_type_param_scope_tests {
+    //! Unit tests for the scope a trait default fn's stored signature is
+    //! resolved with: `default_fn_type_param_names` and
+    //! `default_fn_type_param_scope` (PRD cross-module-lexical-scoping C-E8).
+    use std::collections::HashSet;
+
+    use super::{default_fn_type_param_names, default_fn_type_param_scope};
+
+    fn type_param(name: &str, bounds: &[&str]) -> reify_ast::TypeParamDecl {
+        reify_ast::TypeParamDecl {
+            name: name.to_string(),
+            bounds: bounds.iter().map(|b| b.to_string()).collect(),
+            default: None,
+            span: reify_core::SourceSpan::new(0, 0),
+        }
+    }
+
+    /// An assoc fn `f` with the given fn-level type params and no params (the
+    /// scope reads only its type params).
+    fn fn_def(type_params: Vec<reify_ast::TypeParamDecl>) -> reify_ast::FnDef {
+        reify_ast::FnDef {
+            name: "f".to_string(),
+            doc: None,
+            is_pub: false,
+            type_params,
+            params: vec![],
+            return_type: None,
+            body: None,
+            span: reify_core::SourceSpan::new(0, 0),
+            content_hash: reify_core::ContentHash::of_str("f"),
+            annotations: vec![],
+        }
+    }
+
+    fn set(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// The fn's own type params and the trait's form one set.
+    #[test]
+    fn names_are_the_fns_and_the_traits() {
+        let f = fn_def(vec![type_param("T", &[])]);
+        assert_eq!(default_fn_type_param_names(&f, ["U"]), set(&["T", "U"]));
+    }
+
+    /// A non-generic fn of a non-generic trait has no type params in scope, so
+    /// its dispatch candidate is not generic.
+    #[test]
+    fn a_non_generic_fn_of_a_non_generic_trait_has_no_names() {
+        let f = fn_def(vec![]);
+        assert!(default_fn_type_param_names(&f, []).is_empty());
+        let (names, dims) = default_fn_type_param_scope(&f, &[]);
+        assert!(names.is_empty(), "names: {names:?}");
+        assert!(dims.is_empty(), "dims: {dims:?}");
+    }
+
+    /// The scope's names are `default_fn_type_param_names`; its dims are the
+    /// `Dimension`-bounded ones, of the fn and of the trait alike.
+    #[test]
+    fn scope_dims_are_the_dimension_bounded_names_of_fn_and_trait() {
+        let f = fn_def(vec![type_param("T", &[]), type_param("Q", &["Dimension"])]);
+        let trait_params = [
+            type_param("U", &["Numeric"]),
+            type_param("R", &["Dimension"]),
+        ];
+        let (names, dims) = default_fn_type_param_scope(&f, &trait_params);
+        assert_eq!(names, set(&["T", "Q", "U", "R"]));
+        assert_eq!(
+            names,
+            default_fn_type_param_names(&f, trait_params.iter().map(|tp| tp.name.as_str())),
+        );
+        assert_eq!(dims, set(&["Q", "R"]));
     }
 }

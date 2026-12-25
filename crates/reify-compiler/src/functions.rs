@@ -17,7 +17,7 @@ use crate::type_resolution::{
     ResolutionCtx, is_dimension_kinded, lower_type_params, resolve_type_expr,
     resolve_type_with_aliases,
 };
-use crate::types::{CompiledField, CompiledFieldSource, TopologyTemplate};
+use crate::types::{CompiledAssocFnSig, CompiledField, CompiledFieldSource, TopologyTemplate};
 use crate::units::UnitRegistry;
 
 /// Push the appropriate unresolved-type diagnostic for a fn signature position.
@@ -677,6 +677,91 @@ fn desugar_self_members(
     }
 }
 
+/// Resolve the signature a conformer's own associated fn (an override of a
+/// trait's assoc fn) writes, against the conformer's `rctx`, for
+/// [`compile_assoc_function`]. A trait default's signature is not resolved
+/// here: the trait's compile stores it ([`crate::types::DefaultKind::Fn`]).
+///
+/// The fn's own type parameters are in scope (dimension-kinded for a
+/// `Dimension` bound), mirroring `compile_function`. The leading `is_self`
+/// receiver is recorded as `has_self` and is not resolved. A non-self param or
+/// a return type that does not resolve is reported (`unresolved type` /
+/// `unresolved return type`, or the generic-fn wording) and poisons to
+/// `Type::Error`; an unannotated return type is Real.
+pub(crate) fn resolve_written_assoc_fn_sig(
+    fn_def: &reify_ast::FnDef,
+    rctx: &ResolutionCtx,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> CompiledAssocFnSig {
+    // Mirror of compile_function: build the type-param name set for signature resolution.
+    // No-op for today's non-generic assoc fns (empty fn_def.type_params → empty set).
+    let type_param_names: HashSet<String> = fn_def
+        .type_params
+        .iter()
+        .map(|tp| tp.name.clone())
+        .collect();
+    // Dimension-kinded subset (mirrors compile_function; empty for today's assoc fns).
+    let dim_param_names: HashSet<String> = fn_def
+        .type_params
+        .iter()
+        .filter(|tp| is_dimension_kinded(tp))
+        .map(|tp| tp.name.clone())
+        .collect();
+    let sig_ctx = rctx.with_type_params(&type_param_names, &dim_param_names);
+
+    // The leading `is_self` receiver is not resolved; every other param
+    // resolves exactly as in `compile_function`.
+    let mut has_self = false;
+    let mut params: Vec<Type> = Vec::new();
+    for p in &fn_def.params {
+        if p.is_self {
+            has_self = true;
+            continue;
+        }
+        let ty = match resolve_type_expr(&p.type_expr, &sig_ctx, diagnostics) {
+            Some(t) => t,
+            None => {
+                push_signature_type_error(
+                    diagnostics,
+                    &type_param_names,
+                    &p.type_expr,
+                    p.type_expr.span,
+                    &fn_def.name,
+                    "unresolved type",
+                );
+                Type::Error
+            }
+        };
+        params.push(ty);
+    }
+
+    // Resolve return type (defaults to Real when unannotated).
+    let return_type = match &fn_def.return_type {
+        Some(te) => match resolve_type_expr(te, &sig_ctx, diagnostics) {
+            Some(t) => t,
+            None => {
+                push_signature_type_error(
+                    diagnostics,
+                    &type_param_names,
+                    te,
+                    te.span,
+                    &fn_def.name,
+                    "unresolved return type",
+                );
+                Type::Error
+            }
+        },
+        None => Type::dimensionless_scalar(),
+    };
+
+    CompiledAssocFnSig {
+        name: fn_def.name.clone(),
+        has_self,
+        params,
+        return_type,
+    }
+}
+
 /// The conformer an instance associated function is compiled for
 /// ([`compile_assoc_function`]): its name, the member names the bare-member
 /// sugar rewrites against, and the module whose compile builds the function,
@@ -710,11 +795,20 @@ pub(crate) struct AssocFnConformer<'a> {
 /// the structure override or the default body, both of which carry a body).
 /// Added by task 3939 δ; bare-member desugar added by task 3941 ζ.
 ///
+/// `sig` is the signature the function is compiled against, chosen by the
+/// caller: for an injected trait default it is the signature the trait's
+/// compile stored ([`crate::types::DefaultKind::Fn`], PRD
+/// cross-module-lexical-scoping C-E8); for a conformer's own fn (an override)
+/// it is [`resolve_written_assoc_fn_sig`]'s. No type is resolved here: each
+/// non-self param takes the next of `sig.params` in order, and the return type
+/// is `sig.return_type`.
+///
 /// The caller's `rctx` carries the enum fallback of `enum_defs`, so the fn's
 /// type-parameter defaults resolve under it, as the type_param_defaults phase
 /// resolves them.
 pub(crate) fn compile_assoc_function(
     fn_def: &reify_ast::FnDef,
+    sig: &CompiledAssocFnSig,
     conformer: AssocFnConformer<'_>,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
@@ -727,50 +821,41 @@ pub(crate) fn compile_assoc_function(
         module,
     } = conformer;
     let functions = calls.functions;
-    // Mirror of compile_function: build the type-param name set for signature resolution.
-    // No-op for today's non-generic assoc fns (empty fn_def.type_params → empty set).
-    let type_param_names: HashSet<String> = fn_def
-        .type_params
-        .iter()
-        .map(|tp| tp.name.clone())
-        .collect();
-    // Dimension-kinded subset (mirrors compile_function; empty for today's assoc fns).
-    let dim_param_names: HashSet<String> = fn_def
-        .type_params
-        .iter()
-        .filter(|tp| is_dimension_kinded(tp))
-        .map(|tp| tp.name.clone())
-        .collect();
-    let sig_ctx = rctx.with_type_params(&type_param_names, &dim_param_names);
     let receiver_type = Type::StructureRef(conformer_name.to_string());
     // A malformed default is reported once, by the type_param_defaults phase.
     let type_params = lower_type_params(&fn_def.type_params, rctx, &mut Vec::new());
 
-    // Resolve parameter types. The leading `is_self` receiver maps to the
-    // conformer StructureRef rather than resolving the sentinel `self` type;
-    // every other param resolves exactly as in `compile_function`.
-    let mut params: Vec<(String, Type)> = Vec::new();
-    for p in &fn_def.params {
-        if p.is_self {
-            params.push((p.name.clone(), receiver_type.clone()));
-            continue;
-        }
-        let ty = match resolve_type_expr(&p.type_expr, &sig_ctx, diagnostics) {
-            Some(t) => t,
-            None => {
-                push_signature_type_error(
-                    diagnostics,
-                    &type_param_names,
-                    &p.type_expr,
-                    p.type_expr.span,
-                    &fn_def.name,
-                    "unresolved type",
-                );
-                Type::Error
-            }
-        };
-        params.push((p.name.clone(), ty));
-    }
+    // The leading `is_self` receiver is the conformer StructureRef; every other
+    // param takes its type from `sig`, in declaration order. A `sig` that does
+    // not type each non-self param exactly once is a caller bug: it panics here,
+    // in every build, rather than quietly typing a param `Type::Error` (which
+    // would suppress the diagnostics downstream of it).
+    assert_eq!(
+        fn_def.params.iter().filter(|p| !p.is_self).count(),
+        sig.params.len(),
+        "compile_assoc_function: the signature given for '{}' must type each of its \
+         non-self params",
+        fn_def.name,
+    );
+    let mut sig_params = sig.params.iter();
+    let params: Vec<(String, Type)> = fn_def
+        .params
+        .iter()
+        .map(|p| {
+            let ty = if p.is_self {
+                receiver_type.clone()
+            } else {
+                sig_params.next().cloned().unwrap_or_else(|| {
+                    panic!(
+                        "compile_assoc_function: the signature given for '{}' has no type \
+                         for its non-self param '{}' (the count was checked above)",
+                        fn_def.name, p.name,
+                    )
+                })
+            };
+            (p.name.clone(), ty)
+        })
+        .collect();
 
     // Only the STRUCTURE half of the callable vocabulary here — see
     // `CompilationScope::declared_callable_names`. The absent fn half is a
@@ -800,24 +885,7 @@ pub(crate) fn compile_assoc_function(
         })
         .collect();
 
-    // Resolve return type (defaults to Real when unannotated).
-    let return_type = match &fn_def.return_type {
-        Some(te) => match resolve_type_expr(te, &sig_ctx, diagnostics) {
-            Some(t) => t,
-            None => {
-                push_signature_type_error(
-                    diagnostics,
-                    &type_param_names,
-                    te,
-                    te.span,
-                    &fn_def.name,
-                    "unresolved return type",
-                );
-                Type::Error
-            }
-        },
-        None => Type::dimensionless_scalar(),
-    };
+    let return_type = sig.return_type.clone();
 
     // Body scope with all params (including the `self` receiver) registered so a
     // body that names `self` resolves against the conformer type.
@@ -1894,8 +1962,9 @@ mod tests {
         }
     }
 
-    // step-3: compile_assoc_function — unresolved param-type NAME (site :393)
-    // and unresolved return-type NAME (site :433) must each resolve to Type::Error.
+    // step-3: resolve_written_assoc_fn_sig (a conformer's own assoc fn's
+    // signature) — an unresolved param-type NAME and an unresolved return-type
+    // NAME must each resolve to Type::Error.
     #[test]
     fn ds_l1_assoc_fn_unresolved_names_are_error() {
         let fn_def = reify_ast::FnDef {
@@ -1919,7 +1988,6 @@ mod tests {
                     span: ds_span(),
                 },
             ],
-            // A body is required: compile_assoc_function returns None for a bodyless fn.
             return_type: Some(ds_named("Bogus")),
             body: Some(reify_ast::FnBody {
                 let_bindings: vec![],
@@ -1936,34 +2004,24 @@ mod tests {
             annotations: vec![],
         };
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let compiled = compile_assoc_function(
-            &fn_def,
-            AssocFnConformer {
-                name: "Conformer",
-                members: &HashSet::new(),
-                module: &reify_core::ModulePath::single("test"),
-            },
-            &crate::type_resolution::EnumTable::default(),
-            CallTable::complete(&[]),
-            &ResolutionCtx::empty(),
-            &mut diags,
-        )
-        .expect("compile_assoc_function should return Some for a fn with a body");
+        let sig = resolve_written_assoc_fn_sig(&fn_def, &ResolutionCtx::empty(), &mut diags);
 
-        let (_, x_ty) = compiled
-            .params
-            .iter()
-            .find(|(n, _)| n == "x")
-            .expect("assoc fn should have a non-self param x");
+        assert!(sig.has_self, "the self receiver should set has_self = true");
+        let [x_ty] = sig.params.as_slice() else {
+            panic!(
+                "the sig should list only the non-self param x, got: {:?}",
+                sig.params
+            );
+        };
         assert!(
             x_ty.is_error(),
             "unresolved assoc-fn param type `Bogus` must be Type::Error, got: {:?}",
             x_ty
         );
         assert!(
-            compiled.return_type.is_error(),
+            sig.return_type.is_error(),
             "unresolved assoc-fn return type `Bogus` must be Type::Error, got: {:?}",
-            compiled.return_type
+            sig.return_type
         );
     }
 
