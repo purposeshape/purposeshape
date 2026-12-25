@@ -381,3 +381,11 @@ bash-row-predicate-moved | ^_row[0-9]_(stall_contended|measurement_inactive|meas
 # every_code_has_one_wire_name_and_attaches_at_every_severity in
 # crates/reify-core/src/diagnostics.rs, so no per-variant derive test returns.
 diagnostic-code-per-variant-derive-test | fn (diagnostic_code_[a-z0-9_]+|[a-z0-9_]*(pascal_?case|round_trips?_via_serde|with_code_round_trip|constructible|exists?_and_attach|attaches_to_an?_)[a-z0-9_]*)[(<] | crates/reify-core/src/diagnostics.rs | 0 | ε₁ #9138
+# diagnostic-code-origin-pointer: a DiagnosticCode variant's emitters are
+# `git grep DiagnosticCode::<Name>`, so no doc line in
+# crates/reify-core/src/diagnostics.rs carries an Origin pointer.
+diagnostic-code-origin-pointer | ^ *///.*Origin: | crates/reify-core/src/diagnostics.rs | 0 | ε₁ #9138
+# diagnostic-code-doc-mnemonic: the PRD-prose E_*/W_* mnemonics' one home is
+# DiagnosticCode::MNEMONICS (ruling A, 2026-12-17), so no doc line in
+# crates/reify-core/src/diagnostics.rs repeats one.
+diagnostic-code-doc-mnemonic | ^ *///(.*[^A-Za-z0-9_])?[EW]_[A-Z0-9] | crates/reify-core/src/diagnostics.rs | 0 | ε₁ #9138
