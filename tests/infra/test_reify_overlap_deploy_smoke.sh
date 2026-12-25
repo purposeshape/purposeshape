@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Deploy-readiness smoke for task 4751 (ξ — two-layer merge queue CAPSTONE).
 #
 # Asserts the user-observable deploy signal: register_for_reify() under the real

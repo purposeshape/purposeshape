@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Regression test: gui/dist/ build artifacts must not be tracked by git.
 # Asserts two invariants:
 #   1. `git ls-files gui/dist/` produces no output (no tracked artifacts).

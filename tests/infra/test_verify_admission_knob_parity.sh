@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 6393.
 #
 # Validates ADMISSION-KNOB PARITY: for the host-global admission knobs, the

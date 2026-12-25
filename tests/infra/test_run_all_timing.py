@@ -5,8 +5,8 @@ event records it writes through scripts/lib_event_log.sh: queued_ns,
 started_ns and ended_ns on each member_finish, one phase_finish per phase.
 
 EXECUTES the real tests/infra/run_all.sh on a tempdir fixture INFRA_DIR
-(private classification manifest, pool lock, Lane-X lock, flaky ledger and
-TMPDIR, PSI disabled) on the pool branch and on each serial branch
+(members stamped with their bucket pragma, private pool lock, Lane-X lock,
+flaky ledger and TMPDIR, PSI disabled) on the pool branch and on each serial branch
 (host-infra, member-subset, legacy serial). The fixture has two passing pool
 members, one pool member that fails once (the pool retries it in Phase 2.5),
 and one intra-run-serial member. The timed pool run sets both sinks: the
@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import verify_events  # noqa: E402  (imported after sys.path manipulation)
 from verify_events_lib import read_events  # noqa: E402
-from run_all_fixture import run_all_env, write_executable  # noqa: E402
+from run_all_fixture import run_all_env, write_member  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_ALL = REPO_ROOT / "tests" / "infra" / "run_all.sh"
@@ -66,25 +66,25 @@ class Fixture:
     def __init__(self, add_cleanup):
         self.root = Path(tempfile.mkdtemp(prefix="ra-fixture-"))
         add_cleanup(shutil.rmtree, self.root, True)
-        self.infra = self.root / "infra"
         self.state = self.root / "state"
         self.tmp = self.root / "tmp"
-        for directory in (self.infra, self.state, self.tmp):
+        for directory in (self.state, self.tmp):
             directory.mkdir()
-        for name in MEMBERS:
-            write_executable(self.infra / name, FLAKY_MEMBER if name == FLAKY else PASSING_MEMBER)
-        self.pool_manifest = self.manifest("pool", POOL_ROWS)
-        self.host_manifest = self.manifest("host", HOST_ROWS)
+        self.pool_infra = self.layout("pool", POOL_ROWS)
+        self.host_infra = self.layout("host", HOST_ROWS)
 
-    def manifest(self, label, rows):
-        path = self.root / f"classification-{label}.manifest"
-        path.write_text("".join(f"{name} {bucket}\n" for name, bucket in rows.items()))
-        return path
+    def layout(self, label, rows):
+        """An INFRA dir holding every member, each stamped with its `rows` bucket."""
+        infra = self.root / f"infra-{label}"
+        infra.mkdir()
+        for name, bucket in rows.items():
+            write_member(infra / name, bucket, FLAKY_MEMBER if name == FLAKY else PASSING_MEMBER)
+        return infra
 
-    def env(self, manifest, channel, step_file, knobs):
+    def env(self, channel, step_file, knobs):
         env = {
             k: v
-            for k, v in run_all_env(self.root, manifest).items()
+            for k, v in run_all_env(self.root).items()
             if not k.startswith("REIFY_LANE_X_FLOCK_")
         }
         env.update(
@@ -100,13 +100,13 @@ class Fixture:
         env.update(knobs)
         return env
 
-    def run(self, *flags, manifest, channel=None, step_file=None, **knobs):
+    def run(self, *flags, infra, channel=None, step_file=None, **knobs):
         (self.state / "flaky-count").unlink(missing_ok=True)
         for dump in self.state.glob("*.env"):
             dump.unlink()
         return subprocess.run(
-            ["bash", str(RUN_ALL), str(self.infra), *flags],
-            env=self.env(manifest, channel, step_file, knobs),
+            ["bash", str(RUN_ALL), str(infra), *flags],
+            env=self.env(channel, step_file, knobs),
             capture_output=True,
             text=True,
             timeout=600,
@@ -128,17 +128,17 @@ def within(window, *instants):
     return all(window["started_ns"] <= t <= window["ended_ns"] for t in instants)
 
 
-# (label, run_all flags, manifest attribute, knobs, members it runs)
+# (label, run_all flags, INFRA dir attribute, knobs, members it runs)
 SERIAL_BRANCHES = [
-    ("host-infra", ("--scope", "host-infra"), "host_manifest", {}, {POOL_A, SERIAL_A}),
+    ("host-infra", ("--scope", "host-infra"), "host_infra", {}, {POOL_A, SERIAL_A}),
     (
         "subset",
         (),
-        "pool_manifest",
+        "pool_infra",
         {"REIFY_RUN_ALL_MEMBER_SUBSET": f"{POOL_A} {SERIAL_A}"},
         {POOL_A, SERIAL_A},
     ),
-    ("serial", (), "pool_manifest", {"REIFY_RUN_ALL_POOL_DISABLE": "1"}, set(MEMBERS)),
+    ("serial", (), "pool_infra", {"REIFY_RUN_ALL_POOL_DISABLE": "1"}, set(MEMBERS)),
 ]
 
 
@@ -146,16 +146,16 @@ class RunAllTimingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         fx = cls.fixture = Fixture(cls.addClassCleanup)
-        cls.untimed = fx.run(manifest=fx.pool_manifest)
+        cls.untimed = fx.run(infra=fx.pool_infra)
         cls.untimed_tree = [p.name for p in fx.root.rglob("*")]
         cls.channel = fx.root / "channel.jsonl"
         cls.step_file = fx.root / "step-0.run-all.jsonl"
-        cls.timed = fx.run(manifest=fx.pool_manifest, channel=cls.channel, step_file=cls.step_file)
+        cls.timed = fx.run(infra=fx.pool_infra, channel=cls.channel, step_file=cls.step_file)
         cls.timed_env_dumps = fx.env_dumps()
         cls.serial_runs = {}
-        for label, flags, manifest, knobs, _ in SERIAL_BRANCHES:
+        for label, flags, infra, knobs, _ in SERIAL_BRANCHES:
             channel = fx.root / f"channel-{label}.jsonl"
-            result = fx.run(*flags, manifest=getattr(fx, manifest), channel=channel, **knobs)
+            result = fx.run(*flags, infra=getattr(fx, infra), channel=channel, **knobs)
             cls.serial_runs[label] = (result, read_events(channel))
 
     def events(self):
@@ -271,7 +271,7 @@ class RunAllTimingTests(unittest.TestCase):
         blocker = self.fixture.root / "not-a-dir"
         blocker.write_text("")
         run = self.fixture.run(
-            manifest=self.fixture.pool_manifest, step_file=blocker / "step-0.run-all.jsonl"
+            infra=self.fixture.pool_infra, step_file=blocker / "step-0.run-all.jsonl"
         )
         self.assertEqual(run.returncode, self.timed.returncode)
         self.assertEqual(run.stdout, self.timed.stdout)

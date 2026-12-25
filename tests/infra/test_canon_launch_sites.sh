@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_canon_launch_sites.sh (task #10230), like test_canon_run_host.sh, enters mount
+# namespaces with /usr/bin/bwrap; PRD §6 classifies such members intra-run-serial.
+#
 # Infrastructure test for task 10230 (hooks/project-checks, hooks/pre-merge-commit
 # and scripts/seed-warm-base-initial.sh run their command through the tree's
 # scripts/canon_run.py; canonical-build-path PRD C12, first bullet). One class

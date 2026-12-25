@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10232 (scripts/canon_cache.py: the per-policy
 # cache environment, the compile guard, the private sccache session,
 # supervision and the build_cache record; canonical-build-path PRD C4-C7).

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_plan_capture_lib.sh — unit tests for tests/infra/plan_capture_lib.sh
 #
 # Validates fork-free plan capture/match helpers introduced for task #4708:

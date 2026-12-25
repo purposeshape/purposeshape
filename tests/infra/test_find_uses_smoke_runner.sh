@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Shared-lifecycle contract for gui/test/visual/lib_e2e_smoke.sh (tasks 4456, 5596).
 #
 # Originally the infrastructure guard for gui/test/visual/run_find_uses_smoke.sh

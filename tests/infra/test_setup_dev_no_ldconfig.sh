@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests that scripts/setup-dev.sh has no UNCOMMENTED lines that write
 # /etc/ld.so.conf.d/reify-deps.conf or call `sudo ldconfig`.
 #

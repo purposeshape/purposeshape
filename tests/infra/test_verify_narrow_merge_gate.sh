@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11729: what `scripts/verify.sh --narrow-merge-gate`
 # plans. The switch is dark-factory's narrow merge gate's docs command for
 # reify, the one sanctioned exception to contract C2

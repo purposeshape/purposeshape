@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 3666.
 # Validates that dark-factory-orchestrator.yaml's lint_command includes a guarded invocation
 # of scripts/check_event_inventory.sh in warning mode (no --strict, no

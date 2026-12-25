@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8826 (reclaim of leaked test-slice drop-ins).
 # Verifies that:
 #   1. python3 is on PATH

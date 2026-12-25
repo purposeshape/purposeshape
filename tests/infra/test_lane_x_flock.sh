@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_lane_x_flock.sh — mechanism tests for scripts/lib_lane_x_flock.sh
 #
 # Tests the Lane-X host-exclusive coarse single-slot flock primitive (H8,

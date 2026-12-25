@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: a fixture workspace, a stub cargo and a stub MCP server under HOME in its own temp dir; no real build, no live queue.
+#
 # Infrastructure test for task 7192 (the idempotent installer of
 # ~/.cargo/bin/reify-audit and its deduplicated failure escalation).
 #

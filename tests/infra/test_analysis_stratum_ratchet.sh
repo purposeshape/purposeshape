@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Analysis-stratum ratchets (PRD docs/prds/v0_6/analysis-stratum.md §10
 # "Ratchet rows"). This wrapper is the member run_all.sh discovers
 # (classification_discovered_set globs test_*.sh only); the assertions live in

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_run_all_content_skip.sh — gate test for the merge-tier
 # content-addressed per-member SKIP engine (task 5273, merge-gate-riders PRD §4
 # rider γ). The engine lives in tests/infra/run_all_content_skip_lib.sh since
@@ -19,8 +20,8 @@
 # touches real repo state.
 #
 # All ENGINE facets (SKIP/RUN decision lines, backstop, fail-open storm-escape,
-# inert gating, state-ledger update) live in this one file — one `pool` row in
-# run-all-classification.manifest, shared fixture builders, mirroring how
+# inert gating, state-ledger update) live in this one file — one `# run-all-bucket: pool`
+# pragma, shared fixture builders, mirroring how
 # test_run_all.sh houses many sub-cases. What a computed closure contains, and
 # the closures manifest's lint, are a separate subject: they live in
 # tests/infra/test_run_all_skip_closures.sh over skip_closures_guard.py.
@@ -33,6 +34,9 @@ RUN_ALL="$SCRIPT_DIR/run_all.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+# classification_stamp_bucket: stamps each fixture member's bucket pragma.
+# shellcheck source=tests/infra/run-all-classification-lib.sh
+source "$SCRIPT_DIR/run-all-classification-lib.sh"
 
 _TMPDIRS=()
 cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
@@ -64,11 +68,14 @@ git_init_fixture() {
 }
 
 # mk_member DIR NAME [RC] — write an executable mock member that exits RC
-# (default 0).
+# (default 0), stamped host-exclusive: run_all.sh runs it in the serial phase
+# and never retries it. The runners below unset REIFY_RUN_ALL_EXCLUDE_HOST_INFRA
+# so an ambient verify_env value cannot drop it.
 mk_member() {
     local dir="$1" name="$2" rc="${3:-0}"
     printf '#!/usr/bin/env bash\nexit %s\n' "$rc" > "$dir/$name"
     chmod +x "$dir/$name"
+    classification_stamp_bucket host-exclusive "$dir/$name"
 }
 
 # run_skip STATE CLOSURES DIR [ROLE] — invoke run_all.sh on fixture DIR with
@@ -86,7 +93,7 @@ run_skip() {
     # expansion is NOT re-recognized as a shell assignment and would otherwise
     # become the command word.
     RUN_OUT="$(
-        env \
+        env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
             DF_VERIFY_ROLE="$role" \
             REIFY_RUN_ALL_CONTENT_SKIP=1 \
             REIFY_RUN_ALL_SKIP_STATE="$state" \
@@ -209,6 +216,7 @@ S2C_DIR="$(mktemp -d)"; _TMPDIRS+=("$S2C_DIR")
 git_init_fixture "$S2C_DIR"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$S2C_DIR/test_alpha.sh"
 chmod +x "$S2C_DIR/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$S2C_DIR/test_alpha.sh"
 printf 'stable\n' > "$S2C_DIR/alpha_dep.txt"
 git -C "$S2C_DIR" add -A
 git -C "$S2C_DIR" commit -q -m "base"
@@ -216,6 +224,7 @@ S2C_GREEN="$(git -C "$S2C_DIR" rev-parse HEAD)"
 # change ONLY the member's own file (declared closure alpha_dep.txt untouched);
 # the own file is an IMPLICIT closure member, so this must still force a run.
 printf '#!/usr/bin/env bash\n# revised body\nexit 0\n' > "$S2C_DIR/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$S2C_DIR/test_alpha.sh"
 git -C "$S2C_DIR" add -A
 git -C "$S2C_DIR" commit -q -m "touch own file"
 S2C_CLOSURES="$S2C_DIR/_meta_closures.manifest"
@@ -390,7 +399,7 @@ run_noflag() {
     local state="$1" closures="$2" dir="$3"
     RUN_RC=0
     RUN_OUT="$(
-        env -u REIFY_RUN_ALL_CONTENT_SKIP \
+        env -u REIFY_RUN_ALL_CONTENT_SKIP -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
             DF_VERIFY_ROLE=merge \
             REIFY_RUN_ALL_SKIP_STATE="$state" \
             RUN_ALL_SKIP_CLOSURES_MANIFEST="$closures" \
@@ -943,6 +952,7 @@ source "$SCRIPT_DIR/alpha_lib.sh"
 exit 0
 EOF
 chmod +x "$S11A_DIR/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$S11A_DIR/test_alpha.sh"
 printf 'ALPHA=1\n' > "$S11A_DIR/alpha_lib.sh"
 S11A_GREEN="$(s11_commit "$S11A_DIR" base)"
 printf 'ALPHA=2\n' > "$S11A_DIR/alpha_lib.sh"
@@ -1014,6 +1024,7 @@ for f in data/*.txt; do :; done
 exit 0
 EOF
 chmod +x "$S11D_DIR/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$S11D_DIR/test_alpha.sh"
 mkdir -p "$S11D_DIR/data"
 printf 'x\n' > "$S11D_DIR/data/x.txt"
 printf 'y\n' > "$S11D_DIR/data/y.txt"
@@ -1085,6 +1096,7 @@ source "$SCRIPT_DIR/alpha_lib.sh"
 exit 0
 EOF
 chmod +x "$S11F_DIR/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$S11F_DIR/test_alpha.sh"
 printf 'ALPHA=1\n' > "$S11F_DIR/alpha_lib.sh"
 S11F_GREEN="$(s11_commit "$S11F_DIR" base)"
 git -C "$S11F_DIR" rm -q alpha_lib.sh
@@ -1113,6 +1125,7 @@ bash "$SCRIPT_DIR/scripts/a.sh"
 exit 0
 EOF
 chmod +x "$S11G_DIR/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$S11G_DIR/test_alpha.sh"
 mkdir -p "$S11G_DIR/scripts"
 cat > "$S11G_DIR/scripts/a.sh" <<'EOF'
 #!/usr/bin/env bash

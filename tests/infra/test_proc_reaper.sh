@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for the host-wide orphaned test-binary reaper (Layer B):
 #   scripts/lib_proc_reaper.sh reap-orphans  — the host-wide orphan scan
 #   scripts/reap-orphaned-test-binaries.sh   — its end-to-end wrapper

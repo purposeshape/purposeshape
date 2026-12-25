@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Regression test: Python bytecode artifacts must not be tracked by git.
 # Asserts two invariants:
 #   1. `git ls-files *.pyc __pycache__/* */__pycache__/*` produces no output

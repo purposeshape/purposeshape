@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_seed_warm_lane.sh
 # Hermetic tests for scripts/seed-warm-lane.sh.
 #

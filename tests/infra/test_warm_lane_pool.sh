@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: host-exclusive
 # tests/infra/test_warm_lane_pool.sh
 # End-to-end integration gate for the warm-lane CoW pool mechanism.
 # Task: #4662
@@ -1744,23 +1745,23 @@ assert "PRIV2b: detect_private_substrate returns exactly 1 under the identical e
 # Block HX — host-exclusive classification confirm (ALWAYS-RUN)
 #
 # Read-only preservation guard (task #4928): confirms test_warm_lane_pool.sh
-# stays declared host-exclusive in the H1 manifest
-# (tests/infra/run-all-classification.manifest). H7 keeps the file
-# host-exclusive (PRD §3/H7) — this block does NOT edit the manifest, it only
-# confirms the existing declaration so a future refinement that silently
-# moves the file into the concurrent pool is caught here.
+# stays declared host-exclusive by its own `# run-all-bucket:` pragma, read
+# through run-all-classification-lib.sh. H7 keeps the file host-exclusive
+# (PRD §3/H7) — this block only confirms the existing declaration so a future
+# refinement that silently moves the file into the concurrent pool is caught
+# here.
 #
-# A RED here means the H1 manifest drifted; re-check the declaration before
-# editing this block.
+# A RED here means this file's pragma drifted; re-check the declaration
+# before editing this block.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block HX: host-exclusive classification confirm ---"
 
 # shellcheck source=tests/infra/run-all-classification-lib.sh
 source "$REPO_ROOT/tests/infra/run-all-classification-lib.sh"
-_HX_HOSTEXCL="$(classification_bucket host-exclusive 2>/dev/null || true)"
+_HX_HOSTEXCL="$(classification_bucket host-exclusive "$REPO_ROOT/tests/infra" 2>/dev/null || true)"
 
-assert "HX: test_warm_lane_pool.sh stays declared host-exclusive in the H1 manifest" \
+assert "HX: test_warm_lane_pool.sh stays declared host-exclusive by its pragma" \
     bash -c 'printf "%s\n" "$1" | grep -qx "test_warm_lane_pool.sh"' _ "$_HX_HOSTEXCL"
 
 # ─────────────────────────────────────────────────────────────────────────────

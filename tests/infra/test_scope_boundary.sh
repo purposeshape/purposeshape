@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4061 (PRD §7 T5 — B+H integration gate).
 #
 # Proves the verify-scope contract in two directions:

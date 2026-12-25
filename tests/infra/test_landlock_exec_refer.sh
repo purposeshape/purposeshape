@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task #5820 (vendored Landlock helper: FS_REFER),
 # following esc-5017-6.
 #

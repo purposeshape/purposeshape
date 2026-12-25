@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for scripts/check-merge-verify-cpu-program.py, the
 # before_done predicate of task 5254 (introduced by #9751).
 #

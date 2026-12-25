@@ -730,9 +730,10 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: pdrop
+      pattern: 'pdrop|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
       - tests/infra/run-all-classification.manifest
+      - tests/infra/test_*pdrop*.sh
       expect: present
   - name: registration-must-not-be-prose-ordered
     binding: DAG-direction (the overlay's worked failure, esc-4914-162). Task 4914 landed

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: host-exclusive
 # tests/infra/test_cpu_governed_exec_hostexcl.sh — host-exclusive real-scope-
 # placement tests for scripts/cpu-governed-exec.sh (cgroup-v2 cpu.weight
 # placement, task 4632).

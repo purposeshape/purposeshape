@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Meta-test of the two scripts behind the SYNC-comment check: the fn-existence
 # regex in tests/infra/sync_ref_helpers.sh (assert_sync_ref_exists), which must
 # be POSIX-portable (no \b word-boundary, no grep -P) and anchor the function

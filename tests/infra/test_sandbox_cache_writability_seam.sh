@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5332 (OS-sandbox rollout γ6a).
 #
 # Landlock cache-writability seam guard: dark-factory-orchestrator.yaml's

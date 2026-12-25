@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4450.
 # Validates the lean-debuginfo-profile contract (outcome-independent):
 #   (a) POSTURE — the effective dev/test debuginfo posture is lean-but-backtrace-

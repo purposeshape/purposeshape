@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10282 (helper .py scripts live in a private dir).
 #
 # This wrapper is the member run_all.sh actually discovers (it globs

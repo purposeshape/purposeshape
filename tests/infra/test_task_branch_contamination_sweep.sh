@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_task_branch_contamination_sweep.sh
 # Hermetic tests for scripts/task-branch-contamination-sweep.sh (task #7244).
 #

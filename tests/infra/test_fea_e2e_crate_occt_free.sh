@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4937 (Lever P of
 # docs/prds/reify-eval-fea-decomposition.md).
 #

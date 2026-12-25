@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the single-command GUI launcher scripts (task 2228).
 #
 # Validates the contents and behavior of:

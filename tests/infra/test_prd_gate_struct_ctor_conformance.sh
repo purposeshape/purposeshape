@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # CI gate for the struct-ctor-field-type-conformance §7 boundary-row probe-set
 # (task δ / #5306).
 #
@@ -44,8 +45,8 @@
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob, and runs
 # under the merge --scope all gate (no verify-pipeline-infra-tests.txt edit
-# needed). It DOES need a row in tests/infra/run-all-classification.manifest —
-# tests/infra/test_run_all_classification.sh reds on an unclassified script.
+# needed). It DOES need a `# run-all-bucket:` line —
+# scripts/check-infra-classification-manifest.sh reds on an unclassified member.
 
 set -euo pipefail
 

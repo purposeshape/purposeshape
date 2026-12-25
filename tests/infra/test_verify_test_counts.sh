@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task #11975 (verify writes dark-factory's
 # test-count attestation, DF_VERIFY_TEST_COUNTS, so the verify cache can
 # record tree greens).

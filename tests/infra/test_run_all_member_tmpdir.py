@@ -47,7 +47,7 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from proc_strays import kill_strays  # noqa: E402  (imported after sys.path manipulation)
-from run_all_fixture import run_all_env, write_executable  # noqa: E402  (imported after sys.path manipulation)
+from run_all_fixture import run_all_env, write_member  # noqa: E402  (imported after sys.path manipulation)
 
 REPO_ROOT = INFRA_DIR.parents[1]
 RUN_ALL = REPO_ROOT / "tests" / "infra" / "run_all.sh"
@@ -419,9 +419,7 @@ class RunAllWiring(unittest.TestCase):
         for d in (cls.infra, cls.state, cls.tmp):
             d.mkdir()
         for name, body in WIRING_MEMBERS.items():
-            write_executable(cls.infra / name, body.replace("@TOKEN@", cls.token))
-        manifest = cls.root / "classification.manifest"
-        manifest.write_text("".join(f"{name} pool\n" for name in WIRING_MEMBERS))
+            write_member(cls.infra / name, "pool", body.replace("@TOKEN@", cls.token))
 
         cls.stale = cls.tmp / f"{PREFIX}stale"
         cls.stale.mkdir()
@@ -436,7 +434,7 @@ class RunAllWiring(unittest.TestCase):
         fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
         env = run_all_env(
-            cls.root, manifest, TMPDIR=str(cls.tmp), FIXTURE_STATE=str(cls.state),
+            cls.root, TMPDIR=str(cls.tmp), FIXTURE_STATE=str(cls.state),
             REIFY_RUN_ALL_POOL_CONCURRENCY="1",
             REIFY_RUN_ALL_MEMBER_TIMEOUT=str(WIRING_BUDGET_S),
             REIFY_RUN_ALL_MEMBER_KILL_GRACE=str(WIRING_GRACE_S),

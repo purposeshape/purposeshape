@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for scripts/jobserver-balancer.py — the dual-FIFO custodian daemon
 # introduced in task 4515 (jobserver balancer α).
 #

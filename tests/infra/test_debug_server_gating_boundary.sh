@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: static reads of gui/src-tauri/src plus one --print-plan capture with cargo stubbed; no cargo, no build.
+#
 # reify-gui debug_server / debug_protocol gating boundary (PRD
 # docs/prds/debug-server-gating-boundary.md §5). This wrapper is the member
 # run_all.sh discovers; the assertions live in the sibling .py.

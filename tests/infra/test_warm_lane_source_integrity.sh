@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_source_integrity.sh
 # Hermetic tests for scripts/warm-lane-source-integrity.sh (task 7227).
 #
@@ -91,7 +92,7 @@
 #       produces a false exit-3 sentinel rather than harmless noise.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
-# `pool` in run-all-classification.manifest (hermetic: temp-dir git repos only,
+# `pool` by its `# run-all-bucket:` line (hermetic: temp-dir git repos only,
 # no cargo, no host state, no pool state).
 
 set -euo pipefail

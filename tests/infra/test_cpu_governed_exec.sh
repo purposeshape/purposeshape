@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_cpu_governed_exec.sh — integration tests for
 # scripts/cpu-governed-exec.sh (cgroup-v2 cpu.weight placement, task 4632).
 #

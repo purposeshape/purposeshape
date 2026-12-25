@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9095 (S18 α): the Python verify package's CLI,
 # knob registry and role/profile policy tables
 # (PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md D14).

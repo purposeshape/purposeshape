@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure drift test for task 4042.
 # Asserts that scripts/verify.sh's typecheck gate compiles integration tests
 # by passing `--tests` to `cargo check --workspace`.

@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# run-all-bucket: host-exclusive
+# test_seed_lane_lock_release_soak.sh (task #5705) is default-SKIPPING: its
+# always-run layer is a sub-second hermetic probe control, and the real repeat-N
+# soak arms only under REIFY_RUN_SEED_LANE_LOCK_SOAK=1. It is classified
+# host-exclusive anyway, conservative-first — when armed it runs
+# min(nproc,24) cpu_load_fixture.sh busy-spin workers, which is exactly the
+# "real CPU burn" this bucket exists for, and would give every concurrent pool
+# member a false-RED. Mirrors test_warm_lane_pool.sh, the closest analogue
+# (also arm-with-a-knob, also capable of real resource burn).
+#
 # tests/infra/test_seed_lane_lock_release_soak.sh
 # Repeat-N characterization harness for scripts/seed-warm-lane.sh's lane-lock
 # release-at-exit property.
@@ -58,7 +68,7 @@
 # tests/infra/test_no_new_wallclock_upper_bounds.sh.)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
-# `host-exclusive` in tests/infra/run-all-classification.manifest because the
+# `host-exclusive` by its `# run-all-bucket:` line because the
 # armed layer does real CPU burn.
 
 set -euo pipefail

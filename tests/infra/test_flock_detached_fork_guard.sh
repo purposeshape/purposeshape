@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_flock_detached_fork_guard.sh
 #
 # Repo-wide regression guard (task #5817):

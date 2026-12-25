@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4916/A5 — scripts/run-offline-deep.sh, the
 # real reify-local EXECUTING consumer of the A2 DF_VERIFY_ROLE=offline role
 # (task 4913): the anti-orphan caller that actually RUNS the heavy offline

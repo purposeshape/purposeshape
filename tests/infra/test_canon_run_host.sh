@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_canon_run_host.sh (task #10229) enters mount namespaces with /usr/bin/bwrap
+# and compiles a scratch crate; PRD §6 classifies such members intra-run-serial.
+#
 # Infrastructure test for task 10229 (scripts/canon_run.py with real cargo and
 # real mount namespaces: a build at CANON under the `incremental` policy, and
 # the real-path and refusal rows; canonical-build-path PRD boundary rows 9, 11,

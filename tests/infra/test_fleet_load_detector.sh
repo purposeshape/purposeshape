@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_fleet_load_detector.sh
 # Hermetic tests for scripts/fleet-load-detector.sh (task 5135).
 #
@@ -16,7 +17,7 @@
 # source, which is what catches a reintroduction in a form Block K cannot see.
 #
 # Fully hermetic: env-injected synthetic loadavg-path/nproc; no real
-# /proc reads, no CPU burn. Classified `pool` in run-all-classification.manifest.
+# /proc reads, no CPU burn. Classified `pool` by its `# run-all-bucket:` line.
 #
 # Test seams (env-controlled synthetic sources; script never touches the
 # real host /proc during these tests):
@@ -37,8 +38,8 @@
 #   I — dark-factory-orchestrator.yaml config-drift cross-check
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; co-registered
-# `pool` in run-all-classification.manifest so the declared==discovered
-# classification drift-guard (test_run_all_classification.sh) stays GREEN.
+# `pool` by its `# run-all-bucket:` line so the classification gate
+# (scripts/check-infra-classification-manifest.sh) stays GREEN.
 
 set -euo pipefail
 

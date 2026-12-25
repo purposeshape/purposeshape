@@ -630,7 +630,7 @@ _emit_record_stream() {
 # Prints the baseline's ROWS -- every line that is neither blank nor a `#`
 # comment, indented or not -- so the committed file can carry the header that
 # explains what a row MEANS. That follows
-# tests/infra/run-all-classification.manifest, not ptodo-baseline.txt, which
+# tests/infra/adoption-ratchet.manifest, not ptodo-baseline.txt, which
 # forbids comments.
 #
 # ONE `grep -v` with two anchored alternatives, borrowed verbatim from the

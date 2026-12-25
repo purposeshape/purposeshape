@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9112 (S18 ζ): what the gate plans, case by case.
 # Each case runs one scenario through scripts/verify.sh, executed as the shim
 # dark-factory and the hooks execute, in a shared clone of the tree under test,

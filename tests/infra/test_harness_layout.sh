@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9403 (cargo-native-harness-layout δ): the
 # harness-layout engine scripts/harness_layout.py, driven by the sibling
 # tests/infra/test_harness_layout.py (stdlib unittest).

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10442 (scripts/drop-canon-invocation-files.py,
 # which removes canonical-build-path invocation files from a warm-lane copy,
 # called by refresh-warm-base.sh Step 3a and by seed-warm-lane.sh after its

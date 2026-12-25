@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5289.
 # Validates REIFY_GUI_RETRY_SPECS failed-spec forwarding in verify.sh's gui block.
 #

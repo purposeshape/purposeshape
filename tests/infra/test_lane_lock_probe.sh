@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for scripts/lib_lane_lock.sh, the per-lane warm-lane
 # mutex (task 5738 the shared probe, task 8624 the rest of the lane-lock API).
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10837: the offline deep lane runs the heavy
 # test set in the debug profile as well as release, every pass to the end, and
 # its --confirm-failed answer names a debug red's profile (PRD

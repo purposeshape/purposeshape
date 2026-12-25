@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: host-exclusive
 # tests/infra/test_cpu_load_governance.sh — §8 integration-gate leaf (task 4634).
 #
 # Proves that the α/β/γ primitives COMPOSE:

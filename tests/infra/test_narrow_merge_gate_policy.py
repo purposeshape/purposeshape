@@ -207,7 +207,6 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("gui/vitest-partition-guard.ts", "docs/notes/gui-vitest-shared-workers.md"),
         ("scripts/audit-orphan-producers.sh", "docs/architecture-audit/g-reviewer-tool-session-prompt.md"),
         ("scripts/check-compute-trampoline-registration.sh", "docs/prds/compute-fea-hardening.md"),
-        ("scripts/check-infra-classification-manifest.sh", "docs/prds/run-all-host-infra-partition.md"),
         ("scripts/check-jcodemunch-fixtures.sh", "README.md"),
         ("scripts/check-manifold-deps.sh", "CLAUDE.md"),
         ("scripts/check-manifold-deps.sh", "docs/notes/occt-dual-load.md"),

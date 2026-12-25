@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_verify_compile_gate.sh — hermetic --print-plan oracle tests
 # for the compile-phase PSI admission gate (task 4618, extended task 4853).
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8689 (tests/infra/run_all_content_skip_lib.sh:
 # the content-addressed per-member SKIP engine and its post-run state write).
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4915 (A4): REIFY_GATE_EXCLUDE_HEAVY knob-gated
 # gate exclusion.
 #

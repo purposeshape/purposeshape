@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_reify_audit_ptodo_budget_skip.sh
 #
 # Meta-test for tasks #4624 / #5962: budget-safe PTODO skip path.

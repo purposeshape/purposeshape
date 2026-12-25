@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
 # tests/infra/test_infra_git_env_isolation.sh
 #
 # Regression pin for task #7106: the infra-test EXECUTION SITES must strip the
@@ -41,7 +42,7 @@
 #      tests/infra/run-all-ambient-vars.manifest injects into every pool
 #      member), so borrowing one would red this file on a healthy scrub.
 #
-# Classified `intra-run-serial` in tests/infra/run-all-classification.manifest
+# Classified `intra-run-serial` by its `# run-all-bucket:` line
 # because it re-enters the infra harness twice over: arm F3 spawns a nested
 # `bash tests/infra/run_all.sh` on a fixture INFRA_DIR, and arm G re-invokes
 # tests/infra/test_host_global_unit_pinning.sh.  Either alone is enough to keep
@@ -55,6 +56,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
+# classification_stamp_bucket: stamps F3's fixture member's bucket pragma.
+# shellcheck source=tests/infra/run-all-classification-lib.sh
+source "$SCRIPT_DIR/run-all-classification-lib.sh"
 
 [ -f "$REPO_ROOT/scripts/lib_portable.sh" ] || { echo "ERROR: lib_portable.sh not found at $REPO_ROOT/scripts/lib_portable.sh"; exit 1; }
 # shellcheck source=scripts/lib_portable.sh
@@ -610,7 +614,8 @@ _clean_git -C "$S_RUNALL" add seed.txt
 # repo (task #7106 pre-1 — never a real checkout).
 (
     export GIT_INDEX_FILE="$S_RUNALL/.git/index"
-    bash "$RUN_ALL" "$F3_FIX" >/dev/null 2>&1
+    classification_stamp_bucket host-exclusive "$F3_FIX/test_git_env_probe.sh"
+    env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$F3_FIX" >/dev/null 2>&1
 ) || true
 
 _F3_REPORT_TEXT=""

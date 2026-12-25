@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Adoption ratchet (PRD docs/prds/v0_6/run-all-runner-infra-harness.md §3 D9).
 # This wrapper is the member run_all.sh discovers (classification_discovered_set
 # globs test_*.sh only); the assertions live in the sibling .py.

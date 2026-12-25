@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Contract tests for tests/infra/systemd_unit_env.py, the reader of which
 # environment keys a systemd unit's tracked files set. This wrapper is the
 # member run_all.sh discovers (classification_discovered_set globs test_*.sh

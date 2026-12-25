@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Regression guard for task 4961 (esc-4906-45): test_run_all.sh's knob-UNSET
 # sub-cases must behave identically whether an env var ambiently injected by
 # the merge-tier verify pipeline is genuinely unset OR inherited as an

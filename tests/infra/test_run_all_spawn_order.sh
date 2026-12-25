@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11180 (run_all.sh's pool starts its members
 # longest-first).
 #

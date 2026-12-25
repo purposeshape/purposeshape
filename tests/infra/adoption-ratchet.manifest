@@ -389,3 +389,8 @@ diagnostic-code-origin-pointer | ^ *///.*Origin: | crates/reify-core/src/diagnos
 # DiagnosticCode::MNEMONICS (ruling A, 2026-12-17), so no doc line in
 # crates/reify-core/src/diagnostics.rs repeats one.
 diagnostic-code-doc-mnemonic | ^ *///(.*[^A-Za-z0-9_])?[EW]_[A-Z0-9] | crates/reify-core/src/diagnostics.rs | 0 | ε₁ #9138
+# manifest-reader{,-py}: a tests/infra member declares its run_all.sh bucket in
+# its own `# run-all-bucket:` line (run-all-classification-lib.sh is the one
+# reader), so no infra code line names the retired classification manifest.
+manifest-reader | run-all-classification[.]manifest | tests/infra/*.sh | 0 | υ #9303
+manifest-reader-py | run-all-classification[.]manifest | tests/infra/*.py | 0 | υ #9303

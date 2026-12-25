@@ -37,7 +37,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_all_fixture import run_all_env, write_executable  # noqa: E402  (imported after sys.path manipulation)
+from run_all_fixture import run_all_env, write_member  # noqa: E402  (imported after sys.path manipulation)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_ALL = REPO_ROOT / "tests" / "infra" / "run_all.sh"
@@ -156,15 +156,12 @@ class Fixture:
         self.tmp = self.root / "tmp"
         for directory in (self.infra, self.state, self.tmp):
             directory.mkdir()
-        for name, (text, _) in members.items():
-            write_executable(self.infra / name, text)
-        self.manifest = self.root / "classification.manifest"
-        self.manifest.write_text("".join(f"{name} {bucket}\n" for name, (_, bucket) in members.items()))
+        for name, (text, bucket) in members.items():
+            write_member(self.infra / name, bucket, text)
 
     def env(self, knobs):
         return run_all_env(
             self.root,
-            self.manifest,
             **{
                 "TMPDIR": str(self.tmp),
                 "FIXTURE_STATE": str(self.state),

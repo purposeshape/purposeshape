@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 6867 (orchestrator runtime dirs under data/ are
 # ignored by a tracked rule). This wrapper is the member run_all.sh discovers:
 # it globs `test_*.sh` only. The assertions live in the sibling .py.

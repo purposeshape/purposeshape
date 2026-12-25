@@ -10,7 +10,8 @@ provides run_all_test_require_inputs, which refuses a tree missing run_all.sh
 or load_tolerance_lib.sh. Its source guard makes a second `source` a no-op:
 the ledger and the suite's _TMPDIRS survive it. The lib is also the one home
 of two helpers the suites share: mk_test_mock writes an executable mock that
-exits with the given code (0 by default), and events_count counts a verify
+exits with the given code (0 by default), stamped with a bucket pragma
+through run-all-classification-lib.sh when one is given, and events_count counts a verify
 event channel's records of one event, optionally narrowed by FIELD=VALUE
 clauses.
 
@@ -176,6 +177,41 @@ class PreambleLib(unittest.TestCase):
         mode, last = self.run_mock("3")
         self.assertTrue(mode & 0o100, f"mock mode {oct(mode)} is not executable")
         self.assertEqual(last, ["rc=3"])
+
+    def unclassified(self, mock):
+        """classification_unclassified over `mock`'s dir (run-all-classification-lib.sh)."""
+        proc = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail; source "$1"; classification_unclassified "$2"',
+             "_", str(INFRA_DIR / "run-all-classification-lib.sh"), str(mock.parent)],
+            env=self.env(), capture_output=True, text=True, timeout=HANG_GUARD_S, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr!r}")
+        return proc.stdout
+
+    def test_mk_test_mock_without_a_bucket_writes_no_pragma(self):
+        self.run_mock("0")
+        mock = self.base / "test_mock.sh"
+        unclassified = self.unclassified(mock)
+        self.assertTrue(unclassified.startswith("test_mock.sh\t"), f"{unclassified!r}")
+
+    def test_mk_test_mock_stamps_the_given_bucket(self):
+        for bucket in ("pool", "intra-run-serial", "host-exclusive"):
+            with self.subTest(bucket=bucket):
+                mode, last = self.run_mock("2", bucket)
+                self.assertTrue(mode & 0o100, f"mock mode {oct(mode)} is not executable")
+                self.assertEqual(last, ["rc=2"])
+                mock = self.base / "test_mock.sh"
+                lines = mock.read_text().splitlines()
+                self.assertEqual(lines[0], "#!/usr/bin/env bash")
+                self.assertEqual(lines[2:], ["exit 2"])
+                unclassified = self.unclassified(mock)
+                self.assertEqual(unclassified, "")
+
+    def test_mk_test_mock_refuses_an_unknown_bucket(self):
+        mock = self.base / "test_mock.sh"
+        proc = self.source_and_run('mk_test_mock "$2" 0 poool', str(mock))
+        self.assertNotEqual(proc.returncode, 0, f"stdout={proc.stdout!r}")
+        self.assertIn("poool", proc.stderr)
 
     def events_count(self, *args):
         channel = self.base / "events.jsonl"

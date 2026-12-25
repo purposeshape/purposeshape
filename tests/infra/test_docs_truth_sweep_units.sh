@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 6347 (the docs-truth sweep's systemd --user
 # timer, service and installer).
 #

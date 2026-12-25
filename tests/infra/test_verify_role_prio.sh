@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4051 (Cycles A-B), task 4078 (Cycle C),
 # task 4913/A2 (Cycles D-E), and task 5210 (Cycle F).
 # Covers:

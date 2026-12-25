@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_seed_warm_base_initial.sh
 # Hermetic tests for scripts/seed-warm-base-initial.sh.
 #

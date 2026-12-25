@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_base_coherence.sh
 # Two-way base-coherence boundary test for scripts/refresh-warm-base.sh.
 # Pins the D8/D10 base contract — reify side (R5, task #4698).

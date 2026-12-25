@@ -132,8 +132,8 @@
 //!
 //! ### Why this is a `cargo test`, not a `tests/infra/` shell test (OQ3)
 //!
-//! `tests/infra/run-all-classification.manifest` has exactly three buckets —
-//! `pool`, `intra-run-serial`, `host-exclusive` — and ALL THREE run under
+//! A `tests/infra/` member's `# run-all-bucket:` pragma names one of exactly
+//! three buckets — `pool`, `intra-run-serial`, `host-exclusive` — and ALL THREE run under
 //! `run_all.sh` on the merge gate. There is no "excluded" bucket, so a
 //! hard-failing live capstone placed there would be gate-resident by
 //! construction and would turn main RED for every merge on any host without
@@ -148,9 +148,9 @@
 //! `jcodemunch_session_live.rs` (#6106) already established the
 //! `#[ignore]` + hard-fail live-test pattern in this same crate.
 //!
-//! `tests/infra/run-all-classification.manifest` is therefore DELIBERATELY
-//! UNTOUCHED by this change, and the esc-4914-162 same-diff-registration
-//! hazard does not arise at all.
+//! No `tests/infra/` member, and so no bucket pragma, is added by this
+//! change, and the esc-4914-162 same-diff-registration hazard does not arise
+//! at all.
 //!
 //! ## The seams are gate-resident even though the capstone is not
 //!

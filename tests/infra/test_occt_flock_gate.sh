@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 1992.
 # Validates that scripts/cargo-test-occt-gated.sh exists with the correct
 # structure, serializes OCCT-touching test processes via flock, and that

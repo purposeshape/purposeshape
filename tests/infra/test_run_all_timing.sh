@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7424 (run_all.sh per-member / per-phase timing).
 #
 # This wrapper is the member run_all.sh actually discovers (it globs

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4912 (PRD docs/prds/offline-deep-test-lane.md §3/DA4).
 #
 # Validates that scripts/heavy-test-filter-lib.sh is the SINGLE SOURCE OF TRUTH

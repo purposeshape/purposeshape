@@ -109,9 +109,10 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: test_verify_retry_failed_only
+      pattern: 'test_verify_retry_failed_only|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
       - tests/infra/run-all-classification.manifest
+      - tests/infra/test_verify_retry_failed_only.sh
       expect: present
 - label: ε
   task_id: 5291

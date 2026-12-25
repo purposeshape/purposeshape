@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8689 (tests/infra/run_all_flaky_ledger_lib.sh:
 # the durable FLAKY ledger's append, chronic-offender check and N/M window).
 #

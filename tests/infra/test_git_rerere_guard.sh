@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_git_rerere_guard.sh — Tests for scripts/git-rerere-guard.sh,
 # the guard that keeps git rerere disabled repo-wide.
 #
@@ -161,7 +162,7 @@ assert "(c) unknown subcommand names the offending word" \
 #
 # HERMETIC ON PURPOSE. An earlier version snapshotted the LIVE shared
 # .git/config here, which was wrong twice over. (1) Non-hermetic: this suite is
-# classified `pool` (run-all-classification.manifest) — sibling lanes run
+# classified `pool` (its `# run-all-bucket:` line) — sibling lanes run
 # setup-dev.sh concurrently and Claude Code rewrites that shared file on every
 # worktree enter, so a foreign write landing between the two snapshots was a
 # spurious merge-gate FAIL. (2) Vacuous: a bare no-arg run exits at the

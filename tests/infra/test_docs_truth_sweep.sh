@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: stub reify-audit + stub MCP server; its entrypoint cases run reify_audit_guard only over a non-git temp root, where it fails open before any cargo build.
+#
 # Infrastructure test for task 6347 (the recurring docs-truth sweep).
 #
 # This wrapper is the member run_all.sh actually discovers: it globs

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 6059 (scripts/hooks-armed-guard.sh, the warm-lane
 # stash-guard liveness detector).
 #

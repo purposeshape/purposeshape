@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_run_all_pool_lock_host_global.sh
 #
 # Infrastructure test for task 5131 (PRD docs/prds/run-all-pool-contention-

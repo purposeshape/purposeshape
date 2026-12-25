@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8696 (tests/infra/run_all_test_preamble_lib.sh:
 # the preamble test_run_all.sh and its satellites share).
 #

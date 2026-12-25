@@ -119,3 +119,9 @@ liveness contract).
 (executed: no match today; not description-matchable). **census-status-refresh** (PASS): grep
 `PVAC.*shipped` in `docs/legibility/design-invariants.md`, expect **present**; RED today (row reads
 `chartered`).
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `infra-ratchet-registration-same-diff` (#7102; the second path is a glob because the PVAC runner's file name is not fixed yet, and γ creates it, so the check stays red until γ lands): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_*pvac*.sh`; pattern now `[Pp][Vv][Aa][Cc]|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

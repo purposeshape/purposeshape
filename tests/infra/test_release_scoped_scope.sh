@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4390.
 # Validates that the release-sensitive crate list is correct and that
 # verify.sh emits a correctly scoped release test pass.

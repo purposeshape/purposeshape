@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4378.
 # Drift catcher for the gui-feature lint pass in scripts/verify.sh (a cargo
 # check when task 4378 added it, a clippy pass since task 6964).

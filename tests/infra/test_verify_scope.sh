@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 3766.
 # Drift catcher for scripts/verify.sh's --scope staged picker.
 #

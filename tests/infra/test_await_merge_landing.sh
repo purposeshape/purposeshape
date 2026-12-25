@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7960 (scripts/await-merge-landing.py, a
 # merge-landing waiter that ends itself before its host's kill deadline).
 #
