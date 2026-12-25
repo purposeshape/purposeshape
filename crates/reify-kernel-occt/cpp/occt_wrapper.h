@@ -1377,26 +1377,31 @@ rust::String face_surface_kind(const OcctShape& shape);
 /// Throws `std::runtime_error` if `shape` is not a `TopAbs_EDGE`.
 rust::String edge_curve_kind(const OcctShape& shape);
 
-/// Project a face's underlying analytic surface to a datum (geometric-relations ε).
+/// Classify a face's underlying surface and carry its analytic geometry
+/// (geometric-relations ε, solver-unification α).
 ///
-/// `BRepAdaptor_Surface::GetType()` switch: Cylinder → `Cylinder().Axis()`
-/// location/direction + `.Radius()`; Cone → `Cone().Axis()` + `.SemiAngle()`;
-/// Sphere → `Sphere().Location()` + `.Radius()`; Plane → `Plane().Axis()`
-/// location/direction. The `kind` byte records the GeomAbs classification so
-/// the Rust dispatch composes the correct projected `Value`.
+/// The `kind` byte is the reify-ir `FaceSurfaceKind::index()` of the
+/// `BRepAdaptor_Surface::GetType()` result (`surface_kind_index`). Plane →
+/// `Plane().Axis()` location/normal; Cylinder → `Cylinder().Axis()` +
+/// `.Radius()`; Cone → `Cone().Axis()` + `.SemiAngle()` + the `.Apex()` point;
+/// Sphere → `Sphere().Location()` + its frame's unit axis + `.Radius()`;
+/// Torus → `Torus().Axis()` + `.MajorRadius()`/`.MinorRadius()`. Every other
+/// surface type returns its kind byte with zeroed geometry.
 ///
-/// Throws `std::runtime_error` if `shape` is not a `TopAbs_FACE` or the
-/// surface is non-analytic.
+/// Throws `std::runtime_error` only if `shape` is not a non-null `TopAbs_FACE`.
 AnalyticSurfaceDatum face_analytic_datum(const OcctShape& shape);
 
-/// Project an edge's underlying analytic curve to a datum (geometric-relations ε).
+/// Classify an edge's underlying curve and carry its analytic geometry
+/// (geometric-relations ε, solver-unification α).
 ///
-/// `BRepAdaptor_Curve::GetType()` switch: Line → `Line().Position()`/`.Direction()`;
-/// Circle → `Circle().Axis()` + `.Location()` + `.Radius()`; Ellipse →
-/// `Ellipse().Axis()` + `.Location()` + `.MajorRadius()`/`.MinorRadius()`.
+/// The `kind` byte is the reify-ir `EdgeCurveKind::index()` of the
+/// `BRepAdaptor_Curve::GetType()` result (`curve_kind_index`). Line →
+/// `Line().Location()`/`.Direction()`; Circle → `Circle().Location()` +
+/// `.Axis()` + `.Radius()`; Ellipse → `Ellipse().Location()` + `.Axis()` +
+/// `.MajorRadius()`/`.MinorRadius()`. Every other curve type returns its kind
+/// byte with zeroed geometry.
 ///
-/// Throws `std::runtime_error` if `shape` is not a `TopAbs_EDGE` or the curve
-/// is non-analytic.
+/// Throws `std::runtime_error` only if `shape` is not a non-null `TopAbs_EDGE`.
 AnalyticCurveDatum edge_analytic_datum(const OcctShape& shape);
 
 /// Local modelling tolerance of a sub-shape via `BRep_Tool::Tolerance`

@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use reify_core::ContentHash;
 use reify_ir::geometry::ValidatedMesh;
 use reify_ir::{
-    BRepKind, ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle,
-    GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh,
-    QueryError, TessError, Value, VolumeMesh,
+    AnalyticDatum, BRepKind, ElementOrderTag, ExportError, ExportFormat, GeometryError,
+    GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery,
+    KernelAttributeHook, Mesh, QueryError, TessError, Value, VolumeMesh,
 };
 
 use handle_ledger::HandleLedger;
@@ -889,36 +889,34 @@ impl MockGeometryKernel {
     }
 
     /// Configure a `FaceAnalyticDatum` query result for a specific face handle
-    /// (geometric-relations ε).
+    /// (geometric-relations ε, solver-unification α).
     ///
-    /// The `value` should be the projected datum the OCCT kernel composes from
-    /// the face's `BRepAdaptor_Surface` classification: a `Value::Plane` for a
-    /// planar face, a `Value::Axis` for a cylinder / cone, or a `Value::Point`
-    /// for a sphere centre. Staged on the **typed** channel so it does not
+    /// Stages `datum`'s wire record (`AnalyticDatum::to_wire`), the answer
+    /// the OCCT kernel gives from the face's `BRepAdaptor_Surface`
+    /// classification. Staged on the **typed** channel so it does not
     /// collide with a `ShapeLocalTolerance` (a `Value::length`) staged for the
-    /// same handle — both ε queries key the single sub-shape handle.
+    /// same handle — both queries key the single sub-shape handle.
     pub fn with_face_analytic_datum_result(
         mut self,
         handle: GeometryHandleId,
-        value: Value,
+        datum: AnalyticDatum,
     ) -> Self {
-        self.seed_query(QueryKey::FaceAnalyticDatum(handle), value);
+        self.seed_query(QueryKey::FaceAnalyticDatum(handle), datum.to_wire());
         self
     }
 
     /// Configure an `EdgeAnalyticDatum` query result for a specific edge handle
-    /// (geometric-relations ε).
+    /// (geometric-relations ε, solver-unification α).
     ///
-    /// The `value` should be the projected datum the OCCT kernel composes from
-    /// the edge's `BRepAdaptor_Curve` classification: a `Value::Axis` for a
-    /// line / circle / ellipse edge. Staged on the **typed** channel (see
-    /// [`Self::with_face_analytic_datum_result`]).
+    /// Stages `datum`'s wire record, the answer the OCCT kernel gives from the
+    /// edge's `BRepAdaptor_Curve` classification. Staged on the **typed**
+    /// channel (see [`Self::with_face_analytic_datum_result`]).
     pub fn with_edge_analytic_datum_result(
         mut self,
         handle: GeometryHandleId,
-        value: Value,
+        datum: AnalyticDatum,
     ) -> Self {
-        self.seed_query(QueryKey::EdgeAnalyticDatum(handle), value);
+        self.seed_query(QueryKey::EdgeAnalyticDatum(handle), datum.to_wire());
         self
     }
 

@@ -120,23 +120,6 @@ static int solid_count(const TopoDS_Shape& shape) {
     return count;
 }
 
-// Canonical wire-format names documented on `GeometryQuery::FaceSurfaceKind`
-// and decoded by `FaceSurfaceKind::try_from_str`. Surfaces of revolution and
-// extrusion collapse into "Other", as do future GeomAbs variants.
-const char* surface_kind_name(GeomAbs_SurfaceType type) {
-    switch (type) {
-        case GeomAbs_Plane:           return "Plane";
-        case GeomAbs_Cylinder:        return "Cylinder";
-        case GeomAbs_Cone:            return "Cone";
-        case GeomAbs_Sphere:          return "Sphere";
-        case GeomAbs_Torus:           return "Torus";
-        case GeomAbs_BezierSurface:   return "BezierSurface";
-        case GeomAbs_BSplineSurface:  return "BSplineSurface";
-        case GeomAbs_OffsetSurface:   return "OffsetSurface";
-        default:                      return "Other";
-    }
-}
-
 // Join mode extends each offset face to meet its neighbours. An elementary
 // surface extends exactly; a BSpline face's extension warps, and the result
 // still passes BRepCheck (a lofted cylinder's outward offset measured 5.9%

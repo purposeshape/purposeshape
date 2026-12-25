@@ -511,28 +511,28 @@ pub enum GeometryQuery {
         /// (= 0.0001 m, mirroring `Engine::DEFAULT_TESSELLATION_TOLERANCE`).
         tolerance: f64,
     },
-    /// Project a face's underlying analytic surface to a datum `Value`
-    /// (geometric-relations ε, PRD §7.2 / design §2.2).
+    /// Classify a face's underlying surface and report its analytic geometry
+    /// (geometric-relations ε, solver-unification α).
     ///
-    /// Backed by `BRepAdaptor_Surface::GetType()` (`GeomAbs_*`) classification
-    /// → `gp_*::Axis()`/`Location()` extraction. Returns the projected datum
-    /// `Value` selected by GeomAbs kind: `Value::Axis` for Cylinder/Cone,
-    /// `Value::Plane` for Plane, `Value::Point` for the Sphere centre. The
-    /// radius / semi-angle / apex parameters ride in the FFI struct's
-    /// `scalar1`/`scalar2` and are retained in the bundle's trait record but
-    /// are not consumed by the `.axis`/`.plane`/`.point` projections here.
+    /// Backed by `BRepAdaptor_Surface::GetType()` (`GeomAbs_*`) classification.
+    /// Answers with the [`AnalyticDatum`](crate::geometry::AnalyticDatum) wire
+    /// record (`AnalyticDatum::to_wire`; decode with `AnalyticDatum::from_wire`):
+    /// `Plane`, `Cylinder{radius}`, `Cone{semi_angle, apex}`, `Sphere{radius}`,
+    /// `Torus{major_radius, minor_radius}`, or `Unparameterized(form)` for every
+    /// other surface form. Every face is classified; mapping the answer onto
+    /// the datum lattice is the consumer's job.
     ///
     /// # Capability
     /// `BRepOnly` — analytic surface classification requires OCCT; mesh /
     /// voxel representations cannot answer it.
     FaceAnalyticDatum(GeometryHandleId),
-    /// Project an edge's underlying analytic curve to a datum `Value`
-    /// (geometric-relations ε).
+    /// Classify an edge's underlying curve and report its analytic geometry
+    /// (geometric-relations ε, solver-unification α).
     ///
     /// Backed by `BRepAdaptor_Curve::GetType()` (`GeomAbs_*`) classification.
-    /// Returns `Value::Axis` for a `GeomAbs_Line` edge (position + direction)
-    /// and for a `GeomAbs_Circle`/`Ellipse` edge (centre + axis direction; the
-    /// radius rides in the FFI struct).
+    /// Answers with the [`AnalyticDatum`](crate::geometry::AnalyticDatum) wire
+    /// record: `Line`, `Circle{radius}`, `Ellipse{major_radius, minor_radius}`,
+    /// or `Unparameterized(form)` for every other curve form.
     ///
     /// # Capability
     /// `BRepOnly` — analytic curve classification requires OCCT.

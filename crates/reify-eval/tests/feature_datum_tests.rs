@@ -29,42 +29,50 @@
 //! contract via the table that genuinely holds that geometry.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_eval::feature_datum::{Datum, feature_datum_bundle, feature_datum_projection};
+use reify_eval::feature_datum::{
+    Datum, FeatureDatumBundle, feature_datum_bundle, feature_datum_projection,
+};
 use reify_eval::{ExtrudeSpan, SweptKind};
 use reify_ir::datum_projection::FeatureDatumMember;
-use reify_ir::{GeometryHandleId, Value};
+use reify_ir::{
+    AnalyticDatum, DatumAttrs, DatumForm, EdgeCurveKind, FaceSurfaceKind, GeometryHandleId, Value,
+};
 use reify_test_support::MockGeometryKernel;
 
-/// A `Value::Direction` built through its only constructor.
-fn unit_dir(v: [f64; 3]) -> Value {
-    Value::Direction(reify_ir::UnitVec3::from_vector(v).expect("test direction is non-degenerate"))
+/// A unit direction built through its only constructor.
+fn unit(v: [f64; 3]) -> reify_ir::UnitVec3 {
+    reify_ir::UnitVec3::from_vector(v).expect("test direction is non-degenerate")
 }
 
-/// Build a `Value::Axis` from an origin point and a direction, mirroring what
-/// the OCCT kernel's `EdgeAnalyticDatum` dispatch composes for a circle / line
-/// edge.
-fn axis_value(origin: [f64; 3], dir: [f64; 3]) -> Value {
-    Value::Axis {
-        origin: Box::new(Value::Point(vec![
-            Value::length(origin[0]),
-            Value::length(origin[1]),
-            Value::length(origin[2]),
-        ])),
-        direction: Box::new(unit_dir(dir)),
+/// A circular edge's kernel answer: centre, axis direction and radius.
+fn circle_datum(centre: [f64; 3], axis: [f64; 3], radius: f64) -> AnalyticDatum {
+    AnalyticDatum::Circle {
+        centre,
+        axis: unit(axis),
+        radius,
     }
 }
 
-/// Build a `Value::Plane` from an origin point and a normal, mirroring the
-/// OCCT kernel's `FaceAnalyticDatum` dispatch for a planar face.
-fn plane_value(origin: [f64; 3], normal: [f64; 3]) -> Value {
-    Value::Plane {
-        origin: Box::new(Value::Point(vec![
-            Value::length(origin[0]),
-            Value::length(origin[1]),
-            Value::length(origin[2]),
-        ])),
-        normal: Box::new(unit_dir(normal)),
+/// A straight edge's kernel answer: a point on the line and its direction.
+fn line_datum(origin: [f64; 3], direction: [f64; 3]) -> AnalyticDatum {
+    AnalyticDatum::Line {
+        origin,
+        direction: unit(direction),
     }
+}
+
+/// A planar face's kernel answer: a point on the plane and its normal.
+fn plane_datum(origin: [f64; 3], normal: [f64; 3]) -> AnalyticDatum {
+    AnalyticDatum::Plane {
+        origin,
+        normal: unit(normal),
+    }
+}
+
+/// The kernel's answer for a face whose surface has no family
+/// (`GeomAbs_SurfaceOfRevolution`, a BSpline, …).
+fn unparameterized_surface() -> AnalyticDatum {
+    AnalyticDatum::Unparameterized(DatumForm::Surface(FaceSurfaceKind::Other))
 }
 
 /// Assert a `Datum::Axis` is coaxial with the world Z axis: origin on the Z
@@ -90,16 +98,14 @@ fn assert_axis_is_z_line(d: &Datum) {
     }
 }
 
-/// A revolved-rectangle cylinder's feature → datum bundle gathers axis
-/// candidates from BOTH the analytic end-arc edges AND the construction-history
-/// Revolve trait, and dedups them to **exactly one** Axis (B8's dedup, in
-/// miniature).
+/// A revolved body's feature → datum bundle gathers axis candidates from BOTH
+/// the analytic end-arc edges AND the construction-history Revolve trait, and
+/// dedups them to **exactly one** Axis (B8's dedup, in miniature).
 ///
 /// Staging models a revolve about the world Z axis:
-///   * side face (`GeomAbs_SurfaceOfRevolution`, "Other") — NON-analytic, so no
-///     `FaceAnalyticDatum` is staged; the query misses and the face contributes
-///     no analytic axis (the exact non-analytic-tail case the history trait
-///     exists to cover);
+///   * side face — answers `Unparameterized(Surface(Other))`, a form with no
+///     lattice datum, so it contributes no analytic axis (the non-analytic-tail
+///     case the history trait exists to cover);
 ///   * two cap faces — planar, `z = ±h`, opposite parallel planes;
 ///   * two end-arc edges — `GeomAbs_Circle`, axis on Z with OPPOSITE direction
 ///     sense (the load-bearing sign-insensitive merge);
@@ -121,13 +127,19 @@ fn revolved_cylinder_bundle_unions_analytic_and_history_to_one_axis() {
     let mut kernel = MockGeometryKernel::new()
         .with_extracted_faces(feature, vec![side_face, cap_top, cap_bottom])
         .with_extracted_edges(feature, vec![arc_top, arc_bottom])
-        // side_face: GeomAbs_SurfaceOfRevolution → non-analytic; intentionally
-        // NOT staged so `FaceAnalyticDatum(side_face)` misses (→ skipped).
-        .with_face_analytic_datum_result(cap_top, plane_value([0.0, 0.0, h], [0.0, 0.0, 1.0]))
-        .with_face_analytic_datum_result(cap_bottom, plane_value([0.0, 0.0, -h], [0.0, 0.0, 1.0]))
+        // side_face: a form with no lattice datum → no analytic candidate.
+        .with_face_analytic_datum_result(side_face, unparameterized_surface())
+        .with_face_analytic_datum_result(cap_top, plane_datum([0.0, 0.0, h], [0.0, 0.0, 1.0]))
+        .with_face_analytic_datum_result(cap_bottom, plane_datum([0.0, 0.0, -h], [0.0, 0.0, 1.0]))
         // Two end-arc circles: coaxial on Z with OPPOSITE direction sense.
-        .with_edge_analytic_datum_result(arc_top, axis_value([0.0, 0.0, h], [0.0, 0.0, 1.0]))
-        .with_edge_analytic_datum_result(arc_bottom, axis_value([0.0, 0.0, -h], [0.0, 0.0, -1.0]));
+        .with_edge_analytic_datum_result(
+            arc_top,
+            circle_datum([0.0, 0.0, h], [0.0, 0.0, 1.0], 0.02),
+        )
+        .with_edge_analytic_datum_result(
+            arc_bottom,
+            circle_datum([0.0, 0.0, -h], [0.0, 0.0, -1.0], 0.02),
+        );
 
     let history = SweptKind::Revolve {
         axis_origin: [0.0, 0.0, 0.0],
@@ -162,26 +174,16 @@ fn revolved_cylinder_bundle_unions_analytic_and_history_to_one_axis() {
     );
 }
 
-/// Once `extract_edges` reaches a real OCCT kernel, the revolved-rectangle
-/// cylinder exposes a LATERAL SEAM edge (`GeomAbs_Line`, parallel to the
-/// revolution axis but offset by the cylinder's radius).  OCCT's
-/// `EdgeAnalyticDatum` handler classifies this straight edge as a
-/// `Value::Axis` — which is geometrically a DIFFERENT infinite line and
-/// cannot be coaxially merged with the revolution axis.  The feature-datum
-/// bundle must skip `GeomAbs_Line` edges (identified via
-/// `GeometryQuery::EdgeCurveKind`) so that only the two arc circles + the
-/// `Revolve` construction-history axis contribute, deduplicating to
-/// **exactly one** Z axis.
+/// A revolved cylinder exposes a LATERAL SEAM edge (`GeomAbs_Line`, parallel
+/// to the revolution axis but offset by the cylinder's radius), which the
+/// kernel's `EdgeAnalyticDatum` answers as a `Line` — geometrically a
+/// DIFFERENT infinite line, which cannot merge coaxially with the revolution
+/// axis. The bundle skips every edge whose answer is a `Line`, so only the two
+/// arc circles + the `Revolve` construction-history axis contribute,
+/// deduplicating to **exactly one** Z axis.
 ///
-/// Staging adds a third extracted edge `seam_line` that is classified as
-/// `"Line"` (via `with_edge_curve_kind_result`) and carries a non-coaxial
-/// `Value::Axis` (parallel to Z but offset 20 mm to the right).  The two
-/// rim-arc edges are classified as `"Circle"`.
-///
-/// RED today: `feature_datum_bundle` does not yet query `EdgeCurveKind`, so
-/// the seam line's offset axis is pushed as a 2nd non-coaxial candidate and
-/// `axes.len() == 2`.  GREEN after step-2 adds the `EdgeCurveKind::Line`
-/// skip.
+/// Staging adds a third extracted edge `seam_line` answering a `Line` parallel
+/// to Z but offset 20 mm to the right.
 #[test]
 fn revolved_cylinder_bundle_with_seam_line_dedups_to_one_axis() {
     let feature = GeometryHandleId(1);
@@ -196,15 +198,17 @@ fn revolved_cylinder_bundle_with_seam_line_dedups_to_one_axis() {
         .with_extracted_faces(feature, vec![])
         .with_extracted_edges(feature, vec![arc_top, arc_bottom, seam_line])
         // Two end-arc circles: coaxial on Z with opposite direction sense.
-        .with_edge_analytic_datum_result(arc_top, axis_value([0.0, 0.0, h], [0.0, 0.0, 1.0]))
-        .with_edge_analytic_datum_result(arc_bottom, axis_value([0.0, 0.0, -h], [0.0, 0.0, -1.0]))
+        .with_edge_analytic_datum_result(
+            arc_top,
+            circle_datum([0.0, 0.0, h], [0.0, 0.0, 1.0], 0.02),
+        )
+        .with_edge_analytic_datum_result(
+            arc_bottom,
+            circle_datum([0.0, 0.0, -h], [0.0, 0.0, -1.0], 0.02),
+        )
         // Seam edge: GeomAbs_Line parallel to Z but offset by the radius —
         // a genuinely non-coaxial infinite line (perp distance = 20 mm ≫ tol).
-        .with_edge_analytic_datum_result(seam_line, axis_value([r, 0.0, 0.0], [0.0, 0.0, 1.0]))
-        // Curve kinds so the filter can distinguish arcs from the seam line.
-        .with_edge_curve_kind_result(arc_top, Value::String("Circle".into()))
-        .with_edge_curve_kind_result(arc_bottom, Value::String("Circle".into()))
-        .with_edge_curve_kind_result(seam_line, Value::String("Line".into()));
+        .with_edge_analytic_datum_result(seam_line, line_datum([r, 0.0, 0.0], [0.0, 0.0, 1.0]));
 
     let history = SweptKind::Revolve {
         axis_origin: [0.0, 0.0, 0.0],
@@ -332,7 +336,7 @@ fn assert_value_axis_is_z_line(v: &Value) {
     }
 }
 
-/// Build the revolved-rectangle cylinder's feature → datum bundle (the staging of
+/// Build the revolved cylinder's feature → datum bundle (the staging of
 /// `revolved_cylinder_bundle_unions_analytic_and_history_to_one_axis`): the
 /// analytic end-arc axes (±Z) ∪ the `Revolve`-history axis dedup to exactly ONE
 /// coaxial Z axis. Factored so the projection test reuses the same realized-feature
@@ -350,10 +354,17 @@ fn revolved_cylinder_bundle() -> reify_eval::feature_datum::FeatureDatumBundle {
     let mut kernel = MockGeometryKernel::new()
         .with_extracted_faces(feature, vec![side_face, cap_top, cap_bottom])
         .with_extracted_edges(feature, vec![arc_top, arc_bottom])
-        .with_face_analytic_datum_result(cap_top, plane_value([0.0, 0.0, h], [0.0, 0.0, 1.0]))
-        .with_face_analytic_datum_result(cap_bottom, plane_value([0.0, 0.0, -h], [0.0, 0.0, 1.0]))
-        .with_edge_analytic_datum_result(arc_top, axis_value([0.0, 0.0, h], [0.0, 0.0, 1.0]))
-        .with_edge_analytic_datum_result(arc_bottom, axis_value([0.0, 0.0, -h], [0.0, 0.0, -1.0]));
+        .with_face_analytic_datum_result(side_face, unparameterized_surface())
+        .with_face_analytic_datum_result(cap_top, plane_datum([0.0, 0.0, h], [0.0, 0.0, 1.0]))
+        .with_face_analytic_datum_result(cap_bottom, plane_datum([0.0, 0.0, -h], [0.0, 0.0, 1.0]))
+        .with_edge_analytic_datum_result(
+            arc_top,
+            circle_datum([0.0, 0.0, h], [0.0, 0.0, 1.0], 0.02),
+        )
+        .with_edge_analytic_datum_result(
+            arc_bottom,
+            circle_datum([0.0, 0.0, -h], [0.0, 0.0, -1.0], 0.02),
+        );
 
     let history = SweptKind::Revolve {
         axis_origin: [0.0, 0.0, 0.0],
@@ -384,28 +395,36 @@ fn cylinder_axis_projection_resolves_to_single_axis() {
     );
 }
 
-/// The ambiguous arm: a box-like feature exposes several non-coaxial straight
-/// edges, so its bundle carries multiple axis candidates. `plate.axis` cannot
-/// refine to a single `Axis`, so the projection emits a select-a-subfeature
-/// diagnostic (`FeatureDatumAmbiguous`, `Severity::Error`) and evaluates to
-/// `Value::Undef`.
+/// The ambiguous arm: a plate with two holes exposes two non-coaxial hole
+/// rims, so its bundle carries two axis candidates (its straight edges add
+/// none). `plate.axis` cannot refine to a single `Axis`, so the projection
+/// emits a select-a-subfeature diagnostic (`FeatureDatumAmbiguous`,
+/// `Severity::Error`) and evaluates to `Value::Undef`.
 #[test]
-fn box_axis_projection_is_ambiguous_select_a_subfeature() {
+fn two_hole_plate_axis_projection_is_ambiguous_select_a_subfeature() {
     let feature = GeometryHandleId(3);
-    let edge_x = GeometryHandleId(30);
-    let edge_y = GeometryHandleId(31);
+    let (edge_x, edge_y) = (GeometryHandleId(30), GeometryHandleId(31));
+    let (rim_a, rim_b) = (GeometryHandleId(32), GeometryHandleId(33));
 
-    // Two genuinely non-coaxial straight edges (an X-axis edge and an offset
-    // Y-axis edge): a box's many parallel-but-offset / perpendicular edges, in
-    // miniature. No construction history (a box is a primitive, not a swept body).
+    // Two straight plate edges (no candidate) and two hole rims on parallel
+    // but offset axes. No construction history.
     let mut kernel = MockGeometryKernel::new()
         .with_extracted_faces(feature, vec![])
-        .with_extracted_edges(feature, vec![edge_x, edge_y])
-        .with_edge_analytic_datum_result(edge_x, axis_value([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]))
-        .with_edge_analytic_datum_result(edge_y, axis_value([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]));
+        .with_extracted_edges(feature, vec![edge_x, edge_y, rim_a, rim_b])
+        .with_edge_analytic_datum_result(edge_x, line_datum([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]))
+        .with_edge_analytic_datum_result(edge_y, line_datum([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]))
+        .with_edge_analytic_datum_result(
+            rim_a,
+            circle_datum([0.01, 0.01, 0.0], [0.0, 0.0, 1.0], 0.002),
+        )
+        .with_edge_analytic_datum_result(
+            rim_b,
+            circle_datum([0.03, 0.01, 0.0], [0.0, 0.0, 1.0], 0.002),
+        );
 
     let bundle = feature_datum_bundle(feature, &mut kernel, None);
-    // Precondition: the two edges are distinct axes (no over-merge).
+    // Precondition: the two rims are distinct axes (no over-merge), and the
+    // straight edges contribute none.
     assert_eq!(
         bundle.axes.len(),
         2,
@@ -602,4 +621,349 @@ fn feature_datum_axis_example_resolves_to_single_revolution_axis() {
         }
         other => panic!("Cyl.a must be a Value::Axis, got {other:?}"),
     }
+}
+
+// ── Analytic attributes: the form → datum-lattice mapping (solver-unification α) ──
+//
+// The kernel answers each sub-shape with a typed `AnalyticDatum`; the bundle
+// maps every family onto the lattice and keeps its attributes beside the datum
+// (design §2.2's trait bundle, PRD §7.1 "Attributes, not kinds").
+
+/// The bundle of a feature with one face, staged with `datum`.
+fn one_face_bundle(datum: AnalyticDatum) -> FeatureDatumBundle {
+    let feature = GeometryHandleId(1);
+    let face = GeometryHandleId(10);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![face])
+        .with_extracted_edges(feature, vec![])
+        .with_face_analytic_datum_result(face, datum);
+    feature_datum_bundle(feature, &mut kernel, None)
+}
+
+/// The bundle of a feature with one edge, staged with `datum`.
+fn one_edge_bundle(datum: AnalyticDatum) -> FeatureDatumBundle {
+    let feature = GeometryHandleId(1);
+    let edge = GeometryHandleId(20);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![])
+        .with_extracted_edges(feature, vec![edge])
+        .with_edge_analytic_datum_result(edge, datum);
+    feature_datum_bundle(feature, &mut kernel, None)
+}
+
+/// The one datum of `group`, or a panic naming the bundle.
+fn only(group: &[Datum], bundle: &FeatureDatumBundle) -> Datum {
+    match group {
+        [d] => *d,
+        _ => panic!("expected exactly one datum in the group, bundle {bundle:?}"),
+    }
+}
+
+#[test]
+fn cylinder_face_maps_to_an_axis_carrying_its_radius() {
+    let bundle = one_face_bundle(AnalyticDatum::Cylinder {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        radius: 0.003,
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.003),
+            ..DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Cylinder))
+        })
+    );
+}
+
+#[test]
+fn sphere_face_maps_to_a_point_carrying_its_radius() {
+    let bundle = one_face_bundle(AnalyticDatum::Sphere {
+        centre: [0.001, 0.002, 0.003],
+        radius: 0.004,
+    });
+    let point = only(&bundle.points, &bundle);
+    assert!(
+        matches!(point, Datum::Point { position, .. } if position == [0.001, 0.002, 0.003]),
+        "{point:?}"
+    );
+    assert_eq!(
+        point.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.004),
+            ..DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Sphere))
+        })
+    );
+    assert!(
+        bundle.axes.is_empty(),
+        "a sphere has no axis datum: {bundle:?}"
+    );
+}
+
+#[test]
+fn cone_face_maps_to_an_axis_carrying_semi_angle_and_apex() {
+    let bundle = one_face_bundle(AnalyticDatum::Cone {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        semi_angle: 0.3,
+        apex: [0.0, 0.0, 0.02],
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            semi_angle: Some(0.3),
+            apex: Some([0.0, 0.0, 0.02]),
+            ..DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Cone))
+        })
+    );
+}
+
+#[test]
+fn circle_edge_maps_to_an_axis_carrying_its_radius() {
+    let bundle = one_edge_bundle(AnalyticDatum::Circle {
+        centre: [0.0, 0.0, 0.01],
+        axis: unit([0.0, 0.0, -1.0]),
+        radius: 0.0032,
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.0032),
+            ..DatumAttrs::of(DatumForm::Curve(EdgeCurveKind::Circle))
+        })
+    );
+}
+
+#[test]
+fn ellipse_edge_maps_to_an_axis_carrying_major_as_radius_and_minor() {
+    let bundle = one_edge_bundle(AnalyticDatum::Ellipse {
+        centre: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        major_radius: 0.009,
+        minor_radius: 0.004,
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.009),
+            minor_radius: Some(0.004),
+            ..DatumAttrs::of(DatumForm::Curve(EdgeCurveKind::Ellipse))
+        })
+    );
+}
+
+#[test]
+fn plane_face_carries_its_form_only() {
+    let planes = one_face_bundle(AnalyticDatum::Plane {
+        origin: [0.0, 0.0, 0.005],
+        normal: unit([0.0, 0.0, 1.0]),
+    });
+    let plane = only(&planes.planes, &planes);
+    assert_eq!(
+        plane.attrs(),
+        Some(DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Plane)))
+    );
+}
+
+/// A straight edge is no symmetry axis: it contributes no candidate, and as a
+/// lattice form it is not refused either.
+#[test]
+fn a_line_edge_contributes_no_candidate_and_no_refused_form() {
+    let lines = one_edge_bundle(AnalyticDatum::Line {
+        origin: [0.0, 0.0, 0.0],
+        direction: unit([0.0, 0.0, 1.0]),
+    });
+    assert_eq!(lines, FeatureDatumBundle::default(), "{lines:?}");
+}
+
+/// The lattice has no toroidal row (design §2.2), and an unparameterized form
+/// has no geometry: neither contributes a candidate.
+#[test]
+fn torus_and_unparameterized_faces_contribute_no_candidate() {
+    let torus = one_face_bundle(AnalyticDatum::Torus {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        major_radius: 0.02,
+        minor_radius: 0.005,
+    });
+    let other = one_face_bundle(AnalyticDatum::Unparameterized(DatumForm::Surface(
+        FaceSurfaceKind::Other,
+    )));
+    for bundle in [torus, other] {
+        assert!(
+            bundle.axes.is_empty()
+                && bundle.planes.is_empty()
+                && bundle.points.is_empty()
+                && bundle.directions.is_empty(),
+            "a refused form contributes no datum: {bundle:?}"
+        );
+    }
+}
+
+/// A construction-history axis has no analytic source, so no attributes.
+#[test]
+fn revolve_history_axis_carries_no_attributes() {
+    let feature = GeometryHandleId(1);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![])
+        .with_extracted_edges(feature, vec![]);
+    let history = SweptKind::Revolve {
+        axis_origin: [0.0, 0.0, 0.0],
+        axis_dir: [0.0, 0.0, 1.0],
+        angle_rad: std::f64::consts::PI,
+        profile: GeometryHandleId(0),
+    };
+    let bundle = feature_datum_bundle(feature, &mut kernel, Some(&history));
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(axis.attrs(), None);
+}
+
+// ── Refused forms: W_DATUM_ATTRIBUTE_UNAVAILABLE (solver-unification α) ──────
+
+/// The bundle of a torus-like feature: two staged toroidal faces and two
+/// NON-coaxial circle edges (an equatorial and a meridian seam), so its
+/// `.axis` group holds two candidates.
+fn torus_like_bundle() -> FeatureDatumBundle {
+    let feature = GeometryHandleId(1);
+    let (face_a, face_b) = (GeometryHandleId(10), GeometryHandleId(11));
+    let (equator, meridian) = (GeometryHandleId(20), GeometryHandleId(21));
+    let torus = AnalyticDatum::Torus {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        major_radius: 0.02,
+        minor_radius: 0.005,
+    };
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![face_a, face_b])
+        .with_extracted_edges(feature, vec![equator, meridian])
+        .with_face_analytic_datum_result(face_a, torus)
+        .with_face_analytic_datum_result(face_b, torus)
+        .with_edge_analytic_datum_result(
+            equator,
+            circle_datum([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.025),
+        )
+        .with_edge_analytic_datum_result(
+            meridian,
+            circle_datum([0.02, 0.0, 0.0], [0.0, 1.0, 0.0], 0.005),
+        );
+    feature_datum_bundle(feature, &mut kernel, None)
+}
+
+/// A refused form is recorded on the bundle once, however many sub-shapes
+/// carry it.
+#[test]
+fn a_torus_face_is_recorded_as_a_refused_form_once() {
+    let bundle = torus_like_bundle();
+    assert_eq!(
+        bundle.refused,
+        vec![DatumForm::Surface(FaceSurfaceKind::Torus)],
+        "{bundle:?}"
+    );
+}
+
+/// A non-unique projection over a feature with a refused form reports the
+/// ambiguity AND one coded warning naming the member and the form.
+#[test]
+fn an_ambiguous_projection_names_the_refused_torus_form() {
+    let bundle = torus_like_bundle();
+    let mut diagnostics = Vec::new();
+    let value = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
+    assert_eq!(value, Value::Undef);
+    assert!(
+        diagnostics.iter().any(|d| d.severity == Severity::Error
+            && d.code == Some(DiagnosticCode::FeatureDatumAmbiguous)),
+        "{diagnostics:?}"
+    );
+    let unavailable: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::DatumAttributeUnavailable))
+        .collect();
+    assert_eq!(unavailable.len(), 1, "{diagnostics:?}");
+    assert_eq!(unavailable[0].severity, Severity::Warning);
+    assert!(
+        unavailable[0].message.contains("Torus") && unavailable[0].message.contains(".axis"),
+        "{}",
+        unavailable[0].message
+    );
+}
+
+/// A refused form on a feature whose projection is unique stays quiet: an
+/// unparameterized side face beside a unique axis.
+#[test]
+fn a_unique_projection_reports_no_refused_form() {
+    let feature = GeometryHandleId(1);
+    let side = GeometryHandleId(10);
+    let arc = GeometryHandleId(20);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![side])
+        .with_extracted_edges(feature, vec![arc])
+        .with_face_analytic_datum_result(
+            side,
+            AnalyticDatum::Unparameterized(DatumForm::Surface(FaceSurfaceKind::Other)),
+        )
+        .with_edge_analytic_datum_result(arc, circle_datum([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.02));
+    let bundle = feature_datum_bundle(feature, &mut kernel, None);
+    assert_eq!(
+        bundle.refused,
+        vec![DatumForm::Surface(FaceSurfaceKind::Other)]
+    );
+    let mut diagnostics = Vec::new();
+    let value = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
+    assert!(matches!(value, Value::Axis { .. }), "{value:?}");
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| d.code != Some(DiagnosticCode::DatumAttributeUnavailable)),
+        "{diagnostics:?}"
+    );
+}
+
+// ── Unclassified sub-shapes: a kernel fault is reported, not swallowed ───────
+
+/// A sub-shape whose analytic-datum query errs, or whose answer does not
+/// decode, is recorded on the bundle, and a non-unique projection names it in
+/// its `FeatureDatumAmbiguous` error.
+#[test]
+fn a_failed_or_undecodable_classification_is_named_by_the_ambiguous_error() {
+    let feature = GeometryHandleId(1);
+    let (face, edge) = (GeometryHandleId(10), GeometryHandleId(20));
+    // `face` has no staged answer, so its query errs; `edge` answers a value
+    // that is no analytic-datum record.
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![face])
+        .with_extracted_edges(feature, vec![edge])
+        .with_query_result(edge, Value::String("not a datum record".into()));
+    let bundle = feature_datum_bundle(feature, &mut kernel, None);
+    assert_eq!(bundle.unclassified.len(), 2, "{bundle:?}");
+    assert!(
+        bundle.unclassified[0].starts_with("FaceAnalyticDatum(GeometryHandleId(10)): "),
+        "{bundle:?}"
+    );
+    assert!(
+        bundle.unclassified[1].starts_with("EdgeAnalyticDatum(GeometryHandleId(20)): "),
+        "{bundle:?}"
+    );
+
+    let mut diagnostics = Vec::new();
+    let value = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
+    assert_eq!(value, Value::Undef);
+    let ambiguous: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeatureDatumAmbiguous))
+        .collect();
+    assert_eq!(ambiguous.len(), 1, "{diagnostics:?}");
+    assert!(
+        ambiguous[0]
+            .message
+            .contains("2 sub-shapes the kernel could not classify"),
+        "{}",
+        ambiguous[0].message
+    );
 }
