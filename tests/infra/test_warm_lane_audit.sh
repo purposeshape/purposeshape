@@ -30,6 +30,10 @@
 #   X — scripts/warm_lane_records.py at its own seam (task 8647): the
 #       lane-state and plan readers' fields by position, one per line, and
 #       their 0/3/4/2 exit table.
+#   Y — the audit reads its records through warm_lane_records.py (task 8647):
+#       a done step writing "commit" before "status" still anchors, a plan with
+#       no task_id shifts no field, and with python3 off the audit's PATH or the
+#       reader missing beside it the records read UNKNOWN (reader-unavailable).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -3921,5 +3925,206 @@ assert "X15: a missing plan file exits 4 with empty stdout" _x_refused 4
 run_records nonsense "$X_MOUNT/p7/.task/plan.json"
 assert "X16: an unknown kind exits 2 (outside the audit's 0/3/4 contract) with empty stdout" \
     _x_refused 2
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block Y — the audit reads its records through warm_lane_records.py (task 8647)
+#
+# Block X pins the reader's own contract. Y pins the audit's use of it: the
+# fields land in the right columns, and a reader that gives no answer degrades
+# the record to UNKNOWN with the cause reader-unavailable (A3: never abort).
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block Y: the audit reads its records through warm_lane_records.py ---"
+
+Y_DIR="$(mktemp -d /tmp/test-warm-lane-audit-y-XXXXXX)"
+_TMPDIRS+=("$Y_DIR")
+
+# _y_stranded_lane DIR BRANCH — R2's foreign-tip clobber: the anchor is
+# committed on a side branch that is then deleted, and BRANCH advances to an
+# unrelated commit. Publishes the anchor's full sha in Y_ANCHOR.
+Y_ANCHOR=""
+_y_stranded_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    git -C "$dir" checkout -q -b _anchor-side
+    _r_commit "$dir" anchor-work
+    Y_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
+    git -C "$dir" checkout -q "$branch"
+    _r_commit "$dir" foreign-tip
+    git -C "$dir" branch -q -D _anchor-side
+}
+
+# _y_ok_lane DIR BRANCH — R1's shape: the anchor is an ahead-of-main commit the
+# tip descends from. Publishes the anchor's full sha in Y_ANCHOR.
+_y_ok_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    _add_ahead_commit "$dir"
+    Y_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
+    _add_ahead_commit "$dir"
+}
+
+# _y_cbs_plan TASK SHA — a plan whose done step writes "commit" BEFORE "status".
+_y_cbs_plan() {
+    printf '{
+  "task_id": "%s",
+  "prerequisites": [],
+  "steps": [
+    {
+      "id": "step-1",
+      "commit": "%s",
+      "status": "done"
+    },
+    {
+      "id": "step-2",
+      "status": "pending",
+      "commit": null
+    }
+  ]
+}' "$1" "$2"
+}
+
+# _y_row_has OUT LANE COLUMN=VALUE — LANE's table row carries COLUMN=VALUE.
+_y_row_has() {
+    printf '%s\n' "$1" | grep -qE "lane=$2 .*$3( |\$)"
+}
+
+# ── Y1 — commit before status (the bug signal). The hand parser paired each
+# status with the FOLLOWING commit, so this shape read '-' and a stranded lane
+# dropped out of plan_stranded.
+Y1_MOUNT="$Y_DIR/y1"
+mkdir -p "$Y1_MOUNT"
+_y_ok_lane "$Y1_MOUNT/_lane-y-cbs-ok" task/9040
+make_plan_raw "$Y1_MOUNT/_lane-y-cbs-ok" "$(_y_cbs_plan 9040 "${Y_ANCHOR:0:10}")"
+_y_stranded_lane "$Y1_MOUNT/_lane-y-cbs-str" task/9041
+Y1_STR_SHA10="${Y_ANCHOR:0:10}"
+make_plan_raw "$Y1_MOUNT/_lane-y-cbs-str" "$(_y_cbs_plan 9041 "$Y1_STR_SHA10")"
+assert "Y1: fixture control — the stranded lane's anchor is present but not an ancestor of HEAD" \
+    bash -c 'git -C "$1" cat-file -e "$2^{commit}" && ! git -C "$1" merge-base --is-ancestor "$2" HEAD' \
+    _ "$Y1_MOUNT/_lane-y-cbs-str" "$Y_ANCHOR"
+
+run_helper --mount "$Y1_MOUNT"
+assert "Y1: exit 0" test "$RC" -eq 0
+assert "Y1: commit-before-status on an ancestor anchor reports plan_sync=OK" \
+    _y_row_has "$OUT" _lane-y-cbs-ok plan_sync=OK
+assert "Y1: commit-before-status on a clobbered tip reports plan_sync=STRANDED" \
+    _y_row_has "$OUT" _lane-y-cbs-str plan_sync=STRANDED
+assert "Y1: HEADROOM counts it: plan_stranded=1" \
+    bash -c '[ "$1" = "1" ]' _ "$(_headroom_field "$OUT" plan_stranded)"
+assert "Y1: stderr warns STRANDED for the lane, naming step-1 and the anchor's 10-char sha" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-cbs-str: plan_sync=STRANDED" | grep -qF "(step-1 @ $2)"' \
+    _ "$ERR_OUT" "$Y1_STR_SHA10"
+
+# ── Y2 — a plan with no task_id and a done anchor (R7). The fields are read by
+# position, so an empty task_id must not shift the anchor id into its place:
+# that would read task_id=step-1 and report a false plan_task=MISMATCH.
+Y2_MOUNT="$Y_DIR/y2"
+mkdir -p "$Y2_MOUNT"
+_y_stranded_lane "$Y2_MOUNT/_lane-y-notask" task/9042
+Y2_SHA10="${Y_ANCHOR:0:10}"
+make_plan_raw "$Y2_MOUNT/_lane-y-notask" "$(printf '{
+  "title": "a plan with no task_id key",
+  "prerequisites": [],
+  "steps": [
+    {
+      "id": "step-1",
+      "status": "done",
+      "commit": "%s"
+    }
+  ]
+}' "$Y2_SHA10")"
+
+run_helper --mount "$Y2_MOUNT"
+assert "Y2: exit 0" test "$RC" -eq 0
+assert "Y2: no task_id reports plan_task=- (no field shifted into it)" \
+    _y_row_has "$OUT" _lane-y-notask 'plan_task=-'
+assert "Y2: ...and the anchor is still read: plan_sync=STRANDED" \
+    _y_row_has "$OUT" _lane-y-notask plan_sync=STRANDED
+assert "Y2: the STRANDED warning names the right anchor (step-1 @ <sha10>)" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-notask: plan_sync=STRANDED" | grep -qF "(step-1 @ $2)"' \
+    _ "$ERR_OUT" "$Y2_SHA10"
+assert "Y2: HEADROOM plan_mismatch=0" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" plan_mismatch)"
+
+# ── Y3 — python3 absent from the audit's PATH. The farm holds one symlink per
+# /usr/bin and /bin entry except python*, so the host is reproduced minus the
+# interpreter, and command-not-found gives exit 127 in the real code path.
+Y_FARM="$Y_DIR/path-farm"
+mkdir -p "$Y_FARM"
+declare -A y_seen=()
+y_links=()
+for y_bin in /usr/bin/* /bin/*; do
+    y_base="${y_bin##*/}"
+    case "$y_base" in python*) continue ;; esac
+    [ -n "${y_seen[$y_base]+set}" ] && continue
+    y_seen[$y_base]=1
+    y_links+=("$y_bin")
+done
+ln -s -t "$Y_FARM" "${y_links[@]}"
+unset y_seen y_links y_bin y_base
+
+assert "Y3: fixture control — python3 is not on the farm PATH" \
+    bash -c '! PATH="$1" bash -c "command -v python3"' _ "$Y_FARM"
+# One name per `command -v`: given several names it returns 0 if any is found.
+assert "Y3: fixture control — git, flock, awk, sed, df and du are each on it" \
+    bash -c 'PATH="$1" bash -c "for c in git flock awk sed df du; do command -v \"\$c\" >/dev/null || exit 1; done"' \
+    _ "$Y_FARM"
+
+Y3_MOUNT="$Y_DIR/y3"
+mkdir -p "$Y3_MOUNT"
+_y_ok_lane "$Y3_MOUNT/_lane-y-plan" task/9043
+make_plan "$Y3_MOUNT/_lane-y-plan" 9043 \
+    "step:step-1:done:${Y_ANCHOR:0:10}" "step:step-2:pending:"
+make_lane "$Y3_MOUNT/_lane-y-state" task/9044
+make_lane_state "$Y3_MOUNT" _lane-y-state assigned 9044
+make_lane "$Y3_MOUNT/_lane-y-bare" task/9045
+
+PATH="$Y_FARM" run_helper --mount "$Y3_MOUNT"
+assert "Y3: exit 0 with python3 off PATH (degrades, never aborts)" test "$RC" -eq 0
+assert "Y3: the plan-carrying lane reports plan_sync=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-plan plan_sync=UNKNOWN
+assert "Y3: ...and stderr names the cause reader-unavailable" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-plan: plan_sync=UNKNOWN (reader-unavailable)"' \
+    _ "$ERR_OUT"
+assert "Y3: the lane with an assigned record reports assigned=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-state assigned=UNKNOWN
+assert "Y3: ...and stderr names the cause reader-unavailable" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-state: assignment state unknown (reader-unavailable)"' \
+    _ "$ERR_OUT"
+assert "Y3: a lane with no record stays plan_sync=- (the reader is never consulted)" \
+    _y_row_has "$OUT" _lane-y-bare 'plan_sync=-'
+assert "Y3: HEADROOM is emitted with plan_unknown=1" \
+    bash -c '[ "$1" = "1" ]' _ "$(_headroom_field "$OUT" plan_unknown)"
+assert "Y3: the partition identity holds" \
+    _partition_holds \
+    "$(_headroom_field "$OUT" resident)" \
+    "$(_headroom_field "$OUT" live)" \
+    "$(_headroom_field "$OUT" pinned)" \
+    "$(_headroom_field "$OUT" quarantined)" \
+    "$(_headroom_field "$OUT" free)"
+
+# Control: the same mount on the normal PATH reads both records, so the UNKNOWN
+# above comes from the missing interpreter and not from the fixture.
+run_helper --mount "$Y3_MOUNT"
+assert "Y3: control — on the normal PATH the plan-carrying lane reports plan_sync=OK" \
+    _y_row_has "$OUT" _lane-y-plan plan_sync=OK
+assert "Y3: control — ...and the assigned record reports assigned=ASSIGNED" \
+    _y_row_has "$OUT" _lane-y-state assigned=ASSIGNED
+
+# ── Y4 — the reader script itself absent: the shape of a dark-factory vendored
+# copy of the audit (PRD §7), which carries the libs but not the reader.
+Y4_SCRIPTS="$Y_DIR/y4-scripts"
+mkdir -p "$Y4_SCRIPTS"
+cp "$REPO_ROOT/scripts/warm-lane-audit.sh" "$REPO_ROOT"/scripts/lib_*.sh "$Y4_SCRIPTS/"
+assert "Y4: fixture control — the private copy carries no warm_lane_records.py" \
+    test ! -e "$Y4_SCRIPTS/warm_lane_records.py"
+
+SCRIPT="$Y4_SCRIPTS/warm-lane-audit.sh" run_helper --mount "$Y3_MOUNT"
+assert "Y4: exit 0 with the reader missing beside the audit" test "$RC" -eq 0
+assert "Y4: the plan-carrying lane reports plan_sync=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-plan plan_sync=UNKNOWN
+assert "Y4: ...with the cause reader-unavailable" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-plan: plan_sync=UNKNOWN (reader-unavailable)"' \
+    _ "$ERR_OUT"
 
 test_summary
