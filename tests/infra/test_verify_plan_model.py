@@ -734,6 +734,18 @@ class TestNextestConfigPath(unittest.TestCase):
                 self.assertIn("REIFY_MESH_WORKER", run.stderr)
                 self.assertEqual(self.config_files(), set())
 
+    def test_a_report_name_toml_or_the_readers_cannot_hold_is_refused(self):
+        # One file beside nextest's other reports, in a TOML string held verbatim.
+        for value in ("a/b.xml", 'a"b.xml', "a\\b.xml", "a\nb.xml", "a\tb.xml"):
+            with self.subTest(value=value):
+                run = self.generate(base_env(TMPDIR=str(self.tmpdir), **{nextest.JUNIT_NAME: value}))
+                self.assertEqual(run.returncode, 64, run.stderr)
+                self.assertEqual(run.stdout, "")
+                errors = [line for line in run.stderr.splitlines() if line.startswith("gen-nextest-config.sh: ERROR")]
+                self.assertEqual(len(errors), 1, run.stderr)
+                self.assertIn(nextest.JUNIT_NAME, errors[0])
+                self.assertEqual(self.config_files(), set())
+
     def test_a_relative_mesh_worker_path_is_refused(self):
         # nextest runs each test in its package's directory, so a relative
         # path would name another file there.
