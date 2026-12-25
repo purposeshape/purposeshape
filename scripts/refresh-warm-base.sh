@@ -40,8 +40,12 @@
 #                            refresh, and <advancing_target_dir> need not exist
 #                            (only its parent worktree is read). For a caller
 #                            about to build TREE, e.g. a cold seed.
-#   --rustflags VALUE        RUSTFLAGS stamp to write after swap (default: ${RUSTFLAGS:-}).
-#   --invocation FP          Invocation fingerprint stamp to write after swap (default: '').
+#   --rustflags VALUE        RUSTFLAGS recorded in the gen's build-config stamp,
+#                            written before the swap (default: ${RUSTFLAGS:-}).
+#                            A value with a newline is refused (exit 2).
+#   --invocation FP          Invocation fingerprint recorded in the gen's
+#                            build-config stamp, written before the swap
+#                            (default: ''). A value with a newline is refused.
 #   -h, --help               Print this message and exit.
 #
 # Stdout:  empty on the refresh path; "ok N" or "reseed-due N" on --check-frag.
@@ -120,6 +124,15 @@
 #      base's test binaries baked a CARGO_MANIFEST_DIR (or other env!() path macro)
 #      pointing at a build worktree that differs from the consuming lane, so it can
 #      relink the affected test binaries (task 4983, esc-4906-57).
+#      The gen's build-config stamp <base_dir>.gen.<N>.buildconfig is written
+#      here too, with the same timing and per-gen TOCTOU-free property (inv.8):
+#      two lines, `RUSTFLAGS=<v>` and `INVOCATION=<v>` (the --rustflags and
+#      --invocation values), one per key. A reader takes the first line that
+#      begins `KEY=`; the rest of that line is the value, possibly empty. A
+#      newline in either value is refused before any mutation. Read by
+#      seed-warm-lane.sh's build-config guards (D4/B5 RUSTFLAGS, S1 invocation)
+#      and by warm-lane-preflight.sh Checks 4/5, each for the concrete gen it
+#      resolves; it is a GEN_SIDECARS member, reaped with its gen (item 6).
 #      The gen's reader lock <base_dir>.gen.<N>.lock (item 6) is created here
 #      too, with the same timing: it exists the instant the symlink flips, so a
 #      reader opens the EXISTING lock and never creates it.
@@ -155,9 +168,10 @@
 # completes — an rm while a reader holds flock -s would ENOENT the clone mid-walk.
 #
 # Sidecar stamp convention: <base_dir>.rustflags, <base_dir>.invocation, and
-# per-gen <base_dir>.gen.<N>.basecommit / .buildroot / .lock are adjacent to the
-# base dir (sibling files, NOT inside the dir). warm-lane-preflight.sh reads
-# .rustflags/.invocation; seed-warm-lane.sh reads .basecommit (authoritative) and
+# per-gen <base_dir>.gen.<N>.basecommit / .buildroot / .buildconfig / .lock are
+# adjacent to the base dir (sibling files, NOT inside the dir).
+# warm-lane-preflight.sh reads .rustflags/.invocation; seed-warm-lane.sh reads
+# the gen's .buildconfig for its build-config guards, .basecommit (authoritative) and
 # the legacy .warm-base-meta for delta-touch provenance, and .buildroot to detect a
 # build-worktree mismatch for the env!()-baked-path test relink (task 4983); a
 # consuming clone holds .lock shared (item 6).
@@ -202,8 +216,10 @@ Usage: $(basename "$0") <advancing_target_dir> <base_dir> [OPTIONS]
     --check-build-tree TREE  Read-only: exit 0 when a target built from TREE would
                              pass the built-tree check at --landed-commit SHA, else
                              1 with the refusal. No anti-WIP check, no refresh.
-    --rustflags VALUE        RUSTFLAGS stamp written after swap (default: \${RUSTFLAGS:-}).
-    --invocation FP          Invocation fingerprint stamp written after swap (default: '').
+    --rustflags VALUE        RUSTFLAGS recorded in the gen's build-config stamp, written
+                             before the swap (default: \${RUSTFLAGS:-}; no newline).
+    --invocation FP          Invocation fingerprint recorded in the gen's build-config
+                             stamp, written before the swap (default: ''; no newline).
     -h, --help               Print this message and exit.
 
   Stdout:  empty (refresh path) or "ok N" / "reseed-due N" (--check-frag).
@@ -429,6 +445,24 @@ if [ -z "$BASE_DIR" ]; then
     exit 2
 fi
 
+# The build-config stamp (header item 4b) holds one KEY=VALUE line per key, so a
+# value with a newline would split its line or forge another key's. Refused as a
+# usage error, before any mutation.
+_nl=$'\n'
+case "$RUSTFLAGS_VAL" in
+    *"$_nl"*)
+        err "--rustflags / RUSTFLAGS value contains a newline; the build-config stamp holds one RUSTFLAGS= line."
+        err "Refusing before any mutation: pass a single-line value."
+        exit 2 ;;
+esac
+case "$INVOCATION_VAL" in
+    *"$_nl"*)
+        err "--invocation value contains a newline; the build-config stamp holds one INVOCATION= line."
+        err "Refusing before any mutation: pass a single-line value."
+        exit 2 ;;
+esac
+unset _nl
+
 # Validate advancing dir
 if [ ! -d "$ADVANCING_DIR" ]; then
     err "<advancing_target_dir> not found or not a directory: $ADVANCING_DIR"
@@ -460,7 +494,7 @@ _gen_pin_ref() {
 # The sidecar files <base_dir>.gen.<N><suffix> of each gen (header items 4, 4b).
 # Step 6's discovery and reap both read this one list: a sidecar Step 4b writes
 # that is missing here outlives its gen, unseen.
-readonly GEN_SIDECARS=(.basecommit .buildroot .lock)
+readonly GEN_SIDECARS=(.basecommit .buildroot .buildconfig .lock)
 
 # _gen_entry_number <path>: print N when <path> is the gen dir <base_dir>.gen.<N>
 # or one of its GEN_SIDECARS; return 1 for anything else, a .partial staging dir
@@ -740,6 +774,14 @@ printf '%s' "$BUILT_AT" > "${_new_gen_dir}.basecommit"
 # differs from the consuming lane, so it can relink the affected env!()-baked-path
 # test/bench binaries (task 4983, esc-4906-57).
 printf '%s' "$(realpath -m "$_prov_wt")" > "${_new_gen_dir}.buildroot"
+
+# Step 4b (cont.): the gen's build-config stamp (header item 4b): the RUSTFLAGS
+# and invocation fingerprint this gen was built under, one KEY=VALUE line each.
+# Same per-gen / TOCTOU-free properties as .basecommit: written before the Step 5
+# swap, so a seed of gen.N compares against gen.N's OWN build config, and reaped
+# with its gen in the Step 6 GC. Read by seed-warm-lane.sh's build-config guards
+# and by warm-lane-preflight.sh Checks 4/5.
+printf 'RUSTFLAGS=%s\nINVOCATION=%s\n' "$RUSTFLAGS_VAL" "$INVOCATION_VAL" > "${_new_gen_dir}.buildconfig"
 
 # Step 4b (cont.): the gen's reader lock, created with the gen (header item 4b).
 touch "${_new_gen_dir}.lock"
