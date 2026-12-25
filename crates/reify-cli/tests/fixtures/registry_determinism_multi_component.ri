@@ -1,4 +1,4 @@
-// B11 (solver-driver-parity §5): a two-component model whose resolved values must be byte-identical across runs (harness_cli/cli_eval_registry_determinism.rs).
+// B11 (solver-driver-parity §5): a two-component model whose resolved values must be byte-identical across runs (harness_cli_eval/cli_eval_registry_determinism.rs).
 
 module registry_determinism_multi_component
 

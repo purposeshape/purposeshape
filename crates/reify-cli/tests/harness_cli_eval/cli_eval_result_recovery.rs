@@ -14,7 +14,7 @@
 //! `common::run_subcommand("eval", &common::example_path("m6_result_recovery.ri"))`.
 //!
 //! Complementary to the numeric integration test
-//! `crates/reify-eval/tests/result_recovery_e2e.rs`: that test pins the same
+//! `crates/reify-eval/tests/harness_tolerance/result_recovery_e2e.rs`: that test pins the same
 //! value cells as a formatter-agnostic numeric/String assertion; this one
 //! pins the rendered string form as it appears in the binary's stdout.
 //!

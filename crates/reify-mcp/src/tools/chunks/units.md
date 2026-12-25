@@ -387,7 +387,7 @@ of `docs/prds/v0_6/check-diagnostic-truthfulness.md`.
   a unit on a scale factor or a pattern count is rejected at eval — PINNED by
     crates/reify-eval/tests/harness_geometry/dimensionless_positions_units_e2e.rs::dimensioned_scale_factor_drops_the_op_with_a_coded_error
     crates/reify-eval/tests/harness_geometry/dimensionless_positions_units_e2e.rs::dimensioned_pattern_counts_drop_the_op_with_a_coded_error
-    crates/reify-cli/tests/harness_cli/cli_eval_dimensionless_positions.rs::eval_dimensioned_scale_factor_exits_1_naming_scale
+    crates/reify-cli/tests/harness_cli_eval/cli_eval_dimensionless_positions.rs::eval_dimensioned_scale_factor_exits_1_naming_scale
   a unit in a NURBS degree, point count, weight or knot is not reported (#9256) — UNPINNED, prose only.
   a vec3(..) in a DIRECTION-typed slot IS reported, dimensioned or not (direction-typing θ-b) —
     at check for the four directional selectors and arity-2 angle, PINNED by
@@ -402,7 +402,7 @@ of `docs/prds/v0_6/check-diagnostic-truthfulness.md`.
   and at check for linear_pattern's direction (direction-typing ι-c) — PINNED by
     crates/reify-compiler/tests/harness_type_checking/builtin_arg_signature_tests.rs::linear_pattern_vector_direction_is_rejected_with_the_dir_hint
   a dimensioned dir() component, dir(1mm, 0, 0), is rejected at eval — PINNED by
-    crates/reify-cli/tests/harness_cli/cli_eval_dir_builtin.rs::eval_dimensioned_dir_exits_nonzero_with_a_dimension_error -->
+    crates/reify-cli/tests/harness_cli_eval/cli_eval_dir_builtin.rs::eval_dimensioned_dir_exits_nonzero_with_a_dimension_error -->
 
 **What legitimately stays bare.** Not every geometry argument is a length. Repeat counts, NURBS
 weights, knot values, polynomial degrees, `scale` factors and indices are dimensionless by

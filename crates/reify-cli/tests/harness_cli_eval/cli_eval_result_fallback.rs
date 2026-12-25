@@ -11,7 +11,7 @@
 //! &common::example_path("m6_result_fallback.ri"))`.
 //!
 //! Complementary to the numeric integration test
-//! `crates/reify-eval/tests/result_fallback_e2e.rs`: that test pins the same
+//! `crates/reify-eval/tests/harness_tolerance/result_fallback_e2e.rs`: that test pins the same
 //! four value cells as a formatter-agnostic numeric assertion; this one pins
 //! the rendered string form as it appears in the binary's stdout.
 //!

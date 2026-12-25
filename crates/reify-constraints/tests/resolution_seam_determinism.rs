@@ -23,7 +23,7 @@
 //!   tie-break (discrete-cost-minimisation §3 decision 10).
 //!
 //! The CLI twin, two separate `reify eval` processes, is
-//! `crates/reify-cli/tests/harness_cli/cli_eval_registry_determinism.rs`.
+//! `crates/reify-cli/tests/harness_cli_eval/cli_eval_registry_determinism.rs`.
 
 use reify_constraints::{
     DimensionalSolver, ObjectiveConsumption, SolverRegistry, decompose_problem,

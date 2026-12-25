@@ -14,7 +14,7 @@
 //!
 //! This test pins the **rendered string form**; the companion integration
 //! tests `bore_is_12mm_when_r_defaults_to_ok` / `bore_is_6mm_when_r_defaults_to_err`
-//! in `crates/reify-eval/tests/result_match_e2e.rs` pin the same values as
+//! in `crates/reify-eval/tests/harness_tolerance/result_match_e2e.rs` pin the same values as
 //! **numeric SI assertions** (`|si_value - 0.012| < 1e-12` /
 //! `|si_value - 0.006| < 1e-12`, formatter-agnostic). The two are
 //! complementary.
