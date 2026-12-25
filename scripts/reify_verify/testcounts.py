@@ -43,6 +43,7 @@ from reify_verify import attestation, knobs
 from reify_verify.attestation import TestCounts
 from reify_verify.diagnostics import WARNING, emit
 from reify_verify.journal import TIMING_OUT
+from reify_verify.nextest import confirm_report
 from reify_verify.plan import (
     CountedBy,
     Guarded,
@@ -285,8 +286,8 @@ class TestTally:
         return lambda: missing
 
     def _junit(self, env: Mapping[str, str]) -> Path:
-        """The report every nextest pass writes, as the knob names it under the step's env, from the repo root."""
-        return self._repo_root / str(knobs.resolve(knobs.CONFIRM_JUNIT, env).value)
+        """The report every nextest pass writes, as nextest.confirm_report names it under the step's env."""
+        return self._repo_root / confirm_report(env)
 
 
 def open_tally(env: Mapping[str, str], repo_root: Path, journaled: bool) -> TestTally | NoTally:

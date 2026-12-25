@@ -107,16 +107,20 @@ assert "A4: role=background plan does NOT contain --no-fail-fast" \
     bash -c '! printf "%s\n" "$1" | grep -q -- "--no-fail-fast"' \
     _ "$PLAN_BACKGROUND"
 
-# A5-A6: JUnit capture is UNCONDITIONAL — it lives in the GENERATED per-run
-# config copy, not in the tracked .config/nextest.toml, so a bare developer
-# `cargo nextest` is unaffected while every verify.sh-driven pass records one.
-# Executed for real (the generator is run, not grepped) under two roles, to
-# pin that it does not become role-gated by accident.
+# A5-A6: JUnit capture is UNCONDITIONAL within verify — it lives in the
+# GENERATED per-run config copy, not in the tracked .config/nextest.toml, so a
+# bare developer `cargo nextest` is unaffected while every verify.sh-driven pass
+# records one. verify hands the generator the report's file name
+# (REIFY_NEXTEST_JUNIT_NAME, from nextest.generate_config); the generator is run
+# here as verify runs it, with a probe name, under two roles, to pin that the
+# table does not become role-gated by accident. A5b: a bare run names none and
+# captures none.
+JUNIT_PROBE_NAME="confirm-failed-probe.xml"
 gen_config_for_role() {
-    local _role="$1" _out
-    _out="$WORK/nextest-$_role.toml"
+    local _role="$1" _name="${2-$JUNIT_PROBE_NAME}" _out
+    _out="$WORK/nextest-$_role${_name:+-named}.toml"
     local _path
-    _path="$(DF_VERIFY_ROLE="$_role" bash "$GEN_NEXTEST_CONFIG")" || return 1
+    _path="$(DF_VERIFY_ROLE="$_role" REIFY_NEXTEST_JUNIT_NAME="$_name" bash "$GEN_NEXTEST_CONFIG")" || return 1
     [ -f "$_path" ] || return 1
     cp "$_path" "$_out"
     rm -f "$_path"
@@ -125,14 +129,19 @@ gen_config_for_role() {
 
 CFG_TASK="$(gen_config_for_role task || true)"
 CFG_OFFLINE="$(gen_config_for_role offline || true)"
+CFG_BARE="$(gen_config_for_role task "" || true)"
 
-assert "A5: gen-nextest-config.sh (role=task) emits a [profile.default.junit] table with a path= value" \
-    bash -c '[ -n "$1" ] && [ -f "$1" ] && grep -q "^\[profile\.default\.junit\]$" "$1" && sed -n "/^\[profile\.default\.junit\]$/,/^\[/p" "$1" | grep -qE "^path = \".+\"$"' \
-    _ "$CFG_TASK"
+assert "A5: gen-nextest-config.sh (role=task) emits a [profile.default.junit] table naming the caller's file name" \
+    bash -c '[ -n "$1" ] && [ -f "$1" ] && grep -q "^\[profile\.default\.junit\]$" "$1" && sed -n "/^\[profile\.default\.junit\]$/,/^\[/p" "$1" | grep -qxF "path = \"$2\""' \
+    _ "$CFG_TASK" "$JUNIT_PROBE_NAME"
+
+assert "A5b: gen-nextest-config.sh given no file name emits no [profile.default.junit] table" \
+    bash -c '[ -n "$1" ] && [ -f "$1" ] && ! grep -q "^\[profile\.default\.junit\]$" "$1"' \
+    _ "$CFG_BARE"
 
 assert "A6: gen-nextest-config.sh (role=offline) emits the same [profile.default.junit] table (capture is unconditional, not role-gated)" \
-    bash -c '[ -n "$1" ] && [ -f "$1" ] && grep -q "^\[profile\.default\.junit\]$" "$1" && sed -n "/^\[profile\.default\.junit\]$/,/^\[/p" "$1" | grep -qE "^path = \".+\"$"' \
-    _ "$CFG_OFFLINE"
+    bash -c '[ -n "$1" ] && [ -f "$1" ] && grep -q "^\[profile\.default\.junit\]$" "$1" && sed -n "/^\[profile\.default\.junit\]$/,/^\[/p" "$1" | grep -qxF "path = \"$2\""' \
+    _ "$CFG_OFFLINE" "$JUNIT_PROBE_NAME"
 
 # A7: the generator's `test-threads` sed is line-anchored but NOT
 # section-anchored (its own header warning; pinned by test_occt_gated_scope.sh

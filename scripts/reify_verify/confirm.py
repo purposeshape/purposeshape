@@ -93,7 +93,7 @@ from reify_verify import (
 from reify_verify.bashcall import ScriptCall
 from reify_verify.diagnostics import ERROR, WARNING, emit
 from reify_verify.invocation import Action, Invocation, PlanFormat, Scope
-from reify_verify.nextest import generate_config
+from reify_verify.nextest import confirm_report, generate_config
 from reify_verify.plan import (
     CONFIRM_RECORDER,
     Plan,
@@ -268,7 +268,7 @@ def _start(
         run_env,
         repo_root,
         _head_tree(repo_root, run_env),
-        str(knobs.resolve(knobs.CONFIRM_JUNIT, env).value),
+        confirm_report(env),
         log,
         outcome,
         detectrecord.record_path(env, repo_root),
