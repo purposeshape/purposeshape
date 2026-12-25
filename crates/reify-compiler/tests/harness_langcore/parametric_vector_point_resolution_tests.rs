@@ -90,9 +90,9 @@ fn point3_length_resolves_to_typed_point() {
 
 /// Verify the alias-body path for `Vector3<Q>`: define a parametric alias
 /// `type V<Q> = Vector3<Q>` and annotate a structure param as `V<Dimensionless>`.
-/// This exercises `resolve_parameterized_alias` → `resolve_type_alias_expr_with_subst` →
-/// `resolve_parameterized_builtin_type("Vector3", ...)` with the alias body's
-/// binding `{Q: Scalar<Real>}`.
+/// This exercises `resolve_parameterized_alias` → `resolve_type_expr` under a
+/// bound context → `resolve_parameterized_builtin_type("Vector3", ...)` with
+/// the alias body's binding `{Q: Scalar<Real>}`.
 ///
 /// The PRD's exact form `Vector3<Dimensionless>` is verified inside this fixture.
 const ALIAS_SUBST_SOURCE: &str = r#"
@@ -117,9 +117,9 @@ fn vector3_via_parametric_alias_resolves_through_subst_path() {
 
 /// Verify the alias-body path for `Point3<Q>`: define a parametric alias
 /// `type P<Q> = Point3<Q>` and annotate a structure param as `P<Length>`.
-/// This exercises `resolve_parameterized_alias` → `resolve_type_alias_expr_with_subst` →
-/// `resolve_parameterized_builtin_type("Point3", ...)` with the alias body's
-/// binding `{Q: Scalar<Length>}`.
+/// This exercises `resolve_parameterized_alias` → `resolve_type_expr` under a
+/// bound context → `resolve_parameterized_builtin_type("Point3", ...)` with
+/// the alias body's binding `{Q: Scalar<Length>}`.
 const POINT_ALIAS_SUBST_SOURCE: &str = r#"
 type P<Q> = Point3<Q>
 

@@ -1002,7 +1002,7 @@ fn alias_content_hash_deterministic() {
     }
 }
 
-// ─── recursive parameterized alias depth guard ────────────────────────────
+// ─── recursive parameterized alias cycle guard ────────────────────────────
 
 #[test]
 fn recursive_parameterized_alias_does_not_stack_overflow() {
@@ -1148,7 +1148,11 @@ fn alias_dfs_nested_bare_scalar_is_reported_once_at_the_body_use() {
     let [err] = errs.as_slice() else {
         panic!("expected exactly one error; got {errs:?}");
     };
-    assert_eq!(err.code, Some(DiagnosticCode::BareScalarType), "got {err:?}");
+    assert_eq!(
+        err.code,
+        Some(DiagnosticCode::BareScalarType),
+        "got {err:?}"
+    );
     assert_eq!(
         first_label_text(source, err),
         Some("P<Int>"),
@@ -1161,9 +1165,10 @@ fn alias_dfs_nested_bare_scalar_is_reported_once_at_the_body_use() {
 }
 
 /// The arity error raised while expanding a PRELUDE alias joins the CONSUMER's
-/// diagnostics, so its label must index the consumer's source (see
-/// `AliasBodyUseSite::span`). Anchored in the prelude alias's own body it would
-/// be an offset into a file the consumer never opened.
+/// diagnostics, so its label must index the consumer's source (the body is
+/// resolved under `ResolutionCtx::with_bound`, which anchors every label at
+/// the use). Anchored in the prelude alias's own body it would be an offset
+/// into a file the consumer never opened.
 #[test]
 fn prelude_nested_alias_arity_mismatch_is_anchored_in_the_consumer_source() {
     let consumer_source = "structure def S { param q : Q<Int> = [1] }";
@@ -1199,7 +1204,11 @@ fn prelude_alias_body_bare_scalar_is_anchored_in_the_consumer_source() {
     let [err] = errs.as_slice() else {
         panic!("expected exactly one error; got {errs:?}");
     };
-    assert_eq!(err.code, Some(DiagnosticCode::BareScalarType), "got {err:?}");
+    assert_eq!(
+        err.code,
+        Some(DiagnosticCode::BareScalarType),
+        "got {err:?}"
+    );
     assert_eq!(
         first_label_text(consumer_source, err),
         Some("B<Real>"),
@@ -2645,11 +2654,12 @@ mod parametric_alias_def_site_enum_body {
 /// Task 6477's title says "cross-module"; it is not. MEASURED on `main`
 /// (823502024d), a purely module-local `enum Zq { … }` + `type Jq<T> =
 /// Option<Zq>` + `param p : Jq<Real>` already reports `unresolved type:
-/// Jq<Real>`. The prelude is incidental — the root cause is that
-/// `resolve_parameterized_alias` resolves the body through
-/// `resolve_type_alias_expr_with_subst`, whose terminal `Named` fallback
-/// hard-codes EMPTY structure/trait sets and consults no enum namespace,
-/// while its own caller is already holding the real ones.
+/// Jq<Real>`. The prelude is incidental — the root cause was that
+/// `resolve_parameterized_alias` resolved the body through a resolver of its
+/// own whose terminal `Named` fallback hard-coded EMPTY structure/trait sets
+/// and consulted no enum namespace, while its own caller was already holding
+/// the real ones. Since #9364 the body resolves through `resolve_type_expr`
+/// under the caller's context.
 ///
 /// The same defect at the NON-parametric spelling is what #6259 fixed; the
 /// `alias_to_entity_type_parity` module above is its lock. This module is the
@@ -2719,9 +2729,8 @@ mod parametric_alias_entity_body_use_site {
     ///
     /// Every row names its entity DIRECTLY, so the matrix is exhaustive over
     /// the entity KINDS and not over the parity claim: naming one INDIRECTLY,
-    /// through a non-parametric alias that is itself entity-bodied, still
-    /// fails, and is pinned separately by
-    /// `parametric_alias_deferred_alias_body_known_gap`.
+    /// through a non-parametric alias that is itself entity-bodied, is pinned
+    /// by `parametric_alias_body_direct_parity`.
     const USE_SITE_CASES: &[UseSiteCase] = &[
         UseSiteCase {
             label: "bare enum body",
@@ -2773,9 +2782,9 @@ mod parametric_alias_entity_body_use_site {
         },
         UseSiteCase {
             // The row that matters most among the entity-NAME rows: the
-            // substitution and the entity lookup must COMPOSE. If step-4
-            // threads the namespaces but loses `subst` on the way (or vice
-            // versa) this is the row that reds.
+            // substitution and the entity lookup must COMPOSE. If a change
+            // threads the namespaces but loses the binding on the way (or
+            // vice versa) this is the row that reds.
             label: "param-using body that also names an enum",
             measured_before_fix: "RED on main — unresolved type: AL<Real>",
             decls: ENUM,
@@ -3130,7 +3139,9 @@ mod parametric_alias_body_direct_parity {
     fn the_deferred_entity_fixture_checks_clean() {
         let ty = fixture_cell_type(
             "gicb_delta_alias_body_deferred_entity",
-            include_str!("../../../../tests/prd-gate/fixtures/gicb_delta_alias_body_deferred_entity.ri"),
+            include_str!(
+                "../../../../tests/prd-gate/fixtures/gicb_delta_alias_body_deferred_entity.ri"
+            ),
         );
         assert_eq!(ty, Type::Option(Box::new(Type::Enum("Zq".into()))));
     }
@@ -3139,7 +3150,9 @@ mod parametric_alias_body_direct_parity {
     fn the_generic_enum_fixture_checks_clean() {
         let ty = fixture_cell_type(
             "gicb_delta_alias_body_generic_enum",
-            include_str!("../../../../tests/prd-gate/fixtures/gicb_delta_alias_body_generic_enum.ri"),
+            include_str!(
+                "../../../../tests/prd-gate/fixtures/gicb_delta_alias_body_generic_enum.ri"
+            ),
         );
         assert_eq!(
             ty,
@@ -3200,16 +3213,15 @@ mod parametric_alias_body_direct_parity {
 /// name its own declared params, so "empty" is the wrong rule here. The right
 /// one is:
 ///
-///   exactly the alias's OWN type params, arriving bound through `subst`,
-///   and nothing ambient.
+///   exactly the alias's OWN type params, arriving bound through the body's
+///   binding, and nothing ambient.
 ///
-/// MEASURED: the parametric path was already hygienic on this axis before
-/// step-4, by construction — `resolve_type_alias_expr_with_subst` accepts no
-/// type/dim parameter scope at all, and `resolve_parameterized_alias`'s
-/// `type_param_names` is consumed ONLY to resolve the use-site-written type
-/// ARGS, which is correct. So every test here is a LOCK, GREEN on arrival.
-/// Its job is to fail loudly if step-4's namespace threading — or any later
-/// change to it — widens the body's scope to the caller's parameters.
+/// The body is resolved by `resolve_type_expr` under
+/// `ResolutionCtx::with_bound`, which REPLACES the type-parameter environment
+/// with the binding, so the use site's parameters are consumed ONLY to resolve
+/// the use-site-written type ARGS, which is correct. Every test here is a
+/// LOCK: it fails loudly if a change widens the body's scope to the caller's
+/// parameters.
 ///
 /// The positive control is not optional: without it, a resolver that saw NO
 /// type params at all would satisfy the two capture locks while being broken.
@@ -3221,7 +3233,7 @@ mod parametric_alias_body_param_hygiene {
     /// Positive control — the "exactly its own params" half of the rule.
     ///
     /// `T` here IS the alias's own declared param, so the body must bind it,
-    /// through `subst`, to the use-site argument.
+    /// through its binding, to the use-site argument.
     #[test]
     fn parametric_alias_body_does_bind_its_own_type_param() {
         let direct_src = "structure def D {\n    param p : Option<Real>\n}\n";

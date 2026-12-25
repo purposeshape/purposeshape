@@ -821,7 +821,7 @@ impl TypeAliasEntry {
     /// `type_expr` is cloned from the `CompiledTypeAlias` body so that parametric
     /// prelude aliases (e.g. `Rate<Q: Dimension> = Q / Time`) carry their body
     /// across the module boundary.  This enables `resolve_parameterized_alias` to
-    /// instantiate them at use sites via `resolve_type_alias_expr_with_subst`.
+    /// instantiate them at use sites.
     ///
     /// An UNRESOLVED non-parametric alias (`resolved_type: None`) also carries
     /// its body across (task 6259). Such an entry is an alias whose body names
@@ -2143,9 +2143,8 @@ pub(crate) fn resolve_enum_type_with_args(
 ///   re-emit the errors, so they must surface immediately.
 /// - [`Defer`][AliasInnerDiagPolicy::Defer]: parametric alias body
 ///   (e.g. `type Bad<Q> = Scalar<Q>`); the alias body is re-resolved at each
-///   use site via `resolve_type_alias_expr_with_subst`, whose builtins go
-///   through the alias-body path of [`resolve_parameterized_builtin_type`]
-///   and emit inner-arg diagnostics on the substituted body.  See task #2766.
+///   use site by [`resolve_parameterized_alias`], under its binding, and
+///   its inner-arg diagnostics are emitted there.  See task #2766.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AliasInnerDiagPolicy {
     /// Propagate inner-arg errors — non-parametric alias, no instantiation step.
@@ -2276,7 +2275,7 @@ pub(crate) fn resolve_type_alias_expr(
             // Use temporary diagnostics: during DFS pre-pass, type args may
             // contain unresolved type params (e.g. Container<T>) — we must not
             // emit errors for those; the alias body will be fully resolved at
-            // instantiation time via resolve_type_alias_expr_with_subst.
+            // each use site's instantiation.
             //
             // Trait-name resolution is NOT applied during alias DFS: trait
             // names aren't known until compile_trait has populated the trait
@@ -2314,8 +2313,8 @@ pub(crate) fn resolve_type_alias_expr(
                 // simple-name tail below, which answers `P`'s own body when
                 // that body resolved whole (`type P<T> = List<Length>`), so
                 // `W` would silently become it. The use-site instantiation
-                // (A2 in resolve_type_alias_expr_with_subst) reports the coded
-                // error once, at the use span.
+                // (resolve_parameterized_alias, under the use's binding)
+                // reports the coded error once, at the use span.
                 match bound {
                     Some(ty) if ty.is_error() => {
                         if inner_diag_policy == AliasInnerDiagPolicy::Propagate {
@@ -2349,8 +2348,7 @@ pub(crate) fn resolve_type_alias_expr(
                 // wrong-type cascade at use sites (see task #2843).
                 // Under Defer (parametric callers), inner-arg diagnostics about
                 // unresolved type params (e.g. `T`) are expected and must be discarded;
-                // substitution at use-site instantiation via resolve_type_alias_expr_with_subst
-                // will resolve them correctly.
+                // the use-site instantiation binds them.
                 propagate_inner_diags_if_needed(inner_diag_policy, tmp_diags, diagnostics)?;
                 // Defer: silently return None — deferred to instantiation time
             }
@@ -2520,44 +2518,12 @@ fn names_shadowing_enum(
 /// Resolve a type NAME against all four entity namespaces, applying the
 /// enum shadowing precedence.
 ///
-/// The single definition of "what does this name denote here?", shared by the
-/// direct spelling (`resolve_type_expr`) and by a
-/// parametric alias BODY (`resolve_type_alias_expr_with_subst`). That sharing
-/// is the point, not an incidental refactor: #6259 recorded the decision that
-/// alias bodies get NO separate name-resolution rule — a body resolves through
-/// the identical path the direct spelling takes, at the same use site,
-/// including under shadowing. One function is how that decision stops being a
-/// convention two call sites have to keep in sync. Pinned by
-/// `parametric_alias_body_shadow_parity`.
-///
-/// "Identical path" is a claim about THIS function, not about the two callers
-/// end to end: each keeps arms of its own below it, and the alias-body caller
-/// has neither of the `resolve_type_expr` caller's two. The E_BARE_SCALAR guard is
-/// deliberately absent. The DEFERRED non-parametric alias arm (#6259) is a real
-/// parity GAP, not a deliberate exclusion: a body naming an entity INDIRECTLY,
-/// through a non-parametric alias that is itself entity-bodied
-/// (`resolved_type: None`), fails where the direct spelling succeeds —
-/// `type Inner = Zq` + `type Outer<T> = Option<Inner>` used as `Outer<Real>`
-/// reports `unresolved type: Outer<Real>` where direct `Option<Inner>` lowers
-/// to `Option(Enum("Zq"))`. Loud rather than silently wrong, and not a
-/// regression; pinned as a known gap by
-/// `parametric_alias_deferred_alias_body_known_gap`.
-///
-/// That sharing covers APPLIED names (`N<Args>`) as well as bare ones, and
-/// only since task #6477. The two applied arms used to sit in
-/// `resolve_type_expr`, so the alias-body caller silently
-/// lacked them and `type W<U> = Box2<U>` dropped its argument at every use
-/// site — precisely the silent drop arm 1 exists to prevent, reintroduced by
-/// the arm's PLACEMENT. They live here now, which is what makes the paragraph
-/// above structurally true rather than aspirational. Pinned by the applied
-/// rows of `parametric_alias_entity_body_use_site`.
-///
-/// The two callers differ in exactly one thing: how a type ARGUMENT recurses.
-/// That is `resolve_arg` — the direct spelling recurses through
-/// `resolve_type_expr` with the use site's parameter
-/// scope; an alias body recurses through `resolve_type_alias_expr_with_subst`
-/// with its `subst`, so the alias's own params stay bound inside its arguments
-/// and nothing ambient leaks in.
+/// The name step of [`resolve_type_expr`], which also resolves alias bodies,
+/// under [`ResolutionCtx::with_bound`], so an alias body and its direct
+/// spelling resolve a name alike (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.4; pinned by
+/// `parametric_alias_body_direct_parity`). Each type argument recurses through
+/// `resolve_type_expr` under the same context.
 ///
 /// Order, and why each step is where it is:
 ///
@@ -2625,12 +2591,10 @@ fn names_shadowing_enum(
 ///
 /// `None` means the name is unknown in every namespace — in APPLIED position
 /// as well as bare, since steps 1-3a decide those here now; no caller-level
-/// enum arm keys on that `None` any more (task 9358 α₁). Beyond
-/// that, the `resolve_type_expr` caller keeps two arms of its own below this function —
-/// the deferred non-parametric alias body, the E_BARE_SCALAR guard — which the
-/// alias-body caller does NOT have; see the parity note above for which of the
-/// two absences is deliberate and which is a known gap. Both callers emit their
-/// own `unresolved type` diagnostic.
+/// enum arm keys on that `None` any more (task 9358 α₁). `resolve_type_expr`
+/// then tries its own arms below this step (the deferred non-parametric alias
+/// body, the E_BARE_SCALAR guard, the parametric alias), and its caller
+/// reports `unresolved type`.
 fn resolve_entity_name_with_shadowing(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
@@ -2648,7 +2612,7 @@ fn resolve_entity_name_with_shadowing(
     // making `Coupling<Prismatic>` and `Coupling<Revolute>` identical. This arm
     // intercepts that case first.
     //
-    // Each arg is resolved recursively through the caller-supplied `resolve_arg`
+    // Each arg is resolved recursively through `resolve_type_expr` under `rctx`
     // (the same recursion that `List<T>`, `Map<K,V>`, etc. use for their own
     // args). An arg that resolves to `None` becomes `Type::Error` (anti-cascade
     // sentinel — the diagnostic was already pushed). The args are then bound
@@ -2745,7 +2709,7 @@ fn resolve_entity_name_with_shadowing(
     //
     // When `name` is an enum in the constructor table AND `type_args` is
     // non-empty (`Ge<Real>`, `Result<T, E>`), the arguments are resolved
-    // through `resolve_arg` exactly as step 1 resolves a structure's, and bound
+    // through `resolve_type_expr` exactly as step 1 resolves a structure's, and bound
     // against the enum's declared parameters by `type_args::bind_type_args`: a
     // count in range is the `Applied` padded with the trailing defaults, a
     // count out of range (including any argument to a non-generic enum) is one
@@ -2776,14 +2740,11 @@ fn resolve_entity_name_with_shadowing(
     // `Int`, `Length` or `Orientation`) takes no type arguments, so the written
     // ones are one coded arity error, not silently dropped. A parametric alias
     // falls through to step 3, while an unknown applied name returns `None`
-    // here, leaving each caller's own unresolved handling to report it. In the
-    // `resolve_type_expr` caller a parametric alias reaching here is
-    // instantiated by that caller's parametric-alias arm, since step 3 below
-    // hides its entry. That includes one whose body the alias DFS resolved
-    // whole because the body names no parameter (`type Gq<T> = List<Length>`).
-    // The alias-body caller (`resolve_type_alias_expr_with_subst`) binds an
-    // applied parametric alias in its own arm before calling this helper, so
-    // none reaches here from it.
+    // here, leaving each caller's own unresolved handling to report it. A
+    // parametric alias reaching here is instantiated by `resolve_type_expr`'s
+    // parametric-alias arm, since step 3 below hides its entry. That includes
+    // one whose body the alias DFS resolved whole because the body names no
+    // parameter (`type Gq<T> = List<Length>`).
     //
     // The one alias lookup serves this step and step 3.
     let alias = rctx.aliases.lookup(name);
@@ -2814,11 +2775,8 @@ fn resolve_entity_name_with_shadowing(
     // traits. A parametric alias's entry is hidden from this simple-name step:
     // the name resolves in a context with no aliases, so a type parameter,
     // structure or builtin of the same name still wins, and otherwise the name
-    // falls through. In the `resolve_type_expr` caller its parametric-alias arm
-    // then instantiates the use, deciding both its count and its bare form. In
-    // the alias-body caller an applied parametric alias was already bound by
-    // that caller's own arm, and a bare one falls through to `None`, just as a
-    // bare alias whose body names its parameter does.
+    // falls through. `resolve_type_expr`'s parametric-alias arm then
+    // instantiates the use, deciding both its count and its bare form.
     let simple = match alias {
         Some(entry) if !entry.type_params.is_empty() => {
             resolve_type_with_aliases(name, &rctx.with_aliases(&NO_ALIASES))
@@ -2893,10 +2851,14 @@ fn type_name_is_known(name: &str, rctx: &ResolutionCtx) -> bool {
     .is_some()
 }
 
-/// Resolve a full TypeExpr at a use site, handling parameterized aliases.
+/// Resolve a full TypeExpr under `rctx`: at a use site, or inside a parametric
+/// alias body, which [`resolve_parameterized_alias`] resolves here under the
+/// body's binding ([`ResolutionCtx::with_bound`]), so an alias body and its
+/// direct spelling are one resolution (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.4).
 ///
-/// Falls through: builtins → type params → non-parameterized aliases →
-/// parameterized aliases → trait names.
+/// Falls through: a bound alias parameter → builtins → type params →
+/// non-parameterized aliases → parameterized aliases → trait names.
 /// Returns None if the type cannot be resolved (caller handles "unresolved" error).
 ///
 /// The dimension-kinded type parameters in `rctx` (params declared with
@@ -3031,8 +2993,7 @@ pub(crate) fn resolve_type_expr(
     // Name resolution across all four namespaces — applied forms included,
     // then the bare-name steps with the enum shadowing precedence. Each type
     // argument recurses through this same resolver under `rctx`.
-    if let Some(ty) = resolve_entity_name_with_shadowing(name, type_args, rctx, diagnostics, span)
-    {
+    if let Some(ty) = resolve_entity_name_with_shadowing(name, type_args, rctx, diagnostics, span) {
         return Some(ty);
     }
 
@@ -5327,7 +5288,8 @@ mod tests {
         let dim = resolve_type_alias_expr_to_dimension(
             &expr,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            &mut diags);
+            &mut diags,
+        );
 
         assert_eq!(
             dim,
@@ -6246,18 +6208,18 @@ mod tests {
         let te_dimensionless = named_type_expr("Dimensionless");
 
         let mut diags_real = Vec::new();
-        let result_real =
-            resolve_type_alias_expr_to_dimension(
+        let result_real = resolve_type_alias_expr_to_dimension(
             &te_real,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            &mut diags_real);
+            &mut diags_real,
+        );
 
         let mut diags_dim = Vec::new();
-        let result_dim =
-            resolve_type_alias_expr_to_dimension(
+        let result_dim = resolve_type_alias_expr_to_dimension(
             &te_dimensionless,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            &mut diags_dim);
+            &mut diags_dim,
+        );
 
         assert!(
             diags_real.is_empty(),

@@ -81,8 +81,13 @@ fn sigma<'p>(params: &'p [reify_ir::TypeParam], args: Vec<Type>) -> Sigma<'p> {
         kind: TypeCtorKind::Alias,
         name: "Al",
     };
-    bind_type_args(TypeArity::Declared(params), args, ctor, SourceSpan::empty(0))
-        .expect("the test binding gives one argument per parameter")
+    bind_type_args(
+        TypeArity::Declared(params),
+        args,
+        ctor,
+        SourceSpan::empty(0),
+    )
+    .expect("the test binding gives one argument per parameter")
 }
 
 /// The names a test's module context resolves against: no alias, the given
@@ -123,8 +128,13 @@ fn resolve_parameterized_builtin_type_in_alias_body_resolves_keyed_distinct_from
     let args = [named("T", vec![])];
 
     let mut diags = Vec::new();
-    let keyed =
-        resolve_parameterized_builtin_type("Keyed", &args, &body, &mut diags, SourceSpan::new(0, 0));
+    let keyed = resolve_parameterized_builtin_type(
+        "Keyed",
+        &args,
+        &body,
+        &mut diags,
+        SourceSpan::new(0, 0),
+    );
     assert_eq!(
         keyed,
         Some(Type::Keyed(Box::new(Type::StructureRef("Vent".into())))),
@@ -408,7 +418,10 @@ fn a_bound_parameter_given_type_arguments_is_one_arity_error() {
         "got {:?}",
         diagnostic.message
     );
-    assert_eq!(diagnostic.labels[0].span, use_span, "labelled at the use site");
+    assert_eq!(
+        diagnostic.labels[0].span, use_span,
+        "labelled at the use site"
+    );
 }
 
 #[test]
@@ -431,7 +444,10 @@ fn a_body_diagnostic_is_anchored_at_the_use_site() {
         panic!("expected exactly one diagnostic, got {diags:?}");
     };
     assert_eq!(diagnostic.code, Some(DiagnosticCode::BareScalarType));
-    assert_eq!(diagnostic.labels[0].span, use_span, "anchored at the use site");
+    assert_eq!(
+        diagnostic.labels[0].span, use_span,
+        "anchored at the use site"
+    );
 
     // Outside an alias body the label is the expression's own span.
     let mut diags = Vec::new();
@@ -484,7 +500,11 @@ fn a_range_slot_under_a_binding_strips_the_use_site_dimension_kinds() {
 
     // A dimension slot reads the use site's dimension kinds.
     let mut diags = Vec::new();
-    let vector = resolve_type_expr(&named("Vector3", vec![named("Q", vec![])]), &body, &mut diags);
+    let vector = resolve_type_expr(
+        &named("Vector3", vec![named("Q", vec![])]),
+        &body,
+        &mut diags,
+    );
     assert_eq!(vector, Some(Type::vec3(Type::ScalarParam("L".to_string()))));
     assert!(diags.is_empty(), "no diagnostics expected, got {diags:?}");
 
@@ -499,12 +519,19 @@ fn a_range_slot_under_a_binding_strips_the_use_site_dimension_kinds() {
     let direct = resolve_type_expr(&range_of("L"), &use_site, &mut direct_diags);
     let mut body_diags = Vec::new();
     let in_body = resolve_type_expr(&range_of("Q"), &body, &mut body_diags);
-    assert_eq!(in_body, direct, "the body's Range slot must resolve as the direct one");
+    assert_eq!(
+        in_body, direct,
+        "the body's Range slot must resolve as the direct one"
+    );
     for (path, diags) in [("direct", &direct_diags), ("body", &body_diags)] {
         let [diagnostic] = diags.as_slice() else {
             panic!("{path}: expected exactly one diagnostic, got {diags:?}");
         };
-        assert_eq!(diagnostic.code, Some(DiagnosticCode::DimParamKind), "{path}");
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::DimParamKind),
+            "{path}"
+        );
         assert!(
             diagnostic.message.contains("'L'"),
             "{path}: got {:?}",

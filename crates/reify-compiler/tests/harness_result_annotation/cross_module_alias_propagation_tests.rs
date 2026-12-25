@@ -1342,9 +1342,9 @@ fn seeded_unresolved_non_parametric_alias_retains_its_body() {
 //
 // The parametric register of `pub_prelude_alias_to_prelude_enum_resolves_in_
 // user_module` above. #6259 fixed the NON-parametric spelling; the parametric
-// one kept reporting `unresolved type: Gq<Real>` because
-// `resolve_type_alias_expr_with_subst`'s terminal `Named` arm resolved the body
-// against hard-coded EMPTY entity namespaces.
+// one kept reporting `unresolved type: Gq<Real>` because the alias-body
+// resolver of the time resolved the body against hard-coded EMPTY entity
+// namespaces (since #9364 the body resolves through `resolve_type_expr`).
 //
 // This is the literal reproducer from task 6477's description, and it needs
 // BOTH halves of the fix to pass: the alias must be `pub` to cross the module
