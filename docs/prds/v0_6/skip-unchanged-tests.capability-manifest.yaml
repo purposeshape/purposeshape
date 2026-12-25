@@ -1,0 +1,368 @@
+# Executable copy: each producer task's metadata.delivered_checks (copied once at commit_planning). Edits here after stamping change nothing until mirrored with update_task — check with scripts/delivered_check_drift.py.
+prd: docs/prds/v0_6/skip-unchanged-tests.md
+schema_version: 1
+signal_leaves:
+- λ
+tasks:
+- label: α1
+  task_id: 12926
+  title: Split build, list and run in every Rust test pass, selecting programs by target (skip-unchanged-tests α1)
+  capabilities:
+  - name: one-command-pass-on-main
+    binding: '`grep:scripts/reify_verify/render.py::_nextest_run` `grep:scripts/reify_verify/render.py::_filter_fragments` `grep:scripts/reify_verify/nextest.py::emit_pass` `grep:scripts/reify_verify/testregion.py::steps` where one command builds, lists and runs'
+    verdict: PASS
+  - name: retry-and-confirm-on-main
+    binding: '`grep:scripts/reify_verify/retry.py::subset` `grep:scripts/reify_verify/confirm.py::_subset_pass` the two paths that start the same steps with bare test names'
+    verdict: PASS
+  - name: partial-build-refusal-on-main
+    binding: '`grep:scripts/reify_verify/policy.py::refuse_partial_dep_info_check` `grep:scripts/harness_layout.py::dep_info_report` the check that expects every harness unit built'
+    verdict: PASS
+  - name: nextest-reuse-flags
+    binding: 'built here: runs against binaries already built, with the two metadata flags. Tried with nextest 0.9.136 on a small workspace at decompose'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the flags are nextest's; the leaf's own delivery is the reuse-run check
+  - name: reuse-run
+    binding: 'built here: the run step names the binaries metadata'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: binaries-metadata
+      expect: present
+      paths:
+      - scripts/reify_verify
+  - name: program-names
+    binding: 'built here: one enumeration of a pass''s programs'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - scripts/reify_verify/programs.py
+- label: α2
+  task_id: 12927
+  title: Measure, then switch, task verifies to building by target under --workspace (skip-unchanged-tests α2)
+  capabilities:
+  - name: split-upstream
+    binding: 'producer:α1 upstream: a build step that takes a list of targets'
+    verdict: PASS
+  - name: narrowing-on-main
+    binding: '`grep:scripts/reify_verify/narrowing.py::narrow` `grep:scripts/reify_verify/testregion.py::resolve` how a task verify narrows today'
+    verdict: PASS
+  - name: selection-report
+    binding: 'built here: the report'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - docs/notes/task-verify-target-selection.md
+- label: β1
+  task_id: 12928
+  title: 'programs.py: selection, facts, launch and build inputs of each test program (skip-unchanged-tests β1)'
+  capabilities:
+  - name: split-upstream
+    binding: 'producer:α1 upstream: a build and a listing to describe'
+    verdict: PASS
+  - name: dep-info-decoder-on-main
+    binding: '`grep:scripts/cargo_depinfo.py::decode` `grep:scripts/harness_layout.py::locate_dep_info` decoding cargo''s record, and finding a unit''s newest dep-info'
+    verdict: PASS
+  - name: build-inputs
+    binding: 'built here: the document''s inputs'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: input_dirs
+      expect: present
+      paths:
+      - scripts/reify_verify/programs.py
+- label: β2
+  task_id: 12929
+  title: Call dark-factory's test cache around the Rust test passes (skip-unchanged-tests β2)
+  capabilities:
+  - name: calls-upstream
+    binding: 'producer:dark-factory A8 C1 and C2 upstream, by an external dependency: `begin`, `open`, `run` and `close`'
+    verdict: PASS
+  - name: documents-upstream
+    binding: 'producer:β1 upstream: the documents the calls take'
+    verdict: PASS
+  - name: target-runner-on-main
+    binding: '`grep:.cargo/run-with-occt.sh` `grep:.cargo/config.toml` the runner nextest uses for every test process, and the line that names it'
+    verdict: PASS
+  - name: step-execution-on-main
+    binding: '`grep:scripts/reify_verify/execute.py::_run_plan` `grep:scripts/reify_verify/environment.py::STEP_DROPPED_ENV` where steps run, and where a step''s environment is trimmed'
+    verdict: PASS
+  - name: rust-prefix
+    binding: 'built here: the prefix'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: DF_VERIFY_UNITS
+      expect: present
+      paths:
+      - .cargo/run-with-occt.sh
+  - name: policy-file
+    binding: 'built here: the policy file'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - verify-units.toml
+- label: β3
+  task_id: 12930
+  title: Report replayed and left-out tests in the ledger, the attestation and the closing line (skip-unchanged-tests β3)
+  capabilities:
+  - name: calls-upstream
+    binding: 'producer:β2 upstream: a session report to read'
+    verdict: PASS
+  - name: ledger-on-main
+    binding: '`grep:scripts/verify-ledger.py::compose_record` `grep:scripts/reify_verify/testcounts.py::nextest_counts` `grep:scripts/reify_verify/attestation.py::write` the ledger record, the test counts and the attestation'
+    verdict: PASS
+  - name: replay-counts
+    binding: 'built here: counts from the session report'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: would_replay|replayed
+      expect: present
+      paths:
+      - scripts/verify-ledger.py
+- label: γ
+  task_id: 12931
+  title: Call the test cache around infra scripts, and stand the content skip down when it is on (skip-unchanged-tests γ)
+  capabilities:
+  - name: counts-upstream
+    binding: 'producer:β3 upstream: the closing line'
+    verdict: PASS
+  - name: member-start-on-main
+    binding: '`grep:tests/infra/run_all.sh` `grep:scripts/reify_verify/render.py::_infra_leaf_loop` `grep:scripts/reify_verify/build.py::_infra_checks` the one line that starts a member, and the two other places a script is started'
+    verdict: PASS
+  - name: infra-prefix
+    binding: 'built here: the prefix'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: DF_VERIFY_UNITS
+      expect: present
+      paths:
+      - tests/infra/run_all.sh
+  - name: content-skip-stands-down
+    binding: 'built here: the stand-down'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: DF_VERIFY_UNITS_ON
+      expect: present
+      paths:
+      - tests/infra/run_all.sh
+      - tests/infra/run_all_content_skip_lib.sh
+- label: δ
+  task_id: 12932
+  title: Call the test cache around the GUI tests, and make their run recordable (skip-unchanged-tests δ)
+  capabilities:
+  - name: counts-upstream
+    binding: 'producer:β3 upstream: the closing line and the attested counts'
+    verdict: PASS
+  - name: gui-run-on-main
+    binding: '`grep:scripts/gui-vitest-run.sh` `grep:gui/package.json` `grep:scripts/reify_verify/testcounts.py::vitest_counts` the command, its `pretest` step, and the reader that withholds an attestation when a count is missing'
+    verdict: PASS
+  - name: outputs-upstream
+    binding: 'producer:dark-factory A8 B, through C2 upstream, by an external dependency: an output written again at a replay'
+    verdict: PASS
+  - name: gui-prefix
+    binding: 'built here: the prefix'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: DF_VERIFY_UNITS
+      expect: present
+      paths:
+      - scripts/gui-vitest-run.sh
+- label: β4
+  task_id: 12933
+  title: Run one test class as a merge verify plans it, for recording outside the verify (skip-unchanged-tests β4)
+  capabilities:
+  - name: all-prefixes-upstream
+    binding: 'producer:δ upstream: units of all three classes'
+    verdict: PASS
+  - name: role-table-on-main
+    binding: '`grep:scripts/reify_verify/policy.py::ROLE_TABLE` `grep:scripts/reify_verify/cli.py::main` what each role plans, and the command line it joins'
+    verdict: PASS
+  - name: class-command
+    binding: 'built here: one class planned as a merge verify plans it'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the command's name is this leaf's to choose; ε compares its units with a merge plan's
+- label: ε
+  task_id: 12934
+  title: 'Integration gate: reify''s boundary tests for the test cache (skip-unchanged-tests ε)'
+  capabilities:
+  - name: all-calls-upstream
+    binding: 'producer:β4 upstream: every place the prefix goes'
+    verdict: PASS
+  - name: member-pattern-on-main
+    binding: '`grep:tests/infra/test_verify_env_ambient_isolation.py` `grep:tests/infra/test_verify_env_ambient_isolation.sh` `grep:tests/infra/run-all-classification.manifest` a Python member, its wrapper, and the manifest that lists members'
+    verdict: PASS
+  - name: boundary-members
+    binding: 'built here: the members'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - tests/infra/test_verify_units_boundary.py
+      - tests/infra/test_verify_units_boundary.sh
+- label: π
+  task_id: 12935
+  title: Measure tracing on reify's own tests, and whether two builds of one tree are equal (skip-unchanged-tests π)
+  capabilities:
+  - name: harness-upstream
+    binding: 'producer:dark-factory A8 P upstream, by an external dependency: the harness'
+    verdict: PASS
+  - name: leave-out-upstream
+    binding: 'producer:dark-factory A8 G upstream, by an external dependency: replays and programs left out'
+    verdict: PASS
+  - name: policy-upstream
+    binding: 'producer:β2 upstream: the policy file that takes never-trace rows'
+    verdict: PASS
+  - name: trace-cost-report
+    binding: 'built here: the report'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - docs/notes/verify-units-trace-cost.md
+- label: θ
+  task_id: 12936
+  title: Allow the test cache in reify's verifies, in log mode (skip-unchanged-tests θ)
+  capabilities:
+  - name: gate-upstream
+    binding: 'producer:dark-factory A8 I upstream, by an external dependency: every boundary row passes, and the keys exist'
+    verdict: PASS
+  - name: measurement-upstream
+    binding: 'producer:π upstream: which classes may be traced in the verify'
+    verdict: PASS
+  - name: cache-block-on-main
+    binding: '`grep:dark-factory-orchestrator.yaml` the `verify_cache` block, today with the four whole-tree modes in log'
+    verdict: PASS
+  - name: classes-allowed
+    binding: 'built here: the switch'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+units_rust:\s*auto
+      expect: present
+      paths:
+      - dark-factory-orchestrator.yaml
+- label: ρ
+  task_id: 12937
+  title: Reload reify's configuration and confirm the test cache is allowed (skip-unchanged-tests ρ)
+  capabilities:
+  - name: switch-upstream
+    binding: 'producer:θ upstream: the keys on main'
+    verdict: PASS
+  - name: reload-step
+    binding: 'built here: dark-factory''s reload step takes the keys; it is on dark-factory''s main today (`scripts/reload_orchestrator_config.py`)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: proven by this task's own verdict
+- label: κ
+  task_id: 12938
+  title: 'Check daily: the test cache is live in log mode on every host that verifies (skip-unchanged-tests κ)'
+  capabilities:
+  - name: reload-upstream
+    binding: 'producer:ρ upstream: the running orchestrator took the keys'
+    verdict: PASS
+  - name: live-events
+    binding: 'built here: the check''s own answer, from real verify events'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: proven by this task passing
+- label: λ
+  task_id: 12939
+  title: 'Check daily: Rust tests are being skipped, and programs left unbuilt, in real verifies (skip-unchanged-tests λ)'
+  capabilities:
+  - name: live-upstream
+    binding: 'producer:κ upstream: log mode, whose clean day turns the class on'
+    verdict: PASS
+  - name: rust-on
+    binding: 'built here: the check''s own answer, from a real verify event'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: proven by this task passing
+- label: μ
+  task_id: 12940
+  title: 'Check daily: infra scripts are being skipped by the test cache in real verifies (skip-unchanged-tests μ)'
+  capabilities:
+  - name: live-upstream
+    binding: 'producer:κ upstream: log mode'
+    verdict: PASS
+  - name: infra-on
+    binding: 'built here: the check''s own answer, from a real verify event'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: proven by this task passing
+- label: ζ
+  task_id: 12941
+  title: Remove the infra content skip, once the test cache has replaced it for two weeks (skip-unchanged-tests ζ)
+  capabilities:
+  - name: infra-on-upstream
+    binding: 'producer:μ upstream: infra scripts replay in real verifies'
+    verdict: PASS
+  - name: content-skip-on-main
+    binding: '`grep:tests/infra/run_all_content_skip_lib.sh` `grep:tests/infra/skip_closures_guard.py` `grep:tests/infra/run-all-skip-closures.manifest` what is removed'
+    verdict: PASS
+  - name: content-skip-removed
+    binding: 'built here: the library and its manifests are gone'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: absent
+      paths:
+      - tests/infra/run_all_content_skip_lib.sh
+      - tests/infra/run-all-skip-closures.manifest
+- label: ι
+  task_id: 12942
+  title: Assess whether splitting Rust tests into more, smaller executables would improve throughput, given build cost (skip-unchanged-tests ι)
+  capabilities:
+  - name: live-upstream
+    binding: 'producer:κ upstream: recordings of real merges'
+    verdict: PASS
+  - name: layout-rule-on-main
+    binding: '`grep:scripts/harness_layout.py` `grep:docs/prds/merge-gate-compile-cost.md` the layout in force and the decision behind it'
+    verdict: PASS
+  - name: assessment-report
+    binding: 'built here: the report'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - docs/notes/test-program-size-assessment.md
+- label: η
+  task_id: 12943
+  title: 'Close the skip-unchanged-tests PRD: terminal status and what stays live (skip-unchanged-tests η)'
+  capabilities:
+  - name: live-upstream
+    binding: 'producer:κ upstream: the feature is live in log mode'
+    verdict: PASS
+  - name: selection-upstream
+    binding: 'producer:α2 upstream: the last code leaf'
+    verdict: PASS
+  - name: terminal-status
+    binding: 'built here: the status line'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\*\*Status:? ?\*?\*? ?\**SHIPPED
+      expect: present
+      paths:
+      - docs/prds/v0_6/skip-unchanged-tests.md
