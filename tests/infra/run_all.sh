@@ -72,9 +72,11 @@
 # Concurrent hermetic pool (H2, task 4924): the `pool`-bucket tests (as
 # declared by each member's `# run-all-bucket:` line, H1 task 4921)
 # run concurrently under a host-global counting semaphore + a soft PSI gate.
-# The `intra-run-serial` and `host-exclusive` buckets, and any UNCLASSIFIED
-# test (fail-safe), run serially in a disjoint phase -- they never overlap
-# the concurrent pool within a single run_all.sh invocation. Per-test output
+# The `intra-run-serial` and `host-exclusive` buckets run serially in a
+# disjoint phase -- they never overlap the concurrent pool within a single
+# run_all.sh invocation. A member with no valid pragma (UNCLASSIFIED) is
+# placed in the serial list too, but never spawned there: _ra_spawn_or_refuse
+# records it as a named FAIL instead (task 9303). Per-test output
 # is buffered and replayed in discovered (sorted) order so the exact output
 # contract above (headers/RESULT/Summary/FAILED) is unaffected by which tests
 # finish first. The pool starts its members heaviest first, by the expected
@@ -1534,7 +1536,8 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     # the branch chain; this block starts from its H3-filtered result.
     trap '_ra_discovery_diag "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
-    # -- Partition (pool vs serial; unclassified fail-safes serial) --
+    # -- Partition (pool vs serial; an unclassified member goes to the serial
+    # list, where _ra_spawn_or_refuse records a named FAIL and never spawns it) --
     # Content-addressed SKIP engine (task 5273): drop byte-identical mapped
     # members here -- after the H3 exclusion filter, before the pool/serial
     # partition -- so `discovered` and the pool/serial sets below all reflect
@@ -1811,9 +1814,10 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     # run serially in Phase 2 (task #5261, W5b), so a same-mode serial
     # re-run is likewise cheap and side-effect-free by classification.
     # host-exclusive members (real burn/cgroup/reflink work, non-hermetic)
-    # and any UNCLASSIFIED fail-safe-serial member are deliberately EXCLUDED
-    # -- re-running either risks host side effects or has unknown re-run
-    # safety, so they keep the single-attempt contract. A member that passes
+    # are deliberately EXCLUDED -- re-running one risks host side effects, so
+    # they keep the single-attempt contract. An UNCLASSIFIED member is not
+    # retry-eligible either: _ra_spawn_or_refuse never ran it, so its FAIL is
+    # a refusal, not a run a retry could clear. A member that passes
     # on retry is NOT counted as a failure (flaky_names, not
     # failed_names/failures) -- see Phase 3 below; a member that fails twice
     # keeps the exact existing FAILED contract. Exactly ONE retry per failed
