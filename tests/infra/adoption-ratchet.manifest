@@ -376,3 +376,8 @@ bash-row-predicate | ^_row[0-9]_[a-z_]+\(\) | tests/infra/test_cpu_load_governan
 # row verdicts). None may come back in any tests/infra shell file, a sibling lib
 # included.
 bash-row-predicate-moved | ^_row[0-9]_(stall_contended|measurement_inactive|measure_window|band_inconclusive|band_window|band_window_verdict_is|sample_usable|probe_sample|measurement_unusable|within_bound|slowdown_inconclusive|foreign_load|share_inconclusive)\(\) | tests/infra/*.sh | 0 | κ #8707
+# diagnostic-code-per-variant-derive-test: every DiagnosticCode variant's wire
+# name and builder attach are pinned by the one table test
+# every_code_has_one_wire_name_and_attaches_at_every_severity in
+# crates/reify-core/src/diagnostics.rs, so no per-variant derive test returns.
+diagnostic-code-per-variant-derive-test | fn (diagnostic_code_[a-z0-9_]+|[a-z0-9_]*(pascal_?case|round_trips?_via_serde|with_code_round_trip|constructible|exists?_and_attach|attaches_to_an?_)[a-z0-9_]*)[(<] | crates/reify-core/src/diagnostics.rs | 0 | ε₁ #9138

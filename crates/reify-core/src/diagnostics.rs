@@ -7534,6 +7534,54 @@ mod tests {
         assert_eq!(d2.labels.len(), 1);
     }
 
+    /// Every code keeps each constructor's severity, and its serde wire name is its own identifier.
+    #[test]
+    fn every_code_has_one_wire_name_and_attaches_at_every_severity() {
+        #[cfg(feature = "serde")]
+        use std::collections::HashSet;
+        use strum::VariantArray;
+
+        assert!(!DiagnosticCode::VARIANTS.is_empty());
+        #[cfg(feature = "serde")]
+        let mut wire_names = HashSet::new();
+        for &code in DiagnosticCode::VARIANTS {
+            for d in [
+                Diagnostic::error("m"),
+                Diagnostic::warning("m"),
+                Diagnostic::info("m"),
+            ] {
+                let severity = d.severity;
+                let d = d.with_code(code);
+                assert_eq!(
+                    (d.severity, d.code),
+                    (severity, Some(code)),
+                    "{code:?}: with_code must attach the code and keep the {severity:?} severity"
+                );
+            }
+            #[cfg(feature = "serde")]
+            {
+                let wire = serde_json::to_value(code)
+                    .unwrap_or_else(|e| panic!("{code:?}: serialize failed: {e}"));
+                assert_eq!(
+                    wire,
+                    serde_json::Value::String(format!("{code:?}")),
+                    "{code:?}: the wire form must be the variant identifier"
+                );
+                let name = wire.as_str().unwrap_or_default().to_owned();
+                let back = serde_json::from_value::<DiagnosticCode>(wire)
+                    .unwrap_or_else(|e| panic!("{code:?}: deserialize failed: {e}"));
+                assert_eq!(
+                    back, code,
+                    "{code:?}: the wire form must deserialize to the same code"
+                );
+                assert!(
+                    wire_names.insert(name),
+                    "{code:?}: its wire name is shared with another code"
+                );
+            }
+        }
+    }
+
     /// `DiagnosticCode` is `Copy + Clone + PartialEq + Eq + Hash + Debug`.
     /// (Compile-tested by exercising each of those bounds in the body.)
     #[test]
