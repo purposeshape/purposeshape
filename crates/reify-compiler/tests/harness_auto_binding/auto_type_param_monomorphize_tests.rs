@@ -2000,3 +2000,94 @@ fn omitted_defaulted_type_arg_seeds_from_default_and_synthesizes_monomorph() {
         eval_errors
     );
 }
+
+/// An unknown name nested in an explicit applied type-arg
+/// (`Widget<Holder<Nonexistent>, auto: Gasket>()`) lowers to an applied type
+/// carrying the `Type::Error` poison. The lowering reports it once, coded
+/// `UnresolvedType`, so the poison is never silent: the seeding backstop skips
+/// it as already diagnosed, no monomorph is minted, and evaluation reports the
+/// error instead of panicking on the generic's unsubstituted cells
+/// (esc-7839-11).
+#[test]
+fn nested_unknown_name_in_a_seeded_type_arg_is_reported_once() {
+    let prelude = GASKET_PRELUDE;
+    let source = format!(
+        "{prelude}\n\
+         structure def Holder<X> {{ param n : Real = 1.0 }}\n\
+         structure def Widget<T, U: Gasket> {{ param slot_t : T  param slot_u : U }}\n\
+         structure def WidgetAssembly {{ sub w = Widget<Holder<Nonexistent>, auto: Gasket>() }}"
+    );
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
+    assert_no_monomorph(&compiled, "Widget", "a type-arg carrying an unknown name");
+
+    let errors = errors_only(&compiled);
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one error diagnostic, got: {:?}",
+        compiled.diagnostics
+    );
+    assert_eq!(
+        errors[0].code,
+        Some(DiagnosticCode::UnresolvedType),
+        "the one error must be coded UnresolvedType, got: {:?}",
+        errors[0]
+    );
+    assert!(
+        errors[0].message.contains("Nonexistent") && !errors[0].message.contains("<error>"),
+        "the error must name the written argument, not the poison; got: {:?}",
+        errors[0].message
+    );
+    // The program no longer compiles clean, so it never reaches the
+    // hydration that panicked on the generic's unsubstituted cells:
+    // `bootstrap_check_source_with_stdlib` refuses a module with compile
+    // errors before evaluating it.
+}
+
+/// An effective type-arg that is an applied type still carrying a type
+/// parameter is not concrete and must not be seeded into an `auto:`
+/// monomorph, exactly as a bare type parameter is not (#6854): a declared
+/// default forwarding an earlier parameter (`T = Pair<A>`), or an explicit
+/// `Pair<X>` written inside another generic `Outer<X>`. Seeding either leaked
+/// the parameter into a monomorph advertising none, and the effective
+/// `Pair<Widget>` (violating `T: Sturdy`) was judged nowhere (esc-7839-11).
+#[test]
+fn applied_type_arg_carrying_a_type_param_is_not_seeded() {
+    let prelude = format!(
+        "{GASKET_PRELUDE}\n\
+         trait Sturdy {{}}\n\
+         structure def Widget {{ param w : Real = 1.0 }}\n\
+         structure def Pair<T: Sturdy> : Sturdy {{ param n : Real = 1.0 }}"
+    );
+    for (label, decls, generic) in [
+        (
+            "default forwarding an earlier parameter",
+            "structure def Bracket<A, U: Gasket, T = Pair<A>> { param slot_t : T  param slot_u : U }\n\
+             structure def Assembly { sub w = Bracket<Widget, auto: Gasket>() }",
+            "Bracket",
+        ),
+        (
+            "explicit applied arg inside another generic",
+            "structure def Bracket<T, U: Gasket> { param slot_t : T  param slot_u : U }\n\
+             structure def Outer<X> { sub w = Bracket<Pair<X>, auto: Gasket>() }\n\
+             structure def Assembly { sub o = Outer<Widget>() }",
+            "Bracket",
+        ),
+    ] {
+        let source = format!("{prelude}\n{decls}");
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
+        assert_no_monomorph(&compiled, generic, &format!("[{label}] a non-concrete type-arg"));
+        let errors = errors_only(&compiled);
+        assert!(
+            !errors.is_empty(),
+            "[{label}] must not compile clean, got: {:?}",
+            compiled.diagnostics
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("no monomorph can be synthesized")),
+            "[{label}] expected the un-seedable diagnostic, got: {errors:?}"
+        );
+    }
+}

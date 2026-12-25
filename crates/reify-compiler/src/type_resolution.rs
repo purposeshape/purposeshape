@@ -4490,7 +4490,10 @@ pub(crate) fn check_applied_nodes_in(
 /// or as the generic's declared default (`Bracket<.., T = Pair<Widget>>`) and
 /// judged at that type parameter's declaration
 /// (`PendingBoundCheck::TypeParamDefault`); the walk never reaches it, since a
-/// type parameter is a leaf.
+/// type parameter is a leaf. Both rest on a seeded value being concrete: one
+/// that still carries a type parameter (`T = Pair<A>`) is never seeded
+/// (`classify_non_auto_type_args`), so its verdict cannot change under the
+/// substitution.
 pub(crate) fn check_substituted_applied_nodes(
     written: &Type,
     substitution: &HashMap<String, Type>,

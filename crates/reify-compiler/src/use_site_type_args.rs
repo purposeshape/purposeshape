@@ -6,7 +6,7 @@
 //! the two functions here, so all of them resolve a written argument the same
 //! way.
 
-use reify_core::{Diagnostic, DiagnosticLabel, Severity, SourceSpan, Type};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type};
 
 use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 
@@ -59,7 +59,14 @@ pub(crate) struct LoweredSubTypeArgs {
 ///   second, misleading error about a structure that does not exist
 ///   (`Beam<Rate<Bogus>>` must not become a structure `Rate`);
 /// - otherwise it lowers to `Type::StructureRef(name)`, the legacy shape for an
-///   unknown bare name, which the later passes diagnose.
+///   unknown bare name. Only the `auto:` seeding backstop diagnoses that shape
+///   today; a plain use site (`Box<Nope>()`) compiles silently, and diagnosing
+///   an unknown name at lowering is owned by #8151.
+///
+/// A resolved argument that carries a nested `Type::Error` the resolver did
+/// not report (`Holder<Nonexistent>`) gets one coded `UnresolvedType` error
+/// here, so every `Type::Error` this function returns follows an Error
+/// diagnostic.
 ///
 /// Any other kind is a dimensional expression, which a type-argument position
 /// does not admit: it is reported and lowers to `Type::Error`, preserving
@@ -76,6 +83,20 @@ pub(crate) fn lower_written_type_arg(
             .iter()
             .any(|d| d.severity == Severity::Error);
         match resolved {
+            // The resolver lowers a nested argument it cannot resolve to
+            // `Type::Error` even when it reported nothing (an unknown bare
+            // name nested in an applied argument, `Holder<Nonexistent>`).
+            // Every consumer reads a carried `Type::Error` as already
+            // diagnosed, so keep "a lowered `Type::Error` follows an Error
+            // diagnostic" here: report the argument once.
+            Some(ty) if !reported_error && ty.any_descendant(&Type::is_error) => {
+                diagnostics.push(
+                    Diagnostic::error(format!("unresolved type in type argument: {ta}"))
+                        .with_code(DiagnosticCode::UnresolvedType)
+                        .with_label(DiagnosticLabel::new(ta.span, "unknown type")),
+                );
+                ty
+            }
             Some(ty) => ty,
             None if reported_error => Type::Error,
             None => Type::StructureRef(name.clone()),

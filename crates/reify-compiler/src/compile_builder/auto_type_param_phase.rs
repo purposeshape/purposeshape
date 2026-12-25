@@ -199,6 +199,19 @@ fn classify_non_auto_type_args<'a>(
             Some((_, arg)) if arg.any_descendant(&Type::is_error) => {
                 classified.poisoned.push(tp.name.as_str());
             }
+            // An applied argument that still carries a type parameter
+            // (`Pair<A>`, from a default forwarding an earlier parameter or a
+            // use site inside another generic) is not concrete: seeding it
+            // would leak the parameter into a monomorph that advertises none,
+            // and its nodes would be judged nowhere. Reject it exactly as a
+            // bare `Type::TypeParam` is (#6854).
+            Some((source, arg)) if arg.any_descendant(&|t| matches!(t, Type::TypeParam(_))) => {
+                classified.unseeded.push(UnseededTypeArg {
+                    param: tp.name.as_str(),
+                    source,
+                    arg,
+                });
+            }
             Some((_, arg @ (Type::StructureRef(name) | Type::Applied { name, .. })))
                 if template_registry.contains_key(name.as_str()) =>
             {

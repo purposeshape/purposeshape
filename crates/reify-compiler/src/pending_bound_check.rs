@@ -97,7 +97,10 @@ pub(crate) enum PendingBoundCheck {
     /// type-parameter default, `structure def B<T = Pair<Widget>>`: each is
     /// judged against its head's own bounds once, at the type parameter's
     /// declaration, whether a use site omits the argument (taking the default,
-    /// directly or seeded into an `auto:` monomorph) or not. Queued by
+    /// directly or seeded into an `auto:` monomorph) or not. That is sound
+    /// only for a concrete default: one that forwards an earlier parameter
+    /// (`T = Pair<A>`) is never seeded into a monomorph
+    /// (`classify_non_auto_type_args` rejects it, #6854). Queued by
     /// `entity::compile_entity` from the lowered head.
     TypeParamDefault { default: Type, span: SourceSpan },
 }

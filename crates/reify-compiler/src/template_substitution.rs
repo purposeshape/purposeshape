@@ -66,7 +66,11 @@ pub fn substituted_template(
 /// arguments the generic wrote as a forwarded type parameter, now substituted:
 /// every other argument keeps the verdict the generic's own sweep reported,
 /// and a node inside a substituted value was written at the use site, or as
-/// the generic's declared type-parameter default, and is judged there.
+/// the generic's declared type-parameter default, and is judged there. That
+/// holds because a substituted value is always concrete: an argument or
+/// default that still carries a type parameter (`T = Pair<A>`) is never
+/// seeded (`classify_non_auto_type_args` rejects it, #6854), so no default's
+/// node depends on the substitution.
 pub(crate) struct MonomorphOrigin {
     written_cell_types: Vec<Type>,
     substitution: HashMap<String, Type>,
