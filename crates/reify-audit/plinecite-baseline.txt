@@ -83,9 +83,6 @@ crates/reify-compiler/src/builtin_signatures.rs :: ty.rs:432
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: entity.rs:1175
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: expr.rs:1530
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: lib.rs:382
-crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:196
-crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:283
-crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:379
 crates/reify-compiler/src/conformance/checker.rs :: conformance/mod.rs:53
 crates/reify-compiler/src/conformance/checker.rs :: expr.rs:388
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:3
