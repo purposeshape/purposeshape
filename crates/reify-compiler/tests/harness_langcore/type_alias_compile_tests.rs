@@ -1004,46 +1004,59 @@ fn alias_content_hash_deterministic() {
 
 // ─── recursive parameterized alias cycle guard ────────────────────────────
 
+/// Assert that compiling `source` ends with the alias cycle reported as
+/// `circular type alias 'A'`, once labelled at the written use `use_text`, and
+/// that every error is that cycle report: no `unresolved type` (or any other)
+/// cascade follows it. Reaching the assertions at all is the termination half.
+fn assert_alias_a_cycle_reported_at_use(source: &str, use_text: &str) {
+    let module = bootstrap_compile_source(source);
+    let errs = errors_only(&module);
+    assert!(
+        !errs.is_empty() && errs.iter().all(|d| d.message == "circular type alias 'A'"),
+        "every error must be the alias cycle report; got: {errs:?}"
+    );
+    assert!(
+        errs.iter()
+            .any(|d| first_label_text(source, d) == Some(use_text)),
+        "the cycle must be reported at the use `{use_text}`; got: {errs:?}"
+    );
+}
+
+/// `type A<T> = List<A<T>>` re-enters `A` while instantiating it. The alias
+/// stack in `resolve_parameterized_alias` reports the re-entry as a cycle.
 #[test]
 fn recursive_parameterized_alias_does_not_stack_overflow() {
-    // type A<T> = List<A<T>> is recursive in a way that only manifests
-    // at use-site instantiation (the DFS pre-pass catches the declaration-level
-    // cycle, but instantiation would previously recurse infinitely).
     let source = r#"
         type A<T> = List<A<T>>
         type UseA = A<Real>
     "#;
-    let module = bootstrap_compile_source(source);
-    let errs = errors_only(&module);
-    assert!(
-        errs.iter().any(|d| {
-            d.message.contains("circular")
-                || d.message.contains("instantiation depth")
-                || d.message.contains("recursive")
-        }),
-        "expected circular/recursive alias error; got: {:?}",
-        errs
-    );
+    assert_alias_a_cycle_reported_at_use(source, "A<Real>");
 }
 
+/// `type A<T> = A<T>`: a direct self-reference with type params.
 #[test]
 fn self_recursive_parameterized_alias_does_not_stack_overflow() {
-    // type A<T> = A<T> — direct self-reference with type params
     let source = r#"
         type A<T> = A<T>
         type UseA = A<Int>
     "#;
-    let module = bootstrap_compile_source(source);
-    let errs = errors_only(&module);
-    assert!(
-        errs.iter().any(|d| {
-            d.message.contains("circular")
-                || d.message.contains("instantiation depth")
-                || d.message.contains("recursive")
-        }),
-        "expected circular/recursive alias error for self-reference; got: {:?}",
-        errs
-    );
+    assert_alias_a_cycle_reported_at_use(source, "A<Int>");
+}
+
+/// Polymorphic recursion: `type A<T> = List<A<List<T>>>` re-enters `A` with an
+/// argument that grows at every step (`A<Int>`, `A<List<Int>>`, …), so no two
+/// instantiations are equal. The alias stack is keyed on the alias ENTRY, not on
+/// its arguments, so the first re-entry ends the expansion as a cycle. Covered
+/// through both a non-parametric alias body (the alias DFS) and a parameter
+/// annotation (use-site resolution).
+#[test]
+fn polymorphically_recursive_parameterized_alias_reports_a_cycle() {
+    for source in [
+        "type A<T> = List<A<List<T>>>\ntype UseA = A<Int>\n",
+        "type A<T> = List<A<List<T>>>\nstructure def S {\n    param a : A<Int>\n}\n",
+    ] {
+        assert_alias_a_cycle_reported_at_use(source, "A<Int>");
+    }
 }
 
 // ─── parametric alias arity mismatch ──────────────────────────────────────
@@ -1161,6 +1174,38 @@ fn alias_dfs_nested_bare_scalar_is_reported_once_at_the_body_use() {
     assert!(
         !errs.iter().any(|d| d.message.contains("unresolved type")),
         "no `unresolved type` cascade; got {errs:?}"
+    );
+}
+
+/// The Defer counterpart of the test above: `Q` is PARAMETRIC, so the alias DFS
+/// resolves its body `P<Int>` under `AliasInnerDiagPolicy::Defer`. That nested
+/// instantiation still resolves (to `Map<Int, Error>`), so the DFS surfaces its
+/// bare-`Scalar` error at the definition site, labelled at `P<Int>`, as the
+/// builtin branch does for `type W<X> = List<Scalar>`. The use `Q<Real>` then
+/// re-resolves the body under its own binding and reports it once more, there.
+/// The contract is exactly that pair: one definition-site report plus one per
+/// use, and no `unresolved type` cascade.
+#[test]
+fn alias_dfs_deferred_nested_bare_scalar_is_reported_at_the_body_and_at_the_use() {
+    let source = r#"
+        type P<T> = Map<T, Scalar>
+        type Q<X> = P<Int>
+        structure def S {
+            param q : Q<Real>
+        }
+    "#;
+    let module = bootstrap_compile_source(source);
+    let errs = errors_only(&module);
+    assert!(
+        errs.iter()
+            .all(|d| d.code == Some(DiagnosticCode::BareScalarType)),
+        "only bare-Scalar errors, no cascade; got {errs:?}"
+    );
+    let labels: Vec<Option<&str>> = errs.iter().map(|d| first_label_text(source, d)).collect();
+    assert_eq!(
+        labels,
+        [Some("P<Int>"), Some("Q<Real>")],
+        "one report at the body use and one at the use; got {errs:?}"
     );
 }
 
