@@ -63,8 +63,9 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | Knob | Parser | Default | Meaning |
 |---|---|---|---|
 | **Timeouts** | | | |
-| `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass; a role's test_wall_default replaces this default |
+| `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass's test run, its build excluded; a role's test_wall_default replaces this default |
 | `REIFY_VERIFY_TEST_TIMEOUT_RELEASE` | duration | `90m` | outer wall of the release cargo nextest pass; a role's test_wall_default replaces this default |
+| `REIFY_VERIFY_TEST_BUILD_TIMEOUT` | duration | `60m` | outer wall of the debug nextest pass's build (cargo nextest run --no-run); a role's test_wall_default replaces this default. Why the debug build has its own wall: `docs/notes/debug-nextest-build-budget.md` |
 | `REIFY_VERIFY_PREBUILD_TIMEOUT` | duration | `45m` | outer wall of each merge-path release pre-build (cargo build --release -p reify-audit / -p reify-cli) |
 | `REIFY_VERIFY_CLIPPY_TIMEOUT` | duration | `45m` | outer wall of both cargo clippy passes, the workspace pass and the gui-feature pass |
 | `REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT` | duration | `45m` | outer wall of the gui-feature test pass (-p reify-gui --features gui), build plus execution |

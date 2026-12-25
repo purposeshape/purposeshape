@@ -164,8 +164,11 @@ class RolePolicy:
 
 @dataclass(frozen=True)
 class ProfilePolicy:
+    """build_wall_knob walls the pass's build as its own step; None keeps one wall over build and run."""
+
     cargo_release_flag: str
     wall_knob: knobs.Knob
+    build_wall_knob: knobs.Knob | None
     narrowable: bool
     confirm_manifest: knobs.Knob
     confirm_sidecar: knobs.Knob
@@ -259,6 +262,7 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
         Profile.DEBUG: ProfilePolicy(
             cargo_release_flag="",
             wall_knob=knobs.TEST_TIMEOUT,
+            build_wall_knob=knobs.TEST_BUILD_TIMEOUT,
             narrowable=True,
             confirm_manifest=knobs.CONFIRM_MANIFEST_DEBUG,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_DEBUG,
@@ -268,6 +272,7 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
         Profile.RELEASE: ProfilePolicy(
             cargo_release_flag="--release",
             wall_knob=knobs.TEST_TIMEOUT_RELEASE,
+            build_wall_knob=None,
             narrowable=False,
             confirm_manifest=knobs.CONFIRM_MANIFEST_RELEASE,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_RELEASE,
@@ -292,6 +297,15 @@ _check_keys(PROFILE_TABLE, Profile, "PROFILE_TABLE")
 def test_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]) -> knobs.Resolution:
     """A test pass's outer wall: the profile's knob, whose default the role's test_wall_default replaces."""
     return knobs.resolve(PROFILE_TABLE[profile].wall_knob, env, role_policy.test_wall_default)
+
+
+def test_build_wall(
+    role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]
+) -> knobs.Resolution | None:
+    """A test pass's build wall, resolved as test_wall resolves the run's; None for a profile that
+    walls its build and run together."""
+    knob = PROFILE_TABLE[profile].build_wall_knob
+    return None if knob is None else knobs.resolve(knob, env, role_policy.test_wall_default)
 
 
 @dataclass(frozen=True)

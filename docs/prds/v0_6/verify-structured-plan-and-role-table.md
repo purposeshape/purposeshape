@@ -219,6 +219,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 `policy.PROFILE_TABLE: dict[Profile, ProfilePolicy]` with fields:
 - `cargo_release_flag`;
 - `wall_knob` and default (a role's non-empty `test_wall_default` replaces the default of every profile's knob; an explicit or malformed knob still resolves per profile);
+- `build_wall_knob` (task 12901): the wall of the pass's build as its own `cargo nextest run --no-run` step ahead of the run, so `wall_knob` then walls the run alone. Debug `REIFY_VERIFY_TEST_BUILD_TIMEOUT`; release none, so the release pass keeps one wall over build and run. A role's `test_wall_default` replaces its default as it does `wall_knob`'s. Why: `docs/notes/debug-nextest-build-budget.md`;
 - `narrowable` (debug yes, release never);
 - `confirm_manifest` / `confirm_sidecar` (default path plus env override name);
 - `retry_filter_env` (per-profile name, falling back to the base name);

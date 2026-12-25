@@ -93,6 +93,7 @@ from reify_verify.policy import (
     Profile,
     RolePolicy,
     resolve_prio,
+    test_build_wall,
     test_wall,
 )
 from reify_verify.retry import NO_NEXTEST_SUBSETS
@@ -486,9 +487,11 @@ class Families:
 
 @dataclass(frozen=True)
 class Walls:
-    """The outer `timeout` of each pass: each profile's test wall keyed by Profile, then one per other knob."""
+    """The outer `timeout` of each pass: each profile's test wall and build wall keyed by Profile (a
+    None build wall: the profile walls its build and run together), then one per other knob."""
 
     test: Mapping[Profile, str]
+    build: Mapping[Profile, str | None]
     prebuild: str
     clippy: str
     gui_feature_test: str
@@ -497,12 +500,13 @@ class Walls:
     @classmethod
     def resolve(cls, role_policy: RolePolicy, env: Mapping[str, str]) -> tuple["Walls", tuple[str, ...]]:
         """The walls, and one warning per malformed knob: each profile's test wall in Profile order,
-        then prebuild, clippy, gui-feature test and check.
+        then each profile's build wall, then prebuild, clippy, gui-feature test and check.
 
-        Each test wall falls back to the role's test_wall_default, so offline
-        warns once for a malformed release knob (a D8 listed divergence).
+        Each test and build wall falls back to the role's test_wall_default, so
+        offline warns once for a malformed release knob (a D8 listed divergence).
         """
         tests = {profile: test_wall(role_policy, profile, env) for profile in Profile}
+        builds = {profile: test_build_wall(role_policy, profile, env) for profile in Profile}
         others = {
             "prebuild": knobs.resolve(knobs.PREBUILD_TIMEOUT, env),
             "clippy": knobs.resolve(knobs.CLIPPY_TIMEOUT, env),
@@ -511,9 +515,12 @@ class Walls:
         }
         walls = cls(
             test=MappingProxyType({profile: wall.value for profile, wall in tests.items()}),
+            build=MappingProxyType(
+                {profile: None if wall is None else wall.value for profile, wall in builds.items()}
+            ),
             **{name: resolution.value for name, resolution in others.items()},
         )
-        resolutions = (*tests.values(), *others.values())
+        resolutions = (*tests.values(), *filter(None, builds.values()), *others.values())
         return walls, tuple(r.warning for r in resolutions if r.warning)
 
 
