@@ -358,6 +358,15 @@ population.
   for the wall and each phase, with a seeded percentile bootstrap 95% interval
   (`--bootstrap-reps`, default 2000; `--seed`, default 0). A stratum or phase
   below `--min-samples` in either arm reports `null`.
+- **Across task 12901's landing on main**, the debug pass's build left the
+  `debug_nextest` step for a `debug_nextest_build` step of its own. A window
+  or `--compare` pair that spans the landing then shows a drop in the
+  `debug_nextest` phase total and in its pre-exec median, and a new
+  `debug_nextest_build` phase, both from that change alone. Compare the
+  earlier `debug_nextest` total with the later `debug_nextest` plus
+  `debug_nextest_build` totals, and do not read the `debug_nextest` pre-exec
+  median across the landing: `phase-report` adds no build wall to it
+  (`pre_exec_secs` above; `docs/notes/debug-nextest-build-budget.md`).
 - **Discards** are counted under `discarded`: `malformed-record` (a line that
   is not a JSON object), `untimed` (a population record whose `started_at` or
   `wall_secs` is not a number), `outside-windows` and `no-concurrency`.
