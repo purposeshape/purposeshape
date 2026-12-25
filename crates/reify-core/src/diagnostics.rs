@@ -1431,8 +1431,8 @@ impl DiagnosticCode {
     ];
 
     /// This code's primary mnemonic (its first [`Self::MNEMONICS`] row), or
-    /// `None` when its doc names none. Reads the one bridge table, so it can
-    /// never disagree with [`Self::from_mnemonic`].
+    /// `None` when the code has no [`Self::MNEMONICS`] row. Reads the one
+    /// bridge table, so it can never disagree with [`Self::from_mnemonic`].
     pub fn mnemonic(self) -> Option<&'static str> {
         Self::MNEMONICS
             .iter()
@@ -1523,8 +1523,10 @@ pub struct Diagnostic {
     /// multi-param case). Treating a multi-param "all-of-these-together" list
     /// as a "pick one" list will produce incoherent quick-fixes. Task 2663
     /// (search-failure diagnostic format) extended this contract to
-    /// `AutoTypeParamNoCandidate`'s v0.2 cross-product `0 =>` arm — see that
-    /// code's doc-comment for the multi-param prefix-illustration shape. The
+    /// `AutoTypeParamNoCandidate`'s v0.2 cross-product `0 =>` arm, whose
+    /// multi-param prefix-illustration shape is documented at its emitter,
+    /// `emit_no_feasible_cross_product_diagnostic` in reify-compiler's
+    /// `auto_type_param` module. The
     /// FQN-only invariant above is preserved across both multi-param sites;
     /// any future richer structured representation should layer on rather
     /// than violate it.
@@ -1876,14 +1878,14 @@ mod tests {
             }
             #[cfg(feature = "serde")]
             {
+                let ident = format!("{code:?}");
                 let wire = serde_json::to_value(code)
                     .unwrap_or_else(|e| panic!("{code:?}: serialize failed: {e}"));
                 assert_eq!(
                     wire,
-                    serde_json::Value::String(format!("{code:?}")),
+                    serde_json::Value::String(ident.clone()),
                     "{code:?}: the wire form must be the variant identifier"
                 );
-                let name = wire.as_str().unwrap_or_default().to_owned();
                 let back = serde_json::from_value::<DiagnosticCode>(wire)
                     .unwrap_or_else(|e| panic!("{code:?}: deserialize failed: {e}"));
                 assert_eq!(
@@ -1891,7 +1893,7 @@ mod tests {
                     "{code:?}: the wire form must deserialize to the same code"
                 );
                 assert!(
-                    wire_names.insert(name),
+                    wire_names.insert(ident),
                     "{code:?}: its wire name is shared with another code"
                 );
             }
