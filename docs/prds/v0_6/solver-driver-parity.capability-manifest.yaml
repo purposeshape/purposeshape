@@ -86,6 +86,7 @@ tasks:
       expect: present
       paths:
       - crates/reify-core/src/diagnostics.rs
+      - crates/reify-compiler/src/compile_builder/post_passes/one_sided_auto.rs
   - name: two-sided-still-resolves
     binding: 'observed — driver_parity_two_sided_auto.ri resolves to 0.01 m, the ANALYTIC centre of [8,12]. Discriminating negative case; the asserted value has a closed-form basis, not a tuned guess.'
     verdict: PASS
