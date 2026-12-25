@@ -487,1492 +487,212 @@ pub enum DiagnosticCode {
     ModalDampingMaterialNotDamped,
     /// Warning: a modal damping descriptor is one the FEA path does not implement.
     ModalDampingUnsupportedDescriptor,
-    /// `W_ModalDampingUnsupportedExtra: …` — `modal_ops::plan_modal_damping`, for
-    /// a `MaterialDamping.extra` descriptor it cannot honour. Severity: Warning.
+    /// Warning: a material damping extra descriptor cannot be honoured.
     ModalDampingUnsupportedExtra,
-    /// `I_ModalPinnedFaceRealization: …` — `modal_ops::pinned_end_face_realization_diagnostics`,
-    /// naming how a `PinnedSupport` on a beam end face was realized. Severity: Info.
+    /// Info: names how a pinned support on a beam end face was realized.
     ModalPinnedFaceRealization,
-    /// `E_TransientForcingMissing: …` — `modal_ops::forcing_missing_outcome`, when
-    /// the forcing time-history carries no sources. Severity: Error.
+    /// Error: a transient's forcing time-history carries no sources.
     TransientForcingMissing,
-    /// `E_TransientModalResultMissing: …` — `modal_ops::modal_result_missing_outcome`,
-    /// when the transient's `modal_result` input is Undef. Severity: Error.
+    /// Error: a transient's modal result input is Undef.
     TransientModalResultMissing,
-    /// `E_TransientTimeGridDegenerate: …` — the degenerate-grid guard of
-    /// `modal_ops::run_transient_response` (`dt ≤ 0` or `t_end < t_start`). Severity: Error.
+    /// Error: a transient's time grid has a non-positive step or ends before it starts.
     TransientTimeGridDegenerate,
-    /// `E_MechanismModalNoMass: …` — `modal_ops::assemble_mechanism_km` per body with no
-    /// usable mass, else the generic fallback in `run_mechanism_modal`. Severity: Error.
+    /// Error: a mechanism modal analysis meets a body with no usable mass.
     MechanismModalNoMass,
-    /// `E_MechanismModalClosedChain: …` — `modal_ops::run_mechanism_modal`, when the
-    /// mechanism has non-empty `loop_closures`. Severity: Error.
+    /// Error: a mechanism modal analysis meets a mechanism with loop closures.
     MechanismModalClosedChain,
-    /// `W_MechanismModalRotationalDOF: …` — `modal_ops::assemble_mechanism_km`, for a
-    /// rotational-stiffness `spring_rate`, treated as rigid. Severity: Warning.
+    /// Warning: a rotational spring rate is treated as rigid in mechanism modal analysis.
     MechanismModalRotationalDOF,
-    /// `W_MechanismModalUnexpectedSpringDim: …` — `modal_ops::assemble_mechanism_km`,
-    /// for a `spring_rate` of any other non-translational dimension. Severity: Warning.
+    /// Warning: a spring rate has a dimension mechanism modal analysis cannot use.
     MechanismModalUnexpectedSpringDim,
-    /// `W_MechanismModalUncoupledEstimate: …` — `modal_ops::run_mechanism_modal`, when
-    /// n_dof ≥ 2 and the diagonal lumped frequencies are estimates. Severity: Warning.
+    /// Warning: lumped mechanism frequencies of a multi-DOF model are estimates.
     MechanismModalUncoupledEstimate,
-    /// `W_MechanismModalEigenUnderConverged: …` — `modal_ops::run_mechanism_modal`, when
-    /// the eigensolve returns fewer eigenvalues than n_dof. Severity: Warning.
+    /// Warning: the mechanism eigensolve returns fewer eigenvalues than DOFs.
     MechanismModalEigenUnderConverged,
-    /// `W_MechanismModalRigidBodyMode: …` — `modal_ops::run_mechanism_modal`, per
-    /// near-zero mode of a rigid-joint body. Severity: Warning.
+    /// Warning: a mechanism modal analysis finds a near-zero rigid-body mode.
     MechanismModalRigidBodyMode,
-    /// `W_MechanismModalUnsupportedDamping: …` — `modal_ops::run_mechanism_modal`, for an
-    /// unimplemented or `MaterialDamping` descriptor (ζ reported 0). Severity: Warning.
+    /// Warning: a mechanism modal damping descriptor is unsupported, so damping is 0.
     MechanismModalUnsupportedDamping,
-    /// `I_MechanismModalNModesTruncated: …` — `modal_ops::run_mechanism_modal`, when
-    /// `ModalOptions.n_modes` is below the computed mode count. Severity: Info.
+    /// Info: the requested mode count is below the computed mechanism mode count.
     MechanismModalNModesTruncated,
-    /// Origin: `reify_ir::honored_set` (`ParamNotHonored::to_error`), raised at
-    /// trampoline extraction by each trampoline's C1 `HonoredSetDeclaration`;
-    /// the first is `solver::elastic_static`.
-    ///
-    /// Canonical message form:
-    /// `"E_PARAM_NOT_HONORED: <Struct>.<param> = <value> is declared but not yet honored by <trampoline> (declared default <default>); honoring it is owned by #<owner>"`,
-    /// with `it declares no default` in place of `declared default <default>`
-    /// for a defaultless param.
-    ///
-    /// `Severity::Error`: the solve fails. Fires (C3) on a value that departs
-    /// from the structure_def's declared default (a defaultless param fires on
-    /// presence); a param spelled at its default, absent, or `Undef` is silent.
-    ///
-    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
-    /// C1–C3 and INV-PD-1.
+    /// Error: a declared option is not honored by the trampoline it reaches.
     ParamNotHonored,
-    /// Origin: `reify_ir::honored_set` (`ParamNotApplicable::to_warning`),
-    /// raised at trampoline extraction by each trampoline's C1
-    /// `HonoredSetDeclaration`.
-    ///
-    /// Canonical message form:
-    /// `"W_PARAM_NOT_APPLICABLE: <Struct>.<param> = <value> has no effect on <trampoline>: <reason>"`.
-    ///
-    /// `Severity::Warning`: the solve completes. Fires under the same C3 rule
-    /// as `ParamNotHonored`.
-    ///
-    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
-    /// C1–C3 and INV-PD-1.
+    /// Warning: a declared option has no effect on the trampoline it reaches.
     ParamNotApplicable,
-    /// Origin: `crates/reify-eval/src/compute_targets/buckling.rs` and
-    /// `crates/reify-eval/src/modal_ops.rs`, via the shift-honoring solve paths
-    /// (leaves γ #7260 and δ #7261).  Minted here unemitted by leaf α (#7258) so
-    /// the two sibling wiring leaves do not both edit this file (PRD §10 α).
-    ///
-    /// Canonical message form — ONE template with an OPTIONAL count, never two
-    /// drifting messages (PRD §5.4 precision limit):
-    /// `"W_ShiftSkippedModes: the shift sigma = <σ> skipped [<N> ]mode(s) nearer zero than the window it returned; the result is a window around sigma, not the bottom of the spectrum"`.
-    ///
-    /// Emitted as a `Severity::Warning` (PRD-prose mnemonic `W_ShiftSkippedModes`)
-    /// when a shifted solve reports `EigenSolverResult.shift_skipped_modes == true`
-    /// — i.e. some eigenvalue of the pencil has `|λ|` below every returned one, so
-    /// the first mode in contract clause C3's `|λ|` order is not in the result
-    /// (contract clause C5, as amended by #7508).  The skipped mode can lie on
-    /// either side of zero, which is why the template says "nearer zero than the
-    /// window" rather than "below σ".
-    ///
-    /// Advisory, not an error: inspecting a frequency band around σ is a
-    /// legitimate use, so a user who never asks "what is the first mode?" is
-    /// warned once and otherwise unobstructed.  Refusal lands on the incorrect
-    /// USE instead — see `FirstModeNotInShiftedResult`.
-    ///
-    /// The count is optional because the two implementations differ in precision:
-    /// the dense path computes the whole spectrum via QZ and counts exactly, while
-    /// the Lanczos path's Cholesky/LU discriminator yields only a boolean (an exact
-    /// count would need an inertia-revealing LDL^T that faer's sparse LU does not
-    /// expose).  Omitting the count is always correct; including it is only correct
-    /// on the dense path.
-    ///
-    /// References: PRD `docs/prds/v0_6/shift-invert-eigensolve.md` §5.4, contract
-    /// clause C5, and boundary test BT4.
+    /// Warning: a shifted modal solve skipped modes nearer zero than its window.
     ShiftSkippedModes,
-    /// Origin: `crates/reify-solver-elastic/src/eigensolve.rs`, the shift-invert
-    /// `K − σB` factorization dispatch (leaf β #7259).  Minted here unemitted by
-    /// leaf α (#7258).
-    ///
-    /// Canonical message form:
-    /// `"E_ShiftAtEigenvalue: the shift sigma = <σ> lies on an eigenvalue of the pencil, so K − sigma·B is singular; move sigma off the eigenvalue"`.
-    ///
-    /// Emitted as a `Severity::Error` (PRD-prose mnemonic `E_ShiftAtEigenvalue`)
-    /// when the shifted factorization detects a singular or numerically degenerate
-    /// `K − σB`.  Detection is two-part, because faer's
-    /// `LuError::SymbolicSingular` reports only STRUCTURAL rank deficiency —
-    /// partial-pivot LU on a numerically tiny pivot returns `Ok` and yields
-    /// garbage: (1) the symbolic-singular error directly, and (2) a
-    /// post-factorization guard on the recovered spectrum (non-finite λ, or a
-    /// back-substitution residual above the documented threshold).
-    ///
-    /// NO automatic perturbation is performed.  Nudging σ and continuing is
-    /// exactly the silent-substitution class this PRD exists to close; if
-    /// perturbation is ever wanted it arrives as an explicit opt-in knob, never as
-    /// a default.  The message therefore names the offending σ and tells the author
-    /// to move it.
-    ///
-    /// This code has no counterpart on the DENSE path: `solve_eigen_dense` never
-    /// forms `K − σB` (σ is a sort key there, not a factorization), so contract
-    /// clause C6 is satisfied vacuously and σ on an eigenvalue is a well-posed
-    /// selection rather than a failure.
-    ///
-    /// References: PRD `docs/prds/v0_6/shift-invert-eigensolve.md` §5.3, contract
-    /// clause C6, and boundary test BT5.
+    /// Error: a modal shift lies on an eigenvalue, so the shifted pencil is singular.
     ShiftAtEigenvalue,
-    /// Origin: the three `modes[0]` helpers — `critical_load`,
-    /// `safety_factor_buckling` (`crates/reify-eval/src/compute_targets/buckling.rs`)
-    /// and `first_frequency` (`crates/reify-eval/src/modal_ops.rs`) — once leaf ε
-    /// (#7262) converts them from pure `.ri` bodies to `@optimized` trampolines.
-    /// Minted here unemitted by leaf α (#7258).
-    ///
-    /// Canonical message form:
-    /// `"E_FirstModeNotInShiftedResult: <helper> cannot answer 'what is the first mode?' — the solve used shift sigma = <σ>, which skipped mode(s) nearer zero than the window it returned, so the first mode is not in the result"`.
-    ///
-    /// Emitted as a `Severity::Error` (PRD-prose mnemonic
-    /// `E_FirstModeNotInShiftedResult`) when one of those helpers is handed a
-    /// result whose C5 provenance says modes were skipped.  Without the refusal the
-    /// helper returns the multiplier of whichever mode was nearest σ, which is
-    /// HIGHER than the true first mode — the unconservative direction: a column
-    /// reported to hold 160 kN that buckles at 41 kN, or a fundamental reported at
-    /// 300 Hz that is really at 30 Hz.
-    ///
-    /// The refusal mechanism is a coded Error, NOT `Value::Undef`: `Undef` is the
-    /// silent-failure sentinel (INV-SF-1), which is the opposite of the loudness
-    /// this PRD is for.  Per INV-SF-2 an `Error` exits `reify eval` non-zero, so the
-    /// wrong number can never reach a report.
-    ///
-    /// References: PRD `docs/prds/v0_6/shift-invert-eigensolve.md` §5.4, contract
-    /// clause C5, and boundary test BT4.
+    /// Error: a first-mode helper is given a shifted result that skipped modes.
     FirstModeNotInShiftedResult,
-    /// Origin: `crates/reify-compiler/src/diagnostics.rs::dup_member_key_error`,
-    /// wired into the keyed-sub pre-pass in
-    /// `crates/reify-compiler/src/entity.rs` (`MemberDecl::Sub` arm).
-    ///
-    /// Canonical message form:
-    /// `"E_DUP_MEMBER_KEY: duplicate keyed member key '<key>' in keyed sub '<sub>'"`.
-    ///
-    /// Emitted as an `Error` when two members of the same `Keyed<T>`
-    /// sub-collection declare the same author-assigned String key. Keys must be
-    /// unique within one keyed collection (keys are author-assigned; no
-    /// auto-keys), so a duplicate is a compile-time identity collision. Carries
-    /// two labels: the duplicate occurrence ("duplicate key defined here") and
-    /// the first occurrence ("first defined here"), mirroring the duplicate
-    /// port-name / duplicate meta-key pre-pass diagnostics.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_DUP_MEMBER_KEY`
-    /// (see `docs/prds/keyed-collection-identity.md` task β).
+    /// Error: a keyed sub repeats a member key.
     DuplicateMemberKey,
-    /// Origin: `crates/reify-compiler/src/expr.rs` — `ExprKind::FunctionCall`
-    /// compile path (task 4197 α).
-    ///
-    /// Canonical message form:
-    /// `"E_DETERMINACY_INTRINSIC_SCOPE: <name> is a purpose-body determinacy
-    /// intrinsic and may only appear as a top-level constraint inside a purpose body"`.
-    ///
-    /// Emitted as a `Severity::Error` when `AllParamsDetermined` or
-    /// `AllGeometryDetermined` is used outside a purpose body (or in a nested
-    /// sub-expression position that reaches `compile_expr` without being desugared
-    /// by `compile_purpose`). These names are reserved as compiler-sugar intrinsics;
-    /// they are not user-callable functions. The intrinsics are valid ONLY as
-    /// direct top-level `constraint` members of a purpose body, where
-    /// `compile_purpose` rewrites them to a `forall … determined(…)` AST before
-    /// calling `compile_expr`.
-    ///
-    /// Returns a non-cascading poison literal (`Value::Undef, Type::Error`) so
-    /// downstream expressions do not emit spurious follow-on errors.
-    ///
-    /// See also: `DeterminacyIntrinsicArg` (E_DETERMINACY_INTRINSIC_ARG) for
-    /// the bad-argument variant fired when the intrinsic IS in a purpose body
-    /// but with an invalid argument.
+    /// Error: a determinacy intrinsic appears outside a purpose body's top level.
     DeterminacyIntrinsicScope,
-    /// Origin: `crates/reify-compiler/src/traits.rs::compile_purpose` (task 4197 α).
-    ///
-    /// Canonical message form:
-    /// `"E_DETERMINACY_INTRINSIC_ARG: <name> expects exactly one purpose-parameter
-    /// (entity reference) argument"`.
-    ///
-    /// Emitted as a `Severity::Error` when `AllParamsDetermined` or
-    /// `AllGeometryDetermined` appears as a top-level `constraint` in a purpose
-    /// body but with an invalid argument: wrong arity (0 or ≥2 args), a
-    /// non-identifier argument (e.g. a literal or computed expression), or an
-    /// identifier that is not a registered purpose parameter. The argument MUST be
-    /// exactly one bare identifier that resolves to a purpose parameter via
-    /// `scope.purpose_param_root`.
-    ///
-    /// Returns a non-cascading poison placeholder constraint so constraint indices
-    /// remain stable and exactly one diagnostic is emitted (anti-cascade policy).
-    ///
-    /// See also: `DeterminacyIntrinsicScope` (E_DETERMINACY_INTRINSIC_SCOPE) for
-    /// the out-of-scope variant fired when the intrinsic is used outside a purpose
-    /// constraint position entirely.
+    /// Error: a determinacy intrinsic is not given exactly one purpose parameter.
     DeterminacyIntrinsicArg,
-    /// Origin: `crates/reify-eval/src/engine_fixpoint.rs::run_unified_pass`
-    /// (task 4357 δ; unified build-DAG Stage B Tarjan-SCC discriminator).
-    ///
-    /// Canonical message form (one diagnostic per strongly-connected component):
-    /// `"evaluation cycle detected: [<member>, <member>, …]"`, where each
-    /// member is rendered via [`crate::NodeId::describe`] along a deterministic
-    /// ordered path (mirroring the legacy `detect_let_cycle` `[a, b, c]` shape).
-    ///
-    /// Emitted as a `Severity::Error` when the online Kahn worklist leaves a
-    /// residue whose induced subgraph contains a true cycle (`|SCC| > 1`, or a
-    /// singleton carrying a self-edge). Singleton-no-self-edge residue members
-    /// are stranded-downstream and do NOT emit this code. Kind-agnostic: detects
-    /// value↔value, geom↔constraint, realization↔realization (GeomRef::Sub) and
-    /// any other cross-kind cycle over the edges α's trace map encodes.
-    ///
-    /// Origin: `crates/reify-eval/src/engine_eval.rs::build_dependent_cells`
-    /// stage (f) (task 5189 β; the JOINT-DRIVE SCC-admissibility guardrail, PRD
-    /// `docs/prds/v0_6/whole-model-joint-drive-seam.md` §6.4).
-    ///
-    /// Canonical message form: `"circular value-cell dependency across the
-    /// coupled solve scopes: [<entity.member>, …] -- …"`, sorted for
-    /// determinism. Ids are rendered FULLY QUALIFIED because that detector is
-    /// cross-template, so the bare member name the other sites use would be
-    /// ambiguous.
-    ///
-    /// Emitted as a `Severity::Error` when the induced non-auto sub-DAG of the
-    /// coupled dependent-cell set fails to sort completely. That length check IS
-    /// the admissibility test: the node set excludes auto params by construction
-    /// and the only admissible back-edge (the solver feedback edge) runs THROUGH
-    /// an auto, so any Kahn drop is by construction an inadmissible data cycle.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_EVAL_CYCLE`.
+    /// Error: evaluation finds a cycle among cells.
     EvalCycle,
-    /// **Two disjoint emission sites** — shared code, disjoint code paths (no
-    /// double-fire):
-    ///
-    /// **Origin 1:** `crates/reify-eval/src/engine_fixpoint.rs::run_unified_pass`
-    /// (task 4357 δ; geometry-backed-constraint-on-auto guard).
-    ///
-    /// Canonical message form:
-    /// `"unresolved constraint: <constraint-describe> transitively depends on
-    /// auto parameter(s) through geometry-backed inputs"`.
-    ///
-    /// Emitted on the **build path** (`engine.build()` → `run_unified_pass`) as
-    /// a `Severity::Error` when a constraint's transitive auto-read closure (its
-    /// `realization_reads`, then each backing realization's `reads` +
-    /// `realization_reads`, recursively) reaches an `auto` value cell
-    /// (`ValueCellKind::is_auto`). The unified pass declines to solve that class.
-    /// Independent of the cycle residue (a pure structural classifier over
-    /// existing edges).
-    ///
-    /// **Origin 2:** `crates/reify-eval/src/engine_eval.rs::detect_unresolved_geometry_consumers`
-    /// (task #4651 R1a; typed-consumption-site honest-decline).
-    ///
-    /// Canonical message form:
-    /// `` "`<consumer>` could not be resolved: geometry-consumer builtins require
-    /// a realized geometry kernel and are only resolvable on the
-    /// build()/tessellate() path" ``.
-    ///
-    /// Emitted on the **pure value-eval surface** (`Engine::eval` /
-    /// `eval_cached`) as a `Severity::Error` when a geometry-typed consumer
-    /// builtin (`adjacent_faces`, `normal`, `closest_point`, `centroid`, `volume`,
-    /// `area`, …) stays at `Value::Undef` after kernel-less evaluation — making
-    /// the silent-Undef class loud (PRD §2 DD-4,
-    /// `docs/prds/v0_6/value-eval-geometry-addressing.md`).
-    ///
-    /// The two surfaces are code-path-disjoint: `engine.build()` drives
-    /// realization through `run_unified_pass` (Origin 1); `engine.eval()` /
-    /// `eval_cached()` run the honest-decline detector (Origin 2). No
-    /// double-fire is possible between them.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_EVAL_UNRESOLVED`.
+    /// Error: a constraint or geometry consumer cannot resolve past an auto parameter.
     EvalUnresolved,
-    /// Origin: `crates/reify-eval/src/engine_constraints.rs::check_gdt_legality`
-    /// (task 4475 β — GD&T zones β check-time legality diagnostics).
-    ///
-    /// Canonical message form:
-    /// `"GD&T material modifier (MMC/LMC) is illegal for '<type_name>': this characteristic is RFS-only"`.
-    ///
-    /// Emitted as a `Severity::Error` when a callout instance (a `Value::StructureInstance`
-    /// conforming to `GeometricTolerance`) carries `material_condition ∈ {MMC, LMC}` for a
-    /// characteristic family that is RFS-only per ASME Y14.5-2018 — namely Form
-    /// (`Flatness`, `Straightness`, `Circularity`, `Cylindricity`), Runout
-    /// (`CircularRunout`, `TotalRunout`), and Profile (`ProfileOfSurface`,
-    /// `ProfileOfLine`, `ProfileOfSurfaceRelated`, `ProfileOfLineRelated`).
-    /// Orientation (`Parallelism`, `Perpendicularity`, `Angularity`) are FOS-eligible
-    /// only when `zone_shape == Cylindrical`; when `zone_shape == Width` (the default)
-    /// a modifier is also illegal and this code is emitted.
-    ///
-    /// The label is anchored at the ctor-let instantiation span (`ValueCellDecl.span`),
-    /// which is the B7 "at the instantiation span" oracle.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_GdtIllegalModifier`
-    /// (severity convention: `E_*` → Error; see `docs/prds/v0_6/gdt-geometric-zones-and-containment.md` task β §11 Q3).
+    /// Error: a GD&T callout puts a material modifier on an RFS-only characteristic.
     GdtIllegalModifier,
-    /// Origin: `crates/reify-eval/src/engine_constraints.rs::check_gdt_legality`
-    /// (task 4475 β — GD&T zones β check-time legality diagnostics).
-    ///
-    /// Canonical message form:
-    /// `"'<type_name>' was removed in ASME Y14.5-2018; use Position, ProfileOfSurface, or CircularRunout/TotalRunout instead"`.
-    ///
-    /// Emitted as a `Severity::Warning` (non-fatal) when a callout instance is of type
-    /// `Concentricity` or `Symmetry`, both of which were removed from the standard in
-    /// ASME Y14.5-2018. The warning fires unconditionally (independent of
-    /// `material_condition`). `GdtIllegalModifier` is NOT additionally emitted for these
-    /// types — the removal supersedes the modifier-legality question.
-    ///
-    /// The label is anchored at the ctor-let instantiation span (`ValueCellDecl.span`).
-    ///
-    /// The PRD-prose mnemonic for this code is `W_GdtRemoved2018`
-    /// (severity convention: `W_*` → Warning; see `docs/prds/v0_6/gdt-geometric-zones-and-containment.md` task β §11 Q3).
+    /// Warning: a GD&T characteristic was removed in ASME Y14.5-2018.
     GdtRemoved2018,
-    /// Origin: `crates/reify-compiler/src/expr.rs` (the `MemberAccess`
-    /// datum-projection branch, geometric-relations β).
-    ///
-    /// Canonical message form:
-    /// `"<type> has no projection '.<member>'"`, optionally followed by a
-    /// `"; use .<member>"` redirect when an obvious alternative exists — e.g.
-    /// `"Point3<Length> has no projection '.dir'"` (no redirect), but
-    /// `"Plane has no projection '.dir'; use .normal"` (a plane's unique
-    /// direction is its normal). The redirect hint is supplied by
-    /// `datum_projection::datum_projection_unavailable_hint`.
-    ///
-    /// Emitted as a `Severity::Error` when a datum-projection member access
-    /// (`.dir`/`.normal`/`.origin`/`.x`/`.y`/`.z`/`.xy_plane`) targets a receiver
-    /// that has no such projection — e.g. `point.dir` (a `Point3` has no
-    /// direction), or `plane.dir` (a `Plane` exposes `.normal`, not `.dir`). The
-    /// access lowers to a poison literal (anti-cascade), so no further diagnostics
-    /// fan out from the rejected member.
-    ///
-    /// Distinct from [`DatumProjectionAmbiguous`]: *unavailable* means the member
-    /// does not exist on the receiver at all, whereas *ambiguous* means it could
-    /// name several members and the author must pick one.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_DATUM_PROJECTION_UNAVAILABLE`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/geometric-relations.md` §9 β).
+    /// Error: a type has no datum projection of the requested name.
     DatumProjectionUnavailable,
-    /// Origin: `crates/reify-compiler/src/expr.rs` (the `MemberAccess`
-    /// datum-projection branch, geometric-relations β).
-    ///
-    /// Canonical message form:
-    /// `"ambiguous datum projection '.<member>' on <type>: it could be any of
-    /// <members> — write one of those instead (e.g. write .<member>)"` (e.g.
-    /// `"ambiguous datum projection '.dir' on Frame(3): it could be any of .x,
-    /// .y, .z — write one of those instead (e.g. write .z)"`).
-    ///
-    /// Emitted as a `Severity::Error` when a *bare* datum projection could resolve
-    /// to more than one member of the receiver — e.g. `frame.dir`/`frame.normal`
-    /// on a `Frame(3)`, whose three basis directions `.x`/`.y`/`.z` are all
-    /// candidates. The diagnostic names the disambiguating members; the access
-    /// lowers to a poison literal (anti-cascade).
-    ///
-    /// Distinct from [`DatumProjectionUnavailable`]: *ambiguous* means the
-    /// projection exists but is non-unique, whereas *unavailable* means it does
-    /// not exist on the receiver at all.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_DATUM_PROJECTION_AMBIGUOUS`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/geometric-relations.md` §9 β).
+    /// Error: a datum projection could be any of several members.
     DatumProjectionAmbiguous,
-    /// Origin: `crates/reify-compiler/src/entity.rs` (the `MemberDecl::Relate`
-    /// arm and the inline `SubDecl.relate_relations` check, geometric-relations δ).
-    ///
-    /// Canonical message form:
-    /// `"relate member has type <T>, expected Relation"` — e.g. a Bool member
-    /// (`relate { true }`) or a metric query (`relate { distance(p1, p2) }`,
-    /// `Scalar<Length>`). A `relate { }` block — and its inline
-    /// `sub … at … where { }` twin — accepts ONLY `Type::Relation` members
-    /// (design §4/§7.3): a `drive` relation (`concentric`/`flush`/`offset`/…).
-    ///
-    /// Emitted as `Severity::Error` when a relate-block member's `result_type`
-    /// is neither `Type::Relation` nor `Type::Error` (a `Type::Error` member is
-    /// skipped — anti-cascade, so no second diagnostic piles onto an already-
-    /// errored member). The 3-verb routing falls out of this single check with
-    /// no name re-classification: a `check` verb types to `Bool` and a
-    /// `derive`/`query` verb types to a metric, both failing the Relation check.
-    ///
-    /// The symmetric mirror is the constraint side rejecting `Type::Relation`
-    /// (a Relation belongs in `relate {}`, not `constraint`; see the
-    /// `MemberDecl::Constraint` arm).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_RELATE_EXPECTS_RELATION`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/geometric-relations.md` §9 δ).
+    /// Error: a relate member's type is not Relation.
     RelateExpectsRelation,
-    /// Origin: `crates/reify-compiler/src/relation_signatures.rs` (the `tangent`
-    /// arm of `check_relation_arg_types`, geometric-relations tangent).
-    ///
-    /// Canonical message form:
-    /// ``"tangent: no tangency between `Direction` and `Direction`; supported: \
-    /// cylinder/cylinder tangent(Axis, Axis, r1, r2), …"``
-    ///
-    /// Emitted as `Severity::Error` when a `tangent` call's first two operand
-    /// types do not classify into one of the four curated tangency combos
-    /// (cylinder/cylinder `(Axis, Axis)`, cylinder/plane `(Axis, Plane)`,
-    /// sphere/plane `(Point, Plane)`, sphere/sphere `(Point, Point)` — the plane
-    /// combos in either operand order), or when the call's arity does not match
-    /// the radius count that combo requires (one radius per CURVED surface: 3
-    /// args for the plane combos, 4 for the curved/curved ones).
-    ///
-    /// Unlike the rest of the relation family, tangent's legality is a property
-    /// of the operand PAIR rather than of either slot alone — `(Axis, Plane)` is
-    /// a cylinder resting on a plane while `(Plane, Plane)` is two planes that
-    /// never touch — so it cannot be policed through `relation_operand_datum`'s
-    /// single-`ExpectedDatum`-across-both-slots table and gets its own arm.
-    ///
-    /// This must be a COMPILE-time rejection because the residual layer cannot
-    /// fail loudly: an unhandled operand shape there contributes zero Jacobian
-    /// rows, which the rank partition files as *redundant* with a 0 rank
-    /// contribution and post-solve verification reads as residual `0.0` — a
-    /// tangency request wholly ignored and reported as satisfied (the
-    /// silent-failure class `docs/legibility/design-invariants.md` forbids).
-    /// With this gate the residual layer's unsupported arm is unreachable from
-    /// `.ri`.
-    ///
-    /// A radius slot carrying the wrong physical dimension is NOT this code — it
-    /// draws the UNIT layer's `ArgTypeMismatch`, so a unit error and an
-    /// unsupported geometry pairing stay distinguishable.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_TANGENT_OPERANDS_UNSUPPORTED`
-    /// (severity convention: `E_*` → Error).
+    /// Error: a tangent relation is given operands it has no tangency for.
     TangentOperandsUnsupported,
-    /// Origin: `crates/reify-eval/src/relate_solve.rs` (the pre-solve
-    /// trace-to-ground connectivity check in `solve_relate_scope`,
-    /// geometric-relations η).
-    ///
-    /// Canonical message form:
-    /// `"6 DOF — the assembly floats in `self`: ground a part"`. An assembly
-    /// whose auto-placed (`at auto`) subs are not transitively connected to a
-    /// grounded anchor — a non-auto ground sub, an explicit `ground(sub)`/`fix(sub)`,
-    /// or any `self.*` datum operand — has no fixed reference frame: the whole
-    /// relation cluster can rigidly translate/rotate in `self` (6 residual DOF),
-    /// so the solver is globally under-constrained.
-    ///
-    /// Emitted as `Severity::Error` when the kernel-free connectivity check
-    /// (union-find over the relation operand graph, nodes = auto subs ∪ a
-    /// synthetic ground anchor) finds one or more auto subs unconnected to the
-    /// anchor. The check runs *pre-solve* so the precise grounding error fires at
-    /// `reify build` even when the OCCT kernel is unavailable, instead of an
-    /// opaque under-constrained solver result.
-    ///
-    /// Distinct from θ's `W_UNDERDETERMINED` (a Warning about residual internal
-    /// DOF after partial constraint): η's `E_ASSEMBLY_GLOBAL_FLOAT` is the Error
-    /// for the assembly having NO ground reference at all.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_ASSEMBLY_GLOBAL_FLOAT`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/geometric-relations.md` §9 η, design §6 B6).
+    /// Error: an assembly's auto-placed subs do not trace to ground.
     AssemblyGlobalFloat,
-    /// Origin: `crates/reify-eval/src/relate_solve.rs` (the zero-auto static-
-    /// verification arm of `solve_scopes`, DIC α).
-    ///
-    /// Canonical message form — the real text of the `dic_relate_static_violated`
-    /// fixture's Error, pasted from
-    /// `verify_static_scope_aggregates_violations_into_one_error`:
-    /// `"relate: 2 relations not satisfied by the subs' fixed placements: \
-    /// `concentric` requires bush.bore_axis and plate.boss_axis coincident \
-    /// (0 mm apart) — off by 30 mm; `flush` requires bush.seat_plane and \
-    /// plate.top_plane coplanar (flush, 0 mm offset) — off by 5 mm"` — ONE
-    /// aggregated Error per relate block naming the full violated set, never one
-    /// per relation. Each item names the relation, its operands, the geometric
-    /// demand, and the measured MAGNITUDE in the unit the residual row carries
-    /// (mm / degrees / a bare number).
-    ///
-    /// Only the header, up to the colon, is pinned by test
-    /// (`verify_static_scope_headers_agree_in_number_at_both_sites`); the per-item
-    /// tail here is illustrative. An earlier version of this example showed a
-    /// wording the code never emitted.
-    ///
-    /// Emitted as `Severity::Error` when a relate scope has ZERO `at auto` subs
-    /// — so there is nothing to solve for — and at least one of its relations
-    /// evaluates to a residual ABOVE the assertion tolerance at the subs' fixed
-    /// placements. Such a scope was previously skipped outright (the filter
-    /// required a non-empty auto set), making a geometrically FALSE relate block
-    /// a silent no-op that `reify check` reported as "All constraints
-    /// satisfied." — the false green this code exists to kill
-    /// (`docs/prds/v0_6/declared-intent-consumption-accounting.md` §3 decision 1,
-    /// §4.4; `docs/legibility/design-invariants.md` INV-SF-3: a declared intent
-    /// must be consumed or its non-consumption said out loud).
-    ///
-    /// Aggregation is load-bearing rather than stylistic: `dedup_diagnostics`
-    /// (`crates/reify-cli/src/main.rs`) short-circuits on `code.is_some()`, so a
-    /// CODED per-relation diagnostic would reach the user uncollapsed and spam
-    /// one line per relation.
-    ///
-    /// Distinct from [`DiagnosticCode::AssemblyGlobalFloat`], which is about an
-    /// auto-FUL scope having no ground reference; this code is the auto-FREE
-    /// scope's verdict, where no pose is ever solved.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_RELATE_STATIC_VIOLATED`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/declared-intent-consumption-accounting.md` §3 decision 1).
+    /// Error: static verification proves a relation false.
     RelateStaticViolated,
-    /// Origin: `crates/reify-eval/src/relate_solve.rs` (the zero-auto static-
-    /// verification arm of `solve_scopes`, DIC α).
-    ///
-    /// Canonical message form:
-    /// `"relate: 1 relation could not be statically verified: `tangent` on \
-    /// a.axis and b.plane could not be checked: there is no residual model for \
-    /// `tangent` over these operand kinds"` — ONE aggregated Warning per relate
-    /// block naming the full unverifiable set. Each item carries the REASON: an
-    /// undecided relation's whole value to a reader is why it could not be
-    /// decided.
-    ///
-    /// Only the header, up to the colon, is pinned by test
-    /// (`verify_static_scope_headers_agree_in_number_at_both_sites`); the per-item
-    /// tail here is illustrative. An earlier version of this example showed a
-    /// wording the code never emitted.
-    ///
-    /// Emitted as `Severity::Warning` when a zero-auto relate scope carries a
-    /// relation whose satisfaction this arm cannot DECIDE, rather than one it
-    /// decided negatively. Two sources:
-    /// 1. The relation was not MEASURED — no residual model covers its
-    ///    name/operand-kind combination, an operand did not realize
-    ///    (`Value::Undef` / absent), or it carries fewer than two realized sub
-    ///    datums to compare (the `ground(sub)`/`fix(sub)` desugar's `self.frame`
-    ///    anchor is the reachable case). The message says WHICH; the ordered arm
-    ///    list lives with the code, in `verify_static_scope`.
-    /// 2. An operand's sub carries a concrete `at <pose>` placement. Realized
-    ///    datums are keyed by `(structure, member)` and are the structure's LOCAL
-    ///    datums in its OWN identity frame — a declared sub pose is never
-    ///    composed in — so judging such a scope would compare datums at the WRONG
-    ///    configuration and yield a confidently WRONG verdict in either direction
-    ///    (`docs/prds/v0_6/declared-intent-consumption-accounting.md` §10 open
-    ///    question 5, decided as: say it is unverifiable and why).
-    ///
-    /// The empty-residual case MUST NOT be folded into "satisfied": an empty row
-    /// vector and an all-zero row vector are different facts, and collapsing them
-    /// would trade the false green this family exists to kill for a quieter one
-    /// (INV-SF-3). Honest non-consumption beats a false verdict.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_RELATE_STATIC_UNVERIFIABLE`
-    /// (severity convention: `W_*` → Warning; see
-    /// `docs/prds/v0_6/declared-intent-consumption-accounting.md` §4.4).
-    ///
-    /// NOT to be confused with the dropped `W_RELATE_NO_AUTO` of the
-    /// placement-relations belt's δ leaf, which would have warned even when the
-    /// assertion HOLDS; that leaf was superseded by this task at decompose
-    /// (ratified 2026-07-25). A statically SATISFIED relate block is silent.
+    /// Warning: static verification cannot decide a relation.
     RelateStaticUnverifiable,
-    /// Origin: `crates/reify-compiler/src/conformance/mod.rs` (StructureRef nominal
-    /// arg/default mismatch — task 4584).
-    ///
-    /// Emitted as `Severity::Error` in three sub-cases, differentiated by message text:
-    /// 1. A constructor arg passed to a `Type::StructureRef` param has the wrong nominal
-    ///    type (e.g. `ForcingTimeHistory(part: "beam", ...)` where `part : Part`).
-    /// 2. A structure `param`'s default expression has the wrong nominal type for a
-    ///    `Type::StructureRef`-typed cell (e.g. `param part : Part = "x"`).
-    /// 3. A structure `param`'s default expression is not a geometry-producing expression
-    ///    for a `Type::Geometry`-typed cell (e.g. `param g : Solid = 42`).
-    ///
-    /// Canonical message forms:
-    /// - `"argument '<arg>' has type '<T>' but param '<p>' requires structure type '<S>'"` (sub-case 1/2)
-    /// - `"param '<p>' has type 'Geometry' but its default expression has non-geometry type '<T>'"` (sub-case 3)
-    ///
-    /// One `DiagnosticCode` spans all three sub-cases per the established
-    /// [`TypeNotConformingToTrait`] precedent (one code, message disambiguates).
+    /// Error: an argument or default does not match a structure-typed parameter.
     TypeNotConformingToStructureRef,
-    /// Origin: `crates/reify-compiler/src/conformance/mod.rs` (Vector-param
-    /// arg mismatch — task 4622).
-    ///
-    /// Emitted as a `Severity::Error` when a constructor arg passed to a
-    /// `Type::Vector`-typed param is not vector-shaped (e.g. a bare scalar
-    /// literal `1.0` passed where a `Vec3` / `Vector3<Length>` is required).
-    ///
-    /// Canonical message form:
-    /// `"argument '<a>' has type '<T>' but param '<p>' requires vector type '<V>'"`
-    ///
-    /// Conformance is SHAPE-based (accepts any `Type::Vector { .. }` or
-    /// `Type::Tensor { rank: 1, .. }`; rejects bare scalars, strings, bools,
-    /// and other non-vector kinds), NOT `type_compatible`-based — the quantity
-    /// slot on vectors is intentionally loose (see `ty.rs` Point/Vector
-    /// quantity-slot convention), so a dimensionless `vec3(0,0,1)` arg is
-    /// valid for a `Vector3<Length>` param.
+    /// Error: a constructor argument to a vector-typed parameter is not a vector.
     TypeNotConformingToVector,
-    /// Origin: `crates/reify-eval/src/feature_datum.rs`
-    /// (`feature_datum_projection`, geometric-relations ε).
-    ///
-    /// Emitted as `Severity::Error` at *resolve time* when a feature → datum
-    /// projection (`feature.axis` / `.plane` / `.point` / `.dir`) cannot refine
-    /// to a single datum: the realized feature's deduplicated
-    /// `FeatureDatumBundle` carries either zero or several non-equivalent
-    /// candidates for the requested projection target (e.g. `box.axis` →
-    /// several non-coaxial edge axes). The projection evaluates to `Value::Undef`
-    /// (the runtime analogue of β's poison literal) and the author must select a
-    /// sub-feature to disambiguate.
-    ///
-    /// Canonical message form:
-    /// `"ambiguous feature datum projection '.<member>': the feature carries <n>
-    /// candidate <member> datums — select a sub-feature to disambiguate"`
-    /// (`<n>` is the candidate count; the zero case reads "carries no <member>
-    /// datum").
-    ///
-    /// This is the *resolve-time* (realized-geometry-dependent) sibling of the
-    /// *compile-time* [`DatumProjectionAmbiguous`]: β's ambiguity is a static
-    /// type-level non-uniqueness (`frame.dir`), whereas ε's depends on the dedup
-    /// result of the realized geometry and so cannot be known at type-check time
-    /// (design §7.2 — the ambiguous arm of the `Axis | Axis?` refinement). It is
-    /// surfaced as a select-a-subfeature diagnostic rather than a static error or
-    /// a new optional/union type.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_FEATURE_DATUM_AMBIGUOUS`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/geometric-relations.md` §9 ε).
+    /// Error: a feature's datum projection cannot refine to a single datum.
     FeatureDatumAmbiguous,
 
-    /// Origin: `crates/reify-eval/src/engine_build.rs`, the per-instance
-    /// override paths (`realize_overridden_instance_into`,
-    /// `realize_sub_override_handles`); realized-world α (task 10154, PRD
-    /// `docs/prds/v0_6/realized-world-evaluation.md` D10, row B17).
-    ///
-    /// Carried by `Severity::Error` on an existing "per-instance re-realization
-    /// compile error for …" diagnostic when an argument of the op that failed to
-    /// compile read a realization-dependent member (a feature datum such as
-    /// `ref_cyl.axis`) where no realized world exists: the member evaluated to
-    /// `Value::Undef` with `UndefCause::AwaitingRealization`, so the op had no
-    /// value to compile. The override paths realize an instance without a
-    /// realized world, so such a member is loud there rather than silently
-    /// taking the default instance's value.
-    ///
-    /// The code adds no diagnostic of its own; the message is the per-instance
-    /// compile error's.
+    /// Error: an override-path op reads a member that awaits a realized world.
     AwaitingRealization,
 
-    /// Origin: `crates/reify-eval/src/engine_build.rs`, the realization walk
-    /// drivers (realized-world α, task 10154, PRD
-    /// `docs/prds/v0_6/realized-world-evaluation.md` §5.3, row B19).
-    ///
-    /// Not carried by any diagnostic. It is the `code` of the
-    /// `UndefCause::OpContractFailed` a realization-dependent member carries when
-    /// the realization of its receiver failed in this walk: the member is
-    /// `Value::Undef` because its receiver has no geometry, not because it awaits
-    /// a realization that has not run (`UndefCause::AwaitingRealization`). The
-    /// receiver's own failure is reported once, by the realization.
+    /// Error (an Undef cause, not a diagnostic): a member's receiver failed to realize.
     ReceiverRealizationFailed,
 
-    // ── Geometric-joints diagnostics (task 4396 β) ───────────────────────
+    // ── Geometric-joints diagnostics ──
 
-    /// Origin: `crates/reify-compiler/src/joint_self_check.rs` (the
-    /// definition-time DOF self-check, geometric-joints β).
-    ///
-    /// Emitted as `Severity::Error` at *definition time* (before any solve) when
-    /// a `joint NAME(datums) with <declared free DOF> = <relation body>`
-    /// definition's declared free DOF does NOT match the body's geometric
-    /// residual — by COUNT or by KIND. A mechanism nominally has 6 spatial DOF
-    /// (3 rotational + 3 translational, PRD §7.1.2); each body relation removes a
-    /// curated `(rot, trans)` codimension split, leaving a residual
-    /// `(3 − Σrot, 3 − Σtrans)`. The declared DOF fields contribute their own
-    /// kinds (`Angle` → rotational, `Length` → translational, `Orientation` → 3
-    /// rotational). The law is exact-integer equality of the two `(rot, trans)`
-    /// pairs — no tolerance (design §7.1; PRD §12 G6 numeric-floor is N/A).
-    ///
-    /// Canonical message form:
-    /// `"declared <Nr> rotational [+ <Nt> translational] free DOF, but the
-    /// relation leaves <Rr> rot + <Rt> trans; add a constraint or declare
-    /// <field>: <Type>"` — naming the count and/or kind disagreement and a
-    /// geometric remedy (add a constraint to remove a residual freedom, or
-    /// declare the missing DOF field with its `Angle`/`Length`/`Orientation`
-    /// type). An empty body (residual `(3, 3)`) cannot equal any sane declared
-    /// multiset, so it surfaces here naturally rather than via a bespoke
-    /// empty-body code.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_JOINT_DOF_MISMATCH`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/geometric-joints.md` §7.1).
+    /// Error: a joint's declared free DOF does not match its body's geometric residual.
     JointDofMismatch,
 
-    // ── FEA failure-mode diagnostics (task 2929) ─────────────────────────
-    //
-    // Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    // (task 2929 — FEA diagnostic mapping for common failure modes).
-    // Conversion: `fea_diagnostic_to_core` in the same file.
-    //
-    // Severity convention (matches FeaFailure::is_error()):
-    //   W_FEA_* → Warning (advisory, solve still returns a result)
-    //   E_FEA_* → Error   (degenerate / unresolvable, solve aborts)
+    // ── FEA failure modes ──
 
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when no user-specified supports are provided
-    /// (empty `supports` list); the fixed-cantilever trampoline auto-clamps
-    /// the root face so the solve still returns an ElasticResult.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_UNDER_CONSTRAINED`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: an FEA solve has no supports, so the root face is auto-clamped.
     FeaUnderConstrained,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when one or more elements have near-zero volume
-    /// (degenerate mesh); the stiffness matrix is singular and the solve
-    /// cannot proceed. Returns `ComputeOutcome::Failed`.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_FEA_SINGULAR_STIFFNESS`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: degenerate elements make the FEA stiffness matrix singular.
     FeaSingularStiffness,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 8244). Emitted when an elastic-static conjugate-gradient solve
-    /// uses its whole `ElasticOptions.max_iter` cap without its relative
-    /// residual reaching `ElasticOptions.cg_tolerance`. Error severity: the
-    /// solve fails, `ComputeOutcome::Failed`, and no result is returned.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_FEA_CG_CAP_EXHAUSTED`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: an elastic-static CG solve uses its iteration cap without converging.
     FeaCgCapExhausted,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when no loads are applied to the model (all
-    /// applied forces are zero). The solve produces a trivial all-zero
-    /// result.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_NO_LOADS`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: the FEA model has no nonzero loads.
     FeaNoLoads,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when a load selector targets an interior node
-    /// rather than a boundary face.
-    ///
-    /// **Not yet emitted.** The trampoline receives already-resolved
-    /// `Load`/`Support` `StructureInstance` values (selector resolution is
-    /// upstream); detection wiring is deferred to a follow-up task.  The
-    /// variant and its `fea_diagnostic_to_core` arm are reserved so downstream
-    /// tooling can match on the typed code the moment wiring lands.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_FEA_LOAD_ON_INTERIOR`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: a load selector targets an interior node, not a boundary face.
     FeaLoadOnInterior,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when a selector matches no geometry nodes.
-    ///
-    /// **Not yet emitted.** The trampoline receives already-resolved
-    /// `Load`/`Support` `StructureInstance` values (selector resolution is
-    /// upstream); detection wiring is deferred to a follow-up task.  The
-    /// variant and its `fea_diagnostic_to_core` arm are reserved so downstream
-    /// tooling can match on the typed code the moment wiring lands.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_FEA_SELECTOR_NO_MATCH`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: an FEA selector matches no geometry nodes.
     FeaSelectorNoMatch,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when the body bounding-box aspect ratio exceeds
-    /// the thin-body threshold (~10); P1 solid elements perform poorly for
-    /// very thin bodies. Advisory only — the solve still runs.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_THIN_BODY`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: the body's aspect ratio exceeds the thin-body threshold for solid elements.
     FeaThinBody,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
-    /// shell route (S15 γ #8683). `Severity::Warning`, emitted once per
-    /// declared support the shell route cannot honour: every support other
-    /// than a `FixedSupport` naming the synthetic clamp face (`"root"`).
-    /// `shell_solve` clamps a synthesized `x == 0` root edge and reads no
-    /// user support, so the solve runs without the dropped support; the
-    /// message names the support's structure and target.
-    ///
-    /// Retired by S16 μ #9119, which refuses such a support before routing
-    /// as `FeaSupportNotRealized`.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_SHELL_SUPPORT_DROPPED`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: the shell route cannot honour a declared support.
     FeaShellSupportDropped,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`,
-    /// load collection (S15 γ #8683). `Severity::Warning`, emitted once per
-    /// `PressureLoad` whose `face` is set but is not one of the synthetic
-    /// box's six named faces (`x_min` … `z_max`): an unreadable selector, a
-    /// resolved handle list, or a `Named` leaf the box does not have. The
-    /// load is not applied; the message names `PressureLoad.face` and the
-    /// target. A face-less (`none`) `PressureLoad` is silent by design.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_PRESSURE_FACE_UNRESOLVED`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: a pressure load's face is not a named face of the synthetic box.
     FeaPressureFaceUnresolved,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`, over
-    /// `node_patch::check_on_body` (#7189, #8251; coordinate-target-fea C9).
-    /// `Severity::Error`, emitted once per `PointSupport` whose nearest mesh
-    /// node lies farther from `at` than the mesh's longest tet edge `h_max`:
-    /// the point is off the body. Both the static and the modal solve refuse
-    /// before solving. The message names the kind, `at`, the distance and
-    /// `h_max`.
-    ///
-    /// θ #8257 owns the later narrowing of this check.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_FEA_POINT_OFF_BODY`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: a point support's nearest mesh node is too far away.
     FeaPointOffBody,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`
-    /// (#7189; coordinate-target-fea C9). `Severity::Error`, emitted when a
-    /// static solve's support list holds only `PointSupport`s and their
-    /// restrained nodes leave rigid-body modes free; the solve is refused
-    /// before it runs. The message names the free-mode count.
-    ///
-    /// support-realization-policy δ #9383 folds this code into
-    /// `FeaSupportsUnderRestrained`.
-    ///
-    /// The PRD-prose mnemonic for this code is
-    /// `E_FEA_POINT_SUPPORTS_UNDER_RESTRAINED`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: point supports alone leave rigid-body modes free.
     FeaPointSupportsUnderRestrained,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
-    /// shell route (#7189; coordinate-target-fea C9). `Severity::Error`,
-    /// emitted when a `PointSupport` is declared on a solve forced onto the
-    /// shell route (`ShellForce::On`): the shell solve cannot restrain a
-    /// coordinate patch, so the solve is refused rather than run without it.
-    ///
-    /// θ #8257 owns the later narrowing of this check.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_FEA_POINT_TARGET_REQUIRES_TET`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: a point support is declared on a solve forced onto the shell route.
     FeaPointTargetRequiresTet,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
-    /// shell route (#7189; coordinate-target-fea C9). `Severity::Warning`,
-    /// emitted when a shell-classified body carries `PointSupport`s under
-    /// `ShellForce::Auto`: the solve falls back to the tet route so the
-    /// point supports are honoured.
-    ///
-    /// θ #8257 owns the later narrowing of this check.
-    ///
-    /// The PRD-prose mnemonic for this code is
-    /// `W_FEA_POINT_TARGET_SHELL_FALLBACK`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: point supports on a shell-classified body force the tet route.
     FeaPointTargetShellFallback,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
-    /// a-posteriori branch (#7189; coordinate-target-fea C9).
-    /// `Severity::Warning`, emitted when `adaptive: true` is requested on a
-    /// solve with any `PointSupport`: adaptive refinement does not yet carry
-    /// point supports across refinements, so the single-shot solve is
-    /// returned instead.
-    ///
-    /// θ #8257 owns the later narrowing of this check.
-    ///
-    /// The PRD-prose mnemonic for this code is
-    /// `W_FEA_ADAPTIVE_DECLINED_POINT_TARGET`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: adaptive refinement is declined for a solve with point supports.
     FeaAdaptiveDeclinedPointTarget,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/stdlib_inputs/point_target.rs`
-    /// (#8251; coordinate-target-fea C9). `Severity::Error`, emitted when a
-    /// coordinate kind's placement field cannot place it: `at` missing, not a
-    /// 3-component point, or with a non-finite component, or `radius` missing,
-    /// negative or non-finite. Both the static and the modal solve refuse
-    /// before solving. The message names the kind, the item's 0-based list
-    /// index and the field (`PointSupport #1: radius: ...`); the error is
-    /// labelled at the item's construction site. A component or radius of the
-    /// wrong dimension is `DimensionedArgRejected` instead.
-    ///
-    /// The PRD-prose mnemonic for this code is
-    /// `E_FEA_POINT_TARGET_FIELD_INVALID`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Error: a coordinate target's placement fields cannot place it.
     FeaPointTargetFieldInvalid,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/synthetic_grid.rs`
-    /// (ζ #8252; coordinate-target-fea C8/C9). `Severity::Warning`, emitted
-    /// once per static or modal solve whose synthetic box, refined for a
-    /// coordinate-addressed target, would exceed
-    /// `SYNTHETIC_GRID_DOF_CEILING`: the box is coarsened in-plane to a
-    /// common element size that fits, and the solve runs on it. The message
-    /// names the requested grid, the grid solved on and the ceiling.
-    ///
-    /// The PRD-prose mnemonic for this code is
-    /// `W_FEA_SYNTHETIC_GRID_CAPPED`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    /// Warning: a refined synthetic box would exceed the DOF ceiling and is coarsened.
     FeaSyntheticGridCapped,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`,
-    /// `resolution_reports`, emitted by the modal trampoline
-    /// (`modal_ops::run_modal_analysis`; ζ #8252; coordinate-target-fea C8/§11).
-    /// `Severity::Info` (never upgraded), emitted once per coordinate target
-    /// of a Completed solve: where the target resolved on the solved mesh.
-    /// The message names the kind and the target's 0-based list index
-    /// (`PointSupport #<i>`), its `at`, the patch's node count and the
-    /// patch centroid; the same facts travel as the structured
-    /// `FeaDetail::PointTargetResolved` payload beside it. A refused or
-    /// failed solve emits none.
-    ///
-    /// θ #8257 reuses it per adaptive iteration.
-    ///
-    /// The PRD-prose mnemonic for this code is `fea_point_target_resolved`
-    /// (lowercase, an Info notice, as for `HexWedgePromoted`; the `E_*`/`W_*`
-    /// bridge table carries no row for it).
+    /// Info: reports where a coordinate target of a completed solve resolved.
     FeaPointTargetResolved,
 
 
-    /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
-    /// (ambient-default collection pre-pass — ambient-default-material task B).
-    ///
-    /// Emitted as a `Severity::Error` when two `default <TypeName> = <expr>`
-    /// declarations name the same type within the same scope (file top-level,
-    /// or a single `purpose` body). Two declarations for one type in one scope
-    /// is an ambiguity; the first declaration is retained as the table entry.
-    ///
-    /// Two labels accompany the error, mirroring [`DuplicateMemberKey`]: the
-    /// duplicate occurrence (`"duplicate default declared here"`) and the first
-    /// occurrence (`"first defined here"`).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_DUP_AMBIENT_DEFAULT`
-    /// (see `docs/prds/ambient-default-material.md` §7 invariant (ii)).
+    /// Error: two ambient defaults in one scope name the same type.
     DuplicateAmbientDefault,
 
-    /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
-    /// (ambient-default collection pre-pass — ambient-default-material task B).
-    ///
-    /// Emitted as a `Severity::Error` when the value expression of a
-    /// `default <TypeName> = <expr>` declaration does not
-    /// `implicitly_converts_to` the named type. Attributed ONCE at the
-    /// declaration span (DD4), not at the use sites the default would have
-    /// filled, so the designer sees one clear error at the source of the
-    /// mistake (e.g. `default Material = 5mm`).
-    ///
-    /// A single label accompanies the error at the declaration span.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_AMBIENT_DEFAULT_TYPE_MISMATCH`
-    /// (see `docs/prds/ambient-default-material.md` §7).
+    /// Error: an ambient default's value does not convert to its named type.
     AmbientDefaultTypeMismatch,
 
-    /// Origin: `crates/reify-expr/src/lib.rs` op/builtin contract-failure reason
-    /// sink — γ (task 4323, PRD `docs/prds/v0_6/undef-self-describing.md` §4.3/§8.2).
-    ///
-    /// Emitted when an op or builtin returns `Value::Undef` with **all inputs
-    /// determined** (i.e. this is a genuine domain/contract failure, not a
-    /// propagated undef). Arithmetic and math-builtin domain failures
-    /// (sqrt domain, div/mod-by-zero, pow non-finite, dimension mismatch, Point+Point)
-    /// emit no pre-existing `DiagnosticCode`, so a new generic code is minted.
-    ///
-    /// PRD-prose mnemonic: `E_OP_CONTRACT`.
-    /// Minting rationale: `DiagnosticCode` is `#[non_exhaustive]` with no exhaustive
-    /// match-on-self; a single generic code is honest for v1 — finer per-op codes are
-    /// a follow-up. Follows the `SelectorKindMismatch`/`ArgTypeMismatch` minting
-    /// precedent; `DiagnosticCode` is `#[non_exhaustive]` so adding one variant is
-    /// non-breaking for downstream consumers.
+    /// Error: an op returns Undef although all its inputs are determined.
     OpContractViolation,
 
-    /// Origin: `crates/reify-expr/src/lib.rs` — `eval_generate_dispatch`, the
-    /// `n < 0` branch of the free-function `generate(n, |i| …)` combinator
-    /// (task 3994, structural-query ζ; PRD
-    /// `docs/prds/v0_6/structural-query-traversal.md` §2.3).
-    ///
-    /// Emitted at EVAL time when `generate`'s count argument is a negative `Int`
-    /// (e.g. `generate(-1, f)`, or `generate(k, f)` where `k` resolves to a
-    /// negative value). A negative count is a runtime VALUE concern: the literal
-    /// `-1` types as `Type::Int` (UnOp::Neg over Int) and so passes the
-    /// compile-time `ExpectedArg::Int` count check — a *non-integer* count is the
-    /// separate compile-time `ArgTypeMismatch`.
-    ///
-    /// PRD-prose mnemonic: `E_GENERATE_NEGATIVE_COUNT`.
-    /// Minting rationale: `DiagnosticCode` is `#[non_exhaustive]` with no exhaustive
-    /// match-on-self, so adding one variant is non-breaking for downstream
-    /// consumers (follows the `OpContractViolation` / `ArgTypeMismatch` precedent).
+    /// Error: generate receives a negative count.
     GenerateNegativeCount,
 
-    /// Origin: `crates/reify-compiler/src/expr.rs` — `MemberAccess` handler,
-    /// `Type::TypeParam` branch (task 4596).
-    ///
-    /// Canonical message forms (see `expr.rs`, `MemberAccess` handler):
-    ///
-    /// - When the type parameter has bound trait(s):
-    ///   `"type parameter '<param>' (bound: <trait1>, <trait2>) has no member \
-    ///    '<member>': the bound trait does not declare '<member>'"`
-    /// - When the type parameter has NO bounds:
-    ///   `"type parameter '<param>' (bound: (no bounds on type parameter \
-    ///    '<param>')) has no member '<member>': the bound trait does not \
-    ///    declare '<member>'"`
-    ///
-    /// Emitted as `Severity::Error` (anti-cascade: one diagnostic + poison
-    /// literal via `make_poison_literal`) when a member-access expression
-    /// `<param>.<member>` is compiled against an unresolved `Type::TypeParam`
-    /// receiver and no bound trait on that type parameter declares `<member>`
-    /// as a `RequirementKind::Param` or `RequirementKind::Let` member.
-    ///
-    /// Sub-cases that all produce this code:
-    ///   1. The type parameter has NO bounds (`T` with no `: Trait`).
-    ///   2. A bound trait name is absent from the scope's `trait_member_types`
-    ///      (should not happen in a well-formed compilation unit, but handled
-    ///      defensively).
-    ///   3. The bound trait(s) exist but none declares `<member>`.
-    ///
-    /// Soundness contract: the branch NEVER returns a node whose `result_type`
-    /// is `Type::TypeParam` and NEVER synthesizes a permissive placeholder type
-    /// (e.g. `Type::dimensionless_scalar()`), so no unsound substitution can
-    /// propagate through a trait-contract violation.
-    ///
-    /// The PRD-prose mnemonic for this code is
-    /// `E_TYPE_PARAM_MEMBER_NOT_IN_BOUND` (see
-    /// `docs/prds/v0_3/auto-type-param-resolution-completion.md` §4596).
+    /// Error: a member accessed on a type parameter is not in its bound.
     TypeParamMemberNotInBound,
 
-    /// Origin: `crates/reify-compiler/src/compile_builder/reserved_name_lint.rs`.
-    ///
-    /// Emitted as a `Warning` when a user-declared `enum`, `structure`, `occurrence`,
-    /// or `trait` declaration uses a name that is also resolvable by the builtin type
-    /// resolver (`resolve_type_name`). The builtin type still wins in type-annotation
-    /// position; this warning exists to alert the author that the user declaration is
-    /// silently shadowed.
-    ///
-    /// Canonical message form:
-    /// `"<kind> '<name>' shadows a builtin type name; the builtin takes precedence in type position"`
-    ///
-    /// One label accompanies the warning at the user declaration's span:
-    /// `"shadows a builtin type name"`.
-    ///
-    /// Builtin names covered: the datum types (`Direction`, `Axis`, `Plane`, `Frame`),
-    /// scalar primitives (`Bool`, `Int`, `Real`, `String`), the selector family
-    /// (`Selector`, `FaceSelector`, `EdgeSelector`, `BodySelector`), geometry/solid types
-    /// (`Geometry`, `Solid`, `DatumRef`), `Dimensionless`, and every named physical
-    /// dimension (`Length`, `Mass`, `Force`, `Energy`, `Area`, `Volume`, `Angle`, …).
-    ///
-    /// The PRD-prose mnemonic for this code is `W_RESERVED_TYPE_NAME`.
+    /// Warning: a user declaration takes a name the builtin type resolver owns.
     ReservedTypeName,
 
-    /// Origin: `crates/reify-compiler/src/expr.rs` (BinOp::Eq/Ne/Lt/Le/Gt/Ge compile site).
-    ///
-    /// Emitted as a `Severity::Error` when a relational operator (any of `==`, `!=`,
-    /// `<`, `<=`, `>`, `>=`) is applied to an operand whose type is not acceptable for
-    /// that operator family:
-    ///
-    /// - ORDER ops (`<`, `<=`, `>`, `>=`): operand must be `Type::Int` or
-    ///   `Type::Scalar { .. }` (`is_orderable_scalar`).
-    /// - EQUALITY ops (`==`, `!=`): operand must be `Type::Bool`, `Type::Int`,
-    ///   `Type::String`, `Type::Scalar { .. }`, or `Type::Enum(..)` (`is_equatable_kind`).
-    ///
-    /// Aggregate/structural kinds (`Tensor`, `Matrix`, `Vector`, `Point`, `List`, …)
-    /// are rejected for ALL six operators — they produce `Value::Undef` at runtime,
-    /// making any comparison silently indeterminate.
-    ///
-    /// When the offending operand is `Type::Tensor { .. }` or `Type::Matrix { .. }`,
-    /// the message includes a fixit suggestion ("reduce to a scalar first, e.g.
-    /// `eigenvalues(x)[0]` or `trace(x)`") and the candidates list is populated via
-    /// [`Diagnostic::with_candidates`] for machine-readable IDE quick-fix support.
-    ///
-    /// Gradualism: operands typed `Type::Error` (poison) or `Type::TypeParam(_)`
-    /// (unresolved auto/generic) pass through without emitting this code (anti-cascade).
-    ///
-    /// The result type is NOT poisoned — comparison ops return `Type::Bool` even on
-    /// operand-kind errors (mirrors the Implies guard; avoids cascade noise in
-    /// enclosing `constraint` expressions).
-    ///
-    /// Canonical message form (order op, left operand bad):
-    ///   `"comparison \`<\` left operand must be a scalar or Int, got \`Tensor<2,3,Length>\`"`
-    /// Canonical message form (equality op, left operand bad):
-    ///   `"comparison \`==\` left operand is not a comparable kind, got \`Tensor<2,3,Length>\`; reduce to a scalar first, e.g. \`eigenvalues(x)[0]\` or \`trace(x)\`"`
-    /// with a label `"not a comparable kind"` on the expression span.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_CmpOperandKind`
-    /// (severity convention: `E_*` → Error; see task 4490 type-hygiene α).
+    /// Error: a relational operator gets an operand type it cannot compare.
     CmpOperandKind,
-    /// Origin: `crates/reify-compiler/src/expr.rs` (BinOp::And/Or/Implies compile site).
-    ///
-    /// Emitted as a `Severity::Error` when a logical operator (`and`, `or`, `implies`)
-    /// is applied to an operand whose type is not `Type::Bool`.  All three logical
-    /// operators require `Bool` operands; non-Bool values produce `Value::Undef` at
-    /// runtime (Kleene three-valued logic: `Undef and false = false` / `Undef or true = true`,
-    /// but `5 and flag` is an authoring mistake that always Undefs when `5` stays non-Bool).
-    ///
-    /// Generalizes the previously-uncoded Implies Bool guard (task 3921) to `And` and
-    /// `Or` uniformly.  The Kleene RUNTIME eval (`eval_and`, `eval_or`, `eval_implies`
-    /// in `reify-expr`) is NOT changed — only the compile-time diagnostic is added.
-    ///
-    /// Gradualism: operands typed `Type::Error` (poison) or `Type::TypeParam(_)`
-    /// (unresolved auto/generic) pass through without emitting this code (anti-cascade).
-    ///
-    /// The result type is NOT poisoned — logical ops return `Type::Bool` even on
-    /// operand errors (mirrors the prior Implies behavior).
-    ///
-    /// Canonical message form (left operand bad):
-    ///   `"and left operand must be Bool, got \`Int\`"`
-    /// with a label `"expected Bool here"` on the offending operand span.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_LogicalRequiresBool`
-    /// (severity convention: `E_*` → Error; see task 4490 type-hygiene α).
+    /// Error: a logical operator gets a non-Bool operand.
     LogicalOperandNotBool,
-    /// Origin: `crates/reify-compiler/src/expr.rs` (`BinOp::Mul`/`BinOp::Div` compile
-    /// site). REUSED (not a new code) by the `BinOp::Add`/`BinOp::Sub` compile site
-    /// for the dimensioned-`Complex`-vs-bare-numeric guard (task
-    /// compiler-type-hygiene follow-up 5163) — see the dedicated Add/Sub paragraph
-    /// below.
-    ///
-    /// Emitted as a `Severity::Error` when `*` or `/` is applied to operand kinds
-    /// the runtime evaluator (`eval_mul`/`eval_div` in `reify-expr`) has no
-    /// intentional arm for — a **structural** `Value::Undef` (kind-level, true for
-    /// every value of that kind pairing), NOT a data-dependent one (e.g.
-    /// divide-by-zero is excluded from this code). The pinned supported/unsupported
-    /// partition this diagnostic enforces lives in
-    /// `crates/reify-expr/tests/mul_div_runtime_truth_table.rs` (task
-    /// compiler-type-hygiene β1/β2, `INV-COMP-3`).
-    ///
-    /// Rejected operand-kind combinations include: an aggregate paired with another
-    /// aggregate of the same or a mismatched kind (`Vector × Vector`, `Tensor ×
-    /// Tensor`, `Point × Point`); the degenerate `Tensor × Vector` scale shape
-    /// (nested tensor-of-vectors — PRD decision 5, not a deliberate design);
-    /// `Vector × Transform` (order-sensitive: `Transform × Vector` IS supported,
-    /// the reversed order is not); any `Matrix` operand, in either position (no
-    /// intentional eval arm exists for `Value::Matrix` — PRD §10 open question 2);
-    /// `List`/`String`/`Bool` operands; and, because `Div` is non-commutative,
-    /// `Scalar / Vector` / `Real / Vector` (no reverse-scale arm exists for
-    /// division, unlike `Mul`'s commutative aggregate-scale arms).
-    ///
-    /// **Add/Sub reuse** (task compiler-type-hygiene follow-up 5163): also
-    /// emitted for `+`/`-` pairing a DIMENSIONED `Complex` with a bare
-    /// dimensionless numeric, in either operand order. Implemented by
-    /// `type_compat::add_sub_dimensioned_complex_reject` — see that
-    /// predicate's doc for the full rationale. `Complex<Q1> ± Complex<Q2>`
-    /// dimension mismatches are a separate, still-unguarded gap outside this
-    /// task's scope.
-    ///
-    /// Canonical message form (naming the operator and BOTH operand types):
-    ///   `"operator \`*\` is undefined for operand kinds \`Vector3<Length>\` and \
-    ///    \`Vector3<Length>\`"`
-    /// with a label `"unsupported operand kinds"` on the expression span.
-    ///
-    /// Gradualism: operands typed `Type::Error` (poison) or `Type::TypeParam(_)`
-    /// (unresolved auto/generic) pass through without emitting this code
-    /// (anti-cascade; PRD decision 3) — mirrors the `Cmp`/logical guards' skip.
-    ///
-    /// The result type IS poisoned to `Type::Error` (via `make_poison_type`,
-    /// mirroring the `Pow`/`Mod` guards) — unlike [`CmpOperandKind`] and
-    /// [`LogicalOperandNotBool`], which keep their unconditional result type
-    /// (`Bool`). `Mul`/`Div` produce a value type, so poisoning the mistyped
-    /// expression stops follow-on cascades on that value.
-    ///
-    /// Distinct from [`CmpOperandKind`] (comparison-operator operand rejection;
-    /// result stays `Bool`) and from [`ModuloRequiresInt`] (the `%`-specific
-    /// Int-only guard).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_ArithOperandKind`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/compiler-type-hygiene.md` §7.2/§8, task compiler-type-hygiene β2).
+    /// Error: an arithmetic operator gets an operand type it cannot combine.
     ArithOperandKind,
-    /// Origin: `crates/reify-compiler/src/expr.rs` (the `COLLECTION_AGGREGATION_MEMBERS`
-    /// wrong-receiver arms: `.sum` on a non-`List` receiver, or `.keys`/`.values` on a
-    /// non-`Map` receiver; ds-sentinel L4, task #4649).
-    ///
-    /// Canonical message form:
-    /// - `.sum`: `"'.sum' requires a List receiver, but got <type>"` with label `"wrong receiver type for aggregation"`.
-    /// - `.keys`/`.values`: `"'.keys' requires a Map receiver, but got <type>"` (same label).
-    ///
-    /// Emitted as a `Severity::Error` when `.sum`, `.keys`, or `.values` is applied to a
-    /// receiver that is not a `List` (for `.sum`) or a `Map` (for `.keys`/`.values`).  The
-    /// access lowers into a `MethodCall` node whose `result_type` is `Type::Error` (poison,
-    /// anti-cascade), so no further diagnostics fan out from the rejected aggregation.  The
-    /// node shape (`CompiledExpr::method_call`) is unchanged from the non-error arms so eval
-    /// behaviour is unaffected — the module simply carries an error and `reify check` reports it.
-    ///
-    /// Distinct from a missing struct member (the `:3445` / `:3385` sibling) and from a
-    /// datum-projection error ([`DatumProjectionUnavailable`]).  The incoming-poison
-    /// short-circuit at the top of the aggregation branch (`if compiled_obj.result_type.is_error()`
-    /// `{ return propagate_poison(); }`) guarantees this code fires at most once per
-    /// wrong-receiver site and never double-fires on an already-poisoned receiver.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_AGGREGATION_RECEIVER_NOT_COLLECTION`
-    /// (severity convention: `E_*` → Error; see `docs/prds/dimensionless-scalar-sentinel-stampout.md`
-    /// §3 Tier-4 / §5 D6).
+    /// Error: an aggregation member is called on a receiver of the wrong kind.
     AggregationReceiverNotCollection,
-    /// Origin: `crates/reify-compiler/src/expr.rs` (two sibling "has no member" sites:
-    /// the SIR-α entity-scope StructureRef member-access branch at `:3432`, and the
-    /// purpose-subject member-access guard at `:3374`; ds-sentinel L4, task #4649).
-    ///
-    /// Canonical message form:
-    ///   `"structure '<name>' has no member '<member>'"` with label `"unknown member"`.
-    ///
-    /// Emitted as a `Severity::Error` when a member access is attempted on a concrete
-    /// `StructureRef`-typed value and the named member does not appear in the structure
-    /// definition's `value_cells`, `ports`, or `sub_components`.  The access lowers to a
-    /// poison literal (anti-cascade, `Type::Error`).  `TraitObject` receivers and structs
-    /// not present in `template_registry` keep the existing permissive
-    /// `dimensionless_scalar()` fallback — a static type is not knowable for those.
-    ///
-    /// Distinct from [`AggregationReceiverNotCollection`] (wrong receiver type for
-    /// aggregation methods) and from [`DatumProjectionUnavailable`] (geometric datum
-    /// projection failure).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_STRUCTURE_MEMBER_NOT_FOUND`
-    /// (severity convention: `E_*` → Error; see `docs/prds/dimensionless-scalar-sentinel-stampout.md`
-    /// §3 Tier-4 / §5 D6).
+    /// Error: a structure has no member of the accessed name.
     StructureMemberNotFound,
 
-    /// Origin: `crates/reify-eval/src/cache.rs::CacheStore::write_intermediate`
-    /// (task 3584 θ — GR-038 B6 PROGRESSIVE invariant cache-write guard).
-    ///
-    /// Emitted as a `Severity::Warning` when a node whose effective [`NodeTraits`]
-    /// (resolved via `NodeTraitsMap::resolve`) lacks the `PROGRESSIVE` flag writes
-    /// `Freshness::Intermediate` via the guarded deliberate-emission entry
-    /// `CacheStore::write_intermediate`. This is a **soft invariant** (PRD §12 Q-5):
-    /// the write always proceeds (to avoid dropping partial results), debug builds
-    /// `debug_assert!`-panic instead of emitting, and only release builds emit this
-    /// code and return `Some(Diagnostic)`.
-    ///
-    /// Canonical message form:
-    /// `"node '<node>' wrote Freshness::Intermediate without the PROGRESSIVE trait"`
-    ///
-    /// `PROGRESSIVE` is the positive permit: tagging a node with `NodeTraits::PROGRESSIVE`
-    /// (via `CacheStore::node_traits_mut().set_instance(node, NodeTraits::PROGRESSIVE)`)
-    /// suppresses this diagnostic and allows deliberate progressive emission. The guard
-    /// does NOT apply to the unguarded derivation/propagation path (`set_freshness`),
-    /// which legitimately writes `Intermediate` to downstream Value cells.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_PROGRESSIVE_INVARIANT_VIOLATED`
-    /// (severity convention: `W_*` → Warning; see
-    /// `docs/prds/v0_3/node-traits-unification.md` §5 B6 / §9 T7 / §12 Q-5).
+    /// Warning: a node lacking the progressive trait writes an intermediate result.
     ProgressiveInvariantViolated,
 
-    /// Origin: `crates/reify-core/src/diagnostics.rs::hex_wedge_mesh_diagnostic`
-    /// (task #2992, PRD `docs/prds/v0_3/hex-wedge-meshing.md` task #11).
-    ///
-    /// Emitted as `Severity::Info` (never upgraded) when a swept body is
-    /// successfully promoted to hex/wedge elements.
-    ///
-    /// Canonical message form:
-    /// `"Body <body_label> meshed as <hex_count> hex / <wedge_count> wedge"`.
-    ///
-    /// The PRD-prose mnemonic for this code is `hex_wedge_promoted`.
-    /// This is a success notice — `require_hex_wedge=true` does NOT upgrade it.
+    /// Info: a swept body is meshed as hex/wedge elements.
     HexWedgePromoted,
 
-    /// Origin: `crates/reify-core/src/diagnostics.rs::hex_wedge_mesh_diagnostic`
-    /// (task #2992, PRD `docs/prds/v0_3/hex-wedge-meshing.md` task #11).
-    ///
-    /// Emitted when a swept body has post-sweep modifications (finishing
-    /// operations) that pure-sweep Phase A cannot promote, causing a fall-back
-    /// to tetrahedral meshing.  Phase B (PRD task #14, axial-finishing
-    /// operations) will eventually handle this case.
-    ///
-    /// Severity: `Info` by default; upgraded to `Error` when
-    /// `require_hex_wedge=true` (the diagnostic code is preserved across
-    /// the upgrade so downstream tooling can match the cause independently
-    /// of severity).
-    ///
-    /// The PRD-prose mnemonic for this code is `hex_wedge_phase_a_finishing_ops`.
+    /// Info (Error under require_hex_wedge): finishing ops force a tet fall-back.
     HexWedgePhaseAFinishingOps,
 
-    /// Origin: `crates/reify-core/src/diagnostics.rs::hex_wedge_mesh_diagnostic`
-    /// (task #2992, PRD `docs/prds/v0_3/hex-wedge-meshing.md` task #11).
-    ///
-    /// Emitted when the swept-body geometry classifier rejects the body as
-    /// a valid sweep (e.g. non-planar profile, non-translational axis),
-    /// causing a fall-back to tetrahedral meshing.
-    ///
-    /// Severity: `Info` by default; upgraded to `Error` when
-    /// `require_hex_wedge=true` (the diagnostic code is preserved across
-    /// the upgrade).
-    ///
-    /// The PRD-prose mnemonic for this code is `hex_wedge_invalid_sweep_geometry`.
+    /// Info (Error under require_hex_wedge): an invalid sweep forces a tet fall-back.
     HexWedgeInvalidSweepGeometry,
 
-    /// Origin: `crates/reify-core/src/diagnostics.rs::hex_wedge_mesh_diagnostic`
-    /// (task #2992, PRD `docs/prds/v0_3/hex-wedge-meshing.md` task #11).
-    ///
-    /// Emitted when the 2-D profile mesher fails for a swept body, causing
-    /// a fall-back to tetrahedral meshing.
-    ///
-    /// Severity: `Info` by default; upgraded to `Error` when
-    /// `require_hex_wedge=true` (the diagnostic code is preserved across
-    /// the upgrade).
-    ///
-    /// The PRD-prose mnemonic for this code is `hex_wedge_2d_mesh_failure`.
+    /// Info (Error under require_hex_wedge): a 2-D profile mesh failure forces tets.
     HexWedge2dMeshFailure,
 
-    /// Origin: `crates/reify-core/src/diagnostics.rs::hex_wedge_mesh_diagnostic`
-    /// (task #2992, PRD `docs/prds/v0_3/hex-wedge-meshing.md` task #11).
-    ///
-    /// Emitted when the `force_tet` debug flag suppresses hex/wedge promotion,
-    /// forcing tetrahedral meshing regardless of sweep eligibility.
-    ///
-    /// Severity: always `Info` and upgrade-exempt (the `force_tet` and
-    /// `require_hex_wedge` flags are mutually exclusive by stdlib constraint,
-    /// so `require_hex_wedge=true` can never co-occur with this diagnostic at
-    /// a real call site).  The PRD "debug" tier is realized as `Severity::Info`
-    /// because `reify_core::Severity` has no `Debug` variant; adding one would
-    /// require cross-cutting changes well outside this task's scope.
-    ///
-    /// The PRD-prose mnemonic for this code is `hex_wedge_force_tet`.
+    /// Info: the force_tet flag suppresses hex/wedge promotion.
     HexWedgeForceTet,
-    /// Origin: `crates/reify-compiler/src/expr.rs` (FunctionCall arm,
-    /// argument-position push-down — task #4703 δ).
-    ///
-    /// Canonical message form:
-    /// `"cannot determine element type of empty <kind> literal for type parameter <P>"`
-    ///
-    /// Emitted as `Severity::Error` when a call to a user-defined generic function
-    /// passes an **empty** collection literal (list, set, or map) in an argument
-    /// position whose corresponding parameter element/key/value type is a
-    /// *function type-parameter* (`Type::TypeParam(P)`) that is **not bound by
-    /// any other argument** of the same call.
-    ///
-    /// The push-down logic first builds a type-parameter substitution by unifying
-    /// the candidate's parameter types against the call's non-empty arguments
-    /// (`type_compat::unify`), then applies `type_resolution::substitute_type_params`
-    /// to the empty literal's expected element type.  When the substituted element
-    /// type still satisfies `type_carries_type_param` (an unbound `P` remains),
-    /// the call is poisoned with this error and `make_poison_literal` — preventing
-    /// the empty literal from silently defaulting to `List<Real>` and then binding
-    /// `T ← Real` unsoundly via `resolve_function_overload`.
-    ///
-    /// Companion to `FnTypeArgUnresolved` (result-type undetermined) and
-    /// `FnTypeArgConflict` (conflicting arg bindings) in the anti-cascade family.
-    ///
-    /// The PRD-prose mnemonic is `E_TYPE_UNDETERMINED`
-    /// (severity convention: `E_*` → `Severity::Error`).
+    /// Error: an empty literal leaves a generic call's type parameter undetermined.
     TypeUndetermined,
 
-    // ── Priv-member visibility diagnostics (task #3978 δ — module-and-visibility-hardening Slice C) ─
+    // ── Priv-member visibility diagnostics ──
 
-    /// Origin: `crates/reify-compiler/src/expr.rs` — external StructureRef
-    /// member-access branch (task #3978 δ,
-    /// `docs/prds/v0_6/module-and-visibility-hardening.md` §2 Slice C / §8).
-    ///
-    /// Emitted as a `Severity::Error` when a dot-access expression
-    /// `obj.<member>` resolves to a `priv` member of the named structure —
-    /// i.e. a value cell with `kind == ValueCellKind::Param &&
-    /// visibility == Visibility::Private`, a sub-component with
-    /// `visibility == Visibility::Private`, or a port with `is_priv == true`.
-    /// The guard fires on the external member-access paths — the StructureRef /
-    /// TraitObject dot-access branch, the function-body member-access path (via
-    /// the structure's authoritative template), and the purpose-subject branch; `self.<member>`
-    /// and bare-name references inside the defining structure body are resolved
-    /// by an earlier branch and are exempt.
-    ///
-    /// Canonical message form:
-    /// `"E_PRIV_MEMBER_ACCESS: member '<name>' of structure '<S>' is private"`
-    /// with a label `"private member accessed here"` at the access-expression span.
-    ///
-    /// Returns a non-cascading poison literal (`Value::Undef, Type::Error`)
-    /// so downstream expressions do not emit spurious follow-on errors.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_PRIV_MEMBER_ACCESS`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/module-and-visibility-hardening.md` §8 δ).
+    /// Error: a dot access from outside reaches a priv member of a structure.
     PrivMemberAccess,
 
-    /// Origin: `crates/reify-compiler/src/compile_builder/priv_redundant_lint.rs`
-    /// (task #3978 δ,
-    /// `docs/prds/v0_6/module-and-visibility-hardening.md` §2 Slice C / §8).
-    ///
-    /// Emitted as a `Severity::Error` when a `let` or `constraint` member
-    /// carries the `priv` keyword (`is_priv == true`). The `priv` modifier is
-    /// ONLY meaningful on `param`, `sub`, and `port` members (it hides a member
-    /// from external access); `let` and `constraint` are already inaccessible
-    /// from outside a structure body, so `priv let` / `priv constraint` is
-    /// always redundant and is rejected as a user error.
-    ///
-    /// The check is purely syntactic (no type resolution required) and is
-    /// implemented as a dedicated recursive lint pass wired alongside
-    /// `dot_chain_lint`, `shadow_lint`, and `reserved_name_lint`.
-    ///
-    /// Canonical message form:
-    /// `"E_PRIV_REDUNDANT: 'priv' is not valid on let/constraint members"`
-    /// with a label `"'priv' not allowed here"` at the decl span.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_PRIV_REDUNDANT`
-    /// (severity convention: `E_*` → Error; see
-    /// `docs/prds/v0_6/module-and-visibility-hardening.md` §8 δ).
+    /// Error: a let or constraint member carries the priv keyword.
     PrivRedundant,
 
-    /// Origin: `crates/reify-compiler/src/entity.rs` — `MemberDecl::Sub` arm.
-    ///
-    /// Severity: Warning — the objective is dropped and compilation proceeds.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_SUBBODY_OBJECTIVE_IGNORED`
-    /// (severity convention: `W_*` → Warning).
-    ///
-    /// Emitted when a sub's specialization body (`sub x : T { … }`) contains a
-    /// `minimize` or `maximize` member declaration.  Per-occurrence objectives in a
-    /// specialization body are currently ignored: the `MemberDecl::Sub` arm reads
-    /// only `sub.spec_param_overrides` (param assignments) and never inspects
-    /// `sub.body`'s minimize/maximize entries.
-    ///
-    /// Per-occurrence objectives are the responsibility of whole-model objective
-    /// coupling (M-WHOLE, #4785, `docs/prds/v0_6/whole-model-objective-coupling.md`).
-    /// This warning names M-WHOLE so the author knows where resolution is tracked.
-    ///
-    /// References: PRD `docs/prds/v0_6/objective-scope-inheritance.md` §3.4/§6.4,
-    /// BT9 (capability-manifest binding).
+    /// Warning: an objective in a sub's specialization body is dropped.
     SubbodyObjectiveIgnored,
-    /// Origin: `crates/reify-eval/src/appearance.rs::resolve_color` (task β #4761).
-    ///
-    /// Emitted as a `Severity::Warning` when `resolve_color` encounters a
-    /// non-empty `named` field that is neither a valid `#RRGGBB`/`#RGB` hex
-    /// color string nor a key in the seeded RAL Classic table.  The return
-    /// value falls back to clamped-and-rounded `(r, g, b)` so no silent-black
-    /// is produced.
-    ///
-    /// Canonical message form:
-    /// `"resolve_color: unknown color name '<named>'; falling back to (r,g,b)"`.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_UNKNOWN_COLOR_NAME`
-    /// (see `docs/prds/v0_6/appearance-substrate.md` §7.3).
+    /// Warning: a named color is neither a hex string nor a RAL Classic key.
     UnknownColorName,
-    /// Origin: `crates/reify-eval/src/compute_targets/fdm_slice.rs` — the
-    /// `fdm::slice` ComputeNode trampoline (task η #3789) — and
-    /// `crates/reify-eval/src/compute_targets/as_printed_ladder.rs` — the
-    /// `fdm::as_printed_material` fidelity ladder.
-    ///
-    /// Emitted as a `Severity::Info` diagnostic when no PrusaSlicer binary is
-    /// found on `$PATH`: the `fdm_slice` node degrades honestly to an empty
-    /// `Toolpath` value rather than failing, and the ladder asked for R0
-    /// (`target_fidelity = 1`) tops out at the R-fast rung. Per
-    /// `docs/prds/v0_5/fdm-as-printed-fea.md` open Q4 the absence of an optional
-    /// external slicer is *informational, not fatal*, keeping the graph live
-    /// and the "FDMSlice on a body emits a Toolpath" signal honest under
-    /// absence. A slicer that is found but fails is `W_FDM_SLICE_FAILED`
-    /// instead.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FDM_SLICER_UNAVAILABLE`.
-    /// Despite the conventional `W_` prefix the severity is deliberately `Info`,
-    /// not `Warning` (open Q4): an absent optional external tool is not a defect
-    /// in the user's model.
+    /// Info: no PrusaSlicer binary is available for FDM slicing.
     FdmSlicerUnavailable,
-    /// Origin: `crates/reify-eval/src/compute_targets/as_printed_ladder.rs` —
-    /// the `fdm::as_printed_material` fidelity ladder.
-    ///
-    /// Emitted as a `Severity::Warning` when R0 was selected
-    /// (`target_fidelity = 1`) and a PrusaSlicer binary was found, but the
-    /// slice failed or yielded a toolpath with no usable domain (no bead, or
-    /// bead widths of non-finite total). The ladder still returns a usable
-    /// field at the R-fast rung, so the FEA downstream keeps running; unlike
-    /// an absent slicer, a failing one is an anomaly worth a warning.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FDM_SLICE_FAILED`.
+    /// Warning: the FDM slice fails or yields no usable toolpath.
     FdmSliceFailed,
-    /// Origin: `crates/reify-eval/src/engine_eval.rs::optimality_unproven_finding`,
-    /// called from both the main eval objective-solve path (inside
-    /// `for template in &module.templates`) and its merged-cluster generalisation for
-    /// spanning objectives.
-    ///
-    /// Emitted as a `Severity::Warning` when an objective solve returns
-    /// `OptimalityStatus::BestFound` with a reason for which
-    /// `BestFoundReason::stopped_at_budget()` holds — the one classification of which
-    /// reasons fire. The solve still returns a best-found value (B5: byte-identical to
-    /// `ConstraintSolver::solve()`), but optimality is unproven.
-    ///
-    /// The gate branches on the reason variant, not on the message text (task #4871,
-    /// S2 — structurally immune to rewording); a converged `BestFound` solve must NOT
-    /// trigger this warning (B6 — no false-positive).
-    ///
-    /// Canonical message prefix: `"W_SOLVER_OPTIMALITY_UNPROVEN: ..."`.
-    /// The PRD-prose mnemonic is `W_SOLVER_OPTIMALITY_UNPROVEN` (task #4804).
+    /// Warning: an objective solve returns a result not proven optimal.
     SolverOptimalityUnproven,
-    /// Origin: `crates/reify-eval/src/engine_eval.rs::detect_underdetermined`
-    /// (task κ #4019 — PRD `docs/prds/v0_6/constraint-solver-completion.md` §3.6/§10.2,
-    /// boundary sketch B10).
-    ///
-    /// Canonical message form:
-    /// `"W_UNDERDETERMINED: auto parameter '<cell>' in scope '<scope>' is not touched by \
-    ///   any constraint (touching constraints: none); its value is underdetermined (free)"`
-    ///
-    /// Emitted as a `Severity::Warning` (PRD-prose mnemonic `W_UNDERDETERMINED`) when
-    /// an `auto` value cell in a [`TopologyTemplate`] is absent from the global read-set
-    /// built from every template's constraint expressions AND objective terms.  Such a cell
-    /// has no constraint or objective pinning it, so its value is underdetermined (free).
-    ///
-    /// **Detection-only**: the pass does NOT attempt resolution (assigning a default or
-    /// propagating a value for the free cell) — that is explicitly out of scope per PRD §10.
-    /// A future task may add resolution on top of this detection signal.
-    ///
-    /// **Scope**: delivers the "auto params absent from any constraint" clause of PRD §3.6.
-    /// The complementary `Solved{unique:false}` clause is already served by the pre-existing
-    /// free-auto warning (`engine_eval.rs:~2832`) and is NOT duplicated here to avoid
-    /// double-emit.
+    /// Warning: an auto parameter is touched by no constraint.
     Underdetermined,
     /// Origin: `crates/reify-eval/src/engine_eval.rs` —
     ///          `detect_robustness_floor_applied` post-pass in `pub fn eval`, wired
