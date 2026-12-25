@@ -343,3 +343,63 @@ fn perforated_plate_volume_and_topology_occt() {
         "the perforated plate must be a single connected body"
     );
 }
+
+/// The `difference` peephole (task 5317) reaches the kernel: building the
+/// fixture on `MockGeometryKernel` records exactly ONE
+/// `GeometryOp::BatchDifference` whose operands are the box, then grid A's and
+/// grid B's `LinearPattern2D` results, in argument order, and no binary
+/// Union/Difference op at all.
+#[test]
+fn perforated_plate_lowers_to_one_batch_difference_on_the_kernel() {
+    let source = load_fixture();
+    let compiled = bootstrap_compile_source_named(&source, "perforated_plate");
+    let compile_errs = error_msgs(&compiled.diagnostics);
+    assert!(
+        compile_errs.is_empty(),
+        "perforated_plate.ri should compile cleanly, got: {compile_errs:?}"
+    );
+
+    let kernel = reify_test_support::MockGeometryKernel::new();
+    let ops_ref = kernel.operations_ref();
+    let mut engine = reify_eval::Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(reify_test_support::MockConstraintChecker::new()),
+        Some(Box::new(kernel)),
+    );
+    let result = engine.build(&compiled, ExportFormat::Step);
+    let build_errs = error_msgs(&result.diagnostics);
+    assert!(build_errs.is_empty(), "the mock build must be clean, got: {build_errs:?}");
+
+    let ops = ops_ref.lock().unwrap();
+    let handle_of = |pred: &dyn Fn(&GeometryOp) -> bool| -> Vec<GeometryHandleId> {
+        ops.iter()
+            .filter(|rec| pred(&rec.op))
+            .map(|rec| rec.result_handle)
+            .collect()
+    };
+    let boxes = handle_of(&|op| matches!(op, GeometryOp::Box { .. }));
+    let grids = handle_of(&|op| matches!(op, GeometryOp::LinearPattern2D { .. }));
+    assert_eq!(boxes.len(), 1, "one plate box; ops {ops:#?}");
+    assert_eq!(grids.len(), 2, "two hole grids; ops {ops:#?}");
+
+    let batches: Vec<&Vec<GeometryHandleId>> = ops
+        .iter()
+        .filter_map(|rec| match &rec.op {
+            GeometryOp::BatchDifference { operands } => Some(operands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(batches.len(), 1, "exactly one BatchDifference; ops {ops:#?}");
+    assert_eq!(
+        *batches[0],
+        vec![boxes[0], grids[0], grids[1]],
+        "operands are [box, grid A, grid B]"
+    );
+    assert!(
+        !ops.iter().any(|rec| matches!(
+            rec.op,
+            GeometryOp::Union { .. } | GeometryOp::Difference { .. }
+        )),
+        "no binary Union/Difference reaches the kernel; ops {ops:#?}"
+    );
+}

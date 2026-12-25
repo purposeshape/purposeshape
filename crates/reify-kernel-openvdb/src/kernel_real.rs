@@ -652,18 +652,65 @@ impl OpenVdbKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<GeometryHandle, GeometryError> {
-        let result = csg(
+        let result = Self::csg_grids(
+            csg,
             self.voxel_grid(op_name, left)?,
             self.voxel_grid(op_name, right)?,
-        )
-        .map_err(|e| {
-            GeometryError::OperationFailed(format!(
-                "{op_name} of voxel grids {left:?} and {right:?}: {e}"
-            ))
-        })?;
+            || format!("{op_name} of voxel grids {left:?} and {right:?}"),
+        )?;
+        Ok(self.register_grid(result))
+    }
+
+    /// `operands[0]` minus every later operand (`GeometryOp::BatchDifference`):
+    /// the level-set difference folded from the base grid over each tool, on
+    /// the base's lattice. Only the final grid is registered; each
+    /// intermediate is freed as the fold moves past it.
+    fn voxel_batch_difference(
+        &mut self,
+        op_name: &'static str,
+        operands: &[GeometryHandleId],
+    ) -> Result<GeometryHandle, GeometryError> {
+        let (base, tools) = reify_ir::geometry::split_batch_difference_operands(operands)?;
+        let difference: LevelSetCsgFfi = openvdb_ffi::csg_difference_ffi;
+        let context = |tool: GeometryHandleId| {
+            move || format!("{op_name} of voxel grid {base:?} minus tool {tool:?}")
+        };
+        let mut acc = Self::csg_grids(
+            difference,
+            self.voxel_grid(op_name, base)?,
+            self.voxel_grid(op_name, tools[0])?,
+            context(tools[0]),
+        )?;
+        for &tool in &tools[1..] {
+            acc = Self::csg_grids(
+                difference,
+                &acc,
+                self.voxel_grid(op_name, tool)?,
+                context(tool),
+            )?;
+        }
+        Ok(self.register_grid(acc))
+    }
+
+    /// Run the level-set Boolean `csg` on two grids and return its fresh,
+    /// unregistered result; `operands` names them in the error.
+    fn csg_grids(
+        csg: LevelSetCsgFfi,
+        a: &openvdb_ffi::OpenVdbGridHandle,
+        b: &openvdb_ffi::OpenVdbGridHandle,
+        operands: impl FnOnce() -> String,
+    ) -> Result<cxx::UniquePtr<openvdb_ffi::OpenVdbGridHandle>, GeometryError> {
+        csg(a, b).map_err(|e| GeometryError::OperationFailed(format!("{}: {e}", operands())))
+    }
+
+    /// Register `grid` under a fresh id.
+    fn register_grid(
+        &mut self,
+        grid: cxx::UniquePtr<openvdb_ffi::OpenVdbGridHandle>,
+    ) -> GeometryHandle {
         let id = self.alloc_id();
-        self.handles.insert(id, result);
-        Ok(GeometryHandle { id, repr: None })
+        self.handles.insert(id, grid);
+        GeometryHandle { id, repr: None }
     }
 
     /// Whether `id` names anything this kernel minted: a voxel grid or a
@@ -713,6 +760,9 @@ impl GeometryKernel for OpenVdbKernel {
                 *left,
                 *right,
             ),
+            GeometryOp::BatchDifference { operands } => {
+                self.voxel_batch_difference(op.kind_name(), operands)
+            }
             GeometryOp::Intersection { left, right } => self.voxel_boolean(
                 op.kind_name(),
                 openvdb_ffi::csg_intersection_ffi,

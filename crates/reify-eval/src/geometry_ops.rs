@@ -530,6 +530,17 @@ pub(crate) fn compile_geometry_op_in(
                 }),
             }
         }
+        // The `difference` peephole's product: base first, then every tool,
+        // each resolved fail-fast like a Boolean operand. The checked
+        // constructor holds the runtime op's operand invariant.
+        CompiledGeometryOp::BatchDifference { base, tools } => {
+            let base_id = resolve_geom_ref(base, step_handles)?;
+            let tool_ids = tools
+                .iter()
+                .map(|t| resolve_geom_ref(t, step_handles))
+                .collect::<Result<Vec<_>, _>>()?;
+            reify_ir::GeometryOp::batch_difference(base_id, tool_ids).map_err(|e| e.to_string())
+        }
         CompiledGeometryOp::Modify { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
             lookup_modify(*kind)

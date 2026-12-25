@@ -1766,8 +1766,9 @@ fn op_args(op: &reify_compiler::CompiledGeometryOp) -> &[(String, reify_ir::Comp
         | Op::Profile { args, .. }
         | Op::Surface { args, .. }
         | Op::Isosurface { args, .. } => args,
-        // Two geometry operands and no numeric slot at all.
-        Op::Boolean { .. } => &[],
+        // Geometry operands only (two, or a base and its tools) and no numeric
+        // slot at all.
+        Op::Boolean { .. } | Op::BatchDifference { .. } => &[],
     }
 }
 

@@ -1527,6 +1527,15 @@ fn populate_attribute_history(
                 GeometryOp::Union { left, right }
                 | GeometryOp::Difference { left, right }
                 | GeometryOp::Intersection { left, right } => (*left, *right),
+                // Batch difference: its records name operands[i] with
+                // parent_index i, and only the base's (0) survive a
+                // multi-tool batch, so it populates as base minus first tool.
+                GeometryOp::BatchDifference { operands } => {
+                    let (base, tools) =
+                        reify_ir::geometry::split_batch_difference_operands(operands)
+                            .map_err(|e| reify_ir::QueryError::QueryFailed(e.to_string()))?;
+                    (base, tools[0])
+                }
                 _ => {
                     return Err(reify_ir::QueryError::QueryFailed(format!(
                         "AttributeHistory::Boolean returned for non-boolean GeometryOp: {:?}",
@@ -2077,7 +2086,8 @@ fn populate_boolean_op(
 ///   and two parents (boolean ops).  Only the first `len` slots contain
 ///   meaningful handles; the rest are zero-initialized and never read.
 /// - `Borrowed(&'a [H])` — borrows the profiles vec from `GeometryOp::Loft`
-///   / `GeometryOp::LoftGuided` without cloning.
+///   / `GeometryOp::LoftGuided`, or the operands vec from
+///   `GeometryOp::BatchDifference`, without cloning.
 ///
 /// Supersedes the earlier four-variant `Zero`/`One`/`Two`/`Many` shape,
 /// which was correct but more ceremonious than warranted for a type that
@@ -2086,7 +2096,7 @@ fn populate_boolean_op(
 enum ParentHandles<'a> {
     /// Inline buffer; only the first `len` elements are meaningful.
     Inline([GeometryHandleId; 2], usize),
-    /// Borrowed slice for multi-profile loft ops.
+    /// Borrowed slice for multi-profile loft ops and batch difference.
     Borrowed(&'a [GeometryHandleId]),
 }
 
@@ -2217,6 +2227,12 @@ fn parent_handles_for_op(op: &GeometryOp) -> ParentHandles<'_> {
             _ => unreachable!("descriptor role VariadicProfiles but op lacks profiles field"),
         },
 
+        // Batch difference — the base and every tool are parents.
+        ParentRole::VariadicOperands => match op {
+            GeometryOp::BatchDifference { operands } => ParentHandles::Borrowed(operands),
+            _ => unreachable!("descriptor role VariadicOperands but op lacks operands field"),
+        },
+
         // Topology selectors — these are NOT realization ops and must never
         // flow through execute_realization_ops. Split is dispatched via
         // GeometryKernel::execute_split (eval-time topology selector path).
@@ -2333,6 +2349,16 @@ fn substitute_op_parents(
                 }
             }
             _ => unreachable!("descriptor role VariadicProfiles but op lacks profiles field"),
+        },
+
+        // Batch difference — the base and every tool are parents.
+        ParentRole::VariadicOperands => match op {
+            GeometryOp::BatchDifference { operands } => {
+                for o in operands.iter_mut() {
+                    sub(o);
+                }
+            }
+            _ => unreachable!("descriptor role VariadicOperands but op lacks operands field"),
         },
 
         // Topology selectors — never inserted into the realization graph.
@@ -2574,6 +2600,9 @@ fn compiled_geometry_op_to_operation(op: &CompiledGeometryOp) -> Operation {
             BooleanOp::Difference => Operation::BooleanDifference,
             BooleanOp::Intersection => Operation::BooleanIntersection,
         },
+        // Shares the binary difference's classifier, as its runtime
+        // `GeometryOp::BatchDifference` descriptor row does.
+        CompiledGeometryOp::BatchDifference { .. } => Operation::BooleanDifference,
         CompiledGeometryOp::Modify { kind, .. } => match kind {
             ModifyKind::Fillet => Operation::ModifyFillet,
             ModifyKind::Chamfer => Operation::ModifyChamfer,
@@ -2680,6 +2709,13 @@ pub(crate) fn sub_refs_in_op(op: &CompiledGeometryOp) -> Vec<&str> {
         CompiledGeometryOp::Isosurface { grid, .. } => {
             if let GeomRef::Sub(n) = grid {
                 refs.push(n.as_str());
+            }
+        }
+        CompiledGeometryOp::BatchDifference { base, tools } => {
+            for r in std::iter::once(base).chain(tools) {
+                if let GeomRef::Sub(n) = r {
+                    refs.push(n.as_str());
+                }
             }
         }
         CompiledGeometryOp::Primitive { .. }
@@ -13424,8 +13460,8 @@ fn expr_contains_selector_ctor(expr: &reify_ir::CompiledExpr) -> bool {
     found
 }
 
-/// The `args` slice of a compiled geometry op, or empty for the one arm that
-/// has none.
+/// The `args` slice of a compiled geometry op, or empty for the two arms that
+/// have none.
 ///
 /// Exhaustive by construction (no `_ =>` catch-all) so a newly-added
 /// `CompiledGeometryOp` arm is a compile error rather than a silently
@@ -13444,8 +13480,8 @@ fn geometry_op_arg_exprs(
         | Op::Surface { args, .. }
         | Op::Sweep { args, .. }
         | Op::Isosurface { args, .. } => args,
-        // The sole arm carrying no `CompiledExpr`: pure `GeomRef` operands.
-        Op::Boolean { .. } => &[],
+        // The arms carrying no `CompiledExpr`: pure `GeomRef` operands.
+        Op::Boolean { .. } | Op::BatchDifference { .. } => &[],
     }
 }
 
@@ -14424,7 +14460,8 @@ pub(crate) fn compute_realization_upstream_values_hash_from_ops(
             reify_compiler::CompiledGeometryOp::Profile { args, .. } => args,
             reify_compiler::CompiledGeometryOp::Surface { args, .. } => args,
             reify_compiler::CompiledGeometryOp::Isosurface { args, .. } => args,
-            reify_compiler::CompiledGeometryOp::Boolean { .. } => &[],
+            reify_compiler::CompiledGeometryOp::Boolean { .. }
+            | reify_compiler::CompiledGeometryOp::BatchDifference { .. } => &[],
         };
         for (arg_name, expr) in args {
             // CrossSubGeometryRef (`self.<sub>.<member>`) is a geometry-ref arg
