@@ -36,7 +36,7 @@ A unit's name must not equal another crate's test target: two same-named integra
 3. Else a test whose stem begins `cli_eval_` goes to `harness_cli_eval`.
 4. Else it goes to `harness_cli`.
 
-Rule 1 wins over rule 3: `cli_eval_mechanism_errors`, `cli_eval_report_json` and `cli_eval_stock_extents` use no `tests/common/` helper, so they are `harness_cli_surface` members, while `harness_cli_eval`, like `harness_cli` and `harness_cli_check`, includes `tests/common/`.
+Because the first match wins, a `cli_eval_` test that uses no `tests/common/` helper is a `harness_cli_surface` member (for example `cli_eval_stock_extents`); `harness_cli_eval`, like `harness_cli` and `harness_cli_check`, includes `tests/common/`.
 
 Nothing enforces this rule mechanically, and two older `harness_cli` members (`corpus_no_bare_scalar`, `units_length_boundary_ledger`) use no `tests/common/` helper, so an existing member's placement is not evidence of the rule.
 
