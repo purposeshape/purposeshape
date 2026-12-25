@@ -73,6 +73,7 @@ fn failure_text(failure: &Failure) -> u64 {
     match failure {
         Failure::BlockedBy { at } | Failure::NotSupposable { at } => ref_text(at),
         Failure::ConflictingChild { step } => step_text(step),
+        Failure::FunctionPanicked { message, .. } => as_bytes(message.len()),
         Failure::WrongType { .. }
         | Failure::TwoRequestsAtOnce
         | Failure::OfKind { .. }

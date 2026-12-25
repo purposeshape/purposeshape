@@ -698,6 +698,21 @@ fn clamp_field<D, Q: Dimension>(f: Field<D, Scalar<Q>>, lo: Scalar<Q>, hi: Scala
 
 Using a non-dimension-kinded type parameter in a dimension slot (`Scalar<T>` where `T` has no `Dimension` bound), or using a dimension-kinded parameter as an ordinary type (bare `Q` in a non-dimension position), is a kind misuse and emits `E_DIM_PARAM_KIND`. Dimension-param type arguments are resolved at compile time and erased before evaluation, following the same erasure rule as ordinary type parameters.
 
+**Arithmetic on dimension-kinded values:** Inside a generic function body, a `Scalar<Q>` value's dimension is the one its call site binds `Q` to, erased before evaluation, so an operator over it is typed by these rules:
+
+1. `Scalar<Q>` times or divided by `Int`/`Real`, and `Int`/`Real` times `Scalar<Q>`, is `Scalar<Q>`.
+2. `Scalar<Q> / Scalar<Q>` over the same parameter is `Real`.
+3. `Scalar<Q> ^ 1` is `Scalar<Q>`, and `Scalar<Q> ^ 0` is `Real`.
+4. Every other `*`, `/` or `^` between scalar operands that involves a dimension parameter is rejected with `E_DIM_PARAM_COMPOUND`, because its result needs a compound dimension (Q², Q·Length, Q⁻¹, Q·P) that `Scalar<Q>` cannot express: for example `x * x`, `x * 2mm`, `1 / x`, `x / y` for distinct parameters, and `x ^ 2`. Compound dimension expressions on parameters are out of scope (`docs/prds/v0_6/generic-user-functions.md` §11).
+5. A literal `0` beside a `Scalar<Q>` operand in a comparison or in `+`/`-` takes the argument's dimension at run time, so `x > 0` behaves as in the monomorphic twin. Mechanism: `docs/notes/dimensioned-zero-coercion.md`.
+
+```
+fn area_q<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> { x * x }        // E_DIM_PARAM_COMPOUND: needs Q²
+fn ratio<Q: Dimension>(a: Scalar<Q>, b: Scalar<Q>) -> Real { a / b }  // accepted: Real
+
+ratio(6mm, 2mm)   // evaluates to 3.0
+```
+
 **Inference-only call sites (v1):** There is no turbofish syntax (`f<Length>(x)`) for explicit type arguments at call sites. All type arguments are inferred solely from the value arguments (D9). Explicit call-site type arguments are a future addition.
 
 **`auto` deferral for function type parameters:** The `auto`-on-type-parameter form (`fn f<auto T: Trait>(…)`) described for *structure* type parameters earlier in §3.9 is **not** available for function type parameters in v0.6. Both `auto` type-params on functions and explicit call-site type arguments are deferred out of scope.
@@ -732,7 +747,7 @@ A type annotation pins every type argument positionally and overrides payload-dr
 param r : Result<Length, String> = Ok { value: 5mm }
 ```
 
-An annotation must supply every type argument: a bare generic enum name such as `param r : Result` is the arity error "enum `Result` expects 2 type arguments, found 0", the same diagnostic a wrong-length argument list gets. The one exception is an enum whose every declared type parameter has a default (`enum Wrapper<T = Length>`): there the bare name means the defaults, so `param w : Wrapper` is `Wrapper<Length>`. A default may name an earlier type parameter: for `enum Pair<A = Length, B = A>`, bare `Pair` is `Pair<Length, Length>`. A partially defaulted enum written bare is still an arity error. Defaults fill annotations only; construction inference never consults them. **Known limitation (#9358).** Enum variant payload fields and `let` annotations do not yet apply this rule: a bare generic enum there is accepted with its type arguments erased. **Known limitation (#5994).** A default written with type arguments, such as `B = Option<A>`, currently loses them, so it does not yet fill as `Option<Length>`.
+An annotation must supply every type argument: a bare generic enum name such as `param r : Result` is the arity error "enum `Result` expects 2 type arguments, found 0", the same diagnostic a wrong-length argument list gets. The one exception is an enum whose every declared type parameter has a default (`enum Wrapper<T = Length>`): there the bare name means the defaults, so `param w : Wrapper` is `Wrapper<Length>`. A default may name an earlier type parameter: for `enum Pair<A = Length, B = A>`, bare `Pair` is `Pair<Length, Length>`. A partially defaulted enum written bare is still an arity error. Defaults fill annotations only; construction inference never consults them. **Known limitation (#9358).** Enum variant payload fields and `let` annotations do not yet apply this rule: a bare generic enum there is accepted with its type arguments erased. A default resolves as the same type written in an annotation would, so `enum Pair<A = Length, B = Option<A>>` written bare is `Pair<Length, Option<Length>>`; a default that names no type is an error at the default.
 
 Once type arguments are known (pinned or inferred), each supplied field's value is checked against its declared field type with the type parameters substituted; a mismatch is an error (`E_VARIANT_PAYLOAD_TYPE`, the same payload-type check §4.5 describes for non-generic enums), e.g. constructing `Ok { value: "x" }` against `Result<Length, String>` expects `Length`, not `String`.
 
@@ -2278,6 +2293,8 @@ Every parameter sits on a determinacy spectrum:
 | `0 * undef` | `undef` | Strict; `0 * x = 0` not exploited |
 | `undef * undef` | `undef` | Even for the same parameter |
 | `undef ^ 0` | `undef` | Strict; `x^0 = 1` not exploited |
+| `undef / 2` | `undef` | Division propagates |
+| `undef / undef` | `undef` | Strict; `x / x = 1` not exploited |
 | `-undef` | `undef` | Unary negation propagates |
 | `undef % 5` | `undef` | Modulo propagates |
 
@@ -2292,7 +2309,11 @@ Comparisons with any `undef` operand produce `undef` (of type `Bool`).
 | Expression | Result |
 |------------|--------|
 | `undef < 5mm` | `undef` |
+| `undef <= 5mm` | `undef` |
+| `5mm > undef` | `undef` |
+| `undef >= undef` | `undef` |
 | `5mm == undef` | `undef` |
+| `5mm != undef` | `undef` |
 | `undef == undef` | `undef` |
 | `2mm < undef < 10mm` | `undef` (desugars to `2mm < undef and undef < 10mm`) |
 
@@ -2360,7 +2381,7 @@ The logical operators are not guards. For `and` and `or` the result does not dep
 | Tag determined, payload field `undef` (e.g. `Circle { radius: undef }`) | Tagged arm IS selected; field binder receives `undef`; body propagates per §9.2.7 |
 
 <!-- sc-anchor: sc-81a5d5 -->
-**D2/INV-4 note:** A discriminant whose variant tag is determined always selects that arm, even when a payload field is `undef`. The `undef` payload is bound to the field binder and propagates through the arm body per the normal `undef`-propagation rules (§9.2.7). This is distinct from a wholly-`undef` discriminant (second row above, D3), where no arm can be selected. See `examples/m6_data_carrying_enum_undef.ri` for an observable example (`Circle { radius: undef }` selects the `Circle` arm; `area` evaluates to `undef`).
+**Determined tag, `undef` payload:** A discriminant whose variant tag is determined always selects that arm, even when a payload field is `undef`. The `undef` payload is bound to the field binder and propagates through the arm body per the normal `undef`-propagation rules (§9.2.7). This is distinct from a wholly-`undef` discriminant (the table's second row), where no arm can be selected. See `examples/m6_data_carrying_enum_undef.ri` for an observable example (`Circle { radius: undef }` selects the `Circle` arm; `area` evaluates to `undef`).
 
 <!-- sc-anchor: sc-1c448a -->
 **Effects:** Arms follow the rule of §9.2.4. Only the selected arm is evaluated: an arm that is not selected raises no evaluation-time diagnostic and makes no kernel query, and an `undef` discriminant evaluates no arm. Scheduling is not lazy here either: every value any arm reads is still realized and ordered before the `match`, whichever arm is selected.

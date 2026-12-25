@@ -54,10 +54,10 @@ structure S {
 
     match &v_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(
                 args.len(),
                 1,
@@ -487,10 +487,10 @@ fn assert_no_errors(module: &reify_compiler::CompiledModule, what: &str) {
 fn assert_padded_call(expr: &reify_ir::CompiledExpr, callee: &str, arity: usize, what: &str) {
     match &expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, callee, "{what}: callee");
+            assert_eq!(function_name.name(), callee, "{what}: callee");
             assert_eq!(args.len(), arity, "{what}: padded arity; args: {args:?}");
         }
         other => panic!("{what}: expected UserFunctionCall {callee}, got {other:?}"),

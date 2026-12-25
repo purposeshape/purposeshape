@@ -217,9 +217,9 @@ fn gcode_import_dispatch_ir_contract() {
         .expect("GcodeImportSmoke.imported should have a default_expr (let binding)");
 
     match &init_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "gcode_import",
+                function_name.name(), "gcode_import",
                 "GcodeImportSmoke.imported should call 'gcode_import' as a \
                  UserFunctionCall — if this fails the .ri declaration may have \
                  been removed or the resolver changed to prefer builtins"

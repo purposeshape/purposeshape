@@ -162,9 +162,9 @@ fn cost_user_defined_fn_suppresses_builtin_intercept() {
         .expect("total has default_expr");
 
     match &default_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "cost",
+                function_name.name(), "cost",
                 "expected UserFunctionCall named 'cost', got {:?}",
                 function_name
             );

@@ -4,7 +4,7 @@
 //! and `ModuleDag` for building and traversing the module dependency graph,
 //! which takes every `std.*` module from the embedded stdlib.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use indexmap::{IndexMap, IndexSet};
@@ -233,6 +233,18 @@ impl ModuleDag {
         self.modules
             .remove(module_key)
             .or_else(|| self.embedded_std.remove(module_key).cloned())
+    }
+
+    /// Move every module this DAG holds out of it, keyed by its path: each
+    /// compiled from a file and each embedded std module followed (copied, as
+    /// it is borrowed), whether reached directly, re-exported or only through
+    /// another module's private import. The DAG holds none afterwards.
+    pub(crate) fn take_modules(&mut self) -> BTreeMap<ModulePath, CompiledModule> {
+        let keys = self.topo_order.clone();
+        keys.iter()
+            .filter_map(|key| self.remove_module(key))
+            .map(|module| (module.path.clone(), module))
+            .collect()
     }
 
     fn holds(&self, module_key: &str) -> bool {

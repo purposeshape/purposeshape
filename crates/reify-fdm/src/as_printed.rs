@@ -86,20 +86,22 @@ pub fn material_constants_at(
     effective_transverse_isotropic(base, solid_fraction, pattern, coupon)
 }
 
-// ── Rung-selection policy (task ι / 3791) ────────────────────────────────────
+// ── Rung-selection policy ────────────────────────────────────────────────────
 
 /// Fidelity rung for the FDM as-printed material model.
 ///
-/// Ordered by fidelity: `RFast < R0`. Used by [`select_rungs`] to determine
-/// the ordered sequence of compute targets for a given target fidelity, slicer
-/// availability, and determinism flag (PRD task ι, #3791).
+/// Ordered by fidelity: `RFast < R0`. A rung's discriminant is the `.ri`
+/// `target_fidelity : Int` that names it (see [`Rung::fidelity`]):
 ///
-/// - `RFast`: transverse-isotropic model derived from the `FDMProcess`
+/// - `0` — `RFast`: transverse-isotropic model derived from the `FDMProcess`
 ///   parameters alone (Gibson-Ashby knockdown + fixed 0.67 build-Z ratio).
 ///   Available without a real sliced toolpath.
-/// - `R0`: orthotropic model derived from a real sliced toolpath (PrusaSlicer
-///   G-code), using closed-form Rodríguez + Halpin-Tsai physics. Requires a
-///   slicer output to be available.
+/// - `1` — `R0`: orthotropic model derived from a real sliced toolpath
+///   (PrusaSlicer G-code), using closed-form Rodríguez + Halpin-Tsai physics.
+///   Requires a slicer output to be available.
+///
+/// Any other Int names no implemented rung ([`Rung::from_fidelity`] returns
+/// `None`); it is never capped to the highest rung.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rung {
     /// R-fast: transverse-isotropic zone model; available without a slicer.
@@ -108,7 +110,32 @@ pub enum Rung {
     R0 = 1,
 }
 
+impl Rung {
+    /// Every implemented rung, in strictly increasing fidelity order.
+    ///
+    /// The single home of the valid set: [`Rung::from_fidelity`], the
+    /// progressive arm of [`select_rungs`] and the eval-side decoders' expected
+    /// text are all derived from it, so adding a rung is one edit here.
+    pub const ALL: [Rung; 2] = [Rung::RFast, Rung::R0];
+
+    /// The `.ri` `target_fidelity` Int naming this rung (its discriminant).
+    pub fn fidelity(self) -> i64 {
+        self as i64
+    }
+
+    /// The rung in [`Rung::ALL`] whose [`fidelity`](Rung::fidelity) is `n`, or
+    /// `None` when `n` names no implemented rung.
+    pub fn from_fidelity(n: i64) -> Option<Rung> {
+        Rung::ALL.into_iter().find(|r| r.fidelity() == n)
+    }
+}
+
 /// Select the ordered sequence of rungs to execute for the given `target_fidelity`.
+///
+/// The production caller is the eval-side fidelity ladder node
+/// (`fdm::as_printed_material`), which decodes `target_fidelity` through
+/// [`Rung::from_fidelity`] and computes the single rung this returns in
+/// `#deterministic` mode.
 ///
 /// # Parameters
 ///
@@ -140,12 +167,7 @@ pub fn select_rungs(
         vec![cap]
     } else {
         // Progressive ladder: all rungs from RFast up to and including cap.
-        // The enum variants are exhaustively listed in fidelity order.
-        [Rung::RFast, Rung::R0]
-            .iter()
-            .copied()
-            .filter(|&r| r <= cap)
-            .collect()
+        Rung::ALL.into_iter().filter(|&r| r <= cap).collect()
     }
 }
 

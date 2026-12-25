@@ -45,12 +45,13 @@ tasks:
     binding: hazard — libgmsh links TKXCAF/TKLCAF 7.9; α's test runs in the gmsh-linked
       workspace binary; preflight gains the toolkits.
     verdict: PASS
+    # Re-anchored 2026-12-24: the toolkit names moved to native-deps.toml; the preflight refusal is the capability.
     delivered_check:
       kind: grep
-      pattern: TKXCAF
-      expect: present
+      pattern: 'OCCT XDE toolkit missing'
       paths:
       - scripts/check-manifold-deps.sh
+      expect: present
   - name: reader-under-export-mutex
     binding: substrate — g_xstep_global_state_mutex (crates/reify-kernel-occt/cpp/step_io.cpp)
       serialises process-global XSTEP state for STEP export and import; the reader takes

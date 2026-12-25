@@ -267,124 +267,117 @@ fn apply_precision_pragma(parsed: &ParsedModule, module: &mut CompiledModule) {
         // NOTE: first_seen is set only once a tolerance is actually stored —
         // malformed first pragmas (wrong dimension, bad unit, bare number, etc.)
         // do not consume the first-wins slot.
+        match parse_precision_pragma(pragma) {
+            Ok(si_value) => {
+                module.default_tolerance = Some(si_value);
+                first_seen = true;
+            }
+            Err(refusal) => module.diagnostics.push(refusal),
+        }
+    }
+}
 
-        // First-seen pragma: interpret its args.
-        match pragma.args.as_slice() {
-            [PragmaArg::Bare(PragmaValue::Quantity { value, unit })] => {
-                match unit_to_scalar(*value, unit) {
-                    Some((
-                        Value::Scalar {
-                            si_value,
-                            dimension,
-                        },
-                        _,
-                    )) if dimension == DimensionVector::LENGTH => {
-                        // Range gate: tolerance must be finite, > 0, and within
-                        // a sane upper bound. Out-of-range values leave
-                        // default_tolerance unset so the engine falls back to
-                        // Engine::DEFAULT_TESSELLATION_TOLERANCE.
-                        //
-                        // Non-finite / negative cases are unreachable from source
-                        // (see fn-level docstring) but are defended with ERROR
-                        // severity so they surface in release builds. Zero (`0m`)
-                        // and above-cap stay as warnings — those are plausible
-                        // user mistakes rather than internal invariant violations.
-                        if !si_value.is_finite() {
-                            module.diagnostics.push(
-                                Diagnostic::error("#precision: tolerance is not finite; ignored")
-                                    .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                            );
-                        } else if si_value < 0.0 {
-                            module.diagnostics.push(
-                                Diagnostic::error(format!(
-                                    "#precision: tolerance must be positive (got {si_value}m; \
-                                     internal invariant violated); ignored"
-                                ))
+/// The tolerance one `#precision(<Length-quantity>)` pragma writes, in SI
+/// metres, or the diagnostic that says why it is ignored, labelled at the
+/// pragma's span: the accept and refuse rules of
+/// [`apply_precision_pragma`], which calls it for each module-level
+/// `#precision` until one is accepted. The second output reads a
+/// block-level `#precision` through it too, so the two levels cannot
+/// disagree on what a `#precision` means (docs/prds/geometry-on-the-core.md
+/// D9, D10).
+///
+/// Accepted: a quantity of a built-in length unit ([`unit_to_scalar`]: `m`,
+/// `mm`, `cm`, `in`) whose SI value is finite, strictly positive and at
+/// most [`MAX_PRECISION_TOLERANCE_M`]. Refused with an **error**: a
+/// non-finite or negative value (unreachable from source). With a
+/// **warning**: zero, above the cap, another dimension, an unrecognised
+/// unit, a bare number, a `key=value` argument, or any other shape. With an
+/// **info**: the legacy `#precision(float64)`.
+pub fn parse_precision_pragma(pragma: &Pragma) -> Result<f64, Diagnostic> {
+    match pragma.args.as_slice() {
+        [PragmaArg::Bare(PragmaValue::Quantity { value, unit })] => {
+            match unit_to_scalar(*value, unit) {
+                Some((
+                    Value::Scalar {
+                        si_value,
+                        dimension,
+                    },
+                    _,
+                )) if dimension == DimensionVector::LENGTH => {
+                    // Range gate: tolerance must be finite, > 0, and within
+                    // a sane upper bound. Out-of-range values leave
+                    // default_tolerance unset so the engine falls back to
+                    // Engine::DEFAULT_TESSELLATION_TOLERANCE.
+                    //
+                    // Non-finite / negative cases are unreachable from source
+                    // (see fn-level docstring) but are defended with ERROR
+                    // severity so they surface in release builds. Zero (`0m`)
+                    // and above-cap stay as warnings — those are plausible
+                    // user mistakes rather than internal invariant violations.
+                    if !si_value.is_finite() {
+                        Err(
+                            Diagnostic::error("#precision: tolerance is not finite; ignored")
                                 .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                            );
-                        } else if si_value == 0.0 {
-                            module.diagnostics.push(
-                                Diagnostic::warning(format!(
-                                    "#precision: tolerance must be positive (got {si_value}m); \
-                                     ignored"
-                                ))
-                                .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                            );
-                        } else if si_value > MAX_PRECISION_TOLERANCE_M {
-                            module.diagnostics.push(
-                                Diagnostic::warning(format!(
-                                    "#precision: tolerance {si_value}m exceeds the v0.1 cap of \
-                                     {MAX_PRECISION_TOLERANCE_M}m; ignored"
-                                ))
-                                .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                            );
-                        } else {
-                            module.default_tolerance = Some(si_value);
-                            first_seen = true;
-                        }
-                    }
-                    Some(_) => {
-                        // unit_to_scalar matched, but the dimension is not LENGTH
-                        // (e.g. `0.001s`).
-                        module.diagnostics.push(
-                            Diagnostic::warning(
-                                "#precision: expected a Length quantity (e.g. 0.001m); ignored",
-                            )
-                            .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                        );
-                    }
-                    None => {
-                        // Unrecognised unit (e.g. `1foo`). See fn-level docstring
-                        // for the v0.1 unit-resolution scope.
-                        module.diagnostics.push(
-                            Diagnostic::warning(format!(
-                                "#precision: unrecognised unit '{unit}'; v0.1 supports m/mm/cm/in"
-                            ))
-                            .with_label(DiagnosticLabel::new(pragma.span, "unrecognised unit")),
-                        );
+                        )
+                    } else if si_value < 0.0 {
+                        Err(Diagnostic::error(format!(
+                            "#precision: tolerance must be positive (got {si_value}m; \
+                             internal invariant violated); ignored"
+                        ))
+                        .with_label(DiagnosticLabel::new(pragma.span, "ignored")))
+                    } else if si_value == 0.0 {
+                        Err(Diagnostic::warning(format!(
+                            "#precision: tolerance must be positive (got {si_value}m); \
+                             ignored"
+                        ))
+                        .with_label(DiagnosticLabel::new(pragma.span, "ignored")))
+                    } else if si_value > MAX_PRECISION_TOLERANCE_M {
+                        Err(Diagnostic::warning(format!(
+                            "#precision: tolerance {si_value}m exceeds the v0.1 cap of \
+                             {MAX_PRECISION_TOLERANCE_M}m; ignored"
+                        ))
+                        .with_label(DiagnosticLabel::new(pragma.span, "ignored")))
+                    } else {
+                        Ok(si_value)
                     }
                 }
-            }
-            [PragmaArg::Bare(PragmaValue::Ident(s))] if s == "float64" => {
-                module.diagnostics.push(
-                    Diagnostic::info(
-                        "#precision(float64) recognised but ignored \u{2014} v0.1 always uses \
-                         float64; use a Length literal (e.g. 0.001m) to set the default tolerance",
-                    )
-                    .with_label(DiagnosticLabel::new(pragma.span, "ignored legacy form")),
-                );
-            }
-            [PragmaArg::Bare(PragmaValue::Number(_))] => {
-                module.diagnostics.push(
-                    Diagnostic::warning(
-                        "#precision: expected a Length literal (e.g. 0.001m), got a bare \
-                         number; ignored",
-                    )
-                    .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                );
-            }
-            [PragmaArg::KeyValue { .. }] => {
-                module.diagnostics.push(
-                    Diagnostic::warning(
-                        "#precision: expected a Length literal (e.g. 0.001m); key=value form \
-                         not recognised in v0.1; ignored",
-                    )
-                    .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                );
-            }
-            _ => {
-                // Catch-all for any other shape: zero args, multiple args, a
-                // bare String/Bool, or an Ident other than `float64`. All emit
-                // the same generic "expected a Length literal" warning and
-                // leave default_tolerance unset.
-                module.diagnostics.push(
-                    Diagnostic::warning(
-                        "#precision: expected a Length literal (e.g. 0.001m); ignored",
-                    )
-                    .with_label(DiagnosticLabel::new(pragma.span, "ignored")),
-                );
+                // unit_to_scalar matched, but the dimension is not LENGTH
+                // (e.g. `0.001s`).
+                Some(_) => Err(Diagnostic::warning(
+                    "#precision: expected a Length quantity (e.g. 0.001m); ignored",
+                )
+                .with_label(DiagnosticLabel::new(pragma.span, "ignored"))),
+                // Unrecognised unit (e.g. `1foo`). See the docstring of
+                // `apply_precision_pragma` for the v0.1 unit-resolution scope.
+                None => Err(Diagnostic::warning(format!(
+                    "#precision: unrecognised unit '{unit}'; v0.1 supports m/mm/cm/in"
+                ))
+                .with_label(DiagnosticLabel::new(pragma.span, "unrecognised unit"))),
             }
         }
+        [PragmaArg::Bare(PragmaValue::Ident(s))] if s == "float64" => Err(Diagnostic::info(
+            "#precision(float64) recognised but ignored \u{2014} v0.1 always uses \
+             float64; use a Length literal (e.g. 0.001m) to set the default tolerance",
+        )
+        .with_label(DiagnosticLabel::new(pragma.span, "ignored legacy form"))),
+        [PragmaArg::Bare(PragmaValue::Number(_))] => Err(Diagnostic::warning(
+            "#precision: expected a Length literal (e.g. 0.001m), got a bare \
+             number; ignored",
+        )
+        .with_label(DiagnosticLabel::new(pragma.span, "ignored"))),
+        [PragmaArg::KeyValue { .. }] => Err(Diagnostic::warning(
+            "#precision: expected a Length literal (e.g. 0.001m); key=value form \
+             not recognised in v0.1; ignored",
+        )
+        .with_label(DiagnosticLabel::new(pragma.span, "ignored"))),
+        // Catch-all for any other shape: zero args, multiple args, a
+        // bare String/Bool, or an Ident other than `float64`. All emit
+        // the same generic "expected a Length literal" warning and
+        // leave default_tolerance unset.
+        _ => Err(Diagnostic::warning(
+            "#precision: expected a Length literal (e.g. 0.001m); ignored",
+        )
+        .with_label(DiagnosticLabel::new(pragma.span, "ignored"))),
     }
 }
 
@@ -922,5 +915,160 @@ fn apply_deterministic_pragma(parsed: &ParsedModule, module: &mut CompiledModule
 
         module.deterministic = true;
         first_seen = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_ast::{Pragma, PragmaArg, PragmaValue};
+    use reify_core::{Severity, SourceSpan};
+
+    use super::parse_precision_pragma;
+
+    fn precision(args: Vec<PragmaArg>) -> Pragma {
+        Pragma {
+            name: "precision".to_string(),
+            args,
+            span: SourceSpan::new(3, 17),
+        }
+    }
+
+    fn quantity(value: f64, unit: &str) -> PragmaArg {
+        PragmaArg::Bare(PragmaValue::Quantity {
+            value,
+            unit: unit.to_string(),
+        })
+    }
+
+    /// The extracted parse of one `#precision` accepts each length the
+    /// module-level pass stores on `default_tolerance`, in SI metres, bit
+    /// for bit (`pragma_compile_tests.rs`: 0.001m, 1mm, 2cm, 1in, and 1m at
+    /// the inclusive cap).
+    #[test]
+    fn the_parse_accepts_what_the_module_level_pass_stores() {
+        for (value, unit, metres) in [
+            (0.001, "m", 0.001_f64),
+            (1.0, "mm", 0.001),
+            (2.0, "cm", 0.02),
+            (1.0, "in", 0.0254),
+            (1.0, "m", 1.0),
+            (0.05, "mm", 0.05 * 0.001),
+        ] {
+            let parsed = parse_precision_pragma(&precision(vec![quantity(value, unit)]));
+            match parsed {
+                Ok(si) => assert_eq!(si.to_bits(), metres.to_bits(), "{value}{unit}"),
+                Err(refusal) => panic!("{value}{unit} is accepted, not {refusal:?}"),
+            }
+        }
+    }
+
+    /// The extracted parse refuses each form the module-level pass refuses,
+    /// with the diagnostic it emits for it, labelled at the pragma's span.
+    #[test]
+    fn the_parse_refuses_what_the_module_level_pass_refuses() {
+        let cases: Vec<(&str, Vec<PragmaArg>, Severity, &str)> = vec![
+            (
+                "0.001s",
+                vec![quantity(0.001, "s")],
+                Severity::Warning,
+                "expected a Length quantity",
+            ),
+            (
+                "1foo",
+                vec![quantity(1.0, "foo")],
+                Severity::Warning,
+                "unrecognised unit 'foo'",
+            ),
+            (
+                "0m",
+                vec![quantity(0.0, "m")],
+                Severity::Warning,
+                "must be positive",
+            ),
+            (
+                "1000m",
+                vec![quantity(1000.0, "m")],
+                Severity::Warning,
+                "exceeds the v0.1 cap",
+            ),
+            (
+                "-1m",
+                vec![quantity(-1.0, "m")],
+                Severity::Error,
+                "internal invariant violated",
+            ),
+            (
+                "inf m",
+                vec![quantity(f64::INFINITY, "m")],
+                Severity::Error,
+                "not finite",
+            ),
+            (
+                "float64",
+                vec![PragmaArg::Bare(PragmaValue::Ident("float64".to_string()))],
+                Severity::Info,
+                "#precision(float64) recognised but ignored",
+            ),
+            (
+                "0.001",
+                vec![PragmaArg::Bare(PragmaValue::Number(0.001))],
+                Severity::Warning,
+                "got a bare number",
+            ),
+            (
+                "value=64",
+                vec![PragmaArg::KeyValue {
+                    key: "value".to_string(),
+                    value: PragmaValue::Number(64.0),
+                }],
+                Severity::Warning,
+                "key=value form",
+            ),
+            (
+                "()",
+                Vec::new(),
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "0.001m, 0.002m",
+                vec![quantity(0.001, "m"), quantity(0.002, "m")],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "\"0.001m\"",
+                vec![PragmaArg::Bare(PragmaValue::String("0.001m".to_string()))],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "true",
+                vec![PragmaArg::Bare(PragmaValue::Bool(true))],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "somename",
+                vec![PragmaArg::Bare(PragmaValue::Ident("somename".to_string()))],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+        ];
+        for (written, args, severity, message) in cases {
+            let refusal = parse_precision_pragma(&precision(args))
+                .expect_err(&format!("#precision({written}) is refused"));
+            assert_eq!(refusal.severity, severity, "#precision({written})");
+            assert!(
+                refusal.message.contains(message),
+                "#precision({written}): {:?} names {message:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.labels.first().map(|label| label.span),
+                Some(SourceSpan::new(3, 17)),
+                "#precision({written}) is labelled at the pragma"
+            );
+        }
     }
 }

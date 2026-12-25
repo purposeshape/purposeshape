@@ -21,6 +21,7 @@
 use std::collections::BTreeSet;
 
 use crate::index::{Index, Indexes, NodeKey, StateId};
+use crate::kept_set::Difference;
 use crate::path_table::PathId;
 use crate::path_table::PathTable;
 use crate::rested_on::{Read, Site};
@@ -42,55 +43,100 @@ pub(crate) fn inherits(source: &Source<'_>) -> bool {
 
 /// What a new snapshot's index took over from the one it was edited from:
 /// the sites that changed; the kept entries that back-read a node with no
-/// kept entry, which start dirty; and how many inherited entries left it
-/// unkept or left out.
+/// kept entry, which start dirty; how many index entries the take-over
+/// touched, each inherited entry its race removed or took in and each
+/// removed as left out or for its limit check; and the bookkeeping steps
+/// its race took beyond those.
 pub(crate) struct TakenOver {
     pub changed: Vec<Site>,
     pub orphans: BTreeSet<PathId>,
-    pub removed: u64,
+    pub touched: u64,
+    pub bookkeeping: u64,
 }
 
-/// Takes over what the snapshot `edited` names kept, in the index of
-/// `state`, just inherited from it, where the new snapshot's own demand is
-/// already a keeper. Each of `source_demand`, a keeper that was a live
-/// request's on the source, is taken away, and an entry that leaves
-/// unkept is dropped; then each kept entry no snapshot inherits is
-/// removed, and so is the entry at each of `changed_checks`, the paths
-/// whose limit check may come out otherwise under the new snapshot's
-/// settings, where it is still there. The sites that changed are each
+/// Takes over, for `demand`, the paths the first request on the snapshot
+/// of `state` demands, what the snapshot `edited` names kept, which the
+/// index of `state` has just inherited with none of the demands on it.
+/// The roots of the inherited set that `demand` drops decide how
+/// (`Inherited::dropped_by`, a look at each demanded path, which no
+/// counter counts). Where it drops none, the index keeps the set whole,
+/// and the source's remembered result is neither read nor written.
+/// Otherwise, where the source holds a result remembered for an equal
+/// demand that still holds for it (`Remembered::holds`), the index takes
+/// that, touching no entry; and failing that, a race that starts its
+/// removing loop from the dropped roots works out what `demand` keeps of
+/// it (`kept_race`), the entries it does not keep leave the index,
+/// and the race's result is remembered on the source in place of what
+/// was. A covering demand's result is never remembered. Then each kept
+/// entry no snapshot inherits is removed, and so is the entry at each of
+/// `changed_checks`, the paths whose limit check may come out otherwise
+/// under the new snapshot's settings, where it is still there. With debug
+/// assertions on, it checks that what is kept before those removals is
+/// exactly what `demand` keeps of the source's kept set
+/// (`Indexes::taken_over_differences`), and that
+/// the roots are exact once it is done. The sites that changed are each
 /// input the edit changed, and the node, the declaration and the children
 /// its run declared of each entry removed so, which whatever read it
-/// answers afresh. The orphans are the kept entries that then
-/// back-read a node with no kept entry: one whose declarer, or the
-/// ancestor that declared the way down to it, was not inherited with it.
+/// answers afresh. The orphans are the kept entries that then back-read a
+/// node with no kept entry: one whose declarer, or the ancestor that
+/// declared the way down to it, was not inherited with it.
 pub(crate) fn take_over(
     indexes: &mut Indexes,
     state: StateId,
     edited: &Edited,
-    source_demand: Vec<NodeKey>,
+    demand: &[PathId],
     changed_checks: Vec<PathId>,
     paths: &PathTable,
 ) -> TakenOver {
-    let mut removed = 0;
-    for demanded in source_demand {
-        let key = NodeKey {
-            state,
-            path: demanded.path,
-        };
-        removed += indexes.release_keeper(key, paths);
-    }
+    let demand: BTreeSet<PathId> = demand.iter().copied().collect();
+    // Where the demand drops a root, the race bounds the work by the
+    // smaller of what leaves and what stays; the designs examined to do
+    // better (a range-ordered index, maps saved ahead of a request, work
+    // spread over turns) wait on the session layer's measure of which
+    // views return (#10551).
+    let dropped = indexes.dropped_roots(state, &demand);
+    let (mut touched, bookkeeping) = if dropped.is_empty() {
+        indexes.keep_whole(state, &demand);
+        (0, 0)
+    } else if indexes.has_remembered(edited.from, &demand) {
+        indexes.take_remembered(state, edited.from, &demand);
+        (0, 0)
+    } else {
+        indexes.take_by_race(state, edited.from, demand.clone(), dropped, paths)
+    };
+    debug_assert!(
+        indexes
+            .taken_over_differences(state, edited.from, &demand, paths)
+            .is_empty(),
+        "the kept set a take-over left is not what the new demand keeps:\n{found}",
+        found = listed(&indexes.taken_over_differences(state, edited.from, &demand, paths)),
+    );
     let inputs = edited.changed.iter().cloned().map(Read::Input);
     let mut changed: Vec<Site> = inputs.map(Site::Read).collect();
     let left_out = indexes.of(state).left_out();
     let gone: BTreeSet<PathId> = left_out.into_iter().chain(changed_checks).collect();
     for path in gone {
-        removed += indexes.remove_unconfirmed(NodeKey { state, path }, paths);
+        touched += indexes.remove_unconfirmed(NodeKey { state, path }, paths);
         changed.extend(Site::of_node(path));
     }
+    debug_assert!(
+        indexes.of(state).misplaced_roots().is_empty(),
+        "the roots of a kept set are its paths with a demand and no read keeper; \
+         misplaced, each with whether it is held as a root: {misplaced:?}",
+        misplaced = indexes.of(state).misplaced_roots(),
+    );
     let orphans = indexes.of(state).orphans();
     TakenOver {
         changed,
         orphans,
-        removed,
+        touched,
+        bookkeeping,
     }
+}
+
+/// Each of `found`, a line apiece: for a check made only with debug
+/// assertions on.
+fn listed(found: &[Difference]) -> String {
+    let lines: Vec<String> = found.iter().map(ToString::to_string).collect();
+    lines.join("\n")
 }

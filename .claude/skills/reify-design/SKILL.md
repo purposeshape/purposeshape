@@ -51,7 +51,7 @@ Things that are easy to get wrong (the embedded GUI prompt has old forms — the
 - **`module` line:** not a free label but the file's location-derived path. For the file you run, that is its stem: `bracket.ri` → `module bracket`. When copying a file to a scratch name, update the line or keep the basename and vary the directory. A mismatch is `E_MODULE_PATH_MISMATCH` (exit 1). Full rule, including imported files: the `syntax` chunk, §"Module Declaration".
 - **Logic ops:** `and`, `or`, `not`, `implies`. Not `&&`, `||`, `!`.
 - **Conditional:** `if cond then a else b`. Not `if c { a } else { b }`.
-- **Quantities:** number + unit, no space — `80mm`, `90deg`, `2.5kg`, `1.5e-3m`. *Always* units on physical quantities.
+- **Quantities:** number + unit, no space — `80mm`, `90deg`, `2.5kg`, `1.5e-3m`. A bare number at a dimensioned argument of a geometry operation or selector — a length, or an angle such as `rotate`'s — is **rejected**, not merely discouraged: write `45deg`, never `45`.
 - **Ranges:** `2mm..5mm`, `0deg..<360deg`, `>2mm`, `<=100MPa`.
 - **Specials:** `undef` (not yet decided), `auto` (solver decides), `some(v)` / `none`.
 - **Member kinds:** `param` (public input), `let` (derived), `constraint` (predicate), `sub` (sub-entity instance), `port`, `connect a.port <-> b.port`, `type` (alias), `meta { ... }` (informational only, no constraint participation).
@@ -105,6 +105,10 @@ One line per idiom. Worked, compile-gated exemplars live in `examples/best_pract
   (declares `rad`, computes `rad^2`) — unannotated, or inside the call as `atan((o/a) * 1rad)`,
   it is silent instead. Both readings typecheck, so the wrong one is silent. `omega = 2*pi * f * 1rad` is a
   separate class (2π rad/cycle; no `cycle` unit). → `angle_crossings.ri`
+- **Angles and torque — rotating by an angle, and rating a torque**: an angle argument carries
+  `deg` or `rad` (`rotate(g, dir(0, 0, 1), 45deg)`, `circular_pattern(h, ax, n, 360deg)`), and a
+  bare number there is rejected, not read as degrees. A torque is `5Nm` or `5N*m/rad`; `5N*m` is
+  an Energy, not a torque: no angle divisor, and work = torque × angle. → `angles_and_torque.ri`
 - **Why a part came out 1000x too big — what units geometry arguments take**: every
   length-semantic argument carries one (`box(20mm, 20mm, 10mm)`, never `box(20, 20, 10)`;
   bare `0` is not exempt), while `scale` factors and counts stay bare (a unit on one is
@@ -172,7 +176,7 @@ If the GUI isn't running and the iteration is non-trivial, ask the user whether 
 
 ### 3. Design quality
 
-- **Always units** on physical quantities. `param width : Length = 80mm`, never `param width = 80`.
+- **Always units** on physical quantities. `param width : Length = 80mm`, never `param width = 80`. An angle is not a style choice: at an angle argument of a geometry operation or selector a bare number is **rejected** — write `45deg` or `0.5rad`, never `45`.
 - **Pair parameters with constraints** that express their valid range — minimum wall, fillet ≥ tool radius, hole-to-edge clearance, aspect ratios. New `param` without a `constraint` is usually a smell.
 - **Use `auto`** for values the solver should determine (fillet sized by stress, fit driven by tolerances). Use `constraint` to express the relationships the solver must satisfy.
 - **Trait conformance** (`: Rigid`, `: Physical`, `: MaterialSpec`) requires the structure to declare the trait's required members — see the `traits` chunk and `m5_geometry_flange.ri` for the concrete pattern (Material struct, density, moment_of_inertia, etc.).

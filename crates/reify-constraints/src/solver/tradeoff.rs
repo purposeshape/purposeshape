@@ -7,8 +7,8 @@ use crate::progress::ProgressMeter;
 use crate::trial::{build_scoring_values, ctx_with};
 use reify_core::{DimensionVector, Type};
 use reify_ir::{
-    BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, ResolutionProblem, SolveResult, Value,
-    dimension_of,
+    BinOp, CompiledExpr, NoProgressReason, ObjectiveSense, ObjectiveSet, ResolutionProblem,
+    SolveResult, Value, dimension_of,
 };
 
 /// At or below this, an anchor pair's range on a given blend axis (cost or
@@ -265,9 +265,7 @@ pub(super) fn solve_cost_robustness_tradeoff(
     let (Some(cost_min), Some(rob_min), Some(cost_max), Some(rob_max)) = axes else {
         return (
             SolveResult::NoProgress {
-                reason: "cost_robustness_tradeoff: cost or min-slack expression evaluated to \
-                         undefined at an anchor solution"
-                    .to_string(),
+                reason: NoProgressReason::TradeoffAnchorUndefined,
             },
             SolveMeta::default(),
         );

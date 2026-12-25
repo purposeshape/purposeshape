@@ -93,11 +93,13 @@ fn the_picker(pick: Over) -> Member {
 
 /// list = collection(N, elem) and z = picker(K, list): N is n, a constant
 /// 2 or i; K is a or a constant 1; elem a cell over a constant or over a,
-/// passed down by list. The slots: n, supposed 0, 1, 2 and 3, the plain n
-/// holding 1; a, supposed two ints; and as a probe family list/[0],
-/// supposed two ints. It is for a count larger and smaller than the
-/// surrounding one; an element that exists only under the trial; a read
-/// whose way to a supposed place a value decides.
+/// passed down by list. The slots: n, supposed 0, 1, 2 and 3, or left
+/// absent or unassigned as a solver leaves an unknown it did not assign
+/// (contract 8), the plain n holding 1; a, supposed two ints; and as a
+/// probe family list/[0], supposed two ints. It is for a count larger and
+/// smaller than the surrounding one; an element that exists only under the
+/// trial; a read whose way to a supposed place a value decides; a count
+/// that is absent or failed, so the collection is too.
 ///
 /// An element of a collection cannot be held in an edited snapshot, so a
 /// trial supposing list/[0] has none, and K2 to K4 alone judge its reads.
@@ -127,7 +129,15 @@ pub fn a_count_on_trial() -> Family {
                     of: Scope::R,
                     held: 1,
                 },
-                outcomes: vec![Part::Int(0), Part::Int(1), Part::Int(2), Part::Int(3)],
+                outcomes: vec![
+                    Part::Int(0),
+                    Part::Int(1),
+                    Part::Int(2),
+                    Part::Int(3),
+                    Part::Absent,
+                    Part::Unassigned,
+                ],
+                gate_leaves_out: Vec::new(),
             },
             Slot {
                 name: "a",
@@ -137,12 +147,14 @@ pub fn a_count_on_trial() -> Family {
                     held: 0,
                 },
                 outcomes: vec![Part::Int(2), Part::Int(-1)],
+                gate_leaves_out: Vec::new(),
             },
             Slot {
                 name: "list/[0]",
                 of_type: PartType::Int,
                 seat: Seat::Below { at: element(0) },
                 outcomes: vec![Part::Int(40), Part::Int(-50)],
+                gate_leaves_out: Vec::new(),
             },
         ],
         i_holds: 4,

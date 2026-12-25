@@ -14,6 +14,7 @@ mod construction_boundary_chunk_smoke;
 mod doc_forms;
 mod enums_chunk_option_smoke;
 mod enums_chunk_shadowing_smoke;
+mod exemplar_blocks;
 mod fence_builtin_shadowing_gate;
 mod fence_gate;
 mod functions_chunk_overloading_smoke;

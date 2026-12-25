@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::confirm::{Change, Check, Confirmer, Decision, Walk};
+use crate::counters::{Bookkeeping, Counters};
+use crate::entry::Entry;
 use crate::fingerprint::{Canon, Described, Fingerprinted};
-use crate::counters::Counters;
-use crate::index::{Entry, Indexes, NodeKey, StateId};
+use crate::index::{Indexes, NodeKey, StateId};
 use crate::kept;
 use crate::kinds::Kinds;
 use crate::limit_check;
@@ -19,13 +20,15 @@ use crate::path_table::{PathId, PathTable};
 use crate::requests::Requests;
 use crate::snapshot::{Snapshot, SnapshotId};
 
-#[derive(Default)]
 pub(crate) struct Confirming {
     /// The confirmation of each new snapshot's inherited entries, while it
     /// goes on or is paused.
     walks: BTreeMap<SnapshotId, Walk>,
     /// The inherited entries being re-checked.
     confirmers: BTreeMap<NodeKey, Confirmer>,
+    /// Where each entry and recorded read examined to decide what a walk
+    /// does next is counted, beyond the index entries touched.
+    bookkeeping: Bookkeeping,
 }
 
 /// What stepping a queued re-check found.
@@ -59,15 +62,30 @@ pub(crate) enum WalkOn {
 }
 
 impl Confirming {
+    /// No confirmations, each bookkeeping step they take counted in
+    /// `bookkeeping`.
+    pub fn new(bookkeeping: Bookkeeping) -> Self {
+        Confirming {
+            walks: BTreeMap::new(),
+            confirmers: BTreeMap::new(),
+            bookkeeping,
+        }
+    }
+
     /// Starts confirming what the index of `snapshot` inherited from the
-    /// snapshot it was edited from, its own demand being kept: what
-    /// the source's live requests kept is taken over, less each entry
-    /// whose limit check may come out otherwise where the two snapshots'
-    /// settings differ (`limit_check::changed_by_settings`, each entry it
-    /// looks at touched), and the kept readers of each place that changed
-    /// are dirty, and so is each entry whose back-read node was not
-    /// inherited with it. Where the source's own walk has not ended, the
-    /// new walk takes over what it still had to check (`Walk::start`).
+    /// snapshot it was edited from, its first request demanding `demand`:
+    /// what the source's live requests kept is taken over for that demand
+    /// (`kept::take_over`), less each entry whose limit check may come out
+    /// otherwise where the two snapshots' settings differ
+    /// (`limit_check::changed_by_settings`, each entry it looks at
+    /// touched), and the kept readers of each place that changed are
+    /// dirty, and so is each entry whose back-read node was not inherited
+    /// with it. The index entries the take-over touched and the
+    /// bookkeeping steps it took are counted once, from what it returns.
+    /// Where the source's own walk has not ended, the new walk takes over
+    /// what it still had to check (`Walk::start`), a bookkeeping step for
+    /// each entry that walk had still to check and each altered node it
+    /// copied.
     ///
     /// # Panics
     ///
@@ -77,7 +95,7 @@ impl Confirming {
     pub fn start(
         &mut self,
         snapshot: &Snapshot,
-        requests: &Requests,
+        demand: &[PathId],
         indexes: &mut Indexes,
         paths: &PathTable,
         kinds: &Kinds,
@@ -89,20 +107,21 @@ impl Confirming {
             .expect("only a snapshot an edit made inherits");
         self.assert_walk_matches_index(edited.from, indexes);
         let outstanding = self.walks.get(&edited.from);
-        let source_demand = requests.demands_on(edited.from);
         let from = *indexes.of(StateId::of(edited.from)).limits();
         let (changed_checks, looked) =
             limit_check::changed_by_settings(indexes.of(state), &from, paths, kinds);
         counters.count_index_entries_touched(looked);
-        let taken = kept::take_over(indexes, state, edited, source_demand, changed_checks, paths);
-        counters.count_index_entries_touched(taken.removed);
-        let walk = Walk::start(
+        let taken = kept::take_over(indexes, state, edited, demand, changed_checks, paths);
+        counters.count_index_entries_touched(taken.touched);
+        self.bookkeeping.count(taken.bookkeeping);
+        let (walk, taken_over) = Walk::start(
             Arc::clone(&edited.changed),
             &taken.changed,
             &taken.orphans,
             outstanding,
             indexes.of(state),
         );
+        self.bookkeeping.count(taken_over);
         self.walks.insert(state.snapshot, walk);
         self.assert_walk_matches_index(state.snapshot, indexes);
     }
@@ -282,18 +301,22 @@ impl Confirming {
     }
 
     /// The inherited entries `snapshot`'s walk has being re-checked or
-    /// answered again.
+    /// answered again, each a bookkeeping step.
     pub fn working(&self, snapshot: SnapshotId) -> impl Iterator<Item = NodeKey> + '_ {
         let state = StateId::of(snapshot);
         let walk = self.walks.get(&snapshot);
+        let bookkeeping = &self.bookkeeping;
         walk.into_iter()
             .flat_map(Walk::working)
+            .inspect(move |_| bookkeeping.count(1))
             .map(move |path| NodeKey { state, path })
     }
 
     /// Takes the walk of `snapshot` on, while it works on no entry: makes
     /// dirty the back readers of each inherited entry that has left the
-    /// index not yet confirmed since, then decides on the next dirty entry,
+    /// index not yet confirmed since (each entry of a list a remembered
+    /// result gave its first request a bookkeeping step), then decides on
+    /// the next dirty entry,
     /// deferring each it can until it starts a re-check, and ends once none
     /// is left and nothing is being worked on.
     /// Each entry in `stalled`, one it was working on that is no longer in
@@ -326,12 +349,16 @@ impl Confirming {
             self.dropped(*key, indexes);
         }
         loop {
-            let left = indexes.take_left_unconfirmed(state);
+            let (remembered, left) = indexes.take_left_unconfirmed(state);
             let index = indexes.of(state);
             let walk = self
                 .walks
                 .get_mut(&snapshot)
                 .expect("a confirmation going on");
+            if let Some(remembered) = remembered {
+                self.bookkeeping.count(remembered.len() as u64);
+                walk.left_index(&remembered, index);
+            }
             walk.left_index(&left, index);
             if walk.current().is_some() {
                 return WalkOn::Waiting { moved };
@@ -346,7 +373,8 @@ impl Confirming {
             let key = NodeKey { state, path };
             let demanded = requests.demands(key);
             let (decision, looked) = walk.decide(path, demanded, index, paths);
-            counters.count_index_entries_touched(looked);
+            counters.count_index_entries_touched(looked.readers);
+            self.bookkeeping.count(looked.examined);
             moved = true;
             match decision {
                 Decision::Recheck => {
@@ -405,7 +433,11 @@ fn covering(key: NodeKey) -> Option<SnapshotId> {
 
 impl Fingerprinted for Confirming {
     fn describe(&self, canon: &mut Canon) -> Described {
-        let Confirming { walks, confirmers } = self;
+        let Confirming {
+            walks,
+            confirmers,
+            bookkeeping: _,
+        } = self;
         canon.item(walks)?;
         canon.item(confirmers)
     }

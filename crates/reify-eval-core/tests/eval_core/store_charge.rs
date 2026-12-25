@@ -5,7 +5,10 @@
 //! bytes the store holds for it; and nothing for the store's own lookup
 //! steps and records. A host reads the total through `Core::store_size`.
 
-use reify_eval_core::{Budget, Builder, Core, Event, Failure, Input, InputKey, Kind, KindId, Path};
+use reify_eval_core::{
+    BesideBody, Budget, Builder, Core, Cx, Declaration, Event, Failure, Input, InputKey, Kind,
+    KindId, Outcome, Path, Produced, Ref,
+};
 
 use crate::toy::{self, Cell, Got, Members, Part, Scope, Solution, Solve, Solved};
 use crate::trim_kinds::{self, Keeping, Passing, Weighed};
@@ -271,6 +274,67 @@ fn a_failure_or_an_absent_outcome_is_charged_the_bytes_the_store_holds_for_it() 
     );
 }
 
+/// Reads the text at binding "message" and answers, as its own outcome,
+/// the failure a panic in a kind's `content` on a stored result gives,
+/// carrying that text: a body may answer a failure it read, and so the
+/// store files one.
+struct FailsNamingAPanic;
+
+impl Kind for FailsNamingAPanic {
+    type Out = i64;
+    const ID: KindId = KindId("test.fails_naming_a_panic");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let at = Ref::binding("message");
+        Produced::Deterministic(match cx.read::<String>(&at).await {
+            Outcome::Value(message) => Outcome::Failure(Failure::FunctionPanicked {
+                function: BesideBody::Content,
+                message: (*message).clone(),
+            }),
+            Outcome::Absent => Outcome::Absent,
+            Outcome::Failure(_) => Outcome::Failure(Failure::BlockedBy { at }),
+        })
+    }
+
+    fn size(_out: &i64) -> u64 {
+        8
+    }
+}
+
+#[test]
+fn a_failure_naming_a_panic_is_charged_its_message() {
+    let charged = |message: String| {
+        let mut core = with_charged()
+            .kind::<FailsNamingAPanic>()
+            .expect("distinct kinds")
+            .build();
+        let q = toy::at("q");
+        let snapshot = core.snapshot([
+            toy::named("m", message.clone()),
+            toy::root(
+                "q",
+                Declaration::new(FailsNamingAPanic::ID).bind("message", toy::input("m")),
+            ),
+        ]);
+        assert_eq!(
+            toy::failed(toy::answer_alone_and_end(&mut core, &snapshot, &q)),
+            Failure::FunctionPanicked {
+                function: BesideBody::Content,
+                message,
+            }
+        );
+        core.store_size()
+    };
+    let short = charged("x".to_owned());
+    let long = charged("x".repeat(101));
+    assert_eq!(
+        long.checked_sub(short),
+        Some(100),
+        "the failure is charged the bytes of its message, {short} and {long}"
+    );
+}
+
 /// Root scope "r": s, a toy solve of the problem at "problem" over t,
 /// whose one constraint is k; t, s's solved part; and k, a cell over t and
 /// the input "offset". Its candidates are 1 to 8: with offset o, the
@@ -348,7 +412,7 @@ fn assert_recounted(core: &Core) {
 
 #[test]
 fn a_core_built_on_a_store_reports_the_size_the_store_had() {
-    let mut core = with_charged().rested_on_alternatives(1).build();
+    let mut core = with_charged().build();
     let passed = passed_along();
     let [k, b, z] = ["k", "b", "z"].map(|member| toy::below("r", &[member]));
     let snapshot = core.snapshot(passed.clone());
@@ -378,20 +442,31 @@ fn a_core_built_on_a_store_reports_the_size_the_store_had() {
 
     let t = toy::below("r", &["t"]);
     let runs = core.counters().body_runs(Solve::ID);
-    for offset in [-7, -5] {
+    let [first, second] = [-7, -5].map(|offset| {
         let solving = core.snapshot(solve_over_cells(offset));
         assert_eq!(
             toy::value_of::<i64>(toy::answer_alone_and_end(&mut core, &solving, &t)),
             -offset
         );
-    }
+        solving
+    });
     assert_eq!(core.counters().body_runs(Solve::ID) - runs, 2);
     assert_eq!(
         trim_kinds::stored(&core, &[Solve::ID]),
-        1,
-        "the second solve's record displaced the first, with its result"
+        2,
+        "each solve's record is kept, with its result"
     );
     assert_recounted(&core);
+    drop(first);
+    core.trim();
+    assert_eq!(
+        trim_kinds::stored(&core, &[Solve::ID]),
+        1,
+        "once the first solving snapshot is let go, the trim removes its solve's result, and \
+         the record with it"
+    );
+    assert_recounted(&core);
+    drop(second);
 
     let size = core.store_size();
     let rebuilt = with_charged().on_store(core.into_store()).build();

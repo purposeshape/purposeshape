@@ -332,7 +332,9 @@ fn solver_infeasible_produces_diagnostics() {
 fn solver_no_progress_produces_warning() {
     let thickness_id = ValueCellId::new("S", "thickness");
 
-    let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let solver = MockConstraintSolver::new_no_progress(reify_ir::NoProgressReason::ExecutorError(
+        "iteration limit reached".into(),
+    ));
 
     let template = TopologyTemplateBuilder::new("S")
         .auto_param("S", "thickness", Type::length())

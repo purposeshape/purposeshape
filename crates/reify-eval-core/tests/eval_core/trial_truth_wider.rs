@@ -29,7 +29,7 @@ use crate::trial_truth::families::instance::an_instance_given_an_argument;
 use crate::trial_truth::families::opener_inside_an_instance::an_opener_inside_an_instance;
 use crate::trial_truth::families::opener_met::an_opener_met_under_the_trial;
 use crate::trial_truth::families::shape::a_shape_under_the_trial;
-use crate::trial_truth::gate::{
+use crate::trial_truth::gate_walk::{
     CALL_AS_A_PROBE_FAMILY, CALL_AS_A_SOLVE_FAMILY, CELLS_AS_A_PROBE_FAMILY,
     CELLS_AS_A_SOLVE_FAMILY, COUNT_AS_A_PROBE_FAMILY, COUNT_AS_A_SOLVE_FAMILY,
     FAILURE_AS_A_PROBE_FAMILY, FAILURE_AS_A_SOLVE_FAMILY, GUARD_AS_A_PROBE_FAMILY,

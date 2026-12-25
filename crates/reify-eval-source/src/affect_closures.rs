@@ -47,23 +47,24 @@ use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::let_frame::LetFrame;
 use crate::link_groups::link_groups;
+use crate::located_term::{Located, Term, TermUnits};
 use crate::made_reads::{MadeDefinition, made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
-use crate::objective_terms::{self, Located, Term, TermUnits};
+use crate::objective_terms;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::Source;
 use crate::table_walk::{
-    Frame, argument_units, braces_tables, named, own_units, parameters, reachable, walk,
-    written_instances,
+    Absorb, Frame, Settling, argument_units, braces_tables, definitions_by_name, named, own_units,
+    parameters, reachable, settle, walk, written_instances,
 };
 use crate::unit::{Argument, ArgumentScope, Unit};
 use crate::unit_id::UnitId;
 
 /// What one definition's sources affect, in its own terms.
 #[derive(Debug, Clone, Default)]
-struct Closures {
+pub(crate) struct Closures {
     /// What can affect each named member's value; a sub's or a
     /// collection's: whether it exists, and its count.
     members: HashMap<PathName, Sources>,
@@ -91,8 +92,7 @@ struct Closures {
     braces_given: HashMap<BelowKey, HashMap<Source, Sources>>,
 }
 
-impl Closures {
-    /// Adds `fresh`; whether anything grew.
+impl Absorb for Closures {
     fn absorb(&mut self, fresh: Closures) -> bool {
         let mut grew = grow(&mut self.everything, fresh.everything);
         for (name, sources) in fresh.members {
@@ -194,11 +194,7 @@ impl<'d> AffectClosures<'d> {
         stdlib: &'d [Definition],
         through_solves: bool,
     ) -> Self {
-        let definitions: HashMap<&DefinitionName, &Definition> = program
-            .iter()
-            .chain(stdlib)
-            .map(|definition| (&definition.name, definition))
-            .collect();
+        let definitions = definitions_by_name(program, stdlib);
         let by_text = definitions
             .values()
             .map(|definition| (definition_text(&definition.name), *definition))
@@ -227,24 +223,8 @@ impl<'d> AffectClosures<'d> {
             reaches: HashMap::new(),
         };
         let order = pass.reached(program);
-        loop {
-            // A round reads its targets' reaches as they stood when it
-            // began. The fixpoint ends on a round in which nothing grew, so
-            // the reaches it read are those of the settled closures.
-            pass.reaches = pass.reaches_of(&order);
-            let mut grew = false;
-            for definition in &order {
-                let fresh = pass.closures_of_new(definition);
-                grew |= pass
-                    .closures
-                    .entry(&definition.name)
-                    .or_default()
-                    .absorb(fresh);
-            }
-            if !grew {
-                return pass;
-            }
-        }
+        settle(&mut pass, &order);
+        pass
     }
 
     /// The definitions `program`'s reach through their subs, collections,
@@ -293,6 +273,18 @@ impl<'d> AffectClosures<'d> {
         self.parameters
             .get(&definition.name)
             .is_some_and(|parameters| parameters.contains(name))
+    }
+}
+
+impl<'d> Settling for AffectClosures<'d> {
+    type Item = &'d Definition;
+    type Closures = Closures;
+
+    /// A round reads its targets' reaches as they stood when it began. The
+    /// fixpoint ends on a round in which nothing grew, so the reaches it
+    /// read are those of the settled closures.
+    fn begin_round(&mut self, order: &[&'d Definition]) {
+        self.reaches = self.reaches_of(order);
     }
 
     /// `definition`'s closures, rebuilt from the closures of all.
@@ -376,6 +368,12 @@ impl<'d> AffectClosures<'d> {
         fresh
     }
 
+    fn closure_mut(&mut self, definition: &'d Definition) -> &mut Closures {
+        self.closures.entry(&definition.name).or_default()
+    }
+}
+
+impl<'d> AffectClosures<'d> {
     /// What can affect the argument `argument`, written by `own`'s instance
     /// for the instance `key` names, in `own`'s terms: a call-form
     /// argument's units stand in `own`, a braces one's in `braces`, each
@@ -1008,6 +1006,7 @@ impl<'d> AffectClosures<'d> {
             .then(|| made_value(unit))
             .flatten()
             .and_then(|made| Some((self.made_target(&made.definition)?, made)));
+        let autos = AutosAt::member(name, &member.constructor_autos);
         let Some((target, made)) = made else {
             if !unit.may_make_instances() {
                 return Vec::new();
@@ -1016,7 +1015,7 @@ impl<'d> AffectClosures<'d> {
             whole.extend(self.unit_sources(
                 frame,
                 unit_id(member),
-                None,
+                Some(&autos),
                 &mut HashSet::new(),
                 None,
             ));
@@ -1028,7 +1027,6 @@ impl<'d> AffectClosures<'d> {
                 braces: Vec::new(),
             }];
         };
-        let autos = AutosAt::member(name, &member.constructor_autos);
         let reach = self.reach_of(target);
         let inputs = made
             .arguments

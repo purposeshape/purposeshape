@@ -8,6 +8,7 @@
 //! (contract 5.4).
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName, Type};
 use reify_eval_core::{Hash128, InputKey, Step};
@@ -137,9 +138,8 @@ pub enum UnknownSort {
     Real,
     /// An integer, a boolean or an enumeration.
     Discrete,
-    /// Anything else: text, a structure, a collection, a sub's placement,
-    /// and an `auto` whose receiving type is not recorded (a constructor
-    /// call's argument).
+    /// Anything else: text, a structure, a collection, and a sub's
+    /// placement.
     Other,
 }
 
@@ -151,6 +151,14 @@ impl UnknownSort {
             Type::Int | Type::Bool | Type::Enum(_) => UnknownSort::Discrete,
             _ => UnknownSort::Other,
         }
+    }
+
+    /// The sort of an `auto` written as an argument, a sub's or a
+    /// constructor call's, whose receiving parameter is declared of type
+    /// `parameter_type`: by that type, other where it is not known. The one
+    /// rule for both kinds of argument `auto`.
+    pub(crate) fn received_as(parameter_type: Option<&Type>) -> Self {
+        parameter_type.map_or(UnknownSort::Other, UnknownSort::of)
     }
 
     /// The sort of an unknown declared as `declared`: a value's by its
@@ -251,6 +259,11 @@ pub(crate) enum ConstraintShape {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProblemObjective {
     pub(crate) sense: Sense,
+    /// The line as written: the sense's word and the expression's text.
+    pub(crate) line: Arc<str>,
+    /// Whether the instance's declarer wrote it in the instance's braces,
+    /// so that its writer is the declarer.
+    pub(crate) in_braces: bool,
     /// The key of the objective's expression: of the definition's own
     /// units, or of the writer's for one written in braces.
     pub(crate) unit: InputKey,

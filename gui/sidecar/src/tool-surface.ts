@@ -8,7 +8,8 @@ export const REIFY_DEBUG_MCP_URL_ENV = 'REIFY_DEBUG_MCP_URL';
 /** The reify-debug MCP server's tool namespace. */
 export const REIFY_DEBUG_TOOL_PREFIX = 'mcp__reify-debug__';
 
-const BASE_TOOLS = 'Read Edit Write Bash Glob Grep';
+/** The --tools set: the only built-in tools the claude child gets. */
+export const BUILTIN_TOOLS = 'Read Edit Write Bash Glob Grep';
 
 /**
  * The live reify-debug endpoint the host passed, verbatim (its Rust
@@ -20,9 +21,9 @@ export function resolveReifyDebugMcpUrl(
   return env[REIFY_DEBUG_MCP_URL_ENV] || undefined;
 }
 
-/** The --allowed-tools grant: base FS/shell tools, plus reify-debug only when live. */
+/** The --allowed-tools pre-approval list: the built-in tools, plus reify-debug only when live. */
 export function allowedTools(reifyDebugMcpUrl: string | undefined): string {
-  return reifyDebugMcpUrl === undefined ? BASE_TOOLS : `${BASE_TOOLS} ${REIFY_DEBUG_TOOL_PREFIX}*`;
+  return reifyDebugMcpUrl === undefined ? BUILTIN_TOOLS : `${BUILTIN_TOOLS} ${REIFY_DEBUG_TOOL_PREFIX}*`;
 }
 
 export interface McpHttpServer {

@@ -6,10 +6,10 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::Severity;
 use reify_eval::{TestResult, TestStatus};
 
 use crate::args::{parse_single_file_arg, split_cfg_args_or_usage};
+use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::report_eval_output;
 use crate::help::TEST_USAGE;
 use crate::parse_and_compile_program;
@@ -32,11 +32,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     // this module.
     let compiled = reify_eval::evaluation_module(&program);
 
-    if compiled
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&compiled.diagnostics) {
         return ExitCode::FAILURE;
     }
 

@@ -731,3 +731,122 @@ structure def Assembly {
     }
     assert_lowers_to_call_typed(&module, "got", Type::angle());
 }
+
+// ── The instance call's key equals the registered function's `fn_ref()`
+// (PRD cross-module-lexical-scoping C-I4, Q7; task #11484) ──────────────────
+
+fn callee_of(expr: &CompiledExpr) -> &reify_ir::FnRef {
+    match &expr.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => callee,
+        other => panic!("expected a UserFunctionCall, got: {other:?}"),
+    }
+}
+
+fn registered<'m>(
+    module: &'m reify_compiler::CompiledModule,
+    symbol: &str,
+) -> &'m reify_ir::CompiledFunction {
+    module
+        .functions
+        .iter()
+        .find(|f| f.name == symbol)
+        .unwrap_or_else(|| {
+            panic!(
+                "no registered {symbol}; functions: {:?}",
+                module.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+            )
+        })
+}
+
+fn assert_key_is_registered_fn(source: &str) {
+    let module = bootstrap_compile_source(source);
+    let errors: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let func = registered(&module, "Pad::Tr::f");
+    assert_eq!(func.module, module.path);
+    assert_eq!(
+        func.fn_ref().params.first(),
+        Some(&Type::StructureRef("Pad".to_string())),
+        "the key's params lead with `self`"
+    );
+    assert_eq!(callee_of(get_let_expr_in(&module, "Entry", "w")), &func.fn_ref());
+}
+
+/// (i) A local conformer declared above the call.
+#[test]
+fn an_instance_call_key_equals_the_registered_fn_for_a_conformer_above() {
+    assert_key_is_registered_fn(
+        "trait Tr { fn f(self) -> Real { 0.0 } }\n\
+         structure def Pad : Tr { fn f(self) -> Real { 7.0 } }\n\
+         structure def Entry {\n    sub q : Pad\n    let w = q.(Tr::f)()\n}\n",
+    );
+}
+
+/// (ii) A local conformer declared below the call.
+#[test]
+fn an_instance_call_key_equals_the_registered_fn_for_a_conformer_below() {
+    assert_key_is_registered_fn(
+        "trait Tr { fn f(self) -> Real { 0.0 } }\n\
+         structure def Entry {\n    sub q : Pad\n    let w = q.(Tr::f)()\n}\n\
+         structure def Pad : Tr { fn f(self) -> Real { 7.0 } }\n",
+    );
+}
+
+/// (iii) A conformer in an imported module, conforming to a trait of a third
+/// module: the key names the conformer's module, where its instance method is
+/// compiled and registered.
+#[test]
+fn an_instance_call_key_names_an_imported_conformers_module() {
+    use reify_compiler::cfg::CfgSet;
+    use reify_compiler::module_dag::ModuleResolver;
+    use reify_compiler::program::compile_program;
+    use reify_core::ModulePath;
+    use reify_ir::Satisfaction;
+    use reify_test_support::mocks::MockConstraintChecker;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("traitmod.ri"),
+        "module traitmod\npub trait Tr {\n    fn f(self) -> Real { 0.0 }\n}\n",
+    )
+    .expect("write traitmod.ri");
+    std::fs::write(
+        dir.path().join("nmod.ri"),
+        "module nmod\nimport traitmod\n\
+         pub structure def Pad : Tr {\n    fn f(self) -> Real { 7.0 }\n}\n",
+    )
+    .expect("write nmod.ri");
+    let main_src = "module main\nimport nmod\nimport traitmod\n\
+                    structure def Entry {\n    sub q : Pad\n    let w = q.(Tr::f)()\n}\n";
+    let main_path = dir.path().join("main.ri");
+    std::fs::write(&main_path, main_src).expect("write main.ri");
+    let program = compile_program(
+        &main_path,
+        main_src,
+        &ModuleResolver::new(dir.path()),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    let errors: Vec<_> = program
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let nmod = program
+        .imports
+        .iter()
+        .find(|u| u.import_path == "nmod")
+        .expect("nmod import unit");
+    let func = registered(&nmod.module, "Pad::Tr::f");
+    assert_eq!(func.module, ModulePath::single("nmod"));
+    assert_eq!(
+        callee_of(get_let_expr_in(program.entry(), "Entry", "w")),
+        &func.fn_ref()
+    );
+}

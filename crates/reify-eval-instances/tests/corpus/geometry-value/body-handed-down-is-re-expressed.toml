@@ -1,0 +1,34 @@
+tests = "a body handed down to a sub written with `at` is re-expressed in the sub's frame, through the inverse of the sub's `at`; handed to a sub with no `at`, or given to a made instance, it is as given."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"A body handed down (Q22)\"); Leo's ruling Q22 of 2026-12-16, esc-10611-1: a body handed down into a sub with an `at` is \"Re-expressed; stays put\"."
+provenance = "geometry-on-the-core leaf γ (#12296), scenario G7, its description rows (leaf ζ₁ #12299 adds the cut's volume); leaf ι (#12303), G7's display and export rows."
+needs = ["instance", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.5 and Q22. `Rig` reads the plate's body in its own frame, placed by the plate's `at` (Q5): `Rig.pb` is `placed(<P>, box(..))`, `P` the move by (0, 0, 20) mm printed `transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0.02 m))`, the box 100 x 100 x 5 mm printed `box(0.1 m, 0.1 m, 0.005 m)`. "A geometry argument given to a sub with an `at` is the placed node of the argument under the inverse of the sub's `at`": `b`'s `at` is the move by (30, 0, 0) mm, whose inverse is the move by (-30, 0, 0) mm, printed `transform([1, 0, 0, 0]q, vec(-0.03 m, 0 m, 0 m))`, so `Rig.b.mate` is that placement over `Rig.pb`, unnormalised. `b`'s `cut` is `difference(block, mate)` over that `mate`, its block 40 x 40 x 10 mm printed `box(0.04 m, 0.04 m, 0.01 m)`. `c` has no `at`, so `Rig.c.mate` is `Rig.pb` as given; "A made instance (a constructor call) has the identity", so the made `Bracket`'s `mate`, read through its value as `Rig.made_mate`, is `Rig.pb` as given. In `Rig.b`, `mate` is a parameter given by argument, no body (Q22, PRD 5.5), so `b`'s display list holds its two bodies, `block` and `cut`, `let`s of geometry calls, in declaration order, unhidden (5.8); its export set is its final body alone, `cut`, in `b`'s own frame, printed as the `Rig.b.cut` row prints it.'''
+
+[[expect]]
+path = "Rig.pb"
+description = "placed(transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0.02 m)), box(0.1 m, 0.1 m, 0.005 m))"
+
+[[expect]]
+path = "Rig.b.mate"
+description = "placed(transform([1, 0, 0, 0]q, vec(-0.03 m, 0 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0.02 m)), box(0.1 m, 0.1 m, 0.005 m)))"
+
+[[expect]]
+path = "Rig.b.cut"
+description = "difference(box(0.04 m, 0.04 m, 0.01 m), placed(transform([1, 0, 0, 0]q, vec(-0.03 m, 0 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0.02 m)), box(0.1 m, 0.1 m, 0.005 m))))"
+
+[[expect]]
+path = "Rig.c.mate"
+same_as = "Rig.pb"
+
+[[expect]]
+path = "Rig.made_mate"
+same_as = "Rig.pb"
+
+[[expect]]
+path = "Rig.b/display"
+display = [{ body = "block" }, { body = "cut" }]
+
+[[expect]]
+path = "Rig.b/export-set"
+export_set = ["difference(box(0.04 m, 0.04 m, 0.01 m), placed(transform([1, 0, 0, 0]q, vec(-0.03 m, 0 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0.02 m)), box(0.1 m, 0.1 m, 0.005 m))))"]

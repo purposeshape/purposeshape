@@ -19,6 +19,7 @@ mod common;
 use reify_ir::{ElementOrderTag, GeometryOp, Value, VolumeMeshing};
 use reify_kernel_gmsh::GmshKernel;
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::validated;
 
 /// ξ (#5116) threads a vertex-merge correspondence map through
 /// `repair_surface_mesh` so per-node attribution survives welding: the
@@ -59,7 +60,7 @@ fn occt_box_attributed_volume_preserves_face_attribution() {
     let gmsh = GmshKernel::new();
     let vm = gmsh
         .mesh_surface_to_volume_attributed(
-            &mesh,
+            &validated(mesh),
             ElementOrderTag::P1,
             &face_anchors,
             MATCH_TOLERANCE_M,

@@ -114,7 +114,6 @@ mod field {
     pub(super) const EDGES: &str = "edges";
     pub(super) const FEATURE_ID: &str = "feature_id";
     pub(super) const LOCAL_INDEX: &str = "local_index";
-    pub(super) const USER_LABEL: &str = "user_label";
     pub(super) const MOD_HISTORY: &str = "mod_history";
     pub(super) const REGION_PAIR: &str = "region_pair";
     pub(super) const SPLITTING_FEATURE_ID: &str = "splitting_feature_id";
@@ -634,11 +633,10 @@ impl ValueCodec for ModEntry {
 
 /// The fields a face record and an edge record share. The role is not one of
 /// them: it is implied by the list the record sits in.
-fn attribute_fields(attribute: &TopologyAttribute) -> [(&'static str, Value); 4] {
+fn attribute_fields(attribute: &TopologyAttribute) -> [(&'static str, Value); 3] {
     [
         (field::FEATURE_ID, attribute.feature_id.to_value()),
         (field::LOCAL_INDEX, attribute.local_index.to_value()),
-        (field::USER_LABEL, attribute.user_label.to_value()),
         (field::MOD_HISTORY, attribute.mod_history.to_value()),
     ]
 }
@@ -648,7 +646,6 @@ fn decode_attribute(record: &Record, role: Role) -> Decoded<TopologyAttribute> {
         feature_id: record.field(field::FEATURE_ID)?,
         role,
         local_index: record.field(field::LOCAL_INDEX)?,
-        user_label: record.field(field::USER_LABEL)?,
         mod_history: record.field(field::MOD_HISTORY)?,
     })
 }
@@ -663,14 +660,13 @@ fn decode_face_record(value: &Value) -> Decoded<TopologyAttribute> {
 
 impl ValueCodec for MidSurfaceEdgeRecord {
     fn to_value(&self) -> Value {
-        let [feature_id, local_index, user_label, mod_history] = attribute_fields(&self.attribute);
+        let [feature_id, local_index, mod_history] = attribute_fields(&self.attribute);
         let (first, second) = self.region_pair;
         structure(
             ty::EDGE_RECORD,
             [
                 feature_id,
                 local_index,
-                user_label,
                 mod_history,
                 (field::REGION_PAIR, [first, second].to_value()),
             ],
@@ -1188,8 +1184,8 @@ fn synthetic_mid_surface_handle_id(
 /// the union of all past dispatches rather than exactly the current result.
 /// A proper fix requires `TopologyAttributeTable::retain()` or a per-entry
 /// remove API, which is out of scope for this task (ζ, #3596).  The gap is
-/// latent and non-observable today because `user_label = None` and dot-method
-/// selectors fall to `Value::Undef`; it will surface as a phantom
+/// latent and non-observable today because dot-method selectors fall to
+/// `Value::Undef`; it will surface as a phantom
 /// `MidSurfaceFace`/`MidSurfaceEdge` target once selector vocab is wired
 /// (tasks 2691/2699).
 pub(crate) fn fold_mid_surface_attributes_into_table(
@@ -1273,7 +1269,6 @@ mod tests {
             feature_id,
             role,
             local_index,
-            user_label: None,
             mod_history: vec![],
         }
     }
@@ -1341,7 +1336,6 @@ mod tests {
         assert_eq!(face_entries.len(), 2, "expected 2 MidSurfaceFace entries");
         for (id, attr) in &face_entries {
             assert_eq!(attr.feature_id.to_string(), feature_id);
-            assert!(attr.user_label.is_none());
             assert!(attr.mod_history.is_empty());
             // High bit set
             assert_eq!(
@@ -1397,10 +1391,10 @@ mod tests {
     /// A `ShellExtractionResult` with every field non-default, for the codec
     /// round-trip: signed-zero and infinite `f64`s, a negative voxel
     /// coordinate, a `u32::MAX` label sentinel, two classified regions, a
-    /// face and an edge record carrying `user_label` / `mod_history` /
-    /// `region_pair`, a coded labelled diagnostic with candidates, and a
-    /// measured `solve_time_ms`. No NaN: the round-trip is compared by
-    /// `Debug` rendering, and NaN renders equal only by accident.
+    /// face and an edge record carrying `mod_history` / `region_pair`, a
+    /// coded labelled diagnostic with candidates, and a measured
+    /// `solve_time_ms`. No NaN: the round-trip is compared by `Debug`
+    /// rendering, and NaN renders equal only by accident.
     fn fully_populated_result() -> ShellExtractionResult {
         let parent = FeatureId::realization("Bracket", 0);
         let derived = FeatureId::derived_mid_surface(&parent);
@@ -1436,7 +1430,6 @@ mod tests {
                 feature_id: derived.clone(),
                 role: Role::MidSurfaceFace,
                 local_index: 7,
-                user_label: Some("user-face".to_string()),
                 mod_history: vec![ModEntry {
                     splitting_feature_id: parent,
                     split_index: 3,
@@ -1447,7 +1440,6 @@ mod tests {
                     feature_id: derived,
                     role: Role::MidSurfaceEdge,
                     local_index: 0,
-                    user_label: Some("user-edge".to_string()),
                     mod_history: vec![],
                 },
                 region_pair: (0, 1),
@@ -1801,8 +1793,8 @@ mod tests {
     }
 
     /// The table holds exactly what the result carries, whole attributes
-    /// included: a face record's `user_label` and `mod_history` are not
-    /// reset to the producer defaults.
+    /// included: a face record's `mod_history` is not reset to the producer
+    /// default.
     #[test]
     fn fold_records_each_naming_record_of_the_result_verbatim() {
         let result = fully_populated_result();

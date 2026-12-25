@@ -40,9 +40,15 @@
 #   cargo run -p reify-spec-conformance --bin divergence-baseline-gen -- --write
 #
 # Seeding (docs/prds/v0_6/e3-decomposition-granularity-ab.md, section 10,
-# addendum (e)): this file starts with zero rows and no marker, so lane (d)
-# reports UNARMED. Parity rows are written without a marker (the parity gate
-# introduced by #6908 found none to write: its binary side is unobservable
-# until `reify check --json`, #6800); #6909 writes its 9.2 rows and adds the
-# bare marker line in the same commit, which arms lane (d). The seed set is the rows of the first committed version of this
-# file that carries the marker; every row written before it becomes a seed row.
+# addendum (e)): the file started with zero rows and no marker, with lane (d)
+# UNARMED. The parity gate introduced by #6908 wrote no row (its binary side
+# is unobservable until `reify check --json`, #6800). The 9.2 vertical slice,
+# introduced by #6909, seeded it: its 9.2 rows and the bare marker line below
+# landed in one commit, which armed lane (d). The seed set is the rows of the
+# first committed version of this file that carries the marker; a row added
+# after it carries `:: l2: esc-N-N`.
+
+SEEDING_MARKER
+crates/reify-spec-conformance/fixtures/9.2/list_count_ignores_undef_elements.ri@wrong-value :: sc-ed61c2 :: #12744 :: `[a, a, a].count` with `a` unset is undef; 9.2.6 gives a determined list's structural count, 3, whatever its element values
+crates/reify-spec-conformance/fixtures/9.2/some_none_is_matched_by_nested_option_patterns.ri@wrong-value :: sc-e0bc61 :: #6020 :: a match over a builtin Option selects no arm (every arm evaluates to undef), so the match cannot tell `some(none)` from `none`
+crates/reify-spec-conformance/fixtures/9.2/user_function_is_entered_with_an_undef_argument.ri@wrong-value :: sc-677679 :: #12745 :: `five(u)` with `u` unset is undef: the old engine's reader does not enter a user function with an undefined argument, where 9.2.7 enters it

@@ -92,7 +92,7 @@ requires a census row in the same change.**
 | prose task-promises outside δ-C's grammar (uncited "in a later task"; trailing `(task N)` on a future clause; promise split across lines) | convention-only — measured and declined (`reify-audit-ptodo-detector.md` §21) | unenforced |
 | whether a declared knob should exist at all | convention-only — deliberately unaudited (`trampoline-param-drop-closure.md` §11) | unenforced |
 | obligations O1–O10 on a node body of `reify-eval-core` (`docs/evaluation-core-contract.md` §2.2) | O4's lending: the compiler, its evidence kept by leaf χ's must-not-compile test (#10554); O9: the core fails the run; O2 and O8: the debug mode's sampled re-run (leaf ο, #10571); O3: the two-places test (leaf δ, #10557); convention-only: O1, O5, O6, O7, the two obligations PRD 13.2 point 29 adds to O4 (a resource type hands out no shared ownership of itself; a section blocks on nothing a body or the host must supply) and O10 (wrap what is made inside a resource) — `docs/prds/evaluation-core.md` §14 | chartered; the convention-only obligations unenforced (leaf ω, #10578, refreshes this row) |
-| the waiting entries of the instances-on-the-core corpus and its needs vocabulary (`crates/reify-eval-instances/tests/corpus/`) | the corpus validity test (`crates/reify-eval-instances/tests/corpus_runner/validity.rs`): a word outside the vocabulary is refused, and the waiting entries counted under every owner of an unbuilt word must equal `waiting.toml` | shipped |
+| the waiting entries of the instances-on-the-core corpus and its needs vocabulary (`crates/reify-eval-instances/tests/corpus/`) | the corpus validity test (`crates/reify-eval-instances/tests/corpus_runner/validity.rs`): a word outside the vocabulary is refused, and the waiting entries counted under every owner of an unbuilt word must equal `waiting.toml`; whether a word's owner, or an `open` row's owner, is a live task is convention-only (the validity test reads no task store) | shipped; owner liveness unenforced |
 | lowering dispatch tables / MemberListSpec member sets (crates/reify-syntax/src/ts_parser/member_list.rs) | grammar_contract_tests (crates/reify-syntax/tests/harness_syntax_grammar/grammar_contract_tests.rs; introduced by #9348) | shipped |
 | check-surface constructs S12 retires or freezes: prose verdict-grammar producers and the LSP's rebuilt-message skip-set, `realization_belongs_to`, guard-branch `Bool` arms, inline trait/template registry inserts, the GUI's free-string diagnostic codes, `"DFMSeverity"` recognition | `tests/infra/test_check_surface_ratchets.py` (rows C3, C4, C5, C8, C9, C11, C13 of `check-surface-subject-and-measurement-context.md` §8; red above a row's baseline, STALE below; C3 and C4 frozen with no lowering leaf) | shipped |
 | the known-failures baseline of the cross-module lexical-scoping cells (`crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`; `docs/prds/v0_6/cross-module-lexical-scoping.md` §7) | the cell harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`: a baselined cell that meets its expectation, or an unbaselined cell that misses it, fails the member naming the row; a row's owner must be a `#NNNN` task number and a row may not name a control; whether the owner is live is convention-only | shipped; owner liveness unenforced |
@@ -176,11 +176,20 @@ its `solve_ranked` argmin override, and #5469 (PRD2 γ) made
 `SolverRegistry::production()` install `CpSatSolver` (Logical slot)
 and `DiscreteFirstFallback` (CrossDomain fallback), so an all-discrete
 component is enumerated by CP-SAT in both shipped binaries and its
-objective picks the configuration. The live successor on that seam: a
-STRICT `auto` over a multi-model all-discrete component resolves
-silently — CP-SAT reports `unique: false` but no diagnostic reaches
-the user (#6554; see `verdict_from_enumeration` in
-`crates/reify-constraints/src/cpsat.rs`).
+objective picks the configuration. Its successor on that seam, a STRICT
+`auto` over a multi-model all-discrete component resolving silently, was
+discharged by #6554 for components with no objective: such a solve is an
+Error (`ConstraintNonUnique`) naming two of its solutions (see
+`StrictWitnesses` in `crates/reify-constraints/src/cpsat/strict_auto.rs`).
+Three silent residues remain on that seam. A strict `auto` whose objective
+optimum is TIED still resolves silently, owned by #8026. A strict `auto`
+under a declared objective that CP-SAT cannot score, such as the geometry
+query in `tests/prd-gate/fixtures/mwaste_coupled_bool.ri`, still gets the
+silent first-model pick, owned by MWASTE α #8487 (its B2 row). Strict
+discrete autos on the mixed discrete+continuous path
+(`crates/reify-constraints/src/mixed_solve.rs`) are outside the interim
+rule and resolve as a plain `Solved { unique: false }` with no Error; #6901,
+which absorbs the rule, owns them.
 
 **House pattern**: the #5014 collateral-observability diagnostic (names a
 whole unresolved cluster when a merged solve is skipped); the relate

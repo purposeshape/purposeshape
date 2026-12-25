@@ -227,8 +227,8 @@ fn eval_dual_at(
             eval_dual_match(discriminant, arms, ctx, seeds, env, record, path)
         }
 
-        CompiledExprKind::UserFunctionCall { function_name, args } => {
-            eval_dual_user_fn(expr, function_name, args, ctx, seeds, env, record, path)
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            eval_dual_user_fn(expr, callee, args, ctx, seeds, env, record, path)
         }
 
         // Everything else is a kind this task does not differentiate.
@@ -1434,7 +1434,7 @@ fn is_intercepted_user_fn(name: &str, arity: usize) -> Option<&'static str> {
 #[allow(clippy::too_many_arguments)]
 fn eval_dual_user_fn(
     expr: &CompiledExpr,
-    function_name: &str,
+    callee: &reify_ir::FnRef,
     args: &[CompiledExpr],
     ctx: &EvalContext,
     seeds: &Seeds,
@@ -1456,7 +1456,7 @@ fn eval_dual_user_fn(
     // — strict for `solve_load_cases`, non-strict and SUBJECT-tag-driven for
     // the combinators (lib.rs:780-782).  That is also why this cannot double
     // evaluate: no argument was evaluated on the dual path at all.
-    if let Some(family) = is_intercepted_user_fn(function_name, args.len()) {
+    if let Some(family) = is_intercepted_user_fn(callee.name(), args.len()) {
         return refuse_or_constant(expr, ctx, seeds, env, record, path, family);
     }
 
@@ -1483,10 +1483,10 @@ fn eval_dual_user_fn(
         });
         return DualValue::opaque(Value::Undef);
     }
-    // Overload selection by name, arity and param types, exactly as the
-    // evaluator resolves it — a different overload would be a different
+    // The callee the compiler recorded, looked up exactly as the evaluator
+    // looks it up (C-I8) — a different overload would be a different
     // function and therefore a different derivative.
-    let Some(func) = crate::find_matching_compiled_function(ctx.functions, function_name, args)
+    let Some(func) = crate::find_matching_compiled_function(ctx.functions, callee, args)
     else {
         seeds.note_refusal(NonDifferentiable::UndefPrimal {
             site: KinkSite::new(path.to_vec()),

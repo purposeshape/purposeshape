@@ -284,17 +284,19 @@ params, lets, fn signatures, local trait members, constraint defs, fields, **and
 enum-variant payload fields** — resolves bare `N` to `Type::Enum(N)`. Known exclusions,
 each with a named owner (not silent) *(refreshed 2026-12-14)*:
 
-- ctor/value position (#6959, which absorbed #5920; D7);
-- a type-param default naming a GENERIC local enum, which keeps the `StructureRef` fallback
-  (#5994).
+- ctor/value position (#6959, which absorbed #5920; D7).
 
-*As landed:* `type`-alias bodies, non-generic type-param defaults and imported user enums are
+*As landed:* `type`-alias bodies, type-param defaults and imported user enums are
 no longer excluded.
 #6259 resolves an alias body through the same resolver as the direct spelling, at the use site,
 so it inherits the shadow (the task-6259 parity section of
 `crates/reify-compiler/tests/harness_langcore/type_alias_compile_tests.rs`). #6399 lowers a
 type-param default naming a non-generic local enum to `Type::Enum` (the #6399 tests in
-`crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs`). #5969 admits
+`crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs`). #5994 lowers
+every type-param default through the full resolver, so a default naming a GENERIC enum follows
+the bare-generic-enum arity rule (filled from that enum's defaults, or E_TYPE_ARG_ARITY) rather
+than the `StructureRef` fallback
+(`crates/reify-compiler/tests/harness_langcore/type_param_default_resolution_tests.rs`). #5969 admits
 an imported user module's `pub enum` to the shadow set through
 `name_env::enums_shadowing_templates` (`imported_enum_shadows_an_imported_std_structure` and the
 rest of the "Imported user-module enums (#5969)" section of the same file).

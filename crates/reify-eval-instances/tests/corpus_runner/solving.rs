@@ -4,7 +4,11 @@
 //! table of member kinds naming the solve crate's solve at `solves`
 //! ([`host_and_kinds`]). The reference (leaf ε₂, #11840) tries the entry's
 //! `[candidates]`, given as a snapshot input (`ReferenceCandidates`), and
-//! an entry with no list loads with none. Nothing is loaded on another
+//! an entry with no list loads with none. Its `[settings]` solve settings,
+//! with a row's own over them where the row sets some, are given as the
+//! settings table's inputs (`SettingInputs`, leaf ι #11845). What an entry
+//! gives the solve is one value, [`Solving`], so every flow loading an
+//! entry gives it the same, through [`load`]. Nothing is loaded on another
 //! solver: leaf ε₃ (#11841) deleted the test solver of decision D8, on
 //! which an entry needing no word of the solve plan used to load.
 //!
@@ -16,29 +20,42 @@
 //! problem.
 
 use reify_core::DefinitionName;
-use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
-use reify_eval_solve::ReferenceCandidates;
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
+use reify_eval_solve::{ReferenceCandidates, SettingInputs};
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
 
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::expected_value::ExpectedValue;
+use crate::geometry_host::with_kernel;
+use crate::solve_settings::SolveSettings;
 use crate::value_match::in_si;
 
 /// The id text of the solve crate's solve kind, whose body runs are a
 /// solve's own.
 pub const SOLVE_KIND: &str = reify_eval_solve::kind_ids::SOLVE.0;
 
-/// A fresh host whose core evaluates the solve crate's kinds, in the
-/// core's debug mode. Every host the runner builds for a solve is this one.
+/// A fresh host whose core evaluates the solve crate's kinds and the
+/// kernel kinds of the geometry host, in the core's debug mode. Every host
+/// the runner builds for a solve is this one.
 pub fn solve_host() -> Host {
-    Host::debugging_with(reify_eval_solve::kinds(Registration::new()))
+    Host::debugging_with(filled().0)
 }
 
 /// The table of member kinds this crate builds, with the solve crate's
-/// solve at `solves`. Every table the runner builds for a solve is this one.
+/// solve at `solves` and the geometry host's kernel slot. Every table the
+/// runner builds for a solve is this one.
 pub fn solve_kinds() -> MemberKinds {
-    reify_eval_solve::with_solves(MemberKinds::built())
+    filled().1
+}
+
+/// The registration and the table, each with the solve crate's kinds, as
+/// the geometry host fills them (geometry_host.rs).
+fn filled() -> (Registration, MemberKinds) {
+    with_kernel(
+        reify_eval_solve::kinds(Registration::new()),
+        reify_eval_solve::with_solves(MemberKinds::built()),
+    )
 }
 
 /// A fresh [`solve_host`] and the [`solve_kinds`] table, as a corpus flow
@@ -47,31 +64,89 @@ pub fn host_and_kinds() -> (Host, MemberKinds) {
     (solve_host(), solve_kinds())
 }
 
-/// The program of `definitions` loaded on `host`, with `candidates` for
-/// the reference to try, as a snapshot input, where there are any.
+/// The program of `definitions` loaded on `host`, given what `solving`
+/// gives the solve: the reference's candidates, where there are any, and
+/// the settings, each a snapshot input.
 pub fn load(
     host: &mut Host,
     definitions: &DefinitionList,
     member_kinds: &MemberKinds,
     roots: &[DefinitionName],
     settings: &Settings,
-    candidates: Option<&ReferenceCandidates>,
+    solving: &Solving,
 ) -> Loaded {
-    match candidates {
-        None => host.load(definitions, member_kinds, roots, settings),
-        Some(candidates) => host.load_with_inputs(
-            definitions,
-            member_kinds,
-            roots,
+    let beside = solving
+        .candidates
+        .as_ref()
+        .map_or_else(SnapshotInputs::new, ReferenceCandidates::snapshot_inputs);
+    host.load_with_inputs(
+        definitions,
+        member_kinds,
+        roots,
+        settings,
+        &solving.settings.snapshot_inputs(beside),
+    )
+}
+
+/// What an entry gives the solve: the candidates the reference tries, and
+/// the settings, as the table's inputs. A runner scenario that builds its
+/// own lists gives them alone ([`Solving::listing`]).
+#[derive(Debug, Clone, Default)]
+pub struct Solving {
+    candidates: Option<ReferenceCandidates>,
+    settings: SettingInputs,
+}
+
+impl Solving {
+    /// What `entry` gives the solve, from its `[candidates]` and its
+    /// `[settings]`; or the problem, naming the entry, that keeps it from
+    /// being given.
+    pub fn of_entry(entry: &LoadedEntry) -> Result<Solving, Problem> {
+        let settings = entry
+            .record
+            .settings
+            .as_ref()
+            .map(|settings| settings.solve.inputs().clone())
+            .unwrap_or_default();
+        Ok(Solving {
+            candidates: entry_candidates(entry)?,
             settings,
-            &candidates.snapshot_inputs(),
-        ),
+        })
+    }
+
+    /// The candidates the reference tries, none where there are none.
+    pub fn candidates(&self) -> Option<&ReferenceCandidates> {
+        self.candidates.as_ref()
+    }
+
+    /// The candidates `candidates`, and no setting.
+    pub fn listing(candidates: ReferenceCandidates) -> Solving {
+        Solving {
+            candidates: Some(candidates),
+            ..Solving::default()
+        }
+    }
+
+    /// The candidates `candidates`, where there are any, and no setting.
+    pub fn listing_any(candidates: Option<&ReferenceCandidates>) -> Solving {
+        candidates
+            .cloned()
+            .map_or_else(Solving::default, Solving::listing)
+    }
+
+    /// These candidates, under these settings with each of `row`'s in
+    /// place of its own.
+    pub fn under(&self, row: &SolveSettings) -> Solving {
+        Solving {
+            candidates: self.candidates.clone(),
+            settings: self.settings.overlaid(row.inputs()),
+        }
     }
 }
 
 /// The candidates `entry` gives the reference, none where it gives none;
 /// or the problem, naming the entry, that keeps them from being tried.
-pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidates>, Problem> {
+fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidates>, Problem> {
     let Some(given) = &entry.record.candidates else {
         return Ok(None);
     };
@@ -137,25 +212,29 @@ mod tests {
     use reify_core::DimensionVector;
     use reify_ir::Value;
 
-    use reify_eval_solve::ReferenceCandidates;
+    use reify_eval_solve::{ReferenceCandidates, Setting, SettingValue};
 
-    use super::{entry_candidates, tried_value};
+    use super::{Solving, tried_value};
     use crate::expected_value::parse;
     use crate::ordered_answers::mm;
     use crate::scenario_builders::path;
     use crate::seeded::seeded;
 
     /// An entry gives its candidates to the reference (leaf ε₂, #11840), as
-    /// `ReferenceCandidates` built from the same lists.
+    /// `ReferenceCandidates` built from the same lists, and its settings to
+    /// the solve as the table's inputs (leaf ι, #11845).
     #[test]
-    fn the_solve_crate_takes_candidates_for_the_reference() {
+    fn an_entry_gives_the_solve_its_candidates_and_its_settings() {
         let entry = seeded(
             "seeded-listed-for-the-reference",
             r#"tests = "seeded"
 rule = "seeded"
 provenance = "PRD 12.1 rule 10"
-needs = ["unknown", "reference"]
+needs = ["unknown", "reference", "settings"]
 answer_basis = "seeded"
+
+[settings]
+discrete_combinations = 5
 
 [[candidates.unknown]]
 path = "Asm.x"
@@ -178,9 +257,14 @@ decision = { word = "decided" }
         let reference =
             ReferenceCandidates::new(lists.iter().map(|(at, values)| (path(at), values.clone())))
                 .unwrap_or_else(|refused| panic!("the lists are taken: {refused:?}"));
-        let given = entry_candidates(&entry)
-            .unwrap_or_else(|problem| panic!("the reference takes the candidates: {problem}"));
-        assert_eq!(given, Some(reference));
+        let given = Solving::of_entry(&entry)
+            .unwrap_or_else(|problem| panic!("the solve takes the entry's inputs: {problem}"));
+        assert_eq!(given.candidates, Some(reference));
+        assert_eq!(
+            given.settings.value(Setting::DiscreteCombinations),
+            Some(SettingValue::Count(5))
+        );
+        assert_eq!(given.settings.value(Setting::IntegerDomainValues), None);
     }
 
     fn tried(text: &str) -> Result<Value, String> {

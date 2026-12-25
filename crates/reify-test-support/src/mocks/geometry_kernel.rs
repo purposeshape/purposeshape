@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use reify_core::ContentHash;
+use reify_ir::geometry::ValidatedMesh;
 use reify_ir::{
     BRepKind, ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle,
     GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh,
@@ -146,6 +147,10 @@ pub struct MockGeometryKernel {
     /// Optional canned [`Mesh`] returned from `tessellate(handle, tol)`, set by
     /// [`Self::with_tessellation_output`]; `None` keeps `minimal_valid_mesh(true)`.
     tessellation_output: Option<Mesh>,
+    /// Optional canned [`Mesh`] returned from `realize_mesh_from_voxel`, set by
+    /// [`Self::with_voxel_surfacing_output`]; `None` keeps
+    /// `minimal_valid_mesh(false)`.
+    voxel_surfacing_output: Option<Mesh>,
     /// The hook `attribute_hook()` serves, set by [`Self::with_attribute_hook`];
     /// `None` serves no hook.
     attribute_hook: Option<Box<dyn KernelAttributeHook>>,
@@ -172,6 +177,7 @@ impl MockGeometryKernel {
             next_ingest_id: None,
             ingested_handles: Arc::new(Mutex::new(Vec::new())),
             tessellation_output: None,
+            voxel_surfacing_output: None,
             attribute_hook: None,
             reset_calls: Arc::new(Mutex::new(0)),
         }
@@ -264,6 +270,15 @@ impl MockGeometryKernel {
     /// instead of `minimal_valid_mesh(true)`, whatever the tolerance.
     pub fn with_tessellation_output(mut self, mesh: Mesh) -> Self {
         self.tessellation_output = Some(mesh);
+        self
+    }
+
+    /// Every `realize_mesh_from_voxel` call on a live handle returns a clone
+    /// of `mesh` instead of `minimal_valid_mesh(false)`, whatever the iso
+    /// level, so a test can hand the MarchingCubes (Voxel→Mesh) conversion a
+    /// mesh that breaks the mesh contract.
+    pub fn with_voxel_surfacing_output(mut self, mesh: Mesh) -> Self {
+        self.voxel_surfacing_output = Some(mesh);
         self
     }
 
@@ -1395,11 +1410,14 @@ impl MockGeometryKernel {
 }
 
 impl reify_ir::MeshIngest for MockGeometryKernel {
-    fn ingest_mesh(&mut self, _mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn ingest_mesh(&mut self, _mesh: &ValidatedMesh) -> Result<GeometryHandle, GeometryError> {
         self.mint_ingested()
     }
 
-    fn register_mesh_handle(&mut self, _mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn register_mesh_handle(
+        &mut self,
+        _mesh: &ValidatedMesh,
+    ) -> Result<GeometryHandle, GeometryError> {
         self.mint_ingested()
     }
 }
@@ -1407,7 +1425,9 @@ impl reify_ir::MeshIngest for MockGeometryKernel {
 impl reify_ir::VoxelSurfacing for MockGeometryKernel {
     /// Task 5001 (γ): this mock acts as a Voxel→Mesh MarchingCubes source in
     /// conversion-executor tests. Succeeds on any live handle with a minimal
-    /// non-empty contract-valid mesh, mirroring `tessellate`'s canned-mesh
+    /// non-empty contract-valid mesh, or the mesh set by
+    /// [`MockGeometryKernel::with_voxel_surfacing_output`], mirroring
+    /// `tessellate`'s canned-mesh
     /// pattern (the caller-supplied `handle` need not name a real voxel grid —
     /// this is a test double, not the real FFI kernel).
     fn realize_mesh_from_voxel(
@@ -1417,7 +1437,10 @@ impl reify_ir::VoxelSurfacing for MockGeometryKernel {
         _adaptive: bool,
     ) -> Result<Mesh, GeometryError> {
         self.handles.check(handle)?;
-        Ok(minimal_valid_mesh(false))
+        Ok(self
+            .voxel_surfacing_output
+            .clone()
+            .unwrap_or_else(|| minimal_valid_mesh(false)))
     }
 
     /// Task 5001 (γ): a non-trivial, field-derived `ContentHash` — distinct
@@ -1452,7 +1475,7 @@ impl reify_ir::VolumeMeshing for MockGeometryKernel {
 
     fn mesh_surface_to_volume(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         _element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
         Err(GeometryError::OperationFailed(
@@ -1462,7 +1485,7 @@ impl reify_ir::VolumeMeshing for MockGeometryKernel {
 
     fn mesh_surface_to_volume_attributed(
         &self,
-        _surface: &Mesh,
+        _surface: &ValidatedMesh,
         _element_order: ElementOrderTag,
         _face_anchors: &[(GeometryHandleId, [f64; 3])],
         _match_tolerance: f64,

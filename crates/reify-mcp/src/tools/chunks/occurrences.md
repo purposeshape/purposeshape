@@ -31,6 +31,7 @@ occurrence def Welding : Joining {
 - Compose sequentially via `connect` on occurrence ports
 - Can be chained: `chain casting -> machining -> heat_treat -> finishing`
 - Same member kinds as structures: `param`, `port`, `sub`, `let`, `constraint`
+- Exporting geometry uses `std.io`'s Output occurrences (`STEPOutput`, `STLOutput`, …), each declared as a `sub`: see topic `stdlib`, "Exporting a part"
 
 ## Port Directions
 

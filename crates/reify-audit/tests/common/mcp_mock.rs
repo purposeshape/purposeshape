@@ -3,22 +3,29 @@
 //! binary) without a live serve.
 //!
 //! A tiny blocking HTTP/1.1 server on a loopback port speaks just enough of
-//! MCP streamable-HTTP to answer `initialize`, `notifications/initialized`
-//! and `tools/call`. A test-supplied responder maps each `tools/call`'s
-//! `arguments` to the JSON-RPC `result` to send back, or to `None` for an
-//! error envelope.
+//! MCP streamable-HTTP to answer `initialize`, `notifications/initialized`,
+//! `tools/list` and `tools/call`. A test-supplied responder maps each
+//! `tools/call` to the JSON-RPC `result` to send back, or to `None` for an
+//! error envelope. [`spawn_mock_mcp_dispatching`]'s responder sees the whole
+//! [`ToolCall`] (tool name and arguments), so one session can answer
+//! different tools differently; every other spawner's responder sees only
+//! the `arguments`. `tools/list` is answered with
+//! [`MockConfig::tools_list_result`] verbatim.
 //!
 //! ## Session id
 //!
 //! The `initialize` response carries an `Mcp-Session-Id` header
 //! ([`MOCK_SESSION_ID`]), because `JcodemunchClient` treats an initialize
 //! response with no server-assigned session as a hard `Protocol` failure.
+//! [`InitializeReply::Unassigned`] is the one reply that omits it, so that
+//! failure itself can be driven.
 //! The mock assigns the header but does not police it — see
 //! [`write_response_with_session`] for why enforcement is off the table.
 //!
 //! ## Wire framing, result shape and initialize reply
 //!
-//! Three orthogonal axes, all chosen per server through [`MockConfig`].
+//! Three orthogonal axes, all chosen per server through [`MockConfig`]
+//! (beside its fourth field, the `tools/list` result).
 //! [`Framing`] selects the wire
 //! framing: [`Framing::Json`] drives `mcp_wire::decode_body`'s bare-body
 //! branch and [`Framing::Sse`] its `contains("text/event-stream")` branch.
@@ -35,10 +42,12 @@
 //! sniff content-type, so SSE-framing that leg would be untestable fiction.
 //! [`ResultShape`] independently selects the `tools/call` result envelope
 //! (`structuredContent` vs the `content[0].text` fallback), mirroring
-//! `call_tool`'s two decode branches. [`InitializeReply`] selects the
-//! handshake: a well-formed MCP `InitializeResult`, or a raw status and body
-//! that still assigns a session id, so a client's handshake validation can be
-//! driven with a reply that only an inspection of the body can reject.
+//! `call_tool`'s two decode branches, or hands the responder's value over as
+//! the `result` itself ([`ResultShape::Verbatim`]). [`InitializeReply`]
+//! selects the handshake: a well-formed MCP `InitializeResult`, a raw status
+//! and body that still assigns a session id, so a client's handshake
+//! validation can be driven with a reply that only an inspection of the body
+//! can reject, or a raw status and body that assigns none.
 //!
 //! ## Hang-proofing
 //!
@@ -51,9 +60,10 @@
 //!
 //! ## Signature stability
 //!
-//! [`spawn_mock_mcp`], [`spawn_mock_mcp_on`], [`write_response`] and
-//! [`write_response_with_session`] keep fixed signatures and delegate into
-//! the cores ([`spawn_mock_mcp_configured`], [`write_response_framed`]). They
+//! [`spawn_mock_mcp`], [`spawn_mock_mcp_on`], [`spawn_mock_mcp_configured`],
+//! [`write_response`] and [`write_response_with_session`] keep fixed
+//! signatures and delegate into the cores ([`spawn_mock_mcp_dispatching`],
+//! [`write_response_framed`]). They
 //! have many call sites across unrelated suites, so a new axis goes into
 //! [`MockConfig`] and the core, never into a wrapper's signature.
 //!
@@ -176,12 +186,17 @@ pub enum Framing {
 /// `result.structuredContent` early return; [`ResultShape::ContentText`]
 /// drives the `result.content[].text` fallback. The `None` /
 /// error-envelope branch (task not found) is shape-independent and stays
-/// the same under either variant.
+/// the same under every variant.
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq)]
 pub enum ResultShape {
     StructuredContent,
     ContentText,
+    /// The responder's value IS the JSON-RPC `result`, sent unwrapped. The
+    /// one shape that can carry a text body unquoted in `content[0].text`
+    /// (a jcodemunch MUNCH/1 payload, say): [`ResultShape::ContentText`]
+    /// serializes the responder's value, so a string arrives JSON-quoted.
+    Verbatim,
 }
 
 /// What the mock answers `initialize` with — the handshake axis,
@@ -198,18 +213,28 @@ pub enum InitializeReply {
     /// A client's session check can therefore never be what rejects this
     /// reply; only an inspection of the body can.
     Raw { status: u16, body: &'static str },
+    /// `status` with `body` written verbatim as `application/json`, whatever
+    /// the server's [`Framing`], with NO `Mcp-Session-Id` header: a server
+    /// that never assigned a session.
+    Unassigned { status: u16, body: &'static str },
 }
 
-/// The three orthogonal axes one mock server answers on; consumed by
-/// [`spawn_mock_mcp_configured`]. [`MockConfig::default`] is the
-/// [`Framing::Json`] / [`ResultShape::StructuredContent`] /
-/// [`InitializeReply::WellFormed`] server [`spawn_mock_mcp`] stands up.
+/// The three orthogonal axes one mock server answers on, plus what it
+/// advertises on `tools/list`; consumed by [`spawn_mock_mcp_dispatching`].
+/// [`MockConfig::default`] is the [`Framing::Json`] /
+/// [`ResultShape::StructuredContent`] / [`InitializeReply::WellFormed`]
+/// server [`spawn_mock_mcp`] stands up, advertising no tools.
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct MockConfig {
     pub framing: Framing,
     pub shape: ResultShape,
     pub initialize: InitializeReply,
+    /// The raw JSON text of the `tools/list` JSON-RPC `result`, spliced into
+    /// the reply unparsed, under the server's [`Framing`]. Raw text rather
+    /// than a `Value`, so a test can advertise a malformed list. Defaults to
+    /// `{"tools":[]}`.
+    pub tools_list_result: &'static str,
 }
 
 #[allow(dead_code)]
@@ -219,8 +244,18 @@ impl Default for MockConfig {
             framing: Framing::Json,
             shape: ResultShape::StructuredContent,
             initialize: InitializeReply::WellFormed,
+            tools_list_result: r#"{"tools":[]}"#,
         }
     }
+}
+
+/// One `tools/call` as [`spawn_mock_mcp_dispatching`]'s responder sees it:
+/// the requested tool's `name` (`params.name`, or `""` when absent) and its
+/// `arguments` (`params.arguments`, or `null` when absent).
+#[allow(dead_code)]
+pub struct ToolCall<'a> {
+    pub name: &'a str,
+    pub arguments: &'a serde_json::Value,
 }
 
 #[allow(dead_code)]
@@ -238,8 +273,9 @@ pub fn write_response(stream: &mut TcpStream, status: u16, body: &[u8]) {
 /// backs the `--fused-memory-url` loader tests, and `fused_memory_client`
 /// still mints its own id and sends it on `initialize`, so enforcement
 /// would turn all of those red. The jcodemunch-side contract is locked
-/// gate-resident by the hermetic unit tests in `jcodemunch_client.rs`,
-/// which assert the request headers directly.
+/// gate-resident by the hermetic tests in `tests/jcodemunch_client.rs`,
+/// which assert the request headers directly through
+/// [`MockServer::observed_handle`].
 ///
 /// Always [`Framing::Json`] — a thin wrapper over [`write_response_framed`]
 /// whose signature stays fixed (see the module doc's "Signature
@@ -417,20 +453,16 @@ where
         framing,
         shape,
         initialize: InitializeReply::WellFormed,
+        ..MockConfig::default()
     };
     spawn_mock_mcp_configured(listener, config, task_responder)
 }
 
-/// The single core every spawner delegates to: one mock MCP server on an
-/// ALREADY-BOUND `listener`, answering per `config`'s three orthogonal axes
-/// ([`Framing`], [`ResultShape`], [`InitializeReply`]).
+/// One mock MCP server on an ALREADY-BOUND `listener`, answering per
+/// `config`, whose responder sees only each `tools/call`'s `arguments`.
 ///
-/// The `notifications/initialized` leg always answers 202 with an empty
-/// body, under every config.
-///
-/// The accept loop uses a short `set_nonblocking` poll so it wakes
-/// periodically to check the stop flag even without a wakeup connection —
-/// that way a stop request can't hang the test runner.
+/// Thin wrapper over [`spawn_mock_mcp_dispatching`], which also hands its
+/// responder the tool's name; see that function for the accept-loop details.
 #[allow(dead_code)]
 pub fn spawn_mock_mcp_configured<F>(
     listener: TcpListener,
@@ -440,10 +472,37 @@ pub fn spawn_mock_mcp_configured<F>(
 where
     F: Fn(&serde_json::Value) -> Option<serde_json::Value> + Send + Sync + 'static,
 {
+    spawn_mock_mcp_dispatching(listener, config, move |call: &ToolCall| {
+        task_responder(call.arguments)
+    })
+}
+
+/// The single core every spawner delegates to: one mock MCP server on an
+/// ALREADY-BOUND `listener`, answering per `config`'s three orthogonal axes
+/// ([`Framing`], [`ResultShape`], [`InitializeReply`]) and its `tools/list`
+/// result, with a `responder` that sees each `tools/call` whole
+/// ([`ToolCall`]: name and arguments), so it can answer by tool name.
+///
+/// The `notifications/initialized` leg always answers 202 with an empty
+/// body, under every config.
+///
+/// The accept loop uses a short `set_nonblocking` poll so it wakes
+/// periodically to check the stop flag even without a wakeup connection —
+/// that way a stop request can't hang the test runner.
+#[allow(dead_code)]
+pub fn spawn_mock_mcp_dispatching<F>(
+    listener: TcpListener,
+    config: MockConfig,
+    responder: F,
+) -> MockServer
+where
+    F: Fn(&ToolCall) -> Option<serde_json::Value> + Send + Sync + 'static,
+{
     let MockConfig {
         framing,
         shape,
         initialize,
+        tools_list_result,
     } = config;
     let addr = listener.local_addr().expect("local_addr");
     let url = format!("http://127.0.0.1:{}/mcp/", addr.port());
@@ -451,7 +510,7 @@ where
     let stop_clone = Arc::clone(&stop);
     let observed: Arc<Mutex<Vec<ObservedRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let observed_clone = Arc::clone(&observed);
-    let responder = Arc::new(task_responder);
+    let responder = Arc::new(responder);
 
     // Non-blocking accept with a short poll so the accept loop wakes
     // regularly enough to notice the stop flag even if the wakeup
@@ -534,6 +593,15 @@ where
                             body.as_bytes(),
                         );
                     }
+                    InitializeReply::Unassigned { status, body } => {
+                        write_response_framed(
+                            &mut stream,
+                            status,
+                            None,
+                            Framing::Json,
+                            body.as_bytes(),
+                        );
+                    }
                 },
                 "notifications/initialized" => {
                     // Always 202/empty regardless of `framing` — see the
@@ -541,13 +609,27 @@ where
                     // be untestable fiction.
                     write_response(&mut stream, 202, b"");
                 }
+                "tools/list" => {
+                    let id = req_id.unwrap_or(serde_json::Value::Null);
+                    let resp =
+                        format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{tools_list_result}}}"#);
+                    write_response_framed(&mut stream, 200, None, framing, resp.as_bytes());
+                }
                 "tools/call" => {
-                    let args = body
-                        .get("params")
+                    let params = body.get("params");
+                    let name = params
+                        .and_then(|p| p.get("name"))
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("");
+                    let args = params
                         .and_then(|p| p.get("arguments"))
                         .cloned()
                         .unwrap_or(serde_json::Value::Null);
-                    let resp_value = match responder(&args) {
+                    let call = ToolCall {
+                        name,
+                        arguments: &args,
+                    };
+                    let resp_value = match responder(&call) {
                         Some(structured) => {
                             let result = match shape {
                                 ResultShape::StructuredContent => {
@@ -556,6 +638,7 @@ where
                                 ResultShape::ContentText => serde_json::json!({
                                     "content": [{"type": "text", "text": structured.to_string()}]
                                 }),
+                                ResultShape::Verbatim => structured,
                             };
                             serde_json::json!({
                                 "jsonrpc": "2.0",
@@ -597,6 +680,12 @@ where
 impl MockServer {
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The loopback address the mock listens on, for a test that must speak
+    /// to it below the MCP client (a raw `TcpStream`, say).
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
     }
 
     /// A handle to the observed-request log, rather than a snapshot copy.

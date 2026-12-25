@@ -195,8 +195,6 @@ export function Viewport(props: ViewportProps) {
         );
       }
       window.__REIFY_DEBUG__.viewports[props.viewportId] = debugEntry;
-      // Keep the legacy single slot so direct-stub-injection tests still work.
-      window.__REIFY_DEBUG__.viewport = debugEntry;
     }
 
     // Render-on-demand: keep rAF loop alive (for OrbitControls damping)
@@ -462,8 +460,8 @@ export function Viewport(props: ViewportProps) {
     // synchronously as a side effect. No other code path touches prevVisKeys.
     let prevVisKeys = new Set<string>();
     // COUPLED INVARIANT with meshManager.ts: the `sync()` function in meshManager
-    // prunes any visibilityMap entry whose key is absent from the incoming mesh set
-    // (orphan-prune block at the end of sync). That prune is safe precisely because
+    // drops every visibility pre-set whose entity is absent from the incoming mesh
+    // set (the pendingVisibility clear at the end of sync). That prune is safe precisely because
     // this effect re-applies the authoritative `props.entityVisibility` on every
     // reactive tick, so legitimate state is re-set after a prune. The two pieces
     // form a pair: changing orphan-pruning in meshManager requires revisiting this
@@ -559,10 +557,6 @@ export function Viewport(props: ViewportProps) {
         // Per-key cleanup — only remove this viewport's entry from the map
         // so sibling viewports that are still mounted survive.
         delete window.__REIFY_DEBUG__.viewports?.[props.viewportId];
-        // Clear the legacy single slot only if it still points to us.
-        if (window.__REIFY_DEBUG__.viewport?.scene === scene) {
-          delete window.__REIFY_DEBUG__.viewport;
-        }
       }
     });
   });

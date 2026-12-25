@@ -15,7 +15,11 @@ serde_json.workspace = true
 
 [dev-dependencies]
 # DEV only: crate rule `reify-test-support-is-dev-only` (scripts/crate-strata.json)
-# forbids a normal dependency. `check-faithful` and nothing heavier: the test
-# targets register the fast-tier runner over `check_faithful::check_file`.
-reify-test-support = { workspace = true, features = ["check-faithful"] }
+# forbids a normal dependency. `check-faithful` and `expr-value` and nothing
+# heavier: the test targets register the fast-tier `check` runner over
+# `check_faithful::check_file_source` and the `eval` value runner over
+# `expr_value::let_value` (reify-expr, never reify-eval, so no OCCT).
+reify-test-support = { workspace = true, features = ["check-faithful", "expr-value"] }
+# The value runner names `reify_ir::Value` and walks `CompiledExpr`s.
+reify-ir.workspace = true
 tempfile.workspace = true

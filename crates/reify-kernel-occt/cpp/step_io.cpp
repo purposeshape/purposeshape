@@ -166,8 +166,9 @@ struct StepPlaneAngleAuditCounts {
 ///
 /// AN ALLOW-LIST, NOT A DENY-LIST, and that direction is the whole point. The
 /// three unit-CARRYING spellings plus these five are every
-/// `StepRepr_RepresentationContext` descendant OCCT 7.8 defines (verified in
-/// /usr/include/opencascade: the base itself, GlobalUncertaintyAssignedContext,
+/// `StepRepr_RepresentationContext` descendant OCCT defines (verified in the
+/// 7.8 headers, and re-verified by #8269 in the 7.9.3 headers reify links,
+/// /opt/reify-deps/include/opencascade: the base itself, GlobalUncertaintyAssignedContext,
 /// ParametricRepresentationContext, GeometricRepresentationContext, and
 /// GeometricRepresentationContextAndParametricRepresentationContext). A ninth
 /// spelling — a later OCCT release, or an XCAF/STEPCAFControl writer path —
@@ -208,8 +209,9 @@ bool step_context_carries_no_units(const Handle(Standard_Transient)& entity) {
 /// the same export produced, which is what reddens that naive form.
 ///
 /// EVERY COMPOSITE SPELLING OCCT DEFINES MUST BE UNWRAPPED HERE, not just the
-/// one today's fixture happens to emit. OCCT 7.8 has two (verified in
-/// /usr/include/opencascade, both exported from libTKDESTEP): the three-part
+/// one today's fixture happens to emit. OCCT has two (verified in the 7.8
+/// headers and re-verified by #8269 in the 7.9.3 ones, both exported from
+/// libTKDESTEP): the three-part
 /// `…GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx` a solid export
 /// produces, and the two-part
 /// `…GeometricRepresentationContextAndGlobalUnitAssignedContext` (identical
@@ -236,7 +238,7 @@ Handle(StepRepr_GlobalUnitAssignedContext) step_unit_assigned_context(
     bool* unrecognised_spelling = nullptr) {
     // ONE discriminating downcast ahead of the three spellings below: every
     // one of them derives from `StepRepr_RepresentationContext` (verified in
-    // the OCCT 7.8 headers — including `StepRepr_GlobalUnitAssignedContext`
+    // the OCCT 7.8 and 7.9.3 headers — including `StepRepr_GlobalUnitAssignedContext`
     // itself), while a transferred model is overwhelmingly CARTESIAN_POINT /
     // ADVANCED_FACE / EDGE_CURVE entities that are none of them. This walk
     // runs on EVERY production export over hundreds of thousands of Part-21
@@ -350,7 +352,7 @@ enum class StepAngleUnitKind {
 /// Classify one model entity as an angular unit declaration.
 ///
 /// DOWNCAST TO THE `…And…` COMPOSITES, NOT TO `StepBasic_PlaneAngleUnit`.
-/// Verified in the OCCT 7.8 headers: `StepBasic_SiUnitAndPlaneAngleUnit`
+/// Verified in the OCCT 7.8 and 7.9.3 headers: `StepBasic_SiUnitAndPlaneAngleUnit`
 /// derives from `StepBasic_SiUnit` and only *composes* a
 /// `Handle(StepBasic_PlaneAngleUnit)` member, so a
 /// `DownCast<StepBasic_PlaneAngleUnit>` returns null on the real emitted
@@ -1342,7 +1344,7 @@ void apply_step_guard_fault(const Handle(Interface_InterfaceModel)& model,
     if (fault == StepGuardFault::UnrecognisedContext) {
         // A representation context of a spelling the guard cannot resolve.
         //
-        // NO OCCT 7.8 TYPE FITS, and that is not an accident: the V5
+        // NO OCCT 7.8 OR 7.9.3 TYPE FITS, and that is not an accident: the V5
         // allow-list enumerates every `StepRepr_RepresentationContext`
         // descendant the headers define, which is precisely what makes V5
         // unreachable from any model this build can produce. So the fixture
@@ -1568,8 +1570,8 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
     if (want_ap242) {
         // Honest AP242 degradation: if the linked OCCT rejected AP242DIS
         // (SetCVal failed, or the static did not actually take the value),
-        // fall back to AP214DIS and report it. The linked OCCT (7.8.1 as of
-        // 2026-12) DOES support AP242DIS, so this branch is a guard for
+        // fall back to AP214DIS and report it. The linked OCCT (7.9.3 since
+        // #8269, as 7.8.1 before it) DOES support AP242DIS, so this branch is a guard for
         // builds that don't — it is intentionally not exercised in-tree.
         const char* current = Interface_Static::CVal("write.step.schema");
         bool accepted = set_ok && current != nullptr &&
@@ -1722,12 +1724,16 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
     // B7, where dated findings belong; the move is deferred because #6184
     // holds no lock on that file.)
     //
-    // WHICH OCCT. This writer is SYSTEM OCCT 7.8 from
-    // /usr/lib/x86_64-linux-gnu, NOT the 7.9.3 in /opt/reify-deps:
-    // crates/reify-build-utils/src/lib.rs deliberately lists system paths
-    // first for NativeDep::Occt (the deps tree ships 7.9 only as a
-    // transitive gmsh dependency). Both are loaded into one address space,
-    // and exported files carry 'Open CASCADE STEP processor 7.8'.
+    // WHICH OCCT. This log was measured on SYSTEM OCCT 7.8 from
+    // /usr/lib/x86_64-linux-gnu, which reify linked until #8269. Since #8269
+    // the writer is the deps tree's OCCT 7.9.3 in /opt/reify-deps (the occt
+    // row of crates/reify-build-utils/native-deps.toml leads with it; it is
+    // the one OCCT in the process), and exported files carry
+    // 'Open CASCADE STEP processor 7.9'. The statics above
+    // (write.step.schema, step.angleunit.mode, xstep.cascade.unit) still drive
+    // 7.9.3's DESTEP_Parameters-based writer: the handle_step_export and
+    // step_plane_angle_guard tests pass on it unchanged. The instance numbers
+    // below are 7.8's and were not re-measured.
     //
     // NO-ANGLE-KNOB SWEEP. Checked in the 7.8 headers, and additionally in
     // V7_9_0, V7_9_3, V8_0_1 and master: all clean, and there is no 7.10.
@@ -1875,7 +1881,7 @@ ExportStepResult export_step(const OcctShape& shape, rust::Str schema) {
         //
         // The Transfer-status check in `export_step_locked` cannot see this
         // case: `writer.Transfer` reports IFSelect_RetDone for an empty
-        // compound and writes a geometry-free file (measured, OCCT 7.8).
+        // compound and writes a geometry-free file (measured, OCCT 7.8; re-validated on 7.9.3 by #8269).
         reject_empty_input_shape(shape.shape, "shape to export");
 
         std::lock_guard<std::mutex> lock(g_xstep_global_state_mutex);

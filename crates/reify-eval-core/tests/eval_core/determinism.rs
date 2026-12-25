@@ -14,7 +14,7 @@ use reify_eval_core::{
     Input, InputKey, Kind, KindId, Outcome, Path, Produced, Ref, SnapshotId,
 };
 
-use crate::probe::{self, Log, Probe, Saw};
+use crate::probe::{self, Log, Probe, Saw, Sight};
 use crate::toy::{self, Cell, Collection, Contented, Elements, Part, Problem, Solution};
 
 /// A test-local stand-in for a tolerant computation (catalogue, leaf ο):
@@ -529,6 +529,90 @@ fn a_false_determinism_claim_at_a_filled_key_is_reported_and_answers_the_result_
 }
 
 thread_local! {
+    /// How many times `HeldContentPanics::content` panicked on this
+    /// thread.
+    static HELD_CONTENT_PANICS: Counted<u64> = const { Counted::new(0) };
+}
+
+/// `FalselyDeterministicSolve`'s body under an id of its own, whose
+/// `content` panics on a result numbered below the runs ended so far on
+/// this thread: on the result held at a key once a later run there has
+/// ended, never on the result a run has just produced. It breaks O15 and
+/// O17 on purpose.
+struct HeldContentPanics;
+
+impl Kind for HeldContentPanics {
+    type Out = Solution;
+    const ID: KindId = KindId("test.numbered_solve.held_content_panics");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Solution> {
+        <FalselyDeterministicSolve as Kind>::run(cx).await
+    }
+
+    fn content(out: &Solution) -> Option<Hash128> {
+        let ended = NUMBERED.with(Counted::get);
+        if matches!(out.0.last(), Some(Part::Int(run)) if *run < ended) {
+            HELD_CONTENT_PANICS.with(|panics| panics.set(panics.get() + 1));
+            panic!("toy content broke on the held result");
+        }
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The model of the test above, with a kind whose `content` panics on the
+/// result held at the key once the second run there has ended: comparing
+/// the held result with the second run's meets the panic. As Leo ruled
+/// (2026-12-20, esc-12076-3, Q1 = B), a panic in a function beside the body
+/// on a result already stored is a failure at the path that needed it,
+/// given in the snapshot's index only: the second run's node answers the
+/// failure naming `content` in place of the held result, so slot/run, which
+/// reads it, is blocked under the second trial, and no claim is shown
+/// false. The host call returns.
+#[test]
+fn a_held_result_whose_content_panics_when_compared_with_a_later_run_gives_that_run_s_node_a_failure_naming_content()
+ {
+    let held = vec![Saw::int(1, true)];
+    let blocked = vec![Saw::of(
+        Sight::Failed(Failure::BlockedBy {
+            at: Ref::binding("solve"),
+        }),
+        true,
+    )];
+
+    NUMBERED.with(|runs| runs.set(0));
+    HELD_CONTENT_PANICS.with(|panics| panics.set(0));
+    let mut session = numbered_builder()
+        .kind::<HeldContentPanics>()
+        .expect("distinct kinds")
+        .build();
+    let Logged { log, events, .. } = logged(&mut session, HeldContentPanics::ID);
+    assert_eq!(
+        session.counters().body_runs(HeldContentPanics::ID),
+        2,
+        "the solve runs under each trial, the second time at a key where a result is filed"
+    );
+    assert_eq!(
+        log,
+        Log(vec![held, blocked]),
+        "under the second trial the solve's node answers the failure naming content, so slot/run is blocked by it"
+    );
+    assert_eq!(
+        claims_of_kind_failed(&events, HeldContentPanics::ID),
+        [],
+        "no claim is shown false where the held result's content panicked"
+    );
+    assert!(
+        HELD_CONTENT_PANICS.with(Counted::get) >= 1,
+        "comparing the held result with the second run's met the panic"
+    );
+}
+
+thread_local! {
     /// How many runs of `Jitter` have ended on this test's thread.
     static JITTERS: Counted<i64> = const { Counted::new(0) };
     /// How many runs of `Ticket` have ended on this test's thread.
@@ -894,5 +978,87 @@ fn a_rerun_of_a_result_not_hashed_by_value_compares_its_requests_alone() {
         core.counters().reruns_not_compared_by_bits(),
         1,
         "o's re-run, of a stub with no content; the root scope's result is hashed by value"
+    );
+}
+
+/// Reads the i64 at "x" and answers it, claiming it deterministic where
+/// `CLAIMS` holds and not otherwise.
+struct Echo<const CLAIMS: bool>;
+
+impl<const CLAIMS: bool> Kind for Echo<CLAIMS> {
+    type Out = i64;
+    const ID: KindId = match CLAIMS {
+        true => KindId("test.echo.claims"),
+        false => KindId("test.echo.unclaimed"),
+    };
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let outcome = match toy::read_int(cx, "x").await {
+            Ok(Some(x)) => Outcome::of(x),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+        };
+        match CLAIMS {
+            true => Produced::Deterministic(outcome),
+            false => Produced::NotDeterministic(outcome),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The sample of claims is drawn among the runs that ended claiming their
+/// result deterministic (contract 7.6, "how many of the bodies that claimed
+/// determinism"): the first, then one in every n. Six roots, each over an
+/// input of its own, are asked one request each, alternating a run that
+/// claims nothing with one that claims determinism, so a draw among every
+/// body started would sample only the runs that claim nothing.
+#[test]
+fn one_in_every_n_of_the_runs_that_claimed_determinism_is_rerun() {
+    let mut core = Builder::new()
+        .kind::<Echo<true>>()
+        .and_then(|builder| builder.kind::<Echo<false>>())
+        .expect("distinct kinds")
+        .rerun_claims(NonZeroU64::new(2).expect("two is not zero"))
+        .build();
+    let roots: Vec<String> = (0..6).map(|at| format!("r{at}")).collect();
+    let mut inputs = Vec::new();
+    for (at, root) in (0_i64..).zip(&roots) {
+        let kind = match at % 2 {
+            0 => Echo::<false>::ID,
+            _ => Echo::<true>::ID,
+        };
+        let x = format!("x{at}");
+        let echo = Declaration::new(kind).bind("x", toy::input(&x));
+        inputs.push(toy::root(root, echo));
+        inputs.push(toy::named(&x, at));
+    }
+    let snapshot = core.snapshot(inputs);
+    for root in &roots {
+        let at = toy::at(root);
+        let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&at]);
+        assert_eq!(claims_failed(&events), [], "every claim is true");
+        core.end(request);
+    }
+    let counters = core.counters();
+    assert_eq!(
+        (
+            counters.body_runs(Echo::<false>::ID),
+            counters.body_runs(Echo::<true>::ID)
+        ),
+        (3, 3),
+        "each request ran one body"
+    );
+    assert_eq!(
+        counters.determinism_reruns(),
+        2,
+        "the first and the third of the three runs that claimed determinism"
     );
 }

@@ -22,6 +22,7 @@ use reify_kernel_gmsh::{
     run_mesh_topological,
 };
 use reify_test_support::mesh_fixtures::{tessellated_box_body, unit_cube_mesh};
+use reify_test_support::validated;
 
 use common::subdivided_unit_cube_surface;
 use size_field::uniform_unit_cube_size_field;
@@ -110,7 +111,7 @@ fn attributed_producer_references_every_vertex() {
     ];
     for order in ORDERS {
         let vm = GmshKernel::new()
-            .mesh_surface_to_volume_attributed(&surface, order, &anchors, 0.3)
+            .mesh_surface_to_volume_attributed(&validated(surface.clone()), order, &anchors, 0.3)
             .unwrap_or_else(|e| {
                 panic!("{order:?} mesh_surface_to_volume_attributed must succeed: {e:?}")
             });

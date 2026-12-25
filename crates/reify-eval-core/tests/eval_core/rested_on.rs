@@ -11,6 +11,7 @@ use reify_eval_core::{
 };
 
 use crate::toy::{self, Contented, Measure, Part, Shape, Solution, Solve, Watch};
+use crate::trim_kinds;
 
 /// What a test-local kind's read of the i64 at `name` gives it: the value,
 /// or none where it reads absent; a failure makes it blocked by the ref.
@@ -1395,38 +1396,40 @@ fn solves_at_places(values: &[i64]) -> Vec<(InputKey, Input)> {
     inputs
 }
 
-/// How many Solve bodies a core keeping `alternatives` records per prefix
-/// runs answering u as m goes through `values`, one snapshot each. An
-/// unrelated input counts the edits, so that no two snapshots are the
-/// same snapshot (contract 3.1) and each answer comes through the store.
-fn solve_runs_through(alternatives: usize, values: &[i64]) -> u64 {
-    let mut core = with_rested_on_kinds()
-        .rested_on_alternatives(alternatives)
-        .build();
+/// How many Solve bodies a core runs answering u as m goes through
+/// `values`, one snapshot each.
+fn solve_runs_through(values: &[i64]) -> u64 {
+    let mut core = with_rested_on_kinds().build();
+    answer_u_through(&mut core, 0, values);
+    core.counters().body_runs(Solve::ID)
+}
+
+/// Answers u on `core` as m goes through `values`, one snapshot each, let
+/// go once answered, and its request ended. An unrelated input "edit"
+/// counts the snapshots from `first_edit`, so that no two are the same
+/// snapshot (contract 3.1) and each answer comes through the store.
+fn answer_u_through(core: &mut Core, first_edit: i64, values: &[i64]) {
     let u = toy::member("u");
-    for (edit, m) in (0_i64..).zip(values) {
+    for (edit, m) in (first_edit..).zip(values) {
         let inputs = edited(&reads_m(*m), [toy::named("edit", edit)]);
         let snapshot = core.snapshot(inputs);
         assert_eq!(
-            toy::value_of::<i64>(toy::answer_alone(&mut core, &snapshot, &u)),
+            toy::value_of::<i64>(toy::answer_alone_and_end(core, &snapshot, &u)),
             10 - m
         );
     }
-    core.counters().body_runs(Solve::ID)
 }
 
 #[test]
 fn change_and_change_back_refinds_a_view_opening_node() {
     assert_eq!(
-        solve_runs_through(2, &[3, 5, 3]),
+        solve_runs_through(&[3, 5, 3]),
         2,
         "no Solve body runs on the way back"
     );
 
     let values = [1, 4, 6];
-    let mut core = with_rested_on_kinds()
-        .rested_on_alternatives(values.len())
-        .build();
+    let mut core = with_rested_on_kinds().build();
     let places: Vec<Path> = (0..values.len())
         .map(|at| toy::below("root", &[&format!("p{at}"), "u"]))
         .collect();
@@ -1449,14 +1452,49 @@ fn change_and_change_back_refinds_a_view_opening_node() {
     );
 }
 
+/// Contract 6, "Alternatives" (Leo's ruling of 2026-12-17 on esc-11997-3,
+/// "Remove the setting"): the store keeps every record that differs from
+/// those already there, and a record leaves when a trim removes its result.
+/// As m goes through 3, 5 and 7 twice, one Solve body runs for each distinct
+/// m, and the second time round each m finds its own record. Once every
+/// snapshot is let go and every request ended, a trim removes the solves'
+/// results, their records with them, so m = 3 on a new snapshot runs the
+/// Solve body once more.
 #[test]
-fn a_rested_on_alternative_past_the_setting_displaces_the_oldest() {
+fn every_record_of_what_trials_rested_on_is_kept_until_a_trim_removes_its_result() {
+    let mut core = with_rested_on_kinds().build();
+    let values = [3, 5, 7, 3, 5, 7];
+    answer_u_through(&mut core, 0, &values);
     assert_eq!(
-        solve_runs_through(1, &[3, 5, 3]),
+        core.counters().body_runs(Solve::ID),
         3,
-        "the record for 5 displaced the one for 3"
+        "one Solve body for each distinct m: none of the records was displaced"
     );
-    assert_eq!(solve_runs_through(2, &[3, 5, 3]), 2);
+    assert_eq!(
+        trim_kinds::stored(&core, &[Solve::ID]),
+        3,
+        "a solve result for each record"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    assert!(
+        core.counters().results_trimmed() > trimmed,
+        "nothing holds the solves' results"
+    );
+    assert_eq!(
+        trim_kinds::stored(&core, &[Solve::ID]),
+        0,
+        "the trim removed each solve result, and its record with it"
+    );
+    let edits = i64::try_from(values.len()).expect("a few edits");
+    answer_u_through(&mut core, edits, &[3]);
+    assert_eq!(
+        core.counters().body_runs(Solve::ID),
+        4,
+        "m = 3 finds no record once the trim removed its result"
+    );
 }
 
 /// A model of the probe of instance arguments: its inputs, the solved path

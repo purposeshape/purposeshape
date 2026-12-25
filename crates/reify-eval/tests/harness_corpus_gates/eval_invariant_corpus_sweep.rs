@@ -69,7 +69,7 @@
 //! - `harness_cache::snapshot_cache_divergence_gate::seeded_skip_committed_divergence_is_exempted`
 
 use crate::eval_gate_support;
-use reify_test_support::examples_corpus::discover_ri_files;
+use reify_test_support::examples_corpus::tracked_ri_files;
 
 // ── The repo-relative shard key ────────────────────────────────────
 
@@ -169,14 +169,14 @@ struct CorpusFile {
 /// determines the shard: listings, skip reports and diagnostics stay
 /// deterministically ordered, which is what makes two runs' output diffable.
 ///
-/// Cheap (a directory walk, no compilation) — recomputing it once per shard is
-/// not worth caching, and keeps the shard processes free of shared state.
+/// Cheap (a git index listing, no compilation) — recomputing it once per shard
+/// is not worth caching, and keeps the shard processes free of shared state.
 fn corpus_files() -> Vec<CorpusFile> {
     let manifest_dir = reify_test_support::test_package::manifest_dir();
     let root = workspace_root();
 
-    let mut files = discover_ri_files(&manifest_dir.join("tests/fixtures"));
-    files.extend(discover_ri_files(&root.join(EXAMPLES_ROOT)));
+    let mut files = tracked_ri_files(&manifest_dir.join("tests/fixtures"));
+    files.extend(tracked_ri_files(&root.join(EXAMPLES_ROOT)));
     files.push(root.join(SELECTOR_CONSUMER_REL));
 
     let mut corpus: Vec<CorpusFile> = files

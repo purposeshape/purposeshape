@@ -15,14 +15,20 @@ Each consumer names its class and gets the class's dirs in loader search order.
 
 | Class | Consumers | Dirs, in search order | Why |
 |---|---|---|---|
-| `cargo-target` | every binary cargo/nextest runs, via `.cargo/run-with-occt.sh` | `/opt/reify-deps/lib` if it holds `libTKernel.so*`; then `/snap/freecad/current/usr/lib` if it exists AND no system OCCT lib dir holds `libTKernel.so` | a test binary's RUNPATH can miss a deps lib it `NEED`s (below) |
+| `cargo-target` | every binary cargo/nextest runs, via `.cargo/run-with-occt.sh` | `/opt/reify-deps/lib` if it holds `libTKernel.so*`; then `/snap/freecad/current/usr/lib` if it exists AND no non-snap OCCT lib dir holds `libTKernel.so` | a test binary's RUNPATH can miss a deps lib it `NEED`s (below) |
 | `workspace-bin` | `reify`, `reify-gui`, via `gui_launch_env_pin` in `scripts/lib_gui_launch.sh` | `/snap/freecad/current/usr/lib` under the same condition | their RUNPATH already covers all three deps, and the deps dir is a conda prefix that is hostile to their non-Rust children |
 
 All three roots can be overridden: `REIFY_NATIVE_LD_SNAP_DIR`,
 `REIFY_NATIVE_LD_DEPS_DIR`, and `REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS`, the
-colon-separated system OCCT lib dirs (default
-`/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib`, which is
-`native-deps.toml`'s occt `lib_candidates` minus the snap). An empty value
+colon-separated non-snap OCCT lib dirs (default
+`/opt/reify-deps/lib:/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib`, which
+is `native-deps.toml`'s occt `lib_candidates` minus the snap, in order; the
+"system" in the knob's name is the contrast with the snap). The helper prints
+the effective list with `native_ld_path_occt_dirs`, and
+`tests/infra/test_verify_ld_library_path_scope.sh` G14 holds the default equal
+to the table on every host. Since #8269 the row leads with the deps prefix, so
+the snap is withheld whenever `/opt/reify-deps/lib` holds `libTKernel.so`,
+exactly as build-time discovery links the deps OCCT ahead of any snap. An empty value
 means the default, for all three. The tests use them to drive the snap branch
 on hosts that have no `/snap/freecad`, and to fake the system dirs on hosts
 that have a system OCCT: an OCCT-less host is faked by pointing
@@ -46,8 +52,8 @@ resolved from the snap, and `reify-kernel-occt`'s tessellated-STEP test
 with `product TessBlock#1 has 0 solid(s)`. The same binary on the same host
 passed 6/6 with `REIFY_NATIVE_LD_SNAP_DIR=/nonexistent`.
 
-Since task 11727 both classes take the snap dir only when no system OCCT lib
-dir holds `libTKernel.so`:
+Since task 11727 both classes take the snap dir only when no non-snap OCCT lib
+dir (`REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS`, above) holds `libTKernel.so`:
 
 - **Exact sentinel.** Only `libTKernel.so` counts, as at build time. A system
   dir with the runtime soname but no dev link does not count: such a host
@@ -61,7 +67,7 @@ dir holds `libTKernel.so`:
   a fixture snap exactly when the table's non-snap candidates hold no sentinel
   on the host running the test. It discriminates only on that host's layout.
 - **Not mirrored:** a build-time `OCCT_LIB_DIR` override. The runtime rule
-  looks only at the system dirs, whatever dir a binary was linked against.
+  looks only at the knob's dirs, whatever dir a binary was linked against.
 
 ## Measurements
 
@@ -81,6 +87,20 @@ on the task-8654 branch:
   - Through the runner, `cargo nextest run -p reify-kernel-occt` passed all
     734 tests.
 
+Re-measured on 2026-12-21 on the task-8269 branch, after reify-kernel-occt
+moved to the deps tree's OCCT 7.9.3:
+
+- `target/debug/reify`: RUNPATH
+  `[/opt/reify-deps/tbb-pin:/usr/lib/x86_64-linux-gnu:/opt/reify-deps/lib:/opt/reify-deps/lib:/opt/reify-deps/lib:/opt/reify-deps/tbb-pin:/opt/reify-deps/lib]`;
+  bare `ldd` reports **0** `not found` and one libTKernel,
+  `libTKernel.so.7.9 => /opt/reify-deps/lib/libTKernel.so.7.9`.
+- `target/debug/reify-gui`: RUNPATH
+  `[/opt/reify-deps/tbb-pin:/usr/lib/x86_64-linux-gnu:/opt/reify-deps/lib:/opt/reify-deps/lib:/opt/reify-deps/lib]`;
+  **0** `not found`.
+- The `reify_kernel_occt` lib-test binary: RUNPATH `[/opt/reify-deps/lib]`,
+  NEEDED `libTKernel.so.7.9`; bare `ldd` reports **0** `not found`, since its
+  one RUNPATH entry is now also where libgmsh and libopenvdb live.
+
 ## Which packages bake which RUNPATH
 
 **Rule:** a package's RUNPATH covers only the deps that its own `build.rs`
@@ -93,6 +113,16 @@ never its dependents'.
 | `emit_rpath_for_tests` | `reify-cli` (openvdb); `reify-config` (occt, gmsh, openvdb); `reify-eval` (gmsh, openvdb); `reify-kernel-conformance` (occt, gmsh); `reify-mesh-morph` (gmsh); `reify-solver-elastic` (gmsh) |
 | unscoped `-Wl,-rpath` | each of `reify-kernel-occt`, `-gmsh`, `-openvdb`, for its own dep only |
 | `emit_tbb_pin_for_bins` / `_for_tests` | `reify-cli` (both), `gui/src-tauri` (bins) |
+| `emit_system_lib_dir_for_bins` | `reify-cli`, `gui/src-tauri`: `/usr/lib/x86_64-linux-gnu`, after the tbb pin and before the deps prefix (#8269) |
+
+`emit_system_lib_dir_for_bins` enforces one rule: a bin reaches the system
+multiarch dir before `/opt/reify-deps/lib`. RUNPATH is searched per directory,
+and the deps prefix is a conda prefix that ships its own libstdc++, libgcc_s
+and glib/cairo/dbus family; before #8269 OCCT's lib dir (the system dir)
+supplied that order by accident. The deps-owned sonames (`libTK*.so.7.9`,
+`libgmsh.so.4.15`, `libopenvdb.so.13.0`) have no system copy, so they still
+resolve from the deps prefix. Pinned by the
+`*_binds_system_sonames_outside_the_deps_prefix` rpath_smoke tests.
 
 To re-derive the table:
 `git grep -n 'emit_rpath_for_\|emit_tbb_pin_for_\|-Wl,-rpath' -- 'crates/*/build.rs' gui/src-tauri/build.rs`.
@@ -116,8 +146,9 @@ The loader searches `LD_LIBRARY_PATH` before `DT_RUNPATH` and before
 with `ls` on 2026-10-15). So `/opt/reify-deps/lib` is on no default loader
 path, and only RUNPATH or `LD_LIBRARY_PATH` can reach it.
 
-Why a reify binary loads both OCCT 7.8 (directly) and 7.9 (via gmsh), and
-the guards on that split, is in `docs/notes/occt-dual-load.md`.
+Why a reify process maps exactly one OCCT (the deps tree's 7.9.3, linked
+directly and loaded by gmsh), the guards that hold it there, and the history of
+the 7.8/7.9 split #8269 removed, are in `docs/notes/occt-dual-load.md`.
 
 ## Consumers
 

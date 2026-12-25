@@ -5,14 +5,19 @@
 //! See `docs/prds/v0_4/shell-extract-engine-bridge.md` §9 and
 //! `crates/reify-eval/src/shell_extract_compute.rs` for the implementation.
 //!
-//! # Degraded observable signal
+//! # Where the full ζ signal is pinned
 //!
-//! Per PRD line 281 and the escalation esc-3596-14:
-//! - `.ri` body.mid_surface().face("region_0") is NOT wired in scope (tasks
-//!   2691/2699 own selector vocab). Records carry user_label=None and
-//!   dot-method selectors fall to Value::Undef.
-//! - Persistent-cache disk rehydration is task ι scope (ι depends on ζ).
-//!   Round-trip is verified via re-derivation on two fresh engines (step-7).
+//! This file asserts the fold half of the ζ signal, the degraded form the
+//! PRD's §9 Phase 5 task ζ Prereqs clause and the escalation esc-3596-14
+//! allowed: a shell-extract dispatch populates the engine's topology attribute
+//! table with deterministic `MidSurfaceFace` / `MidSurfaceEdge` entries. The
+//! full signal is pinned elsewhere:
+//! - Clause 1 (the `.ri` region selector) is pinned in its converged form,
+//!   `let mid = mid_surface(body)` indexed `mid[0]`, by
+//!   `harness_topology_selector/shell_extract_mid_surface_region_round_trip.rs`.
+//!   String names select no region (naming-convergence P0 D4).
+//! - Persistent-cache disk rehydration is pinned by
+//!   `harness_topology_selector/shell_extract_persistent_cache_round_trip.rs`.
 
 use reify_core::{ComputeNodeId, ContentHash, ValueCellId, VersionId};
 use reify_eval::cache::NodeId;
@@ -296,9 +301,9 @@ fn run_compute_dispatch_folds_mid_surface_attributes_into_engine_table() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Two independent fresh Engines running the same shell-extract dispatch must
-/// produce byte-identical topology_attribute_table entries — the achievable
-/// form of "round-trip across engine restart" given that the table is
-/// rebuild-derived (persistent-cache disk rehydration is task ι scope).
+/// produce byte-identical topology_attribute_table entries — "round-trip
+/// across engine restart" by re-derivation alone. Disk rehydration is pinned
+/// by `harness_topology_selector/shell_extract_persistent_cache_round_trip.rs`.
 ///
 /// Also verifies:
 /// - VC is in Freshness::Final after both dispatches.

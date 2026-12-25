@@ -9,8 +9,10 @@
 use std::path::Path;
 
 use reify_core::{DefinitionName, InstancePath, PathName, Severity};
-use reify_eval_instances::{Host, HostAnswer, MemberKinds, Registration, Settings, SnapshotInputs};
-use reify_eval_source::compile_entry;
+use reify_eval_instances::{
+    Host, HostAnswer, Loaded, MemberKinds, Registration, Settings, SnapshotInputs,
+};
+use reify_eval_source::{MemberKind, compile_entry};
 use reify_ir::Value;
 
 use crate::ReferenceCandidates;
@@ -47,7 +49,48 @@ pub(crate) fn answers_registered(
 ) -> Vec<HostAnswer> {
     asked_both_ways(
         registration,
-        &Settings::default(),
+        &crate::with_solves(MemberKinds::built()),
+        Under::default_settings(&SnapshotInputs::new()),
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// The solve of the group holding each unknown at `unknowns`, read with
+/// `Host::solve` on a host with this crate's kinds, asked in order and in
+/// reverse, which must agree (leaf ζ #11842).
+pub(crate) fn solves(
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    unknowns: &[&str],
+) -> Vec<HostAnswer> {
+    asked_both_ways(
+        || crate::kinds(Registration::new()),
+        &crate::with_solves(MemberKinds::built()),
+        Under::default_settings(&SnapshotInputs::new()).asking(Ask::Solve),
+        source,
+        root,
+        candidates,
+        unknowns,
+    )
+}
+
+/// As [`answers`], the geometry member row emptied in the test's own setup
+/// (geometry-on-the-core 5.1, D26): for a test whose premise is a geometry
+/// member no kind evaluates, which fails.
+pub(crate) fn answers_geometry_row_emptied(
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    asked_both_ways(
+        || crate::kinds(Registration::new()),
+        &crate::with_solves(MemberKinds::built().without_row(MemberKind::GeometryMember)),
+        Under::default_settings(&SnapshotInputs::new()),
         source,
         root,
         candidates,
@@ -65,7 +108,12 @@ pub(crate) fn answers_with_settings(
 ) -> Vec<HostAnswer> {
     asked_both_ways(
         || crate::kinds(Registration::new()),
-        &settings,
+        &crate::with_solves(MemberKinds::built()),
+        Under {
+            settings,
+            beside: &SnapshotInputs::new(),
+            ask: Ask::Answer,
+        },
         source,
         root,
         candidates,
@@ -73,22 +121,100 @@ pub(crate) fn answers_with_settings(
     )
 }
 
+/// As [`answers`], the program loaded with the snapshot inputs `beside` as
+/// well as the candidates: for a test of what a body does with an input no
+/// load through this crate's recipes sets.
+pub(crate) fn answers_beside(
+    beside: &SnapshotInputs,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    asked_both_ways(
+        || crate::kinds(Registration::new()),
+        &crate::with_solves(MemberKinds::built()),
+        Under::default_settings(beside),
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// How each path is asked: its answer, or the solve of the group holding
+/// the unknown it names.
+#[derive(Clone, Copy)]
+enum Ask {
+    Answer,
+    Solve,
+}
+
+impl Ask {
+    /// What `host` answers at `at` of `loaded`, asked this way.
+    fn asked(self, host: &mut Host, loaded: &Loaded, at: &str) -> HostAnswer {
+        let asked = match self {
+            Ask::Answer => host.answer(loaded, &path(at)),
+            Ask::Solve => host.solve(loaded, &path(at)),
+        };
+        asked.unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+    }
+}
+
+/// What a program is loaded under beside its kinds and its candidates:
+/// the limits `settings`, and the snapshot inputs `beside`; and how each
+/// path is asked of it.
+#[derive(Clone, Copy)]
+struct Under<'b> {
+    settings: Settings,
+    beside: &'b SnapshotInputs,
+    ask: Ask,
+}
+
+impl<'b> Under<'b> {
+    /// No limit, and the snapshot inputs `beside`, each path asked for its
+    /// answer.
+    fn default_settings(beside: &'b SnapshotInputs) -> Self {
+        Under {
+            settings: Settings::default(),
+            beside,
+            ask: Ask::Answer,
+        }
+    }
+
+    /// The same, each path asked `ask`'s way.
+    fn asking(self, ask: Ask) -> Self {
+        Under { ask, ..self }
+    }
+}
+
 /// Each of `paths`' answers on fresh hosts with the kinds `registration`
-/// gives, under `settings`, asked in order and in reverse, which must
-/// agree.
+/// gives, its members evaluated by `member_kinds`, loaded `under` its
+/// limits and with its snapshot inputs as well as the candidates, asked
+/// its way in order and in reverse, which must agree.
 fn asked_both_ways(
     registration: impl Fn() -> Registration,
-    settings: &Settings,
+    member_kinds: &MemberKinds,
+    under: Under<'_>,
     source: &str,
     root: &str,
     candidates: &[(&str, Vec<Value>)],
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let reversed: Vec<&str> = paths.iter().rev().copied().collect();
-    let forward = asked(registration(), settings, source, root, candidates, paths);
+    let forward = asked(
+        registration(),
+        member_kinds,
+        under,
+        source,
+        root,
+        candidates,
+        paths,
+    );
     let mut backward = asked(
         registration(),
-        settings,
+        member_kinds,
+        under,
         source,
         root,
         candidates,
@@ -101,11 +227,13 @@ fn asked_both_ways(
     forward
 }
 
-/// What a fresh host answers at each of `paths`, asked in that order, the
-/// program loaded under `settings`.
+/// What a fresh host answers at each of `paths`, asked its way in that
+/// order, the program loaded with `member_kinds` `under` its limits and
+/// with its snapshot inputs as well as the candidates.
 fn asked(
     registration: Registration,
-    settings: &Settings,
+    member_kinds: &MemberKinds,
+    under: Under<'_>,
     source: &str,
     root: &str,
     candidates: &[(&str, Vec<Value>)],
@@ -129,20 +257,17 @@ fn asked(
     let mut host = Host::debugging_with(registration);
     let loaded = host.load_with_inputs(
         &output.definitions,
-        &crate::with_solves(MemberKinds::built()),
+        member_kinds,
         &[DefinitionName::new(
             None,
             PathName::new(root).expect("a root is an identifier"),
         )],
-        settings,
-        &SnapshotInputs::new().with(key, input),
+        &under.settings,
+        &under.beside.clone().with(key, input),
     );
     let answers = paths
         .iter()
-        .map(|at| {
-            host.answer(&loaded, &path(at))
-                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
-        })
+        .map(|at| under.ask.asked(&mut host, &loaded, at))
         .collect();
     let reports = host.take_reports();
     assert!(

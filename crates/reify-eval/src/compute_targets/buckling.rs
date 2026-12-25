@@ -98,8 +98,8 @@ use reify_ir::{
     StructureInstanceData, Value,
 };
 use reify_solver_elastic::{
-    BucklingKernelOptions, DirichletBc, ElementOrder, GridSpec, IsotropicElastic,
-    ShiftInvertFailure, StressElement, assembly::test_support::promote_tets_to_p2,
+    BucklingKernelFailure, BucklingKernelOptions, DirichletBc, ElementOrder, GridSpec,
+    IsotropicElastic, ShiftInvertFailure, StressElement, assembly::test_support::promote_tets_to_p2,
     recover_nodal_stress_p1, resample_multi_nodal_to_grid, solve_buckling_kernel,
     solve_buckling_kernel_p2, tet_volume_p1,
 };
@@ -274,7 +274,7 @@ pub fn solve_buckling_trampoline(
                 opts,
             ) {
                 Ok(result) => result,
-                Err(failure) => return eigensolve_failure_outcome(failure),
+                Err(failure) => return kernel_failure_outcome(failure),
             };
             active_nodes = column.nodes(); // borrow directly — no clone needed (P1 active mesh == column.nodes())
         }
@@ -331,7 +331,7 @@ pub fn solve_buckling_trampoline(
                 opts,
             ) {
                 Ok(result) => result,
-                Err(failure) => return eigensolve_failure_outcome(failure),
+                Err(failure) => return kernel_failure_outcome(failure),
             };
             active_nodes = &nodes_p2_storage;
         }
@@ -557,7 +557,12 @@ pub fn solve_buckling_trampoline(
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-/// The outcome of a buckling eigensolve that returned a domain failure.
+/// The outcome of a buckling kernel solve that returned a failure.
+///
+/// A pre-stress CG solve that exhausted its cap fails the solve with one
+/// `E_FEA_CG_CAP_EXHAUSTED` Error stating the cap verdict. The cap is this
+/// trampoline's own (`cg_max_iter` / `cg_tolerance` in the kernel options
+/// above, not a user option), so the message names no knob to turn.
 ///
 /// The eigensolver's singular-shift failure fails the solve with the coded
 /// `E_ShiftAtEigenvalue` Error naming σ. That failure does not prove σ sits on
@@ -565,16 +570,22 @@ pub fn solve_buckling_trampoline(
 /// (#7617). A non-SPD K cannot arise here: the
 /// column's hard-wired pin-pin BCs (lateral clamp at both end faces plus the
 /// axial anchor) make K SPD, so reaching that arm is a broken invariant.
-fn eigensolve_failure_outcome(failure: ShiftInvertFailure) -> ComputeOutcome {
-    match failure {
-        ShiftInvertFailure::ShiftAtEigenvalue { sigma } => {
-            ComputeOutcome::failed(vec![shift_at_eigenvalue_error(sigma)])
+fn kernel_failure_outcome(failure: BucklingKernelFailure) -> ComputeOutcome {
+    let error = match failure {
+        BucklingKernelFailure::PreStressCgCapExhausted(cap) => Diagnostic::error(format!(
+            "E_FEA_CG_CAP_EXHAUSTED: the buckling pre-stress solve failed: {cap}, \
+             so no modes are returned"
+        ))
+        .with_code(DiagnosticCode::FeaCgCapExhausted),
+        BucklingKernelFailure::Eigensolve(ShiftInvertFailure::ShiftAtEigenvalue { sigma }) => {
+            shift_at_eigenvalue_error(sigma)
         }
-        ShiftInvertFailure::KNotSpd => panic!(
+        BucklingKernelFailure::Eigensolve(ShiftInvertFailure::KNotSpd) => panic!(
             "solve_buckling_trampoline: K is not SPD, but the column's hard-wired pin-pin \
              BCs (lateral clamp at both end faces plus the axial anchor) make it SPD"
         ),
-    }
+    };
+    ComputeOutcome::failed(vec![error])
 }
 
 /// Emit a `W_BucklingOptionUnsupported` Warning for each declared-but-unhonored
@@ -1695,11 +1706,41 @@ mod tests {
     fn a_singular_shift_fails_with_a_coded_error_naming_sigma() {
         use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
         use reify_core::DiagnosticCode;
-        use reify_solver_elastic::ShiftInvertFailure;
-        let outcome = super::eigensolve_failure_outcome(ShiftInvertFailure::ShiftAtEigenvalue {
-            sigma: 1234.5,
-        });
+        use reify_solver_elastic::{BucklingKernelFailure, ShiftInvertFailure};
+        let outcome = super::kernel_failure_outcome(BucklingKernelFailure::Eigensolve(
+            ShiftInvertFailure::ShiftAtEigenvalue { sigma: 1234.5 },
+        ));
         assert_one_coded_error(&outcome, DiagnosticCode::ShiftAtEigenvalue, "1234.5");
+    }
+
+    /// task 12420: a pre-stress CG solve that exhausts its cap fails the
+    /// buckling solve with the FEA cap code, naming the run's own numbers.
+    #[test]
+    fn a_capped_pre_stress_solve_fails_with_the_cg_cap_code() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode;
+        use reify_solver_elastic::{BucklingKernelFailure, CgCapExhausted};
+        let cap = CgCapExhausted {
+            iterations: 10_000,
+            max_iter: 10_000,
+            relative_residual: 4.5e-7,
+            tolerance: 1e-10,
+        };
+        let outcome =
+            super::kernel_failure_outcome(BucklingKernelFailure::PreStressCgCapExhausted(cap));
+        let error =
+            assert_one_coded_error(&outcome, DiagnosticCode::FeaCgCapExhausted, "10000/10000");
+        assert!(
+            error.message.contains(&format!("{:.3e}", 4.5e-7)),
+            "the message must name the residual: {}",
+            error.message,
+        );
+        assert!(
+            !error.message.contains("ElasticOptions"),
+            "the buckling trampoline fixes its own CG cap, so no ElasticOptions knob \
+             is a remedy: {}",
+            error.message,
+        );
     }
 
     /// INV-PD-2 C1′: the `BucklingResult` and `BucklingMode` declarations

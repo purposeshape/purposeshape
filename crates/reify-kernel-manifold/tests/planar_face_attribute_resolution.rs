@@ -56,7 +56,7 @@ use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mes
 /// Helper: ingest `unit_cube_mesh(offset)` and return the parent `GeometryHandleId`.
 fn ingest(kernel: &mut ManifoldKernel, offset: [f32; 3]) -> reify_ir::GeometryHandleId {
     kernel
-        .ingest_mesh(&unit_cube_mesh(offset))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh(offset)))
         .expect("unit_cube_mesh fixture must produce a valid manifold")
         .id
 }
@@ -121,7 +121,6 @@ fn extract_faces_6_stable_handles_resolve_uniquely_by_attribute() {
                 feature_id: feature_id.clone(),
                 role: Role::Side,
                 local_index: i as u32,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -129,11 +128,10 @@ fn extract_faces_6_stable_handles_resolve_uniquely_by_attribute() {
 
     // (3b) For each face, query by (Role::Side, local_index=i) and assert
     // the resolver returns Resolved(faces[i]) with no diagnostics.
-    let span = SourceSpan::empty(0);
+    let span = Some(SourceSpan::empty(0));
     for (i, &expected_handle) in faces.iter().enumerate() {
         let mut diags: Vec<Diagnostic> = Vec::new();
         let query = AttributeQuery {
-            user_label: None,
             role_and_index: Some((Role::Side, i as u32)),
             feature_id: None,
         };

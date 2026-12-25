@@ -9,8 +9,8 @@ use crate::outcome::{Erased, Outcome, Value};
 /// A body's outcome with its claim of determinism (contract 5.6, O8), or
 /// a failure outside the inputs. A view-opener whose trials took a result
 /// that is not deterministic, or one whose run asked for last time, given
-/// something or not, is not deterministic, whatever its body claims (as
-/// ruled, esc-10573-3): the core files its result as not claimed
+/// something or not, is not deterministic, whatever its body claims
+/// (contract 5.6): the core files its result as not claimed
 /// deterministic. A run that asked and was given nothing ran cold and
 /// keeps its own body's claim; one that used what it was given does not.
 pub enum Produced<T: ?Sized> {

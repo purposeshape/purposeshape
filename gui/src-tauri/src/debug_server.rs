@@ -15,20 +15,24 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use reify_mcp::jsonrpc::{
+    Inbound, JsonRpcRequest, JsonRpcResponse, METHOD_NOT_FOUND, PARSE_ERROR, classify,
+};
 use serde_json::{Value, json};
 
 use crate::debug::DebugBridge;
 use crate::debug_protocol::{
     WAIT_FOR_SELECTOR_DEFAULT_TIMEOUT_MS, WatchFileFn, canonical_wait_for_selector_params,
-    debug_endpoint_url, demand_dispatch_on_engine, dispatch_stateless_tool,
-    fea_case_frontend_payload, filter_diagnostics_for_file, fixture_relpath, frontend_ok,
-    mcp_content_blocks, open_source_into_engine_and_refresh_baseline, reify_export_envelope,
+    cell_declaration_on_engine, cell_declaration_params, debug_endpoint_url,
+    demand_dispatch_on_engine, dispatch_stateless_tool, fea_case_frontend_payload,
+    filter_diagnostics_for_file, fixture_relpath, frontend_ok, mcp_content_blocks,
+    open_source_into_engine_and_refresh_baseline, reify_export_envelope,
     reify_export_on_engine_and_refresh_baseline, reify_export_params, reify_open_file_envelope,
     reify_save_file_envelope, reify_save_file_on_engine_and_refresh_baseline,
     reify_save_file_params, reify_set_parameter_envelope,
@@ -41,53 +45,6 @@ use crate::debug_protocol::{
 use crate::engine::EngineSession;
 use crate::engine_activity;
 use reify_mcp::SelectionInfo;
-
-// --- JSON-RPC types ---
-
-#[derive(Deserialize)]
-struct JsonRpcRequest {
-    jsonrpc: String,
-    id: Option<Value>,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
-
-#[derive(Serialize)]
-struct JsonRpcResponse {
-    jsonrpc: &'static str,
-    id: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<JsonRpcError>,
-}
-
-#[derive(Serialize)]
-struct JsonRpcError {
-    code: i32,
-    message: String,
-}
-
-impl JsonRpcResponse {
-    fn ok(id: Value, result: Value) -> Self {
-        Self {
-            jsonrpc: "2.0",
-            id,
-            result: Some(result),
-            error: None,
-        }
-    }
-
-    fn err(id: Value, code: i32, message: String) -> Self {
-        Self {
-            jsonrpc: "2.0",
-            id,
-            result: None,
-            error: Some(JsonRpcError { code, message }),
-        }
-    }
-}
 
 // --- Server state ---
 
@@ -107,7 +64,7 @@ struct DebugServerState {
     /// evaluation diffs against the post-debug-mutation state.
     last_state: Arc<Mutex<Option<crate::types::GuiState>>>,
     /// The GUI's evaluation queue, read-only here: its `progress()` feeds
-    /// `engine_activity`. Routing debug writes through it is #7854.
+    /// `engine_activity`. Routing debug writes through it is owned by #8954.
     evals: Arc<crate::eval_queue::EvalQueue>,
     watch_file: WatchFile,
 }
@@ -131,6 +88,7 @@ async fn dispatch_tool(
         }
         "engine_state" => handle_engine_state(state, params).await,
         "demand_dispatch" => handle_demand_dispatch(state).await,
+        "cell_declaration" => handle_cell_declaration(state, params).await,
         "mesh_stats" => handle_mesh_stats(state).await,
         // Frontend-mediated like the catch-all default below; named only so
         // a `save_path` is written Rust-side rather than returned inline.
@@ -194,6 +152,13 @@ async fn handle_engine_state(state: &DebugServerState, params: Value) -> Result<
 
 async fn handle_demand_dispatch(state: &DebugServerState) -> Result<Value, String> {
     demand_dispatch_on_engine(&state.engine).await
+}
+
+/// A pure read (task 12441): extractor, then seam. It mutates nothing, so it
+/// refreshes no delta baseline.
+async fn handle_cell_declaration(state: &DebugServerState, params: Value) -> Result<Value, String> {
+    let cell_id = cell_declaration_params(&params)?;
+    cell_declaration_on_engine(&state.engine, cell_id).await
 }
 
 async fn handle_mesh_stats(state: &DebugServerState) -> Result<Value, String> {
@@ -638,21 +603,43 @@ async fn handle_reify_export(state: &DebugServerState, params: Value) -> Result<
 
 // --- MCP Streamable HTTP handler ---
 
+/// Admit one POST /mcp body as a request to answer, or give the HTTP answer
+/// that ends it before any method runs: a notification gets 202 with no body,
+/// an invalid message 400 with its JSON-RPC error, and a body the `Json`
+/// extractor rejects keeps the rejection's status (415/400) with a -32700
+/// error. Contract: docs/debug-mcp-contract.md §2c; rule:
+/// `reify_mcp::jsonrpc::classify`. The early answer is boxed only to keep the
+/// `Err` variant under the `clippy::result_large_err` threshold.
+pub(crate) fn admit_mcp_message(
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<JsonRpcRequest, Box<Response>> {
+    let message = match body {
+        Ok(Json(message)) => message,
+        Err(rejection) => {
+            let reply = JsonRpcResponse::err(Value::Null, PARSE_ERROR, rejection.body_text());
+            return Err(Box::new((rejection.status(), Json(reply)).into_response()));
+        }
+    };
+    match classify(message) {
+        Inbound::Request(req) => Ok(req),
+        Inbound::Notification => Err(Box::new(StatusCode::ACCEPTED.into_response())),
+        Inbound::Invalid(reply) => Err(Box::new(
+            (StatusCode::BAD_REQUEST, Json(reply)).into_response(),
+        )),
+    }
+}
+
 async fn handle_mcp(
     State(state): State<DebugServerState>,
-    Json(req): Json<JsonRpcRequest>,
-) -> Json<JsonRpcResponse> {
-    let id = req.id.unwrap_or(Value::Null);
+    body: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let req = match admit_mcp_message(body) {
+        Ok(req) => req,
+        Err(reply) => return *reply,
+    };
+    let id = req.id().clone();
 
-    if req.jsonrpc != "2.0" {
-        return Json(JsonRpcResponse::err(
-            id,
-            -32600,
-            "expected jsonrpc: \"2.0\"".to_string(),
-        ));
-    }
-
-    let response = match req.method.as_str() {
+    let response = match req.method() {
         "initialize" => JsonRpcResponse::ok(
             id,
             json!({
@@ -666,11 +653,6 @@ async fn handle_mcp(
                 }
             }),
         ),
-
-        "notifications/initialized" => {
-            // Acknowledgement, no response needed — but JSON-RPC requires one if id is present
-            JsonRpcResponse::ok(id, json!({}))
-        }
 
         "tools/list" => {
             let tools: Vec<Value> = tool_defs()
@@ -687,8 +669,8 @@ async fn handle_mcp(
         }
 
         "tools/call" => {
-            let tool_name = req.params["name"].as_str().unwrap_or("");
-            let tool_args = req.params.get("arguments").cloned().unwrap_or(json!({}));
+            let tool_name = req.params()["name"].as_str().unwrap_or("");
+            let tool_args = req.params().get("arguments").cloned().unwrap_or(json!({}));
 
             match dispatch_tool(&state, tool_name, tool_args).await {
                 // Image and text envelopes share ONE call site: the whole
@@ -708,10 +690,14 @@ async fn handle_mcp(
             }
         }
 
-        _ => JsonRpcResponse::err(id, -32601, format!("method not found: {}", req.method)),
+        _ => JsonRpcResponse::err(
+            id,
+            METHOD_NOT_FOUND,
+            format!("method not found: {}", req.method()),
+        ),
     };
 
-    Json(response)
+    Json(response).into_response()
 }
 
 // --- REST handler ---

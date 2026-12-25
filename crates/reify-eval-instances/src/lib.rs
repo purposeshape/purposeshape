@@ -11,6 +11,7 @@ mod as_value;
 mod at_cells;
 mod auto_sites;
 pub mod before_trial;
+mod bodies;
 mod cause;
 mod cause_follow;
 mod cell;
@@ -27,14 +28,20 @@ mod decision;
 mod declaration_choice;
 mod declarations;
 mod definition_table;
+mod display_list;
+mod drawn_members;
 mod elements;
+mod export_set;
 mod failure;
 mod forall_block;
 mod forall_values;
+mod geometry_member;
 mod given_arguments;
 mod guards;
+mod handed_down;
 mod host;
 mod instance;
+mod kernel_slot;
 mod kind_ids;
 mod made_arguments;
 mod made_list;
@@ -46,8 +53,11 @@ mod member_lists;
 mod member_table;
 mod member_values;
 mod name_declarations;
+mod objective_line;
 mod part_reach;
+mod placed_read;
 mod placement;
+mod placing;
 pub mod planning_layout;
 mod port;
 mod port_members;
@@ -55,6 +65,7 @@ mod presence;
 mod problem;
 mod problem_node;
 mod problem_relations;
+mod rank_record;
 mod solve_failure;
 #[cfg(test)]
 mod solve_probe;
@@ -69,6 +80,7 @@ mod table_site;
 mod term_cells;
 #[cfg(test)]
 mod test_support;
+mod tolerance_class;
 pub mod trial_walk;
 mod unit_key;
 mod unknown;
@@ -83,19 +95,23 @@ pub use cause::Class;
 pub use constraint_name::{
     ConstraintName, GuardName, PlaceName, TermCause, TermName, TermValue, UnknownName,
 };
-pub use decision::{Decided, Decision, Note, Supposed};
-pub use failure::{CountFailure, InstanceFailure, Unbuilt};
+pub use decision::{Decided, Decision, Note, SettledBy, Stretch, Supposed};
+pub use failure::{CountFailure, InstanceFailure, KernelKind, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
-    CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
-    ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, MeasureAnswer,
-    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration,
-    ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
-    Totals, UnknownAnswer, VerdictAnswer,
+    CoreReport, DecisionAnswer, DemandError, DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer,
+    GroupCounts, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded,
+    LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PartRanksAnswer,
+    PlacementAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
+    Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer, Totals,
+    UnknownAnswer, VerdictAnswer,
 };
+pub use kernel_slot::{CALL_NAME, CallAnswer, KernelSlot, call_argument};
 pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
+pub use objective_line::{ObjectiveLine, Writer};
 pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};
+pub use rank_record::{PartRanks, RankDid, RankRecord};
 pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};

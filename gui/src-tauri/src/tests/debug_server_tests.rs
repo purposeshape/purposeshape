@@ -2,13 +2,20 @@
 //! The debug-MCP tests that need the `gui` feature: they read
 //! `crate::debug_server`, which stays gated, or link the OCCT kernel.
 
+use axum::Json;
+use axum::body::{Body, Bytes};
+use axum::extract::FromRequest;
+use axum::extract::rejection::JsonRejection;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{Request, StatusCode};
+use reify_mcp::jsonrpc::{INVALID_REQUEST, PARSE_ERROR};
 use serde_json::{Value, json};
 
 use crate::debug_protocol::{
     reify_export_params, reify_save_file_params, reify_set_parameter_params,
     reify_update_source_params, tool_defs,
 };
-use crate::debug_server::open_file_path_param;
+use crate::debug_server::{admit_mcp_message, open_file_path_param};
 
 // ── Task 6752: on-demand real-kernel measurement of the write seam's
 // rebuild cost (docs/debug-mcp-contract.md). ──
@@ -172,4 +179,129 @@ fn reify_open_file_shares_the_open_file_funnel() {
         Err("path is required".to_string()),
         "a non-string path must be refused like an absent one"
     );
+}
+
+// ── POST /mcp admission: the HTTP answer before any method runs
+// (docs/debug-mcp-contract.md §2c; rule: reify_mcp::jsonrpc::classify). ──
+
+/// The status and body `admit_mcp_message` answers `body` with; panics when
+/// the message was admitted as a request instead.
+async fn early_reply(body: Result<Json<Value>, JsonRejection>) -> (StatusCode, Bytes) {
+    let input = format!("{body:?}");
+    let response = match admit_mcp_message(body) {
+        Ok(req) => panic!("expected an early reply for {input}, but {req:?} was admitted"),
+        Err(response) => *response,
+    };
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("an early reply's body is readable");
+    (status, bytes)
+}
+
+/// A real extractor rejection: what axum's `Json` hands `handle_mcp` for a
+/// POST /mcp with this content type and body.
+async fn json_rejection(content_type: &str, body: &'static str) -> JsonRejection {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(CONTENT_TYPE, content_type)
+        .body(Body::from(body))
+        .unwrap();
+    <Json<Value> as FromRequest<()>>::from_request(request, &())
+        .await
+        .expect_err("the extractor must reject this body")
+}
+
+#[tokio::test]
+async fn initialized_notification_gets_202_and_no_body() {
+    let (status, body) = early_reply(Ok(Json(
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )))
+    .await;
+
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(
+        body.is_empty(),
+        "a notification gets no body, not a JSON-RPC envelope; got {body:?}"
+    );
+}
+
+#[tokio::test]
+async fn id_less_tools_call_gets_202_and_is_not_admitted() {
+    let (status, body) = early_reply(Ok(Json(json!({
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": {"name": "reify_get_eval_status", "arguments": {}}
+    }))))
+    .await;
+
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(body.is_empty(), "got {body:?}");
+}
+
+#[tokio::test]
+async fn null_id_gets_400_with_invalid_request() {
+    let (status, body) = early_reply(Ok(Json(
+        json!({"jsonrpc": "2.0", "id": null, "method": "tools/list"}),
+    )))
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reply: Value = serde_json::from_slice(&body).expect("a JSON-RPC error body");
+    assert_eq!(reply["error"]["code"], INVALID_REQUEST);
+    assert!(reply["id"].is_null());
+}
+
+#[tokio::test]
+async fn json_body_that_is_not_a_request_gets_400_with_invalid_request() {
+    let (status, body) = early_reply(Ok(Json(json!({"jsonrpc": "2.0", "id": 3})))).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reply: Value = serde_json::from_slice(&body).expect("a JSON-RPC error body");
+    assert_eq!(
+        reply["error"]["code"], INVALID_REQUEST,
+        "JSON that parsed but is not a Request object is -32600, not -32700"
+    );
+    assert!(reply["id"].is_null());
+}
+
+#[test]
+fn request_with_id_is_admitted() {
+    let req = admit_mcp_message(Ok(Json(
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}),
+    )))
+    .unwrap_or_else(|response| {
+        panic!(
+            "a request with an id must be admitted, got {}",
+            response.status()
+        )
+    });
+
+    assert_eq!(req.id(), &json!(7));
+    assert_eq!(req.method(), "tools/list");
+}
+
+#[tokio::test]
+async fn non_json_content_type_keeps_415_with_a_parse_error_body() {
+    let rejection = json_rejection("text/plain", "{}").await;
+
+    let (status, body) = early_reply(Err(rejection)).await;
+
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let reply: Value = serde_json::from_slice(&body).expect("a JSON-RPC error body");
+    assert_eq!(reply["error"]["code"], PARSE_ERROR);
+    assert!(reply["id"].is_null());
+}
+
+#[tokio::test]
+async fn malformed_json_gets_400_with_a_parse_error_body() {
+    let rejection = json_rejection("application/json", "not json{{{").await;
+
+    let (status, body) = early_reply(Err(rejection)).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reply: Value = serde_json::from_slice(&body).expect("a JSON-RPC error body");
+    assert_eq!(reply["error"]["code"], PARSE_ERROR);
+    assert!(reply["id"].is_null());
 }

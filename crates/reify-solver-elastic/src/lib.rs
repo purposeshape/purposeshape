@@ -59,18 +59,17 @@
 //!     // Task 2996: Z-Z error indicator surface
 //!     ZzIndicator, compute_zz_indicator,
 //!     // Task 2929: FEA diagnostic mapping — neutral classifier surface
-//!     FeaFailure, thin_body_advisory, cg_cap_failure,
+//!     FeaFailure, thin_body_advisory, cg_cap_failure, CgCapExhausted,
 //!     // Task 8254: scale-aware oriented degenerate-tet gate
 //!     find_degenerate_tet, DegenerateTet, MIN_TET_SHAPE_QUALITY,
-//!     // Task 3000: per-probe target_accuracy contract + lazy-refinement timing contract
-//!     probe_target_accuracy, RefineTrigger, should_run_refinement,
-//!     NEAR_BOUNDARY_TARGET_ACCURACY, FAR_FROM_BOUNDARY_TARGET_ACCURACY,
+//!     // Task 3000: lazy-refinement timing contract
+//!     RefineTrigger, should_run_refinement,
 //!     // Task 7452 (PRD docs/prds/v0_6/goal-oriented-error-estimation.md leaf
 //!     // β): goal-oriented error estimation — QoI functionals, their dual
 //!     // loads, the dual-solve seam, the dual-weighted indicator, and the
 //!     // QoI channel on the adaptive seam.
 //!     P1TetMeshRef, QuantityOfInterest, QoiKind, QoiError,
-//!     LocalDisplacementQoi, LocalNormalStressQoi, solve_dual_cg,
+//!     LocalDisplacementQoi, LocalNormalStressQoi, solve_dual_cg, DualSolution,
 //!     DualWeightedIndicator, compute_dual_weighted_indicator, QoiEstimate,
 //! };
 //!
@@ -496,14 +495,8 @@
 //! assert!(!FeaFailure::NoLoads.is_error());
 //! assert!(FeaFailure::SingularStiffness(DegenerateTet { element_id: 0, quality: 0.0 }).is_error());
 //!
-//! // Task 3000: per-probe target_accuracy contract + lazy-refinement timing
-//! // contract. Pins the public surface of probe_target_accuracy, RefineTrigger,
-//! // should_run_refinement, NEAR_BOUNDARY_TARGET_ACCURACY, and
-//! // FAR_FROM_BOUNDARY_TARGET_ACCURACY from the crate root.
-//! assert_eq!(probe_target_accuracy(true), NEAR_BOUNDARY_TARGET_ACCURACY);
-//! assert_eq!(probe_target_accuracy(true), 0.01);
-//! assert_eq!(probe_target_accuracy(false), FAR_FROM_BOUNDARY_TARGET_ACCURACY);
-//! assert_eq!(probe_target_accuracy(false), 0.10);
+//! // Task 3000: lazy-refinement timing contract. Pins the public surface of
+//! // RefineTrigger and should_run_refinement from the crate root.
 //! assert!(should_run_refinement(RefineTrigger::AutoResolveAccept));
 //! assert!(should_run_refinement(RefineTrigger::ExplicitRequest));
 //! assert!(should_run_refinement(RefineTrigger::UserPause));
@@ -516,8 +509,9 @@ pub mod boundary;
 // Task 2929: FEA diagnostic mapping — neutral FeaFailure enum + classifiers.
 pub mod diagnostics;
 pub use diagnostics::{
-    DegenerateTet, DofDirection, ElementId, FeaDiagnosticDetail, FeaFailure, MIN_TET_SHAPE_QUALITY,
-    cg_cap_failure, find_degenerate_tet, tet_shape_quality, thin_body_advisory,
+    CgCapExhausted, DegenerateTet, DofDirection, ElementId, FeaDiagnosticDetail, FeaFailure,
+    MIN_TET_SHAPE_QUALITY, PointTargetKind, cg_cap_failure, find_degenerate_tet, tet_shape_quality,
+    thin_body_advisory,
 };
 pub mod buckling_kernel;
 pub mod constitutive;
@@ -589,11 +583,8 @@ pub use adaptive::{
     RefinementBudget, STALL_MIN_RELATIVE_DROP, dorfler_size_hints, is_stalled, mark_dorfler,
     refine_marked_elements, run_adaptive_refinement, tet_mean_edge_lengths,
 };
-// Task 3000: per-probe target_accuracy contract + lazy-refinement timing contract.
-pub use adaptive::{
-    FAR_FROM_BOUNDARY_TARGET_ACCURACY, NEAR_BOUNDARY_TARGET_ACCURACY, RefineTrigger,
-    probe_target_accuracy, should_run_refinement,
-};
+// Task 3000: lazy-refinement timing contract.
+pub use adaptive::{RefineTrigger, should_run_refinement};
 pub use assembly::{
     AssemblyElement, AssemblyMode, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
     assemble_global_stiffness, assemble_stiffness, detect_orphan_dofs, element_stiffness,
@@ -690,7 +681,7 @@ pub use error_estimator::{DualWeightedIndicator, compute_dual_weighted_indicator
 // Task 7452/β: goal-oriented error estimation — quantity-of-interest surface.
 // PRD: docs/prds/v0_6/goal-oriented-error-estimation.md §5.1, §6 C2–C6.
 pub use qoi::{
-    LocalDisplacementQoi, LocalNormalStressQoi, P1TetMeshRef, QoiError, QoiKind,
+    DualSolution, LocalDisplacementQoi, LocalNormalStressQoi, P1TetMeshRef, QoiError, QoiKind,
     QuantityOfInterest, solve_dual_cg,
 };
 // Task 3451: buckling eigensolver kernel — shift-invert Lanczos + dense fallback.
@@ -706,7 +697,7 @@ pub use split_cholesky::SplitCholesky;
 // Task 3453: buckling-kernel orchestrator — pre-stress → K_g → eigensolve → mode-shape.
 // PRD: docs/prds/v0_5/buckling-eigensolver.md §13 task δ.
 pub use buckling_kernel::{
-    BucklingKernelOptions, BucklingKernelResult, Mode,
+    BucklingKernelFailure, BucklingKernelOptions, BucklingKernelResult, Mode,
     solve_buckling_kernel, solve_buckling_kernel_p2,
 };
 // Task 3452: P1-tet K_g element kernel + global assembly.

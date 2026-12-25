@@ -302,6 +302,14 @@ pub struct CompilationScope<'u> {
     /// there: `Foo(..)` is not lowered as a constructor and member accesses on
     /// a `StructureRef` receiver go unchecked.
     pub template_registry: Option<&'u HashMap<String, &'u TopologyTemplate>>,
+    /// The path of the module whose text this scope compiles, read only by the
+    /// trait-instance call arm to key a call whose conformer the template
+    /// registry does not hold (PRD cross-module-lexical-scoping C-I7). Set only
+    /// in the scopes that carry instance-call dispatch candidates
+    /// (`compile_entity`'s, and reify-eval-source's definition scopes); `None`
+    /// elsewhere. Interim: #11488 replaces it with the scope's module
+    /// environment.
+    pub compiling_module: Option<&'u reify_core::ModulePath>,
     /// Module-local ctor-view names whose template this scope cannot use
     /// (task #5494, PRD stdlib-namespace D-8).
     ///
@@ -420,6 +428,7 @@ impl<'u> CompilationScope<'u> {
             has_meta_block: false,
             unit_registry: None,
             template_registry: None,
+            compiling_module: None,
             unavailable_local_template_names: None,
             fns_with_pending_defaults: None,
             is_entity_scope: false,
@@ -464,6 +473,11 @@ impl<'u> CompilationScope<'u> {
         registry: &'u HashMap<String, &'u TopologyTemplate>,
     ) {
         self.template_registry = Some(registry);
+    }
+
+    /// Set [`Self::compiling_module`].
+    pub fn set_compiling_module(&mut self, module: &'u reify_core::ModulePath) {
+        self.compiling_module = Some(module);
     }
 
     /// Set [`Self::unavailable_local_template_names`] (task #5494). Mirrors

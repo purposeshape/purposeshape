@@ -340,15 +340,19 @@ pub(crate) fn execute(
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
-        // Union, Difference, Intersection, Loft, Extrude, Revolve and Sweep
-        // build through the same history primitive `execute_with_history`
-        // calls, so both entry points run one construction per op; execute()
-        // keeps the handle and drops the records (as Fillet/Chamfer do).
+        // Union, Difference, BatchDifference, Intersection, Loft, Extrude,
+        // Revolve and Sweep build through the same history primitive
+        // `execute_with_history` calls, so both entry points run one
+        // construction per op; execute() keeps the handle and drops the
+        // records (as Fillet/Chamfer do).
         GeometryOp::Union { left, right } => {
             ArmOutcome::Stored(history::boolean_fuse_with_history(store, *left, *right, port)?.0)
         }
         GeometryOp::Difference { left, right } => {
             ArmOutcome::Stored(history::boolean_cut_with_history(store, *left, *right, port)?.0)
+        }
+        GeometryOp::BatchDifference { operands } => {
+            ArmOutcome::Stored(history::batch_cut_with_history(store, operands, port)?.0)
         }
         GeometryOp::Intersection { left, right } => {
             ArmOutcome::Stored(history::boolean_common_with_history(store, *left, *right, port)?.0)
@@ -1213,6 +1217,10 @@ pub(crate) fn execute_with_history(
         }
         GeometryOp::Difference { left, right } => {
             history::boolean_cut_with_history(store, *left, *right, port)
+                .map(|(h, recs)| (h, AttributeHistory::Boolean(recs)))
+        }
+        GeometryOp::BatchDifference { operands } => {
+            history::batch_cut_with_history(store, operands, port)
                 .map(|(h, recs)| (h, AttributeHistory::Boolean(recs)))
         }
         GeometryOp::Intersection { left, right } => {

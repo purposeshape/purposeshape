@@ -1,6 +1,7 @@
 //! The geometry operation vocabulary and its per-op descriptor table.
 
 use super::capability::Operation;
+use super::error::GeometryError;
 use super::parents::{GeometryOpParents, ParentRole};
 use crate::geometry_id::GeometryHandleId;
 use crate::value::Value;
@@ -93,6 +94,21 @@ pub enum GeometryOp {
         left: GeometryHandleId,
         right: GeometryHandleId,
     },
+    /// Batch boolean difference: `operands[0]` minus every later operand —
+    /// the contract of manifold-csg's `Manifold::batch_difference` ("subtract
+    /// all subsequent manifolds from the first").
+    ///
+    /// Holds a base and at least one tool (`operands.len() >= 2`): build it
+    /// with [`GeometryOp::batch_difference`] and read it with
+    /// [`split_batch_difference_operands`], which enforce that invariant from
+    /// one definition. It shares the `BooleanDifference` classifier, so every
+    /// kernel that claims difference executes it. Its Boolean attribute
+    /// history names `operands[i]` with `parent_index` i.
+    ///
+    /// No surface function compiles to it directly: it is the compiler's
+    /// peephole product of `difference(x, union_all(..))` and
+    /// `difference(x, <pattern>)`.
+    BatchDifference { operands: Vec<GeometryHandleId> },
     /// Fillet (round) edges by radius.
     ///
     /// `edges` is the curated selection of edges to round. An **empty** list is
@@ -739,6 +755,9 @@ macro_rules! project_parents {
             GeometryOp::Union { left, right }
             | GeometryOp::Difference { left, right }
             | GeometryOp::Intersection { left, right } => GeometryOpParents::Pair { left, right },
+            GeometryOp::BatchDifference { operands } => {
+                GeometryOpParents::VariadicOperands(operands.$as_slice())
+            }
             GeometryOp::Fillet { target, .. }
             | GeometryOp::Chamfer { target, .. }
             | GeometryOp::ChamferAsymmetric { target, .. }
@@ -824,10 +843,49 @@ impl GeometryOp {
         project_parents!(self, as_mut_slice)
     }
 
+    /// A [`GeometryOp::BatchDifference`] of `base` minus every one of
+    /// `tools`.
+    ///
+    /// Errs with [`GeometryError::OperationFailed`] when `tools` is empty:
+    /// a batch difference holds a base and at least one tool.
+    pub fn batch_difference(
+        base: GeometryHandleId,
+        tools: Vec<GeometryHandleId>,
+    ) -> Result<GeometryOp, GeometryError> {
+        let mut operands = Vec::with_capacity(tools.len() + 1);
+        operands.push(base);
+        operands.extend(tools);
+        split_batch_difference_operands(&operands)?;
+        Ok(GeometryOp::BatchDifference { operands })
+    }
+
     /// The [`ParentRole`] implied by [`parents`](Self::parents).
     // G-allow: consumer is the new evaluation engine's realize kind, built by #12298, alongside the held descriptor_for(..).parent_role reads (#10510)
     pub fn parent_role(&self) -> ParentRole {
         self.parents().role()
+    }
+}
+
+/// The operands of a [`GeometryOp::BatchDifference`] as `(base, tools)`.
+///
+/// This is the one definition of the batch-difference operand invariant — a
+/// base and at least one tool — which [`GeometryOp::batch_difference`] checks
+/// at construction and every kernel arm checks at use. Errs with
+/// [`GeometryError::OperationFailed`] naming the invariant and the operand
+/// count when `operands` holds fewer than two handles.
+pub fn split_batch_difference_operands(
+    operands: &[GeometryHandleId],
+) -> Result<(GeometryHandleId, &[GeometryHandleId]), GeometryError> {
+    match operands {
+        [base, tools @ ..] if !tools.is_empty() => Ok((*base, tools)),
+        _ => {
+            let n = operands.len();
+            Err(GeometryError::OperationFailed(format!(
+                "BatchDifference needs a base and at least one tool (operands.len() >= 2), \
+                 got {n} operand{}",
+                if n == 1 { "" } else { "s" }
+            )))
+        }
     }
 }
 
@@ -976,6 +1034,15 @@ pub static GEOMETRY_OP_DESCRIPTORS: &[OpDescriptor] = &[
         parent_role: ParentRole::Pair,
         kind_token: "Intersection",
         names: &["intersection", "intersection_all"],
+    },
+    OpDescriptor {
+        disc: GeometryOpDiscriminants::BatchDifference,
+        operation: Some(Operation::BooleanDifference),
+        parent_role: ParentRole::VariadicOperands,
+        kind_token: "BatchDifference",
+        // No surface fn name: the compiler's `difference` peephole emits it
+        // for `difference(x, union_all(..))` and `difference(x, <pattern>)`.
+        names: &[],
     },
     // ── Modify ────────────────────────────────────────────────────────────────
     OpDescriptor {

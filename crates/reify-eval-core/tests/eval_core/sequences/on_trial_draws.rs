@@ -7,7 +7,10 @@
 //! and g/x are places that read their opener (contract 6: a view supposes
 //! only such places), cells over the probe, wrong types outside any view.
 //! The candidates alternate f, so every problem has a trial with the guard
-//! on f absent and one with it present; n is at times a flag.
+//! on f absent and one with it present; n is at times a flag, and at
+//! times, drawn from a stream of its own so every other draw stays as it
+//! was, left absent or unassigned (contract 8), so its trial supposes
+//! absent or the failure `toy::unassigned()` at n.
 //!
 //! It draws from a stream of its own and names its inputs apart from
 //! every other input, so turning the feature on leaves every other
@@ -26,6 +29,10 @@ use super::rng::XorShift64Star;
 /// What the on-trial stream's seed is the case seed mixed with: apart from
 /// every other feature's stream.
 const ON_TRIAL_STREAM: u64 = 0x0E7A_1A15_EED0_7A1A;
+
+/// What the seed of the stream that draws whether a candidate leaves n
+/// absent or unassigned is the case seed mixed with.
+const UNASSIGNED_STREAM: u64 = 0x0E7A_0A55_19ED_0E7A;
 
 /// What every input the on-trial feature makes is named from.
 const PREFIX: &str = "on_trial.";
@@ -53,6 +60,9 @@ pub fn is_on_trial_root(root: &str) -> bool {
 /// its root is drawn.
 pub struct OnTrialDraws {
     rng: XorShift64Star,
+    /// Draws whether, and with which part, a problem's candidate leaves n
+    /// absent or unassigned in place of what the main stream drew.
+    unassigned: XorShift64Star,
     named: usize,
     /// The inputs it made, which the generator's other edits leave.
     inputs: BTreeSet<String>,
@@ -65,6 +75,7 @@ impl OnTrialDraws {
     pub fn new(seed: u64) -> Self {
         Self {
             rng: XorShift64Star::new(seed ^ ON_TRIAL_STREAM),
+            unassigned: XorShift64Star::new(seed ^ UNASSIGNED_STREAM),
             named: 0,
             inputs: BTreeSet::new(),
             problem: None,
@@ -148,10 +159,12 @@ impl OnTrialDraws {
     /// `MOST`, at times a flag; f alternating from a drawn start; x an int
     /// from zero to `MOST`. Few, since the reference answers every
     /// demanded probe in every candidate of every case the shrinker tries.
+    /// At times one candidate's n, drawn by its own stream, is left absent
+    /// or unassigned instead.
     fn problem_value(&mut self) -> Val {
         let count = 2 + self.rng.below(2);
         let first = self.rng.chance(1, 2);
-        let candidates: Vec<Vec<Part>> = (0..count)
+        let mut candidates: Vec<Vec<Part>> = (0..count)
             .map(|at| {
                 let n = match self.rng.chance(1, 4) {
                     true => Part::Flag(self.rng.chance(1, 2)),
@@ -161,6 +174,10 @@ impl OnTrialDraws {
                 vec![n, f, Part::Int(self.int_value())]
             })
             .collect();
+        if self.unassigned.chance(1, 2) {
+            let at = self.unassigned.below(count);
+            candidates[at][0] = *self.unassigned.choose(&[Part::Absent, Part::Unassigned]);
+        }
         problem(candidates, CONSTRAINTS)
     }
 
@@ -306,6 +323,27 @@ mod tests {
                 "seed {seed}"
             );
         }
+    }
+
+    /// Some snapshot of a gate case tries a candidate whose n, part 0, is
+    /// left absent, and some one whose n is left unassigned.
+    #[test]
+    fn some_gate_problem_of_the_on_trial_probe_leaves_n_absent_and_some_unassigned() {
+        let mut ns = BTreeSet::new();
+        for (seed, case) in gate_cases() {
+            for snapshot in case.snapshots() {
+                let probe = probe_decl(&snapshot);
+                let Some(Bind::Input(problem)) = probe.bindings.get("problem") else {
+                    panic!("seed {seed}: the problem is an input")
+                };
+                let Some(Val::Problem(problem)) = snapshot.get(&named(problem)) else {
+                    panic!("seed {seed}: the problem input holds a problem")
+                };
+                ns.extend(problem.candidates.iter().map(|candidate| candidate[0]));
+            }
+        }
+        assert!(ns.contains(&Part::Absent), "{ns:?}");
+        assert!(ns.contains(&Part::Unassigned), "{ns:?}");
     }
 
     #[test]

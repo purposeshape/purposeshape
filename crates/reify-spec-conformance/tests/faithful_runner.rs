@@ -1,6 +1,6 @@
-//! The fast-tier faithful runner (`support::faithful_runner_set`) over a
-//! tempdir mini-corpus: what it observes, what it cannot, and that a judged
-//! case reaches a real verdict.
+//! The fast-tier runners (`support::faithful_runner_set`: the `check` runner
+//! and the `eval` value runner) over a tempdir mini-corpus: what they
+//! observe, what they cannot, and that a judged case reaches a real verdict.
 
 mod support;
 
@@ -14,7 +14,8 @@ use support::faithful_runner_set;
 
 const SPEC: &str = "# Spec\n\n<!-- sc-anchor: sc-f3d1cd -->\nComparisons yield Bool.\n";
 
-const HEADER: &str = "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n";
+/// Every fixture's first two directives; each case names its own driver.
+const HEADER: &str = "//@ anchors: sc-f3d1cd\n//@ tier: fast\n";
 
 const CLEAN_BODY: &str = "structure def S {\n    param w : Length = 1mm\n}\n";
 
@@ -78,20 +79,24 @@ fn case<'a>(cases: &'a [(String, CaseResult)], name: &str) -> &'a CaseResult {
 #[test]
 fn the_faithful_runner_judges_check_phase_cases_and_refuses_eval_phase_ones() {
     let dir = mini_repo(&[
-        ("clean_accept", "//@ mode: accept\n", CLEAN_BODY),
+        (
+            "clean_accept",
+            "//@ driver: check\n//@ mode: accept\n",
+            CLEAN_BODY,
+        ),
         (
             "header_mismatch",
-            "//@ mode: reject\n//@ phase: check\n//@ code: E_MODULE_PATH_MISMATCH\n",
+            "//@ driver: check\n//@ mode: reject\n//@ phase: check\n//@ code: E_MODULE_PATH_MISMATCH\n",
             "module not_this_file\n\nstructure def S {\n    param w : Length = 1mm\n}\n",
         ),
         (
             "silent_accept",
-            "//@ mode: reject\n//@ phase: check\n//@ code: E_FALLBACK_TYPE\n",
+            "//@ driver: check\n//@ mode: reject\n//@ phase: check\n//@ code: E_FALLBACK_TYPE\n",
             CLEAN_BODY,
         ),
         (
             "eval_reject",
-            "//@ mode: reject\n//@ phase: eval\n//@ code: E_FALLBACK_TYPE\n",
+            "//@ driver: check\n//@ mode: reject\n//@ phase: eval\n//@ code: E_FALLBACK_TYPE\n",
             CLEAN_BODY,
         ),
     ]);
@@ -124,5 +129,64 @@ fn the_faithful_runner_judges_check_phase_cases_and_refuses_eval_phase_ones() {
             assert!(reason.contains("#6773"), "{reason}")
         }
         other => panic!("eval_reject must be UNPROVABLE naming #6773, got {other:?}"),
+    }
+}
+
+/// `r` is `true and u` with `u` an unset Bool: undef by §9.2.3.
+const KLEENE_BODY: &str =
+    "structure def K {\n    param u : Bool\n    let r : Bool = true and u\n}\n";
+
+const VALUE_TRUE_UNDEF: &str =
+    "//@ driver: eval\n//@ mode: value\n//@ regime: closed-form\n//@ query: r == undef\n";
+const VALUE_TRUE_TRUE: &str =
+    "//@ driver: eval\n//@ mode: value\n//@ regime: closed-form\n//@ query: r == true\n";
+const VALUE_ABSENT: &str =
+    "//@ driver: eval\n//@ mode: value\n//@ regime: closed-form\n//@ query: no_such_let == true\n";
+
+#[test]
+fn the_value_runner_judges_value_fixtures_and_refuses_other_eval_modes() {
+    let dir = mini_repo(&[
+        ("value_pass", VALUE_TRUE_UNDEF, KLEENE_BODY),
+        ("value_wrong", VALUE_TRUE_TRUE, KLEENE_BODY),
+        ("value_absent", VALUE_ABSENT, KLEENE_BODY),
+        (
+            "eval_accept",
+            "//@ driver: eval\n//@ mode: accept\n",
+            CLEAN_BODY,
+        ),
+    ]);
+    let cases = run_all(dir.path());
+
+    // The observed undef is the expected one.
+    let pass = case(&cases, "value_pass");
+    assert_eq!(pass.verdict, Verdict::Pass, "{}", pass.detail());
+
+    // The same source asserting `true` fails on the value alone.
+    let wrong = case(&cases, "value_wrong");
+    match &wrong.verdict {
+        Verdict::Fail(mismatches) => {
+            let kinds: Vec<MismatchKind> = mismatches.iter().map(|m| m.kind).collect();
+            assert_eq!(kinds, vec![MismatchKind::WrongValue], "{}", wrong.detail());
+            assert_eq!(
+                wrong.detail(),
+                format!("{FIXTURES_DIR}/9.2/value_wrong.ri@wrong-value")
+            );
+        }
+        other => panic!("value_wrong must FAIL wrong-value, got {other:?}"),
+    }
+
+    // A query naming no cell cannot be observed: UNPROVABLE naming the cell.
+    let absent = case(&cases, "value_absent");
+    match &absent.verdict {
+        Verdict::Unprovable(reason) => assert!(reason.contains("no_such_let"), "{reason}"),
+        other => panic!("value_absent must be UNPROVABLE naming the cell, got {other:?}"),
+    }
+
+    // The value runner observes value fixtures only: an eval-driver accept
+    // needs the engine, owned by the shared engine constructor.
+    let accept = case(&cases, "eval_accept");
+    match &accept.verdict {
+        Verdict::Unprovable(reason) => assert!(reason.contains("#6773"), "{reason}"),
+        other => panic!("eval_accept must be UNPROVABLE naming #6773, got {other:?}"),
     }
 }

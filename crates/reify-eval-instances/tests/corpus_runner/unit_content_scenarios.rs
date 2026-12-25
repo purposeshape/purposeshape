@@ -416,6 +416,8 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
             test,
             needs_type_arguments,
         },
+        own_precision,
+        module_precision,
     } = before;
     [
         ("name", *name == after.name),
@@ -428,6 +430,8 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
             "needs type arguments",
             *needs_type_arguments == after.marks.needs_type_arguments,
         ),
+        ("own precision", *own_precision == after.own_precision),
+        ("module precision", *module_precision == after.module_precision),
     ]
     .into_iter()
     .filter(|(_, equal)| !equal)

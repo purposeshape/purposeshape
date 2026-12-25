@@ -542,14 +542,17 @@ fn bt4_fillet_call_site_compiles_transparently() {
     );
 }
 
-// ── BT8: named-leaf interim — resolve returns [] + one TopologyTagStale ──────
+// ── BT8: non-keyword named leaf — resolve returns [] + one TopologyTagStale ──
 
-/// BT8 (producer / Named-leaf interim / D8): `face(b, "nope")` must build a
+/// BT8 (producer / non-keyword Named leaf): `face(b, "nope")` must build a
 /// `Value::Selector(Face)` whose node is a `Leaf` with `LeafQuery::Named("nope")`
 /// (kernel-free construction). Calling `selector_resolve::resolve()` on it
 /// must return `Ok(vec![])` (empty selection) and emit EXACTLY ONE diagnostic
 /// with `code = Some(DiagnosticCode::TopologyTagStale)` (W_TOPOLOGY_TAG_STALE).
-/// The call must NOT panic.
+/// The call must NOT panic. "nope" is not a role keyword (top, bottom, start,
+/// end, side), and string names select no region; a role keyword resolves
+/// through construction history instead (see
+/// `named_leaf_role_keyword_resolves_the_role_face`).
 ///
 /// PRD §5 BT8: "named-leaf (`face(b,tag)`) resolves to [] + 1 TopologyTagStale
 /// warning (D8 interim) — no panic".
@@ -623,6 +626,129 @@ fn bt8_named_leaf_interim_empty_with_one_warning() {
         "BT8: the diagnostic must carry DiagnosticCode::TopologyTagStale, \
          got: {:?}",
         diags[0].code
+    );
+}
+
+// ── Named leaf, role keyword: resolves by construction role ──────────────────
+
+/// A Named leaf whose label is a role keyword selects the face recorded under
+/// that role.
+///
+/// Fixture: `named_leaf_role_keyword.ri` — a cylinder `b` with
+/// `top = single(face(b, "top"))`, `top_by_normal = single(faces_by_normal(b,
+/// +Z, 1°))`, `top_frame = b @ face("top")`, and the two selectors' datums
+/// `top_plane = face(b, "top").plane` and
+/// `top_by_normal_plane = faces_by_normal(b, +Z, 1°).plane`.
+///
+/// ## Assertions
+///
+/// 1. The fixture compiles with zero error diagnostics.
+/// 2. Built with a real OCCT kernel, `top` is a `Value::GeometryHandle` whose
+///    `kernel_handle` equals `top_by_normal`'s: the cylinder's `Cap(Top)` face
+///    is its +Z face (the seeder classifies caps by face normal), so
+///    `face(b, "top")` and `faces_by_normal(b, +Z)` pick the same face.
+/// 3. `top_frame` is still a `Value::Frame`: the `@face` path reads the same
+///    role keyword and does not regress.
+/// 4. The build carries no `TopologyTagStale` or `TopologyAttributeStale`
+///    diagnostic: both role lookups, and the datum consumer's, resolved
+///    uniquely.
+/// 5. `top_plane` is a `Value::Plane` equal to `top_by_normal_plane`: the role
+///    keyword's datum resolves through the same construction history as its
+///    geometry (review:4829:f3e732bc762f), and both are the same face's plane
+///    computed by the same projection.
+#[test]
+fn named_leaf_role_keyword_resolves_the_role_face() {
+    let source = std::fs::read_to_string(fixture_path("named_leaf_role_keyword.ri"))
+        .expect("fixture named_leaf_role_keyword.ri must exist");
+
+    // ── (1) compile with zero errors ─────────────────────────────────────────
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
+    let errors = errors_only(&compiled);
+    assert!(
+        errors.is_empty(),
+        "named_leaf_role_keyword.ri must compile with zero error diagnostics, got:\n{errors:#?}"
+    );
+
+    // No OCCT skip guard: a missing OCCT fails the build (introduced by
+    // #8935), so this test always runs against the real kernel and never
+    // passes unexercised.
+    let kernel: Box<dyn reify_ir::GeometryKernel> =
+        Box::new(reify_kernel_occt::OcctKernelHandle::spawn());
+    let mut engine = Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(kernel),
+    );
+    let result = engine.build(&compiled, ExportFormat::Step);
+
+    let kernel_handle_of = |member: &str| match result
+        .values
+        .get(&ValueCellId::new("NamedLeafRoleKeyword", member))
+    {
+        Some(Value::GeometryHandle { kernel_handle, .. }) => *kernel_handle,
+        other => panic!(
+            "NamedLeafRoleKeyword.{member} must be a Value::GeometryHandle, got: {other:?}; \
+             diagnostics: {:#?}",
+            result.diagnostics
+        ),
+    };
+
+    // ── (2) face(b, "top") is the +Z face ────────────────────────────────────
+    let top = kernel_handle_of("top");
+    let top_by_normal = kernel_handle_of("top_by_normal");
+    assert!(top.is_some(), "top must carry a realized kernel handle");
+    assert_eq!(
+        top, top_by_normal,
+        "single(face(b, \"top\")) must be the same face as \
+         single(faces_by_normal(b, +Z, 1°))"
+    );
+
+    // ── (3) b @ face("top") still yields a Frame ────────────────────────────
+    match result
+        .values
+        .get(&ValueCellId::new("NamedLeafRoleKeyword", "top_frame"))
+    {
+        Some(Value::Frame { .. }) => {}
+        other => panic!(
+            "NamedLeafRoleKeyword.top_frame = b @ face(\"top\") must be a Value::Frame, \
+             got: {other:?}"
+        ),
+    }
+
+    // ── (4) no stale-tag or stale-attribute warning ──────────────────────────
+    let stale: Vec<&Diagnostic> = result
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.code,
+                Some(DiagnosticCode::TopologyTagStale | DiagnosticCode::TopologyAttributeStale)
+            )
+        })
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "both role lookups must resolve uniquely; got stale diagnostics: {stale:#?}"
+    );
+
+    // ── (5) face(b, "top").plane is the +Z face's plane ─────────────────────
+    let value_of = |member: &str| {
+        result
+            .values
+            .get(&ValueCellId::new("NamedLeafRoleKeyword", member))
+            .cloned()
+    };
+    let top_plane = value_of("top_plane");
+    assert!(
+        matches!(top_plane, Some(Value::Plane { .. })),
+        "NamedLeafRoleKeyword.top_plane = face(b, \"top\").plane must be a Value::Plane, \
+         got: {top_plane:?}; diagnostics: {:#?}",
+        result.diagnostics
+    );
+    assert_eq!(
+        top_plane,
+        value_of("top_by_normal_plane"),
+        "face(b, \"top\").plane must equal faces_by_normal(b, +Z, 1°).plane"
     );
 }
 

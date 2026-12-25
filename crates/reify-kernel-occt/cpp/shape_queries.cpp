@@ -247,7 +247,8 @@ static VolumeMeasurement compute_volume_arm(const OcctShape& shape) {
     BRepGProp::VolumeProperties(s, props);
     const double vol = props.Mass();
     // Guard is BITWISE, not a tolerance: an FP-noise volume is a measurement,
-    // not an absent one. On OCCT 7.8 a revolution-surface solid integrates to a
+    // not an absent one. On OCCT 7.8 and 7.9.3 (mass_properties re-validated by
+    // #8269) a revolution-surface solid integrates to a
     // correct non-zero volume; the shapes measured to reach the fallback are
     // FACE-LESS COMPOUNDS (VolumeProperties integrates over faces, so a compound
     // with none sums to bitwise 0.0 while ShapeType() COMPOUND is <=

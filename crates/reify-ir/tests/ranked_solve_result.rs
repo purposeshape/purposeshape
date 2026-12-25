@@ -8,7 +8,8 @@
 use reify_ir::OptimalityStatus;
 use reify_ir::{BestFoundReason, RankedCandidate, RankedSolveResult, Value};
 use reify_ir::{Completeness, PartialReason};
-use reify_core::diagnostics::Diagnostic;
+use reify_core::diagnostics::{Diagnostic, DiagnosticCode};
+use reify_ir::{AbstentionPoint, NoProgressReason, ObjectiveAbstention, SolveResult};
 use reify_core::identity::ValueCellId;
 use std::collections::HashMap;
 
@@ -163,7 +164,9 @@ fn make_candidate() -> RankedCandidate {
 fn ranked_solve_result_ranked_variant() {
     let result = RankedSolveResult::Ranked {
         candidates: vec![make_candidate()],
-        optimality: OptimalityStatus::BestFound { reason: BestFoundReason::IterationLimit },
+        optimality: OptimalityStatus::BestFound {
+            reason: BestFoundReason::IterationLimit,
+        },
         completeness: Completeness::not_attempted(),
     };
 
@@ -193,12 +196,12 @@ fn ranked_solve_result_infeasible_variant() {
 #[test]
 fn ranked_solve_result_no_progress_variant() {
     let result = RankedSolveResult::NoProgress {
-        reason: "iteration limit, no feasible point".into(),
+        reason: NoProgressReason::NoBestParam,
     };
 
     match result {
         RankedSolveResult::NoProgress { reason } => {
-            assert_eq!(reason, "iteration limit, no feasible point");
+            assert_eq!(reason, NoProgressReason::NoBestParam);
         }
         _ => panic!("expected NoProgress"),
     }
@@ -267,5 +270,292 @@ fn ranked_carries_partial_completeness_with_reason() {
             );
         }
         _ => panic!("expected Ranked"),
+    }
+}
+
+// ── Ranked → plain downgrade (task 9298, ruling K3-D4) ───────────────────────
+//
+// One home each for the I2 check (`winner`), the candidate → `Solved`
+// projection (`RankedCandidate::to_solved`) and the failure-arm re-map
+// (`into_winner`), replacing the hand copies at the engine and registry seams.
+
+fn two_candidates() -> (RankedCandidate, RankedCandidate) {
+    let mut v0 = HashMap::new();
+    v0.insert(ValueCellId::new("Part", "x"), Value::length(0.01));
+    let mut v1 = HashMap::new();
+    v1.insert(ValueCellId::new("Part", "x"), Value::length(0.02));
+    (
+        RankedCandidate {
+            values: v0,
+            objective_score: Some(1.0),
+            unique: false,
+        },
+        RankedCandidate {
+            values: v1,
+            objective_score: Some(2.0),
+            unique: true,
+        },
+    )
+}
+
+/// (a) Index 0 is the winner — not the best-unique candidate, not the last one.
+#[test]
+fn into_winner_projects_candidate_zero_to_solved() {
+    let (c0, c1) = two_candidates();
+    let expected_values = c0.values.clone();
+    let ranked = RankedSolveResult::Ranked {
+        candidates: vec![c0, c1],
+        optimality: OptimalityStatus::ProvenOptimal,
+        completeness: Completeness::not_attempted(),
+    };
+    match ranked.into_winner() {
+        SolveResult::Solved { values, unique } => {
+            assert_eq!(values, expected_values);
+            assert!(!unique, "the winner's own `unique` (false) must be carried");
+        }
+        other => panic!("expected Solved, got {other:?}"),
+    }
+}
+
+/// (b) `Infeasible` passes through with the same diagnostics.
+#[test]
+fn into_winner_passes_infeasible_through() {
+    let ranked = RankedSolveResult::Infeasible {
+        diagnostics: vec![
+            Diagnostic::error("x >= 8mm contradicts x <= 2mm")
+                .with_code(DiagnosticCode::ConstraintUnsatisfiable),
+            Diagnostic::warning("second"),
+        ],
+    };
+    match ranked.into_winner() {
+        SolveResult::Infeasible { diagnostics } => {
+            let got: Vec<_> = diagnostics
+                .iter()
+                .map(|d| (d.message.as_str(), d.code))
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    (
+                        "x >= 8mm contradicts x <= 2mm",
+                        Some(DiagnosticCode::ConstraintUnsatisfiable)
+                    ),
+                    ("second", None),
+                ]
+            );
+        }
+        other => panic!("expected Infeasible, got {other:?}"),
+    }
+}
+
+/// (b) `NoProgress` passes through with the same reason.
+#[test]
+fn into_winner_passes_no_progress_through() {
+    let reason = NoProgressReason::ObjectiveAbstained {
+        cause: ObjectiveAbstention::Undefined,
+        at: AbstentionPoint::SolutionPoint,
+    };
+    let ranked = RankedSolveResult::NoProgress {
+        reason: reason.clone(),
+    };
+    match ranked.into_winner() {
+        SolveResult::NoProgress { reason: got } => {
+            assert_eq!(got, reason, "the typed reason must pass through unchanged");
+        }
+        other => panic!("expected NoProgress, got {other:?}"),
+    }
+}
+
+/// (c) `winner()` is candidate 0 for `Ranked`, `None` for both failure arms.
+#[test]
+fn winner_is_candidate_zero_or_none() {
+    let (c0, c1) = two_candidates();
+    let ranked = RankedSolveResult::Ranked {
+        candidates: vec![c0, c1],
+        optimality: OptimalityStatus::ProvenOptimal,
+        completeness: Completeness::not_attempted(),
+    };
+    let RankedSolveResult::Ranked { candidates, .. } = &ranked else {
+        unreachable!()
+    };
+    let winner = ranked.winner().expect("Ranked has a winner");
+    assert!(
+        std::ptr::eq(winner, &candidates[0]),
+        "winner() must borrow candidates[0]"
+    );
+
+    let infeasible = RankedSolveResult::Infeasible {
+        diagnostics: vec![],
+    };
+    assert!(infeasible.winner().is_none());
+    let no_progress = RankedSolveResult::NoProgress {
+        reason: NoProgressReason::NoBestParam,
+    };
+    assert!(no_progress.winner().is_none());
+}
+
+/// (d) `optimality()` is the Ranked arm's status, `None` for both failure arms.
+#[test]
+fn optimality_is_the_ranked_status_or_none() {
+    let ranked = RankedSolveResult::Ranked {
+        candidates: vec![make_candidate()],
+        optimality: OptimalityStatus::BestFound {
+            reason: BestFoundReason::IterationLimit,
+        },
+        completeness: Completeness::not_attempted(),
+    };
+    assert!(matches!(
+        ranked.optimality(),
+        Some(OptimalityStatus::BestFound {
+            reason: BestFoundReason::IterationLimit
+        })
+    ));
+
+    let infeasible = RankedSolveResult::Infeasible {
+        diagnostics: vec![],
+    };
+    assert!(infeasible.optimality().is_none());
+    let no_progress = RankedSolveResult::NoProgress {
+        reason: NoProgressReason::NoBestParam,
+    };
+    assert!(no_progress.optimality().is_none());
+}
+
+/// (e) `to_solved` is the one candidate → `Solved` projection.
+#[test]
+fn to_solved_projects_values_and_unique() {
+    let (_, c1) = two_candidates();
+    match c1.to_solved() {
+        SolveResult::Solved { values, unique } => {
+            assert_eq!(values, c1.values);
+            assert_eq!(unique, c1.unique);
+        }
+        other => panic!("expected Solved, got {other:?}"),
+    }
+}
+
+/// (f) I2 is enforced in its one home: `into_winner` on an empty ranking panics.
+#[test]
+#[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2)")]
+fn into_winner_on_an_empty_ranking_violates_i2() {
+    let ranked = RankedSolveResult::Ranked {
+        candidates: vec![],
+        optimality: OptimalityStatus::FeasibilityOnly,
+        completeness: Completeness::not_attempted(),
+    };
+    let _ = ranked.into_winner();
+}
+
+/// (f) I2 is enforced in its one home: `winner` on an empty ranking panics.
+#[test]
+#[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2)")]
+fn winner_on_an_empty_ranking_violates_i2() {
+    let ranked = RankedSolveResult::Ranked {
+        candidates: vec![],
+        optimality: OptimalityStatus::FeasibilityOnly,
+        completeness: Completeness::not_attempted(),
+    };
+    let _ = ranked.winner();
+}
+
+// ── Consuming accessors (task 9298 amendment) ────────────────────────────────
+//
+// `into_ranked_parts` is the registry's one-match consumer: the full candidate
+// vector and the status on success, the failure arm already downgraded
+// otherwise. `RankedCandidate::into_solved` is the consuming twin of
+// `to_solved`, which `into_winner` moves the winner through.
+
+/// (g) `Ranked` yields the whole vector, in order, and its optimality status.
+#[test]
+fn into_ranked_parts_yields_every_candidate_and_the_status() {
+    let (c0, c1) = two_candidates();
+    let expected = vec![c0.values.clone(), c1.values.clone()];
+    let ranked = RankedSolveResult::Ranked {
+        candidates: vec![c0, c1],
+        optimality: OptimalityStatus::BestFound {
+            reason: BestFoundReason::IterationLimit,
+        },
+        completeness: Completeness::not_attempted(),
+    };
+    match ranked.into_ranked_parts() {
+        Ok((candidates, optimality)) => {
+            let got: Vec<_> = candidates.into_iter().map(|c| c.values).collect();
+            assert_eq!(got, expected, "every candidate, best-first, must survive");
+            assert!(matches!(
+                optimality,
+                OptimalityStatus::BestFound {
+                    reason: BestFoundReason::IterationLimit
+                }
+            ));
+        }
+        Err(other) => panic!("expected Ok, got Err({other:?})"),
+    }
+}
+
+/// (g) `Infeasible` comes back downgraded, with the same diagnostics.
+#[test]
+fn into_ranked_parts_downgrades_infeasible() {
+    let ranked = RankedSolveResult::Infeasible {
+        diagnostics: vec![
+            Diagnostic::error("x >= 8mm contradicts x <= 2mm")
+                .with_code(DiagnosticCode::ConstraintUnsatisfiable),
+        ],
+    };
+    match ranked.into_ranked_parts() {
+        Err(SolveResult::Infeasible { diagnostics }) => {
+            let got: Vec<_> = diagnostics
+                .iter()
+                .map(|d| (d.message.as_str(), d.code))
+                .collect();
+            assert_eq!(
+                got,
+                vec![(
+                    "x >= 8mm contradicts x <= 2mm",
+                    Some(DiagnosticCode::ConstraintUnsatisfiable)
+                )]
+            );
+        }
+        other => panic!("expected Err(Infeasible), got {other:?}"),
+    }
+}
+
+/// (g) `NoProgress` comes back downgraded, with the same typed reason.
+#[test]
+fn into_ranked_parts_downgrades_no_progress() {
+    let reason = NoProgressReason::NoBestParam;
+    let ranked = RankedSolveResult::NoProgress {
+        reason: reason.clone(),
+    };
+    match ranked.into_ranked_parts() {
+        Err(SolveResult::NoProgress { reason: got }) => assert_eq!(got, reason),
+        other => panic!("expected Err(NoProgress), got {other:?}"),
+    }
+}
+
+/// (g) I2 holds for `into_ranked_parts` too: an empty ranking never reaches
+/// the caller as `Ok`.
+#[test]
+#[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2)")]
+fn into_ranked_parts_on_an_empty_ranking_violates_i2() {
+    let ranked = RankedSolveResult::Ranked {
+        candidates: vec![],
+        optimality: OptimalityStatus::FeasibilityOnly,
+        completeness: Completeness::not_attempted(),
+    };
+    let _ = ranked.into_ranked_parts();
+}
+
+/// (h) `into_solved` is the same projection as `to_solved`, by value.
+#[test]
+fn into_solved_projects_values_and_unique() {
+    let (_, c1) = two_candidates();
+    let expected_values = c1.values.clone();
+    let expected_unique = c1.unique;
+    match c1.into_solved() {
+        SolveResult::Solved { values, unique } => {
+            assert_eq!(values, expected_values);
+            assert_eq!(unique, expected_unique);
+        }
+        other => panic!("expected Solved, got {other:?}"),
     }
 }

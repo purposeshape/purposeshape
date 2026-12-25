@@ -425,9 +425,11 @@ echo "cp $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
 # REIFY_TEST_LOCKFD_SQUATTER_PIDFILE so the caller can prove it is alive and
 # really holds the lock FD (readlink /proc/<pid>/fd/8), then reap it. Forked
 # BEFORE the copy so it exists on the cp-failure path too. Callers that do not
-# set this var are byte-for-byte unaffected.
+# set this var are byte-for-byte unaffected. Its stdout/stderr alone go to
+# /dev/null: seed captures the clone's stderr through a pipe it reads to EOF
+# (task 11078), so a squatter holding that pipe would stall seed until it died.
 if [ "${REIFY_TEST_LOCKFD_SQUATTER:-}" = "1" ]; then
-    sleep "${REIFY_TEST_LOCKFD_SQUATTER_SECS:-30}" &
+    sleep "${REIFY_TEST_LOCKFD_SQUATTER_SECS:-30}" >/dev/null 2>&1 &
     echo "$!" > "${REIFY_TEST_LOCKFD_SQUATTER_PIDFILE:-/dev/null}"
 fi
 if [ "${REIFY_TEST_REFLINK_OK:-}" = "1" ]; then

@@ -8,12 +8,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use reify_test_support::{TempDir, prefixed_tempdir};
+use reify_test_support::examples_corpus::{tracked_fixture_repo, tracked_ri_paths};
+use reify_test_support::prefixed_tempdir;
 
 /// The corpus every repo-wide sweep reads: [`tracked_ri_paths`] without every
 /// path verify's scope classifier (the `inert` fact of
 /// `scripts/reify_path_attribution.py`) marks inert, still sorted. The
 /// classifier is asked once per listing.
+///
+/// The listing is git's index, not a filesystem walk, for the reasons on
+/// [`tracked_ri_paths`]' own docs (the workspace's one `.ri` corpus listing).
 ///
 /// A change to an inert path runs no heavy checks, and docs land on `main` by
 /// a hook-gated commit, so a sweep that read such a `.ri` would let that commit
@@ -74,70 +78,6 @@ fn partition_inert_by<T: AsRef<str>>(classifier: &Path, paths: Vec<T>) -> InertP
 /// The workspace root of the running test process.
 pub fn workspace_root() -> PathBuf {
     reify_test_support::workspace_root::workspace_root().to_path_buf()
-}
-
-/// Every `*.ri` file TRACKED by git under `root`, as sorted repo-relative
-/// paths exactly as git prints them (forward slashes).
-///
-/// Asked of git rather than derived by walking the filesystem: a sweep over
-/// this listing makes a claim about this repository's SOURCE, and a filesystem
-/// walk cannot tell source from a scratch design a developer is mid-way through
-/// authoring (the reify-design workflow writes `.ri` files in-tree) or from a
-/// fixture some aborted run left behind. Either would turn a sweep red while
-/// asserting, wrongly, something about tracked source.
-///
-/// Built through `reify_git_env::command`, so an ambient `GIT_DIR`/
-/// `GIT_WORK_TREE` cannot point this `git -C <root>` at a different repository.
-fn tracked_ri_paths(root: &Path) -> Vec<String> {
-    let output = reify_git_env::command(root)
-        .args(["ls-files", "-z", "--", "*.ri"])
-        .output()
-        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
-    assert!(
-        output.status.success(),
-        "`git ls-files` failed in {} ({}): {}",
-        root.display(),
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let listing = String::from_utf8(output.stdout).expect("git ls-files output must be UTF-8");
-    let mut out: Vec<String> = listing
-        .split('\0')
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-        .collect();
-    out.sort();
-    out
-}
-
-/// A throwaway git repository whose index tracks each `(repo-relative path,
-/// source)` pair. No commit is made: `git ls-files` reads the index.
-pub fn tracked_fixture_repo(files: &[(&str, &str)]) -> TempDir {
-    let dir = prefixed_tempdir("reify-tracked-corpus-fixture-");
-    for (rel, source) in files {
-        let path = dir.path().join(rel);
-        let parent = path.parent().expect("a repo-relative path has a parent");
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| panic!("cannot create {}: {e}", parent.display()));
-        std::fs::write(&path, source)
-            .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
-    }
-    for args in [&["init", "-q"][..], &["add", "--", "."][..]] {
-        let output = reify_git_env::command(dir.path())
-            .args(args)
-            .output()
-            .unwrap_or_else(|e| panic!("cannot run `git {}`: {e}", args.join(" ")));
-        assert!(
-            output.status.success(),
-            "`git {}` failed in {} ({}): {}",
-            args.join(" "),
-            dir.path().display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    dir
 }
 
 /// The scope classifier's `inert` fact for each of `paths`, in order, from one

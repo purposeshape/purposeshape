@@ -1,14 +1,18 @@
 //! The one numbering rule of call sites, which names a made instance by the
-//! sites its chain passes through (design 7.1, PRD 5.4), and an instance
-//! opened from a value at a member read by the same chain.
+//! sites its chain passes through (design 7.1, PRD 5.4), an instance
+//! opened from a value at a member read by the same chain, and a built-in
+//! call a child kind answers (geometry-on-the-core 5.5) by it too.
 //!
 //! A site is a constructor call, a call of a function written in source, a
 //! quantifier, or a built-in call given a value of function type (the
 //! built-ins that may apply a lambda). A member read is an index by a string
 //! literal into an object whose static type is a structure, a trait object
-//! or a type parameter. The sites of a tree are numbered from 0 in pre-order
-//! of [`CompiledExpr::for_each_child`], and its member reads likewise, in a
-//! sequence of their own. A lambda body is not part of the tree it is
+//! or a type parameter. A built-in call is a call of a built-in function
+//! (`CompiledExprKind::FunctionCall`), whatever its arguments. The sites of
+//! a tree are numbered from 0 in pre-order of
+//! [`CompiledExpr::for_each_child`], its member reads likewise, in a
+//! sequence of their own, and its built-in calls in a third: a built-in
+//! call that is also a site has a number in both. A lambda body is not part of the tree it is
 //! written in: it is its own tree, numbered when it is applied where a
 //! chain can name what it makes, once per built-in site. A function body's
 //! trees are numbered as one: its `let` bindings in order, then its result.
@@ -35,9 +39,10 @@
 //! order the evaluator keeps the set in. A built-in site
 //! numbers its applications in turn whatever its arguments hold. A
 //! constructor call's chain is that, then the call's own number; a member
-//! read's is that, then the read's own number. A constructor or a member
-//! read reached through a link with no name has no chain ([`MadeAt`]),
-//! and so makes or opens nothing.
+//! read's is that, then the read's own number; a built-in call's is that,
+//! then the call's own number. A constructor, a member read or a built-in
+//! call reached through a link with no name has no chain ([`MadeAt`]), and
+//! so makes, opens or asks nothing.
 //! A constructor's, a user function's and a built-in's arguments are
 //! evaluated outside their sites, so of a tree's own nodes only a
 //! quantifier's predicate is inside a site, and a call there is made at an
@@ -51,11 +56,12 @@ use std::rc::Rc;
 use reify_core::{CallChain, ChainLink, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
-/// The number of each site and of each member read of one tree, found by
-/// its node's address, as the walk meets the nodes.
+/// The number of each site, of each member read and of each built-in call
+/// of one tree, found by its node's address, as the walk meets the nodes.
 pub(crate) struct TreeNumbers {
     sites: HashMap<*const CompiledExpr, u64>,
     member_reads: HashMap<*const CompiledExpr, u64>,
+    calls: HashMap<*const CompiledExpr, u64>,
 }
 
 impl TreeNumbers {
@@ -77,15 +83,21 @@ impl TreeNumbers {
     }
 
     fn of_trees<'t>(trees: impl IntoIterator<Item = &'t CompiledExpr>) -> Self {
-        let mut numbers = Self {
-            sites: HashMap::new(),
-            member_reads: HashMap::new(),
-        };
+        let mut numbers = Self::none();
         let mut next = Next::default();
         for tree in trees {
             number_tree(tree, &mut next, &mut numbers);
         }
         numbers
+    }
+
+    /// No sites, member reads or built-in calls.
+    fn none() -> Self {
+        Self {
+            sites: HashMap::new(),
+            member_reads: HashMap::new(),
+            calls: HashMap::new(),
+        }
     }
 
     /// The number of the site `node`, or `None` when `node` is not a site of
@@ -100,6 +112,12 @@ impl TreeNumbers {
         self.member_reads
             .get(&(node as *const CompiledExpr))
             .copied()
+    }
+
+    /// The number of the built-in call `node`, or `None` when `node` is not
+    /// a built-in call of these trees.
+    pub(crate) fn call(&self, node: &CompiledExpr) -> Option<u64> {
+        self.calls.get(&(node as *const CompiledExpr)).copied()
     }
 }
 
@@ -265,8 +283,8 @@ pub(crate) struct Chain {
     trees: RefCell<Vec<Rc<TreeNumbers>>>,
     functions: RefCell<HashMap<*const CompiledFunction, Rc<TreeNumbers>>>,
     asked: RefCell<BTreeSet<CallChain>>,
-    /// The numbering of a body applied where no site numbers it: no sites
-    /// and no member reads.
+    /// The numbering of a body applied where no site numbers it: no sites,
+    /// no member reads and no built-in calls.
     unnumbered: Rc<TreeNumbers>,
 }
 
@@ -277,10 +295,7 @@ impl Chain {
             trees: RefCell::new(Vec::new()),
             functions: RefCell::new(HashMap::new()),
             asked: RefCell::new(BTreeSet::new()),
-            unnumbered: Rc::new(TreeNumbers {
-                sites: HashMap::new(),
-                member_reads: HashMap::new(),
-            }),
+            unnumbered: Rc::new(TreeNumbers::none()),
         }
     }
 
@@ -440,6 +455,14 @@ impl Chain {
         self.ending_in(number)
     }
 
+    /// Where the built-in call `node` asks for its answer. Not asked once a
+    /// round as a constructor is: a call is no instance, and two asks at one
+    /// chain are one call, answered once.
+    pub(crate) fn of_call_read(&self, node: &CompiledExpr) -> MadeAt {
+        let number = self.trees.borrow().last().and_then(|t| t.call(node));
+        self.ending_in(number)
+    }
+
     /// The chain of the walk's links, then `last`, or unnumbered when any
     /// of them has no name.
     fn ending_in(&self, last: Option<u64>) -> MadeAt {
@@ -494,10 +517,12 @@ pub(crate) fn is_member_read(node: &CompiledExpr) -> bool {
 struct Next {
     site: u64,
     member_read: u64,
+    call: u64,
 }
 
-/// Number the sites and the member reads of `node`'s tree from `next`, in
-/// pre-order, into `numbers`. A lambda's body is skipped.
+/// Number the sites, the member reads and the built-in calls of `node`'s
+/// tree from `next`, in pre-order, into `numbers`. A lambda's body is
+/// skipped.
 fn number_tree(node: &CompiledExpr, next: &mut Next, numbers: &mut TreeNumbers) {
     let key = node as *const CompiledExpr;
     if is_site(node) {
@@ -507,6 +532,10 @@ fn number_tree(node: &CompiledExpr, next: &mut Next, numbers: &mut TreeNumbers) 
     if is_member_read(node) {
         numbers.member_reads.insert(key, next.member_read);
         next.member_read += 1;
+    }
+    if matches!(node.kind, CompiledExprKind::FunctionCall { .. }) {
+        numbers.calls.insert(key, next.call);
+        next.call += 1;
     }
     if matches!(node.kind, CompiledExprKind::Lambda { .. }) {
         return;

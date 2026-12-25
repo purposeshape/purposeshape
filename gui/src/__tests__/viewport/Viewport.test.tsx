@@ -725,13 +725,14 @@ describe('Viewport debug bridge controls exposure', () => {
     delete window.__REIFY_DEBUG__;
   });
 
-  it('exposes controls on window.__REIFY_DEBUG__.viewport after mount', () => {
+  it('exposes controls on window.__REIFY_DEBUG__.viewports[viewportId] after mount, and no legacy single slot', () => {
     window.__REIFY_DEBUG__ = { stores: {} as any };
     render(() => <Viewport meshes={{}} viewportId="test-vp" />);
 
-    const controls = window.__REIFY_DEBUG__?.viewport?.controls;
+    const controls = window.__REIFY_DEBUG__?.viewports?.['test-vp']?.controls;
     expect(controls).toBeDefined();
     expect(typeof controls!.addEventListener).toBe('function');
+    expect('viewport' in window.__REIFY_DEBUG__!).toBe(false);
   });
 });
 

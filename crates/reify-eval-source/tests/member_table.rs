@@ -10,7 +10,7 @@ use reify_core::{
 };
 use reify_eval_source::{
     ArgumentScope, BranchCondition, CollectionMember, DeclaredType, Guard, Member, MemberKind,
-    MemberOrigin, MemberTable, ReferenceRoot, SourceOutput, UnlistedUnknown, Visibility,
+    MemberOrigin, MemberTable, ReferenceRoot, Sense, SourceOutput, UnlistedUnknown, Visibility,
     compile_entry,
 };
 
@@ -2164,4 +2164,76 @@ fn an_unknown_applied_constraint_definition_has_no_unit() {
         panic!("one applied constraint definition: {a:#?}");
     };
     assert_eq!(applied.unit, None);
+}
+
+/// Each objective member of `table`, in order, as its sense and its written
+/// line.
+fn written_objectives(table: &MemberTable) -> Vec<(Sense, &str)> {
+    table
+        .iter()
+        .filter_map(|member| member.objective.as_ref())
+        .map(|objective| (objective.sense, &*objective.line))
+        .collect()
+}
+
+const WRITTEN_LINES: &str = "structure def P { param h : Length = auto   maximize h }\n\
+                             structure def A { sub p : P { maximize h }   \
+                             minimize 2 * (self.p.h + 1mm) }\n\
+                             structure def G { param t : Length = auto   \
+                             param flag : Bool = true   minimize t where flag }\n";
+
+/// An objective member records its line as written: its sense, then its
+/// expression's source text, whose report names it (spec 2.2, "Writer").
+/// A guard is not part of the line, and a braces line is recorded in the
+/// braces' table.
+#[test]
+fn an_objective_records_its_line_as_written() {
+    let output = accepted(WRITTEN_LINES);
+    assert_eq!(
+        written_objectives(table(&output, "P")),
+        [(Sense::Maximize, "maximize h")]
+    );
+    let a = table(&output, "A");
+    assert_eq!(
+        written_objectives(a),
+        [(Sense::Minimize, "minimize 2 * (self.p.h + 1mm)")]
+    );
+    let braces = member(a, "p")
+        .braces
+        .as_ref()
+        .expect("`p` is written with braces");
+    assert_eq!(
+        written_objectives(braces),
+        [(Sense::Maximize, "maximize h")]
+    );
+    assert_eq!(
+        written_objectives(table(&output, "G")),
+        [(Sense::Minimize, "minimize t")],
+        "the guard `where flag` is not part of the line"
+    );
+}
+
+/// An imported definition's objective line is the imported file's text, not
+/// the entry's.
+#[test]
+fn an_imported_objective_records_its_own_files_line() {
+    let output = accepted_with_lib(
+        "module main\nimport lib\nstructure def Main { sub b : Beam { len = auto }   \
+         maximize self.b.len }\n",
+        "module lib\npub structure def Beam { param len : Length   \
+         constraint len <= 100mm   minimize len * 2 }\n",
+    );
+    assert_eq!(
+        written_objectives(table(&output, "Main")),
+        [(Sense::Maximize, "maximize self.b.len")]
+    );
+    let beam = &output
+        .definitions
+        .get(&module_definition("lib", "Beam"))
+        .expect("the imported `Beam` is in the list")
+        .members;
+    assert_eq!(
+        written_objectives(beam),
+        [(Sense::Minimize, "minimize len * 2")]
+    );
 }

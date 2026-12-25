@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 
 use reify_compute_contract::StructuredComputeDetail;
 use reify_core::persistent_cache::{
-    MAX_F64_ELEMENTS, PersistentlyCacheable, check_len, read_f64_slab, write_f64_slab,
+    MAX_SLAB_ELEMENTS, PersistentlyCacheable, check_len, read_slab, write_slab,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,10 +96,10 @@ struct BucklingResultHeader {
 ///
 /// All slabs use the same NaN-safe little-endian raw f64 encoding as
 /// [`reify_compute_contract::ElasticResult`] (via
-/// [`reify_core::persistent_cache::write_f64_slab`] /
-/// [`reify_core::persistent_cache::read_f64_slab`] /
+/// [`reify_core::persistent_cache::write_slab`] /
+/// [`reify_core::persistent_cache::read_slab`] /
 /// [`reify_core::persistent_cache::check_len`] /
-/// [`reify_core::persistent_cache::MAX_F64_ELEMENTS`]).
+/// [`reify_core::persistent_cache::MAX_SLAB_ELEMENTS`]).
 ///
 /// # Hash-identity contract
 ///
@@ -207,11 +207,11 @@ impl PersistentlyCacheable for BucklingResultCache {
 
         // Slabs: eigenvalues → mode_shapes → base_node_positions →
         // ps_displacement → ps_stress.
-        write_f64_slab(&mut encoder, &self.eigenvalues)?;
-        write_f64_slab(&mut encoder, &self.mode_shapes)?;
-        write_f64_slab(&mut encoder, &self.base_node_positions)?;
-        write_f64_slab(&mut encoder, &self.ps_displacement)?;
-        write_f64_slab(&mut encoder, &self.ps_stress)?;
+        write_slab(&mut encoder, &self.eigenvalues)?;
+        write_slab(&mut encoder, &self.mode_shapes)?;
+        write_slab(&mut encoder, &self.base_node_positions)?;
+        write_slab(&mut encoder, &self.ps_displacement)?;
+        write_slab(&mut encoder, &self.ps_stress)?;
 
         encoder.finish()?;
         Ok(())
@@ -227,12 +227,12 @@ impl PersistentlyCacheable for BucklingResultCache {
         let n_modes_cap = check_len(
             "BucklingResultCache.eigenvalues",
             header.n_modes,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let stride_cap = check_len(
             "BucklingResultCache.mode_shape_stride",
             header.mode_shape_stride,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         // Total mode_shapes slab = n_modes × stride; check for overflow and cap.
         let mode_shapes_total = header
@@ -248,25 +248,25 @@ impl PersistentlyCacheable for BucklingResultCache {
         let mode_shapes_cap = check_len(
             "BucklingResultCache.mode_shapes_total",
             mode_shapes_total,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let ps_displacement_cap = check_len(
             "BucklingResultCache.ps_displacement",
             header.ps_displacement_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let ps_stress_cap = check_len(
             "BucklingResultCache.ps_stress",
             header.ps_stress_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
 
         // Decode slabs in order.
-        let eigenvalues = read_f64_slab(&mut decoder, n_modes_cap)?;
-        let mode_shapes = read_f64_slab(&mut decoder, mode_shapes_cap)?;
-        let base_node_positions = read_f64_slab(&mut decoder, stride_cap)?;
-        let ps_displacement = read_f64_slab(&mut decoder, ps_displacement_cap)?;
-        let ps_stress = read_f64_slab(&mut decoder, ps_stress_cap)?;
+        let eigenvalues = read_slab::<f64>(&mut decoder, n_modes_cap)?;
+        let mode_shapes = read_slab::<f64>(&mut decoder, mode_shapes_cap)?;
+        let base_node_positions = read_slab::<f64>(&mut decoder, stride_cap)?;
+        let ps_displacement = read_slab::<f64>(&mut decoder, ps_displacement_cap)?;
+        let ps_stress = read_slab::<f64>(&mut decoder, ps_stress_cap)?;
 
         Ok(BucklingResultCache {
             eigenvalues,
@@ -497,7 +497,7 @@ mod tests {
         CacheEntryHeader, ENGINE_VERSION_HASH, entry_bin_path, read_entry, write_entry,
     };
     use reify_compute_contract::{
-        AposterioriEstimate, ElasticResult, ElementId, FeaDetail, RigidBodyMode,
+        AposterioriEstimate, ElasticResult, ElementId, FeaDetail, PointTargetKind, RigidBodyMode,
     };
 
     // ── step-1 RED (task #3459): BucklingResultCache round-trip ──────────────
@@ -814,6 +814,99 @@ mod tests {
         );
     }
 
+    /// The payload bytes of a `PersistedFeaDetail::PointTargetResolved`
+    /// (tag 3): the kind code (u8), the index and the node count (u64 each),
+    /// then the three centroid components (f64 each, no length prefix: bincode
+    /// encodes a fixed-size array as a tuple).
+    fn point_target_resolved_payload(kind: u8, index: u64, node_count: u64) -> Vec<u8> {
+        let mut payload = vec![kind];
+        payload.extend_from_slice(&index.to_le_bytes());
+        payload.extend_from_slice(&node_count.to_le_bytes());
+        for c in [0.1f64, 0.148, 0.006] {
+            payload.extend_from_slice(&c.to_le_bytes());
+        }
+        payload
+    }
+
+    #[test]
+    fn structured_detail_rejects_an_unknown_point_target_kind_code() {
+        // Non-vacuity: the last valid code (2, Mass) decodes cleanly.
+        let valid = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+            &mut entry_with_fea_overlay(3, &point_target_resolved_payload(2, 0, 1)).as_slice(),
+        )
+        .expect("a well-formed block must decode");
+        assert_eq!(
+            valid.structured_detail,
+            vec![StructuredComputeDetail::Fea(
+                FeaDetail::PointTargetResolved {
+                    kind: PointTargetKind::Mass,
+                    index: 0,
+                    node_count: 1,
+                    centroid: [0.1, 0.148, 0.006],
+                }
+            )]
+        );
+
+        let err = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+            &mut entry_with_fea_overlay(3, &point_target_resolved_payload(3, 0, 1)).as_slice(),
+        )
+        .expect_err("an unknown PointTargetKind code must not decode");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidData,
+            "expected InvalidData (never a silently wrong kind), got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("PointTargetKind code 3"),
+            "the rejection must name the offending code, got: {err}"
+        );
+    }
+
+    #[test]
+    fn structured_detail_rejects_a_point_target_count_beyond_u32() {
+        let beyond = u64::from(u32::MAX) + 1;
+        // Non-vacuity: the largest index and node count that fit u32 decode.
+        let valid = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+            &mut entry_with_fea_overlay(
+                3,
+                &point_target_resolved_payload(0, u64::from(u32::MAX), u64::from(u32::MAX)),
+            )
+            .as_slice(),
+        )
+        .expect("a well-formed block must decode");
+        assert_eq!(
+            valid.structured_detail,
+            vec![StructuredComputeDetail::Fea(
+                FeaDetail::PointTargetResolved {
+                    kind: PointTargetKind::Support,
+                    index: u32::MAX,
+                    node_count: u32::MAX,
+                    centroid: [0.1, 0.148, 0.006],
+                }
+            )]
+        );
+
+        for (index, node_count) in [(beyond, 1), (0, beyond)] {
+            let err = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+                &mut entry_with_fea_overlay(
+                    3,
+                    &point_target_resolved_payload(0, index, node_count),
+                )
+                .as_slice(),
+            )
+            .expect_err("a count beyond u32 must not decode");
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidData,
+                "expected InvalidData (never a truncated count), got {err:?}"
+            );
+            assert!(
+                err.to_string().contains("4294967296"),
+                "the rejection must name the offending value, got: {err}"
+            );
+        }
+    }
+
     #[test]
     fn with_diagnostics_round_trips_value_and_diagnostics() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1034,6 +1127,64 @@ mod tests {
             "the diagnostics prefix encoding has drifted from the pinned bytes; \
              if intentional, bump ENTRY_FORMAT_VERSION in the SAME commit and \
              update this literal"
+        );
+    }
+
+    #[test]
+    fn point_target_resolved_overlay_encodes_under_the_appended_tag_3() {
+        // coordinate-target-fea ζ #8252 APPENDS PersistedFeaDetail's fourth
+        // arm, so the three earlier tags (pinned above) keep their bytes and
+        // ENTRY_FORMAT_VERSION does not move. One overlay per kind pins the
+        // explicit kind codes 0/1/2 (Support / Force / Mass).
+        let overlay = |kind| {
+            StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
+                kind,
+                index: 2,
+                node_count: 1,
+                centroid: [0.1, 0.148, 0.006],
+            })
+        };
+        let entry = WithDiagnostics {
+            diagnostics: vec![],
+            structured_detail: vec![
+                overlay(PointTargetKind::Support),
+                overlay(PointTargetKind::Force),
+                overlay(PointTargetKind::Mass),
+            ],
+            value: make_sample_result(),
+        };
+        let mut encoded: Vec<u8> = Vec::new();
+        entry
+            .serialize_to_writer(&mut encoded)
+            .expect("serialize_to_writer into a Vec must not fail");
+
+        // Each overlay: Fea (u32 tag 0), PointTargetResolved (u32 tag 3),
+        // kind (u8), index = 2 (u64), node_count = 1 (u64), centroid (3 x f64).
+        let one = |kind_code: u8| -> Vec<u8> {
+            let mut b = vec![0, 0, 0, 0, 0x03, 0, 0, 0, kind_code];
+            b.extend_from_slice(&[0x02, 0, 0, 0, 0, 0, 0, 0]);
+            b.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0, 0]);
+            b.extend_from_slice(&0.1f64.to_le_bytes());
+            b.extend_from_slice(&0.148f64.to_le_bytes());
+            b.extend_from_slice(&0.006f64.to_le_bytes());
+            b
+        };
+        let mut block: Vec<u8> = Vec::new();
+        block.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]); // diagnostics: []
+        block.extend_from_slice(&[0x03, 0, 0, 0, 0, 0, 0, 0]); // three overlays
+        for kind_code in [0u8, 1, 2] {
+            block.extend_from_slice(&one(kind_code));
+        }
+        let mut expected = (block.len() as u64).to_le_bytes().to_vec();
+        expected.extend_from_slice(&block);
+        assert_eq!(block.len(), 16 + 3 * 49, "frame arithmetic");
+
+        assert_eq!(
+            &encoded[..expected.len()],
+            &expected[..],
+            "the PointTargetResolved overlay must encode under PersistedFeaDetail \
+             tag 3 with kind codes 0/1/2; if intentional, bump \
+             ENTRY_FORMAT_VERSION in the SAME commit"
         );
     }
 

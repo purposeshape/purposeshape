@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import type { FeaDiagnosticInfo } from '../types';
+import type { FeaDiagnosticInfo, PointTargetKindName } from '../types';
 
 import { feaDiagnosticRows } from '../panels/feaDiagnosticsView';
 import type { FeaDiagnosticRow } from '../panels/feaDiagnosticsView';
@@ -38,6 +38,22 @@ const problemElementsSingle: FeaDiagnosticInfo = {
 const unresolvedSelector: FeaDiagnosticInfo = {
   kind: 'UnresolvedSelector',
   selector_path: 'Body.fea_load',
+};
+
+const pointTargetResolved: FeaDiagnosticInfo = {
+  kind: 'PointTargetResolved',
+  target_kind: 'PointSupport',
+  index: 2,
+  node_count: 1,
+  centroid: [0.1, 0.148, 0.006],
+};
+
+const pointTargetResolvedPatch: FeaDiagnosticInfo = {
+  kind: 'PointTargetResolved',
+  target_kind: 'PointSupport',
+  index: 0,
+  node_count: 4,
+  centroid: [0.25, 0.5, 0.012],
 };
 
 // ─── empty input ─────────────────────────────────────────────────────────────
@@ -134,6 +150,57 @@ describe('feaDiagnosticRows', () => {
       const [row] = feaDiagnosticRows([unresolvedSelector]);
       const combined = row.label + ' ' + row.detail;
       expect(combined).toContain('Body.fea_load');
+    });
+  });
+
+  // ── PointTargetResolved (coordinate-target-fea ζ #8252) ────────────────────
+
+  describe('PointTargetResolved variant', () => {
+    it('kind is "PointTargetResolved"', () => {
+      const [row] = feaDiagnosticRows([pointTargetResolved]);
+      expect(row.kind).toBe('PointTargetResolved');
+    });
+
+    it('label names the stdlib kind and the 0-based support-list index', () => {
+      const [row] = feaDiagnosticRows([pointTargetResolved]);
+      expect(row.label).toContain('PointSupport #2');
+    });
+
+    it('detail names the node count and each centroid component', () => {
+      const [row] = feaDiagnosticRows([pointTargetResolved]);
+      expect(row.detail).toMatch(/\b1 node\b/);
+      expect(row.detail).not.toContain('1 nodes');
+      expect(row.detail).toContain('0.1');
+      expect(row.detail).toContain('0.148');
+      expect(row.detail).toContain('0.006');
+    });
+
+    it('detail pluralises a multi-node patch', () => {
+      const [row] = feaDiagnosticRows([pointTargetResolvedPatch]);
+      expect(row.label).toContain('PointSupport #0');
+      expect(row.detail).toContain('4 nodes');
+      expect(row.detail).toContain('0.25');
+      expect(row.detail).toContain('0.012');
+    });
+
+    it('label names each of the three stdlib target kinds', () => {
+      const kinds: PointTargetKindName[] = ['PointSupport', 'PointForce', 'PointMass'];
+      const rows = feaDiagnosticRows(
+        kinds.map(
+          (target_kind): FeaDiagnosticInfo => ({
+            kind: 'PointTargetResolved',
+            target_kind,
+            index: 2,
+            node_count: 1,
+            centroid: [0.1, 0.148, 0.006],
+          }),
+        ),
+      );
+      expect(rows.map((row) => row.label)).toEqual([
+        'PointSupport #2 resolved',
+        'PointForce #2 resolved',
+        'PointMass #2 resolved',
+      ]);
     });
   });
 

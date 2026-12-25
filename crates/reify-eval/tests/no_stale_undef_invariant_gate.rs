@@ -47,7 +47,7 @@ use reify_eval::deps::DependencyTrace;
 use reify_eval::graph::{EvaluationGraph, ValueCellNode};
 use reify_ir::{CompiledExpr, DeterminacyState, PersistentMap, Value};
 use reify_test_support::examples_corpus::{
-    discover_ri_files, examples_dir, relative_to_examples_dir,
+    examples_dir, relative_to_examples_dir, tracked_ri_files,
 };
 
 /// Seeded state: `producer` is resolved (non-Undef); `consumer`'s
@@ -1021,7 +1021,7 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
     },
     BuildSurfaceCase {
         name: "fdm_bracket",
-        targets: &["fdm::as_printed_material_r_fast"],
+        targets: &["fdm::as_printed_material"],
         why: "204ms — the only caller of as_printed_material",
         probe: None,
     },
@@ -1049,6 +1049,14 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
         targets: &["solver::form_find_free", "solver::membrane_load"],
         why: "48.5ms — the only membrane_load caller, and a form_find_free \
               caller in the same file",
+        probe: None,
+    },
+    BuildSurfaceCase {
+        name: "tensegrity_t_prism",
+        targets: &["solver::prestress_stability"],
+        why: "114.79ms on a loaded host (tensegrity_pavilion read 166.91ms in the same \
+              sweep) — the only prestress_stability caller (its form_find_free call \
+              stays credited to tensegrity_pavilion)",
         probe: None,
     },
     BuildSurfaceCase {
@@ -1313,15 +1321,6 @@ const BUILD_SURFACE_DROPPED_DUPLICATES: &[(&str, &str)] = &[
     ),
     ("tensegrity_membrane_formfind", "13ms — solver::form_find, covered by tensegrity_cable_net (9.8ms)"),
     (
-        "tensegrity_t_prism",
-        "45ms — solver::form_find_free, covered by tensegrity_pavilion (48.5ms). \
-         This is task 5578's own reproducer, and it is pinned STRICTLY harder \
-         elsewhere: harness_engine's \
-         `optimized_compute_outputs_are_definite_on_build_surface` builds it under \
-         BOTH schedulers and asserts TPrism.{solved,forces} are DEFINITE, which a \
-         zero-violations sweep cannot.",
-    ),
-    (
         "trajectory/ei_robustness",
         "70.4ms — trajectory::input_shape, covered by trajectory/zvd_robustness \
          (12.8ms)",
@@ -1507,11 +1506,11 @@ fn source_calls_fn(source: &str, fn_name: &str) -> bool {
 /// banner quote comes from here, so no number in this file can rot into false
 /// prose the way "that yields 18 candidate files" did.
 struct OptimizedCallerSurvey {
-    /// How many `.ri` files were walked under `examples/` — recursively, via
-    /// `reify_test_support::examples_corpus::discover_ri_files` over
+    /// How many tracked `.ri` files git's index lists under `examples/`, at any
+    /// depth, via `reify_test_support::examples_corpus::tracked_ri_files` over
     /// `examples_dir()`. The unified eval sweep
     /// (`harness_corpus_gates::eval_invariant_corpus_sweep::corpus_files`) routes
-    /// through the SAME shared walker, so this surface and that one cannot
+    /// through the SAME shared listing, so this surface and that one cannot
     /// disagree about which files exist.
     files_scanned: usize,
     /// `(examples/-relative extension-stripped name, targets it calls)` for every
@@ -1537,7 +1536,7 @@ fn survey_optimized_callers() -> OptimizedCallerSurvey {
     stdlib_targets.sort();
     stdlib_targets.dedup();
 
-    let files = discover_ri_files(examples_dir());
+    let files = tracked_ri_files(examples_dir());
 
     let mut callers: Vec<(String, Vec<String>)> = Vec::new();
     for path in &files {

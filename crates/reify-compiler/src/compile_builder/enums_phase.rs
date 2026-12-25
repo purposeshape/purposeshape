@@ -19,8 +19,8 @@ use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumShadow, EnumTable, ResolutionCtx, convert_type_params, resolve_argless_enum_annotation,
-    resolve_type_expr, unresolved_alias_body_name,
+    EnumShadow, EnumTable, ResolutionCtx, resolve_argless_enum_annotation, resolve_type_expr,
+    unresolved_alias_body_name,
 };
 use crate::types::CompiledModule;
 
@@ -30,7 +30,7 @@ use crate::types::CompiledModule;
 /// declaration order, so `ctx.enum_defs` aligns 1:1 with the parsed enums. Every
 /// pass that pairs the two goes through here, which panics if they do not align
 /// rather than let a `zip` truncate or mis-pair them.
-fn enum_decls_aligned_with<'p>(
+pub(crate) fn enum_decls_aligned_with<'p>(
     parsed: &'p ParsedModule,
     enum_defs: &[EnumDef],
 ) -> Vec<&'p EnumDecl> {
@@ -51,18 +51,6 @@ fn enum_decls_aligned_with<'p>(
         enum_decls.iter().map(|e| &e.name).collect::<Vec<_>>(),
     );
     enum_decls
-}
-
-/// Re-lower each local enum's type-parameter head with the module's enum shadow
-/// (`ctx.enum_shadow`). `collect_decl_refs` seeds the heads before the shadow
-/// set exists (the set is built from that scan), so a default naming a local
-/// enum is lowered here (#6399).
-pub(crate) fn relower_enum_type_params(ctx: &mut CompilationCtx, parsed: &ParsedModule) {
-    let enum_decls = enum_decls_aligned_with(parsed, &ctx.enum_defs);
-    let rctx = ResolutionCtx::empty().with_enum_shadow(&ctx.enum_shadow);
-    for (enum_decl, enum_def) in enum_decls.into_iter().zip(ctx.enum_defs.iter_mut()) {
-        enum_def.type_params = convert_type_params(&enum_decl.type_params, &rctx);
-    }
 }
 
 /// Resolve each enum variant's named-field payload `TypeExpr`s into the IR's
@@ -302,11 +290,11 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// **Every input is final from `pre_pass::collect_decl_refs` onward**, so the
 /// caller may build it at ANY point after that phase and get the same
 /// sets: `collect_decl_refs` seeds both `ctx.enum_defs` and
-/// `ctx.seen_entity_names`, the only later phase that touches `ctx.enum_defs`
-/// — [`resolve_enum_variant_payloads`] — rewrites PAYLOADS, never names, and
-/// `prelude` is fixed before it is built. [`relower_enum_type_params`]
-/// re-lowers a head's defaults, never its arity, so the generic members are
-/// final too. `ctx.resolution_enums` is still EMPTY when it is built, which is
+/// `ctx.seen_entity_names`, the later phases that touch `ctx.enum_defs` —
+/// [`resolve_enum_variant_payloads`] and the `type_param_defaults` phase —
+/// rewrite PAYLOADS and head defaults, never names or arity, and `prelude` is
+/// fixed before it is built, so the generic members are final too.
+/// `ctx.resolution_enums` is still EMPTY when it is built, which is
 /// why the imported enums are bound from `prelude` through [`name_env`] rather
 /// than read from `ctx`.
 pub(crate) fn enum_shadow(ctx: &CompilationCtx, prelude: &[&CompiledModule]) -> EnumShadow {
@@ -397,33 +385,5 @@ mod tests {
         let (field, errors) = importer_payload_field("enum Pick { Left, Right }\n");
         assert_eq!(field, Type::Error);
         assert_eq!(errors, ["unresolved type: Pick"]);
-    }
-
-    /// `relower_enum_type_params` lowers an enum head's defaults under the
-    /// module's shadow: a default naming a local enum becomes that enum, except a
-    /// generic one, which keeps the `StructureRef` fallback. With no prelude the
-    /// shadow set still holds every local enum.
-    #[test]
-    fn an_enum_head_default_naming_a_local_enum_is_relowered_under_the_shadow() {
-        let module = compile_at(
-            "entry",
-            "enum Fit { A }\n\
-             enum Opt<U> { S { v: U }, N }\n\
-             enum Holder<T = Fit, G = Opt> { H { v: T }, Empty }\n",
-            &[],
-        );
-        let holder = module
-            .enum_defs
-            .iter()
-            .find(|e| e.name == "Holder")
-            .expect("the module compiles its own enum");
-        let defaults: Vec<_> = holder.type_params.iter().map(|p| &p.default).collect();
-        assert_eq!(
-            defaults,
-            [
-                &Some(Type::Enum("Fit".into())),
-                &Some(Type::StructureRef("Opt".into())),
-            ]
-        );
     }
 }

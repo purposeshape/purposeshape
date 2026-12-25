@@ -47,6 +47,8 @@
 //! was made with; it declares no children, and its result follows from
 //! those bindings alone.
 
+use std::sync::Arc;
+
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
@@ -78,7 +80,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 13;
+    const VERSION: u32 = 14;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -239,12 +241,14 @@ impl Listing<'_> {
                 shape: ConstraintForm::of(member).shape(),
             });
         }
-        if let Some(sense) = member.objective {
+        if let Some(objective) = &member.objective {
             let unit = member
                 .unit
                 .ok_or(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))?;
             self.problem.objectives.push(ProblemObjective {
-                sense,
+                sense: objective.sense,
+                line: Arc::clone(&objective.line),
+                in_braces: site.in_braces(),
                 unit: site.unit(unit),
                 guards: guards.clone(),
             });
@@ -677,6 +681,31 @@ mod unit_tests {
         assert!(problem.objectives[0].guards.is_empty());
     }
 
+    /// Each objective is listed with its line as written and whether the
+    /// instance's declarer wrote it in the instance's braces, where its
+    /// writer is the declarer (spec 2.2, "Writer"; leaf ζ #11842).
+    #[test]
+    fn an_objective_is_listed_with_its_line_and_whether_it_is_written_in_braces() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length = auto   minimize t }\n\
+             structure def Asm { sub p : Plate { maximize t * 2 } }\n",
+        );
+        let problem =
+            problem(&definitions, "Plate", Some(("Asm", "p"))).expect("Plate's problem below Asm");
+        let lines: Vec<(Sense, &str, bool)> = problem
+            .objectives
+            .iter()
+            .map(|objective| (objective.sense, &*objective.line, objective.in_braces))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (Sense::Minimize, "minimize t", false),
+                (Sense::Maximize, "maximize t * 2", true)
+            ]
+        );
+    }
+
     #[test]
     fn the_outside_reads_are_the_arguments_and_writer_names_a_constraint_can_read() {
         let problem = of_asm("Top");
@@ -783,7 +812,8 @@ mod unit_tests {
             guards: vec![GuardAt::own(step_map::guard(0))],
             given_under: None,
             placement: None,
-            sort: UnknownSort::Other,
+            // Each `Plate(t: auto)` fills `t : Length`.
+            sort: UnknownSort::Real,
         };
         assert_eq!(
             unknowns("Made"),
@@ -792,7 +822,7 @@ mod unit_tests {
                 guards: vec![],
                 given_under: None,
                 placement: None,
-                sort: UnknownSort::Other,
+                sort: UnknownSort::Real,
             }]
         );
         assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);

@@ -1,7 +1,13 @@
-//! The debug mode's re-run of a body that claimed its result deterministic
-//! (contract 5.6, 4.4): the core cannot check such a claim from outside,
-//! so it runs a sample of those bodies again, gives each re-run the answers
-//! its first run was given, and compares what it asks and what it returns.
+//! The debug mode's re-runs of a sample of runs (contract 5.6, 4.4), each
+//! given the answers its first run was given, in order. Two checks share
+//! them. A body that claimed its result deterministic is run again, and
+//! what it asks and returns is compared with its first run: the core
+//! cannot check such a claim from outside. A run that returned last time's
+//! value again is run again cold, handed nothing from last time, and its
+//! kind is asked whether that value is within its tolerance of the cold
+//! one (`Kind::within_tolerance`). Each check draws its sample as a run
+//! finishes, among the runs it applies to: the first, then one in every n.
+//! A run dropped before it finishes takes no place in either sample.
 
 use std::any::TypeId;
 use std::collections::BTreeMap;
@@ -27,7 +33,9 @@ use crate::mailbox::{Ask, Mailbox, Posted, Reply, SectionAsk, Viewed};
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
 use crate::path_table::PathTable;
+use crate::previous::returned_again;
 use crate::produced::{Claim, Produced};
+use crate::read_answers::ReadAnswers;
 use crate::resource::Resources;
 use crate::serve::section::{Delivery, InFlight};
 use crate::wanted::Wanted;
@@ -67,6 +75,7 @@ impl Asked {
 /// What the core replied to a request. A section's product is the body's
 /// own work, moved into it, so it is not kept: a re-run runs its section
 /// again.
+#[derive(Clone)]
 enum Replied {
     Outcomes(Vec<Outcome<Erased>>),
     Viewed(Vec<Viewed<Erased>>),
@@ -83,7 +92,8 @@ impl Replied {
     }
 }
 
-/// What a sampled run asked of the core and was replied, in order.
+/// What a run that may be sampled asked of the core and was replied, in
+/// order.
 #[derive(Default)]
 pub(crate) struct Transcript {
     exchanges: Vec<(Asked, Replied)>,
@@ -107,15 +117,18 @@ impl Transcript {
     }
 }
 
-/// A finished run, whose claim of determinism the debug mode may check:
-/// its node, its kind, the key it was filed at, what it returned and what
-/// it claimed.
+/// A finished run, which the debug mode may re-run: its node, its kind,
+/// the key it was filed at, what it returned, the content its kind hashes
+/// that by (`Content::leaf_of`), what it stands by, and last time's
+/// outcome where it was handed it.
 pub(crate) struct First<'a> {
     pub node: NodeKey,
     pub kind: KindId,
     pub key: Hash128,
     pub outcome: &'a Outcome<Erased>,
+    pub leaf: Option<Hash128>,
     pub claim: Claim,
+    pub given: Option<&'a Outcome<Erased>>,
 }
 
 /// Where a re-run's sections run: on the resources' threads, among the
@@ -125,47 +138,89 @@ pub(crate) struct Sections<'a> {
     pub resources: &'a mut Resources,
 }
 
-/// Where a re-run is told: that it ran, and whether it compared its
-/// requests alone, among the counters; how its first run's claim proved
-/// false, among the events.
+/// Where a re-run is told: that it ran, and whether its check was made
+/// only in part or not at all, among the counters; how its first run's
+/// claim proved false, among the events.
 pub(crate) struct Told<'a> {
     pub events: &'a mut Vec<Event>,
     pub counters: &'a mut Counters,
 }
 
-/// Which runs record a transcript, and the re-runs waiting on a section.
-pub(crate) struct Reruns {
-    /// One in how many bodies started is sampled; unset, none.
+/// One in how many of the runs each check applies to the debug mode runs
+/// again; unset, none.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Sampling {
+    /// Of the runs that stand by a claim of determinism
+    /// (`Builder::rerun_claims`).
+    pub claims: Option<NonZeroU64>,
+    /// Of the runs that returned last time's value again
+    /// (`Builder::rerun_returned_again`).
+    pub returned_again: Option<NonZeroU64>,
+}
+
+/// One check's sample of the runs offered to it: the first, then one in
+/// every `one_in`.
+struct Sample {
     one_in: Option<NonZeroU64>,
-    /// How many bodies have started.
-    started: u64,
+    /// How many runs have been offered.
+    seen: u64,
+}
+
+impl Sample {
+    fn new(one_in: Option<NonZeroU64>) -> Self {
+        Self { one_in, seen: 0 }
+    }
+
+    fn is_set(&self) -> bool {
+        self.one_in.is_some()
+    }
+
+    /// Whether the run offered now is drawn.
+    fn draw(&mut self) -> bool {
+        let Some(one_in) = self.one_in else {
+            return false;
+        };
+        let drawn = self.seen.is_multiple_of(one_in.get());
+        self.seen += 1;
+        drawn
+    }
+}
+
+/// Which runs record a transcript, each check's sample, and the re-runs
+/// waiting on a section.
+pub(crate) struct Reruns {
+    claims: Sample,
+    returned_again: Sample,
     /// The re-runs waiting on a section, by its serial.
     waiting: BTreeMap<u64, Rerun>,
 }
 
 impl Reruns {
-    pub fn new(one_in: Option<NonZeroU64>) -> Self {
+    pub fn new(sampling: Sampling) -> Self {
         Self {
-            one_in,
-            started: 0,
+            claims: Sample::new(sampling.claims),
+            returned_again: Sample::new(sampling.returned_again),
             waiting: BTreeMap::new(),
         }
     }
 
-    /// A transcript for the body the core starts now, if it is one of the
-    /// sample: the first body, then one in every `one_in`.
-    pub fn sample(&mut self) -> Option<Transcript> {
-        let one_in = self.one_in?;
-        let sampled = self.started.is_multiple_of(one_in.get());
-        self.started += 1;
-        sampled.then(Transcript::default)
+    /// A transcript for the body the core starts now, if a check may draw
+    /// its run as it finishes: every body where claims are sampled, and
+    /// every run handed a value from last time (`handed_a_value`) where
+    /// results returned again are. It draws nothing.
+    pub fn record(&self, handed_a_value: bool) -> Option<Transcript> {
+        let recorded = self.claims.is_set() || (self.returned_again.is_set() && handed_a_value);
+        recorded.then(Transcript::default)
     }
 
-    /// Checks the claim of the run `first` if it claimed its result
-    /// deterministic and was sampled, recording `transcript`: runs its body
-    /// again until it ends or waits on a section it starts among
-    /// `sections`, and tells in `told` that it re-ran and how it ended, if
-    /// it did by then.
+    /// Re-runs the finished run `first`, recorded in `transcript`, if a
+    /// check applies to it and draws it: a claim's check where it stands
+    /// by a claim of determinism, a tolerance check where it returned last
+    /// time's value again. Runs its body again until it ends or waits on a
+    /// section it starts among `sections`, and tells in `told` that it
+    /// re-ran and how it ended, if it did by then. A run that returned a
+    /// value again used `previous`, so it stands by no claim, and the two
+    /// checks never both apply.
     pub fn rerun(
         &mut self,
         first: First<'_>,
@@ -175,13 +230,31 @@ impl Reruns {
         sections: Sections<'_>,
         told: Told<'_>,
     ) {
-        let (Some(transcript), Claim::Deterministic) = (transcript, first.claim) else {
+        let (sample, applies) = match (first.claim, first.given, first.outcome) {
+            (Claim::Deterministic, _, _) => (&mut self.claims, Applies::Claim),
+            (Claim::NotDeterministic, Some(given), Outcome::Value(again))
+                if returned_again(first.outcome, given) =>
+            {
+                (&mut self.returned_again, Applies::ReturnedAgain(again))
+            }
+            (Claim::NotDeterministic, ..) => return,
+        };
+        let (true, Some(transcript)) = (sample.draw(), transcript) else {
             return;
         };
         let kind = kinds.get(first.kind).expect("a body ran of this kind");
-        told.counters.count_determinism_rerun();
+        let check = match applies {
+            Applies::Claim => Check::Claim {
+                key: first.key,
+                content: Content::of_deterministic(first.outcome, first.leaf, first.key),
+            },
+            Applies::ReturnedAgain(again) => Check::ReturnedAgain {
+                again: Arc::clone(again),
+            },
+        };
+        check.count_rerun(told.counters);
         let path = paths.path(first.node.path);
-        let rerun = Rerun::start(first, path, transcript, kind);
+        let rerun = Rerun::start(&first, path, check, transcript, kind);
         self.go_on(rerun, kind, sections, told);
     }
 
@@ -204,7 +277,10 @@ impl Reruns {
                 let kind = kinds.get(rerun.kind).expect("a re-run is of a kind it ran");
                 self.go_on(rerun, kind, sections, told);
             }
-            Err(failure) => rerun.end(Judged::failed(ClaimFailure::EndedOutside(failure)), told),
+            Err(failure) => {
+                let judged = rerun.check.ended_outside(failure);
+                rerun.end(judged, told);
+            }
         }
         None
     }
@@ -235,67 +311,152 @@ impl Reruns {
             Ok(serial) => {
                 self.waiting.insert(serial, rerun);
             }
-            Err(failure) => rerun.end(Judged::failed(ClaimFailure::EndedOutside(failure)), told),
+            Err(failure) => {
+                let judged = rerun.check.ended_outside(failure);
+                rerun.end(judged, told);
+            }
         }
     }
 }
 
-/// What a re-run's end showed of its first run's claim.
+/// Which check applies to a finished run, decided before its sample draws
+/// it: what the check is built from once it is drawn.
+enum Applies<'a> {
+    /// The run stands by a claim of determinism.
+    Claim,
+    /// The run returned `again`, last time's value, again.
+    ReturnedAgain(&'a Arc<Erased>),
+}
+
+/// What a re-run checks of its first run.
+enum Check {
+    /// Its claim of determinism: the re-run's content, taken at the first
+    /// run's `key`, and its requests are compared with the first run's
+    /// `content`, taken as if its result were deterministic, and requests.
+    Claim { key: Hash128, content: Content },
+    /// That `again`, last time's value it returned again, is within its
+    /// kind's tolerance of the outcome the re-run gives cold. Every event
+    /// that keeps the re-run from a cold outcome on its run's answers
+    /// leaves it not judged, never reported, as does a kind that could not
+    /// say, or panicked when asked.
+    ReturnedAgain { again: Arc<Erased> },
+}
+
+impl Check {
+    /// What a re-run that ended with `failure` outside the inputs shows.
+    fn ended_outside(&self, failure: OutsideFailure) -> Judged {
+        match self {
+            Check::Claim { .. } => Judged::failed(ClaimFailure::EndedOutside(failure)),
+            Check::ReturnedAgain { .. } => Judged::in_part(),
+        }
+    }
+
+    /// What a re-run whose request `at`, counted from 0, is not its first
+    /// run's shows: through a view it may differ (O2), so a result returned
+    /// again cannot be judged.
+    fn other_request(&self, at: usize) -> Judged {
+        match self {
+            Check::Claim { .. } => Judged::failed(ClaimFailure::OtherRequest { at }),
+            Check::ReturnedAgain { .. } => Judged::in_part(),
+        }
+    }
+
+    /// Counts in `counters` a re-run made for this check.
+    fn count_rerun(&self, counters: &mut Counters) {
+        match self {
+            Check::Claim { .. } => counters.count_determinism_rerun(),
+            Check::ReturnedAgain { .. } => counters.count_tolerance_rerun(),
+        }
+    }
+
+    /// Counts in `counters` a re-run whose check was made only in part.
+    fn count_in_part(&self, counters: &mut Counters) {
+        match self {
+            Check::Claim { .. } => counters.count_rerun_not_compared_by_bits(),
+            Check::ReturnedAgain { .. } => counters.count_tolerance_rerun_not_judged(),
+        }
+    }
+}
+
+/// What a re-run's end showed of its first run.
 struct Judged {
-    /// How the claim proved false, if it did.
+    /// How the first run's claim proved false, if it did.
     failure: Option<ClaimFailure>,
-    /// Whether it ended claiming determinism with a value its kind does
-    /// not hash by value, having made every request its first run made: of
-    /// such a re-run only the requests were compared.
-    requests_alone: bool,
+    /// Whether the check was made only in part, or not at all. Of a claim:
+    /// the re-run ended claiming determinism with a value its kind does not
+    /// hash by value, having made every request its first run made, so
+    /// only the requests were compared. Of a result returned again: the
+    /// re-run reached no cold outcome on its run's answers, or its kind
+    /// could not say, or panicked when asked.
+    in_part: bool,
 }
 
 impl Judged {
     fn failed(failure: ClaimFailure) -> Self {
         Self {
             failure: Some(failure),
-            requests_alone: false,
+            in_part: false,
+        }
+    }
+
+    /// A check made in full that found nothing.
+    fn held() -> Self {
+        Self {
+            failure: None,
+            in_part: false,
+        }
+    }
+
+    /// A check made only in part, or not at all, that found nothing.
+    fn in_part() -> Self {
+        Self {
+            failure: None,
+            in_part: true,
         }
     }
 }
 
 /// Where a re-run's replay stopped.
 enum Replayed {
-    /// It ended, with what that showed of its first run's claim.
+    /// It ended, with what that showed of its first run.
     Ended(Judged),
     /// At a section as its first run asked, which it runs again.
     Section(SectionAsk),
 }
 
-/// A body run again on the replies of its first run.
+/// A body run again on the replies of its first run, handed nothing from
+/// last time.
 struct Rerun {
     /// The node of the first run, on whose behalf its sections run.
     node: NodeKey,
     path: Path,
     kind: KindId,
-    /// The first run's key, at which the re-run's content is taken.
-    key: Hash128,
-    /// The first run's content, as if its result were deterministic.
-    content: Content,
-    exchanges: std::vec::IntoIter<(Asked, Replied)>,
-    /// How many requests the re-run has made.
+    check: Check,
+    /// What the first run asked and was replied, in order: kept whole, so
+    /// that a tolerance check can show its kind every plain read's answer.
+    exchanges: Vec<(Asked, Replied)>,
+    /// How many requests the re-run has made: its place in `exchanges`.
     made: usize,
     mailbox: Arc<Mailbox>,
     body: Body,
 }
 
 impl Rerun {
-    fn start(first: First<'_>, path: Path, transcript: Transcript, kind: &dyn ErasedKind) -> Self {
-        let content = Content::of_deterministic(first.outcome, kind, first.key);
+    fn start(
+        first: &First<'_>,
+        path: Path,
+        check: Check,
+        transcript: Transcript,
+        kind: &dyn ErasedKind,
+    ) -> Self {
         let mailbox = Arc::new(Mailbox::new(None));
         let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
         Self {
             node: first.node,
             path,
             kind: first.kind,
-            key: first.key,
-            content,
-            exchanges: transcript.exchanges.into_iter(),
+            check,
+            exchanges: transcript.exchanges,
             made: 0,
             mailbox,
             body,
@@ -317,23 +478,24 @@ impl Rerun {
                     Posted::Ask(ask) => ask,
                     Posted::TwoRequestsAtOnce => return self.other_request(),
                     Posted::Nothing => {
-                        let failure = ClaimFailure::EndedOutside(OutsideFailure::WaitedOutsideCore);
-                        return Replayed::Ended(Judged::failed(failure));
+                        let failure = OutsideFailure::WaitedOutsideCore;
+                        return Replayed::Ended(self.check.ended_outside(failure));
                     }
                 },
                 Err(payload) => {
                     let message = panic_message(&*payload);
                     let failure = OutsideFailure::BodyPanicked { message };
-                    return Replayed::Ended(Judged::failed(ClaimFailure::EndedOutside(failure)));
+                    return Replayed::Ended(self.check.ended_outside(failure));
                 }
             };
             let plain_read_in_view = matches!(ask, Ask::Read(_)) && self.mailbox.has_opened_view();
-            let Some((asked, replied)) = self.exchanges.next() else {
+            let Some((asked, replied)) = self.exchanges.get(self.made) else {
                 return self.other_request();
             };
-            if plain_read_in_view || Asked::of(&ask) != asked {
+            if plain_read_in_view || Asked::of(&ask) != *asked {
                 return self.other_request();
             }
+            let replied = replied.clone();
             self.made += 1;
             let reply = match replied {
                 Replied::Outcomes(outcomes) => Reply::Outcomes(outcomes),
@@ -351,40 +513,43 @@ impl Rerun {
 
     /// The re-run's request, the next it makes, is not its first run's.
     fn other_request(&self) -> Replayed {
-        Replayed::Ended(Judged::failed(ClaimFailure::OtherRequest { at: self.made }))
+        Replayed::Ended(self.check.other_request(self.made))
     }
 
-    /// What the re-run's end shows of its first run's claim.
+    /// What the re-run's end shows of its first run. A claim's re-run whose
+    /// value its kind's `content` panics on ended outside the inputs, as
+    /// one whose body panics does (contract 5.6, 9; esc-12076-3).
     fn ended(&mut self, produced: Produced<Erased>, kind: &dyn ErasedKind) -> Judged {
-        match produced.claimed() {
-            Err(failure) => Judged::failed(ClaimFailure::EndedOutside(failure)),
-            Ok(_) if !self.exchanges.as_slice().is_empty() => {
-                Judged::failed(ClaimFailure::EndedEarly { at: self.made })
+        let claimed = match produced.claimed() {
+            Ok(claimed) => claimed,
+            Err(failure) => return self.check.ended_outside(failure),
+        };
+        match &self.check {
+            Check::Claim { key, content } => {
+                let early = (self.made < self.exchanges.len()).then_some(self.made);
+                ended_by_claim(claimed, early, *key, content, kind)
             }
-            Ok((_, Claim::NotDeterministic)) => Judged::failed(ClaimFailure::OtherClaim),
-            Ok((outcome, Claim::Deterministic)) => {
-                let rerun = Content::of_deterministic(&outcome, kind, self.key);
-                let requests_alone = matches!(
-                    &outcome,
-                    Outcome::Value(value) if kind.content(&**value).is_none()
-                );
-                Judged {
-                    failure: (rerun != self.content).then_some(ClaimFailure::OtherContent),
-                    requests_alone,
+            Check::ReturnedAgain { again } => {
+                let (cold, _) = claimed;
+                let read = ReadAnswers::new(plain_reads(&self.exchanges));
+                match kind.within_tolerance(&**again, &cold, &read) {
+                    Some(true) => Judged::held(),
+                    Some(false) => Judged::failed(ClaimFailure::BeyondTolerance),
+                    None => Judged::in_part(),
                 }
             }
         }
     }
 
     /// Discards the re-run and tells in `told` what its end showed: how
-    /// its first run's claim proved false, if it did, and whether it
-    /// compared its requests alone.
+    /// its first run's claim proved false, if it did, and whether its
+    /// check was made only in part.
     fn end(self, judged: Judged, told: Told<'_>) {
         let (snapshot, path, kind) = (self.node.state.snapshot, self.path.clone(), self.kind);
-        self.discard();
-        if judged.requests_alone {
-            told.counters.count_rerun_not_compared_by_bits();
+        if judged.in_part {
+            self.check.count_in_part(told.counters);
         }
+        self.discard();
         if let Some(failure) = judged.failure {
             told.events.push(Event::ClaimFailed {
                 snapshot,
@@ -402,18 +567,69 @@ impl Rerun {
     }
 }
 
-/// Which body started next is sampled, and the re-runs waiting.
+/// What the end of a claim's re-run that returned `claimed` shows, the
+/// first run's `content` taken at `key`. `early`: after how many requests
+/// it ended, where that is before making every request its first run made.
+fn ended_by_claim(
+    (outcome, claim): (Outcome<Erased>, Claim),
+    early: Option<usize>,
+    key: Hash128,
+    content: &Content,
+    kind: &dyn ErasedKind,
+) -> Judged {
+    if let Some(at) = early {
+        return Judged::failed(ClaimFailure::EndedEarly { at });
+    }
+    if claim == Claim::NotDeterministic {
+        return Judged::failed(ClaimFailure::OtherClaim);
+    }
+    let leaf = match Content::leaf_of(&outcome, kind) {
+        Ok(leaf) => leaf,
+        Err(panicked) => return Judged::failed(ClaimFailure::EndedOutside(panicked.into())),
+    };
+    let rerun = Content::of_deterministic(&outcome, leaf, key);
+    let requests_alone = matches!(&outcome, Outcome::Value(_)) && leaf.is_none();
+    Judged {
+        failure: (rerun != *content).then_some(ClaimFailure::OtherContent),
+        in_part: requests_alone,
+    }
+}
+
+/// The plain reads among `exchanges`, each with the outcomes replied.
+fn plain_reads(exchanges: &[(Asked, Replied)]) -> Vec<(&[Wanted], &[Outcome<Erased>])> {
+    exchanges
+        .iter()
+        .filter_map(|exchange| match exchange {
+            (Asked::Read(wanted), Replied::Outcomes(outcomes)) => {
+                Some((wanted.as_slice(), outcomes.as_slice()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where each check's sample stands, and the re-runs waiting.
 impl Fingerprinted for Reruns {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Reruns {
-            one_in,
-            started,
+            claims,
+            returned_again,
             waiting,
         } = self;
+        canon.item(claims)?;
+        canon.item(returned_again)?;
+        canon.quiet(waiting.is_empty())
+    }
+}
+
+/// Which run offered next is drawn.
+impl Fingerprinted for Sample {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Sample { one_in, seen } = self;
         match one_in {
-            Some(one_in) => canon.tag("sampled").number(started % one_in.get()),
+            Some(one_in) => canon.tag("sampled").number(seen % one_in.get()),
             None => canon.tag("unsampled"),
         };
-        canon.quiet(waiting.is_empty())
+        Ok(())
     }
 }

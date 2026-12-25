@@ -6,7 +6,9 @@ public call (open(), or call_tool together with the initialize it opens
 lazily) finishes within call_timeout_seconds or raises TimeoutError. A
 transport failure drops the session, so the next call_tool re-initializes, as
 a restarted server requires. A server that keeps no sessions (no
-mcp-session-id on its initialize reply) is served as well.
+mcp-session-id on its initialize reply) is served as well. An optional caller
+identity is sent as X-Escalation-Identity on every post; None sends no such
+header, and a blank one is refused at construction.
 
 A call fails one of two ways. EscalationError(tool, reason, detail): the
 server answered, but did not accept the call, and reason is a ReplyFault.
@@ -30,6 +32,7 @@ from dataclasses import dataclass
 MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_TIMEOUT_SECONDS = 30
 SESSION_HEADER = "mcp-session-id"
+IDENTITY_HEADER = "X-Escalation-Identity"
 _POST_HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
@@ -106,13 +109,23 @@ class McpSession:
     """A streamable-HTTP MCP client: initialize, then tools/call.
 
     Sends the session id the initialize reply named on every later post.
-    Accepts both plain-JSON and SSE (`data:` line) reply bodies.
+    Accepts both plain-JSON and SSE (`data:` line) reply bodies. A non-None
+    identity is sent as IDENTITY_HEADER on every post, the initialize pair
+    included; it must be a non-blank string, since the server reads a blank
+    one as no identity at all.
     """
 
-    def __init__(self, url, client_name, call_timeout_seconds=MCP_TIMEOUT_SECONDS):
+    def __init__(self, url, client_name, call_timeout_seconds=MCP_TIMEOUT_SECONDS, *,
+                 identity=None):
+        if identity is not None and not (isinstance(identity, str) and identity.strip()):
+            raise ValueError(
+                f"McpSession identity must be a non-blank string or None, got {identity!r}: "
+                f"the server reads a blank {IDENTITY_HEADER} as no identity"
+            )
         self.url = url
         self.client_name = client_name
         self.call_timeout_seconds = call_timeout_seconds
+        self.identity = identity
         self._opened = None
         self._ids = itertools.count(1)
 
@@ -172,6 +185,8 @@ class McpSession:
         if remaining <= 0:
             raise TimeoutError(f"the {self.call_timeout_seconds}s call deadline passed")
         headers = dict(_POST_HEADERS)
+        if self.identity is not None:
+            headers[IDENTITY_HEADER] = self.identity
         if self._opened is not None and self._opened.session_id is not None:
             headers[SESSION_HEADER] = self._opened.session_id
         request = urllib.request.Request(

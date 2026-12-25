@@ -1,0 +1,15 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == false
+//
+// Spec 9.2.6: `forall` with any element's predicate false is false, even beside an undef one.
+
+module forall_any_false_is_false
+
+structure def ForallAnyFalseIsFalse {
+    param a : Length
+    let r : Bool = forall x in [1mm, a, -1mm]: x > 0mm
+}

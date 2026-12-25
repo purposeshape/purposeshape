@@ -31,7 +31,7 @@ separately by `gui/src-tauri/src/tests/debug_boundary_tests.rs` (steps 1–2).
 ### Source of truth
 
 **`tool_defs()` in `gui/src-tauri/src/debug_protocol.rs`** is the canonical,
-authoritative list of advertised MCP tools (currently **68**).  Every `ToolDef`
+authoritative list of advertised MCP tools (currently **69**).  Every `ToolDef`
 entry there becomes visible to MCP clients via `tools/list`.
 
 Do **not** maintain a separate exhaustive list here — that list would itself be
@@ -41,7 +41,7 @@ a drift surface.  The invariant is enforced at test time (see below).
 
 | Group | Tools |
 |-------|-------|
-| Liveness / engine | `health`, `engine_status`, `engine_state`, `mesh_stats`, `mesh_morph_stats`, `load_fixture` |
+| Liveness / engine | `health`, `engine_status`, `engine_state`, `cell_declaration`, `mesh_stats`, `mesh_morph_stats`, `load_fixture` |
 | Screenshots | `screenshot`, `screenshot_window`, `element_screenshot` |
 | DOM / style / layout / window | `dom_query`, `query_selector`, `query_selector_all`, `get_computed_style`, `get_layout_metrics`, `active_element`, `list_elements`, `get_window_state`, `ui_outline` |
 | Interaction | `click_element`, `click_at`, `type_in_editor`, `keyboard`, `press_tab`, `tab_order`, `focus_element`, `scroll`, `drag`, `hover`, `hover_at`, `scrub_range_input`, `edit_text_input`, `orbit_camera`, `pan_camera`, `zoom_camera`, `resize_panes`, `set_window_size` |
@@ -120,8 +120,9 @@ reloads, UI file opens and the initial load, UI FEA-case changes, reify-mcp
 tool calls routed through the GUI), per GUI process, from 0, never reset.
 Queued engine calls (demand syncs, read-only queries) issue none. Nor does a
 debug/MCP tool's own engine work (`open_file`, `set_fea_case`, the `reify_*`
-write tools): that runs outside the queue (#7854), is complete when the tool
-returns, and shows only as `engine_lock_held` while in flight.
+write tools): that runs outside the queue (routing it through the queue is
+owned by #8954), is complete when the tool returns, and shows only as
+`engine_lock_held` while in flight.
 
 To wait for the evaluation an action causes:
 
@@ -169,6 +170,39 @@ starvation.
   rule), and the reply is `{saved_to, bytes, mimeType}` (plus
   `element_screenshot`'s pane diagnostics) instead of an inline image. It
   renders as a TEXT block (§2d).
+
+### `cell_declaration` (task 12441)
+
+A pure engine read: no evaluation, no disk access, nothing mutated.
+`{cell_id}` replies `{cell_id, kind, default_literal}`, every key always
+present.
+
+- `kind` is the compiled value cell's kind, `"Param"` / `"Let"` / `"Auto"`
+  (the casing `engine_state` `values[].kind` uses), or `null` when no compiled
+  template has that cell. It comes from the same lookup `reify_set_parameter`
+  gates on, so the read and the write agree about what a cell is.
+- `default_literal` is the source text of the param's default expression in
+  the IN-MEMORY entry buffer. It is `null` when there is no rewritable param
+  default: a let, an auto, a param without a default, a multiply-declared
+  param, a param declared in an imported module, a default that is not a
+  literal (a formula, a name, a call, `auto`) or a literal in a unit the
+  write-back cannot re-emit (a module-declared unit such as `200mil`). A
+  non-null value is exactly the literal `reify_set_parameter`'s source splice
+  would rewrite; the write also needs a compiled cell, which `kind` reports.
+- A malformed cell id, a session with nothing loaded, or a loaded session
+  with no parsed entry source (a broken invariant, which the write-back
+  refuses too) is a handler `Err` (§2b), never a `null` literal.
+
+The literal equals the file on disk only while a save would be a no-op. That
+is how the rail-lengthening gate's B2 uses it: it reads each cell's
+declaration BEFORE `reify_save_file`, and the save leaving the file
+byte-identical is what puts the buffer literal on disk.
+
+The name deliberately carries no `reify_` prefix:
+`gui/src-tauri/src/tests/debug_write_tool_routing_tests.rs` sweeps every
+`"reify_*" =>` dispatch arm as a WRITE tool that must route through a
+`*_and_refresh_baseline` seam, and `reify_` also names a reify-mcp tool
+identity, which this read does not have.
 
 ### AI write tools (INV-GUI-2 AI path, task 5097)
 
@@ -770,7 +804,26 @@ treat `response.error` as a transport-level failure, distinct from `isError:true
 inside a tool result.
 
 **Source function/arm:** the `_ =>` (unknown-method) wildcard arm of
-`match req.method` in `handle_mcp()`, `debug_server.rs`.
+`match req.method()` in `handle_mcp()`, `debug_server.rs`.
+
+**The other protocol-layer answers of `POST /mcp`** are given before any
+method runs, so no handler or tool executes for them:
+
+- A **notification** (a message with no `id` member) gets HTTP **202** with an
+  **empty body** — no JSON-RPC envelope, not `{}`.
+- A body that is JSON but **not a valid request** gets HTTP **400** with a
+  -32600 (Invalid Request) error. That covers a value that is not an object
+  (a batch array included), an object with no `method` or a non-string one,
+  a missing or non-string `jsonrpc` (e.g. the number `2.0`), a string
+  `jsonrpc` other than `"2.0"`, and an `id` that is `null` or not a
+  string/number.
+- A body that is **not JSON** keeps the `Json` extractor's status — **415**
+  for a non-JSON `Content-Type`, **400** for a JSON syntax error — with a
+  -32700 (Parse error) body. This is the only answer that carries -32700.
+
+Each of these error bodies carries `"id": null`, except the one for a string
+`jsonrpc` other than `"2.0"`, which echoes the message's `id`. **Source:** `debug_server::admit_mcp_message`; the rule is
+`reify_mcp::jsonrpc::classify`.
 
 ### Summary table
 
@@ -779,6 +832,9 @@ inside a tool result.
 | JS bridge handler | `{ "error": "…" }` inside tool-result text | ✗ (not set) |
 | Rust Err(String) | `{ content:[…], isError:true }` | ✓ |
 | Unknown JSON-RPC method | `{ error: { code, message } }` | n/a (protocol layer) |
+| Notification (no `id`) | HTTP 202, empty body | n/a (protocol layer) |
+| Invalid request (JSON, not a Request object) | HTTP 400, `{ error: { code: -32600, message } }` | n/a (protocol layer) |
+| Non-JSON body | HTTP 400 (415 for a non-JSON `Content-Type`), `{ error: { code: -32700, message } }` | n/a (protocol layer) |
 
 ### 2d — Image tool results: image block + optional trailing text
 

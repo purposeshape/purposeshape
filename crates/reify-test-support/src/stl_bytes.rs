@@ -75,6 +75,82 @@ pub fn binary_stl_enclosed_volume(bytes: &[u8]) -> f64 {
         .sum()
 }
 
+/// The edge topology of a binary STL payload: whether its surface is closed
+/// and consistently oriented, and how many edge-connected pieces it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StlEdgeTopology {
+    /// Every undirected edge is used by exactly two facets, once in each
+    /// direction, and no facet has a repeated vertex. False for an empty
+    /// payload, which has no surface to close.
+    pub closed_and_consistently_oriented: bool,
+    /// The connected components of the facets, two facets being connected
+    /// when they share an edge (sharing only a vertex does not connect them).
+    pub components: usize,
+}
+
+/// Weld a binary STL payload's vertices by their exact f32 bits and measure
+/// its edge topology.
+///
+/// Exact-bit welding is right for a writer that stores each mesh vertex once
+/// and emits the same bits for every facet that uses it, as
+/// `write_stl_binary` does. A closed, consistently oriented surface is what
+/// the enclosed-volume reading assumes, so measure this before trusting
+/// [`binary_stl_enclosed_volume`].
+pub fn binary_stl_edge_topology(bytes: &[u8]) -> StlEdgeTopology {
+    use std::collections::HashMap;
+
+    let mut vertex_ids: HashMap<[u32; 3], usize> = HashMap::new();
+    let triangles: Vec<[usize; 3]> = facets(bytes)
+        .map(|facet| {
+            facet.map(|vertex| {
+                let next = vertex_ids.len();
+                *vertex_ids.entry(vertex.map(f32::to_bits)).or_insert(next)
+            })
+        })
+        .collect();
+
+    // Directed-edge use counts, and the facets on each undirected edge.
+    let mut directed: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut by_edge: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    let mut degenerate = false;
+    for (facet, &[a, b, c]) in triangles.iter().enumerate() {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            degenerate |= u == v;
+            *directed.entry((u, v)).or_default() += 1;
+            by_edge.entry((u.min(v), u.max(v))).or_default().push(facet);
+        }
+    }
+    let closed_and_consistently_oriented = !triangles.is_empty()
+        && !degenerate
+        && directed
+            .iter()
+            .all(|(&(u, v), &uses)| uses == 1 && directed.get(&(v, u)) == Some(&1));
+
+    // Union-find over facets joined by a shared edge.
+    let mut parent: Vec<usize> = (0..triangles.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for sharing in by_edge.values() {
+        for &other in &sharing[1..] {
+            let (ra, rb) = (root(&mut parent, sharing[0]), root(&mut parent, other));
+            parent[ra] = rb;
+        }
+    }
+    let components = (0..triangles.len())
+        .filter(|&i| root(&mut parent, i) == i)
+        .count();
+
+    StlEdgeTopology {
+        closed_and_consistently_oriented,
+        components,
+    }
+}
+
 /// A right circular cylinder whose axis runs along Z, in millimetres.
 #[derive(Debug, Clone, Copy)]
 pub struct CylinderAlongZ {
@@ -170,8 +246,8 @@ fn facets(bytes: &[u8]) -> impl ExactSizeIterator<Item = [[f32; 3]; 3]> + '_ {
 #[cfg(test)]
 mod tests {
     use super::{
-        CylinderAlongZ, assert_binary_stl_is_cylinder_along_z, binary_stl_aabb,
-        binary_stl_enclosed_volume,
+        CylinderAlongZ, StlEdgeTopology, assert_binary_stl_is_cylinder_along_z, binary_stl_aabb,
+        binary_stl_edge_topology, binary_stl_enclosed_volume,
     };
     use crate::mesh_fixtures::prismatic_box_mesh;
     use reify_ir::{Mesh, write_stl_binary};
@@ -298,6 +374,101 @@ mod tests {
     fn a_prism_of_the_wrong_length_is_refused() {
         let stl = stl_of(&inscribed_prism(3.0, 40.0, 64));
         assert_binary_stl_is_cylinder_along_z(&stl, DISK, 0.1);
+    }
+
+    /// A mesh over millimetre `vertices` (stored in metres, as
+    /// `write_stl_binary` expects) and the facets `indices`.
+    fn mesh_mm(vertices: &[[f32; 3]], indices: &[u32]) -> Mesh {
+        Mesh {
+            vertices: vertices.iter().flatten().map(|c| c * 1e-3).collect(),
+            indices: indices.to_vec(),
+            normals: None,
+        }
+    }
+
+    const TETRA_VERTICES: [[f32; 3]; 4] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    /// The four faces of [`TETRA_VERTICES`], each wound outward.
+    const TETRA_FACES: [u32; 12] = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3];
+
+    #[test]
+    fn an_outward_wound_tetrahedron_is_closed_oriented_and_one_piece() {
+        let topology = binary_stl_edge_topology(&stl_of(&mesh_mm(&TETRA_VERTICES, &TETRA_FACES)));
+        assert_eq!(
+            topology,
+            StlEdgeTopology {
+                closed_and_consistently_oriented: true,
+                components: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn a_two_facet_strip_is_open_and_one_piece() {
+        let strip = mesh_mm(
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            &[0, 1, 2, 0, 2, 3],
+        );
+        let topology = binary_stl_edge_topology(&stl_of(&strip));
+        assert_eq!(
+            topology,
+            StlEdgeTopology {
+                closed_and_consistently_oriented: false,
+                components: 1,
+            }
+        );
+    }
+
+    /// Flipping one face keeps every edge used twice but runs three of them
+    /// the same way twice.
+    #[test]
+    fn a_tetrahedron_with_one_flipped_face_is_closed_but_not_oriented() {
+        let mut faces = TETRA_FACES;
+        faces.swap(10, 11);
+        let topology = binary_stl_edge_topology(&stl_of(&mesh_mm(&TETRA_VERTICES, &faces)));
+        assert!(!topology.closed_and_consistently_oriented, "got {topology:?}");
+        assert_eq!(topology.components, 1);
+    }
+
+    /// Two tetrahedra touching at one vertex: closed, but two pieces, since a
+    /// shared vertex is not a shared edge.
+    #[test]
+    fn two_tetrahedra_meeting_at_a_vertex_are_two_components() {
+        let mut vertices = TETRA_VERTICES.to_vec();
+        vertices.extend([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]);
+        // The point reflection of the first tetrahedron through vertex 0
+        // (1 -> 4, 2 -> 5, 3 -> 6). A reflection reverses winding, so each
+        // mapped face is flipped to stay outward.
+        let mut faces = TETRA_FACES.to_vec();
+        faces.extend([0, 4, 5, 0, 6, 4, 0, 5, 6, 4, 6, 5]);
+        let topology = binary_stl_edge_topology(&stl_of(&mesh_mm(&vertices, &faces)));
+        assert_eq!(
+            topology,
+            StlEdgeTopology {
+                closed_and_consistently_oriented: true,
+                components: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn a_header_only_stl_has_no_closed_surface_and_no_component() {
+        let empty = Mesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            normals: None,
+        };
+        assert_eq!(
+            binary_stl_edge_topology(&stl_of(&empty)),
+            StlEdgeTopology {
+                closed_and_consistently_oriented: false,
+                components: 0,
+            }
+        );
     }
 
     #[test]

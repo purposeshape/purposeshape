@@ -120,7 +120,7 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'fn check_gating_error\('
+      pattern: 'fn has_error_diagnostic\('
       paths:
       - crates/reify-cli/src
       expect: present

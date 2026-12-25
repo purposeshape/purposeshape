@@ -187,5 +187,6 @@ structure def TensegrityAnalysisForms {
     let free          = form_find_free(net, group_ids, seed_ratios, reference_group)
     let free_skin     = form_find_free(net, group_ids, seed_ratios, reference_group, surface_stresses)
     let bars          = tensegrity_load(net, prestress, youngs_modulus, bar_area, loads, supports)
+    let stability     = prestress_stability(net, densities)
     let skin          = membrane_load(net, prestress, youngs_modulus, bar_area, loads, supports, surface_prestress, membrane_thickness, membrane_youngs, membrane_poisson)
 }

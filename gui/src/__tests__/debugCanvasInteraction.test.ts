@@ -33,7 +33,7 @@ vi.mock('html-to-image', () => ({
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { initDebugBridge } from '../debug/bridge';
-import { makeLayoutStore, makeViewStateStoreMock } from './debugBridgeTestHelpers';
+import { installDebugViewport, makeLayoutStore, makeViewStateStoreMock } from './debugBridgeTestHelpers';
 import { createViewportDisplayStore } from '../stores/viewportDisplayStore';
 import { createLauncherStore } from '../stores/launcherStore';
 import type { DebugStores } from '../debug/types';
@@ -191,7 +191,7 @@ describe('pick_entity_at: bridge handler (real three)', () => {
       render: vi.fn(),
     };
 
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene,
       camera,
       renderer: renderer as any,
@@ -199,7 +199,7 @@ describe('pick_entity_at: bridge handler (real three)', () => {
       getGhostMeshes: () => new Map(),
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
-    };
+    });
   });
 
   afterEach(() => {
@@ -367,7 +367,7 @@ describe('orbit_camera / pan_camera / zoom_camera: bridge handlers (real OrbitCo
       render: vi.fn(),
     };
 
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene,
       camera,
       renderer: renderer as any,
@@ -376,7 +376,7 @@ describe('orbit_camera / pan_camera / zoom_camera: bridge handlers (real OrbitCo
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
       controls: controls as any,
-    };
+    });
   });
 
   afterEach(() => {
@@ -435,7 +435,7 @@ describe('orbit_camera / pan_camera / zoom_camera: bridge handlers (real OrbitCo
     // non-zero amount proportional to 50/clientHeight.  A no-op (dx/dy dropped, or
     // update() skipped) would still return finite numbers but leave target unchanged,
     // so we check the delta explicitly — mirrors orbit_camera's azimuthDelta>0 check.
-    const targetX0 = (window.__REIFY_DEBUG__!.viewport as any).controls.target.x;
+    const targetX0 = (window.__REIFY_DEBUG__!.viewports!['design-main'] as any).controls.target.x;
 
     const result = await dispatchAndGetResult(capturedHandler!, 20, 'pan_camera', {
       dx: 50,
@@ -556,7 +556,7 @@ describe('set_camera up-axis coherence (real three + real OrbitControls)', () =>
     controls.enableDamping = false;
     controls.update();
 
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene,
       camera,
       renderer: { domElement, render: vi.fn() } as any,
@@ -565,7 +565,7 @@ describe('set_camera up-axis coherence (real three + real OrbitControls)', () =>
       fitToView: vi.fn(),
       flyToEntity: vi.fn(),
       controls: controls as any,
-    };
+    });
   });
 
   afterEach(() => {

@@ -82,6 +82,31 @@ pub fn tool_defs() -> Vec<ToolDef> {
             input_schema: json!({"type": "object", "properties": {}}),
         },
         ToolDef {
+            name: "cell_declaration",
+            description: "What the engine declares about one value cell (PURE read: no evaluation, no disk access). \
+                          Returns { cell_id, kind, default_literal }; every key is always present. \
+                          kind is the compiled cell's kind (\"Param\" / \"Let\" / \"Auto\", the casing \
+                          engine_state values[].kind uses), or null when no compiled cell has that id. \
+                          default_literal is the source text of the param's default expression in the \
+                          IN-MEMORY entry buffer, or null when there is no rewritable param default: a let, \
+                          an auto, a param without a default, a multiply-declared or imported param, a \
+                          default that is not a literal (a formula, a name, a call, auto) or a literal in a \
+                          unit the write-back cannot re-emit (a module-declared unit such as 200mil). A \
+                          non-null default_literal is exactly the literal reify_set_parameter's source splice \
+                          would rewrite; the write also needs a compiled cell, which kind reports. It equals \
+                          the file on disk only while reify_save_file would leave the file unchanged.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "cell_id": {
+                        "type": "string",
+                        "description": "The value cell ID to describe, e.g. 'Part.width'."
+                    }
+                },
+                "required": ["cell_id"]
+            }),
+        },
+        ToolDef {
             name: "viewport_state",
             description: "Three.js viewport state: camera position/target/fov, mesh count, scene bounding box, selected entity",
             input_schema: json!({
@@ -1432,6 +1457,27 @@ pub async fn demand_dispatch_on_engine(
 ) -> Result<Value, String> {
     run_on_engine(engine, |session| {
         crate::commands::demand_dispatch_json(session)
+    })
+    .await
+}
+
+/// `cell_declaration` → its REQUIRED `cell_id`, refused with the same
+/// `"cell_id is required"` message `reify_set_parameter` gives for that param.
+pub fn cell_declaration_params(params: &Value) -> Result<String, String> {
+    reify_write_str_param(params, "cell_id")
+}
+
+/// Engine-routing core of the read-only `cell_declaration` tool (task 12441):
+/// [`EngineSession::cell_declaration`] on a real OS thread via
+/// [`run_on_engine`], serialized. Mutates nothing, so it refreshes no delta
+/// baseline.
+pub async fn cell_declaration_on_engine(
+    engine: &Arc<Mutex<EngineSession>>,
+    cell_id: String,
+) -> Result<Value, String> {
+    run_on_engine(engine, move |session| {
+        let declaration = session.cell_declaration(&cell_id)?;
+        serde_json::to_value(declaration).map_err(|e| e.to_string())
     })
     .await
 }

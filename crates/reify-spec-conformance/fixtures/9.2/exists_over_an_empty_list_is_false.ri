@@ -1,0 +1,15 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == false
+//
+// Spec 9.2.6: `exists` over an empty collection is false (vacuous falsity).
+
+module exists_over_an_empty_list_is_false
+
+structure def ExistsOverAnEmptyListIsFalse {
+    let xs : List<Length> = []
+    let r : Bool = exists x in xs: x > 0mm
+}

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use reify_core::CallChain;
+use reify_core::{CallChain, Type};
 use reify_eval_source::{
     Argument, CollectionMember, ConstructorAuto, Member, MemberKind, MemberTable, Sense,
     SourceOutput,
@@ -114,7 +114,12 @@ fn an_objective_has_a_unit_and_its_sense() {
     let objectives: Vec<(Option<Sense>, bool)> = table
         .iter()
         .filter(|member| member.kind == MemberKind::Objective)
-        .map(|member| (member.objective, member.unit.is_some()))
+        .map(|member| {
+            (
+                member.objective.as_ref().map(|objective| objective.sense),
+                member.unit.is_some(),
+            )
+        })
         .collect();
     assert_eq!(
         objectives,
@@ -128,7 +133,10 @@ fn an_objective_has_a_unit_and_its_sense() {
         .iter()
         .find(|member| member.kind == MemberKind::Objective)
         .expect("`c`'s braces write an objective");
-    assert_eq!(minimize.objective, Some(Sense::Minimize));
+    assert_eq!(
+        minimize.objective.as_ref().map(|objective| objective.sense),
+        Some(Sense::Minimize)
+    );
     assert!(minimize.unit.is_some());
 }
 
@@ -157,12 +165,18 @@ const CONSTRUCTOR_AUTOS: &str = "structure def Plate { param t : Length }\n\
                                  sub s = Widget(p: Plate(t: auto))\n}\n";
 
 /// The `auto` given the argument `argument` of the constructor call that is
-/// site `chain` of its unit.
-fn constructor_auto(chain: &[u64], argument: &str) -> ConstructorAuto {
+/// site `chain` of its unit, filling a parameter declared `parameter_type`.
+fn constructor_auto(chain: &[u64], argument: &str, parameter_type: Type) -> ConstructorAuto {
     ConstructorAuto {
         chain: CallChain::new(chain.to_vec()).expect("a chain of one index or more"),
         argument: name(argument),
+        parameter_type: Some(parameter_type),
     }
+}
+
+/// Each `Plate/Lo/Hi(t: auto)` fills `t : Length`.
+fn length_auto(chain: &[u64]) -> ConstructorAuto {
+    constructor_auto(chain, "t", Type::length())
 }
 
 #[test]
@@ -170,13 +184,10 @@ fn a_named_members_own_expression_records_each_constructor_auto_by_its_calls_cha
     let output = accepted(Path::new("constructor_autos.ri"), CONSTRUCTOR_AUTOS);
     let made = table_of(&output, "Made");
     let expected = [
-        ("d", vec![constructor_auto(&[0], "t")]),
-        (
-            "both",
-            vec![constructor_auto(&[0], "t"), constructor_auto(&[1], "t")],
-        ),
-        ("e", vec![constructor_auto(&[1], "t")]),
-        ("p", vec![constructor_auto(&[0], "t")]),
+        ("d", vec![length_auto(&[0])]),
+        ("both", vec![length_auto(&[0]), length_auto(&[1])]),
+        ("e", vec![length_auto(&[1])]),
+        ("p", vec![length_auto(&[0])]),
     ];
     for (name, autos) in expected {
         let member = member(made, name);
@@ -193,7 +204,7 @@ fn a_subs_call_form_argument_records_its_constructor_auto_and_the_sub_none() {
     assert_eq!(s.constructor_autos, []);
     let p = argument(&s.arguments, "p");
     assert!(!p.unknown);
-    assert_eq!(p.constructor_autos, [constructor_auto(&[0], "t")]);
+    assert_eq!(p.constructor_autos, [length_auto(&[0])]);
 }
 
 #[test]

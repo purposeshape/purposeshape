@@ -1,0 +1,33 @@
+module main
+
+import frames
+import std.materials.mechanical
+import std.si_units
+import std.units
+
+// Task 5390 fixture (design-health manifest, `reify eval --report json`).
+//
+//   - `clearance` is deliberately unbound (no default), so `gap` is undef with
+//     an `unbound` cause naming `Printer.clearance`.
+//   - `base_width < 150mm` is VIOLATED (base_width = 200mm).
+//   - `gap > 0mm` is INDETERMINATE (its input is undef).
+//   - `base_volume > 100000mm^3` is SATISFIED once realized:
+//     base = 0.2 m * 0.2 m * 0.01 m = 4e-4 m^3 = 400000 mm^3.
+//   - `material.density` (7850 kg/m^3) gives the Printer root body a mass.
+//   - `frame : Gantry` brings in the imported `frames` templates
+//     (one Gantry, two Rails).
+//
+// Pinning tests: crates/reify-cli/tests/harness_cli_surface/cli_eval_report_json.rs
+
+structure def Printer {
+    param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
+    param clearance : Length
+    let gap = clearance - 1mm
+    param base_width : Length = 200mm
+    let base = box(base_width, 200mm, 10mm)
+    let base_volume = volume(base)
+    sub frame : Gantry
+    constraint base_width < 150mm
+    constraint gap > 0mm
+    constraint base_volume > 100000mm^3
+}

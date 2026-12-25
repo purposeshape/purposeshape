@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use reify_spec_conformance::generated;
+
 const FIXTURES: &str = "crates/reify-spec-conformance/fixtures";
 const MANIFEST: &str = "crates/reify-spec-conformance/manifest.json";
 
@@ -283,4 +285,73 @@ fn write_sorts_a_hand_misplaced_row_that_check_reds() {
         format!("# h\n{a}\n{b}\n")
     );
     assert_ok(&baseline_gen(dir.path()), "--check after --write");
+}
+
+// ── spec-conformance-fixture-gen ───────────────────────────────────────────
+
+fn fixture_gen(root: &Path, mode: &str) -> Output {
+    Command::new(bin_exe("spec-conformance-fixture-gen"))
+        .arg("--repo-root")
+        .arg(root)
+        .arg(mode)
+        .output()
+        .expect("spec-conformance-fixture-gen runs")
+}
+
+/// The `gen_*.ri` files under `root`'s `fixtures/9.2/`.
+fn gen_files(root: &Path) -> usize {
+    std::fs::read_dir(root.join(format!("{FIXTURES}/9.2")))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.starts_with("gen_") && name.ends_with(".ri"))
+        .count()
+}
+
+#[test]
+fn fixture_gen_write_then_check_is_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_ok(&fixture_gen(dir.path(), "--write"), "--write");
+    assert_eq!(gen_files(dir.path()), generated::cases().len());
+    assert_ok(&fixture_gen(dir.path(), "--check"), "--check after --write");
+}
+
+#[test]
+fn fixture_gen_check_reds_on_a_removed_case_naming_it_and_write_repairs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_ok(&fixture_gen(dir.path(), "--write"), "control --write");
+    let rel = generated::cases()[0].rel_path();
+    std::fs::remove_file(dir.path().join(&rel)).unwrap();
+    assert_red(&fixture_gen(dir.path(), "--check"), "removed case", &[&rel]);
+    assert_ok(&fixture_gen(dir.path(), "--write"), "--write repairs");
+    assert!(dir.path().join(&rel).is_file(), "--write restores {rel}");
+    assert_ok(
+        &fixture_gen(dir.path(), "--check"),
+        "--check after the repair",
+    );
+}
+
+#[test]
+fn fixture_gen_check_reds_on_a_stale_gen_file() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_ok(&fixture_gen(dir.path(), "--write"), "control --write");
+    let rel = format!("{FIXTURES}/9.2/gen_no_such_case.ri");
+    write(dir.path(), &rel, GOOD);
+    assert_red(&fixture_gen(dir.path(), "--check"), "stale file", &[&rel]);
+}
+
+#[test]
+fn fixture_gen_usage_errors_exit_two() {
+    for args in [&["--bogus"][..], &["--repo-root"][..]] {
+        let o = Command::new(bin_exe("spec-conformance-fixture-gen"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        assert!(
+            stderr(&o).contains("usage: spec-conformance-fixture-gen"),
+            "{args:?}: stderr carries the usage line:\n{}",
+            stderr(&o)
+        );
+    }
 }

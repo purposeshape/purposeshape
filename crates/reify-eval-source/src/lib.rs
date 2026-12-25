@@ -51,9 +51,10 @@ mod member_table;
 mod module_context;
 mod names;
 mod objective;
-pub mod objective_terms;
+mod objective_terms;
 mod padded_defaults;
 mod port_body;
+mod precision;
 mod program_modules;
 mod purpose_application;
 mod purpose_body;
@@ -101,13 +102,14 @@ pub use forall_range::{CollectionRoot, ForallOver};
 pub use group::BranchCondition;
 pub use guard::Guard;
 pub use link_groups::link_groups;
-pub use member_kind::MemberKind;
+pub use member_kind::{MemberKind, is_geometry_type};
+pub use precision::PrecisionLength;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
     Visibility,
 };
 pub use names::Names;
-pub use objective::Sense;
+pub use objective::{Sense, WrittenObjective};
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};

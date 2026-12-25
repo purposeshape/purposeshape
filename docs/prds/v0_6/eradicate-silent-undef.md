@@ -152,7 +152,13 @@ current main (`0d70ef1d5b`):
    `check_gating_error(d).is_some() == has_error_diagnostic(d)` over the gate
    fixtures
    (`crates/reify-cli/src/check_verdict/check_error_gate_tests.rs::check_gating_error_agrees_with_has_error_diagnostic`),
-   so a row-shaped excuse reds that pin.
+   so a row-shaped excuse reds that pin. **[Amended 2026-12-23, #12427]**
+   `check_gating_error` was folded into `has_error_diagnostic`, so the
+   agreement pin went with it: the guard is now that one function exists.
+   It is pinned by `has_error_diagnostic_is_pure_severity`, the family tests
+   beside it in `check_error_gate_tests.rs`, and the
+   `cli-error-severity-test` adoption-ratchet row, which holds the severity
+   comparison to that one spelling in reify-cli.
 
 ### Leg C — diagnostic hygiene
 

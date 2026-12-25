@@ -879,3 +879,77 @@ mod tests {
         }
     }
 }
+
+/// reify-test-support's `ptodo_cite_marker` carries its own copy of the cite
+/// grammar (it may not depend on reify-audit) and documents that it reads a cite
+/// "as reify-audit's `cite_occurrences` reads it". This module holds the copy to
+/// that claim: over one corpus of cite strings, canonical and not, the copy and
+/// the raw scanner must agree on every verdict.
+#[cfg(test)]
+mod test_support_parity {
+    use super::cite_occurrences;
+    use reify_test_support::ptodo_cite_marker::has_liveness_marker;
+
+    const CITE_CORPUS: &[&str] = &[
+        // canonical
+        "#1",
+        "#9",
+        "#42",
+        "#007",
+        "#5404",
+        "#99999",
+        "#00001",
+        // not canonical
+        "#",
+        "#0",
+        "#00",
+        "#00000",
+        "#123456",
+        "#000001",
+        "#1234567",
+        "#abc",
+        "# 42",
+        "##5",
+        "#5404x",
+        "#12#34",
+        "task 5404",
+        "task-5404",
+        "C#",
+        "#[allow]",
+        "PRD task #10",
+        "§7#5",
+    ];
+
+    /// Q1: `s` as the cite a marker names. The copy accepts a lone marker for
+    /// it exactly when the scanner reads all of `s` as one cite.
+    #[test]
+    fn the_copy_reads_a_cite_argument_as_cite_occurrences_does() {
+        for &s in CITE_CORPUS {
+            let copy = has_liveness_marker(&format!("// TODO({s}): x"), s);
+            let spans: Vec<_> = cite_occurrences(s).collect();
+            let audit = matches!(spans.as_slice(), [(0, end, _)] if *end == s.len());
+            assert_eq!(
+                copy, audit,
+                "cite {s:?}: copy accepts it as a cite: {copy}; cite_occurrences reads it as \
+                 one whole cite: {audit} (spans {spans:?})"
+            );
+        }
+    }
+
+    /// Q2: `s` beside a valid marker's cite. The copy keeps the marker exactly
+    /// when the scanner counts one cite on the line, so `s` is no second cite.
+    #[test]
+    fn the_copy_counts_a_co_cite_as_cite_occurrences_does() {
+        for &s in CITE_CORPUS {
+            let line = format!("// TODO(#5404): see {s}");
+            let copy = has_liveness_marker(&line, "#5404");
+            let count = cite_occurrences(&line).count();
+            let audit = count == 1;
+            assert_eq!(
+                copy, audit,
+                "co-cite {s:?} on {line:?}: copy keeps the marker: {copy}; cite_occurrences \
+                 counts {count} cite(s), so the marker's cite is the line's only one: {audit}"
+            );
+        }
+    }
+}

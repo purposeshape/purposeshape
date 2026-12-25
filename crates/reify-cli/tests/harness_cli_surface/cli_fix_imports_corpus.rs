@@ -1,6 +1,6 @@
-//! The boundary #13 / D-9 reuse proof (stdlib-namespace): every committed std
-//! import header in `examples/`, `prj/` and `designs/` is exactly what `reify
-//! fix --imports` writes. Each file's plain `import std.*` run is stripped, one
+//! The boundary #13 / D-9 reuse proof (stdlib-namespace): every committed
+//! (tracked) std import header under `examples/`, `prj/` and `designs/` is
+//! exactly what `reify fix --imports` writes. Each file's plain `import std.*` run is stripped, one
 //! real `reify` process re-derives the headers, and every result must
 //! byte-equal the committed file.
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use reify_test_support::bin_run::{describe, run_bin};
-use reify_test_support::examples_corpus::{discover_ri_files, relative_to};
+use reify_test_support::examples_corpus::{relative_to, tracked_ri_files};
 use reify_test_support::missing_paths_under;
 use reify_test_support::workspace_root::workspace_root;
 use tempfile::tempdir;
@@ -119,12 +119,13 @@ fn hand_header_exclusions_exist_and_are_still_needed() {
     }
 }
 
-/// Every `.ri` under [`CORPUS_ROOTS`], keyed workspace-relative, with its
+/// Every tracked `.ri` under [`CORPUS_ROOTS`] (git's index, so an untracked
+/// scratch file is never round-tripped), keyed workspace-relative, with its
 /// committed text.
 fn corpus_files(root: &Path) -> Vec<(String, String)> {
     CORPUS_ROOTS
         .iter()
-        .flat_map(|tree| discover_ri_files(&root.join(tree)))
+        .flat_map(|tree| tracked_ri_files(&root.join(tree)))
         .map(|path| {
             let text = fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("cannot read '{}': {e}", path.display()));

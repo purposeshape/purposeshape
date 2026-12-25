@@ -38,16 +38,17 @@ use reify_ir::Value;
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{PlaceName, TermName, TermValue, UnknownName};
+use crate::constraint_name::{PlaceName, TermValue, UnknownName};
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
-use crate::decision::{Decision, Supposed};
+use crate::decision::{Decision, SettledBy, Supposed};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
 use crate::step_map;
 use crate::trial_walk::{
-    self, Asks, InnerDecision, Measure, Reading, Seen, Trial, VerdictSeen, Walked,
+    self, Asks, Fate, InnerDecision, Measure, Reading, Seen, Structure, StructureSeen, TermSeen,
+    Trial, VerdictSeen, Walked,
 };
 
 /// A solve whose kind of problem is not built yet: it reads nothing and
@@ -302,7 +303,7 @@ pub(crate) fn decision_for(name: &str) -> Decision {
             inner: None,
         })
     } else {
-        Decision::decided(Value::Int(DECIDED))
+        Decision::decided(Value::Int(DECIDED), SettledBy::Pinned)
     }
 }
 
@@ -332,6 +333,9 @@ pub(crate) struct GapTrial {
     pub(crate) stopped: bool,
     /// Each verdict the walk of that unknown's part read, in order.
     pub(crate) verdicts: Vec<GapVerdict>,
+    /// Each structure read the walk of that unknown's part made that gave
+    /// no value, in order.
+    pub(crate) structures: Vec<GapStructure>,
     /// The decisions of the unknowns of the instances it visited.
     pub(crate) inner: Vec<InnerDecision>,
     /// The places its gaps reached that the relation does not list.
@@ -349,6 +353,19 @@ pub(crate) struct GapVerdict {
     pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
     /// Whether the walk read its measure, which it is never asked to.
     pub(crate) measured: bool,
+}
+
+/// A structure read the gap probe's walk made that gave no value: where it
+/// was made, typed below the probe's instance, what it read and what it
+/// gave, and where that starts, each start with whether the part can affect
+/// it: its gap's for undetermined presence, its failure's for a failed
+/// read, none for an absent one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GapStructure {
+    pub(crate) at: Vec<PathStep>,
+    pub(crate) read: Structure,
+    pub(crate) fate: Fate,
+    pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
 }
 
 /// A solve that reads what a body reads before its first trial, then, for
@@ -451,7 +468,7 @@ async fn gap_trial(
     unknown: OwnUnknown<'_>,
     candidate: Value,
 ) -> GapTrial {
-    let supposed = Supposed::Decision(Decision::decided(candidate.clone()));
+    let supposed = Supposed::Candidate(candidate.clone());
     let trial = Trial::supposing(cx, [(unknown, supposed)]);
     let stops = member_name(&unknown).starts_with("stopped");
     let walked = trial_walk::walk_part(&trial, problem, &[unknown], Asks::NOTHING, |reading| {
@@ -471,6 +488,16 @@ async fn gap_trial(
                 Reading::Structure(_) => None,
             })
             .collect(),
+        structures: walked
+            .readings()
+            .iter()
+            .filter_map(|reading| match reading {
+                Reading::Structure(read) if read.fate != Fate::Read => {
+                    Some(gap_structure(&walked, read))
+                }
+                Reading::Structure(_) | Reading::Verdict(_) => None,
+            })
+            .collect(),
         inner,
         unlisted: walked.unlisted().iter().map(PlaceName::typed).collect(),
     }
@@ -479,12 +506,7 @@ async fn gap_trial(
 /// `verdict` as the gap probe answers it, each place of its gap with
 /// whether the part `walked` walked can affect it.
 fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
-    let asked = |places: &[PlaceName]| {
-        places
-            .iter()
-            .map(|place| (place.typed(), walked.part_can_affect(place)))
-            .collect()
-    };
+    let asked = |places: &[PlaceName]| asked(walked, places);
     let (first_hop, starts) = match (&verdict.gap, &verdict.seen) {
         (Some(gap), _) => (asked(gap.first_hop()), asked(gap.starts())),
         (None, Seen::Failed(failed)) => (Vec::new(), asked(failed.starts())),
@@ -499,6 +521,31 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
     }
 }
 
+/// `read`, a structure read that gave no value, as the gap probe answers
+/// it, each start with whether the part `walked` walked can affect it.
+fn gap_structure(walked: &Walked, read: &StructureSeen) -> GapStructure {
+    let starts = match (&read.gap, &read.fate) {
+        (Some(gap), _) => asked(walked, gap.starts()),
+        (None, Fate::Failed(failed)) => asked(walked, failed.starts()),
+        (None, _) => Vec::new(),
+    };
+    GapStructure {
+        at: read.at.typed(),
+        read: read.read,
+        fate: read.fate.clone(),
+        starts,
+    }
+}
+
+/// Each of `places`, typed, with whether the part `walked` walked can
+/// affect it.
+fn asked(walked: &Walked, places: &[PlaceName]) -> Vec<(Vec<PathStep>, bool)> {
+    places
+        .iter()
+        .map(|place| (place.typed(), walked.part_can_affect(place)))
+        .collect()
+}
+
 /// What the term probe answers: each of its two trials, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TermProbeAnswer {
@@ -509,8 +556,13 @@ pub(crate) struct TermProbeAnswer {
 /// terms, read, and its instance's cell `total` read through the trial.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TermTrial {
-    /// Each term the walk read, in order.
-    pub(crate) terms: Vec<(TermName, TermValue)>,
+    /// Each term the walk read, in order, as the walk saw it.
+    pub(crate) terms: Vec<TermSeen>,
+    /// For each term, whether the part can affect each start of its gap
+    /// ([`Walked::part_can_affect`]); empty for a term with no gap.
+    pub(crate) term_affects: Vec<Vec<bool>>,
+    /// The part's unknowns, typed below the probe's instance, in order.
+    pub(crate) part: Vec<Vec<PathStep>>,
     /// Each verdict the walk read, typed below the probe's instance, with
     /// what it was and its measure.
     pub(crate) verdicts: Vec<(Vec<PathStep>, Seen, Option<Measure>)>,
@@ -550,9 +602,7 @@ impl Kind for TermProbeKind {
 /// each of its two trials: `rail` 4 mm, then nothing assigned; `post` 6
 /// mm, then 2 mm; any other 5 mm in both.
 fn term_trials(name: &str) -> [Supposed; 2] {
-    let decided = |millimetres: f64| {
-        Supposed::Decision(Decision::decided(Value::length(millimetres / 1000.0)))
-    };
+    let decided = |millimetres: f64| Supposed::Candidate(Value::length(millimetres / 1000.0));
     match name {
         "rail" => [decided(4.0), Supposed::NotAssigned],
         "post" => [decided(6.0), decided(2.0)],
@@ -588,11 +638,19 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
             .await
             .0;
         trials.push(TermTrial {
-            terms: walked
+            terms: walked.terms().to_vec(),
+            term_affects: walked
                 .terms()
                 .iter()
-                .map(|seen| (seen.term.clone(), seen.value.clone()))
+                .map(|seen| {
+                    seen.gap
+                        .iter()
+                        .flat_map(|gap| gap.starts())
+                        .map(|start| walked.part_can_affect(start))
+                        .collect()
+                })
                 .collect(),
+            part: own.iter().map(|unknown| unknown.name().typed()).collect(),
             verdicts: walked
                 .readings()
                 .iter()

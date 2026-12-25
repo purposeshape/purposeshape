@@ -225,21 +225,36 @@ class CacheEnvironment:
         composed = dict(env)
         composed["CARGO_HOME"] = PINNED_CARGO_HOME
         if self.uses_guard:
-            drop_sccache_variables(composed)
-            composed.update(self.client_variables())
+            self.address_client(composed)
         return composed
 
     def for_cargo(self, env: Mapping[str, str]) -> dict[str, str]:
         """The real cargo's environment: for_command plus the wrapper and incremental setting."""
         composed = self.for_command(env)
-        composed.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
         if self.uses_guard:
+            composed.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
             composed["RUSTC_WRAPPER"] = "sccache"
         else:
-            composed.pop("RUSTC_WRAPPER", None)
-            drop_sccache_variables(composed)
+            drop_wrapper_and_sccache_variables(composed)
         composed["CARGO_INCREMENTAL"] = CARGO_INCREMENTAL_BY_POLICY[self.policy]
         return composed
+
+    def for_untouched_cargo(self, env: Mapping[str, str]) -> dict[str, str]:
+        """A cargo the primitive leaves untouched under this policy's supervisor.
+
+        It reaches only this policy's private sccache server, or none; every other setting stays the caller's.
+        """
+        composed = dict(env)
+        if self.uses_guard:
+            self.address_client(composed)
+        else:
+            drop_wrapper_and_sccache_variables(composed)
+        return composed
+
+    def address_client(self, env: dict[str, str]) -> None:
+        """Point env's sccache client at this policy's server, replacing every inherited sccache variable."""
+        drop_sccache_variables(env)
+        env.update(self.client_variables())
 
     def client_variables(self) -> dict[str, str]:
         if self.server is None:
@@ -278,6 +293,13 @@ class CacheEnvironment:
 def drop_sccache_variables(env: dict[str, str]) -> None:
     for name in [name for name in env if name.startswith("SCCACHE_")]:
         del env[name]
+
+
+def drop_wrapper_and_sccache_variables(env: dict[str, str]) -> None:
+    """What a policy that runs no sccache server removes: the compiler wrapper and every sccache variable."""
+    env.pop("RUSTC_WRAPPER", None)
+    env.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
+    drop_sccache_variables(env)
 
 
 def carries_marker(path: str, marker: bytes) -> bool:

@@ -66,7 +66,7 @@ fn cylinder_feature_id() -> FeatureId {
 /// `seed_primitive_attributes(&..., &GeometryOp::Cylinder { .. })` outcome
 /// but without needing the OCCT runtime.
 ///
-/// The seeding shape pins the `cap_kind_translation` contract:
+/// The seeding shape pins the `role_keyword` contract:
 /// - `@face("top")`    → `Role::Cap(CapKind::Top)` → resolves to `TOP_FACE`
 /// - `@face("bottom")` → `Role::Cap(CapKind::Bottom)` → resolves to `BOTTOM_FACE`
 fn seeded_cylinder_table() -> TopologyAttributeTable {
@@ -78,7 +78,6 @@ fn seeded_cylinder_table() -> TopologyAttributeTable {
             feature_id: feature_id.clone(),
             role: Role::Cap(CapKind::Top),
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         },
     );
@@ -88,7 +87,6 @@ fn seeded_cylinder_table() -> TopologyAttributeTable {
             feature_id: feature_id.clone(),
             role: Role::Cap(CapKind::Bottom),
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         },
     );
@@ -98,7 +96,6 @@ fn seeded_cylinder_table() -> TopologyAttributeTable {
             feature_id,
             role: Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         },
     );
@@ -161,8 +158,8 @@ fn named_steps_with_body() -> HashMap<String, KernelHandle> {
 ///   2. Extract label → `"top"`
 ///   3. `kernel.extract_faces(BODY_HANDLE)` → `[TOP_FACE, BOTTOM_FACE, SIDE_FACE]`
 ///   4. `resolve_unique_by_attribute(table, candidates,
-///       AttributeQuery { user_label: Some("top"), role_and_index: cap_kind_translation("top"),
-///       feature_id: None }, ...)` → `Resolved(TOP_FACE)`
+///       AttributeQuery { role_and_index: role_keyword("top"), feature_id: None }, ...)`
+///      → `Resolved(TOP_FACE)`
 ///   5. `kernel.query(Centroid(TOP_FACE))` + `kernel.query(FaceNormal(TOP_FACE))`
 ///      → `Value::Frame { origin: Point([0m, 0m, 0.01m]), basis: ... }`
 ///
@@ -667,13 +664,19 @@ fn face_selector_ri_example_compiles_and_evaluates_to_frame() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 7: @edge("top_edge") resolves via user_label to Some(Value::Frame)
+// Test 7: @edge("top") resolves via role_keyword to Some(Value::Frame)
 // (Suggestion 2 — edge convention smoke test)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Build a `TopologyAttributeTable` with a single edge entry whose
-/// `user_label = Some("top_edge")`.  The resolver will match via user_label
-/// since there is no edge-role entry in `cap_kind_translation`.
+/// Build a `TopologyAttributeTable` with a single edge entry recorded under
+/// `Role::Cap(CapKind::Top)`, local_index 0, so `@edge("top")` resolves it
+/// through `role_keyword("top")`.
+///
+/// The `Cap(Top)` edge is SYNTHETIC: no production seeder records a Cap or
+/// Side role on an edge (`primitive_attribute_seed` and
+/// `topology_attribute_propagation` seed every edge `Role::NewEdge`), so no
+/// realized body reaches this table. It exists only to drive the
+/// `@edge` path far enough to pin the edge-frame convention (tangent → +Z).
 fn seeded_edge_table() -> TopologyAttributeTable {
     let feature_id = cylinder_feature_id();
     let mut table = TopologyAttributeTable::default();
@@ -681,9 +684,8 @@ fn seeded_edge_table() -> TopologyAttributeTable {
         kh(EDGE_HANDLE),
         TopologyAttribute {
             feature_id,
-            role: Role::NewEdge,
+            role: Role::Cap(CapKind::Top),
             local_index: 0,
-            user_label: Some("top_edge".to_string()),
             mod_history: Vec::new(),
         },
     );
@@ -708,8 +710,8 @@ fn configured_edge_kernel() -> MockGeometryKernel {
         .with_edge_tangent_result(EDGE_HANDLE, tangent_json)
 }
 
-/// `try_eval_ad_hoc_selector` must resolve `@edge("top_edge")` against an
-/// edge whose `user_label = "top_edge"` to `Some(Value::Frame { .. })`.
+/// `try_eval_ad_hoc_selector` must resolve `@edge("top")` against an edge
+/// recorded under `Role::Cap(CapKind::Top)` to `Some(Value::Frame { .. })`.
 ///
 /// This test pins the **edge frame convention**: the edge tangent maps to the
 /// frame's **+Z** axis (`construct_frame_from_kernel` doc comment).  With a
@@ -719,13 +721,13 @@ fn configured_edge_kernel() -> MockGeometryKernel {
 /// `SelectorKind::Edge` arm (confirming `try_eval_ad_hoc_selector` handles
 /// both Face and Edge selectors).
 #[test]
-fn try_eval_ad_hoc_selector_edge_resolves_to_frame_via_user_label() {
-    // `@edge("top_edge")` expression: base="body", kind=Edge, args=["top_edge"]
+fn try_eval_ad_hoc_selector_edge_resolves_to_frame_via_role_keyword() {
+    // `@edge("top")` expression: base="body", kind=Edge, args=["top"]
     let expr = CompiledExpr::ad_hoc_selector(
         CompiledExpr::literal(Value::String("body".to_string()), Type::String),
         SelectorKind::Edge,
         vec![CompiledExpr::literal(
-            Value::String("top_edge".to_string()),
+            Value::String("top".to_string()),
             Type::String,
         )],
     );
@@ -754,7 +756,7 @@ fn try_eval_ad_hoc_selector_edge_resolves_to_frame_via_user_label() {
     }) = result
     else {
         panic!(
-            "@edge(\"top_edge\") against a user-labelled edge should resolve to \
+            "@edge(\"top\") against a top-role edge should resolve to \
              Some(Value::Frame {{ .. }}), got {:?}",
             result
         );
@@ -766,7 +768,7 @@ fn try_eval_ad_hoc_selector_edge_resolves_to_frame_via_user_label() {
             Value::length(0.0),
             Value::length(0.005),
         ]),
-        "@edge(\"top_edge\") origin should be (0m, 0m, 0.005m)"
+        "@edge(\"top\") origin should be (0m, 0m, 0.005m)"
     );
     assert_eq!(
         **basis,
@@ -776,7 +778,7 @@ fn try_eval_ad_hoc_selector_edge_resolves_to_frame_via_user_label() {
             y: 0.0,
             z: 0.0
         },
-        "@edge(\"top_edge\") basis should be identity (tangent +Z → +Z is zero rotation)"
+        "@edge(\"top\") basis should be identity (tangent +Z → +Z is zero rotation)"
     );
     assert!(
         diagnostics.is_empty(),
@@ -786,8 +788,8 @@ fn try_eval_ad_hoc_selector_edge_resolves_to_frame_via_user_label() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 8: @face("side") resolves via cap_kind_translation to Some(Value::Frame)
-// (Suggestion 4 — "side" added to cap_kind_translation)
+// Test 8: @face("side") resolves via role_keyword to Some(Value::Frame)
+// (Suggestion 4 — "side" added to the role keywords)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Build a `MockGeometryKernel` for the side-face smoke test:
@@ -808,18 +810,18 @@ fn configured_side_kernel() -> MockGeometryKernel {
 }
 
 /// `try_eval_ad_hoc_selector` must resolve `@face("side")` against a Cylinder
-/// body (whose side face is seeded with `Role::Side`) to `Some(Value::Frame { .. })`
-/// after `"side"` is added to `cap_kind_translation`.
+/// body (whose side face is seeded with `Role::Side`) to `Some(Value::Frame { .. })`,
+/// because `"side"` is a role keyword.
 ///
-/// Resolution path: `cap_kind_translation("side")` → `Some((Role::Side, 0))` →
+/// Resolution path: `role_keyword("side")` → `Some((Role::Side, 0))` →
 /// `role_and_index` match against the table entry `SIDE_FACE { role: Role::Side,
 /// local_index: 0 }` → `Resolved(SIDE_FACE)` → Frame construction.
 ///
-/// This test verifies that the `cap_kind_translation` vocabulary extension
-/// (suggestion 4) closes the `@face("side")` → `TopologyAttributeStale`
-/// regression for Cylinder users.
+/// This test verifies that the `"side"` role keyword (suggestion 4) closes
+/// the `@face("side")` → `TopologyAttributeStale` regression for Cylinder
+/// users.
 #[test]
-fn try_eval_ad_hoc_selector_face_side_resolves_via_cap_kind_translation() {
+fn try_eval_ad_hoc_selector_face_side_resolves_via_role_keyword() {
     // `@face("side")` expression: base="body", kind=Face, args=["side"]
     let expr = CompiledExpr::ad_hoc_selector(
         CompiledExpr::literal(Value::String("body".to_string()), Type::String),
@@ -831,8 +833,8 @@ fn try_eval_ad_hoc_selector_face_side_resolves_via_cap_kind_translation() {
     );
 
     let named_steps = named_steps_with_body();
-    // seeded_cylinder_table() contains SIDE_FACE with Role::Side, local_index=0,
-    // user_label=None — the resolver matches via role_and_index only.
+    // seeded_cylinder_table() contains SIDE_FACE with Role::Side,
+    // local_index=0 — the resolver matches it via role_and_index.
     let table = seeded_cylinder_table();
     let mut kernel = configured_side_kernel();
     let mut diagnostics = Vec::new();
@@ -856,7 +858,7 @@ fn try_eval_ad_hoc_selector_face_side_resolves_via_cap_kind_translation() {
     else {
         panic!(
             "@face(\"side\") against a Cylinder side face should resolve to \
-             Some(Value::Frame {{ .. }}) after cap_kind_translation adds \"side\", \
+             Some(Value::Frame {{ .. }}) because \"side\" is a role keyword, \
              got {:?}",
             result
         );

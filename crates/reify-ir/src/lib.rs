@@ -34,6 +34,7 @@ pub mod direction;
 pub mod direction_decode;
 pub mod expr;
 pub mod field_disposition;
+pub mod fn_ref;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
@@ -52,6 +53,7 @@ pub mod reflective_query;
 pub mod resolution_profile;
 pub mod ri_literal;
 pub mod sampled;
+pub mod solve_failure;
 pub mod solve_termination;
 pub mod structure_registry;
 pub mod structure_type_id;
@@ -91,6 +93,10 @@ pub use constraint::{
     TermContribution, dimension_of, objective_terms_coherent,
 };
 pub use resolution_profile::{IterationBudget, ResolutionProfile, StalenessPolicy};
+pub use solve_failure::{
+    AbstentionPoint, CellIdList, MixedLeafUndecided, MixedNoProgress, NoProgressReason,
+    ObjectiveAbstention, SolveFailure, SolveSpaceNoProgress,
+};
 pub use solve_termination::{
     BudgetExhaustion, InfeasibilityCertificate, NonFiniteEntry, NonFiniteEvaluation,
     ResidualSource, RowBlame, SolveFailureCause, SolveStall,
@@ -122,6 +128,7 @@ pub use geometry::{
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
+pub use fn_ref::FnRef;
 pub use field_disposition::{
     AllowlistedField, DegradedField, FieldDispositionDeclaration, FieldDispositionPartitionError,
     StaleUndeclaredWrite, UndeclaredWrite,

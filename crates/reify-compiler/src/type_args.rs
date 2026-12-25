@@ -133,10 +133,6 @@ impl Sigma<'_> {
 
     /// The argument bound to the parameter `param`; `None` for an unknown name and
     /// for a fixed arity, which names no parameters.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the one resolver's parameter lookup")
-    )] // debt: task 9364
     pub(crate) fn get(&self, param: &str) -> Option<&Type> {
         match self.arity {
             TypeArity::Declared(params) => params
@@ -176,10 +172,6 @@ impl Sigma<'_> {
 /// Bind `args` to a constructor's positions (D3): check the count with
 /// [`check_type_arity`], then fill each missing trailing position from its default,
 /// with the earlier bound positions substituted into it.
-///
-/// A default that is a whole `StructureRef(<earlier parameter>)` is read as that
-/// parameter's bound argument: `convert_type_params` lowers a sibling name in a
-/// default to that shape until #5994.
 pub(crate) fn bind_type_args<'a>(
     arity: TypeArity<'a>,
     args: Vec<Type>,
@@ -200,7 +192,6 @@ pub(crate) fn bind_type_args<'a>(
             // panics in every profile: padding with `Type::Error` would lose the
             // arity diagnostic silently in a release build.
             let filled = match &param.default {
-                Some(Type::StructureRef(name)) if bound.contains_key(name) => bound[name].clone(),
                 Some(default) => substitute_type_params(default, &bound),
                 None => unreachable!(
                     "check_type_arity admitted a missing position '{}' with no default",
@@ -218,8 +209,9 @@ pub(crate) fn bind_type_args<'a>(
 ///
 /// Walks a fully-resolved `Type` and rewrites every `Type::TypeParam(name)`
 /// leaf to `subst[name]` when bound, leaving unbound type-params unchanged
-/// (passthrough). This is the resolved-`Type`-walk analog of the AST-expr
-/// substitution in `type_resolution::resolve_type_alias_expr_with_subst` (PRD D3).
+/// (passthrough). This is the resolved-`Type`-walk analog of an alias body
+/// resolved under its binding in `type_resolution::resolve_parameterized_alias`
+/// (PRD D3).
 ///
 /// Used at generic-call sites (task 4231 β) to substitute the matched
 /// function's return type once `unify` has bound the type parameters from the

@@ -27,7 +27,7 @@ import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { initDebugBridge } from '../debug/bridge';
 import type { DebugStores } from '../debug/types';
-import { makeLayoutStore } from './debugBridgeTestHelpers';
+import { installDebugViewport, makeLayoutStore } from './debugBridgeTestHelpers';
 import { createViewportDisplayStore } from '../stores/viewportDisplayStore';
 import { createLauncherStore } from '../stores/launcherStore';
 import type { ViewStateStore } from '../stores/viewStateStore';
@@ -760,7 +760,7 @@ describe('debug contract — small-part camera framing (real three + real OrbitC
 
     const box = new Box3().expandByObject(mesh);
 
-    window.__REIFY_DEBUG__!.viewport = {
+    installDebugViewport({
       scene,
       camera,
       renderer: { domElement, render: vi.fn() } as any,
@@ -775,7 +775,7 @@ describe('debug contract — small-part camera framing (real three + real OrbitC
       },
       flyToEntity: vi.fn(),
       controls: controls as any,
-    };
+    });
   });
 
   afterEach(() => {

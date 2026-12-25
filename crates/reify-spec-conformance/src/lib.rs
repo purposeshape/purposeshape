@@ -29,33 +29,42 @@
 //! * [`error`] — the harness error vocabulary.
 //! * [`syntax`] — the fixture line grammar (`//@` directives, `//~`
 //!   annotations and their placement).
-//! * [`anchors`] — live and tombstoned spec anchors.
+//! * [`anchors`] — live and tombstoned spec anchors, and the one anchor-line
+//!   recognizer.
+//! * [`coverage`] — the spec outline (each anchor's section), the coverage
+//!   waivers, and which anchored paragraphs the corpus cites.
 //! * [`fixture`] — typed fixtures; the ONE home of the directive vocabulary.
 //! * [`layout`] — where the suite's files live, and the corpus walk.
 //! * [`observe`] — the runner seam. The bins register no runner; the fast-tier
-//!   `check` runner over reify-test-support's check-faithful rung lives in the
-//!   test targets' shared `tests/support/mod.rs`, since only they may depend on
-//!   that dev-only crate.
+//!   `check` runner over reify-test-support's check-faithful rung, and the
+//!   fast-tier `eval` value runner over its expression-value helper, live in
+//!   the test targets' shared `tests/support/mod.rs`, since only they may
+//!   depend on that dev-only crate.
 //! * [`verdict`] — the judge and mismatch fingerprints.
 //! * [`baseline`] — the divergence-baseline row grammar and marker.
-//! * [`run`] / [`results`] — the runner and `results.json`.
+//! * [`run`] / [`results`] — the runner, and the run artifacts `results.json`
+//!   and `coverage.json`.
 //! * [`parity`] — the library-vs-binary parity gate: (severity, code, phase,
 //!   span) multisets compared into the same verdict algebra and baseline.
 //! * [`manifest`] — derive, write and drift-check `manifest.json`.
+//! * [`generated`] — the finite §9.2 tables as definitions, rendered one
+//!   `fixtures/9.2/gen_<case>.ri` per case, with their write and drift check.
 //! * [`seeding`] — lane (d)'s seed set, from the baseline's git history.
 //! * [`gate`] — lanes (a), (b), (d) and structural over one corpus run.
 //! * `test_support` (`cfg(test)` only) — builders the unit tests share, so no
 //!   test module imports another's.
 //!
-//! Two bins are thin over the library, so generation and checking share one
-//! derivation: `spec-conformance-manifest-gen` and `divergence-baseline-gen`.
+//! Three bins are thin over the library, so generation and checking share one
+//! derivation: `spec-conformance-manifest-gen`, `divergence-baseline-gen` and
+//! `spec-conformance-fixture-gen`.
 //!
 //! # Obligation 1: the OCCT crate set is a hand-synced pair
 //!
 //! The crate's dependencies are `reify-core`, `reify-git-env`, `serde`,
-//! `serde_json` and `workspace-feature-union` (dev: `tempfile`, and
-//! `reify-test-support` with its `check-faithful` feature only — the fast-tier
-//! runner's compile rung), so
+//! `serde_json` and `workspace-feature-union` (dev: `tempfile`, `reify-ir`,
+//! and `reify-test-support` with its `check-faithful` and `expr-value`
+//! features only — the fast-tier runners' compile rung and reify-expr's
+//! evaluator), so
 //! `cargo tree -p reify-spec-conformance -e normal,dev` still reaches no
 //! `reify-kernel-occt` and the crate is NOT occt-touching. The moment it takes a
 //! dependency on `reify-cli`, `reify-eval`, `reify-config`, or
@@ -126,9 +135,11 @@ macro_rules! closed_enum {
 
 pub mod anchors;
 pub mod baseline;
+pub mod coverage;
 pub mod error;
 pub mod fixture;
 pub mod gate;
+pub mod generated;
 pub mod layout;
 pub mod manifest;
 pub mod observe;

@@ -530,6 +530,17 @@ pub(crate) fn compile_geometry_op_in(
                 }),
             }
         }
+        // The `difference` peephole's product: base first, then every tool,
+        // each resolved fail-fast like a Boolean operand. The checked
+        // constructor holds the runtime op's operand invariant.
+        CompiledGeometryOp::BatchDifference { base, tools } => {
+            let base_id = resolve_geom_ref(base, step_handles)?;
+            let tool_ids = tools
+                .iter()
+                .map(|t| resolve_geom_ref(t, step_handles))
+                .collect::<Result<Vec<_>, _>>()?;
+            reify_ir::GeometryOp::batch_difference(base_id, tool_ids).map_err(|e| e.to_string())
+        }
         CompiledGeometryOp::Modify { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
             lookup_modify(*kind)
@@ -5625,9 +5636,11 @@ pub(crate) fn try_eval_topology_selector(
         // Value::GeometryHandle OR a hydrated Value::Selector — task #4583) and
         // the name string from args[1] (via resolve_string_literal_arg).  Both must
         // succeed; either falling through yields None (cell left at Undef — PRD
-        // invariant #2). Zero kernel queries at construction time (K2/BT7); Named
-        // resolution is the D8 interim (W_TOPOLOGY_TAG_STALE + [] until
-        // persistent-naming-v2, tasks 2302/2570).
+        // invariant #2). Zero kernel queries at construction time (K2/BT7). A
+        // Face Named leaf resolves a role keyword (`role_keyword`'s table)
+        // through construction history; any other Named leaf, including a role
+        // keyword on an Edge or Body leaf, resolves to [] plus
+        // W_TOPOLOGY_TAG_STALE (`selector_resolve`'s Named arm).
         TopologySelectorHelper::Face => eval_named_leaf_selector_ctor(
             reify_core::ty::SelectorKind::Face,
             args,
@@ -6172,17 +6185,20 @@ enum TopologySelectorHelper {
     /// `face(geometry, name) -> Selector(Face)` — Named-leaf FaceSelector ctor
     /// (task 4119 δ, PRD §11.1).  Arity 2: args[0] = parent geometry ValueRef,
     /// args[1] = name string Literal.  Builds `LeafQuery::Named(name)` with
-    /// `SelectorKind::Face`.  Resolution is the D8 interim (W_TOPOLOGY_TAG_STALE
-    /// + [] for any name until persistent-naming-v2 lands).
+    /// `SelectorKind::Face`.  A role-keyword name resolves by construction
+    /// role; any other name resolves to [] plus W_TOPOLOGY_TAG_STALE.
     Face,
     /// `edge(geometry, name) -> Selector(Edge)` — Named-leaf EdgeSelector ctor
     /// (task 4119 δ, PRD §11.1).  Arity 2: args[0] = parent geometry ValueRef,
     /// args[1] = name string Literal.  Builds `LeafQuery::Named(name)` with
-    /// `SelectorKind::Edge`.
+    /// `SelectorKind::Edge`.  Role keywords name faces only, so every name
+    /// resolves to [] plus W_TOPOLOGY_TAG_STALE.
     Edge,
     /// `solid_body(geometry, name) -> Selector(Body)` — Named-leaf BodySelector
     /// ctor (task 4119 δ, PRD §11.1).  Arity 2.  `body(...)` is the RBD ctor
     /// (StructureRef("Mechanism")) — `solid_body` is the verified-free alternative.
+    /// Role keywords name faces only, so every name resolves to [] plus
+    /// W_TOPOLOGY_TAG_STALE.
     SolidBody,
     /// `vertices(geometry) -> Selector(Vertex)` — All-leaf VertexSelector ctor
     /// (task 4368).  Arity 1.  Builds a kernel-FREE `Value::Selector(Vertex)` with
@@ -6193,6 +6209,8 @@ enum TopologySelectorHelper {
     /// ctor (task 4368).  Arity 2: args[0] = parent geometry ValueRef, args[1] =
     /// name string Literal.  Builds `LeafQuery::Named(name)` with
     /// `SelectorKind::Vertex`.  Zero kernel queries at construction time (K2/BT7).
+    /// Role keywords name faces only, so every name resolves to [] plus
+    /// W_TOPOLOGY_TAG_STALE.
     Vertex,
     // ── Task 3523: selector_vocabulary_v2 leaf-predicate ctors ───────────────
     /// `faces_perpendicular_to(geometry, Direction, Angle) -> Selector(Face)` — faces
@@ -6483,10 +6501,11 @@ pub fn try_eval_ad_hoc_selector(
         },
     };
 
-    // (7) Build AttributeQuery with dual user_label + canonical-name role translation.
+    // (7) Build the AttributeQuery from the role keyword. A label that is not
+    //     a role keyword yields no role/index, and the resolver reports it as
+    //     an unresolved query.
     let query = crate::topology_attribute_resolver::AttributeQuery {
-        user_label: Some(label.clone()),
-        role_and_index: cap_kind_translation(&label),
+        role_and_index: crate::topology_attribute_resolver::role_keyword(&label),
         feature_id: None,
     };
 
@@ -6495,7 +6514,7 @@ pub fn try_eval_ad_hoc_selector(
         table,
         &candidates,
         &query,
-        selector_span,
+        Some(selector_span),
         scope_kernel,
         diagnostics,
     );
@@ -6508,39 +6527,6 @@ pub fn try_eval_ad_hoc_selector(
             construct_frame_from_kernel(target_id, frame_sub_shape_kind, kernel, diagnostics)
         }
         _ => Some(reify_ir::Value::Undef),
-    }
-}
-
-/// Translate a canonical face/edge label into a `(Role, local_index)` pair for
-/// the `AttributeQuery::role_and_index` field.
-///
-/// The translation covers canonical labels wired by the Cylinder seeder
-/// (`seed_primitive_attributes`), making `@face("top")` / `@face("bottom")`
-/// / `@face("start")` / `@face("end")` / `@face("side")` work against
-/// Cylinder and Extrude / Revolve primitives without requiring a
-/// `name = "..."` source annotation on the face (which is deferred per the
-/// PRD).
-///
-/// **`"side"` note:** `Role::Side` with `local_index = 0` is the entry
-/// seeded for the single lateral face of a Cylinder. For primitives with
-/// multiple side faces (future Boolean / Loft results) this match selects
-/// index 0 only; if the resolver finds multiple `Role::Side` entries it will
-/// return `AmbiguousAfterSplit`, surfacing a `TopologyAttributeStale` Warning
-/// and leaving the cell at `Value::Undef` — the same graceful-degradation
-/// path as all other Unresolved outcomes.
-///
-/// Any unrecognised label returns `None` — the query then relies entirely on
-/// `user_label` and will Unresolve if no `user_label` entry exists in the table.
-// G-allow: task #3463 (done) cap/role vocabulary table; consumer is try_eval_ad_hoc_selector @face/@edge dispatch (same-file, task #3463, done) + ad_hoc_selector smoke tests
-pub(crate) fn cap_kind_translation(label: &str) -> Option<(reify_ir::Role, u32)> {
-    use reify_ir::{CapKind, Role};
-    match label {
-        "top" => Some((Role::Cap(CapKind::Top), 0)),
-        "bottom" => Some((Role::Cap(CapKind::Bottom), 0)),
-        "start" => Some((Role::Cap(CapKind::Start), 0)),
-        "end" => Some((Role::Cap(CapKind::End), 0)),
-        "side" => Some((Role::Side, 0)),
-        _ => None,
     }
 }
 
@@ -7181,6 +7167,10 @@ pub(crate) fn surface_subtree(
                         entity_path,
                         mesh,
                         default_visible,
+                        // `t` is the owning template of this realization (the
+                        // same index `tessellation_budgets[t][r]` reads), so a
+                        // composed descendant names its declaring template.
+                        template: module.templates[t].name.clone(),
                     });
                 }
                 Err(e) => {

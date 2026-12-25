@@ -1699,7 +1699,7 @@ mod tests {
             (
                 "UserFunctionCall arg",
                 Box::new(|ph: CompiledExpr| {
-                    CompiledExpr::user_function_call("f".to_string(), vec![ph], Type::Bool)
+                    reify_test_support::builders::user_fn_call("f", vec![ph], Type::Bool)
                 }),
             ),
             (

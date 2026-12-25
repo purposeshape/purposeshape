@@ -4,13 +4,16 @@
 //! non-finite fold at a solution point is pinned at the `solve_core` layer
 //! instead, in `src/solver/core.rs`.
 
-use reify_ir::{ConstraintSolver, ResolutionProblem, SolveResult, ValueMap};
+use reify_ir::{
+    AbstentionPoint, ConstraintSolver, NoProgressReason, ObjectiveAbstention, ResolutionProblem,
+    SolveResult, ValueMap,
+};
 
 /// A feasible initial point with an always-undefined objective (x/0)
 /// must return NoProgress, never Solved. Because the objective is Undef
 /// everywhere, the optimizer stays near the initial (feasible) point and
 /// the post-solve validation (not the fallback path) catches the undefined
-/// objective. The reason string should mention "solution point".
+/// objective, at the solution point.
 #[test]
 fn undefined_objective_at_feasible_initial_returns_no_progress() {
     use reify_constraints::DimensionalSolver;
@@ -63,17 +66,14 @@ fn undefined_objective_at_feasible_initial_returns_no_progress() {
     let result = solver.solve(&problem);
     match result {
         SolveResult::NoProgress { reason } => {
-            assert!(
-                reason.contains("solution point"),
-                "expected post-solve path ('solution point'), got: {}",
-                reason
-            );
-            assert!(
-                reason.contains("evaluated to undefined"),
-                "the cause here is an undefined TERM (x/0), which must be \
-                 reported as such and not as the sibling non-finite-fold \
-                 cause; got: {}",
-                reason
+            // The post-solve path (solution point), and the cause is an
+            // undefined TERM (x/0), not the sibling non-finite-fold cause.
+            assert_eq!(
+                reason,
+                NoProgressReason::ObjectiveAbstained {
+                    cause: ObjectiveAbstention::Undefined,
+                    at: AbstentionPoint::SolutionPoint,
+                },
             );
         }
         other => panic!(
@@ -275,10 +275,14 @@ fn undefined_objective_at_fallback_triggers_no_progress() {
     let result = solver.solve(&problem);
     match result {
         SolveResult::NoProgress { reason } => {
-            assert!(
-                reason.contains("fallback point"),
-                "expected fallback path ('fallback point'), got: {}",
-                reason
+            // The fallback path, and the conditional's x/0 branch is an
+            // undefined TERM there.
+            assert_eq!(
+                reason,
+                NoProgressReason::ObjectiveAbstained {
+                    cause: ObjectiveAbstention::Undefined,
+                    at: AbstentionPoint::FallbackPoint,
+                },
             );
         }
         other => panic!(
@@ -376,8 +380,8 @@ fn defined_objective_at_fallback_returns_solved() {
             // non-uniqueness, not the drift-fallback mechanism this
             // fixture exists to cover. free: true keeps the fallback
             // path under test alive without asserting a uniqueness
-            // verdict this problem cannot support. See verify_uniqueness's
-            // doc comment (§ Per-fixture measurement) for the full ruling.
+            // verdict this problem cannot support. The four-branch rule on
+            // `verify_uniqueness`'s doc: an objective tie is `NonUnique`.
             free: true,
         }],
         constraints: vec![(ConstraintNodeId::new("Part", 0), le_expr)],

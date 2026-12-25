@@ -219,8 +219,8 @@ fn non_parametric_alias_scalar_use_site_emits_unresolved_type_diagnostic() {
 ///
 /// (c) Under `AliasInnerDiagPolicy::Defer`, that diagnostic must be silently
 ///     discarded and the alias entry left unresolved (`resolved_type: None`).
-///     Substitution at use-site instantiation will resolve `T` correctly via
-///     `resolve_type_alias_expr_with_subst`.
+///     Use-site instantiation (`resolve_parameterized_alias`, which resolves
+///     the body under its binding) will resolve `T` correctly.
 ///
 /// (d) This test WOULD FAIL if the implementation mistakenly extended
 ///     `tmp_diags` into `diagnostics` unconditionally instead of gating on

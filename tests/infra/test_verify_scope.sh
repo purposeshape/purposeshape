@@ -27,6 +27,8 @@
 #                             path changed, or the affected-crate closure
 #                             reaches reify-gui (or is unavailable) — task 7427
 #
+# Selective-infra wall: see scripts/reify_verify/selection.py (LONG_LEAF_WALLS) and docs/notes/verify-pipeline-knobs.md, "Selective-infra leaf walls".
+#
 # SOURCE MODE: `source`-ing this file turns on set -euo pipefail, defines every
 # helper and returns before the first scenario. No fixture is built and no EXIT
 # trap is installed, so the caller owns cleanup (call `cleanup`). Helpers act

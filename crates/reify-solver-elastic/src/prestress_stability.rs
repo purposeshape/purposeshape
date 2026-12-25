@@ -37,10 +37,11 @@
 //!
 //! # Scope
 //!
-//! Kernel only: this module does not touch the `.ri` `constraint form.stable`
-//! surface, the stdlib signature, or the reify-eval trampoline — exactly like
-//! the T1a ([`crate::form_find`]) and T1b ([`crate::form_find_free`]) kernels
-//! before it. See `plan.json` design_decisions for the scoping rationale.
+//! Kernel only. `.ri` reaches it through `prestress_stability` in
+//! std.tensegrity, which dispatches to reify-eval's
+//! `compute_targets::prestress_stability` trampoline (introduced by #12740);
+//! the trampoline owns the input guards (surfaces, member signs, the
+//! force-density count) and the `StabilityResult` structure.
 
 use crate::fd_matrix::{NULLITY_REL_TOL, SpectrumError, SymmetricSpectrum, assemble_d};
 use faer::Mat;
@@ -114,7 +115,6 @@ impl From<SpectrumError> for StabilityError {
 /// (near-)coincident nodes (a zero-length member has no well-defined direction);
 /// returns [`StabilityError::Spectrum`] if `D` (e.g. from a NaN `q`) or a Gram
 /// matrix of `A` has no dense spectrum ([`SpectrumError`]).
-// G-allow: Tensegrity T2 stability API (analyze_prestress_stability), task #3796 (T2, provenance, done); Type-A: re-exported but consumed only by tests; live DSL/production consumer: tensegrity-membrane batch (#4412–#4419, all done — integration gate #4419 landed).
 pub fn analyze_prestress_stability(
     nodes: &[[f64; 3]],
     members: &[(usize, usize)],
@@ -246,8 +246,7 @@ fn gram_transpose_self(a: &Mat<f64>) -> Mat<f64> {
 /// `rank(A) = rank(AᵀA)` (the Gram matrix shares `A`'s rank), computed as the
 /// spectral rank of `AᵀA` under [`NULLITY_REL_TOL`]. A valid tensegrity needs
 /// `s ≥ 1` — at least one self-equilibrated prestress (PRD §5).
-// G-allow: Tensegrity T2 stability API (count_self_stress_states), task #3796 (T2, provenance, done); Type-A: consumed only by tests; live DSL/production consumer: tensegrity-membrane batch (#4412–#4419, all done — integration gate #4419 landed).
-pub(crate) fn count_self_stress_states(a: &Mat<f64>) -> Result<usize, SpectrumError> {
+fn count_self_stress_states(a: &Mat<f64>) -> Result<usize, SpectrumError> {
     let m = a.ncols();
     let gram = gram_transpose_self(a);
     let rank = spectral_rank(&gram, NULLITY_REL_TOL)?;
@@ -296,8 +295,7 @@ fn is_degenerate_member(nodes: &[[f64; 3]], j: usize, k: usize) -> bool {
 /// form (they differ by a nonsingular diagonal length scaling), so the
 /// self-stress and mechanism counts are identical while matching the standard
 /// equilibrium-matrix definition.
-// G-allow: Tensegrity T2 stability API (assemble_equilibrium_matrix), task #3796 (T2, provenance, done); Type-A: consumed only by tests; live DSL/production consumer: tensegrity-membrane batch (#4412–#4419, all done — integration gate #4419 landed).
-pub(crate) fn assemble_equilibrium_matrix(
+fn assemble_equilibrium_matrix(
     nodes: &[[f64; 3]],
     members: &[(usize, usize)],
 ) -> Mat<f64> {
@@ -430,8 +428,7 @@ fn rigid_body_modes(nodes: &[[f64; 3]]) -> Mat<f64> {
 /// The returned matrix is `3N × m_count` with orthonormal columns, where
 /// `m_count = nullity(Aᵀ) − n_rigid` is the internal mechanism count (1 for the
 /// canonical triplex: its single non-affine prism twist).
-// G-allow: Tensegrity T2 stability API (extract_internal_mechanisms), task #3796 (T2, provenance, done); Type-A: consumed only by tests; live DSL/production consumer: tensegrity-membrane batch (#4412–#4419, all done — integration gate #4419 landed).
-pub(crate) fn extract_internal_mechanisms(
+fn extract_internal_mechanisms(
     a: &Mat<f64>,
     nodes: &[[f64; 3]],
 ) -> Result<Mat<f64>, SpectrumError> {
@@ -484,8 +481,7 @@ pub(crate) fn extract_internal_mechanisms(
 /// `α ∈ {0,1,2}`, with every off-axis (`α≠β`) entry zero. There is NO sign flip —
 /// `q` already encodes cable(+)/strut(−), so `K_G` is the prestress energy
 /// Hessian directly (contrast the buckling kernel's `−K_g`).
-// G-allow: Tensegrity T2 stability API (assemble_geometric_stiffness), task #3796 (T2, provenance, done); Type-A: consumed only by tests; live DSL/production consumer: tensegrity-membrane batch (#4412–#4419, all done — integration gate #4419 landed).
-pub(crate) fn assemble_geometric_stiffness(
+fn assemble_geometric_stiffness(
     n: usize,
     members: &[(usize, usize)],
     q: &[f64],

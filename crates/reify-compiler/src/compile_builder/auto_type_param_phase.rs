@@ -40,7 +40,9 @@
 //!      silent here — they already carry the resolver's own `NoCandidate` /
 //!      `Ambiguous` error — while the un-seedable residual is diagnosed with
 //!      a dedicated compile error, anchored on the sub-component and naming
-//!      the rejected type-argument, instead of failing silently (#6854, #7318),
+//!      the rejected type-argument (an argument that is already poisoned,
+//!      `Type::Error`, is not reported again), instead of failing silently
+//!      (#6854, #7318),
 //!   4. accumulates `(param_name, template_name)` substitution pairs across all
 //!      requests, deduping first-wins, into `ctx.auto_type_substitution`.
 //!
@@ -149,11 +151,13 @@ impl UnseededTypeArg<'_> {
 }
 
 /// A use-site's non-`auto:` positions, split by whether their effective
-/// type-argument already binds the type parameter.
+/// type-argument already binds the type parameter, could not bind it, or is
+/// already poisoned (`poisoned` holds those parameters' names).
 #[derive(Default)]
 struct NonAutoTypeArgs<'a> {
     seeded: Vec<SeededTypeArg<'a>>,
     unseeded: Vec<UnseededTypeArg<'a>>,
+    poisoned: Vec<&'a str>,
 }
 
 /// Classifies the type parameters of `target` that the use-site `sub` does not
@@ -163,7 +167,10 @@ struct NonAutoTypeArgs<'a> {
 /// D, #6854). One that is a `Type::StructureRef` naming a template in
 /// `template_registry`, or a `Type::Applied` whose head names one, is already
 /// resolved and so `seeded`; anything else is `unseeded`. A position with neither argument nor default is left to the
-/// bound-check pass. The boundary is pinned by the seeding tests in
+/// bound-check pass. An argument that is or carries `Type::Error` is
+/// `poisoned`: it was already diagnosed where it failed to resolve, as
+/// `type_arg_bounds::bound_subject` treats it (Unjudged). The boundary is
+/// pinned by the seeding tests in
 /// `tests/harness_auto_binding/auto_type_param_monomorphize_tests.rs`.
 fn classify_non_auto_type_args<'a>(
     target: &'a TopologyTemplate,
@@ -189,6 +196,9 @@ fn classify_non_auto_type_args<'a>(
                     .map(|arg| (TypeArgSource::DeclaredDefault, arg))
             });
         match effective_arg {
+            Some((_, arg)) if arg.any_descendant(&Type::is_error) => {
+                classified.poisoned.push(tp.name.as_str());
+            }
             Some((_, arg @ (Type::StructureRef(name) | Type::Applied { name, .. })))
                 if template_registry.contains_key(name.as_str()) =>
             {
@@ -463,19 +473,21 @@ pub(crate) fn phase_auto_type_param_resolution(
             // `Type::StructureRef` naming a known template or a `Type::Applied`
             // headed by one (e.g. an enclosing
             // generic's own `TypeParam`, #6854, or an undefined name, #7318)
-            // and the seeding above could not bind it. Gating on "the
-            // resolver bound everything it was asked to bind" rather than
-            // scanning `diagnostics` for newly-pushed errors avoids depending
-            // on which `Severity` the resolver assigns each halt reason.
+            // and the seeding above could not bind it. Positions whose
+            // argument is already poisoned are left to the diagnostic where it
+            // failed to resolve. Gating on "the resolver bound everything it
+            // was asked to bind" rather than scanning `diagnostics` for
+            // newly-pushed errors avoids depending on which `Severity` the
+            // resolver assigns each halt reason.
             let all_auto_clause_params_bound =
                 params.iter().all(|p| sigma.contains_key(p.name.as_str()));
-            if !sigma_covers_all_type_params && all_auto_clause_params_bound {
-                let unbound: Vec<&str> = target
-                    .type_params
-                    .iter()
-                    .map(|tp| tp.name.as_str())
-                    .filter(|n| !sigma.contains_key(*n))
-                    .collect();
+            let unbound: Vec<&str> = target
+                .type_params
+                .iter()
+                .map(|tp| tp.name.as_str())
+                .filter(|n| !sigma.contains_key(*n) && !non_auto.poisoned.contains(n))
+                .collect();
+            if all_auto_clause_params_bound && !unbound.is_empty() {
                 diagnostics.push(unseedable_type_arg_error(
                     req.owner_structure.as_str(),
                     req.target_name.as_str(),

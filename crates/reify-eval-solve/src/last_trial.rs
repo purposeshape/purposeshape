@@ -11,7 +11,7 @@ use reify_eval_core::Cx;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
 use reify_eval_instances::{Decision, Reason, StoppedBy, Supposed, UnknownName};
 
-use crate::acceptance::{self, Judgement};
+use crate::acceptance::{self, Judgement, Terms};
 use crate::{before_first_trial, trials};
 
 /// The last trial of a group whose present unknowns, in its order, are
@@ -47,7 +47,9 @@ pub(crate) async fn run(
             .iter()
             .map(|name| before_first_trial::own_unknown(problem, name))
             .collect();
-        judged.push((at, acceptance::judge(&trial, problem, &own).await));
+        // Only whether the part fits is checked: its terms are not read.
+        let judgement = acceptance::judge(&trial, problem, &own, Terms::Skipped).await;
+        judged.push((at, judgement));
     }
     judged
 }
@@ -71,7 +73,7 @@ pub(crate) fn checked<U: PartialEq>(
     judged: &[(usize, Judgement)],
 ) {
     for (at, judgement) in judged {
-        if matches!(judgement, Judgement::Fits(_)) {
+        if matches!(judgement, Judgement::Fits { .. }) {
             continue;
         }
         for (unknown, decision) in decided.iter_mut() {
@@ -88,7 +90,7 @@ pub(crate) fn checked<U: PartialEq>(
 #[cfg(test)]
 mod tests {
     use reify_core::PathStep;
-    use reify_eval_instances::{Decision, Reason, SolveFailure, StoppedBy};
+    use reify_eval_instances::{Decision, Reason, SettledBy, SolveFailure, StoppedBy};
     use reify_ir::Value;
 
     use super::{checked, fully_decided};
@@ -97,7 +99,7 @@ mod tests {
     use crate::closeness::Closeness;
 
     fn decided(value: i64) -> Decision {
-        Decision::decided(Value::Int(value))
+        Decision::decided(Value::Int(value), SettledBy::Pinned)
     }
 
     fn disagrees() -> Decision {
@@ -127,8 +129,20 @@ mod tests {
             &mut decisions,
             &[vec!["a"], vec!["b"]],
             &[
-                (0, Judgement::Fits(Closeness::missing(&[]))),
-                (1, Judgement::Fits(Closeness::missing(&[0.5]))),
+                (
+                    0,
+                    Judgement::Fits {
+                        closeness: Closeness::missing(&[]),
+                        terms: Vec::new(),
+                    },
+                ),
+                (
+                    1,
+                    Judgement::Fits {
+                        closeness: Closeness::missing(&[0.5]),
+                        terms: Vec::new(),
+                    },
+                ),
             ],
         );
         assert_eq!(decisions, vec![("a", decided(1)), ("b", decided(2))]);
@@ -156,7 +170,13 @@ mod tests {
                 &[vec!["a", "c"], vec!["b"]],
                 &[
                     (0, judgement.clone()),
-                    (1, Judgement::Fits(Closeness::missing(&[]))),
+                    (
+                        1,
+                        Judgement::Fits {
+                            closeness: Closeness::missing(&[]),
+                            terms: Vec::new(),
+                        },
+                    ),
                 ],
             );
             assert_eq!(

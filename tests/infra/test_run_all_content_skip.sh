@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # tests/infra/test_run_all_content_skip.sh — gate test for the merge-tier
-# content-addressed per-member SKIP engine in tests/infra/run_all.sh
-# (task 5273, merge-gate-riders PRD §4 rider γ).
+# content-addressed per-member SKIP engine (task 5273, merge-gate-riders PRD §4
+# rider γ). The engine lives in tests/infra/run_all_content_skip_lib.sh since
+# task 8689 (whose own unit test is test_run_all_content_skip_lib.py); this
+# suite still drives it end to end through tests/infra/run_all.sh.
 #
 # The skip engine drops a drift-guard pool member from the merge-tier run
 # when its tracked-file closure is byte-identical (git tree compare) to its

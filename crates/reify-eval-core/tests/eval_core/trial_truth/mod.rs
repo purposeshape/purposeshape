@@ -25,7 +25,8 @@
 pub(crate) mod extents;
 pub(crate) mod families;
 mod fixed;
-pub(crate) mod gate;
+mod gate;
+pub(crate) mod gate_walk;
 mod judge;
 mod mismatch;
 mod openers;

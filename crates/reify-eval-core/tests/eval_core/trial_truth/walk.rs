@@ -24,7 +24,9 @@ use super::reached::{Count, Reached};
 use super::reading::{Reading, Views};
 use super::route::{AskTold, Asks, HostCall, Route, Start, Told, play, route_in_words};
 use super::solve_judge::{self, Solve};
-use super::template::{Designed, Family, Filling, Fillings, KindOfFamily, OnTrial, OpenerDeclared};
+use super::template::{
+    Designed, Family, Filling, Fillings, KindOfFamily, OnTrial, OpenerDeclared, Outcomes,
+};
 
 /// One way a line plays a domain: its problems, each read in one order,
 /// walked through the views one way, on one route.
@@ -127,18 +129,25 @@ pub struct Line {
     pub plays: Vec<Play>,
 }
 
-/// What a walk plays: each of `lines` over each of `fillings`.
+/// What a walk plays: each of `lines` over each of `fillings`, each slot
+/// on trial supposed each of the outcomes `outcomes` names.
 pub struct Extent {
     pub fillings: Fillings,
+    pub outcomes: Outcomes,
     pub lines: Vec<Line>,
 }
 
 /// The domain of the slots `on_trial` of `family` as `kind`: the cross
-/// product of the outcomes of each.
-fn domain_on_trial(family: &Family, kind: KindOfFamily, on_trial: &OnTrial) -> Vec<Candidate> {
+/// product of the outcomes `outcomes` names of each.
+fn domain_on_trial(
+    family: &Family,
+    kind: KindOfFamily,
+    on_trial: &OnTrial,
+    outcomes: Outcomes,
+) -> Vec<Candidate> {
     let outcomes: Vec<Vec<Part>> = on_trial
         .iter()
-        .map(|at| kind.outcomes(&family.slots[*at]))
+        .map(|at| kind.outcomes(&family.slots[*at], outcomes))
         .collect();
     let outcomes: Vec<&[Part]> = outcomes.iter().map(Vec::as_slice).collect();
     domain(&outcomes)
@@ -226,6 +235,8 @@ impl fmt::Display for Case<'_> {
                 let value = match part {
                     Part::Int(value) => value.to_string(),
                     Part::Flag(value) => value.to_string(),
+                    Part::Absent => String::from("absent"),
+                    Part::Unassigned => String::from("the failure unassigned"),
                 };
                 format!("{slot} = {value}")
             });
@@ -423,16 +434,16 @@ impl Walk<'_> {
             let oracles = oracles
                 .entry(opener)
                 .or_insert_with(|| Oracles::new(opener.oracle_core(), &family.reads));
-            self.line(filling, line, oracles);
+            self.line(filling, line, extent.outcomes, oracles);
         }
         let runs = oracles.values().map(Oracles::runs).sum();
         self.reached.add(Count::RunsOfAnOracleCore, runs);
     }
 
-    fn line(&mut self, filling: &Filling, line: &Line, oracles: &mut Oracles) {
+    fn line(&mut self, filling: &Filling, line: &Line, outcomes: Outcomes, oracles: &mut Oracles) {
         let family = self.family;
         for on_trial in line.sets.of(&family.slots_put_on_trial(self.kind)) {
-            let domain = domain_on_trial(family, self.kind, &on_trial);
+            let domain = domain_on_trial(family, self.kind, &on_trial, outcomes);
             for deciding in line.deciding.lists(family) {
                 let mut bodies = BTreeMap::new();
                 for play in &line.plays {
@@ -513,7 +524,7 @@ pub fn cases(family: &Family, kind: KindOfFamily, extent: &Extent) -> usize {
             }
             let lists = line.deciding.lists(family).len();
             for on_trial in line.sets.of(&slots) {
-                let domain = domain_on_trial(family, kind, &on_trial);
+                let domain = domain_on_trial(family, kind, &on_trial, extent.outcomes);
                 let plays = line.plays.iter();
                 let problems: usize = plays.map(|play| play.problems.of(&domain).len()).sum();
                 cases += lists * problems;
@@ -531,7 +542,7 @@ mod tests {
     use crate::trial_truth::reached::Count;
     use crate::trial_truth::reading::{Reading, Views};
     use crate::trial_truth::route::Route;
-    use crate::trial_truth::template::{Family, Fillings, KindOfFamily};
+    use crate::trial_truth::template::{Family, Fillings, KindOfFamily, Outcomes};
 
     /// Over the first six fillings of `family`: each single slot on trial,
     /// each candidate alone, read in order, cold, by `first`, deciding by
@@ -551,6 +562,7 @@ mod tests {
         );
         Extent {
             fillings: Fillings::TheFirst(6),
+            outcomes: Outcomes::TheGates,
             lines: vec![
                 Line {
                     opener: first,

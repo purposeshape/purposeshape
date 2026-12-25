@@ -4,13 +4,13 @@
 //! Klipper parser dispatches Klipper-specific directives (currently
 //! `SET_VELOCITY_LIMIT`) at the top of [`parse_klipper_line`] and falls
 //! through to [`crate::marlin::parse_line`] for every other line — so
-//! the core G0/G1/G2/G3/G92 + standalone `F` + ignored-M-code dispatch
-//! is shared (not duplicated).
+//! the core G0/G1/G2/G3/G92 + G90/G91 + standalone `F` + non-motion
+//! M-code (M82/M83/M104/M109) dispatch is shared (not duplicated).
 //!
 //! Klipper directive names are matched **uppercase-only**; mixed/lowercase
 //! variants fall through to marlin and produce `UnknownCommand`. This
 //! mirrors `marlin::parse_line`, whose command arms (`G0`…`G92`, the
-//! M-code allowlist) are matched case-sensitively too, so both dialects
+//! M-codes) are matched case-sensitively too, so both dialects
 //! share one case rule rather than folding case per arm.
 
 use crate::ast::{GcodeCommand, InputShaper, SetVelocityLimit};
@@ -63,7 +63,7 @@ fn parse_klipper_line(line_no: usize, line: &str) -> Result<GcodeCommand, ParseE
         }
         // Fallback: delegation to `marlin::parse_line` is the
         // authoritative dispatch for shared G/M codes (G0/G1/G2/G3/G92,
-        // standalone F, M82/M83/M104/M109). Do NOT duplicate those arms
+        // G90/G91, standalone F, M82/M83/M104/M109). Do NOT duplicate those arms
         // here — extending dispatch belongs in `marlin.rs` so both
         // dialects stay in lock-step. Unknown leading tokens flow
         // through the same path and produce the marlin

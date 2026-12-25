@@ -37,7 +37,7 @@
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::Engine;
 use reify_ir::ExportFormat;
-use reify_test_support::examples_corpus::discover_ri_files;
+use reify_test_support::examples_corpus::tracked_ri_files;
 use reify_test_support::{MockGeometryKernel, bootstrap_compile_source_with_stdlib};
 
 /// The `examples/` subtree whose contribution is asserted separately, so a reorg that
@@ -262,12 +262,14 @@ fn realize(rel: &str, compiled: &reify_compiler::CompiledModule) -> SweepOutcome
     }
 }
 
-/// The `examples/` tree, and the workspace root its members are reported relative to.
+/// The tracked `.ri` files of the `examples/` tree (git's index, so an untracked
+/// scratch file is never swept), and the workspace root its members are reported
+/// relative to.
 fn examples_corpus() -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
     let root = reify_test_support::workspace_root::workspace_root();
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
 
-    let files = discover_ri_files(&root.join("examples"));
+    let files = tracked_ri_files(&root.join("examples"));
     (root, files)
 }
 

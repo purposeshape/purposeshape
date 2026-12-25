@@ -12,19 +12,12 @@ use std::collections::BTreeSet;
 
 use mock_kernel_fixtures::{box_op, unit_tet};
 use reify_ir::{
-    ElementOrderTag, GeometryError, GeometryHandleId, GeometryKernel, KernelCapability, Mesh,
+    ElementOrderTag, GeometryError, GeometryHandleId, GeometryKernel, KernelCapability,
     QueryError, TessError, VoxelResolution, kernel_calls, unsupported_attributed_volume_meshing,
 };
 use reify_test_support::kernel_capabilities::served_capabilities;
 use reify_test_support::mocks::MockGeometryKernel;
-
-fn triangle() -> Mesh {
-    Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    }
-}
+use reify_test_support::{minimal_valid_mesh, validated};
 
 fn ids(raw: &[u64]) -> Vec<GeometryHandleId> {
     raw.iter().copied().map(GeometryHandleId).collect()
@@ -79,9 +72,9 @@ fn with_mesh_ingest_mints_from_the_first_id_and_logs_every_minted_id_in_call_ord
     let ingested = mock.ingested_handles_ref();
     let mut kernel: Box<dyn GeometryKernel> = Box::new(mock);
 
-    let first = kernel_calls::ingest_mesh(kernel.as_mut(), &triangle()).unwrap();
-    let second = kernel_calls::register_mesh_handle(kernel.as_mut(), &triangle()).unwrap();
-    let third = kernel_calls::ingest_mesh(kernel.as_mut(), &triangle()).unwrap();
+    let first = kernel_calls::ingest_mesh(kernel.as_mut(), &validated(minimal_valid_mesh(false))).unwrap();
+    let second = kernel_calls::register_mesh_handle(kernel.as_mut(), &validated(minimal_valid_mesh(false))).unwrap();
+    let third = kernel_calls::ingest_mesh(kernel.as_mut(), &validated(minimal_valid_mesh(false))).unwrap();
 
     assert_eq!(
         vec![first.id, second.id, third.id],
@@ -99,7 +92,7 @@ fn a_minted_ingest_id_is_live_under_strict_handles() {
             .strict_handles(),
     );
 
-    let minted = kernel_calls::ingest_mesh(kernel.as_mut(), &triangle())
+    let minted = kernel_calls::ingest_mesh(kernel.as_mut(), &validated(minimal_valid_mesh(false)))
         .unwrap()
         .id;
 
@@ -126,11 +119,11 @@ fn a_minted_ingest_id_is_live_under_strict_handles() {
 fn without_with_mesh_ingest_ingest_answers_the_facade_absent_error() {
     let mut kernel = MockGeometryKernel::new();
     assert_eq!(
-        operation_failed_message(kernel_calls::ingest_mesh(&mut kernel, &triangle())),
+        operation_failed_message(kernel_calls::ingest_mesh(&mut kernel, &validated(minimal_valid_mesh(false)))),
         "ingest_mesh not supported by this kernel"
     );
     assert_eq!(
-        operation_failed_message(kernel_calls::register_mesh_handle(&mut kernel, &triangle())),
+        operation_failed_message(kernel_calls::register_mesh_handle(&mut kernel, &validated(minimal_valid_mesh(false)))),
         "register_mesh_handle not supported by this kernel"
     );
 }
@@ -143,7 +136,7 @@ fn ingest_mesh_at_resolution_on_a_mesh_ingest_mock_mints_like_ingest_mesh() {
 
     let handle = kernel_calls::ingest_mesh_at_resolution(
         &mut kernel,
-        &triangle(),
+        &validated(minimal_valid_mesh(false)),
         VoxelResolution::MinFeature(0.001),
     )
     .unwrap();
@@ -203,7 +196,7 @@ fn mock_volume_meshing_reads_back_its_output_and_refuses_production() {
 
     let produced = operation_failed_message(kernel_calls::mesh_surface_to_volume(
         &kernel,
-        &triangle(),
+        &validated(minimal_valid_mesh(false)),
         ElementOrderTag::P1,
     ));
     assert!(
@@ -218,7 +211,7 @@ fn mock_volume_meshing_reads_back_its_output_and_refuses_production() {
     assert_eq!(
         operation_failed_message(kernel_calls::mesh_surface_to_volume_attributed(
             &kernel,
-            &triangle(),
+            &validated(minimal_valid_mesh(false)),
             ElementOrderTag::P1,
             &[(GeometryHandleId(1), [0.0, 0.0, 0.0])],
             1e-6,

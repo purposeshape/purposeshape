@@ -276,9 +276,9 @@ fn evaluate_profile_call_site_is_user_function_call() {
         .expect("EvaluateProfileE2E.q should have a default_expr (let binding)");
 
     match &init_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "evaluate_profile",
+                function_name.name(), "evaluate_profile",
                 "EvaluateProfileE2E.q should call 'evaluate_profile' as a UserFunctionCall"
             );
         }

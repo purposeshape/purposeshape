@@ -278,8 +278,8 @@ fn fea_bracket_minimize_mass_example_compiles_and_pins_the_design_loop() {
     const ELEMENT_MAX_MEMBER: &str = "max_von_mises";
     let constraint = &bracket.constraints[0].expr;
     let is_fea_call = |node: &CompiledExpr| {
-        matches!(&node.kind, CompiledExprKind::UserFunctionCall { function_name, .. }
-            if function_name == FEA_CALL)
+        matches!(&node.kind, CompiledExprKind::UserFunctionCall { callee: function_name, .. }
+            if function_name.name() == FEA_CALL)
     };
 
     let mut applies_max_to_von_mises = false;

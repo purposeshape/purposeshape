@@ -503,18 +503,12 @@ fn compositional_smoke_attribute_filters_over_box_faces() {
     assert_eq!(faces.len(), 6);
 
     // Seed an attribute table modelling the v0.2 auto-attribute scheme:
-    // every face is `created_by` the box feature; faces[0] additionally
-    // carries a user label "top".
+    // every face is `created_by` the box feature.
     let box_feature = FeatureId::realization("box-2658-smoke", 0);
     let other_feature = FeatureId::realization("not-a-real-feature", 0);
 
     let mut table = TopologyAttributeTable::default();
     for (i, fid) in faces.iter().enumerate() {
-        let user_label = if i == 0 {
-            Some("top".to_string())
-        } else {
-            None
-        };
         table.record(
             KernelHandle {
                 kernel: KernelId::Occt,
@@ -524,7 +518,6 @@ fn compositional_smoke_attribute_filters_over_box_faces() {
                 feature_id: box_feature.clone(),
                 role: Role::Cap(CapKind::Top),
                 local_index: i as u32,
-                user_label,
                 mod_history: Vec::new(),
             },
         );

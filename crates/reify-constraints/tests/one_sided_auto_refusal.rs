@@ -90,7 +90,7 @@ fn result_mentions(result: &SolveResult, needle: &str) -> bool {
         SolveResult::Infeasible { diagnostics } => {
             diagnostics.iter().any(|d| d.message.contains(needle))
         }
-        SolveResult::NoProgress { reason } => reason.contains(needle),
+        SolveResult::NoProgress { reason } => reason.to_string().contains(needle),
         SolveResult::Solved { .. } => false,
     }
 }

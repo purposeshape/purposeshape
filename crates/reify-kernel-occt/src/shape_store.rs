@@ -493,7 +493,7 @@ mod tests {
     /// `TopAbs_SHAPE` is refused as a contract violation, never a kind.
     #[test]
     fn every_topabs_value_decodes_to_its_brep_kind_and_the_abstract_one_is_refused() {
-        // OCCT 7.8 TopAbs_ShapeEnum.hxx order.
+        // OCCT TopAbs_ShapeEnum.hxx order (7.8, and 7.9.3 re-checked by #8269).
         let concrete = [
             (0, "TopAbs_COMPOUND", BRepKind::Compound),
             (1, "TopAbs_COMPSOLID", BRepKind::Compound),

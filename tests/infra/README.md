@@ -853,6 +853,16 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `run-all-ledger-paths-lib.sh` | Shared library: where the flaky ledger (`run_all_flaky_ledger_path`) and the content-skip state (`run_all_skip_state_path`) live; with `REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1`, in the verify host's own main checkout, and `run_all_ledgers_main_checkout_unresolved` reports a knob that resolved none |
 | `test_run_all_ledger_paths.sh` | Tests the ledger-path lib against a main checkout and a linked worktree of it |
 | `test_run_all_ledger_paths.py` | Its stdlib-unittest body |
+| `run_all_output_lib.sh` | Shared library `run_all.sh` sources: everything it prints inside one member's block (the sanitizer chain, header, replay, RESULT verdict), the Summary's FAILED-DETAIL block, the out file's fail-detail and times sidecars, and the result tallies the verdicts record (`failures`, `failed_names`, `flaky_names`, `member_subset_skipped`) |
+| `run_all_lib_probe.py` | Shared helper of the run_all lib suites: `run_lib` sources one lib alone in a fresh `bash --noprofile --norc` under `set -euo pipefail`, with no run_all knob or shell-variable name in its environment (the "no lib reads a run_all.sh global" check) |
+| `test_run_all_output_lib.sh` | Tests `run_all_output_lib.sh` alone: the sanitizer's application sites, fail detail and its bound, the sidecar writers and readers, the recorder's verdicts, tallies and member_finish records, and the block framing |
+| `test_run_all_output_lib.py` | Its stdlib-unittest body |
+| `run_all_flaky_ledger_lib.sh` | Shared library `run_all.sh` sources: the durable FLAKY ledger's append (`_ra_flaky_ledger_append`), the chronic-offender check (`_ra_flaky_chronic_check`) and its N/M window (`_ra_flaky_chronic_window`), every input passed as an argument |
+| `test_run_all_flaky_ledger_lib.sh` | Tests `run_all_flaky_ledger_lib.sh` alone: the ledger line's fields on a task branch and outside a repo, the disable knob, fail-open writes, the chronic threshold and window, and the N/M resolution |
+| `test_run_all_flaky_ledger_lib.py` | Its stdlib-unittest body |
+| `run_all_content_skip_lib.sh` | Shared library `run_all.sh` sources: the content-addressed per-member SKIP engine (`_ra_skip_engine <infra-dir> <role> [member...]` -> decision lines + `_RA_SKIP_KEPT`) and its post-run state write (`_ra_skip_state_write [failed-name...]`); production-inert unless its two keys and a state path hold |
+| `test_run_all_content_skip_lib.sh` | Tests `run_all_content_skip_lib.sh` alone over a fixture repo: the inert gate, the unresolved ledgers-knob warning, the storm-escape and self-heal, a content-clean skip, and a failed member's state write |
+| `test_run_all_content_skip_lib.py` | Its stdlib-unittest body |
 | `adoption_ratchet.py` | Adoption-ratchet engine and report CLI |
 | `adoption-ratchet.manifest` | Adoption-ratchet rows (grammar in its header) |
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
@@ -882,7 +892,15 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_portable_sha256.sh` | Tests `portable_sha256()` from `scripts/lib_portable.sh` |
 | `test_portable_timeout.sh` | Tests `portable_timeout()` from `scripts/lib_portable.sh` |
 | `test_release_mode_in_test_command.sh` | Tests dark-factory-orchestrator.yaml runs cargo test --release for release-only tests |
-| `test_run_all.sh` | Tests this `run_all.sh` discovery runner |
+| `test_run_all.sh` | Tests `run_all.sh`'s discovery, exit-code aggregation, Summary/FAILED output and spawn hygiene across every branch |
+| `run_all_test_preamble_lib.sh` | Shared library: the preamble `test_run_all.sh` and its satellites source (paths, flaky-ledger isolation, tmpdir cleanup, `run_all_test_require_inputs`, `mk_test_mock`, `events_count`) |
+| `test_run_all_pool.sh` | Tests `run_all.sh`'s H2 concurrent pool: concurrency, partition, output contract and order, the PSI soft-gate, the H3 host-infra exclusion, retry-once's negative directions and the Phase-1 throttle, fork-EAGAIN degrade and heartbeat |
+| `test_run_all_host_infra.sh` | Tests `run_all.sh --scope host-infra`: the exact host-exclusive set, its failure contract, Lane-X single-flight, the exactly-once partition and scope validation |
+| `test_run_all_flaky.sh` | Tests `run_all.sh`'s serial retry-once of a failed pool or intra-run-serial member and the durable FLAKY ledger |
+| `test_run_all_markers.sh` | Tests `run_all.sh`'s clock-stop reason marker on a pool slot wait, its partial FAILED/INTERRUPTED markers on SIGTERM and the INTERRUPTED-worktree marker |
+| `test_run_all_subset.sh` | Tests `run_all.sh`'s member-subset knob, subset clock-marker sanitization, FAIL-detail re-emission and the count-only probe |
+| `test_run_all_test_preamble_lib.sh` | Tests `run_all_test_preamble_lib.sh`: paths beside the lib, the private ledger export and its removal, `run_all_test_require_inputs` |
+| `test_run_all_test_preamble_lib.py` | Its stdlib-unittest body |
 | `test_setup_worktree_debug_port.sh` | Tests `allocate_free_port()` and `scripts/setup-worktree-debug-port.sh` |
 | `test_sync_comments_grep.sh` | Tests `sync_ref_helpers.sh`'s fn-existence regex and the POSIX portability of both scripts' grep calls (Sections 1-2), and `tests/sync_comments_test.sh`'s `extract_fn`, its guards and its end-to-end run on fixture trees (Sections 3-4) |
 | `test_sync_ref_helpers.sh` | Tests `sync_ref_helpers.sh`: `assert_sync_ref_exists`'s verdicts on fixture SYNC comments, and that a failed source leaves the caller's shell alive |

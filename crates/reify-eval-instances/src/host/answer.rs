@@ -9,26 +9,33 @@ use reify_eval_source::{Argument, MemberTable, Sense};
 use reify_expr::kleene::KBool;
 
 use crate::affect::ProblemRelation;
+use crate::bodies::Bodies;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
-use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::decision::{Decision, Note};
+use crate::constraint_name::{ConstraintName, PlaceName, UnknownName};
+use crate::decision::{Decision, Note, SettledBy};
+use crate::display_list::{DisplayList, Drawn, Placement};
 use crate::elements::Elements;
+use crate::export_set::{ExportSet, Exported};
 use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::kernel_slot::CallAnswer;
 use crate::measured::Measured;
+use crate::objective_line::ObjectiveLine;
 use crate::port::PortGroup;
 use crate::problem::{
     ChildInstances, GuardAt, OutsideReads, PlacementAuto, Problem, ProblemChild, ProblemUnknown,
     UnknownAt,
 };
+use crate::rank_record::{PartRanks, RankRecord};
 use crate::solve_failure::SolveFailure;
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::{Planning, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
+use crate::tolerance_class::ToleranceClass;
 use crate::verdict::{Verdict, VerdictState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,11 +59,59 @@ pub enum HostAnswer {
     Solve(SolveAnswer),
     /// A report node's report.
     Report(ReportAnswer),
+    /// The names of an instance's members that are bodies, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.5).
+    Bodies(Vec<String>),
+    /// An instance's display list: its bodies, then its single subs, each
+    /// in declaration order (docs/prds/geometry-on-the-core.md 5.8).
+    DisplayList(Vec<DrawnAnswer>),
+    /// An instance's export set: its final body unless it is aux, then
+    /// each non-aux single sub's set placed by its `at`, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.8).
+    ExportSet(Vec<ExportedAnswer>),
     Failed(AnswerFailure),
     /// No answer follows from the inputs: a failure outside them, as text.
     Pending(String),
     /// A value of a type no answer classifies yet, by its type's name.
     Internal(&'static str),
+}
+
+/// One item of an instance's display list (geometry-on-the-core 5.8): a
+/// body of the instance, or a single sub with its placement, each with
+/// whether it is written `aux`. A drawer hides everything below a hidden
+/// sub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrawnAnswer {
+    Body {
+        name: String,
+        hidden: bool,
+    },
+    Sub {
+        name: String,
+        hidden: bool,
+        at: PlacementAnswer,
+    },
+}
+
+/// Where a sub of a display list is placed in its declarer's frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementAnswer {
+    /// Written with no `at`.
+    Unplaced,
+    /// The value of its placement cell.
+    At(reify_ir::Value),
+    /// Its placement is undefined, or whether it is there undetermined, of
+    /// this class.
+    Undefined(Class),
+}
+
+/// One entry of an instance's export set (geometry-on-the-core 5.8): a
+/// shape in the instance's frame, or a body whose shape is undefined, or
+/// whose presence is undetermined, of this class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportedAnswer {
+    Shape(reify_ir::GeometryDescription),
+    Undefined(Class),
 }
 
 /// Where the gap of an undetermined verdict starts, its cause followed
@@ -264,6 +319,7 @@ pub enum DecisionAnswer {
     Decided {
         value: reify_ir::Value,
         notes: Vec<Note>,
+        settled_by: SettledBy,
     },
     NotDecided(ReasonAnswer),
 }
@@ -286,6 +342,19 @@ pub enum ReasonAnswer {
         guard: Vec<PathStep>,
         class: Class,
     },
+    ObjectivesConflict {
+        rank: usize,
+        objectives: Vec<ObjectiveLine>,
+    },
+    /// The term at position `term` of `objective`, and where its cause
+    /// starts, each place typed below the solve's instance (below the
+    /// owner's writer for a place outside it).
+    ObjectiveUndetermined {
+        rank: usize,
+        objective: ObjectiveLine,
+        term: usize,
+        cause: Vec<Vec<PathStep>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,10 +374,19 @@ pub struct GroupAnswer {
     pub unknowns: Vec<Vec<PathStep>>,
 }
 
-/// Each unknown of a solve's group, by its typed steps, with its decision.
+/// Each unknown of a solve's group, by its typed steps, with its decision;
+/// and each part of the group with its ranks (leaf ζ #11842).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SolveAnswer {
     pub decisions: Vec<(Vec<PathStep>, DecisionAnswer)>,
+    pub parts: Vec<PartRanksAnswer>,
+}
+
+/// A part's ranks, as [`PartRanks`] gives them, its unknowns typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartRanksAnswer {
+    pub unknowns: Vec<Vec<PathStep>>,
+    pub ranks: Vec<RankRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,6 +437,30 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         HostAnswer::Present
     } else if let Some(cell) = any.downcast_ref::<CellResult>() {
         HostAnswer::Value(cell.value.clone())
+    } else if let Some(call) = any.downcast_ref::<CallAnswer>() {
+        HostAnswer::Value(call.value().clone())
+    } else if let Some(class) = any.downcast_ref::<ToleranceClass>() {
+        HostAnswer::Value(class.value())
+    } else if let Some(bodies) = any.downcast_ref::<Bodies>() {
+        HostAnswer::Bodies(
+            bodies
+                .names()
+                .iter()
+                .map(|name| name.as_str().to_string())
+                .collect(),
+        )
+    } else if let Some(list) = any.downcast_ref::<DisplayList>() {
+        HostAnswer::DisplayList(list.items().iter().map(drawn_answer).collect())
+    } else if let Some(set) = any.downcast_ref::<ExportSet>() {
+        HostAnswer::ExportSet(
+            set.entries()
+                .iter()
+                .map(|entry| match entry {
+                    Exported::Shape(shape) => ExportedAnswer::Shape(shape.clone()),
+                    Exported::Undefined(class) => ExportedAnswer::Undefined(*class),
+                })
+                .collect(),
+        )
     } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
         HostAnswer::Verdict(verdict_answer(verdict))
     } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {
@@ -384,6 +486,7 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
                 .iter()
                 .map(|(unknown, decision)| (unknown.typed(), decision_answer(decision)))
                 .collect(),
+            parts: result.parts.iter().map(part_ranks_answer).collect(),
         })
     } else if let Some(report) = any.downcast_ref::<SolveReport>() {
         HostAnswer::Report(ReportAnswer {
@@ -395,6 +498,25 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
+    }
+}
+
+/// The answer one item of a display list gives.
+fn drawn_answer(drawn: &Drawn) -> DrawnAnswer {
+    match drawn {
+        Drawn::Body { name, hidden } => DrawnAnswer::Body {
+            name: name.as_str().to_string(),
+            hidden: *hidden,
+        },
+        Drawn::Sub { name, hidden, at } => DrawnAnswer::Sub {
+            name: name.as_str().to_string(),
+            hidden: *hidden,
+            at: match at {
+                Placement::Unplaced => PlacementAnswer::Unplaced,
+                Placement::At(at) => PlacementAnswer::At(at.clone()),
+                Placement::Undefined(class) => PlacementAnswer::Undefined(*class),
+            },
+        },
     }
 }
 
@@ -418,11 +540,20 @@ pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
     }
 }
 
+/// The answer a part's ranks give.
+fn part_ranks_answer(part: &PartRanks) -> PartRanksAnswer {
+    PartRanksAnswer {
+        unknowns: part.unknowns.iter().map(UnknownName::typed).collect(),
+        ranks: part.ranks.clone(),
+    }
+}
+
 fn decision_answer(decision: &Decision) -> DecisionAnswer {
     match decision {
         Decision::Decided(decided) => DecisionAnswer::Decided {
             value: decided.value().clone(),
             notes: decided.notes().to_vec(),
+            settled_by: decided.settled_by().clone(),
         },
         Decision::NotDecided(reason) => DecisionAnswer::NotDecided(reason_answer(reason)),
     }
@@ -447,6 +578,21 @@ fn reason_answer(reason: &Reason) -> ReasonAnswer {
         Reason::PresenceUndetermined { guard, class } => ReasonAnswer::PresenceUndetermined {
             guard: guard.typed(),
             class: *class,
+        },
+        Reason::ObjectivesConflict { rank, objectives } => ReasonAnswer::ObjectivesConflict {
+            rank: *rank,
+            objectives: objectives.clone(),
+        },
+        Reason::ObjectiveUndetermined {
+            rank,
+            objective,
+            term,
+            cause,
+        } => ReasonAnswer::ObjectiveUndetermined {
+            rank: *rank,
+            objective: objective.clone(),
+            term: *term,
+            cause: cause.iter().map(PlaceName::typed).collect(),
         },
     }
 }
@@ -572,16 +718,21 @@ fn typed_guard(guard: &GuardAt) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use reify_core::{PathName, PathStep};
     use reify_eval_core::Erased;
+    use reify_eval_source::Sense;
     use reify_ir::Value;
 
     use super::{
         DecisionAnswer, GroupAnswer, HostAnswer, InnerReasonAnswer, LoopReportAnswer,
-        PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
+        PartRanksAnswer, PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
     };
-    use crate::constraint_name::{ConstraintName, UnknownName};
-    use crate::decision::{Decided, Decision, Note};
+    use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
+    use crate::decision::{Decided, Decision, Note, SettledBy, Stretch};
+    use crate::objective_line::{ObjectiveLine, Writer};
+    use crate::rank_record::{PartRanks, RankDid, RankRecord};
     use crate::solve_reason::{InnerReason, Reason, StoppedBy};
     use crate::solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
     use crate::step_map;
@@ -599,14 +750,44 @@ mod tests {
         names.iter().map(|n| PathStep::Member(name(n))).collect()
     }
 
+    /// The line `line` of sense `sense`, written by the instance at the
+    /// members `writer` below the owner.
+    fn line(writer: &[&str], line: &str, sense: Sense) -> ObjectiveLine {
+        ObjectiveLine {
+            writer: Writer::Below(typed(writer)),
+            line: Arc::from(line),
+            sense,
+            in_braces_of: None,
+        }
+    }
+
     #[test]
     fn a_decision_is_answered_with_its_word_its_value_and_what_it_carries() {
-        let decided = Decision::Decided(Decided::new(Value::Int(3), vec![Note::StrictBound]));
+        let decided = Decision::Decided(Decided::new(
+            Value::Int(3),
+            vec![Note::StrictBound],
+            SettledBy::Objective { rank: 1 },
+        ));
         assert_eq!(
             of_value(&decided as &Erased),
             HostAnswer::Decision(DecisionAnswer::Decided {
                 value: Value::Int(3),
                 notes: vec![Note::StrictBound],
+                settled_by: SettledBy::Objective { rank: 1 },
+            })
+        );
+        let by_default = SettledBy::Default {
+            stretch: Box::new(Stretch {
+                low: Value::length(0.003),
+                high: Value::length(0.012),
+            }),
+        };
+        assert_eq!(
+            of_value(&Decision::decided(Value::length(0.0075), by_default.clone()) as &Erased),
+            HostAnswer::Decision(DecisionAnswer::Decided {
+                value: Value::length(0.0075),
+                notes: Vec::new(),
+                settled_by: by_default,
             })
         );
         let not_decided = Decision::NotDecided(Reason::NoValueFits {
@@ -637,6 +818,51 @@ mod tests {
         );
     }
 
+    /// The two reasons a written objective gives (leaf ζ #11842) are
+    /// answered with the lines they name, and a cause's places typed.
+    #[test]
+    fn the_two_reasons_an_objective_gives_are_answered_with_typed_names() {
+        let len = line(&["a"], "minimize len", Sense::Minimize);
+        let h = line(&["p"], "maximize h", Sense::Maximize);
+        let conflict = Decision::NotDecided(Reason::ObjectivesConflict {
+            rank: 0,
+            objectives: vec![len.clone(), h.clone()],
+        });
+        assert_eq!(
+            of_value(&conflict as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(
+                ReasonAnswer::ObjectivesConflict {
+                    rank: 0,
+                    objectives: vec![len, h],
+                }
+            ))
+        );
+        let load = line(&[], "minimize t * load", Sense::Minimize);
+        let undetermined = Decision::NotDecided(Reason::ObjectiveUndetermined {
+            rank: 1,
+            objective: load.clone(),
+            term: 0,
+            cause: vec![PlaceName::new(
+                vec![
+                    step_map::member(&name("w")),
+                    step_map::member(&name("load")),
+                ],
+                Located::Below,
+            )],
+        });
+        assert_eq!(
+            of_value(&undetermined as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(
+                ReasonAnswer::ObjectiveUndetermined {
+                    rank: 1,
+                    objective: load,
+                    term: 0,
+                    cause: vec![typed(&["w", "load"])],
+                }
+            ))
+        );
+    }
+
     #[test]
     fn a_planning_result_is_answered_with_its_groups_unknowns() {
         let planning = Planning {
@@ -664,17 +890,36 @@ mod tests {
         );
     }
 
+    /// A solve's result is answered with each unknown's decision and each
+    /// part's ranks (leaf ζ #11842), the part's unknowns typed.
     #[test]
-    fn a_solve_s_result_is_answered_with_each_unknown_s_decision() {
+    fn a_solve_s_result_is_answered_with_each_unknown_s_decision_and_each_part_s_ranks() {
+        let ranks = vec![RankRecord {
+            terms: vec![line(&[], "minimize x", Sense::Minimize)],
+            did: RankDid::Narrowed,
+        }];
         let result = SolveResult {
             decisions: vec![
-                (unknown(&["x"]), Decision::decided(Value::Int(2))),
+                (
+                    unknown(&["x"]),
+                    Decision::decided(Value::Int(2), SettledBy::Objective { rank: 0 }),
+                ),
                 (
                     unknown(&["y"]),
                     Decision::NotDecided(Reason::NotUnique {
                         shown: Box::new([Value::Int(1), Value::Int(2)]),
                     }),
                 ),
+            ],
+            parts: vec![
+                PartRanks {
+                    unknowns: vec![unknown(&["x"])],
+                    ranks: ranks.clone(),
+                },
+                PartRanks {
+                    unknowns: vec![unknown(&["y"])],
+                    ranks: Vec::new(),
+                },
             ],
         };
         assert_eq!(
@@ -686,6 +931,7 @@ mod tests {
                         DecisionAnswer::Decided {
                             value: Value::Int(2),
                             notes: Vec::new(),
+                            settled_by: SettledBy::Objective { rank: 0 },
                         },
                     ),
                     (
@@ -694,6 +940,16 @@ mod tests {
                             shown: Box::new([Value::Int(1), Value::Int(2)]),
                         }),
                     ),
+                ],
+                parts: vec![
+                    PartRanksAnswer {
+                        unknowns: vec![typed(&["x"])],
+                        ranks,
+                    },
+                    PartRanksAnswer {
+                        unknowns: vec![typed(&["y"])],
+                        ranks: Vec::new(),
+                    },
                 ],
             })
         );

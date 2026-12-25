@@ -646,13 +646,13 @@ tasks:
     binding: delivered by this leaf in the walker's emit_arg_type_mismatch; names builtin dir, which β
       (prereq) delivers. Message text fixed by C7/B6.
     verdict: PASS
+    # Re-anchored 2026-12-24: the emitter moved to conformance/walker.rs.
     delivered_check:
       kind: grep
-      pattern: DIRECTION_MIGRATION_HINT
-      expect: present
+      pattern: 'DIRECTION_MIGRATION_HINT'
       paths:
-      - crates/reify-compiler/src/conformance/mod.rs
-      - crates/reify-compiler/src/type_acceptance.rs
+      - crates/reify-compiler/src/conformance
+      expect: present
   - name: known-limitation-7958-bullet-shrinks
     binding: 'docs/reify-language-spec.md §4.9 bullet is the only surviving ''unexamined'' list after
       #8739. Accepted gap: Bound to the exact leading list; rc 0 on main and on the #8739 branch.'

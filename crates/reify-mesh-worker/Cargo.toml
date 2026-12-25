@@ -1,0 +1,22 @@
+[package]
+name = "reify-mesh-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The gmsh meshing worker: a separate process that meshes one request at a time for the engine (docs/prds/fea-on-the-core.md 5.2)"
+build = "build.rs"
+
+[features]
+# Honours the fault a request carries and answers probes. The verify gate's
+# prebuild enables it for the tests; release packaging does not.
+fault-injection = []
+
+[dependencies]
+workspace-feature-union.workspace = true
+reify-meshing.workspace = true
+reify-kernel-gmsh.workspace = true
+reify-ir.workspace = true
+libc = "0.2"
+
+[build-dependencies]
+reify-build-utils.workspace = true

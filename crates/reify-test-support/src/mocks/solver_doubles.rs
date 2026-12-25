@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reify_core::{Diagnostic, Type, ValueCellId};
-use reify_ir::{AutoParam, ConstraintSolver, ResolutionProblem, SolveResult, Value, ValueMap};
+use reify_ir::{
+    AutoParam, ConstraintSolver, NoProgressReason, ResolutionProblem, SolveResult, Value, ValueMap,
+};
 
 /// Create an empty `ResolutionProblem` with all fields set to empty/default values.
 pub fn empty_problem() -> ResolutionProblem {
@@ -66,11 +68,9 @@ impl MockConstraintSolver {
     }
 
     /// Create a solver that returns NoProgress with the given reason.
-    pub fn new_no_progress(reason: impl Into<String>) -> Self {
+    pub fn new_no_progress(reason: NoProgressReason) -> Self {
         Self {
-            result: SolveResult::NoProgress {
-                reason: reason.into(),
-            },
+            result: SolveResult::NoProgress { reason },
             invocation_count: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -298,12 +298,13 @@ mod tests {
 
     #[test]
     fn mock_constraint_solver_no_progress() {
-        let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+        let expected = reify_ir::NoProgressReason::ExecutorError("iteration limit reached".into());
+        let solver = MockConstraintSolver::new_no_progress(expected.clone());
         let problem = empty_problem();
 
         match solver.solve(&problem) {
             SolveResult::NoProgress { reason } => {
-                assert_eq!(reason, "iteration limit reached");
+                assert_eq!(reason, expected);
             }
             other => panic!("expected NoProgress, got {:?}", other),
         }
@@ -314,8 +315,9 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<MockConstraintSolver>();
 
-        let _boxed: Box<dyn ConstraintSolver> =
-            Box::new(MockConstraintSolver::new_no_progress("test"));
+        let _boxed: Box<dyn ConstraintSolver> = Box::new(MockConstraintSolver::new_no_progress(
+            reify_ir::NoProgressReason::ExecutorError("test".into()),
+        ));
     }
 
     /// Verify that `MockConstraintSolver` counts invocations correctly via both

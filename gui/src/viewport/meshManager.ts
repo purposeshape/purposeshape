@@ -175,9 +175,9 @@ export interface MeshManagerContext {
    * this is the staleness signal used by resampleAll().
    *
    * When present, interpolates:
-   *   - displacement from (meshDisplacedPositions − meshOriginalVertices)
-   *   - vonMises and all other scalars from meshScalarChannels
-   *   - all vector channels from meshVectorChannels
+   *   - displacement from (displaced_positions − vertices)
+   *   - vonMises and all other scalars from scalar_channels
+   *   - all vector channels from vector_channels
    */
   sampleProbe: (
     entityPath: string,
@@ -283,6 +283,39 @@ function assignOrReplaceAttribute(
   }
 }
 
+/**
+ * Everything the manager holds for one entity whose mesh exists. A record is
+ * built complete before it is inserted, and disposeEntity frees every part of
+ * it, so a facet added here is torn down by construction.
+ */
+interface EntityRender {
+  mesh: Mesh;
+  /** Layer2 material (MeshData.appearance), kept regardless of colorize so a material rebuild can use it. */
+  appearance?: MeshAppearance;
+  /** Kept so setColorize can re-bake, and sampleProbe interpolate, without a geometry sync. */
+  scalarChannels?: Record<string, Float32Array>;
+  vectorChannels?: Record<string, Float32Array>;
+  /**
+   * COPIES of the incoming vertices and displaced positions: a warp writes the
+   * position buffer in place, so these stay the canonical pre-warp state for
+   * restore and for re-applying a different warp factor.
+   */
+  originalVertices: Float32Array;
+  displacedPositions?: Float32Array;
+  /**
+   * The MeshData arrays the geometry was last built from. Mesh updates replace
+   * typed arrays and never write into them (pinned by the "applyMeshUpdate
+   * typed-array ownership" block in __tests__/engineStore.test.ts), so identical
+   * arrays mean a sync would rebuild the very geometry the mesh already holds.
+   */
+  geometrySource: GeometrySource;
+  visibility: VisibilityState;
+  /** Translucent clone sharing the mesh's geometry, present while visibility is 'ghost'. */
+  ghost?: Mesh;
+  /** Translucent undeformed-shape overlay, present while deformation is on and the entity is shown. */
+  undeformed?: Mesh;
+}
+
 export function createMeshManager(scene: Scene, options?: MeshManagerOptions): MeshManagerContext {
   // Active colorize config — captured at creation time and updatable via setColorize.
   let colorize: MeshColorize | null = options?.colorize ?? null;
@@ -290,40 +323,18 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   // Active deformation config — null means undeformed view.
   let currentDeformation: { warpFactor: number } | null = null;
 
-  // Side-table: per-mesh MeshAppearance override (layer2 — from MeshData.appearance).
-  // Populated in createMeshFromData / updateMeshGeometry when data.appearance is present;
-  // deleted in removeMesh. Mirrors the meshScalarChannels lifecycle.
-  const meshAppearance = new Map<string, MeshAppearance>();
-
-  // Side-table: layer3 display_appearance style overrides, keyed by entity_path.
-  // Set by setDisplayAppearance(); consulted first in makeBaseMaterial() (layer3 > layer2).
-  // MeshData stays model-override-free (PRD §7.3 inv) — style rides this side-table only.
+  // Layer3 display_appearance style overrides, keyed by entity_path. Replaced
+  // wholesale by setDisplayAppearance(), so an entry can precede or outlive the
+  // entity's mesh; consulted first in makeBaseMaterial() (layer3 > layer2).
+  // MeshData stays model-override-free (PRD §7.3 inv) — style rides this map only.
   const displayAppearanceOverrides = new Map<string, DisplayStyleData>();
 
-  // Side-table: for each entity, the scalar_channels map at creation time.
-  // Kept so setColorize can re-bake without requiring a full geometry sync.
-  const meshScalarChannels = new Map<string, Record<string, Float32Array>>();
+  // One record per entity whose mesh exists.
+  const entities = new Map<string, EntityRender>();
 
-  // Side-table: per-vertex vector channels, mirroring meshScalarChannels.
-  // Populated in createMeshFromData / updateMeshGeometry; deleted in removeMesh.
-  const meshVectorChannels = new Map<string, Record<string, Float32Array>>();
-
-  // Side-tables for deformation: cached original vertex positions and displaced positions.
-  // Populated in createMeshFromData / updateMeshGeometry; deleted in removeMesh.
-  // These are COPIES so in-place writes to the position buffer never corrupt the originals.
-  const meshOriginalVertices = new Map<string, Float32Array>();
-  const meshDisplacedPositions = new Map<string, Float32Array>();
-
-  // Side-table: the MeshData arrays each entity's geometry was last built from.
-  // Mesh updates replace typed arrays and never write into them (pinned by the
-  // "applyMeshUpdate typed-array ownership" block in __tests__/engineStore.test.ts),
-  // so identical arrays mean a sync would rebuild the very geometry the mesh
-  // already holds.
-  const meshGeometrySources = new Map<string, GeometrySource>();
-
-  const meshMap = new Map<string, Mesh>();
-  const visibilityMap = new Map<string, VisibilityState>();
-  const ghostMeshMap = new Map<string, Mesh>();
+  // setVisibility pre-sets for entities with no record yet. A record consumes its
+  // entry when it is created; sync() drops the rest when it finishes.
+  const pendingVisibility = new Map<string, VisibilityState>();
 
   // Single shared ghost material — one material instance per manager, not per ghost clone.
   const ghostMaterial: MeshBasicMaterial = createGhostMaterial();
@@ -345,9 +356,6 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   const undeformedGroup = new Group();
   undeformedGroup.name = 'undeformedGroup';
   scene.add(undeformedGroup);
-
-  // Map of active undeformed overlay meshes (one per entity with displaced_positions).
-  const undeformedMeshMap = new Map<string, Mesh>();
 
   // Edges-in-black overlay: one black feature-edge LineSegments per shown mesh,
   // rebuilt by syncEdgesOverlay wherever a mesh's shown state or positions change.
@@ -391,16 +399,15 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   /**
    * Build the base MeshStandardMaterial for an entity, consulting layers 3→2→1:
    *   layer3: displayAppearanceOverrides (display_appearance style override — color/opacity/wireframe)
-   *   layer2: MeshData.appearance (color/metalness/roughness from meshAppearance side-table)
+   *   layer2: `appearance`, the entity's MeshData.appearance (color/metalness/roughness)
    *   layer1: colorForEntity hash (fallback when no appearance)
    *
    * Layer4 (session colorize) is NOT handled here — it is the pre-existing
    * phong short-circuit in createMeshFromData/rebuildMaterials; setDisplayAppearance
    * skips colorized meshes to honour §7.3 "session wins outright".
    */
-  function makeBaseMaterial(entityPath: string): MeshStandardMaterial {
+  function makeBaseMaterial(entityPath: string, appearance: MeshAppearance | undefined): MeshStandardMaterial {
     const override = displayAppearanceOverrides.get(entityPath);
-    const appearance = meshAppearance.get(entityPath);
 
     if (override) {
       // Layer3 wins: color, opacity, wireframe from the display_appearance directive.
@@ -445,12 +452,16 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     });
   }
 
-  function createMeshFromData(entityPath: string, data: MeshData): Mesh | null {
+  /**
+   * Build the entity's complete record from `data`, consuming its visibility
+   * pre-set. Null when the BVH cannot be built, and nothing is kept then.
+   */
+  function createMeshFromData(entityPath: string, data: MeshData): EntityRender | null {
     const geometry = new BufferGeometry();
-    // The position buffer and the original-vertices side-table each need an
+    // The position buffer and the record's originalVertices each need an
     // independent Float32Array: applyWarpToMesh mutates posAttr.array in-place,
-    // so sharing a single copy would silently corrupt the side-table's canonical
-    // pre-warp state.  One slice here; one at meshOriginalVertices.set below.
+    // so sharing a single copy would silently corrupt the canonical pre-warp
+    // state.  One slice here; one for originalVertices below.
     const vertsForBuffer = data.vertices.slice();
     geometry.setAttribute('position', new BufferAttribute(vertsForBuffer, 3));
     geometry.setIndex(new BufferAttribute(data.indices, 1));
@@ -458,14 +469,6 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
       geometry.setAttribute('normal', new BufferAttribute(data.normals, 3));
     } else {
       geometry.computeVertexNormals();
-    }
-
-    // Always populate the meshAppearance side-table regardless of colorize state
-    // so rebuildMaterials can use it after colorize is cleared (layer2 > layer1).
-    if (data.appearance) {
-      meshAppearance.set(entityPath, data.appearance);
-    } else {
-      meshAppearance.delete(entityPath);
     }
 
     // If colorize is active and this mesh carries the channel, build a colour
@@ -481,7 +484,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
         side: DoubleSide,
       });
     } else {
-      material = makeBaseMaterial(entityPath);
+      material = makeBaseMaterial(entityPath, data.appearance);
     }
 
     try {
@@ -496,49 +499,44 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
       return null;
     }
 
-    // Store the scalar channels for later setColorize re-bake operations.
-    if (data.scalar_channels) {
-      meshScalarChannels.set(entityPath, data.scalar_channels);
-    }
-    // Store vector channels for sampleProbe interpolation.
-    if (data.vector_channels) {
-      meshVectorChannels.set(entityPath, data.vector_channels);
-    }
-
-    // Cache original vertices and displaced positions for deformation recompute.
-    // We store copies so in-place blending into the position buffer never corrupts
-    // the originals (needed for restore and re-apply at different warp factors).
-    meshOriginalVertices.set(entityPath, data.vertices.slice());
-    if (data.displaced_positions) {
-      meshDisplacedPositions.set(entityPath, data.displaced_positions.slice());
-    }
-    meshGeometrySources.set(entityPath, geometrySourceOf(data));
-
     const mesh = new Mesh(geometry, material);
     mesh.name = entityPath;
+
+    const record: EntityRender = {
+      mesh,
+      appearance: data.appearance,
+      scalarChannels: data.scalar_channels,
+      vectorChannels: data.vector_channels,
+      originalVertices: data.vertices.slice(),
+      displacedPositions: data.displaced_positions?.slice(),
+      geometrySource: geometrySourceOf(data),
+      visibility: pendingVisibility.get(entityPath) ?? 'show',
+    };
+    pendingVisibility.delete(entityPath);
 
     // If deformation is already active, apply the warp to this freshly-created mesh
     // so a mid-stream backend sync doesn't snap the view back to undeformed.
     // Also add the undeformed overlay so a mesh that joins after the user toggles
     // 'Show deformed' is visually symmetric with meshes present at toggle time.
-    if (currentDeformation !== null && data.displaced_positions) {
-      applyWarpToMesh(mesh, entityPath, currentDeformation.warpFactor);
+    if (currentDeformation !== null && record.displacedPositions) {
+      applyWarpToMesh(record, currentDeformation.warpFactor);
       // Warp runs for all meshes so the position buffer is correct if visibility
       // changes later. Overlay only for 'show' entities — hidden/ghost get none.
-      if (isShown(entityPath)) {
-        addUndeformedOverlay(entityPath, mesh);
+      if (isShown(record)) {
+        addUndeformedOverlay(entityPath, record);
       }
     }
 
-    return mesh;
+    return record;
   }
 
-  function updateMeshGeometry(mesh: Mesh, data: MeshData): void {
+  function updateMeshGeometry(entityPath: string, record: EntityRender, data: MeshData): void {
+    const { mesh } = record;
     const geometry = mesh.geometry as BufferGeometry;
 
     // Copy vertices on ingest — applyWarpToMesh mutates posAttr.array in-place;
     // aliasing data.vertices would clobber the caller's buffer.
-    // meshOriginalVertices gets its own independent slice further below (line ~313)
+    // record.originalVertices gets its own independent slice further below
     // so restore / re-apply at different warp factors works correctly.
     const vertsForBuffer = data.vertices.slice();
 
@@ -580,23 +578,11 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     geometry.boundingSphere = null;
     geometry.boundingBox = null;
 
-    // Update the side-table scalar channels so setColorize picks up fresh data.
-    // Use mesh.name as the entity path (set to entityPath in createMeshFromData).
-    meshScalarChannels.set(mesh.name, data.scalar_channels ?? {});
-    // Update vector channels (delete when absent so staleness detection is correct).
-    if (data.vector_channels) {
-      meshVectorChannels.set(mesh.name, data.vector_channels);
-    } else {
-      meshVectorChannels.delete(mesh.name);
-    }
-
-    // Refresh meshAppearance side-table so makeBaseMaterial reads up-to-date data.
-    // Mirror createMeshFromData: always set/delete regardless of colorize state.
-    if (data.appearance) {
-      meshAppearance.set(mesh.name, data.appearance);
-    } else {
-      meshAppearance.delete(mesh.name);
-    }
+    // Refresh the channels and appearance first: the material re-apply below
+    // and setColorize read them.
+    record.scalarChannels = data.scalar_channels ?? {};
+    record.vectorChannels = data.vector_channels;
+    record.appearance = data.appearance;
 
     // Re-apply the base material when NOT under active session colorize.
     // "Under session colorize" = colorize is set AND the mesh has a 'color'
@@ -606,19 +592,15 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     const colorAttrForUpdate = geometry.getAttribute('color') as BufferAttribute | null;
     if (colorize === null || !colorAttrForUpdate) {
       const oldMaterial = mesh.material as { dispose: () => void };
-      mesh.material = makeBaseMaterial(mesh.name);
+      mesh.material = makeBaseMaterial(entityPath, record.appearance);
       oldMaterial.dispose();
     }
 
-    // Refresh deformation side-tables from the incoming data.
+    // Refresh the deformation sources from the incoming data.
     // Always update original vertices (vertices may change on a topology edit).
-    meshOriginalVertices.set(mesh.name, data.vertices.slice());
-    if (data.displaced_positions) {
-      meshDisplacedPositions.set(mesh.name, data.displaced_positions.slice());
-    } else {
-      meshDisplacedPositions.delete(mesh.name);
-    }
-    meshGeometrySources.set(mesh.name, geometrySourceOf(data));
+    record.originalVertices = data.vertices.slice();
+    record.displacedPositions = data.displaced_positions?.slice();
+    record.geometrySource = geometrySourceOf(data);
 
     // If colorize is active and this mesh already has a colour attribute, re-bake
     // the colours with the new scalars.  Mirrors the setColorize mutation
@@ -651,32 +633,30 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
         } else {
           geometry.deleteAttribute('color');
           const staleMaterial = mesh.material as { dispose: () => void };
-          mesh.material = makeBaseMaterial(mesh.name);
+          mesh.material = makeBaseMaterial(entityPath, record.appearance);
           staleMaterial.dispose();
         }
       }
     }
 
     // If deformation is active, re-apply warp and rebuild the overlay as needed.
-    // The overlay's position BufferAttribute wraps the *previous* Float32Array from
-    // meshOriginalVertices; after a topology-changing sync those entries are refreshed
-    // above, but the overlay still points at the old array. Rebuilding it ensures the
-    // ghost shape always matches the current un-displaced geometry.
+    // The overlay's position BufferAttribute wraps the *previous* originalVertices
+    // array; after a topology-changing sync the record holds a fresh one, but the
+    // overlay still points at the old array. Rebuilding it ensures the ghost shape
+    // always matches the current un-displaced geometry.
     if (currentDeformation !== null) {
-      if (data.displaced_positions) {
-        applyWarpToMesh(mesh, mesh.name, currentDeformation.warpFactor);
-        // Rebuild overlay: remove the stale one (if any) and create a fresh one
-        // pointing at the just-updated meshOriginalVertices entry.
-        // Remove stale overlay unconditionally (idempotent), then re-add only
+      if (record.displacedPositions) {
+        applyWarpToMesh(record, currentDeformation.warpFactor);
+        // Remove the stale overlay unconditionally (idempotent), then re-add only
         // for 'show' entities — hidden/ghost must not get an overlay.
-        removeUndeformedOverlay(mesh.name);
-        if (isShown(mesh.name)) {
-          addUndeformedOverlay(mesh.name, mesh);
+        removeUndeformedOverlay(record);
+        if (isShown(record)) {
+          addUndeformedOverlay(entityPath, record);
         }
       } else {
         // displaced_positions disappeared (e.g. backend turned off FEA solve):
         // remove any lingering overlay so no ghost shape persists for this entity.
-        removeUndeformedOverlay(mesh.name);
+        removeUndeformedOverlay(record);
       }
     }
 
@@ -688,59 +668,58 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     try {
       (geometry as any).computeBoundsTree(BVH_OPTIONS);
     } catch (err) {
-      console.error(`Failed to rebuild BVH for mesh '${mesh.name}'`, err);
-      removeMesh(mesh.name);
+      console.error(`Failed to rebuild BVH for mesh '${entityPath}'`, err);
+      removeMesh(entityPath);
     }
   }
 
-  function addGhostClone(entityPath: string, originalMesh: Mesh): void {
+  function addGhostClone(entityPath: string, record: EntityRender): void {
     // Ghost clone shares the original's BufferGeometry (no vertex duplication).
     // Position/rotation/scale are assumed to be identity — createMeshFromData never
     // applies transforms, so ghost clones always overlap their opaque counterparts.
-    // If the transform model changes in the future, copy originalMesh.position/rotation/scale here.
-    const ghostClone = new Mesh(originalMesh.geometry, ghostMaterial);
+    // If the transform model changes in the future, copy the mesh's position/rotation/scale here.
+    const ghostClone = new Mesh(record.mesh.geometry, ghostMaterial);
     ghostClone.name = `ghost:${entityPath}`;
-    ghostMeshMap.set(entityPath, ghostClone);
+    record.ghost = ghostClone;
     ghostGroup.add(ghostClone);
   }
 
-  function removeGhostClone(entityPath: string): void {
-    const ghostClone = ghostMeshMap.get(entityPath);
-    if (!ghostClone) return;
-    ghostGroup.remove(ghostClone);
-    ghostMeshMap.delete(entityPath);
+  function removeGhostClone(record: EntityRender): void {
+    if (!record.ghost) return;
+    ghostGroup.remove(record.ghost);
+    record.ghost = undefined;
   }
 
   /**
-   * Returns true iff `entityPath` is in the 'show' visibility state (the default when
-   * absent from visibilityMap). Only 'show' entities receive an undeformed overlay;
-   * 'hidden' and 'ghost' do not. Centralises the gate predicate used in
-   * createMeshFromData, updateMeshGeometry, and setDeformation.
+   * Returns true iff the entity is in the 'show' visibility state. Only 'show'
+   * entities receive an undeformed overlay; 'hidden' and 'ghost' do not.
+   * Centralises the gate predicate used in createMeshFromData,
+   * updateMeshGeometry, and setDeformation.
    */
-  function isShown(entityPath: string): boolean {
-    return (visibilityMap.get(entityPath) ?? 'show') === 'show';
+  function isShown(record: EntityRender): boolean {
+    return record.visibility === 'show';
   }
 
   /** Rebuild the entity's edges overlay from its current geometry, or drop it when not shown. */
-  function syncEdgesOverlay(entityPath: string, mesh: Mesh): void {
-    if (isShown(entityPath)) edgesOverlay.rebuild(entityPath, mesh);
+  function syncEdgesOverlay(entityPath: string, record: EntityRender): void {
+    if (isShown(record)) edgesOverlay.rebuild(entityPath, record.mesh);
     else edgesOverlay.remove(entityPath);
   }
 
   /**
-   * Write the linear-blend deformation into the position attribute of `mesh` for a
-   * given `warpFactor`.  Reads from the cached original vertices and displaced_positions
-   * side-tables; modifies `position.array` in-place and sets `needsUpdate = true`.
+   * Write the linear-blend deformation into the entity's position attribute for a
+   * given `warpFactor`.  Reads the record's original vertices and displaced
+   * positions; modifies `position.array` in-place and sets `needsUpdate = true`.
    *
    * Formula: pos[i] = orig[i] + W * (disp[i] - orig[i])
    * W=1 → exact displaced; W=0 → original; W>1 → amplified.
    */
-  function applyWarpToMesh(mesh: Mesh, entityPath: string, warpFactor: number): void {
-    const orig = meshOriginalVertices.get(entityPath);
-    const disp = meshDisplacedPositions.get(entityPath);
-    if (!orig || !disp) return;
+  function applyWarpToMesh(record: EntityRender, warpFactor: number): void {
+    const orig = record.originalVertices;
+    const disp = record.displacedPositions;
+    if (!disp) return;
 
-    const geometry = mesh.geometry as BufferGeometry;
+    const geometry = record.mesh.geometry as BufferGeometry;
     const posAttr = geometry.getAttribute('position') as BufferAttribute | null;
     if (!posAttr) return;
 
@@ -752,13 +731,12 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   }
 
   /**
-   * Restore the position attribute of `mesh` to the cached original vertices.
+   * Restore the entity's position attribute to its original vertices.
    */
-  function restoreOriginalToMesh(mesh: Mesh, entityPath: string): void {
-    const orig = meshOriginalVertices.get(entityPath);
-    if (!orig) return;
+  function restoreOriginalToMesh(record: EntityRender): void {
+    const orig = record.originalVertices;
 
-    const geometry = mesh.geometry as BufferGeometry;
+    const geometry = record.mesh.geometry as BufferGeometry;
     const posAttr = geometry.getAttribute('position') as BufferAttribute | null;
     if (!posAttr) return;
 
@@ -770,12 +748,9 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   }
 
   /** Add a translucent undeformed overlay clone for the given entity. */
-  function addUndeformedOverlay(entityPath: string, sourceMesh: Mesh): void {
-    const orig = meshOriginalVertices.get(entityPath);
-    if (!orig) return;
-
+  function addUndeformedOverlay(entityPath: string, record: EntityRender): void {
     // Fresh BufferGeometry that is fully self-owned:
-    // - position points at the cached original vertices (warp writes go into the
+    // - position points at the original vertices (warp writes go into the
     //   deformed mesh's position array and therefore never touch the overlay).
     // - index and normal are CLONED from the deformed mesh's geometry so that
     //   overlay.geometry.dispose() only frees the overlay's own GPU buffers and
@@ -784,8 +759,8 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     //   geometry and free its WebGLBuffer — including the index/normal buffers still
     //   referenced by the deformed mesh, causing silent per-frame VBO re-uploads.
     const overlayGeom = new BufferGeometry();
-    overlayGeom.setAttribute('position', new BufferAttribute(orig, 3));
-    const sourceGeom = sourceMesh.geometry as BufferGeometry;
+    overlayGeom.setAttribute('position', new BufferAttribute(record.originalVertices, 3));
+    const sourceGeom = record.mesh.geometry as BufferGeometry;
     if (sourceGeom.index) {
       overlayGeom.setIndex(sourceGeom.index.clone());
     }
@@ -798,20 +773,20 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     overlay.name = `undeformed:${entityPath}`;
     overlay.renderOrder = UNDERLAY_RENDER_ORDER; // draw behind the deformed mesh (renderOrder=0 default)
 
-    undeformedMeshMap.set(entityPath, overlay);
+    record.undeformed = overlay;
     undeformedGroup.add(overlay);
   }
 
-  /** Remove and dispose the undeformed overlay for the given entity (if any). */
-  function removeUndeformedOverlay(entityPath: string): void {
-    const overlay = undeformedMeshMap.get(entityPath);
+  /** Remove and dispose the entity's undeformed overlay (if any). */
+  function removeUndeformedOverlay(record: EntityRender): void {
+    const overlay = record.undeformed;
     if (!overlay) return;
     undeformedGroup.remove(overlay);
     // Dispose the overlay's own BufferGeometry and its cloned index/normal attributes.
     // Because the overlay owns clones (not aliases) of the deformed mesh's attrs,
     // this frees only the overlay's GPU buffers and leaves the deformed mesh intact.
     overlay.geometry.dispose();
-    undeformedMeshMap.delete(entityPath);
+    record.undeformed = undefined;
   }
 
   /**
@@ -822,11 +797,11 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     if (opts === null) {
       // Disable: restore all position buffers and tear down overlays.
       if (currentDeformation === null) return; // already inactive — no-op
-      for (const [entityPath, mesh] of meshMap) {
-        restoreOriginalToMesh(mesh, entityPath);
-        removeUndeformedOverlay(entityPath);
+      for (const [entityPath, record] of entities) {
+        restoreOriginalToMesh(record);
+        removeUndeformedOverlay(record);
         // Only a displaced mesh was warped, so only its positions just moved back.
-        if (meshDisplacedPositions.has(entityPath)) syncEdgesOverlay(entityPath, mesh);
+        if (record.displacedPositions) syncEdgesOverlay(entityPath, record);
       }
       currentDeformation = null;
       return;
@@ -841,125 +816,125 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
 
     // Enable (or re-apply with changed warpFactor): clear any existing overlays first
     // so a transition from one warpFactor to another doesn't leave stale overlays.
-    for (const entityPath of [...undeformedMeshMap.keys()]) {
-      removeUndeformedOverlay(entityPath);
+    for (const record of entities.values()) {
+      removeUndeformedOverlay(record);
     }
 
     currentDeformation = opts;
     const { warpFactor } = opts;
 
-    for (const [entityPath, mesh] of meshMap) {
-      const disp = meshDisplacedPositions.get(entityPath);
-      if (!disp) continue; // no displaced_positions — skip (geometry untouched)
+    for (const [entityPath, record] of entities) {
+      if (!record.displacedPositions) continue; // no displaced_positions — skip (geometry untouched)
 
-      applyWarpToMesh(mesh, entityPath, warpFactor);
-      syncEdgesOverlay(entityPath, mesh);
+      applyWarpToMesh(record, warpFactor);
+      syncEdgesOverlay(entityPath, record);
       // Only 'show' state gets an overlay; hidden/ghost intentionally skipped.
       // See design decision: ghost is already a translucent deformed rendering;
       // hidden means the user wants no visual for this entity at all.
-      if (isShown(entityPath)) {
-        addUndeformedOverlay(entityPath, mesh);
+      if (isShown(record)) {
+        addUndeformedOverlay(entityPath, record);
       }
     }
   }
 
   function getDeformedOverlays(): Map<string, Mesh> {
-    return new Map(undeformedMeshMap);
+    const overlays = new Map<string, Mesh>();
+    for (const [entityPath, record] of entities) {
+      if (record.undeformed) overlays.set(entityPath, record.undeformed);
+    }
+    return overlays;
   }
 
-  function removeMesh(entityPath: string): void {
-    const mesh = meshMap.get(entityPath);
-    if (!mesh) return;
-
-    const state = visibilityMap.get(entityPath) ?? 'show';
+  /** Free every part of an entity's record. */
+  function disposeEntity(entityPath: string, record: EntityRender): void {
+    const { mesh } = record;
 
     // Remove from scene only if mesh is currently shown there
-    if (state === 'show') {
+    if (record.visibility === 'show') {
       scene.remove(mesh);
     }
 
     // Remove the undeformed overlay first. Overlay disposal is no longer order-sensitive
     // (the overlay owns cloned index/normal attributes), but doing it first keeps teardown
     // deterministic and contrasts with the ghost-clone ordering requirement below.
-    removeUndeformedOverlay(entityPath);
+    removeUndeformedOverlay(record);
     edgesOverlay.remove(entityPath);
 
     // removeGhostClone MUST precede geometry disposal: the ghost clone shares
     // the original mesh's BufferGeometry reference. Disposing the geometry first
     // would leave the ghost clone referencing invalid GPU buffers.
-    removeGhostClone(entityPath);
+    removeGhostClone(record);
 
     (mesh.geometry as any).disposeBoundsTree();
     (mesh.geometry as BufferGeometry).dispose();
     (mesh.material as { dispose: () => void }).dispose();
-    meshMap.delete(entityPath);
-    meshAppearance.delete(entityPath);
-    meshScalarChannels.delete(entityPath);
-    meshVectorChannels.delete(entityPath);
-    meshOriginalVertices.delete(entityPath);
-    meshDisplacedPositions.delete(entityPath);
-    meshGeometrySources.delete(entityPath);
-    visibilityMap.delete(entityPath);
+  }
+
+  function removeMesh(entityPath: string): void {
+    const record = entities.get(entityPath);
+    if (!record) return;
+    disposeEntity(entityPath, record);
+    entities.delete(entityPath);
   }
 
   /**
    * Set the visibility state for an entity.
    *
    * This may be called before the mesh has arrived (e.g. before sync() is first called for this
-   * entity). In that case the state is stored in visibilityMap and will be applied when sync()
-   * creates the mesh. If the entity is later removed via sync({}), removeMesh() deletes its key
-   * from visibilityMap, so a subsequent setVisibility call will treat the state as if it were
-   * starting fresh from 'show'.
+   * entity). In that case the state is held in pendingVisibility and applied when sync() creates
+   * the mesh. A removed entity takes its visibility with it, so a later setVisibility call starts
+   * fresh from 'show'.
    */
   function setVisibility(entityPath: string, state: VisibilityState): void {
-    const prevState = visibilityMap.get(entityPath) ?? 'show';
-    visibilityMap.set(entityPath, state);
-
-    const mesh = meshMap.get(entityPath);
-    if (!mesh) {
-      // Mesh hasn't arrived yet; visibilityMap pre-set will be applied when sync() adds it.
+    const record = entities.get(entityPath);
+    if (!record) {
+      // Mesh hasn't arrived yet; the pre-set will be applied when sync() adds it.
+      pendingVisibility.set(entityPath, state);
       return;
     }
 
+    const prevState = record.visibility;
+    record.visibility = state;
     if (prevState === state) return; // no change
 
+    const { mesh } = record;
     sceneMeshCache = null; // invalidate cache — scene mesh set is changing
 
     if (prevState === 'show') {
       if (state === 'ghost') {
         scene.remove(mesh);
-        addGhostClone(entityPath, mesh);
+        addGhostClone(entityPath, record);
         // Ghost is a translucent deformed rendering — a separate overlay is redundant.
-        if (currentDeformation !== null) removeUndeformedOverlay(entityPath);
+        if (currentDeformation !== null) removeUndeformedOverlay(record);
       } else if (state === 'hidden') {
         scene.remove(mesh);
         // Hidden means no visual at all — tear down the overlay if deformation is on.
-        if (currentDeformation !== null) removeUndeformedOverlay(entityPath);
+        if (currentDeformation !== null) removeUndeformedOverlay(record);
       }
     } else if (prevState === 'ghost') {
       if (state === 'show') {
-        removeGhostClone(entityPath);
+        removeGhostClone(record);
         scene.add(mesh);
         // Restore overlay now that entity is visible again.
-        if (currentDeformation !== null && meshDisplacedPositions.has(entityPath)) {
-          addUndeformedOverlay(entityPath, mesh);
+        if (currentDeformation !== null && record.displacedPositions) {
+          addUndeformedOverlay(entityPath, record);
         }
       } else if (state === 'hidden') {
-        removeGhostClone(entityPath);
+        removeGhostClone(record);
       }
     } else if (prevState === 'hidden') {
       if (state === 'show') {
         scene.add(mesh);
         // Overlay was absent while hidden — add it now that the entity is visible.
-        if (currentDeformation !== null && meshDisplacedPositions.has(entityPath)) {
-          addUndeformedOverlay(entityPath, mesh);
+        if (currentDeformation !== null && record.displacedPositions) {
+          addUndeformedOverlay(entityPath, record);
         }
       } else if (state === 'ghost') {
-        addGhostClone(entityPath, mesh);
+        addGhostClone(entityPath, record);
       }
     }
 
-    syncEdgesOverlay(entityPath, mesh);
+    syncEdgesOverlay(entityPath, record);
   }
 
   /**
@@ -993,13 +968,13 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     colorize = opts;
     if (opts === null) return;
 
-    for (const [entityPath, mesh] of meshMap) {
-      const channels = meshScalarChannels.get(entityPath);
+    for (const record of entities.values()) {
+      const channels = record.scalarChannels;
       if (!channels) continue;
       const scalars = channels[opts.channel];
       if (!scalars || scalars.length === 0) continue;
 
-      const geometry = mesh.geometry as BufferGeometry;
+      const geometry = record.mesh.geometry as BufferGeometry;
       const colorAttr = geometry.getAttribute('color') as BufferAttribute | null;
       if (!colorAttr) continue; // mesh was created without colorize; skip
 
@@ -1011,7 +986,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     sceneMeshCache = null; // invalidate cache — mesh set is changing
 
     // Remove meshes no longer present
-    for (const key of [...meshMap.keys()]) {
+    for (const key of [...entities.keys()]) {
       if (!(key in meshes)) {
         removeMesh(key);
       }
@@ -1020,48 +995,44 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     // Add or update meshes
     for (const [entityPath, data] of Object.entries(meshes)) {
       if (!validateMeshData(data)) continue;
-      if (meshMap.has(entityPath)) {
-        const geometryUnchanged = isSameGeometrySource(meshGeometrySources.get(entityPath), data);
-        updateMeshGeometry(meshMap.get(entityPath)!, data);
+      const existing = entities.get(entityPath);
+      if (existing) {
+        const geometryUnchanged = isSameGeometrySource(existing.geometrySource, data);
+        updateMeshGeometry(entityPath, existing, data);
         // updateMeshGeometry removes the mesh when its BVH rebuild fails.
-        const updated = meshMap.get(entityPath);
+        const updated = entities.get(entityPath);
         if (updated && !geometryUnchanged) syncEdgesOverlay(entityPath, updated);
       } else {
-        const mesh = createMeshFromData(entityPath, data);
-        if (mesh) {
-          meshMap.set(entityPath, mesh);
-          const state = visibilityMap.get(entityPath) ?? 'show';
-          if (state === 'show') {
-            scene.add(mesh);
-          } else if (state === 'ghost') {
-            addGhostClone(entityPath, mesh);
+        const record = createMeshFromData(entityPath, data);
+        if (record) {
+          entities.set(entityPath, record);
+          if (record.visibility === 'show') {
+            scene.add(record.mesh);
+          } else if (record.visibility === 'ghost') {
+            addGhostClone(entityPath, record);
           }
           // 'hidden': don't add anywhere
-          syncEdgesOverlay(entityPath, mesh);
+          syncEdgesOverlay(entityPath, record);
         }
       }
     }
 
-    // Prune orphan visibilityMap entries: any key not present in meshMap is a
-    // stale pre-set (setVisibility was called for an entity that never arrived,
-    // or arrived in a previous sync cycle but was then removed). meshMap is now
-    // authoritative — orphan entries would otherwise leak and cause a future
-    // arrival of the same entity to silently inherit the stale visibility state.
+    // Drop every visibility pre-set still pending: its entity did not arrive in
+    // this sync (or its mesh could not be built). Pre-sets for arrivals were
+    // consumed when their records were created. A leftover entry would otherwise
+    // leak and make a future arrival of the same entity silently inherit a stale
+    // visibility state.
     //
     // COUPLED INVARIANT with Viewport.tsx: the `createEffect` that consumes
     // `props.entityVisibility` (see Viewport.tsx) re-applies setVisibility for
-    // every key on each reactive render cycle. So pruning here is safe —
+    // every key on each reactive render cycle. So dropping here is safe —
     // legitimate, still-visible entries are immediately re-set by the Viewport
     // effect on the next tick. Together these two pieces guarantee:
     //   (a) orphan pre-sets for never-arrived or already-removed entities cannot
     //       leak into future arrivals, and
     //   (b) current authoritative visibility is re-applied after each sync.
     // Changing either side requires revisiting the other.
-    for (const key of [...visibilityMap.keys()]) {
-      if (!meshMap.has(key)) {
-        visibilityMap.delete(key);
-      }
-    }
+    pendingVisibility.clear();
   }
 
   /**
@@ -1069,19 +1040,19 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
    * See `MeshManagerContext.rebuildMaterials` JSDoc for the full contract.
    */
   function rebuildMaterials(): void {
-    for (const [entityPath, mesh] of meshMap) {
+    for (const [entityPath, record] of entities) {
+      const { mesh } = record;
       const geometry = mesh.geometry as BufferGeometry;
       if (colorize === null) {
         // Null path: dispose old material, remove colour attr, install base material.
         const oldMaterial = mesh.material as { dispose: () => void };
         geometry.deleteAttribute('color');
-        mesh.material = makeBaseMaterial(entityPath);
+        mesh.material = makeBaseMaterial(entityPath, record.appearance);
         oldMaterial.dispose();
       } else {
         // Set path: bake colour attribute and install phong material when channel present,
         // otherwise fall back to the base material path (appearance > hash).
-        const channels = meshScalarChannels.get(entityPath);
-        const scalars = channels?.[colorize.channel];
+        const scalars = record.scalarChannels?.[colorize.channel];
         const oldMaterial = mesh.material as { dispose: () => void };
         if (scalars && scalars.length > 0) {
           const colors = colorize.bake(scalars);
@@ -1093,7 +1064,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
           });
         } else {
           geometry.deleteAttribute('color');
-          mesh.material = makeBaseMaterial(entityPath);
+          mesh.material = makeBaseMaterial(entityPath, record.appearance);
         }
         oldMaterial.dispose();
       }
@@ -1101,7 +1072,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   }
 
   function dispose(): void {
-    for (const key of [...meshMap.keys()]) {
+    for (const key of [...entities.keys()]) {
       removeMesh(key);
     }
     // ghostGroup was added to the scene on construction; remove it explicitly
@@ -1109,12 +1080,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     scene.remove(ghostGroup);
     ghostMaterial.dispose();
     // undeformedGroup and its shared material also need explicit scene removal.
-    // Individual overlay meshes were already torn down by removeMesh above;
-    // any remaining entries (edge case: overlays added without a matching meshMap entry)
-    // are cleaned up here as a safety net.
-    for (const entityPath of [...undeformedMeshMap.keys()]) {
-      removeUndeformedOverlay(entityPath);
-    }
+    // Every overlay lives on a record, so removeMesh above already disposed it.
     scene.remove(undeformedGroup);
     undeformedMaterial.dispose();
     edgesOverlay.disable();
@@ -1124,13 +1090,12 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   function getSceneMeshes(): Map<string, Mesh> {
     // Use cached result when available. The cache is invalidated by setVisibility and sync,
     // so this is always consistent with the current scene state. This avoids an O(n) allocation
-    // on every pointer-move raycast call (previously this was O(1) — a direct meshMap reference).
+    // on every pointer-move raycast call.
     if (sceneMeshCache !== null) return sceneMeshCache;
     const result = new Map<string, Mesh>();
-    for (const [key, mesh] of meshMap) {
-      const state = visibilityMap.get(key) ?? 'show';
-      if (state === 'show') {
-        result.set(key, mesh);
+    for (const [key, record] of entities) {
+      if (record.visibility === 'show') {
+        result.set(key, record.mesh);
       }
     }
     sceneMeshCache = result;
@@ -1138,11 +1103,15 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   }
 
   function getGhostMeshes(): Map<string, Mesh> {
-    // Return a shallow copy so callers cannot accidentally mutate internal state
-    // (e.g., by calling .delete() or .clear() on the returned map).
+    // A fresh Map so callers cannot mutate internal state (e.g. by calling
+    // .delete() or .clear() on the returned map).
     // getGhostMeshes is only called once per sync cycle (in adjustClipping), so
     // a cache like sceneMeshCache would add complexity with no measurable benefit.
-    return new Map(ghostMeshMap);
+    const ghosts = new Map<string, Mesh>();
+    for (const [entityPath, record] of entities) {
+      if (record.ghost) ghosts.set(entityPath, record.ghost);
+    }
+    return ghosts;
   }
 
   /**
@@ -1158,10 +1127,10 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     faceId: number,
     point: { x: number; y: number; z: number },
   ): BarycentricUV | null {
-    const mesh = meshMap.get(entityPath);
-    if (!mesh) return null;
+    const record = entities.get(entityPath);
+    if (!record) return null;
 
-    const geometry = mesh.geometry as BufferGeometry;
+    const geometry = record.mesh.geometry as BufferGeometry;
     const indexAttr = geometry.index;
     if (!indexAttr) return null;
 
@@ -1215,10 +1184,10 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     faceId: number,
     bary: BarycentricUV,
   ): ProbeSample | null {
-    const mesh = meshMap.get(entityPath);
-    if (!mesh) return null;
+    const record = entities.get(entityPath);
+    if (!record) return null;
 
-    const geometry = mesh.geometry as BufferGeometry;
+    const geometry = record.mesh.geometry as BufferGeometry;
     const indexAttr = geometry.index;
     if (!indexAttr) return null;
 
@@ -1236,9 +1205,9 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     // Displacement: barycentric-interp of (displaced - original) per vertex
     // -----------------------------------------------------------------------
     let displacement: [number, number, number] | null = null;
-    const orig = meshOriginalVertices.get(entityPath);
-    const disp = meshDisplacedPositions.get(entityPath);
-    if (orig && disp) {
+    const orig = record.originalVertices;
+    const disp = record.displacedPositions;
+    if (disp) {
       const dx = u * (disp[ia * 3]     - orig[ia * 3])     +
                  v * (disp[ib * 3]     - orig[ib * 3])     +
                  w * (disp[ic * 3]     - orig[ic * 3]);
@@ -1256,7 +1225,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     // -----------------------------------------------------------------------
     const scalars: Record<string, number> = {};
     let vonMises: number | null = null;
-    const scalarMap = meshScalarChannels.get(entityPath);
+    const scalarMap = record.scalarChannels;
     if (scalarMap) {
       for (const [name, arr] of Object.entries(scalarMap)) {
         const val = u * arr[ia] + v * arr[ib] + w * arr[ic];
@@ -1269,7 +1238,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     // Vector channels (component-wise interpolation)
     // -----------------------------------------------------------------------
     const vectors: Record<string, [number, number, number]> = {};
-    const vecMap = meshVectorChannels.get(entityPath);
+    const vecMap = record.vectorChannels;
     if (vecMap) {
       for (const [name, arr] of Object.entries(vecMap)) {
         const vx = u * arr[ia * 3]     + v * arr[ib * 3]     + w * arr[ic * 3];
@@ -1326,15 +1295,16 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
 
     // Re-apply base material only for meshes whose effective override changed
     for (const entityPath of changedPaths) {
-      const mesh = meshMap.get(entityPath);
-      if (!mesh) continue;
+      const record = entities.get(entityPath);
+      if (!record) continue;
+      const { mesh } = record;
       const geometry = mesh.geometry as BufferGeometry;
       const colorAttr = geometry.getAttribute('color') as BufferAttribute | null;
       // Skip meshes under active session colorize (have a 'color' vertex attribute)
       if (colorAttr) continue;
 
       const oldMaterial = mesh.material as { dispose: () => void };
-      mesh.material = makeBaseMaterial(entityPath);
+      mesh.material = makeBaseMaterial(entityPath, record.appearance);
       oldMaterial.dispose();
     }
   }

@@ -17,6 +17,9 @@ pub enum ParentRole {
     SingleProfile,
     /// Variadic parent handles — all profiles (loft ops).
     VariadicProfiles,
+    /// Variadic parent handles — every boolean operand, base first (batch
+    /// difference).
+    VariadicOperands,
     /// Topology selector — dispatched via `execute_split`, not `execute`.
     ///
     /// No `Operation` classifier; `OpDescriptor::operation` is `None`.
@@ -40,6 +43,8 @@ pub enum GeometryOpParents<H, S> {
     SingleProfile(H),
     /// Loft ops: every profile, in order.
     VariadicProfiles(S),
+    /// Batch difference: the base, then every tool, in order.
+    VariadicOperands(S),
     /// Topology selectors (Split): the shape being selected from.
     TopologySelector(H),
 }
@@ -53,6 +58,7 @@ impl<H, S> GeometryOpParents<H, S> {
             GeometryOpParents::SingleTarget(_) => ParentRole::SingleTarget,
             GeometryOpParents::SingleProfile(_) => ParentRole::SingleProfile,
             GeometryOpParents::VariadicProfiles(_) => ParentRole::VariadicProfiles,
+            GeometryOpParents::VariadicOperands(_) => ParentRole::VariadicOperands,
             GeometryOpParents::TopologySelector(_) => ParentRole::TopologySelector,
         }
     }
@@ -75,7 +81,8 @@ where
             GeometryOpParents::SingleTarget(h)
             | GeometryOpParents::SingleProfile(h)
             | GeometryOpParents::TopologySelector(h) => (Some(h), None, S::default()),
-            GeometryOpParents::VariadicProfiles(handles) => (None, None, handles),
+            GeometryOpParents::VariadicProfiles(handles)
+            | GeometryOpParents::VariadicOperands(handles) => (None, None, handles),
         };
         first.into_iter().chain(second).chain(rest)
     }

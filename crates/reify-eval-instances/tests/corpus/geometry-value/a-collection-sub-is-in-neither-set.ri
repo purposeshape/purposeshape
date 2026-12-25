@@ -1,0 +1,9 @@
+structure def Peg {
+    param w : Length = 10mm
+    pub let body = box(w, w, w)
+}
+structure def Rack {
+    sub pegs : List<Peg>
+    constraint pegs.count == 2
+    sub one : Peg
+}

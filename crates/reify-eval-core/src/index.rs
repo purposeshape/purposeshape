@@ -15,21 +15,24 @@ use imbl::{OrdMap, OrdSet};
 
 use crate::content::Content;
 use crate::declaration::Declaration;
-use crate::declared_children::{ChildDeclarations, RunDeclarers};
+use crate::declared_children::RunDeclarers;
 use crate::dependence::Dependence;
+use crate::entry::{Entry, Place, Reads, Supposed, back_reads, kept_path, linked_reads};
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::input::{Input, InputKey};
+use crate::kept_race::{self, Raced};
+use crate::kept_set::{self, Difference, Kept, Remembered};
 use crate::key::Key;
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
-use crate::previous::{Given, KeptState, Pointer};
-use crate::produced::Claim;
+use crate::previous::{Given, Pointer};
 use crate::read::Read as HostRead;
-use crate::rested_on::{Read, Site, Trials};
+use crate::rested_on::{Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
 use crate::step::Step;
+use crate::trim::Keepers;
 
 /// A view, numbered in the order the core opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,196 +61,6 @@ impl StateId {
 pub(crate) struct NodeKey {
     pub state: StateId,
     pub path: PathId,
-}
-
-/// A place an answer read (contract 4.4), as its index entry records it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Place {
-    /// Its own declaration: read from its parent's answer at its step, or,
-    /// for a root, from its snapshot input.
-    OwnDeclaration,
-    /// A node, the declaration of a declarer a passed binding was read
-    /// through (PRD 13.2 point 30), or a snapshot input.
-    Read(Read),
-}
-
-/// What an answer read, in the order it read it, each place with the
-/// content it read there.
-pub(crate) type Reads = Arc<[(Place, Content)]>;
-
-/// What an answer that read only its own declaration read: that
-/// declaration, of `content`.
-pub(crate) fn own_declaration(content: Content) -> Reads {
-    Arc::new([(Place::OwnDeclaration, content)])
-}
-
-/// Where an entry stands in the order a confirmation takes inherited
-/// entries in (contract 4.4): every entry lies after each entry it read, by
-/// its height, and the order it was filed in breaks ties.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Order {
-    pub height: u64,
-    pub seq: u64,
-}
-
-/// Whether the run that produced an answer opened a view, or the lookup
-/// that found it checked what a view-opener's trials rested on; and, where
-/// it did, what they rested on and what its views read outside them, none
-/// where its trials could not be recorded.
-#[derive(Clone)]
-pub(crate) enum Views {
-    NoneOpened,
-    Opened(Option<Trials>),
-}
-
-/// A path's final answer: its outcome, its content and, when a body
-/// produced it, the declaration of the node that body ran for and each
-/// child that run declared, with its declaration (contract 7.1); the level
-/// of the deepest substitution it depended on, which is never above its
-/// state's own; what it read, and what any views it opened read outside
-/// them; where it stands in its index; what keeps a new snapshot from
-/// inheriting it; and which of its ancestors' runs declared the way down
-/// to it, which says which of its reads are back reads.
-#[derive(Clone)]
-pub(crate) struct Entry {
-    pub outcome: Outcome<Erased>,
-    pub declaration: Option<Arc<Declaration>>,
-    pub content: Content,
-    pub children_declared: ChildDeclarations,
-    pub dependence: Dependence,
-    pub reads: Reads,
-    /// Its place in the order answers are filed in the core's indexes,
-    /// given when it is filed.
-    pub seq: u64,
-    /// One past the greatest height among the entries of its index at the
-    /// places it read, an input or a place with no entry counting none;
-    /// given when it is filed, and raised as what it read comes to lie
-    /// higher.
-    pub height: u64,
-    pub views: Views,
-    pub run_declarers: RunDeclarers,
-    /// The claim of the result it answers with (contract 5.6), as its run
-    /// made it, or as the store holds it where a lookup found it: what the
-    /// opener of a view it is under takes in from it. None for an answer
-    /// no body produced, which the core works out from what was read (a
-    /// supposed value, a cycle, a declaration's failure or absence), and
-    /// for one taken from the state its view was opened in, which the
-    /// views read outside them.
-    pub claim: Option<Claim>,
-    /// The state kept beside the result it answers with (contract 5.7):
-    /// what its run kept, or what the store holds beside the result. None
-    /// for an answer no body produced.
-    pub kept: Option<KeptState>,
-    /// Whether the run that produced the result it answers with asked for
-    /// last time, given something or not (contract 5.6, as ruled,
-    /// esc-10573-3): as that run noted it, or as the store holds it where
-    /// a lookup found it, and no for an answer no body produced or one
-    /// taken from the state its view was opened in, as with `claim`.
-    pub asked_last_time: bool,
-    /// The key of the stored result it answers with: where the store
-    /// keeps its run's result, as the store reports it, or where a lookup
-    /// found the result. None for an answer no body produced, for a run
-    /// filed nowhere (contract 6), for one whose result the store returned
-    /// unfiled, and for one the children setting turned into a failure.
-    /// While an entry of an open index has it, the failure or absent
-    /// outcome stored there is kept from a trim (contract 5.5).
-    pub stored_at: Option<Key>,
-}
-
-impl Entry {
-    /// An answer no body produced: it has no declaration, declared no
-    /// children and read nothing. Every other answer is built from it, so
-    /// that its place in its index, which only filing gives, is never set
-    /// by whoever makes the answer.
-    pub fn settled(outcome: Outcome<Erased>, content: Content, dependence: Dependence) -> Self {
-        Self {
-            outcome,
-            declaration: None,
-            content,
-            children_declared: ChildDeclarations::none(),
-            dependence,
-            reads: Arc::new([]),
-            seq: 0,
-            height: 0,
-            views: Views::NoneOpened,
-            run_declarers: RunDeclarers::default(),
-            claim: None,
-            kept: None,
-            asked_last_time: false,
-            stored_at: None,
-        }
-    }
-
-    pub fn order(&self) -> Order {
-        Order {
-            height: self.height,
-            seq: self.seq,
-        }
-    }
-
-    /// Whether a new snapshot may inherit it (contract 4.4, 7.1, PRD
-    /// 12.2): not if it read nothing, being a fact about paths found on the
-    /// waits, a ring's "cycle", which nothing confirms; nor if it opened a
-    /// view without a record of what its views read outside them, which a
-    /// confirmation reads after its own reads. A node whose run declared
-    /// children is inherited, and so is what lies at and under those
-    /// children.
-    pub fn is_inheritable(&self) -> bool {
-        let recorded = match &self.views {
-            Views::NoneOpened => true,
-            Views::Opened(trials) => trials.is_some(),
-        };
-        !self.reads.is_empty() && recorded
-    }
-
-    /// The step at which `node` lies one step below `at`, where the run or
-    /// lookup that produced this entry, the answer at `at`, declared a
-    /// child; none otherwise. A read of `node` by this entry is a read of
-    /// that child.
-    pub fn declared_child<'a>(
-        &self,
-        at: PathId,
-        node: PathId,
-        paths: &'a PathTable,
-    ) -> Option<&'a Step> {
-        let (parent, step) = paths.parent(node)?;
-        (parent == at && self.children_declared.contains(step)).then_some(step)
-    }
-
-    /// Whether the run that produced it opened a view, or the lookup that
-    /// found it checked what a view-opener's trials rested on.
-    pub fn opened_view(&self) -> bool {
-        matches!(self.views, Views::Opened(_))
-    }
-
-    /// What its views read outside them, if it opened any and that was
-    /// recorded; nothing otherwise.
-    pub fn outside(&self) -> &[(Site, Content)] {
-        match &self.views {
-            Views::Opened(Some(trials)) => &trials.outside,
-            Views::NoneOpened | Views::Opened(None) => &[],
-        }
-    }
-
-    /// The members of the record of what its trials rested on, each as the
-    /// place it names from this answer's path, in the order first read, if
-    /// it opened a view and that was recorded; nothing otherwise.
-    pub fn rested_on(&self) -> &[Read] {
-        match &self.views {
-            Views::Opened(Some(trials)) => &trials.members,
-            Views::NoneOpened | Views::Opened(None) => &[],
-        }
-    }
-
-    /// The answer of the node declared `declaration` at a path its view
-    /// supposes: the supposed outcome, which depended on the substitution
-    /// that supposes it, at that substitution's level.
-    pub fn supposed(supposed: &Supposed, level: Dependence, declaration: Arc<Declaration>) -> Self {
-        Self {
-            declaration: Some(declaration),
-            ..Self::settled(supposed.outcome.clone(), supposed.content, level)
-        }
-    }
 }
 
 /// What a node was declared as in its state, `D` being an outcome that may
@@ -282,13 +95,6 @@ impl<D> Declared<D> {
     }
 }
 
-/// An outcome a view supposes at a path, with its content.
-#[derive(Clone)]
-pub(crate) struct Supposed {
-    pub outcome: Outcome<Erased>,
-    pub content: Content,
-}
-
 /// What a view's index holds beyond a snapshot's: the path of the node
 /// whose run opened it, the state that run is in, and the outcome it
 /// supposes at each path, with the level of the substitution that
@@ -297,136 +103,6 @@ struct Opened {
     opener: PathId,
     parent: StateId,
     supposed: BTreeMap<PathId, (Supposed, Dependence)>,
-}
-
-/// What a snapshot's live requests keep (contract 4.4): the entries they
-/// demand and everything those entries read, back reads apart. It is kept
-/// count by count, as answers are filed and demands come and go, and never
-/// worked out by walking from the demand. A new snapshot shares all of it
-/// in structure.
-#[derive(Default, Clone)]
-struct Kept {
-    /// How many keep each path: the live demands on it, and the kept
-    /// entries whose reads, back reads apart, name it, or its declaration.
-    keepers: OrdMap<PathId, usize>,
-    /// The kept entries: each kept path's entry exactly as the index's
-    /// own entries hold it. Only `Index::put`, `amend`, `keep` and
-    /// `unkeep` write either copy, and each writes both alike.
-    entries: OrdMap<PathId, Entry>,
-    /// Which kept entries read each site, back reads apart.
-    readers: OrdMap<Site, OrdSet<PathId>>,
-    /// Which kept entries back-read each site: they keep nothing, and are
-    /// made dirty through it, never decided on through it.
-    back_readers: OrdMap<Site, OrdSet<PathId>>,
-    /// The paths some kept entry back-reads that have no kept entry: whose
-    /// back readers a new snapshot cannot confirm through them.
-    unkept_targets: OrdSet<PathId>,
-    /// The kept entries a new snapshot does not inherit.
-    left_out: OrdSet<PathId>,
-}
-
-/// The site each read of `entry`, the answer at `path`, names, then each
-/// site its views read outside them: its own declaration is a read of its
-/// parent's answer, or of a root's snapshot input.
-pub(crate) fn read_keys<'a>(
-    path: PathId,
-    entry: &'a Entry,
-    paths: &'a PathTable,
-) -> impl Iterator<Item = Site> + 'a {
-    let own = own_read_keys(path, entry, paths).map(Site::Read);
-    own.chain(outside_read_keys(entry))
-}
-
-/// Each site `entry`'s views read outside them.
-fn outside_read_keys(entry: &Entry) -> impl Iterator<Item = Site> + '_ {
-    entry.outside().iter().map(|(site, _)| site.clone())
-}
-
-/// The place each read of `entry`, the answer at `path`, names, as
-/// `read_keys` gives it, but for what its views read outside them.
-fn own_read_keys<'a>(
-    path: PathId,
-    entry: &'a Entry,
-    paths: &'a PathTable,
-) -> impl Iterator<Item = Read> + 'a {
-    entry.reads.iter().map(move |(place, _)| match place {
-        Place::OwnDeclaration => match paths.parent(path) {
-            Some((parent, _)) => Read::Node(parent),
-            None => {
-                let root = paths
-                    .as_root(path)
-                    .expect("a path with no parent is a root");
-                Read::Input(InputKey::Root(root.clone()))
-            }
-        },
-        Place::Read(read) => read.clone(),
-    })
-}
-
-/// Each read of `entry`, the answer at `path`, as `read_keys` names it,
-/// with whether it is a back read: its own declaration where its parent's
-/// run declared its step, or the declaration of an ancestor whose run
-/// declared the next step down toward it. A run reads the child it
-/// declares, so a back read is the one way a read can lead back to a
-/// reader of the entry; it keeps nothing and links the entry as no reader.
-/// What its views read outside them is a back read where it is such an
-/// ancestor or its declaration.
-fn classified_reads<'a>(
-    path: PathId,
-    entry: &'a Entry,
-    paths: &'a PathTable,
-) -> impl Iterator<Item = (Site, bool)> + 'a {
-    let parent = paths.parent(path).map(|(parent, _)| parent);
-    let declarers = &entry.run_declarers;
-    let places = entry.reads.iter().map(|(place, _)| place);
-    let own = places
-        .zip(own_read_keys(path, entry, paths))
-        .map(move |(place, read)| {
-            let back = match (place, &read) {
-                (Place::OwnDeclaration, _) => {
-                    parent.is_some_and(|parent| declarers.contains(parent))
-                }
-                (Place::Read(_), Read::Declaration(declarer)) => declarers.contains(*declarer),
-                (Place::Read(_), Read::Node(_) | Read::Input(_)) => false,
-            };
-            (Site::Read(read), back)
-        });
-    let outside = outside_read_keys(entry).map(move |site| {
-        let back = kept_path(&site).is_some_and(|node| declarers.contains(node));
-        (site, back)
-    });
-    own.chain(outside)
-}
-
-/// The reads of `entry`, the answer at `path`, that link it: every one but
-/// its back reads.
-fn linked_reads<'a>(
-    path: PathId,
-    entry: &'a Entry,
-    paths: &'a PathTable,
-) -> impl Iterator<Item = Site> + 'a {
-    classified_reads(path, entry, paths).filter_map(|(read, back)| (!back).then_some(read))
-}
-
-/// The back reads of `entry`, the answer at `path`.
-fn back_reads<'a>(
-    path: PathId,
-    entry: &'a Entry,
-    paths: &'a PathTable,
-) -> impl Iterator<Item = Site> + 'a {
-    classified_reads(path, entry, paths).filter_map(|(read, back)| back.then_some(read))
-}
-
-/// The path a read of `site` keeps: the node read, the declarer whose
-/// declaration was read, or the node whose run's children were read; a
-/// snapshot input is no path.
-fn kept_path(site: &Site) -> Option<PathId> {
-    match site {
-        Site::Read(Read::Node(path) | Read::Declaration(path)) | Site::Children(path) => {
-            Some(*path)
-        }
-        Site::Read(Read::Input(_)) => None,
-    }
 }
 
 /// A read of an answer as a host is told it, its paths not yet named:
@@ -491,6 +167,16 @@ fn own_told_read<'a>(
     child.unwrap_or(Told::Made(read))
 }
 
+/// What filing an answer cost beyond the answer itself: the other index
+/// entries it touched, and the bookkeeping steps it took comparing what
+/// the answer read with what the kept answer it replaced read.
+#[derive(Debug, Clone, Copy, Default)]
+#[must_use = "what filing cost is counted by the caller"]
+pub(crate) struct Filed {
+    pub touched: u64,
+    pub bookkeeping: u64,
+}
+
 pub(crate) struct Index {
     inputs: OrdMap<InputKey, Input>,
     limits: Limits,
@@ -521,6 +207,14 @@ pub(crate) struct Index {
     /// the index not yet confirmed, since the walk confirming it last took
     /// them: their back readers can no longer be confirmed through them.
     left_unconfirmed: Vec<PathId>,
+    /// Those of them a remembered result's list gave its first request,
+    /// shared with that result, until the walk takes them: before the ones
+    /// `left_unconfirmed` notes, each a bookkeeping step as it is taken.
+    left_remembered: Option<Arc<[PathId]>>,
+    /// The result the race of a first request on a snapshot edited from
+    /// this one gave, for a later such request with an equal demand, if
+    /// any; none on a view and on a new snapshot's index when inherited.
+    remembered: Option<Remembered>,
 }
 
 impl Index {
@@ -635,72 +329,146 @@ impl Index {
 
     /// The kept entries that read `site`, back reads apart, by path.
     pub fn kept_readers(&self, site: &Site) -> impl Iterator<Item = PathId> + '_ {
-        self.kept.readers.get(site).into_iter().flatten().copied()
+        self.kept.kept_readers(site)
     }
 
     /// The kept entries that back-read `site`, by path.
     pub fn back_readers(&self, site: &Site) -> impl Iterator<Item = PathId> + '_ {
-        self.kept
-            .back_readers
-            .get(site)
-            .into_iter()
-            .flatten()
-            .copied()
+        self.kept.back_readers(site)
     }
 
     /// The kept entries that back-read the node or the declaration of a
-    /// path with no kept entry: found from those paths, which are kept as
-    /// entries come and go, not by walking the kept entries.
+    /// path with no kept entry, as `Kept::orphans` finds them.
     pub fn orphans(&self) -> BTreeSet<PathId> {
-        let targets = self.kept.unkept_targets.iter();
-        let reads = targets.flat_map(|path| [Read::Node(*path), Read::Declaration(*path)]);
-        let reads = reads.map(Site::Read);
-        reads
-            .flat_map(|read| self.back_readers(&read).collect::<Vec<_>>())
-            .collect()
+        self.kept.orphans()
     }
 
     /// The kept entries a new snapshot does not inherit, by path.
     pub fn left_out(&self) -> Vec<PathId> {
-        self.kept.left_out.iter().copied().collect()
+        self.kept.left_out()
     }
 
-    /// Adds a keeper to `path`, keeping its entry, and what that read, if it
-    /// was kept by none. Nothing is kept in a view.
-    fn add_keeper(&mut self, path: PathId, paths: &PathTable) {
+    /// How its kept set and entries, just taken over from `source` for its
+    /// first request's demand, differ from what `demand` keeps of the kept
+    /// set of `source` (`kept_set::differences`, `kept_set::entries_beside`):
+    /// none where the take-over was exact. It reads only views no counter
+    /// counts, for a check made only with debug assertions on.
+    pub fn taken_over_differences(
+        &self,
+        source: &Index,
+        demand: &BTreeSet<PathId>,
+        paths: &PathTable,
+    ) -> Vec<Difference> {
+        let remembered = self.left_remembered.iter().flat_map(|left| left.iter());
+        let left: Vec<PathId> = remembered.chain(&self.left_unconfirmed).copied().collect();
+        let inherited = source.kept.inherited();
+        let mut found = kept_set::differences(inherited, demand, &self.kept, &left, paths);
+        found.extend(kept_set::entries_beside(&self.entries, &self.kept));
+        found
+    }
+
+    /// Where its kept set's roots are not the kept paths with a demand and
+    /// no read keeper (`Kept::misplaced_roots`): none while they are exact.
+    pub fn misplaced_roots(&self) -> Vec<(PathId, bool)> {
+        self.kept.misplaced_roots()
+    }
+
+    /// The roots of the kept set it inherited that `demand` drops
+    /// (`Inherited::dropped_by`): none where `demand` covers them.
+    pub fn dropped_roots(&self, demand: &BTreeSet<PathId>) -> OrdSet<PathId> {
+        self.kept.inherited().dropped_by(demand)
+    }
+
+    /// Takes the kept set it inherited over whole, for its first request's
+    /// `demand`, which covers its roots.
+    fn keep_whole(&mut self, demand: &BTreeSet<PathId>) {
+        self.kept = Kept::with_demand(self.kept.inherited().clone(), demand);
+    }
+
+    /// Takes over what its first request's `demand`, which drops `dropped`
+    /// of the roots of the kept set it inherited (`dropped_roots`, at least
+    /// one), keeps of that set, as the race of `kept_race` works it
+    /// out: its entries are the kept entries the winning loop left, and the
+    /// entries that left while a kept entry back-reads them are noted for
+    /// the walk. The index entries the race touched and the bookkeeping
+    /// steps it took.
+    fn take_by_race(
+        &mut self,
+        demand: &BTreeSet<PathId>,
+        dropped: OrdSet<PathId>,
+        paths: &PathTable,
+    ) -> Raced {
+        let raced = kept_race::race(self.kept.inherited(), demand, dropped, paths);
+        self.entries = raced.kept.entries().clone();
+        self.kept = raced.kept.clone();
+        self.left_unconfirmed = raced.left.clone();
+        raced
+    }
+
+    /// The result remembered on it for a first request with `demand` on a
+    /// snapshot edited from its own, if one is and still holds for what
+    /// it keeps (`Remembered::holds`).
+    fn remembered_for(&self, demand: &BTreeSet<PathId>) -> Option<&Remembered> {
+        let remembered = self.remembered.as_ref()?;
+        let holds = remembered.demand() == demand && remembered.holds(self.kept.inherited());
+        holds.then_some(remembered)
+    }
+
+    /// Takes over `taken`, a remembered result's kept set and list, for its
+    /// first request: its entries are that set's kept entries.
+    fn take_remembered(&mut self, (kept, left): (Kept, Arc<[PathId]>)) {
+        self.entries = kept.entries().clone();
+        self.kept = kept;
+        self.left_remembered = Some(left);
+    }
+
+    /// Adds a live demand to `path`, keeping its entry, and what that read,
+    /// if it was kept by none. Nothing is kept in a view.
+    fn add_demand(&mut self, path: PathId, paths: &PathTable) {
+        if self.opened.is_some() || !self.kept.add_demand(path) {
+            return;
+        }
+        let mut newly = Vec::new();
+        self.keep(path, paths, &mut newly);
+        self.add_read_keepers(newly, paths);
+    }
+
+    /// Adds a read keeper to each of `newly`, keeping the entry of each kept
+    /// by none, and so on to what that read. Nothing is kept in a view.
+    fn add_read_keepers(&mut self, mut newly: Vec<PathId>, paths: &PathTable) {
         if self.opened.is_some() {
             return;
         }
-        let mut newly = vec![path];
         while let Some(path) = newly.pop() {
-            let keepers = self.kept.keepers.entry(path).or_default();
-            *keepers += 1;
-            if *keepers == 1 {
+            if self.kept.add_read_keeper(path) {
                 self.keep(path, paths, &mut newly);
             }
         }
     }
 
-    /// Takes a keeper from `path`, letting its entry go, with what only that
-    /// kept, if it was its last. How many inherited entries not yet
-    /// confirmed left the index so.
-    fn remove_keeper(&mut self, path: PathId, paths: &PathTable) -> u64 {
+    /// Takes a live demand from `path`, letting its entry go, with what only
+    /// that kept, if it was its last keeper. How many inherited entries not
+    /// yet confirmed left the index so.
+    fn remove_demand(&mut self, path: PathId, paths: &PathTable) -> u64 {
+        if self.opened.is_some() || !self.kept.remove_demand(path) {
+            return 0;
+        }
+        let (unkept, left) = self.unkeep(path, paths);
+        u64::from(left) + self.remove_read_keepers(unkept, paths)
+    }
+
+    /// Takes a read keeper from each of `released`, letting the entry of
+    /// each go, with what only that kept, where it was its last keeper. How
+    /// many inherited entries not yet confirmed left the index so.
+    fn remove_read_keepers(&mut self, mut released: Vec<PathId>, paths: &PathTable) -> u64 {
         if self.opened.is_some() {
             return 0;
         }
         let mut removed = 0;
-        let mut released = vec![path];
         while let Some(path) = released.pop() {
-            let keepers = self
-                .kept
-                .keepers
-                .get_mut(&path)
-                .expect("a keeper taken from a path was added to it");
-            *keepers -= 1;
-            if *keepers > 0 {
+            if !self.kept.remove_read_keeper(path) {
                 continue;
             }
-            self.kept.keepers.remove(&path);
             let (unkept, left) = self.unkeep(path, paths);
             removed += u64::from(left);
             released.extend(unkept);
@@ -715,25 +483,10 @@ impl Index {
     /// each to lose a keeper, and whether it left the index.
     fn unkeep(&mut self, path: PathId, paths: &PathTable) -> (Vec<PathId>, bool) {
         let left = !self.is_settled(path) && self.entries.remove(&path).is_some();
-        if left && self.is_back_read(path) {
+        if left && self.kept.is_back_read(path) {
             self.left_unconfirmed.push(path);
         }
-        let Some(entry) = self.kept.entries.remove(&path) else {
-            return (Vec::new(), left);
-        };
-        self.kept.left_out.remove(&path);
-        if self.is_back_read(path) {
-            self.kept.unkept_targets.insert(path);
-        }
-        let mut released = Vec::new();
-        for read in linked_reads(path, &entry, paths) {
-            self.forget_reader(&read, path);
-            released.extend(kept_path(&read));
-        }
-        for read in back_reads(path, &entry, paths) {
-            self.forget_back_reader(&read, path);
-        }
-        (released, left)
+        (self.kept.unkeep(path, paths), left)
     }
 
     /// Removes the inherited entry at `path`, not yet confirmed and never
@@ -744,7 +497,7 @@ impl Index {
         let (released, left) = self.unkeep(path, paths);
         let mut removed = u64::from(left);
         for released in released {
-            removed += self.remove_keeper(released, paths);
+            removed += self.remove_read_keepers(vec![released], paths);
         }
         removed
     }
@@ -755,63 +508,7 @@ impl Index {
         let Some(entry) = self.entries.get(&path).cloned() else {
             return;
         };
-        self.kept.entries.insert(path, entry.clone());
-        self.kept.unkept_targets.remove(&path);
-        if !entry.is_inheritable() {
-            self.kept.left_out.insert(path);
-        }
-        for read in linked_reads(path, &entry, paths) {
-            newly.extend(kept_path(&read));
-            self.kept.readers.entry(read).or_default().insert(path);
-        }
-        for read in back_reads(path, &entry, paths) {
-            self.add_back_reader(read, path);
-        }
-    }
-
-    fn forget_reader(&mut self, read: &Site, reader: PathId) {
-        if let Some(readers) = self.kept.readers.get_mut(read) {
-            readers.remove(&reader);
-            if readers.is_empty() {
-                self.kept.readers.remove(read);
-            }
-        }
-    }
-
-    /// Notes the kept entry at `reader` as a back reader of `read`, whose
-    /// path is an unkept target while it has no kept entry.
-    fn add_back_reader(&mut self, read: Site, reader: PathId) {
-        let target = kept_path(&read).expect("a back read is of a node or a declaration");
-        self.kept
-            .back_readers
-            .entry(read)
-            .or_default()
-            .insert(reader);
-        if !self.kept.entries.contains_key(&target) {
-            self.kept.unkept_targets.insert(target);
-        }
-    }
-
-    /// Forgets `reader` as a back reader of `read`; a path no kept entry
-    /// back-reads any more is no unkept target.
-    fn forget_back_reader(&mut self, read: &Site, reader: PathId) {
-        if let Some(readers) = self.kept.back_readers.get_mut(read) {
-            readers.remove(&reader);
-            if readers.is_empty() {
-                self.kept.back_readers.remove(read);
-            }
-        }
-        let target = kept_path(read).expect("a back read is of a node or a declaration");
-        if !self.is_back_read(target) {
-            self.kept.unkept_targets.remove(&target);
-        }
-    }
-
-    /// Whether some kept entry back-reads the node at `path` or its
-    /// declaration.
-    fn is_back_read(&self, path: PathId) -> bool {
-        let back_read = |read: Read| self.kept.back_readers.contains_key(&Site::Read(read));
-        back_read(Read::Node(path)) || back_read(Read::Declaration(path))
+        self.kept.keep(path, entry, paths, newly);
     }
 
     /// The height of `entry`, the answer at `path`: one past the greatest
@@ -862,85 +559,147 @@ impl Index {
     /// kept entries too if the path is kept. The kept entry it replaced,
     /// if any.
     fn put(&mut self, path: PathId, entry: Entry) -> Option<Entry> {
-        let replaced = if self.kept.keepers.contains_key(&path) {
-            self.kept.entries.insert(path, entry.clone())
-        } else {
-            None
-        };
+        let replaced = self.kept.put(path, &entry);
         self.entries.insert(path, entry);
         replaced
     }
 
     /// Changes the entry filed at `path` by `change`, the kept one alike.
     fn amend(&mut self, path: PathId, change: impl Fn(&mut Entry)) {
-        for entries in [&mut self.entries, &mut self.kept.entries] {
-            if let Some(entry) = entries.get_mut(&path) {
-                change(entry);
-            }
+        if let Some(entry) = self.entries.get_mut(&path) {
+            change(entry);
         }
+        self.kept.amend(path, change);
     }
 
     /// Files `entry` at `path`, in place of what was filed there, if
     /// anything, one above what it read; it counts as answered from then
-    /// on. A path that is kept keeps the new entry: what it reads is kept
-    /// before what the kept one read is let go, so that what both read
-    /// stays kept throughout. Each kept entry that read it and is not
-    /// above it is raised, as `raise_readers` says. How many other entries
-    /// filing it touched: those raised, and the inherited entries not yet
-    /// confirmed that only what the kept one read kept, which leave.
-    fn file(&mut self, path: PathId, mut entry: Entry, paths: &PathTable) -> u64 {
+    /// on. A path that is kept keeps the new entry, and what it reads is
+    /// compared with what the kept one read, place by place (`Compared`):
+    /// each place it reads more often than the kept one did is kept first,
+    /// and only then is each place it reads less often let go, so that
+    /// what both read stays kept throughout and nothing is done there.
+    /// Each kept entry that read it and is not above it is raised, as
+    /// `raise_readers` says. What filing it cost: the other entries it
+    /// touched, those raised and the inherited entries not yet confirmed
+    /// that only what the kept one read kept, which leave; and one
+    /// bookkeeping step for each read of the kept entry and of the new one
+    /// compared.
+    fn file(&mut self, path: PathId, mut entry: Entry, paths: &PathTable) -> Filed {
         if let Some(settled) = &mut self.settled {
             settled.insert(path);
         }
         entry.height = self.height_of(path, &entry, paths);
-        let kept = self.kept.keepers.contains_key(&path);
+        let kept = self.kept.is_kept(path);
         let new_reads: Vec<_> = linked_reads(path, &entry, paths).collect();
         let new_back_reads: Vec<_> = back_reads(path, &entry, paths).collect();
         let inheritable = entry.is_inheritable();
         let old = self.put(path, entry);
         if self.opened.is_some() {
-            return 0;
+            return Filed::default();
         }
         let mut touched = self.raise_readers(path);
         if !kept {
-            return touched;
+            return Filed {
+                touched,
+                bookkeeping: 0,
+            };
         }
-        self.kept.unkept_targets.remove(&path);
-        for read in &new_back_reads {
-            self.add_back_reader(read.clone(), path);
-        }
-        if inheritable {
-            self.kept.left_out.remove(&path);
-        } else {
-            self.kept.left_out.insert(path);
-        }
-        for read in &new_reads {
-            self.kept
-                .readers
-                .entry(read.clone())
-                .or_default()
-                .insert(path);
-            if let Some(kept) = kept_path(read) {
-                self.add_keeper(kept, paths);
-            }
-        }
-        let Some(old) = old else {
-            return touched;
+        self.kept.refiled(path, inheritable);
+        let (old_reads, old_back_reads): (Vec<_>, Vec<_>) = match &old {
+            Some(old) => (
+                linked_reads(path, old, paths).collect(),
+                back_reads(path, old, paths).collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
         };
-        for read in back_reads(path, &old, paths) {
-            if !new_back_reads.contains(&read) {
-                self.forget_back_reader(&read, path);
+        let compared = match old {
+            Some(_) => [&old_reads, &old_back_reads, &new_reads, &new_back_reads]
+                .iter()
+                .map(|reads| u64::try_from(reads.len()).expect("a count of reads fits"))
+                .sum(),
+            None => 0,
+        };
+        let linked = Compared::of(&old_reads, &new_reads);
+        let back = Compared::of(&old_back_reads, &new_back_reads);
+        for read in back.gained(&new_back_reads) {
+            self.kept.add_back_reader(read.clone(), path);
+        }
+        for read in linked.gained(&new_reads) {
+            self.kept.add_reader(read.clone(), path);
+            if let Some(kept) = kept_path(read) {
+                self.add_read_keepers(vec![kept], paths);
             }
         }
-        for read in linked_reads(path, &old, paths).collect::<Vec<_>>() {
-            if !new_reads.contains(&read) {
-                self.forget_reader(&read, path);
-            }
-            if let Some(kept) = kept_path(&read) {
-                touched += self.remove_keeper(kept, paths);
+        for read in back.lost(&old_back_reads) {
+            if back.gone(read) {
+                self.kept.forget_back_reader(read, path);
             }
         }
-        touched
+        for read in linked.lost(&old_reads) {
+            if linked.gone(read) {
+                self.kept.forget_reader(read, path);
+            }
+            if let Some(kept) = kept_path(read) {
+                touched += self.remove_read_keepers(vec![kept], paths);
+            }
+        }
+        Filed {
+            touched,
+            bookkeeping: compared,
+        }
+    }
+}
+
+/// How many times the kept answer that filing replaces, and the answer
+/// filed in its place, read each place, of one class of their reads
+/// (linked or back reads): a read keeper, a reader or a back reader
+/// changes only where the two differ. A read keeper is one read, so a
+/// place read twice holds two; a reader is linked once however often.
+struct Compared<'a>(BTreeMap<&'a Site, [usize; 2]>);
+
+impl<'a> Compared<'a> {
+    fn of(old: &'a [Site], new: &'a [Site]) -> Self {
+        let mut counts: BTreeMap<&Site, [usize; 2]> = BTreeMap::new();
+        for read in old {
+            counts.entry(read).or_default()[0] += 1;
+        }
+        for read in new {
+            counts.entry(read).or_default()[1] += 1;
+        }
+        Compared(counts)
+    }
+
+    /// The reads of `new`, the new answer's, in order, beyond as many at
+    /// each place as the kept answer read there.
+    fn gained<'b>(&'b self, new: &'b [Site]) -> impl Iterator<Item = &'b Site> + 'b {
+        self.beyond(new, 0)
+    }
+
+    /// The reads of `old`, the kept answer's, in order, beyond as many at
+    /// each place as the new answer reads there.
+    fn lost<'b>(&'b self, old: &'b [Site]) -> impl Iterator<Item = &'b Site> + 'b {
+        self.beyond(old, 1)
+    }
+
+    /// The reads of `reads`, in order, beyond as many at each place as the
+    /// answer counted at `other` read there.
+    fn beyond<'b>(
+        &'b self,
+        reads: &'b [Site],
+        other: usize,
+    ) -> impl Iterator<Item = &'b Site> + 'b {
+        let mut seen: BTreeMap<&Site, usize> = BTreeMap::new();
+        reads.iter().filter(move |read| {
+            let seen = seen.entry(read).or_default();
+            *seen += 1;
+            self.0.get(read).is_none_or(|counts| *seen > counts[other])
+        })
+    }
+
+    /// Whether the new answer reads `read` nowhere.
+    fn gone(&self, read: &Site) -> bool {
+        self.0.get(read).is_none_or(|counts| counts[1] == 0)
     }
 }
 
@@ -1020,13 +779,17 @@ impl Indexes {
                 kept: Kept::default(),
                 settled: None,
                 left_unconfirmed: Vec::new(),
+                left_remembered: None,
+                remembered: None,
             });
     }
 
     /// Opens the index of `snapshot`, edited from the snapshot `from`, with
     /// what is kept in the index of `from` (contract 4.4): its kept entries,
     /// shared in structure, each to count as answered only once it is
-    /// confirmed, and what keeps them.
+    /// confirmed, and the reads among them that keep them, but none of the
+    /// demands on `from`: the new snapshot's first request takes the set
+    /// over for its own demand (`kept::take_over`) before anything reads it.
     ///
     /// # Panics
     ///
@@ -1038,13 +801,15 @@ impl Indexes {
             inputs: snapshot.inputs().clone(),
             limits: Limits::of(snapshot.inputs()),
             level: Dependence::NONE,
-            entries: source.kept.entries.clone(),
+            entries: source.kept.entries().clone(),
             declarers: OrdMap::new(),
             declared_by_run: OrdMap::new(),
             opened: None,
-            kept: source.kept.clone(),
+            kept: source.kept.inheriting(),
             settled: Some(BTreeSet::new()),
             left_unconfirmed: Vec::new(),
+            left_remembered: None,
+            remembered: None,
         };
         self.by_state.insert(StateId::of(snapshot.id()), index);
     }
@@ -1088,6 +853,8 @@ impl Indexes {
             kept: Kept::default(),
             settled: None,
             left_unconfirmed: Vec::new(),
+            left_remembered: None,
+            remembered: None,
         };
         self.views += 1;
         let state = StateId {
@@ -1169,7 +936,7 @@ impl Indexes {
         path: PathId,
         mut entry: Entry,
         paths: &PathTable,
-    ) -> u64 {
+    ) -> Filed {
         let Some(index) = self.by_state.get_mut(&state) else {
             lost(state)
         };
@@ -1216,27 +983,25 @@ impl Indexes {
         Some(last.pointer.given()?.outcome)
     }
 
-    /// Adds a keeper to the path at `key`, a node a live request on its
-    /// snapshot demands (contract 4.4).
+    /// Adds a live demand to the path at `key`, a node a live request on
+    /// its snapshot demands (contract 4.4).
     ///
     /// # Panics
     ///
     /// If the index of `key`'s state was never opened or has been dropped.
     pub fn keep_demand(&mut self, key: NodeKey, paths: &PathTable) {
-        self.of_mut(key.state).add_keeper(key.path, paths);
+        self.of_mut(key.state).add_demand(key.path, paths);
     }
 
-    /// Takes a keeper from the path at `key`: the demand of a request that
-    /// has ended, or of a live request on the snapshot a new one was
-    /// edited from, which the new one took over (`kept::take_over`). With
-    /// what only it kept, an inherited entry not yet confirmed leaves the
-    /// index. How many left.
+    /// Takes a live demand from the path at `key`, the demand of a request
+    /// that has ended or no longer demands it. With what only it kept, an
+    /// inherited entry not yet confirmed leaves the index. How many left.
     ///
     /// # Panics
     ///
     /// If the index of `key`'s state was never opened or has been dropped.
     pub fn release_keeper(&mut self, key: NodeKey, paths: &PathTable) -> u64 {
-        self.of_mut(key.state).remove_keeper(key.path, paths)
+        self.of_mut(key.state).remove_demand(key.path, paths)
     }
 
     /// Makes the inherited entry at `key`, whose reads were all found as
@@ -1247,7 +1012,7 @@ impl Indexes {
     /// # Panics
     ///
     /// If the index of `key`'s state was never opened or has been dropped.
-    pub fn confirm(&mut self, key: NodeKey, entry: Entry, paths: &PathTable) -> u64 {
+    pub fn confirm(&mut self, key: NodeKey, entry: Entry, paths: &PathTable) -> Filed {
         let index = self.of_mut(key.state);
         match &mut index.settled {
             Some(settled) if index.entries.contains_key(&key.path) => {
@@ -1255,7 +1020,7 @@ impl Indexes {
                 if outside_views(key.state) {
                     self.last.insert(key.path, Last::of(&entry));
                 }
-                0
+                Filed::default()
             }
             _ => self.file(key.state, key.path, entry, paths),
         }
@@ -1284,17 +1049,143 @@ impl Indexes {
         let index = self.of_mut(state);
         index.settled = None;
         index.left_unconfirmed.clear();
+        index.left_remembered = None;
     }
 
-    /// Takes the inherited entries of the index of `state` some kept entry
-    /// back-reads that have left it not yet confirmed since they were last
-    /// taken.
+    /// Whether the index of `state` keeps only what `demanded` demands:
+    /// one demand at each of its paths and none elsewhere, and no entry
+    /// unsettled. It reads only views no counter counts, for a check made
+    /// only with debug assertions on.
     ///
     /// # Panics
     ///
     /// If the index of `state` was never opened or has been dropped.
-    pub fn take_left_unconfirmed(&mut self, state: StateId) -> Vec<PathId> {
-        mem::take(&mut self.of_mut(state).left_unconfirmed)
+    pub fn kept_only_by(&self, state: StateId, demanded: &BTreeSet<PathId>) -> bool {
+        let index = self.of(state);
+        !index.is_confirming() && index.kept.is_demanded_once_at_each(demanded)
+    }
+
+    /// Empties the kept set of the index of `state`, with its remembered
+    /// result, in one step: what letting go each demand of its snapshot's
+    /// last request leaves where every entry is settled.
+    ///
+    /// # Panics
+    ///
+    /// If the index of `state` was never opened or has been dropped.
+    pub fn let_go_kept(&mut self, state: StateId) {
+        let index = self.of_mut(state);
+        index.kept = Kept::default();
+        index.remembered = None;
+    }
+
+    /// The roots of the kept set the index of `state` inherited that
+    /// `demand` drops (`Index::dropped_roots`): none where `demand` covers
+    /// them.
+    ///
+    /// # Panics
+    ///
+    /// If the index of `state` was never opened or has been dropped.
+    pub fn dropped_roots(&self, state: StateId, demand: &BTreeSet<PathId>) -> OrdSet<PathId> {
+        self.of(state).dropped_roots(demand)
+    }
+
+    /// The index of `state` takes the kept set it inherited over whole for
+    /// its first request's `demand` (`Index::keep_whole`).
+    ///
+    /// # Panics
+    ///
+    /// If the index of `state` was never opened or has been dropped.
+    pub fn keep_whole(&mut self, state: StateId, demand: &BTreeSet<PathId>) {
+        self.of_mut(state).keep_whole(demand);
+    }
+
+    /// The index of `state` takes over what its first request's `demand`,
+    /// which drops `dropped` of its roots (`dropped_roots`, at least one),
+    /// keeps of the kept set it inherited from the index of the snapshot
+    /// `from`, by the race (`Index::take_by_race`); the race's result is
+    /// remembered on the index of `from` in place of what was (and so
+    /// frees that), keyed by clones of the maps it was raced over. The
+    /// index entries touched and the bookkeeping steps taken.
+    ///
+    /// # Panics
+    ///
+    /// If either index was never opened or has been dropped.
+    pub fn take_by_race(
+        &mut self,
+        state: StateId,
+        from: SnapshotId,
+        demand: BTreeSet<PathId>,
+        dropped: OrdSet<PathId>,
+        paths: &PathTable,
+    ) -> (u64, u64) {
+        let raced_over = self.of(StateId::of(from)).kept.inherited().clone();
+        let raced = self.of_mut(state).take_by_race(&demand, dropped, paths);
+        let left = Arc::from(raced.left);
+        let remembered = Remembered::new(raced_over, demand, raced.kept, left);
+        self.of_mut(StateId::of(from)).remembered = Some(remembered);
+        (raced.touched, raced.bookkeeping)
+    }
+
+    /// Whether the index of the snapshot `from` holds a remembered result
+    /// for `demand` that still holds (`Index::remembered_for`).
+    ///
+    /// # Panics
+    ///
+    /// If the index of `from` was never opened or has been dropped.
+    pub fn has_remembered(&self, from: SnapshotId, demand: &BTreeSet<PathId>) -> bool {
+        self.of(StateId::of(from)).remembered_for(demand).is_some()
+    }
+
+    /// The index of `state` takes over, for its first request's `demand`,
+    /// the result remembered on the index of the snapshot `from`, which
+    /// still holds for it (`has_remembered`): it touches no index entry.
+    ///
+    /// # Panics
+    ///
+    /// If either index was never opened or has been dropped, or if no
+    /// such result holds.
+    pub fn take_remembered(&mut self, state: StateId, from: SnapshotId, demand: &BTreeSet<PathId>) {
+        let source = self.of(StateId::of(from));
+        let taken = source
+            .remembered_for(demand)
+            .expect("a remembered result taken still holds")
+            .taken();
+        self.of_mut(state).take_remembered(taken);
+    }
+
+    /// Takes the inherited entries of the index of `state` some kept entry
+    /// back-reads that have left it not yet confirmed since they were last
+    /// taken: those a remembered result's list gave it, shared, if any,
+    /// and those noted since.
+    ///
+    /// # Panics
+    ///
+    /// If the index of `state` was never opened or has been dropped.
+    pub fn take_left_unconfirmed(
+        &mut self,
+        state: StateId,
+    ) -> (Option<Arc<[PathId]>>, Vec<PathId>) {
+        let index = self.of_mut(state);
+        let remembered = index.left_remembered.take();
+        (remembered, mem::take(&mut index.left_unconfirmed))
+    }
+
+    /// How the index of `state`, just taken over from the index of the
+    /// snapshot `from` for its first request's demand, differs from what
+    /// `demand` keeps of `from`'s kept set (`Index::taken_over_differences`).
+    ///
+    /// # Panics
+    ///
+    /// If either index was never opened or has been dropped.
+    pub fn taken_over_differences(
+        &self,
+        state: StateId,
+        from: SnapshotId,
+        demand: &BTreeSet<PathId>,
+        paths: &PathTable,
+    ) -> Vec<Difference> {
+        let source = self.of(StateId::of(from));
+        self.of(state).taken_over_differences(source, demand, paths)
     }
 
     fn of_mut(&mut self, state: StateId) -> &mut Index {
@@ -1361,12 +1252,32 @@ impl Indexes {
         self.last.clear();
     }
 
+    /// What a trim or a store budget's check keeps (contract 5.5), worked
+    /// out once every remembered result that no longer holds for its index
+    /// is let go: so that no such result, which can never be taken, is the
+    /// last holder of a value either sees. One that still holds holds
+    /// nothing its index does not, its entries being among the index's
+    /// kept entries. A remembered result is freed here, by a racing first
+    /// request that replaces it, by the one-step end of its index's
+    /// snapshot's last request, or with its index; no counter counts the
+    /// freeing.
+    pub fn trim_keepers(&mut self) -> Keepers {
+        for index in self.by_state.values_mut() {
+            let stale = (index.remembered.as_ref())
+                .is_some_and(|remembered| !remembered.holds(index.kept.inherited()));
+            if stale {
+                index.remembered = None;
+            }
+        }
+        Keepers::of(self.failure_and_absent_keys())
+    }
+
     /// The key of each stored failure and absent outcome an entry of an
     /// open index, confirmed or not, was answered from (`Entry::stored_at`):
     /// what keeps such a result in the store (contract 5.5). An entry that
     /// answers with an equal failure, or absent, from elsewhere, or that
     /// no body produced, keeps nothing.
-    pub fn failure_and_absent_keys(&self) -> impl Iterator<Item = Key> + '_ {
+    fn failure_and_absent_keys(&self) -> impl Iterator<Item = Key> + '_ {
         let entries = self
             .by_state
             .values()
@@ -1406,65 +1317,6 @@ impl Fingerprinted for NodeKey {
     }
 }
 
-impl Fingerprinted for Place {
-    fn describe(&self, canon: &mut Canon) -> Described {
-        match self {
-            Place::OwnDeclaration => {
-                canon.tag("own declaration");
-                Ok(())
-            }
-            Place::Read(read) => canon.tag("read").item(read),
-        }
-    }
-}
-
-impl Fingerprinted for Views {
-    fn describe(&self, canon: &mut Canon) -> Described {
-        match self {
-            Views::NoneOpened => {
-                canon.tag("no view");
-                Ok(())
-            }
-            Views::Opened(trials) => canon.tag("views").item(trials),
-        }
-    }
-}
-
-/// An entry, its outcome named by its content; an entry with state kept
-/// beside it is never described.
-impl Fingerprinted for Entry {
-    fn describe(&self, canon: &mut Canon) -> Described {
-        let Entry {
-            outcome: _,
-            declaration,
-            content,
-            children_declared,
-            dependence,
-            reads,
-            seq,
-            height,
-            views,
-            run_declarers,
-            claim,
-            kept,
-            asked_last_time,
-            stored_at,
-        } = self;
-        canon.quiet(kept.is_none())?;
-        canon.item(declaration)?;
-        canon.item(content)?;
-        canon.item(children_declared)?;
-        canon.item(dependence)?;
-        canon.item(reads)?;
-        canon.serial(Serial::Filed(*seq)).number(*height);
-        canon.item(views)?;
-        canon.item(run_declarers)?;
-        canon.item(claim)?;
-        canon.flag(*asked_last_time);
-        canon.item(stored_at)
-    }
-}
-
 impl Fingerprinted for Declared {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Declared {
@@ -1480,28 +1332,18 @@ impl Fingerprinted for Declared {
     }
 }
 
-impl Fingerprinted for Kept {
-    fn describe(&self, canon: &mut Canon) -> Described {
-        let Kept {
-            keepers,
-            entries,
-            readers,
-            back_readers,
-            unkept_targets,
-            left_out,
-        } = self;
-        canon.item(keepers)?;
-        canon.item(entries)?;
-        canon.item(readers)?;
-        canon.item(back_readers)?;
-        canon.item(unkept_targets)?;
-        canon.item(left_out)
-    }
-}
-
 /// A snapshot's index; a view's is open only while the run that opened it
 /// runs, which the fingerprint does not describe. The inputs and limit
-/// settings are its snapshot's, which its state names.
+/// settings are its snapshot's, which its state names. The entries left
+/// not yet confirmed are two lists, described apart: those a remembered
+/// result's list gave a first request, and those noted since or by its own
+/// race; each entry of the first is a bookkeeping step as the walk takes
+/// it up (`Counters::bookkeeping_steps`), and one of the second is not, so
+/// two indexes holding one entry in either list have unlike futures. No
+/// shared list is described as an empty one, which the walk takes alike. A
+/// remembered result is described by its demand where it still holds, and
+/// as nothing where it does not, since then it can never be taken; the
+/// result is what its race gives, which the index and that demand decide.
 impl Fingerprinted for Index {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Index {
@@ -1515,6 +1357,8 @@ impl Fingerprinted for Index {
             kept,
             settled,
             left_unconfirmed,
+            left_remembered,
+            remembered,
         } = self;
         canon.quiet(opened.is_none())?;
         canon.item(level)?;
@@ -1523,7 +1367,13 @@ impl Fingerprinted for Index {
         canon.item(declared_by_run)?;
         canon.item(kept)?;
         canon.item(settled)?;
-        canon.item(left_unconfirmed)
+        let remembered_left: &[PathId] = left_remembered.as_deref().unwrap_or_default();
+        canon.item(remembered_left)?;
+        canon.item(left_unconfirmed)?;
+        let holding = remembered
+            .as_ref()
+            .filter(|held| held.holds(kept.inherited()));
+        canon.item(&holding.map(|held| held.demand().clone()))
     }
 }
 
@@ -1569,13 +1419,5 @@ impl Fingerprinted for LastResult {
         let LastResult { given, content } = self;
         canon.item(content)?;
         canon.item(given)
-    }
-}
-
-impl Fingerprinted for Order {
-    fn describe(&self, canon: &mut Canon) -> Described {
-        let Order { height, seq } = self;
-        canon.number(*height).serial(Serial::Filed(*seq));
-        Ok(())
     }
 }

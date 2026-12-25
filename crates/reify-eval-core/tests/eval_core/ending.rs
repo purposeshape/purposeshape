@@ -223,6 +223,50 @@ fn ending_a_request_drops_only_the_bodies_no_other_live_request_wants() {
     assert_eq!(core.counters().body_runs(Shape::ID), 2);
 }
 
+/// Ending a request withdraws each node in progress no live request waits
+/// on any more, and visiting a node to withdraw it is a bookkeeping step
+/// (contract 2.4, `Counters::bookkeeping_steps`): ending a request whose
+/// bodies are all in progress counts at least one step for each of them.
+#[test]
+fn ending_a_request_counts_a_bookkeeping_step_for_each_node_in_progress_it_withdraws() {
+    const N: usize = 5;
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_toys(), &watch);
+    let names: Vec<_> = (0..N)
+        .map(|at| (format!("side{at}"), format!("box{at}")))
+        .collect();
+    let inputs = names
+        .iter()
+        .zip(1_i64..)
+        .flat_map(|((side, name), length)| {
+            [toy::named(side, length), toy::root(name, toy::shape(side))]
+        });
+    let snapshot = core.snapshot(inputs);
+    let roots: Vec<_> = names.iter().map(|(_, name)| name.as_str()).collect();
+    let request = core.evaluate(&snapshot, toy::roots(&roots), Budget::unlimited());
+    let ended = request.id();
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(N),
+        "each shape's body is in progress, its section held"
+    );
+    keeper.entered();
+
+    let before = core.counters().bookkeeping_steps();
+    core.end(request);
+    let taken = core.counters().bookkeeping_steps() - before;
+    assert!(
+        taken >= N as u64,
+        "ending the request withdraws each of its {N} bodies in progress, and visiting a node \
+         to withdraw it is a bookkeeping step (contract 2.4); {taken} were counted"
+    );
+
+    drop(keeper);
+    core.drain();
+    assert!(toy::answers(&core.take_events(), ended).is_empty());
+    assert_eq!(watch.live_boxes(), 0);
+}
+
 #[test]
 fn live_requests_are_served_in_order_of_arrival() {
     let watch = Watch::default();

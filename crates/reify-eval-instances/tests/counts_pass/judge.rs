@@ -1,0 +1,455 @@
+//! The three duties judged on one design, and the measure.
+//!
+//! - Cover (`missed`): where two trials that differ only in one unknown
+//!   give a constraint different states (satisfied, violated,
+//!   undetermined, absent, of undetermined presence), the relation counts
+//!   that constraint for that unknown. Where a gap starts at a place in
+//!   some trial and that place's own answer differs between two such
+//!   trials, the relation says the unknown can affect the place. Where a
+//!   term of the goal has different values, the relation uses it for the
+//!   unknown.
+//! - Groups (`too_small`): two unknowns that one constraint or one term
+//!   is seen to vary with, each in some pair of trials, are in one group
+//!   of the owner's problem, or both answer "cycle".
+//! - The harm (`harmed`): with the reference trying the same values for
+//!   the owner's unknowns, a decided candidate violates no constraint the
+//!   trials show varying with an unknown of the owner. This judges the
+//!   instance crate's own reading of the relation (`part_reach`, the walk
+//!   of a part, the reference's acceptance), which `relation.rs` cannot
+//!   call.
+//!
+//! The measure (`listed`, `excess`): each (unknown, constraint) pair the
+//! relation counts, and those of them no pair of trials shows varying. The
+//! pass may list more than trials show, and must where it cannot tell; the
+//! excess is reported, never failed.
+
+use reify_core::InstancePath;
+use reify_eval_instances::{AnswerFailure, HostAnswer, UnknownName};
+use reify_ir::Value;
+
+use crate::design::Design;
+use crate::relation::{Reaches, Relations};
+use crate::trials::{Held, Seen, TermAt, Trials, worked_out};
+
+/// What judging one design found.
+#[derive(Debug, Default)]
+pub struct Judged {
+    pub design: String,
+    /// The design could not be worked out or read: a fault of the design
+    /// or of the crates, never a verdict on the pass.
+    pub fault: Option<String>,
+    pub missed: Vec<String>,
+    pub too_small: Vec<String>,
+    pub harmed: Vec<String>,
+    pub reached: Reach,
+    /// Each unknown's counted constraints, among those any trial found, by
+    /// the unknown's index: what the check of "the same however written"
+    /// compares.
+    pub counted: Vec<Vec<InstancePath>>,
+    /// The owner's groups, each as indices of the design's unknowns.
+    pub groups: Vec<Vec<usize>>,
+    /// Every constraint inside the owner any trial found.
+    pub constraints: Vec<InstancePath>,
+}
+
+/// What a design's trials reached, which a family must keep above zero.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Reach {
+    /// (unknown, constraint) pairs some pair of trials shows varying.
+    pub varying: usize,
+    /// (unknown, place) pairs where a gap's place varies.
+    pub varying_places: usize,
+    /// (unknown, term) pairs where a term varies.
+    pub varying_terms: usize,
+    /// Pairs of unknowns sharing a link the trials show.
+    pub shared: usize,
+    /// Decided runs whose candidate was judged for the harm.
+    pub decided: usize,
+    /// (unknown, constraint) pairs the relation counts.
+    pub listed: usize,
+    /// Of `listed`, those no pair of trials shows varying.
+    pub excess: usize,
+}
+
+impl Reach {
+    pub fn add(&mut self, other: Reach) {
+        self.varying += other.varying;
+        self.varying_places += other.varying_places;
+        self.varying_terms += other.varying_terms;
+        self.shared += other.shared;
+        self.decided += other.decided;
+        self.listed += other.listed;
+        self.excess += other.excess;
+    }
+}
+
+pub fn judged(design: &Design) -> Judged {
+    let mut judged = Judged {
+        design: design.name.clone(),
+        ..Judged::default()
+    };
+    let trials = match worked_out(design) {
+        Ok(trials) => trials,
+        Err(why) => {
+            judged.fault = Some(why);
+            return judged;
+        }
+    };
+    let (host, loaded) = match design.with_auto().loaded() {
+        Ok(loaded) => loaded,
+        Err(why) => {
+            judged.fault = Some(format!("written with `auto`: {why}"));
+            return judged;
+        }
+    };
+    judged.constraints = trials.constraints.clone();
+    let mut relations = Relations::read(host, loaded, design.owner_path());
+    let mut names = Vec::new();
+    for index in 0..design.unknowns.len() {
+        match relations.unknown_named(&design.unknown_path(index)) {
+            Some(name) => names.push(name),
+            None => {
+                judged.fault = Some(format!(
+                    "the owner's problem lists no unknown at `{}` ({:?})",
+                    design.unknowns[index].at, relations.unread
+                ));
+                return judged;
+            }
+        }
+    }
+    let varying: Vec<Vec<InstancePath>> = (0..names.len())
+        .map(|index| varying_constraints(&trials, index))
+        .collect();
+    let varying_terms: Vec<Vec<TermAt>> = (0..names.len())
+        .map(|index| varying_terms(&trials, index))
+        .collect();
+    for (index, name) in names.iter().enumerate() {
+        let reached = relations.reached(std::slice::from_ref(name));
+        cover(
+            design,
+            &trials,
+            &mut relations,
+            &reached,
+            index,
+            &varying[index],
+            &mut judged,
+        );
+        cover_terms(
+            design,
+            &trials,
+            &mut relations,
+            &reached,
+            index,
+            &varying_terms[index],
+            &mut judged,
+        );
+    }
+    judged.groups = groups(&mut relations, &names);
+    never_too_small(
+        design,
+        &mut relations,
+        &varying,
+        &varying_terms,
+        &mut judged,
+    );
+    harm(design, &trials, &mut relations, &varying, &mut judged);
+    if !relations.unread.is_empty() {
+        judged.fault = Some(format!(
+            "a problem could not be read: {:?}",
+            relations.unread
+        ));
+    }
+    judged
+}
+
+fn varying_constraints(trials: &Trials, index: usize) -> Vec<InstancePath> {
+    trials
+        .constraints
+        .iter()
+        .filter(|constraint| {
+            trials.neighbours(index).iter().any(|(left, right)| {
+                left.verdicts.get(*constraint) != right.verdicts.get(*constraint)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn varying_terms(trials: &Trials, index: usize) -> Vec<TermAt> {
+    trials
+        .terms
+        .iter()
+        .filter(|term| {
+            trials
+                .neighbours(index)
+                .iter()
+                .any(|(left, right)| left.terms.get(*term) != right.terms.get(*term))
+        })
+        .cloned()
+        .collect()
+}
+
+fn cover(
+    design: &Design,
+    trials: &Trials,
+    relations: &mut Relations,
+    reached: &Reaches,
+    index: usize,
+    varying: &[InstancePath],
+    judged: &mut Judged,
+) {
+    let slot = design.unknowns[index].slot;
+    let mut counted = Vec::new();
+    for constraint in &trials.constraints {
+        let counts = relations.counts(reached, constraint);
+        let varies = varying.contains(constraint);
+        if counts {
+            counted.push(constraint.clone());
+            judged.reached.listed += 1;
+        }
+        if varies {
+            judged.reached.varying += 1;
+        }
+        if counts && !varies {
+            judged.reached.excess += 1;
+        }
+        if varies && !counts {
+            judged.missed.push(format!(
+                "`{constraint}` is not counted for `{slot}`, but {}",
+                witness(design, trials, index, |trial| format!(
+                    "{:?}",
+                    trial.verdicts.get(constraint).unwrap_or(&Seen::Absent)
+                ))
+            ));
+        }
+    }
+    judged.counted.push(counted);
+    for place in &trials.places {
+        let varies = trials
+            .neighbours(index)
+            .iter()
+            .any(|(left, right)| left.places.get(place) != right.places.get(place));
+        if !varies {
+            continue;
+        }
+        judged.reached.varying_places += 1;
+        if !relations.affects_place(reached, place) {
+            judged.missed.push(format!(
+                "a gap starts at `{place}`, which the relation says `{slot}` cannot affect, but {}",
+                witness(design, trials, index, |trial| {
+                    match trial.places.get(place) {
+                        Some(Held::Value(value)) => format!("{value}"),
+                        Some(Held::Answer(answer)) => answer.clone(),
+                        None => "not asked".to_owned(),
+                    }
+                })
+            ));
+        }
+    }
+}
+
+fn cover_terms(
+    design: &Design,
+    trials: &Trials,
+    relations: &mut Relations,
+    reached: &Reaches,
+    index: usize,
+    varying: &[TermAt],
+    judged: &mut Judged,
+) {
+    if let Some(goal) = &design.goal {
+        let listed = relations.owner_relation().and_then(|relation| {
+            relation
+                .objectives
+                .first()
+                .map(|objective| objective.terms.len())
+        });
+        if listed != Some(goal.terms.len()) {
+            judged.fault = Some(format!(
+                "the goal `{}` is written with {} terms, and the relation lists {listed:?}",
+                goal.line,
+                goal.terms.len()
+            ));
+            return;
+        }
+    }
+    for term in varying {
+        judged.reached.varying_terms += 1;
+        if !relations.uses_term(reached, term) {
+            judged.missed.push(format!(
+                "{} is not used for `{}`, but {}",
+                term_words(design, term),
+                design.unknowns[index].slot,
+                witness(design, trials, index, |trial| match trial.terms.get(term) {
+                    Some(Held::Value(value)) => format!("{value}"),
+                    Some(Held::Answer(answer)) => answer.clone(),
+                    None => "not asked".to_owned(),
+                })
+            ));
+        }
+    }
+}
+
+/// The term `term`, in words: as the goal writes it, or by its place.
+fn term_words(design: &Design, term: &TermAt) -> String {
+    match &design.goal {
+        Some(goal) if term.instance == design.owner_path() => {
+            format!("the term `{}` of `{}`", goal.terms[term.term], goal.line)
+        }
+        _ => format!(
+            "term {} of objective {} of `{}`",
+            term.term, term.objective, term.instance
+        ),
+    }
+}
+
+/// The owner's groups, each as indices of `names`.
+fn groups(relations: &mut Relations, names: &[UnknownName]) -> Vec<Vec<usize>> {
+    let Some(relation) = relations.owner_relation() else {
+        return Vec::new();
+    };
+    relation
+        .groups
+        .iter()
+        .map(|group| {
+            names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| group.unknowns.contains(name))
+                .map(|(index, _)| index)
+                .collect::<Vec<usize>>()
+        })
+        .filter(|group| !group.is_empty())
+        .collect()
+}
+
+fn never_too_small(
+    design: &Design,
+    relations: &mut Relations,
+    varying: &[Vec<InstancePath>],
+    varying_terms: &[Vec<TermAt>],
+    judged: &mut Judged,
+) {
+    for left in 0..varying.len() {
+        for right in left + 1..varying.len() {
+            let link = varying[left]
+                .iter()
+                .find(|constraint| varying[right].contains(constraint))
+                .map(|constraint| format!("`{constraint}`"))
+                .or_else(|| {
+                    varying_terms[left]
+                        .iter()
+                        .find(|term| varying_terms[right].contains(term))
+                        .map(|term| term_words(design, term))
+                });
+            let Some(link) = link else {
+                continue;
+            };
+            judged.reached.shared += 1;
+            let together = judged
+                .groups
+                .iter()
+                .any(|group| group.contains(&left) && group.contains(&right));
+            if together || (cycle(design, relations, left) && cycle(design, relations, right)) {
+                continue;
+            }
+            judged.too_small.push(format!(
+                "`{}` and `{}` both vary {link}, and are in different groups ({:?})",
+                design.unknowns[left].slot, design.unknowns[right].slot, judged.groups
+            ));
+        }
+    }
+}
+
+fn cycle(design: &Design, relations: &mut Relations, index: usize) -> bool {
+    let (host, loaded) = relations.host();
+    matches!(
+        host.answer(loaded, &design.unknown_path(index)),
+        Ok(HostAnswer::Failed(AnswerFailure::Cycle))
+    )
+}
+
+fn harm(
+    design: &Design,
+    trials: &Trials,
+    relations: &mut Relations,
+    varying: &[Vec<InstancePath>],
+    judged: &mut Judged,
+) {
+    let mut combination = Vec::new();
+    for (index, unknown) in design.unknowns.iter().enumerate() {
+        let (host, loaded) = relations.host();
+        let Ok(HostAnswer::Value(value)) = host.answer(loaded, &design.unknown_path(index)) else {
+            return;
+        };
+        if value.is_undef() {
+            return;
+        }
+        let Some(picked) = unknown
+            .values
+            .iter()
+            .position(|literal| same_value(&literal.value(), &value))
+        else {
+            judged.harmed.push(format!(
+                "`{}` is decided {value}, which is none of its listed values",
+                unknown.slot
+            ));
+            return;
+        };
+        combination.push(picked);
+    }
+    let Some(trial) = trials.at(&combination) else {
+        return;
+    };
+    judged.reached.decided += 1;
+    for constraint in varying.iter().flatten() {
+        if trial.verdicts.get(constraint) == Some(&Seen::Violated) {
+            judged.harmed.push(format!(
+                "decided at {}, where `{constraint}`, which varies with the owner's unknowns, is violated",
+                design.describe(&combination)
+            ));
+        }
+    }
+}
+
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (
+            Value::Scalar {
+                si_value: a,
+                dimension: da,
+            },
+            Value::Scalar {
+                si_value: b,
+                dimension: db,
+            },
+        ) => da == db && (a - b).abs() <= 1e-12,
+        _ => left == right,
+    }
+}
+
+/// Two trials differing only in the unknown `index` and what `shown`
+/// says of each, in words.
+fn witness(
+    design: &Design,
+    trials: &Trials,
+    index: usize,
+    shown: impl Fn(&crate::trials::Trial) -> String,
+) -> String {
+    trials
+        .neighbours(index)
+        .into_iter()
+        .find(|(left, right)| shown(left) != shown(right))
+        .map_or_else(
+            || "no witness".to_owned(),
+            |(left, right)| {
+                format!(
+                    "at {} it is {} and at {} it is {}",
+                    design.describe(&left.combination),
+                    shown(left),
+                    design.describe(&right.combination),
+                    shown(right)
+                )
+            },
+        )
+}

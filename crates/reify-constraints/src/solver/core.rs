@@ -15,8 +15,8 @@ use argmin::core::{Executor, State, TerminationReason};
 use argmin::solver::neldermead::NelderMead;
 use reify_core::{ConstraintNodeId, DiagnosticCode, ValueCellId};
 use reify_ir::{
-    AutoParam, CompiledExpr, ObjectiveSet, ResolutionProblem, SolveResult, Value, ValueMap,
-    dimension_of,
+    AbstentionPoint, AutoParam, CompiledExpr, NoProgressReason, ObjectiveSet, ResolutionProblem,
+    SolveResult, Value, ValueMap, dimension_of,
 };
 
 use super::cost::{
@@ -211,19 +211,22 @@ fn constraints_witness(
     // Dropping the objective is the root-cause fix, not a trick.  A Money
     // objective steep relative to `PENALTY_WEIGHT` is exactly what parks the
     // penalty minimiser outside the user's box, so a witness search that keeps
-    // it inherits the very defect it is meant to route around: MEASURED, the
-    // objective-KEEPING form returns `Infeasible` on `2·x ∈ (60mm, 61mm)` (its
-    // minimiser of `5000·x + 1e6·(0.060 − 2x)²` sits at x ≈ 2.9375e-2, residual
-    // 1.25e-3), while the objective-DROPPED form returns x = 3.025e-2 at
-    // residual 0.0 — and still returns x = 1.015e-2 on the headline bracket.
+    // it inherits the very defect it is meant to route around.  On
+    // `2·x ∈ (60mm, 61mm)` an objective-keeping search reports `Infeasible`,
+    // and the objective-dropped search finds a witness; pinned by
+    // `steep_objective_over_an_underivable_bracket_still_names_the_margin`
+    // (tests/robustness_floor.rs).
     //
     // With `objective: None`, `solve_core` synthesises the eta
     // centrality (Chebyshev-centre) objective from the SAME slack terms via
     // `build_centrality_objective`, so the search MAXIMISES THE MINIMUM SLACK
     // and cannot be pulled off the feasible set by cost at all.
     //
-    // Both genuinely-empty controls still decline under this form (MEASURED
-    // `Infeasible`): `x >= 50mm ∧ x <= 10mm` and `2·x > 60mm ∧ 2·x < 20mm`.
+    // Genuinely empty sets still decline (`Infeasible`): `x >= 50mm ∧
+    // x <= 10mm` and `2·x > 60mm ∧ 2·x < 20mm`; pinned end to end by
+    // `genuinely_unsatisfiable_constraints_are_refuted_not_blamed_on_the_margin`
+    // and `underivable_empty_box_keeps_the_region_empty_wording`
+    // (tests/robustness_floor.rs).
     //
     // `..problem.clone()` functional-update form, not an explicit field literal:
     // it is the established idiom (`registry.rs`'s `solve_inner` and
@@ -272,7 +275,7 @@ fn constraints_witness(
 }
 
 /// The `RobustnessFloorInfeasible` diagnostic for a solve that failed WITH the
-/// synthesised floor applied (tasks #5618 step-10, #5714).
+/// synthesised floor applied (#5618, #5714).
 ///
 /// `worst_rejected_residual` is the worst residual among the rows of
 /// `effective_constraints`, i.e. the user's constraints PLUS the floor, that
@@ -469,7 +472,7 @@ pub(super) enum SolveRegime {
     /// - CLAMP: the constraint-derived box under [`StrictBound::Dropped`] when
     ///   that synthesis fired, else the base box — see the gate comment
     ///   at the `bounds` binding for why a floor-free solve keeps the raw
-    ///   default box (esc-5618-1). Either way the box is a search hint:
+    ///   default box. Either way the box is a search hint:
     ///   acceptance rejects a point the checker rejects in every regime.
     RobustnessFloor,
     /// The γ `cost_robustness_tradeoff` blend's three sub-solves (task #4791):
@@ -517,20 +520,11 @@ pub(super) enum SolveRegime {
 /// its probe under [`SolveRegime::FeasibilityWitness`].
 ///
 /// Both the main solve and the uniqueness re-solve run at the same tight
-/// tolerance (`NM_SD_TOLERANCE = 1e-30`). This is correct after task #4710's
-/// eval-layer fix: connector-internal autos are no longer injected as
-/// unconstrained strict autos into the parent resolution problem, so the tight
-/// uniqueness tolerance correctly flags any genuinely unconstrained strict auto
-/// as `ConstraintNonUnique` rather than masking it.
-///
-/// **History (task #4700 → #4710):** task #4700 introduced a separate
-/// tolerance-taking core entry point and `UNIQUENESS_SD_TOLERANCE = 1e-15`
-/// to work around spurious `ConstraintNonUnique` on `AllFourSites.__connector_0.gain`
-/// (esc-4700-34). Task #4710 fixes that at the eval layer
-/// (`engine_eval::connector_pin_if_determined`) so the solver-side heuristic
-/// is no longer needed; that revert restored the single-tolerance regime. No
-/// caller varied the tolerance after it, so the tolerance parameter is gone
-/// too.
+/// tolerance (`NM_SD_TOLERANCE = 1e-30`). Connector-internal autos are pinned
+/// at the eval layer (reify-eval `engine_eval::connector_pin_if_determined`),
+/// so none reaches the parent resolution problem as an unconstrained strict
+/// auto. The tight tolerance therefore flags any genuinely unconstrained
+/// strict auto as `ConstraintNonUnique` rather than masking it.
 pub(super) fn solve_core(
     problem: &ResolutionProblem,
     table: &DomainTable,
@@ -608,38 +602,16 @@ pub(super) fn solve_core(
     // the floored bound is strictly interior to the original `>`/`>=` bound by
     // construction, so the clamp still receives it.
     //
-    // GATED on `floor_applied` (esc-5618-1); plan.json originally specified an
-    // UNCONDITIONAL clamp.  Rationale (untouched by #5711 — this task does not
-    // revisit it): the floored box is the solver's OWN synthesised construct
-    // with known margin semantics, so confining the optimiser to it is safe.  The
-    // RAW user constraint box is not — clamping to it unconditionally would promote
-    // every user inequality into a hard wall the optimiser can never cross, i.e.
-    // change what a constraint MEANS (something evaluated and reportable, not
-    // assumed) for every non-Money solve in the workspace.  Per floor invariant (ii)
-    // above, a floor-free solve stays bit-identical.
-    //
-    // RE-MEASURED (task #5711 step-7, unconditional form, applied to a scratch
-    // tree and reverted, `cargo test -p reify-constraints --lib`): EXACTLY ONE
-    // failure — `undefined_objective_at_fallback_triggers_no_progress`. (It and
-    // `defined_objective_at_fallback_returns_solved` now live in
-    // `tests/solver_integration/objective_validation.rs`.)
-    // `defined_objective_at_fallback_returns_solved` NO LONGER fails under
-    // the unconditional form: its earlier failure was the `ConstraintNonUnique` /
-    // flat-objective mechanism documented on `verify_uniqueness`, and the
-    // uniqueness half of this blocker is now RESOLVED by #5711 — step-5
-    // dispositioned this exact fixture with `free: true` since its objective is
-    // genuinely flat over the whole feasible region (see `verify_uniqueness`'s
-    // doc, § Per-fixture measurement).  The surviving failure is unrelated to
-    // uniqueness and stands on its own: a non-Money drift-fallback fixture that
-    // deliberately lures the optimiser OUT of the feasible region (constraint
-    // `x <= 0.020`, Undef-objective boundary `x <= 0.022`) to exercise the
-    // fallback path.  A derived clamp box makes that drift unreachable BY
-    // CONSTRUCTION for a single linear one-auto bound, so switching to the
-    // unconditional form cannot keep that coverage without contriving a
-    // nonlinear/multi-auto replacement fixture — testing a workaround, not the
-    // fallback behaviour this fixture exists to cover.  That, together with the
-    // semantics rationale above, is the standing reason the gate stays; neither
-    // ground depends on the other, and #5711 leaves no open coupling between them.
+    // GATED on `floor_applied`: the derived clamp applies only under the
+    // synthesised floor.  The floored box is the solver's OWN synthesised
+    // construct with known margin semantics, so confining the optimiser to it
+    // is safe.  The RAW user constraint box is not — clamping to it would
+    // promote every user inequality into a hard wall the optimiser can never
+    // cross, i.e. change what a constraint MEANS (something evaluated and
+    // reportable, not assumed).  Per floor invariant (ii) above, a floor-free
+    // solve stays bit-identical.  The gate also keeps the drift-fallback path
+    // reachable; `undefined_objective_at_fallback_triggers_no_progress`
+    // (tests/solver_integration/objective_validation.rs) pins it.
     //
     // The `StrictBound` choice is per-REGIME, and every box is a projection of
     // the ONE domain table: the floored window narrows it by the floor tail's
@@ -687,7 +659,7 @@ pub(super) fn solve_core(
         // `gamma_anchor_lambdas_are_seed_invariant_without_explicit_bounds`.
         SolveRegime::TradeoffBlend => table.clamp_boxes(StrictBound::SteppedInside),
 
-        // No derived clamp: the floor-free general path (the esc-5618-1 gate
+        // No derived clamp: the floor-free general path (the floor gate
         // above) and the witness probe, whose doc rules out answering from a
         // derived box at all.
         SolveRegime::RobustnessFloor | SolveRegime::FeasibilityWitness => table.default_boxes(),
@@ -795,7 +767,7 @@ pub(super) fn solve_core(
             tracing::warn!(error = %e, n_params, "solver executor failed");
             return (
                 SolveResult::NoProgress {
-                    reason: format!("solver error: {}", e),
+                    reason: NoProgressReason::ExecutorError(e.to_string()),
                 },
                 SolveMeta::default(),
             );
@@ -840,7 +812,7 @@ pub(super) fn solve_core(
             tracing::warn!(n_params, "solver returned no best parameter");
             return (
                 SolveResult::NoProgress {
-                    reason: "solver returned no solution".to_string(),
+                    reason: NoProgressReason::NoBestParam,
                 },
                 meta,
             );
@@ -887,7 +859,10 @@ pub(super) fn solve_core(
             {
                 return (
                     SolveResult::NoProgress {
-                        reason: format!("{} at fallback point", cause.reason()),
+                        reason: NoProgressReason::ObjectiveAbstained {
+                            cause,
+                            at: AbstentionPoint::FallbackPoint,
+                        },
                     },
                     meta,
                 );
@@ -942,7 +917,10 @@ pub(super) fn solve_core(
     {
         return (
             SolveResult::NoProgress {
-                reason: format!("{} at solution point", cause.reason()),
+                reason: NoProgressReason::ObjectiveAbstained {
+                    cause,
+                    at: AbstentionPoint::SolutionPoint,
+                },
             },
             meta,
         );
@@ -1278,8 +1256,7 @@ mod tests {
     }
 
     /// The OUTCOME RECLASSIFICATION that task #6377's accumulator guard causes,
-    /// pinned at the `solve_core` level rather than left incidental (added by
-    /// amendment after review).
+    /// pinned at the `solve_core` level rather than left incidental.
     ///
     /// Sibling to `undefined_objective_at_feasible_initial_returns_no_progress`
     /// (`tests/solver_integration/objective_validation.rs`), and deliberately
@@ -1313,9 +1290,11 @@ mod tests {
     /// this same outcome.
     #[test]
     fn non_finite_objective_fold_at_feasible_initial_returns_no_progress() {
-        use crate::solver::cost::ObjectiveAbstention;
         use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
-        use reify_ir::{AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, Value};
+        use reify_ir::{
+            AbstentionPoint, AutoParam, BinOp, CompiledExpr, NoProgressReason, ObjectiveAbstention,
+            ObjectiveSense, ObjectiveSet, Value,
+        };
 
         let x_id = ValueCellId::new("Part", "x");
 
@@ -1373,22 +1352,15 @@ mod tests {
         .0
         {
             SolveResult::NoProgress { reason } => {
-                // Whole-string, so the assertion covers BOTH halves the site
-                // composes: which cause fired, and where it was measured.
+                // Whole-value, so the assertion covers BOTH halves: which cause
+                // fired, and where it was measured.
                 assert_eq!(
                     reason,
-                    format!(
-                        "{} at solution point",
-                        ObjectiveAbstention::NonFiniteFold.reason()
-                    ),
-                    "the reason must name the FOLD specifically. Every term here \
-                     is well defined (so not `Undefined`) and every term VALUE \
-                     is finite (so not `NonFiniteTerm`) — only the weight makes \
-                     the accumulator non-finite, and each of the three causes \
-                     renders its own sentence. Comparing the whole string rather \
-                     than a substring is what makes that three-way, since \
-                     `NonFiniteTerm`'s sentence would satisfy a loose \
-                     \"non-finite\" match. Got: {reason}"
+                    NoProgressReason::ObjectiveAbstained {
+                        cause: ObjectiveAbstention::NonFiniteFold,
+                        at: AbstentionPoint::SolutionPoint,
+                    },
+                    "the reason must name the FOLD specifically: every term is well defined (not `Undefined`) and every term VALUE is finite (not `NonFiniteTerm`), so only the NaN weight makes the accumulator non-finite. Got: {reason:?}"
                 );
             }
             other => panic!(

@@ -344,17 +344,17 @@
       {
         "parent_index": 0,
         "parent_subshape_index": 9,
-        "result_subshape_index": 5
+        "result_subshape_index": 11
       },
       {
         "parent_index": 0,
         "parent_subshape_index": 10,
-        "result_subshape_index": 10
+        "result_subshape_index": 6
       },
       {
         "parent_index": 0,
         "parent_subshape_index": 11,
-        "result_subshape_index": 8
+        "result_subshape_index": 10
       },
       {
         "parent_index": 1,
@@ -364,17 +364,17 @@
       {
         "parent_index": 1,
         "parent_subshape_index": 9,
-        "result_subshape_index": 5
+        "result_subshape_index": 11
       },
       {
         "parent_index": 1,
         "parent_subshape_index": 10,
-        "result_subshape_index": 10
+        "result_subshape_index": 6
       },
       {
         "parent_index": 1,
         "parent_subshape_index": 11,
-        "result_subshape_index": 8
+        "result_subshape_index": 10
       }
     ],
     "face_deleted": [
@@ -392,7 +392,7 @@
       {
         "parent_index": 0,
         "parent_subshape_index": 2,
-        "result_subshape_index": 1
+        "result_subshape_index": 5
       },
       {
         "parent_index": 0,
@@ -402,17 +402,17 @@
       {
         "parent_index": 0,
         "parent_subshape_index": 4,
-        "result_subshape_index": 4
+        "result_subshape_index": 1
       },
       {
         "parent_index": 0,
         "parent_subshape_index": 5,
-        "result_subshape_index": 2
+        "result_subshape_index": 4
       },
       {
         "parent_index": 1,
         "parent_subshape_index": 2,
-        "result_subshape_index": 1
+        "result_subshape_index": 5
       },
       {
         "parent_index": 1,
@@ -422,12 +422,12 @@
       {
         "parent_index": 1,
         "parent_subshape_index": 4,
-        "result_subshape_index": 4
+        "result_subshape_index": 1
       },
       {
         "parent_index": 1,
         "parent_subshape_index": 5,
-        "result_subshape_index": 2
+        "result_subshape_index": 4
       }
     ],
     "silent_drop_count": 0

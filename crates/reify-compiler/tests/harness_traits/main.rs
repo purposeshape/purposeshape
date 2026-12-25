@@ -8,6 +8,7 @@ mod fn_enum_param_resolution_tests;
 mod fn_enum_return_resolution_tests;
 mod fn_generic_body_permissive_tests;
 mod fn_generic_call_inference_tests;
+mod fn_generic_dim_param_body_tests;
 mod fn_generic_signature_tests;
 mod fn_generic_trait_bound_tests;
 mod fn_overload_tests;

@@ -822,6 +822,9 @@ INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 WILDCARD_PROBE = "scripts/plan-cases-leaf-wall-probe.txt"
 TREE_SITTER_WILDCARD = "tests/infra/test_tree_sitter_*.sh"
 WILDCARD_LEAF_WALL = _leaf_prefix(TREE_SITTER_WILDCARD, "30m")
+CPU_ADMIT_CHANGE = "scripts/cpu-admit.sh"
+VERIFY_FAMILY_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_*.sh", "30m")
+CPU_ADMIT_LEAF_WALL = _leaf_prefix("tests/infra/test_cpu_admit.sh", "10m")
 
 
 class TestRegionKnobs(PlanCases):
@@ -1006,6 +1009,14 @@ class TestSelectiveInfraLeafWalls(PlanCases):
             plan(f"test staged {WILDCARD_PROBE} via {TREE_SITTER_WILDCARD}", "test", "--scope", "staged"),
             stdout=(WILDCARD_LEAF_WALL,),
             absent=(BUILD_RS_LEAF_WALL,),
+        ))
+
+    def test_the_verify_scope_member_carries_its_wall_into_the_family_loop(self):
+        """test_verify_scope.sh is selected only through the family wildcard, so its 30m reaches the whole loop."""
+        self.clone.stage(CPU_ADMIT_CHANGE)
+        self.check(Case(
+            plan(f"test staged {CPU_ADMIT_CHANGE}", "test", "--scope", "staged"),
+            stdout=(VERIFY_FAMILY_LEAF_WALL, CPU_ADMIT_LEAF_WALL),
         ))
 
 

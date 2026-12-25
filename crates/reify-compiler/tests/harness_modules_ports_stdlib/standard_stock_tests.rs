@@ -49,8 +49,9 @@ fn assert_length_constant(
         name
     );
 
-    let call_expr = reify_ir::CompiledExpr::user_function_call(
-        name.to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        name,
         vec![],
         Type::List(Box::new(Type::length())),
     );

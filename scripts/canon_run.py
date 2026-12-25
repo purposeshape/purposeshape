@@ -8,8 +8,10 @@ and ``cargo <args>`` run a command either untouched at the tree's real path or
 at CANON, the one path every stamped build directory is built at. The outermost
 invocation at CANON supervises its command (a mount namespace is entered by
 re-running this script inside it); a real-path one on an enabled host is
-supervised only to record it. What cache a command at CANON gets, and the
-supervision itself (C4-C6), are the sibling module canon_cache.py's business.
+supervised only to record it. Untouched keeps the caller's path and settings,
+except that under a CANON supervisor a real-path cargo reaches only that
+supervisor's sccache server, or none. What cache a command at CANON gets, and
+the supervision itself (C4-C6), are the sibling module canon_cache.py's business.
 """
 from __future__ import annotations
 
@@ -799,12 +801,20 @@ def untouched_argv(command: list[str], *, cargo: bool, environ: Mapping[str, str
     return [real_cargo, *command]
 
 
+def with_outer_cache_rule(environ: Mapping[str, str]) -> Mapping[str, str]:
+    """environ under REIFY_CANON_ACTIVE's CANON supervisor's untouched-cargo rule; else environ unchanged."""
+    active = parse_active(environ.get("REIFY_CANON_ACTIVE"))
+    if active is None or active.supervisor is None or active.supervisor.cache is None:
+        return environ
+    return active.supervisor.cache.for_untouched_cargo(environ)
+
+
 def exec_untouched(command: list[str], *, cargo: bool, environ: Mapping[str, str]) -> NoReturn:
-    """C2's real-path mode: the command with the caller's exact environment and cwd."""
+    """C2's real-path mode: the caller's environment and cwd; a cargo also gets the outer cache rule."""
     argv = untouched_argv(command, cargo=cargo, environ=environ)
     if not cargo:
         return execute(argv[0], argv, environ, search=True)
-    return execute(argv[0], ["cargo", *argv[1:]], environ, search=False)
+    return execute(argv[0], ["cargo", *argv[1:]], with_outer_cache_rule(environ), search=False)
 
 
 def ensure_stamp(build_dir: Path, canon: str) -> None:
@@ -1118,10 +1128,16 @@ def supervise_at_canon(call: Call, host: HostConfig) -> int:
 
 
 def supervise_real_path(call: Call, host: HostConfig, reason: canon_cache.Reason) -> int:
-    """C6's real_path record: the untouched command, marked so nested invocations stay untouched."""
+    """C6's real_path record: the untouched command, marked so nested invocations stay untouched.
+
+    Its record replaces the outer one, so the command gets the outer cache rule here, cargo or not.
+    """
     argv = untouched_argv(list(call.command), cargo=call.cargo, environ=call.environ)
     supervisor = Supervisor(Mode.REAL_PATH, None)
-    env = dict(call.environ, REIFY_CANON_ACTIVE=format_active(call.tree, call.canon, supervisor))
+    env = dict(
+        with_outer_cache_rule(call.environ),
+        REIFY_CANON_ACTIVE=format_active(call.tree, call.canon, supervisor),
+    )
     with contextlib.suppress(OSError):
         os.makedirs(call.build_dir, exist_ok=True)
     return canon_cache.supervise(

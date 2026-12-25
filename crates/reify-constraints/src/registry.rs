@@ -698,39 +698,24 @@ impl SolverRegistry {
                     solve_lexicographic(solver, &sub_problem, dispatch)
                 }
                 Some(_) if want_optimality && is_objective_component => {
-                    match solver.solve_ranked_with_dispatch(&sub_problem, dispatch) {
-                        RankedSolveResult::Ranked {
-                            candidates,
-                            optimality,
-                            ..
-                        } => {
-                            // I2: candidates is non-empty; index 0 is the optimum.
-                            // assert! (always-on, all build profiles) enforces this contract
-                            // so that a solver violating I2 produces a clear diagnostic in
-                            // debug AND release builds, rather than the opaque vec-index
-                            // panic (task #4871 S3; promoted from debug_assert! per amend).
-                            assert!(
-                                !candidates.is_empty(),
-                                "RankedSolveResult::Ranked must carry >=1 candidate (I2) (registry seam)"
-                            );
+                    // I2 (non-empty; index 0 is the optimum) is asserted, in every
+                    // build profile, by `into_ranked_parts`.
+                    match solver
+                        .solve_ranked_with_dispatch(&sub_problem, dispatch)
+                        .into_ranked_parts()
+                    {
+                        Ok((candidates, optimality)) => {
+                            let best = &candidates[0];
+                            captured_score = best.objective_score;
+                            let winner = best.to_solved();
                             captured_optimality = Some(optimality);
-                            captured_score = candidates[0].objective_score;
-                            let winner = SolveResult::Solved {
-                                values: candidates[0].values.clone(),
-                                unique: candidates[0].unique,
-                            };
                             // Stash the FULL vector (δ) for the cross-merge step
                             // below; `winner` above already captured candidate 0's
                             // values/unique for the pre-δ merged-result shape.
                             component_candidates = Some(candidates);
                             winner
                         }
-                        RankedSolveResult::Infeasible { diagnostics } => {
-                            SolveResult::Infeasible { diagnostics }
-                        }
-                        RankedSolveResult::NoProgress { reason } => {
-                            SolveResult::NoProgress { reason }
-                        }
+                        Err(failed) => failed,
                     }
                 }
                 _ => solver.solve_with_dispatch(&sub_problem, dispatch),

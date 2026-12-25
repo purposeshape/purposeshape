@@ -17,6 +17,7 @@ use reify_core::{DiagnosticCode, InstancePath};
 use serde::Deserialize;
 
 use crate::decision_form::Decision;
+use crate::display_forms::{ExpectedDrawn, RawDrawn};
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
 use crate::objective_forms::{HintItem, PartRanks};
@@ -258,6 +259,18 @@ pub enum Form {
     Failure(Failure),
     UndeterminedBecause(UndeterminedClass),
     SameAs(InstancePath),
+    /// A geometry description, by its printed form
+    /// (docs/prds/geometry-on-the-core.md 5.4).
+    Description(String),
+    /// The names of an instance's members that are bodies, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.5), at its `/bodies`.
+    Bodies(Vec<String>),
+    /// An instance's display list, in order (docs/prds/geometry-on-the-core.md
+    /// 5.8), at its `/display`.
+    Display(Vec<ExpectedDrawn>),
+    /// An instance's export set, each entry by its printed description, in
+    /// order (docs/prds/geometry-on-the-core.md 5.8), at its `/export-set`.
+    ExportSet(Vec<String>),
     Open {
         owner: Option<Owner>,
     },
@@ -355,6 +368,10 @@ impl Form {
             Form::Ranks(_) => by_word("ranks", Need::Objective),
             Form::Hint(_) => by_word("hint", Need::DecidedBelow),
             Form::Problem(_) => by_word("problem", Need::Claim),
+            Form::Description(_) => by_word("description", Need::GeometryValue),
+            Form::Bodies(_) => by_word("bodies", Need::GeometryValue),
+            Form::Display(_) => by_word("display", Need::Display),
+            Form::ExportSet(_) => by_word("export_set", Need::Display),
             Form::CompileWarning { raised_by, .. } => vec![Requirement::word(
                 &format!("a `compile_warning` row raised by `{raised_by}`"),
                 *raised_by,
@@ -440,7 +457,7 @@ pub enum FailureCode {
 
 /// A failure: its code, and what the code carries where the row pins it.
 /// Written as the bare code, or as `{ code, task?, kind?, objectives?,
-/// blocked_by? }`.
+/// blocked_by?, kernel? }`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub code: FailureCode,
@@ -452,6 +469,11 @@ pub struct Failure {
     pub objectives: Vec<String>,
     /// What blocks a solve that answers "blocked".
     pub blocked_by: Option<InstancePath>,
+    /// What a "no kind supplied" of the kernel slot names
+    /// (docs/prds/geometry-on-the-core.md 5.5): `brep` or `mesh` of a
+    /// geometry member, or else the name of the function a call's child
+    /// kind would answer.
+    pub kernel: Option<String>,
 }
 
 impl Failure {
@@ -463,6 +485,7 @@ impl Failure {
             (self.task.is_some(), "task", Need::Groups),
             (self.kind.is_some(), "kind", Need::Groups),
             (self.blocked_by.is_some(), "blocked_by", Need::SolveReport),
+            (self.kernel.is_some(), "kernel", Need::GeometryValue),
         ];
         parts
             .into_iter()
@@ -482,6 +505,7 @@ struct RawFailure {
     objectives: Vec<String>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     blocked_by: Option<InstancePath>,
+    kernel: Option<String>,
 }
 
 impl TryFrom<toml::Value> for Failure {
@@ -499,6 +523,7 @@ impl TryFrom<toml::Value> for Failure {
                     kind: None,
                     objectives: Vec::new(),
                     blocked_by: None,
+                    kernel: None,
                 });
             }
             table => table
@@ -516,12 +541,16 @@ impl TryFrom<toml::Value> for Failure {
         if raw.blocked_by.is_some() && raw.code != FailureCode::Blocked {
             return Err("`blocked_by` is carried only by the failure `blocked`".to_string());
         }
+        if raw.kernel.is_some() && raw.code != FailureCode::NoKindSupplied {
+            return Err("`kernel` is carried only by the failure `no-kind-supplied`".to_string());
+        }
         Ok(Failure {
             code: raw.code,
             task: raw.task,
             kind: raw.kind,
             objectives: raw.objectives,
             blocked_by: raw.blocked_by,
+            kernel: raw.kernel,
         })
     }
 }
@@ -573,6 +602,10 @@ struct RawExpectation {
     undetermined_because: Option<UndeterminedClass>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     same_as: Option<InstancePath>,
+    description: Option<String>,
+    bodies: Option<Vec<String>>,
+    display: Option<Vec<RawDrawn>>,
+    export_set: Option<Vec<String>>,
     open: Option<OpenRow>,
     roots: Option<Vec<String>>,
     compile: Option<Accepted>,
@@ -665,6 +698,14 @@ impl TryFrom<RawExpectation> for Expectation {
                 })
             })
             .collect();
+        if let (Some(edit), Some(_)) = (raw.after_edit, &raw.settings) {
+            // The edited session keeps the inputs it was loaded with
+            // (`Loaded::edit`), so the row could not be asked under its own.
+            return Err(format!(
+                "a row asked after an edit (`after_edit = {edit}`) cannot set `settings`: the \
+                 edited session keeps the settings it was loaded with"
+            ));
+        }
         if raw.code.is_some() && raw.compile_error.is_none() && raw.compile_warning.is_none() {
             return Err(
                 "`code` is allowed only beside `compile_error` or `compile_warning`".to_string(),
@@ -682,6 +723,10 @@ impl TryFrom<RawExpectation> for Expectation {
             return Err("`as_written` is blank".to_string());
         }
         let failure = raw.failure.map(Failure::try_from).transpose()?;
+        let display = raw
+            .display
+            .map(crate::display_forms::drawn_items)
+            .transpose()?;
         let code = raw.code;
         let candidates = [
             ("value", raw.value.map(Form::Value)),
@@ -694,6 +739,10 @@ impl TryFrom<RawExpectation> for Expectation {
                 raw.undetermined_because.map(Form::UndeterminedBecause),
             ),
             ("same_as", raw.same_as.map(Form::SameAs)),
+            ("description", raw.description.map(Form::Description)),
+            ("bodies", raw.bodies.map(Form::Bodies)),
+            ("display", display.map(Form::Display)),
+            ("export_set", raw.export_set.map(Form::ExportSet)),
             (
                 "open",
                 raw.open.map(|open| Form::Open { owner: open.owner }),
@@ -823,7 +872,8 @@ impl TryFrom<RawExpectation> for Expectation {
 mod tests {
     use serde::Deserialize;
 
-    use super::{Expectation, GateState, ROW_GATES, RowGate};
+    use super::{Expectation, Form, GateState, ROW_GATES, RowGate};
+    use crate::display_forms::ExpectedDrawn;
     use crate::needs::Need;
 
     #[derive(Deserialize)]
@@ -840,6 +890,132 @@ mod tests {
     /// Each word marked `gates_rows` in needs.rs has exactly one row of
     /// `ROW_GATES`, and no other word has one; each row's key is read into
     /// a gate on its word, and has a rule for `"unbuilt"`.
+    /// A `description` row is the geometry plan's: an entry pinning one
+    /// needs `geometry-value`, whose leaf γ (#12296) compares it.
+    #[test]
+    fn a_description_row_needs_geometry_value() {
+        let row = |needs: &str| {
+            format!(
+                "tests = \"t\"\nrule = \"r\"\nprovenance = \"p\"\nneeds = {needs}\n\
+                 answer_basis = \"stated\"\n\n[[expect]]\npath = \"Block.body\"\n\
+                 description = \"box(1, 1, 1)\"\n"
+            )
+        };
+        let loaded =
+            crate::entry::EntryRecord::from_toml(&row(r#"["instance", "geometry-value"]"#))
+                .unwrap_or_else(|error| {
+                    panic!("a description row needing its word loads: {error}")
+                });
+        assert!(matches!(
+            &loaded.expect[0].form,
+            Form::Description(text) if text == "box(1, 1, 1)"
+        ));
+        let refused = crate::entry::EntryRecord::from_toml(&row(r#"["instance"]"#))
+            .expect_err("a description row whose entry lacks `geometry-value` is refused");
+        assert!(
+            refused.to_string().contains("geometry-value"),
+            "the refusal names the word, got: {refused}"
+        );
+    }
+
+    /// An entry of one `[[expect]]` row at `path` written `form`, needing
+    /// `needs`.
+    fn entry(needs: &str, path: &str, form: &str) -> String {
+        format!(
+            "tests = \"t\"\nrule = \"r\"\nprovenance = \"p\"\nneeds = {needs}\n\
+             answer_basis = \"stated\"\n\n[[expect]]\npath = \"{path}\"\n{form}\n"
+        )
+    }
+
+    /// A `display` row is the geometry plan's (docs/prds/geometry-on-the-core.md
+    /// 5.8): an entry pinning one needs `display`, whose leaf ι (#12303)
+    /// compares it. Its items are read in order, `hidden` false where it is
+    /// not written and a sub's `at` none where it is not.
+    #[test]
+    fn a_display_row_needs_display() {
+        let form = r#"display = [{ body = "a" }, { sub = "b", at = "t", hidden = true }]"#;
+        let loaded = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value", "display"]"#,
+            "Pair/display",
+            form,
+        ))
+        .unwrap_or_else(|error| panic!("a display row needing its word loads: {error}"));
+        let expected = [
+            ExpectedDrawn::Body {
+                name: "a".to_string(),
+                hidden: false,
+            },
+            ExpectedDrawn::Sub {
+                name: "b".to_string(),
+                hidden: true,
+                at: Some("t".to_string()),
+            },
+        ];
+        assert!(
+            matches!(&loaded.expect[0].form, Form::Display(items) if items[..] == expected[..]),
+            "the two items, in order: {:?}",
+            loaded.expect[0].form
+        );
+        let refused = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value"]"#,
+            "Pair/display",
+            form,
+        ))
+        .expect_err("a display row whose entry lacks `display` is refused");
+        assert!(
+            refused.to_string().contains("`display`"),
+            "the refusal names the word, got: {refused}"
+        );
+    }
+
+    /// An `export_set` row is compared by leaf ι (#12303) too: an entry
+    /// pinning one needs `display`. Its descriptions are read in order.
+    #[test]
+    fn an_export_set_row_needs_display() {
+        let form = r#"export_set = ["box(1, 1, 1)"]"#;
+        let loaded = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value", "display"]"#,
+            "Pair/export-set",
+            form,
+        ))
+        .unwrap_or_else(|error| panic!("an export_set row needing its word loads: {error}"));
+        assert!(
+            matches!(&loaded.expect[0].form, Form::ExportSet(set) if set[..] == ["box(1, 1, 1)"]),
+            "the one description: {:?}",
+            loaded.expect[0].form
+        );
+        let refused = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value"]"#,
+            "Pair/export-set",
+            form,
+        ))
+        .expect_err("an export_set row whose entry lacks `display` is refused");
+        assert!(
+            refused.to_string().contains("`display`"),
+            "the refusal names the word, got: {refused}"
+        );
+    }
+
+    /// A display item is a body or a sub, exactly one, and only a sub has a
+    /// placement: an item writing both, neither, or `at` on a body is
+    /// refused, naming the item.
+    #[test]
+    fn a_display_item_that_is_not_one_body_or_one_sub_is_refused_naming_it() {
+        for (item, says) in [
+            (r#"{ body = "a", sub = "b" }"#, "both"),
+            (r#"{ hidden = true }"#, "neither"),
+            (r#"{ body = "a", at = "t" }"#, "`at` on a body"),
+        ] {
+            match read(&format!("display = [{item}]")) {
+                Ok(row) => panic!("a display item writing {says} is refused, got {row:?}"),
+                Err(error) => assert!(
+                    error.contains("display item 1"),
+                    "the refusal of an item writing {says} names the item: {error}"
+                ),
+            }
+        }
+    }
+
     #[test]
     fn every_word_that_gates_rows_has_one_row_gate_read_by_its_key() {
         for word in Need::ALL.iter().copied() {

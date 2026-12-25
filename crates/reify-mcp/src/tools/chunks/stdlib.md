@@ -12,7 +12,7 @@ The Reify standard library (`std.*`) provides domain-specific functionality.
 - `std.materials` — base, mechanical, thermal, electrical, optical, chemical
 - `std.tolerancing` — dimensional, geometric (GD&T), surface
 - `std.process` — manufacturing process traits, DFM rules
-- `std.io` — import/export (STEP, STL, 3MF, etc.)
+- `std.io` — export occurrences (`STEPOutput`, `STLOutput`, `ThreeMFOutput`, `DisplayOutput`; see **Exporting a part** below), source/sink traits
 - `std.analysis` — analysis trait, stress analysis, results
 - `std.fields` — field operations, interpolation, spatial operators
 - `std.determinacy` — determinacy predicates, standard purposes
@@ -76,11 +76,37 @@ rather than an error. Those, the posed and multi-body form, and a worked example
 
 **Find the self-stressed shape of a free-standing tensegrity (e.g. a T-prism):** `form_find_free(structure, group_ids, seed_ratios, reference_group) -> FormFindResult`, or `form_find_free(structure, group_ids, seed_ratios, reference_group, surface_stresses) -> FormFindResult`. Read `.nodes`, `.member_forces` and `.converged` from the result.
 
+**Check that a free-standing tensegrity is prestress-stable:** `prestress_stability(structure, force_densities) -> StabilityResult`. Pass the form-found net (rebuild it with `nodes: form.nodes`) and the form-find result's `.force_densities`: when the net admits a self-stress, the force densities must be one, in equilibrium at every node, or the call fails with `E_PrestressStabilityInfeasible` (densities from another form, or unsolved seed ratios, give no meaningful verdict). The result has `.self_stress_states`, `.mechanisms` (internal mechanisms, rigid-body modes excluded), `.maxwell` (members minus 3 × nodes), `.stable` and `.super_stable`; write `constraint stability.stable`. The net is analysed as free-standing, and only line members are modelled: a net with surfaces fails with `E_PrestressStabilityInfeasible`.
+
 **Load a strut/cable tensegrity:** `tensegrity_load(structure, prestress, youngs_modulus, area, loads, supports) -> TensegrityLoadResult`. Pass one prestress `Force` per member (a form-find result's `.member_forces` fits), one `Vector3<Force>` load per node, and `supports` as the indices of the pinned nodes. The result has `.displacements` (one per node), `.member_forces` (the total axial force per member, prestress plus the load's delta; 0 for a slack cable), `.member_force_deltas` (one per member), `.slack` (one flag per member, true for a cable that went slack) and `.converged`. To load the form-found geometry, rebuild the net with `nodes: form.nodes`.
 
 **Load a pavilion with membranes:** `membrane_load(structure, prestress, youngs_modulus, area, loads, supports, surface_prestress, membrane_thickness, membrane_youngs, membrane_poisson) -> MembraneLoadResult`, which adds per-patch stress deltas, principal stresses and slack flags.
 
-Worked examples: `examples/tensegrity_t_prism.ri` (free-standing form-finding), `examples/tensegrity_pavilion.ri` (form-finding, then a membrane load) and `tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri` (form-finding, then `tensegrity_load`).
+Worked examples: `examples/tensegrity_t_prism.ri` (free-standing form-finding, then `prestress_stability`), `examples/tensegrity_pavilion.ri` (form-finding, then a membrane load), `tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri` (form-finding, then `tensegrity_load`) and `tests/prd-gate/fixtures/tensegrity_t2_floppy_square.ri` (a floppy net reported not stable).
+
+## Exporting a part
+
+`import std.io` brings the export occurrences into scope; there is no `std.io.formats` module. Declare one occurrence per file as a `sub` of the structure that owns the solid. A file export takes `subject:` (the `Solid`) and `path:` (a `String`). Always pass `path:`: an occurrence without one writes no file. The occurrence type fixes the format, so never pass `format:`.
+
+```reify
+import std.io
+
+structure def Bracket {
+    let body = box(40mm, 20mm, 5mm)
+    sub step_out = STEPOutput(subject: body, path: "bracket.step")
+    sub stl_out = STLOutput(subject: body, path: "bracket.stl")
+}
+```
+
+`reify build bracket.ri` writes every declared file, resolving each `path` against the directory that holds the `.ri` file. `reify build bracket.ri --out-dir <dir>` resolves them against `<dir>` instead.
+
+**Optional parameters:** `STEPOutput` takes `version:`, one of `STEPVersion.AP203`, `STEPVersion.AP214` (the default) or `STEPVersion.AP242`. `STLOutput` declares `resolution:` (default `0.1mm`), but the STL writer does not read it, so changing it does not change the written mesh. `ThreeMFOutput` takes `include_materials:` and `include_colors:`, both `true` by default.
+
+**Display:** `DisplayOutput` takes `subject:` plus an optional `pane:` and `style:`. It targets a viewport pane and writes no file.
+
+**One-off file:** `reify build bracket.ri -o bracket.step` writes one file whose suffix picks the format: `.step` or `.stp`, `.stl`, or `.3mf`. This mode does not use the Output occurrences.
+
+Every export occurrence in use, plus a `DisplayStyle`: `examples/io_formats.ri`.
 
 ## Constants
 

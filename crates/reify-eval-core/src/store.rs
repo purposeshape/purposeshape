@@ -50,7 +50,7 @@ impl StoredResult {
     /// Whether the result is claimed deterministic (contract 5.6): its
     /// body's claim, except that a view-opener whose trials took a result
     /// that is not deterministic, or one whose run asked for last time, is
-    /// not deterministic, whatever its body claims (as ruled, esc-10573-3).
+    /// not deterministic, whatever its body claims (contract 5.6).
     /// A run that asked for last time and was given nothing keeps its
     /// body's claim; the opener whose trials took its result does not. A
     /// result with no claim is not.
@@ -112,7 +112,7 @@ struct Marks {
 /// store: the result the store keeps at a key, with that key; or the
 /// run's own result, which the store did not file. An index entry that
 /// answers with a stored result remembers its key
-/// (`index::Entry::stored_at`), which is what keeps a failure or an absent
+/// (`entry::Entry::stored_at`), which is what keeps a failure or an absent
 /// result from a trim (contract 5.5).
 pub(crate) enum Answering {
     /// The result the store keeps at the key: the first filed there.
@@ -194,22 +194,19 @@ impl Store {
     /// before its first read through a view, the record at the key of that
     /// read, and the result at the key after the record. A record is added
     /// after those already at the key unless an equal one is there, whose
-    /// result stays; past `alternatives` records the oldest leave, each
-    /// with its result. Returns the result kept after the record, with its
-    /// key, as `file` does; `result` unfiled where nothing is filed, with
-    /// no record kept or where the key of the first read through a view
-    /// holds no records.
+    /// result stays (contract 6, "Alternatives"); a record leaves only when
+    /// a trim removes its result (`let_go_upward`). Returns the result kept
+    /// after the record, with its key, as `file` does. It returns `result`
+    /// unfiled where the key of the first read through a view holds a
+    /// request or a result, and where what is filed at the key after the
+    /// record is no result.
     pub(crate) fn file_rested_on(
         &mut self,
         chain: Chain,
         rested_on: RestedOn,
         result: StoredResult,
-        alternatives: Option<usize>,
         filing: Filing,
     ) -> Answering {
-        if alternatives == Some(0) {
-            return Answering::Unfiled(result);
-        }
         let (passed, viewed_at, mut read) = chain.into_parts();
         read.extend(rested_on.members().iter().map(|(_, content)| *content));
         let parent = self.file_passed(passed);
@@ -221,24 +218,13 @@ impl Store {
         let Stored::RestedOn(records) = &mut entry.stored else {
             return Answering::Unfiled(result);
         };
-        let mut displaced = Vec::new();
         if !records
             .iter()
             .any(|record| record.key_after(viewed_at) == after)
         {
             records.push(Arc::new(rested_on));
-            let past = alternatives.map_or(0, |kept| records.len().saturating_sub(kept));
-            displaced = records.drain(..past).collect();
         }
-        let mut unreachable = Vec::new();
-        for record in displaced {
-            if let Some((_, gone)) = self.remove_result(record.key_after(viewed_at)) {
-                unreachable.extend(gone);
-            }
-        }
-        let answering = self.file_result(after, Some(viewed_at), result, filing, read);
-        self.remove_results(unreachable);
-        answering
+        self.file_result(after, Some(viewed_at), result, filing, read)
     }
 
     /// Files `result` at `key` unless something is filed there, and
@@ -364,7 +350,7 @@ impl Store {
     /// no lookup can reach once it is gone (`Unrepeatable::remove`),
     /// whatever holds it. Returns how many results it removed. Given no
     /// keys, it returns at once, without counting what each entry leads
-    /// to: every view-opener's filing calls it, mostly with none.
+    /// to: a trim calls it once a pass, and its last pass mostly with none.
     pub(crate) fn remove_results(&mut self, keys: impl IntoIterator<Item = Key>) -> u64 {
         let mut queue: Vec<Key> = keys.into_iter().collect();
         if queue.is_empty() {

@@ -1,0 +1,17 @@
+//@ anchors: sc-ed61c2
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.6: `list.sum` of a determined list is undef if any element is
+// undef.
+
+module list_sum_with_an_undef_element_is_undef
+
+structure def SumWithUndefElement {
+    param a : Length
+    let xs : List<Length> = [1mm, a, 2mm]
+    let r : Bool = xs.sum == 3mm
+}

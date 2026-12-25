@@ -40,7 +40,7 @@ pub(crate) use elastic_options::{
     AdaptiveParams, ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams,
     ShellExtractOptions, ShellRouteParams, declared_cg_solver_options,
 };
-pub(crate) use fdm::{AsPrintedOptions, FdmProcess};
+pub(crate) use fdm::{AsPrintedOptions, FdmProcess, FdmSliceOptions};
 pub(crate) use honored_set::check_honored_set;
 pub(crate) use load_case::{LoadCaseParts, NamedLoadCase, decode_load_cases};
 pub(crate) use loads::{

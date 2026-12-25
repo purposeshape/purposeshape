@@ -4,6 +4,7 @@ use reify_core::diagnostics::{DiagnosticCode, SourceSpan};
 use reify_core::identity::ValueCellId;
 
 use super::*;
+use crate::solve_failure::{NoProgressReason, SolveFailure};
 
 // ── ResultRef tests (step-1) ─────────────────────────────────────────────
 
@@ -299,9 +300,7 @@ fn distinct_variant_kinds_are_unequal() {
     let awaiting = UndefCause::AwaitingSolve {
         param: cell("S", "k"),
     };
-    let failed = UndefCause::SolveFailed {
-        detail: "infeasible".to_string(),
-    };
+    let failed = UndefCause::SolveFailed(SolveFailure::Infeasible);
     let contract = UndefCause::OpContractFailed {
         code: DiagnosticCode::ConstraintViolated,
         span: span(10, 20),
@@ -364,7 +363,7 @@ fn unbound_vs_user_undef_not_equal() {
 
 #[test]
 fn clone_and_debug_work() {
-    let orig = UndefCause::SolveFailed { detail: "no progress: dim".to_string() };
+    let orig = UndefCause::SolveFailed(SolveFailure::NoProgress(NoProgressReason::NoBestParam));
     let cloned = orig.clone();
     assert_eq!(orig, cloned);
     // Debug must produce a non-empty string without panicking.

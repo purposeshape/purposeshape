@@ -30,7 +30,8 @@
 #
 # The causal primitives themselves live in tests/infra/slot_holder_handshake_lib.sh,
 # which is the SPOT home shared with test_test_run_semaphore.sh,
-# test_lane_x_flock.sh, test_warm_lane_gc.sh and test_run_all.sh.  This lib
+# test_lane_x_flock.sh, test_warm_lane_gc.sh, test_run_all_host_infra.sh and
+# test_run_all_markers.sh.  This lib
 # SOURCES that one and callers use its `holder_*` names directly; there is no
 # occt_*-prefixed forwarder for any of them.  Two such forwarders existed
 # briefly and were removed: a name that only calls another name gives a reader

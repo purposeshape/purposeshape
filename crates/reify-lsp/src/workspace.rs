@@ -1,10 +1,12 @@
 //! How the cross-file LSP requests see the workspace's files: the roots its
-//! imports resolve from, fixed once at `initialize`, and the open buffers whose
-//! text wins over the disk copies.
+//! imports resolve from, fixed once at `initialize`, the open buffers whose
+//! text wins over the disk copies, and the session cfg that decides which
+//! imports are followed at all.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::{ModuleResolver, dev_stdlib_root, is_std_import_path};
 use tower_lsp::lsp_types::Url;
 
@@ -41,33 +43,65 @@ impl WorkspaceRoots {
     }
 }
 
-/// The workspace as one cross-file request sees it: its roots and the text of
-/// every open buffer. Taken under one `ServerState` read lock, so the roots and
-/// the buffer text describe one instant.
+/// Wrap `locate`, which maps an import path to its target's URL and text, so
+/// an import `cfg` gates off resolves to nothing, as the compiler's module DAG
+/// never follows it. The gate is
+/// [`reify_compiler::cfg::import_cfg_satisfied`], the predicate the DAG uses.
+pub(crate) fn cfg_gated_import_resolver<'a>(
+    cfg: &'a CfgSet,
+    locate: impl Fn(&str) -> Option<(Url, String)> + 'a,
+) -> impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)> + 'a {
+    move |import: &reify_ast::ImportDecl| {
+        if !reify_compiler::cfg::import_cfg_satisfied(import, cfg) {
+            return None;
+        }
+        locate(&import.path)
+    }
+}
+
+/// The workspace as one cross-file request sees it: its roots, the text of
+/// every open buffer and the session cfg. Taken under one `ServerState` read
+/// lock, so the three describe one instant.
 pub(crate) struct WorkspaceSnapshot {
     roots: WorkspaceRoots,
     open_docs: HashMap<PathBuf, String>,
+    cfg: CfgSet,
 }
 
 impl WorkspaceSnapshot {
-    pub(crate) fn new(roots: WorkspaceRoots, open_docs: HashMap<PathBuf, String>) -> Self {
-        Self { roots, open_docs }
+    pub(crate) fn new(
+        roots: WorkspaceRoots,
+        open_docs: HashMap<PathBuf, String>,
+        cfg: CfgSet,
+    ) -> Self {
+        Self {
+            roots,
+            open_docs,
+            cfg,
+        }
     }
 
-    /// Map an import path to the target's URL and text, reading an open
-    /// buffer over its disk copy so unsaved edits are seen. `None` when the
-    /// path resolves to no readable file.
-    pub(crate) fn import_resolver(&self) -> impl Fn(&str) -> Option<(Url, String)> + '_ {
-        move |import_path: &str| {
-            let path = self.roots.locate(import_path)?;
-            let source = self
-                .open_docs
-                .get(&path)
-                .cloned()
-                .or_else(|| std::fs::read_to_string(&path).ok())?;
-            let target_uri = Url::from_file_path(&path).ok()?;
-            Some((target_uri, source))
-        }
+    /// Map an import to the target's URL and text, reading an open buffer over
+    /// its disk copy so unsaved edits are seen. `None` when the session cfg
+    /// gates the import off ([`cfg_gated_import_resolver`]) or its path
+    /// resolves to no readable file.
+    pub(crate) fn import_resolver(
+        &self,
+    ) -> impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)> + '_ {
+        cfg_gated_import_resolver(&self.cfg, |import_path| self.locate_and_read(import_path))
+    }
+
+    /// The file `import_path` names, as its URL and text: the open buffer when
+    /// there is one, else the disk copy.
+    fn locate_and_read(&self, import_path: &str) -> Option<(Url, String)> {
+        let path = self.roots.locate(import_path)?;
+        let source = self
+            .open_docs
+            .get(&path)
+            .cloned()
+            .or_else(|| std::fs::read_to_string(&path).ok())?;
+        let target_uri = Url::from_file_path(&path).ok()?;
+        Some((target_uri, source))
     }
 
     /// Every document of the workspace, each importer included whether open
@@ -188,8 +222,17 @@ mod tests {
         let snapshot = WorkspaceSnapshot::new(
             WorkspaceRoots::resolve(tmp.clone(), Some(custom_std.clone())),
             open_docs,
+            CfgSet::host_default(),
         );
-        let resolve = snapshot.import_resolver();
+        let resolve_import = snapshot.import_resolver();
+        let resolve = |path: &str| {
+            let source = format!("import {path}\n");
+            let parsed = reify_syntax::parse(&source, reify_core::ModulePath::single("main"));
+            let Some(reify_ast::Declaration::Import(import)) = parsed.declarations.first() else {
+                panic!("`{source}` must parse to one import");
+            };
+            resolve_import(import)
+        };
 
         let at = |path: PathBuf, text: &str| {
             Some((Url::from_file_path(path).unwrap(), text.to_string()))
@@ -205,6 +248,52 @@ mod tests {
             at(custom_std.join("mymod.ri"), "std mymod")
         );
         assert_eq!(resolve("missing"), None);
+    }
+
+    #[test]
+    fn import_resolver_resolves_only_imports_the_snapshot_cfg_keeps() {
+        use crate::multi_file_fixtures::{
+            CFG_GATED_PAIR_ENTRY, PARTS_A_PULLEY, PARTS_B_PULLEY, feature_b_cfg,
+        };
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-ws-cfg-");
+        let dir = guard.path().to_path_buf();
+        std::fs::write(dir.join("parts_a.ri"), PARTS_A_PULLEY).unwrap();
+        std::fs::write(dir.join("parts_b.ri"), PARTS_B_PULLEY).unwrap();
+
+        let snapshot = WorkspaceSnapshot::new(
+            WorkspaceRoots::resolve(dir.clone(), None),
+            HashMap::new(),
+            feature_b_cfg(),
+        );
+        let resolve = snapshot.import_resolver();
+        let parsed =
+            reify_syntax::parse(CFG_GATED_PAIR_ENTRY, reify_core::ModulePath::single("main"));
+        let resolved: Vec<(String, Option<(Url, String)>)> = parsed
+            .declarations
+            .iter()
+            .filter_map(|decl| {
+                let reify_ast::Declaration::Import(import) = decl else {
+                    return None;
+                };
+                Some((import.path.clone(), resolve(import)))
+            })
+            .collect();
+
+        assert_eq!(
+            resolved,
+            vec![
+                ("parts_a".to_string(), None),
+                (
+                    "parts_b".to_string(),
+                    Some((
+                        Url::from_file_path(dir.join("parts_b.ri")).unwrap(),
+                        PARTS_B_PULLEY.to_string()
+                    ))
+                ),
+            ],
+            "under feature=b the feature-a import resolves to nothing and the feature-b \
+             import to parts_b.ri"
+        );
     }
 
     #[test]
@@ -258,8 +347,12 @@ mod tests {
         let mut open: HashMap<PathBuf, String> = HashMap::new();
         open.insert(a_path.clone(), "file_a_open".to_string());
 
-        let docs =
-            WorkspaceSnapshot::new(WorkspaceRoots::resolve(tmp.clone(), None), open).documents();
+        let docs = WorkspaceSnapshot::new(
+            WorkspaceRoots::resolve(tmp.clone(), None),
+            open,
+            CfgSet::host_default(),
+        )
+        .documents();
 
         // Collect the (path-suffix, content) pairs for easy assertions.
         let collected: Vec<(String, String)> = docs
@@ -334,8 +427,12 @@ mod tests {
             (outside.join("elsewhere.ri"), "buffer elsewhere".to_string()),
         ]);
 
-        let mut docs =
-            WorkspaceSnapshot::new(WorkspaceRoots::resolve(root.clone(), None), open).documents();
+        let mut docs = WorkspaceSnapshot::new(
+            WorkspaceRoots::resolve(root.clone(), None),
+            open,
+            CfgSet::host_default(),
+        )
+        .documents();
         docs.sort();
 
         let mut expected = vec![

@@ -40,6 +40,7 @@ mod mesh_count_parity_fixture_tests;
 mod new_file_template_tests;
 #[cfg(has_openvdb)]
 mod openvdb_kernel_tests;
+mod param_default_tests;
 mod path_key_tests;
 mod recent_files_tests;
 mod screenshot_save_tests;

@@ -13,8 +13,8 @@
 //!
 //! This test does NOT rely on OCCT failing.  The dispatcher BFS never
 //! considers OCCT's `(BooleanUnion, BRep)` when demanded == Mesh.  Real OCCT
-//! meshes ingest into Manifold via the bit-exact vertex weld in
-//! `manifold_from_reify_mesh` landed in task #4329.
+//! meshes ingest into Manifold via the bit-exact vertex weld of task #4329,
+//! now the weld a `ValidatedMesh` witness carries (kernel-interface ζ₂).
 //!
 //! ## Signal class
 //!
@@ -199,7 +199,8 @@ fn engine_routes_overlapping_box_union_to_manifold_mesh() {
 // ── Item 3 probe A: kernel-direct real OCCT→Manifold path ──────────────────
 
 /// Kernel-direct proof that real OCCT-tessellated meshes ingest into Manifold
-/// via the bit-exact vertex weld (task #4329, `manifold_from_reify_mesh`).
+/// via the bit-exact vertex weld (task #4329; since kernel-interface ζ₂, the
+/// weld their `ValidatedMesh` witness carries).
 ///
 /// Builds two PARTIALLY-overlapping 10×10×10 boxes via a real
 /// `OcctKernelHandle`, tessellates each to a `Mesh`, ingests both into
@@ -252,7 +253,7 @@ fn real_occt_tessellated_union_ingests_and_unions_through_manifold() {
         .expect("box_b translate must succeed");
 
     // Tessellate: OCCT emits per-face un-welded vertices (box→24 before weld).
-    // The manifold_from_reify_mesh weld (task #4329) reduces 24→8 so
+    // The witness's weld (task #4329) reduces 24→8 so
     // from_mesh_f64 accepts the resulting closed-manifold mesh.
     let mesh_a = occt
         .tessellate(box_a.id, 0.1)
@@ -264,10 +265,10 @@ fn real_occt_tessellated_union_ingests_and_unions_through_manifold() {
     // Ingest into ManifoldKernel — this exercises the #4329 weld path.
     let mut manifold = ManifoldKernel::new();
     let h_a = manifold
-        .ingest_mesh(&mesh_a)
+        .ingest_mesh(&reify_test_support::validated(mesh_a))
         .expect("real OCCT mesh_a must ingest into ManifoldKernel post-#4329 weld");
     let h_b = manifold
-        .ingest_mesh(&mesh_b)
+        .ingest_mesh(&reify_test_support::validated(mesh_b))
         .expect("real OCCT mesh_b must ingest into ManifoldKernel post-#4329 weld");
 
     // Run the boolean union.
@@ -344,14 +345,16 @@ fn manifold_real_boolean_union_is_nondegenerate_solid() {
     );
 }
 
-// ── Item 4: kernel-seam γ — structured mesh-contract diagnostics (INV-GEO-1) ─
+// ── Item 4: kernel-seam γ site 2 after ζ₂ — Manifold trusts its witness (INV-GEO-1)
 
 /// End-to-end observable-signal + regression guard for kernel-seam γ (task
-/// 5104, PRD `kernel-seam-contracts.md` §4 site-2): `ManifoldKernel::ingest_mesh`
-/// surfaces a structured `GeometryError::MeshContractViolation` for a
-/// contract-violating mesh — diagnosed by the mesh-contract check *before*
-/// `Manifold::from_mesh_f64`'s generic `NotManifold` error — while a valid
-/// mesh still ingests.
+/// 5104, PRD `kernel-seam-contracts.md` §4 site-2), as re-homed by
+/// kernel-interface ζ₂: the structured `MeshContractViolation` for a
+/// contract-violating mesh now comes from the mint, not from
+/// `ManifoldKernel::ingest_mesh`, which takes a `ValidatedMesh` and trusts it.
+/// The structured diagnostic is pinned at reify-eval's front door
+/// (`mesh_handoff.rs`'s tests and `tests/mesh_contract_handoff_diagnostic.rs`);
+/// this test pins only that Manifold does not produce it.
 ///
 /// Unconditional (no OCCT gate): the violating mesh is constructed directly
 /// by reversing one triangle's winding in the `unit_cube_mesh` fixture, so
@@ -361,19 +364,15 @@ fn manifold_real_boolean_union_is_nondegenerate_solid() {
 ///    triangle's winding (swap its 2nd/3rd index, `(0, 2, 1)` -> `(0, 1, 2)`)
 ///    so that triangle's directed edges duplicate two neighboring faces'
 ///    edge directions instead of reversing them — a `ConsistentWinding`
-///    violation (the PRD's canonical reversed-winding case). Asserts
-///    `ingest_mesh` returns `Err(GeometryError::MeshContractViolation {
-///    kernel: "manifold", counts.reversed_edges > 0, .. })`.
+///    violation (the PRD's canonical reversed-winding case). Only a Warn mint
+///    can hand it to the kernel, its waiver carrying `reversed_edges > 0`;
+///    Manifold does not re-validate, so its own `from_mesh_f64` check is what
+///    refuses it, as `OperationFailed`, never `MeshContractViolation`.
 /// 2. Positive half ("valid unwelded OCCT still ingests"): the pristine
-///    `unit_cube_mesh` fixture ingests as `Ok(_)` — kernel-seam γ's
-///    validation (tol = 0.0) adds no rejections beyond `from_mesh_f64`'s
-///    existing set.
-///
-/// RED on pre-γ main: the reversed cube used to return
-/// `Err(GeometryError::OperationFailed(_))` (from_mesh_f64's generic
-/// rejection) rather than the structured `MeshContractViolation`.
+///    `unit_cube_mesh` fixture mints at tol 0.0 and ingests as `Ok(_)`.
 #[test]
-fn manifold_ingest_contract_violating_mesh_yields_structured_diagnostic() {
+fn manifold_ingest_trusts_a_waived_reversed_winding_witness_and_from_mesh_f64_refuses_it() {
+    use reify_ir::geometry::MeshContractMode;
     use reify_kernel_manifold::test_fixtures::unit_cube_mesh;
 
     // Reverse the first triangle's winding: (0, 2, 1) -> (0, 1, 2). Its
@@ -382,34 +381,33 @@ fn manifold_ingest_contract_violating_mesh_yields_structured_diagnostic() {
     let mut bad = unit_cube_mesh([0.0, 0.0, 0.0]);
     bad.indices.swap(1, 2);
 
-    let result = ManifoldKernel::new().ingest_mesh(&bad);
-    match result {
-        Err(GeometryError::MeshContractViolation {
-            kernel: kernel_name,
-            counts,
-            ..
-        }) => {
-            assert_eq!(
-                kernel_name, "manifold",
-                "MeshContractViolation must carry the producing kernel's name",
-            );
-            assert!(
-                counts.reversed_edges > 0,
-                "reversing one triangle's winding must be caught as a \
-                 ConsistentWinding violation (reversed_edges > 0); got {counts:?}",
-            );
-        }
+    let waived = bad
+        .into_validated(0.0, MeshContractMode::Warn)
+        .expect("Warn waives a ConsistentWinding violation");
+    let waiver = waived.waiver().expect("the Warn mint must carry the waived violation");
+    assert!(
+        waiver.counts.reversed_edges > 0,
+        "reversing one triangle's winding must be caught as a ConsistentWinding \
+         violation (reversed_edges > 0); got {:?}",
+        waiver.counts,
+    );
+
+    match ManifoldKernel::new().ingest_mesh(&waived) {
+        Err(GeometryError::OperationFailed(msg)) => assert!(
+            msg.contains("from_mesh_f64"),
+            "the refusal must come from Manifold's own from_mesh_f64 check; got {msg}",
+        ),
         other => panic!(
-            "ingest_mesh of a reversed-winding cube must return \
-             Err(GeometryError::MeshContractViolation {{ kernel: \"manifold\", .. }}); \
-             got {other:?}"
+            "ingest_mesh of a waived reversed-winding cube must be refused by \
+             from_mesh_f64 as Err(GeometryError::OperationFailed(_)), never a second \
+             contract check; got {other:?}"
         ),
     }
 
-    // Positive half: the pristine (valid) cube still ingests successfully —
-    // kernel-seam γ's validation adds no rejections beyond from_mesh_f64's
-    // existing set.
-    let ok = ManifoldKernel::new().ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]));
+    // Positive half: the pristine (valid) cube mints at tol 0.0 and still
+    // ingests successfully — the mint adds no rejections beyond
+    // from_mesh_f64's existing set.
+    let ok = ManifoldKernel::new().ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.0, 0.0, 0.0])));
     assert!(
         ok.is_ok(),
         "a valid closed-orientable mesh must still ingest after wiring \
@@ -801,4 +799,168 @@ fn build_stl_exports_the_manifold_union_body() {
             "axis {axis}: the union body must export as {want} mm, got {extent} mm ({aabb:?})"
         );
     }
+}
+
+// ── Item 7: the batch difference on the production wiring (task 5317) ───────
+//
+// `reify build -o <x>.stl` builds its engine with the SINGULAR
+// `Engine::with_registered_kernel` and, for a module its static gate accepts,
+// acquires Manifold lazily with `ensure_manifold_kernel`. These tests drive
+// exactly that wiring, never the plural `with_registered_kernels`.
+
+/// The examples/perforated_plate.ri plate as its realization in
+/// `realization_kernel_provenance()`.
+fn perforated_plate_provenance(
+    engine: &reify_eval::Engine,
+) -> reify_eval::RealizationKernelProvenance {
+    let provenance = engine.realization_kernel_provenance();
+    let mut plates = provenance
+        .iter()
+        .filter(|p| p.realization.contains("PerforatedPlate"));
+    let plate = plates
+        .next()
+        .unwrap_or_else(|| panic!("no PerforatedPlate realization in {provenance:?}"));
+    assert!(
+        plates.next().is_none(),
+        "PerforatedPlate has one realization; got {provenance:?}"
+    );
+    plate.clone()
+}
+
+fn compile_perforated_plate() -> reify_compiler::CompiledModule {
+    let compiled =
+        bootstrap_parse_and_compile_with_stdlib(include_str!("../../../examples/perforated_plate.ri"));
+    let errors = errors_only(&compiled);
+    assert!(errors.is_empty(), "perforated_plate.ri must compile cleanly: {errors:?}");
+    compiled
+}
+
+fn assert_no_build_errors(diagnostics: &[reify_core::Diagnostic], what: &str) {
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| matches!(d.severity, Severity::Error))
+        .collect();
+    assert!(errors.is_empty(), "{what} must not emit errors; got: {errors:?}");
+}
+
+/// `ensure_manifold_kernel` adds Manifold to a singular-constructor engine
+/// once, and leaves the default kernel alone.
+#[test]
+fn ensure_manifold_kernel_acquires_manifold_once_and_keeps_the_default() {
+    // Linker anchor: see engine_routes_overlapping_box_union_to_manifold_mesh.
+    let anchor = reify_kernel_manifold::register::manifold_capability_descriptor();
+    assert!(!anchor.supports.is_empty());
+
+    let mut engine = reify_eval::Engine::with_registered_kernel(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+    );
+    let default_before = engine.default_kernel_name().map(str::to_string);
+    let count_before = engine.kernel_count();
+
+    assert!(engine.ensure_manifold_kernel(), "Manifold is registered in this binary");
+    let count_after = engine.kernel_count();
+    assert!(
+        engine.registered_kernel_names().any(|n| n == "manifold"),
+        "the engine must hold \"manifold\"; has {:?}",
+        engine.registered_kernel_names().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        count_after,
+        count_before + 1,
+        "the singular constructor holds one kernel, so the acquire adds exactly one"
+    );
+
+    assert!(engine.ensure_manifold_kernel(), "a second acquire still reports Manifold present");
+    assert_eq!(engine.kernel_count(), count_after, "a second acquire adds no second entry");
+    assert_eq!(
+        engine.default_kernel_name().map(str::to_string),
+        default_before,
+        "the acquire must not change the default kernel"
+    );
+}
+
+/// The shipped STL route: on the singular constructor plus the lazy acquire,
+/// examples/perforated_plate.ri's `difference(box, union_all(grid, grid))`
+/// realizes on Manifold as one closed 40 × 40 × 4 mm body with 13 holes.
+///
+/// Volume window: V_exact = 40·40·4 − 13·π·2²·4 mm³ ≈ 5746.55 mm³. OCCT's
+/// BRepMesh places nodes ON the surface, so each hole polygon is inscribed and
+/// smaller than its circle, giving V ≥ V_exact up to f32 STL rounding (~1e-6
+/// relative). Its chord sagitta s ≤ 0.1 mm (DEFAULT_TESSELLATION_TOLERANCE), so
+/// cos θ = 1 − s/r = 0.95 and each hole loses at most 1 − sin 2θ / 2θ = 6.59 %
+/// of its area: ≤ 43.1 mm³ of the 653.45 mm³ of holes, ≤ 0.75 % of V_exact.
+#[test]
+fn perforated_plate_stl_build_routes_the_batch_difference_to_manifold() {
+    use reify_test_support::stl_bytes::{
+        binary_stl_aabb, binary_stl_edge_topology, binary_stl_enclosed_volume,
+    };
+
+    // Linker anchor: see engine_routes_overlapping_box_union_to_manifold_mesh.
+    let anchor = reify_kernel_manifold::register::manifold_capability_descriptor();
+    assert!(!anchor.supports.is_empty());
+
+    let compiled = compile_perforated_plate();
+    let mut engine = reify_eval::Engine::with_registered_kernel(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+    );
+    assert!(engine.ensure_manifold_kernel(), "Manifold is registered in this binary");
+    let build = engine.build(&compiled, ExportFormat::Stl);
+    assert_no_build_errors(&build.diagnostics, "the perforated-plate STL build");
+
+    let plate = perforated_plate_provenance(&engine);
+    assert_eq!(
+        (plate.kernel, plate.repr),
+        (KernelId::Manifold, ReprKind::Mesh),
+        "the batch difference must realize on Manifold as a Mesh; got {plate:?}"
+    );
+
+    let stl = build
+        .geometry_output
+        .expect("an STL build of the plate must produce geometry output");
+    let aabb = binary_stl_aabb(&stl);
+    for (axis, (extent, want)) in aabb.extent().into_iter().zip([40.0_f32, 40.0, 4.0]).enumerate() {
+        assert!(
+            (extent - want).abs() <= 1e-3,
+            "axis {axis}: the plate must export as {want} mm, got {extent} mm ({aabb:?})"
+        );
+    }
+
+    let topology = binary_stl_edge_topology(&stl);
+    assert!(
+        topology.closed_and_consistently_oriented,
+        "the plate must be a closed, consistently oriented surface; got {topology:?}"
+    );
+    assert_eq!(topology.components, 1, "the plate is one body; got {topology:?}");
+
+    let v_exact = 40.0 * 40.0 * 4.0 - 13.0 * std::f64::consts::PI * 2.0 * 2.0 * 4.0;
+    let volume = binary_stl_enclosed_volume(&stl);
+    assert!(
+        v_exact * (1.0 - 1e-5) <= volume && volume <= v_exact * 1.01,
+        "the plate must enclose {v_exact} mm³ less at most the inscribed-hole \
+         deficit, i.e. [{}, {}] mm³; got {volume} mm³",
+        v_exact * (1.0 - 1e-5),
+        v_exact * 1.01
+    );
+}
+
+/// CONTROL: without the acquire, the same plate built as STEP stays on OCCT.
+/// The BRep demand path is untouched by the Manifold route.
+#[test]
+fn perforated_plate_step_build_without_the_acquire_stays_on_occt() {
+    let compiled = compile_perforated_plate();
+    let mut engine = reify_eval::Engine::with_registered_kernel(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+    );
+    let build = engine.build(&compiled, ExportFormat::Step);
+    assert_no_build_errors(&build.diagnostics, "the perforated-plate STEP build");
+
+    let plate = perforated_plate_provenance(&engine);
+    assert_eq!(
+        plate.kernel,
+        KernelId::Occt,
+        "a STEP build with no Manifold acquire realizes on OCCT; got {plate:?}"
+    );
 }

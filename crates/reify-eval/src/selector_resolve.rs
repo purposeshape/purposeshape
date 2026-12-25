@@ -7,7 +7,9 @@
 //! carried-topology mode is [`resolve_against_face_normals`].
 //!
 //! This module imports downward from `topology_selectors` (the leaf
-//! predicates and [`NormalCone`]); `topology_selectors` never imports it.
+//! predicates and [`NormalCone`]) and from `topology_attribute_resolver` (the
+//! role keywords and the attribute resolver a Named leaf uses); neither
+//! imports it.
 
 use std::collections::HashSet;
 
@@ -16,12 +18,23 @@ use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::kernel_calls;
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{
-    GeometryHandleId, GeometryKernel, QueryError, Role, TopologyAttribute, TopologyAttributeTable,
+    GeometryHandleId, GeometryKernel, KernelId, QueryError, Role, TopologyAttribute,
+    TopologyAttributeTable,
 };
 
+use crate::topology_attribute_resolver::{
+    AttributeQuery, AttributeResolution, resolve_unique_by_attribute, role_keyword,
+    role_keyword_list,
+};
 use crate::topology_selectors::{
     NormalCone, edges_at_height, edges_by_length, edges_parallel_to, faces_by_area, faces_by_normal,
 };
+
+/// The kernel scope whose construction history a role keyword reads: BRep
+/// history is recorded under the BRep kernel's scope, and
+/// [`region_query_capability`] gates every other repr away from a role
+/// keyword.
+const ROLE_HISTORY_KERNEL: KernelId = KernelId::Occt;
 
 /// The ONE set-composition rule over a [`SelectorNode`] tree, generic over
 /// how a leaf resolves.
@@ -118,8 +131,9 @@ where
 /// `ByNormal`→[`faces_by_normal`], `ByArea`→[`faces_by_area`],
 /// `ByLength`→[`edges_by_length`], `ByHeight`→[`edges_at_height`],
 /// `ByParallel`→[`edges_parallel_to`]; `All` → `extract_faces` /
-/// `extract_edges` per the selector's [`SelectorKind`]; `Named` → interim
-/// D8 stub (full name→handle resolution is δ / persistent-naming-v2).
+/// `extract_edges` per the selector's [`SelectorKind`]; `Named` → a role
+/// keyword resolved through the attribute resolver (any other label selects
+/// nothing).
 ///
 /// Set composition is [`compose`].
 ///
@@ -127,20 +141,22 @@ where
 ///
 /// Propagates any [`QueryError`] from the underlying predicate fns or kernel
 /// extraction (e.g. `InvalidHandle`, `QueryFailed`). Soft conditions (e.g. the
-/// interim `W_TOPOLOGY_TAG_STALE` for `Named`) are pushed onto `diagnostics`
-/// rather than returned as errors.
+/// `W_TOPOLOGY_TAG_STALE` of a `Named` leaf that selects nothing) are pushed
+/// onto `diagnostics` rather than returned as errors.
 pub fn resolve<K: GeometryKernel + ?Sized>(
     selector: &SelectorValue,
     kernel: &mut K,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    // Back-compat wrapper (task 4536): the table-free entry point that external
-    // callers (`crates/reify-eval/tests/harness_topology_selector/selector_boundary_gate.rs`) and the
-    // legacy in-crate caller (`eval_selector_feature_datum`) keep. Delegates
-    // with an empty default attribute table, so a `LeafQuery::ByRole` leaf
-    // resolves to empty here — harmless, since those callers never build a
-    // `ByRole` leaf (the only `ByRole`-needing caller, `resolve_selector_to_list`,
-    // calls `resolve_with_attributes` directly with the realized body's table).
+    // Back-compat wrapper (task 4536): the table-free entry point for callers
+    // holding no realized table (tests, and external callers such as
+    // `crates/reify-eval/tests/harness_topology_selector/selector_boundary_gate.rs`).
+    // It has no in-crate realized caller: every realized consumer
+    // (`resolve_selector_value_to_list`, `eval_selector_feature_datum`) calls
+    // `resolve_with_attributes` with the body's table. Delegates with an empty
+    // default attribute table, so a `ByRole` or provenance leaf resolves to
+    // empty here, and a role-keyword `Named` leaf resolves to empty plus one
+    // TopologyTagStale.
     resolve_with_attributes(
         selector,
         kernel,
@@ -213,37 +229,9 @@ fn resolve_leaf<K: GeometryKernel + ?Sized>(
         LeafQuery::ByConvexity { convexity, tol_rad } => {
             crate::selector_vocabulary_v2::edges_by_convexity(kernel, handle, *convexity, *tol_rad)
         }
-        LeafQuery::All => match kind {
-            SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
-            SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
-            SelectorKind::Body => Err(QueryError::QueryFailed(
-                "resolve: All-selector over Body kind is unsupported (no body \
-                 sub-shape extraction primitive)"
-                    .into(),
-            )),
-            // Vertex: reuse extract_vertices (task 4368, reverses D2 deferral).
-            // Mirrors Face=>extract_faces / Edge=>extract_edges; a kernel that
-            // serves no TopologyExtraction gets kernel_calls' absent-capability
-            // Err, and the OCCT impl enumerates vertices via
-            // TopExp::MapShapes(Subshape::Vertex).
-            SelectorKind::Vertex => kernel_calls::extract_vertices(kernel, handle),
-        },
-        LeafQuery::Named(_label) => {
-            // Interim D8 behavior: full name→handle resolution is δ /
-            // persistent-naming-v2. No name→handle table is plumbed through
-            // resolve(), so emit a stale-tag warning and resolve to the empty
-            // selection rather than panicking. The 7 re-typed constructors
-            // never build a Named leaf, so this path is unreachable from the
-            // .ri surface today; it exists so resolve() is total over the
-            // substrate.
-            diagnostics.push(
-                Diagnostic::warning(
-                    "named topology selectors are not yet resolvable \
-                     (persistent naming v2); selector resolved to empty",
-                )
-                .with_code(DiagnosticCode::TopologyTagStale),
-            );
-            Ok(Vec::new())
+        LeafQuery::All => extract_sub_shapes(kind, handle, kernel),
+        LeafQuery::Named(label) => {
+            resolve_named_leaf(kind, handle, label, kernel, table, diagnostics)
         }
         LeafQuery::ByRole(role) => {
             // Task 4536: pure, total, kernel-free filter over the recorded
@@ -270,8 +258,9 @@ fn resolve_leaf<K: GeometryKernel + ?Sized>(
             // resolve to empty if some OTHER body contributed entries.
             // Correlating `attr.feature_id` to the target body needs the
             // persistent-naming-v2 body→feature map (2570/2302), explicitly NOT
-            // pulled forward by this task (it must stay orthogonal to the
-            // `LeafQuery::Named` name-resolution path). The empty→Undef contract
+            // pulled forward by this task (a `LeafQuery::Named` role keyword
+            // instead resolves per candidate through the attribute resolver,
+            // scoped to the target body's sub-shapes). The empty→Undef contract
             // one layer up therefore holds per-DESIGN ("no body carries this
             // role"), NOT per-BODY.
             //
@@ -357,6 +346,126 @@ fn resolve_leaf<K: GeometryKernel + ?Sized>(
                 sense,
                 *tol_m,
             )
+        }
+    }
+}
+
+/// Enumerate every sub-shape of `kind` under `handle`: the `All` leaf.
+///
+/// # Errors
+///
+/// `QueryFailed` for `Body`, which has no sub-shape extraction primitive;
+/// otherwise whatever the kind's extractor returns.
+fn extract_sub_shapes<K: GeometryKernel + ?Sized>(
+    kind: SelectorKind,
+    handle: GeometryHandleId,
+    kernel: &mut K,
+) -> Result<Vec<GeometryHandleId>, QueryError> {
+    match kind {
+        SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
+        SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
+        SelectorKind::Body => Err(QueryError::QueryFailed(
+            "resolve: Body-kind sub-shape enumeration is unsupported (no body \
+             sub-shape extraction primitive)"
+                .into(),
+        )),
+        // Vertex: reuse extract_vertices (task 4368, reverses D2 deferral).
+        // Mirrors Face=>extract_faces / Edge=>extract_edges; a kernel that
+        // serves no TopologyExtraction gets kernel_calls' absent-capability
+        // Err, and the OCCT impl enumerates vertices via
+        // TopExp::MapShapes(Subshape::Vertex).
+        SelectorKind::Vertex => kernel_calls::extract_vertices(kernel, handle),
+    }
+}
+
+/// The `(Role, local_index)` a `Named(label)` leaf of `kind` resolves by:
+/// `Some` only for a role keyword on a Face selector.
+///
+/// Role keywords name faces only. Every seeder records an edge as
+/// `Role::NewEdge` and a vertex as a corner role, never a Cap or Side role,
+/// and a body has no sub-shape role, so a role keyword on an Edge, Vertex or
+/// Body leaf could never match. This one predicate decides both whether the
+/// leaf reads construction history ([`resolve_named_leaf`]) and whether the
+/// repr gate treats it as BRep-only ([`region_query_capability`]), so the
+/// two cannot disagree.
+fn face_role_keyword(kind: SelectorKind, label: &str) -> Option<(Role, u32)> {
+    match kind {
+        SelectorKind::Face => role_keyword(label),
+        SelectorKind::Edge | SelectorKind::Vertex | SelectorKind::Body => None,
+    }
+}
+
+/// Resolve a `Named(label)` leaf by construction role.
+///
+/// A role keyword (a row of `role_keyword`'s table) on a Face leaf
+/// enumerates the faces under `handle` and resolves the one recorded under
+/// that role through [`resolve_unique_by_attribute`] — the same resolver
+/// `@face("top")` uses, so both select the same face. Outcomes:
+///
+/// - `Resolved(id)` → `[id]`.
+/// - `FallbackToComputed` (no candidate carries construction history) → `[]`
+///   plus one `TopologyTagStale` warning.
+/// - `Unresolved` / `AmbiguousAfterSplit` → `[]`; the resolver already pushed
+///   its one warning.
+///
+/// Every other leaf resolves kernel-free to `[]` plus one `TopologyTagStale`
+/// warning, whose text names the cause:
+///
+/// - a role keyword on an Edge, Vertex or Body leaf: role keywords name
+///   faces only (see [`face_role_keyword`]);
+/// - any other label: it is not a role keyword, and string names select no
+///   region.
+fn resolve_named_leaf<K: GeometryKernel + ?Sized>(
+    kind: SelectorKind,
+    handle: GeometryHandleId,
+    label: &str,
+    kernel: &mut K,
+    table: &TopologyAttributeTable,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Vec<GeometryHandleId>, QueryError> {
+    let Some(role_and_index) = face_role_keyword(kind, label) else {
+        let message = if role_keyword(label).is_some() {
+            format!(
+                "named selector {label:?}: role keywords name faces only, and no edge, \
+                 vertex or body records a construction role; selector resolved to empty"
+            )
+        } else {
+            format!(
+                "named selector {label:?} is not a role keyword ({keywords}); string names \
+                 do not select regions — bind a selector with `let` instead; selector \
+                 resolved to empty",
+                keywords = role_keyword_list(),
+            )
+        };
+        diagnostics.push(Diagnostic::warning(message).with_code(DiagnosticCode::TopologyTagStale));
+        return Ok(Vec::new());
+    };
+    let candidates = kernel_calls::extract_faces(kernel, handle)?;
+    let query = AttributeQuery {
+        role_and_index: Some(role_and_index),
+        feature_id: None,
+    };
+    match resolve_unique_by_attribute(
+        table,
+        &candidates,
+        &query,
+        None,
+        ROLE_HISTORY_KERNEL,
+        diagnostics,
+    ) {
+        AttributeResolution::Resolved(id) => Ok(vec![id]),
+        AttributeResolution::FallbackToComputed => {
+            diagnostics.push(
+                Diagnostic::warning(format!(
+                    "named selector {label:?}: the body records no construction history \
+                     for this role keyword; selector resolved to empty"
+                ))
+                .with_code(DiagnosticCode::TopologyTagStale),
+            );
+            Ok(Vec::new())
+        }
+        AttributeResolution::Unresolved | AttributeResolution::AmbiguousAfterSplit { .. } => {
+            Ok(Vec::new())
         }
     }
 }
@@ -527,10 +636,14 @@ pub fn resolve_against_face_normals(
 
 // ── Per-leaf classification for the fail-closed gate (task #4812, #12409) ─────
 
-/// Map one leaf query to the [`reify_ir::QueryCapability`] the fail-closed gate
-/// needs (task #4812, P0β).
+/// Map one leaf of `kind` to the [`reify_ir::QueryCapability`] the
+/// fail-closed gate needs (task #4812, P0β).
 ///
-/// - `Named(_)` → `None` (un-gated; PRD §7 forbids P0β from touching task 3523's substrate).
+/// - A Face `Named(label)` with a role keyword ([`face_role_keyword`]) →
+///   `Some(BRepOnly)`: it reads construction history, like `ByRole`.
+/// - Any other `Named(_)` → `None` (un-gated): a non-keyword label, or a role
+///   keyword on an Edge, Vertex or Body leaf, never reads geometry, so its
+///   empty + `TopologyTagStale` outcome holds on every repr.
 /// - `ByRole(_)`, `CreatedByFeature(_)`, `SplitByFeature(_)` → `Some(BRepOnly)`
 ///   (construction-history-dependent; fails closed on Mesh until task 4262 writes the
 ///   Manifold attribute table).
@@ -539,10 +652,16 @@ pub fn resolve_against_face_normals(
 ///
 /// The match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a
 /// compile error.
-pub(crate) fn region_query_capability(query: &LeafQuery) -> Option<reify_ir::QueryCapability> {
+pub(crate) fn region_query_capability(
+    kind: SelectorKind,
+    query: &LeafQuery,
+) -> Option<reify_ir::QueryCapability> {
     use reify_ir::QueryCapability;
 
     match query {
+        LeafQuery::Named(label) if face_role_keyword(kind, label).is_some() => {
+            Some(QueryCapability::BRepOnly)
+        }
         LeafQuery::Named(_) => None,
         LeafQuery::ByRole(_) => Some(QueryCapability::BRepOnly),
         // Task 4831 (P3β / PRD §3 D3 sub-case a): provenance leaves are
@@ -601,7 +720,13 @@ pub(crate) fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String
         LeafQuery::ByExtremalBbox { .. } => format!("{kind_str}_extremal_bbox"),
         LeafQuery::ByExtremalCentroid { .. } => format!("{kind_str}_extremal_centroid"),
         LeafQuery::ByRole(role) => format!("{kind_str}_by_role({role:?})"),
-        LeafQuery::Named(label) => format!("named({label:?})"),
+        // The ctor the user wrote: `face("top")`, `edge("top")`, ….
+        LeafQuery::Named(label) => match kind {
+            SelectorKind::Face => format!("face({label:?})"),
+            SelectorKind::Edge => format!("edge({label:?})"),
+            SelectorKind::Vertex => format!("vertex({label:?})"),
+            SelectorKind::Body => format!("solid_body({label:?})"),
+        },
         // Task 4831 (P3β): fixed display names, not FeatureId-parametric.
         // Deliberate asymmetry: the resolve-time empty→Undef warning in
         // `geometry_ops::resolve_selector_to_list` DOES embed the concrete

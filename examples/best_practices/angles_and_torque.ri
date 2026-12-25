@@ -1,0 +1,87 @@
+module angles_and_torque
+
+import std.si_units
+import std.units
+
+// angles_and_torque.ri — IDIOM: rotating by an angle, and rating a torque. An
+// angle argument carries its unit, `deg` or `rad`; a torque carries an angle
+// divisor, `Nm` or `N*m/rad`.
+//
+//     let turned = rotate(g, dir(0, 0, 1), 45deg)
+//     param rated : Torque = 5Nm
+//
+// ANTI-PATTERN this replaces: a bare number at an angle argument, written
+// hoping it reads as degrees. It is REJECTED at compile time, not read as
+// degrees and not read as radians. Each row pairs the rejected call with the
+// same call dimensioned, and `g` is any let-bound geometry. Every row is held
+// by crates/reify-compiler/tests/harness_doc_chunks/angles_chunk_smoke.rs: the
+// left column must be rejected naming its angle argument, the right must
+// compile clean.
+//
+//     rotate(g, dir(0, 0, 1), 45)                                               -->  rotate(g, dir(0, 0, 1), 45deg)
+//     revolve(rectangle(10mm, 5mm), point3(20mm, 0mm, 0mm), dir(0, 1, 0), 360)  -->  revolve(rectangle(10mm, 5mm), point3(20mm, 0mm, 0mm), dir(0, 1, 0), 360deg)
+//     circular_pattern(g, axis_z(point3(20mm, 0mm, 0mm)), 6, 360)               -->  circular_pattern(g, axis_z(point3(20mm, 0mm, 0mm)), 6, 360deg)
+//
+// The torque anti-pattern: `param rated : Torque = 5N*m` is rejected too.
+// Work is torque times angle, and the angle carries `rad`, so a torque must
+// carry `rad^-1` for that product to be an Energy. `5N*m` has no angle
+// divisor, so it IS an Energy, the same value as `5J`; the `lift` binding
+// below asserts that. The rejection is pinned by
+// crates/reify-compiler/tests/harness_diagnostics_robustness/param_default_type_mismatch_tests.rs::energy_at_torque_param_names_both_dimensions_and_teaches_the_angle_divisor
+//
+// EVERYTHING ELSE ABOUT THE RULE HAS ONE OWNER, and is deliberately NOT
+// restated here: topic `angles` of `reify_language_reference` lists every
+// angle position, the diagnostics, and the places a bare angle is still read
+// (`sin(2.5)`, `orient_axis_angle`). Units on length arguments are
+// `dimensioned_arguments.ri`; turning a length ratio into an angle is
+// `angle_crossings.ri`.
+//
+// Verified contracts, stated as constraints below:
+//
+//   DEG AND RAD ARE ONE DIMENSION. `45deg` equals `pi / 4 * 1rad`, and
+//   `180deg` equals `pi * 1rad`.
+//
+//   `Nm` IS `N*m/rad`. `5Nm` equals `5N*m/rad`, a Torque.
+//
+//   TORQUE TIMES ANGLE IS AN ENERGY. `5Nm` turned through `90deg` is
+//   5 * pi / 2 J, about 7.854J; the `: Energy` annotation rejects any other
+//   dimension, and the band pins the magnitude.
+//
+// Bands, not sign guards: `work > 0J` would survive a regression that kept the
+// dimension and moved the magnitude. These bands fail instead.
+
+structure def AnglesAndTorque {
+    // Angles: every angle argument carries `deg` or `rad`. Directions stay bare.
+    param turn      : Angle = 45deg
+    param half_turn : Angle = 180deg
+    param n_bolts   : Int   = 6
+
+    let g      = box(10mm, 10mm, 10mm)
+    let turned = rotate(g, dir(0, 0, 1), turn)
+    let ring   = revolve(rectangle(10mm, 5mm), point3(20mm, 0mm, 0mm), dir(0, 1, 0), 360deg)
+    let bolts  = circular_pattern(g, axis_z(point3(30mm, 0mm, 0mm)), n_bolts, 360deg)
+
+    // Torque: `Nm`, or `N*m` over the radian it turns through.
+    param rated : Torque = 5Nm
+    param peak  : Torque = 12N*m/rad
+
+    // `N*m` with no angle divisor is an Energy: this annotation is the proof.
+    let lift : Energy = 5N*m
+
+    // A torque times the angle it turns through is an energy.
+    let work : Energy = rated * 90deg
+
+    // `==`, to one part in 10^9: deg and rad are one value.
+    constraint turn == pi / 4 * 1rad
+    constraint half_turn == pi * 1rad
+
+    // `Nm` is `N*m/rad`, and `N*m` is `J`.
+    constraint rated == 5N*m/rad
+    constraint lift == 5J
+
+    // 5Nm * 90deg = 5 * pi / 2 J = 7.8539...J.
+    constraint work > 7.85J
+    constraint work < 7.86J
+
+    constraint peak > rated
+}

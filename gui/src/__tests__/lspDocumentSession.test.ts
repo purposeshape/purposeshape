@@ -13,7 +13,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { createLspClient } from '../editor/lspClient';
-import { createLspDocumentSession, type LspDocumentSession } from '../editor/lspDocumentSession';
+import {
+  createLspDocumentSession,
+  runWhenCurrent,
+  type LspDocumentSession,
+} from '../editor/lspDocumentSession';
 import {
   captureLspVersionCalls,
   closedWithoutOpen,
@@ -326,6 +330,112 @@ describe('LSP document session: syncForRequest', () => {
     await synced;
     await session.dispose();
     expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+});
+
+describe('LSP document session: whenCurrent', () => {
+  it('sends the pending change at once and runs the request only after the server has answered it', async () => {
+    const calls = captureLspVersionCalls();
+    const answerDidChange = holdAnswersTo('textDocument/didChange');
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+
+    session.change(A, () => 'typed');
+    // Handed around as a bare function, the way the editor publishes it.
+    const { whenCurrent } = session;
+    const request = vi.fn(async () => 'answer');
+    const result = whenCurrent(request);
+    await settle();
+    expect(changeCalls(calls)).toEqual([didChange(A, 2, 'typed')]);
+    expect(request).not.toHaveBeenCalled();
+
+    answerDidChange();
+    await expect(result).resolves.toBe('answer');
+    expect(request).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    await settle();
+    expect(changeCalls(calls)).toHaveLength(1);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('runs the request at once when nothing is pending or unanswered', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+    const sentBefore = calls.length;
+
+    const request = vi.fn(async () => 42);
+    const result = session.whenCurrent(request);
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(result).resolves.toBe(42);
+    expect(calls).toHaveLength(sentBefore);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('still runs the request after dispose, and sends nothing', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+    session.change(A, () => 'typed');
+    await session.dispose();
+    const sentBefore = calls.length;
+
+    const request = vi.fn(async () => 'after');
+    await expect(session.whenCurrent(request)).resolves.toBe('after');
+    expect(request).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    await settle();
+    expect(calls).toHaveLength(sentBefore);
+    expect(changeCalls(calls)).toEqual([]);
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('rejects with the error the request rejects with', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+
+    const failure = new Error('request failed');
+    session.change(A, () => 'typed');
+    await expect(session.whenCurrent(() => Promise.reject(failure))).rejects.toBe(failure);
+    await expect(session.whenCurrent(() => Promise.reject(failure))).rejects.toBe(failure);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+});
+
+describe('runWhenCurrent: a request made outside the editor', () => {
+  it('goes through the mounted editor\'s gate, so the pending change is answered first', async () => {
+    const calls = captureLspVersionCalls();
+    const answerDidChange = holdAnswersTo('textDocument/didChange');
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+    session.change(A, () => 'typed');
+
+    const request = vi.fn(async () => 'answer');
+    const result = runWhenCurrent(session.whenCurrent, request);
+    await settle();
+    expect(changeCalls(calls)).toEqual([didChange(A, 2, 'typed')]);
+    expect(request).not.toHaveBeenCalled();
+
+    answerDidChange();
+    await expect(result).resolves.toBe('answer');
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('runs the request at once when no editor is mounted', async () => {
+    const request = vi.fn(async () => 7);
+    const result = runWhenCurrent(undefined, request);
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(result).resolves.toBe(7);
   });
 });
 

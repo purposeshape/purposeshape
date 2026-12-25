@@ -8,7 +8,8 @@
 //! `docs/prds/v0_3/trajectory-input-shaping.md` §11 task μ.
 
 use crate::ast::{
-    ArcDirection, ArcMove, Feedrate, GcodeCommand, IgnoredMCode, LinearMove, SetPosition,
+    ArcDirection, ArcMove, ExtrusionMode, Feedrate, GcodeCommand, LinearMove, PositioningMode,
+    SetHotendTemperature, SetPosition,
 };
 use crate::error::{ParseError, ParseErrorKind};
 
@@ -59,8 +60,8 @@ pub(crate) fn strip_comment_and_trim(line: &str) -> &str {
 ///
 /// Visible to `crate::klipper` so the Klipper parser's non-directive
 /// arm can delegate every shared G/M code line through this function —
-/// the authoritative dispatch for G0/G1/G2/G3/G92, standalone `F`, and
-/// the ignored-M-code allowlist (M82/M83/M104/M109). Do NOT duplicate
+/// the authoritative dispatch for G0/G1/G2/G3/G92, G90/G91, standalone
+/// `F`, and the non-motion M-codes (M82/M83/M104/M109). Do NOT duplicate
 /// these arms in `klipper.rs`; extend them here so both dialects stay
 /// in lock-step.
 pub(crate) fn parse_line(line_no: usize, line: &str) -> Result<GcodeCommand, ParseError> {
@@ -94,15 +95,30 @@ pub(crate) fn parse_line(line_no: usize, line: &str) -> Result<GcodeCommand, Par
             &params,
         )?)),
         "G92" => Ok(GcodeCommand::SetPosition(set_position(line_no, &params)?)),
-        // PRD §7.1 — these M-codes are parsed & retained but tagged as
-        // trajectory-irrelevant. The allowlist gate is the explicit
-        // match arm; new M-codes (e.g. task ν's Klipper additions) are
-        // wired in by extending the arm rather than duplicating the
-        // `ignored_mcode` body.
-        "M104" => Ok(ignored_mcode(104, line, cmd)),
-        "M109" => Ok(ignored_mcode(109, line, cmd)),
-        "M82" => Ok(ignored_mcode(82, line, cmd)),
-        "M83" => Ok(ignored_mcode(83, line, cmd)),
+        // PRD §7.1 — non-motion commands, each parsed into a typed value so
+        // no consumer re-interprets raw parameter text.
+        "G90" => {
+            no_params(line_no, cmd, &params)?;
+            Ok(GcodeCommand::PositioningMode(PositioningMode::Absolute))
+        }
+        "G91" => {
+            no_params(line_no, cmd, &params)?;
+            Ok(GcodeCommand::PositioningMode(PositioningMode::Relative))
+        }
+        "M82" => {
+            no_params(line_no, cmd, &params)?;
+            Ok(GcodeCommand::ExtrusionMode(ExtrusionMode::Absolute))
+        }
+        "M83" => {
+            no_params(line_no, cmd, &params)?;
+            Ok(GcodeCommand::ExtrusionMode(ExtrusionMode::Relative))
+        }
+        "M104" => Ok(GcodeCommand::SetHotendTemperature(set_hotend_temperature(
+            line_no, false, &params,
+        )?)),
+        "M109" => Ok(GcodeCommand::SetHotendTemperature(set_hotend_temperature(
+            line_no, true, &params,
+        )?)),
         other => {
             // Standalone feedrate: the leading token is itself an `F<number>`
             // parameter rather than a recognised G/M command code. Reject
@@ -144,17 +160,48 @@ pub(crate) fn parse_line(line_no: usize, line: &str) -> Result<GcodeCommand, Par
     }
 }
 
-/// Build an `IgnoredMCode` command — `params_raw` is the post-code
-/// remainder of the source line, trimmed of leading whitespace, so a
-/// bare `M82` yields an empty `params_raw` and round-trip Display
-/// reconstructs the original. The caller (the `M104`/`M109`/`M82`/`M83`
-/// match arms in `parse_line`) supplies the literal code so the
-/// allowlist gate stays explicit at the dispatch site.
-fn ignored_mcode(code: u16, line: &str, cmd: &str) -> GcodeCommand {
-    GcodeCommand::IgnoredMCode(IgnoredMCode {
-        code,
-        params_raw: line[cmd.len()..].trim_start().to_string(),
+/// Reject any parameter on a command that takes none (G90/G91/M82/M83),
+/// with the `UnexpectedTrailingTokens` shape the standalone-`F` arm uses.
+fn no_params(line_no: usize, command: &str, params: &[&str]) -> Result<(), ParseError> {
+    if params.is_empty() {
+        return Ok(());
+    }
+    Err(ParseError {
+        line: line_no,
+        kind: ParseErrorKind::UnexpectedTrailingTokens {
+            command: command.to_string(),
+            tokens: params.iter().map(|t| (*t).to_string()).collect(),
+        },
     })
+}
+
+/// Materialise a `SetHotendTemperature` from the parameter slice of an
+/// M104 (`wait == false`) / M109 (`wait == true`) line. `S` is the target;
+/// Marlin's `T`/`R`/`B`/`F`/`I` words are kept in source order; any other
+/// letter is an `InvalidParameter`, and every value goes through
+/// `parse_value`'s finite-number rule.
+fn set_hotend_temperature(
+    line_no: usize,
+    wait: bool,
+    params: &[&str],
+) -> Result<SetHotendTemperature, ParseError> {
+    let mut cmd = SetHotendTemperature {
+        wait,
+        target: None,
+        other_words: Vec::new(),
+    };
+    parse_axis_params(line_no, params, |letter, value| match letter {
+        'S' => {
+            cmd.target = Some(value);
+            Ok(())
+        }
+        'T' | 'R' | 'B' | 'F' | 'I' => {
+            cmd.other_words.push((letter, value));
+            Ok(())
+        }
+        _ => Err(letter),
+    })?;
+    Ok(cmd)
 }
 
 /// Materialise a `LinearMove` from the parameter slice of a G0/G1 line.

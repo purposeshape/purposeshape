@@ -8,11 +8,12 @@ use reify_eval::SolverPosture;
 use reify_eval::cache::{CachedResult, NodeId};
 use reify_eval::deps::DependencyTrace;
 use reify_ir::{DeterminacyState, ErrorRef, Satisfaction, Value};
-use tower_lsp::lsp_types::{DiagnosticSeverity, NumberOrString, Range, Url};
+use tower_lsp::lsp_types::{DiagnosticSeverity, Range, Url};
 
 use crate::analysis::{CompiledDocument, DocumentInput, EngineMode, analyse};
-use crate::diagnostics::fea_hint::FEA_NOT_EVALUATED_CODE;
-use crate::diagnostics::{EvalState, compute_diagnostics_with_state, freshness_diagnostics};
+use crate::diagnostics::freshness::freshness_diagnostics;
+use crate::diagnostics::{EvalState, compute_diagnostics_with_state};
+use crate::lsp_diagnostic::LspDiagnosticCode;
 use crate::test_fixtures::test_uri;
 
 const B7_SRC: &str =
@@ -116,7 +117,7 @@ fn b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true() {
     let mut hinted: Vec<Range> = result
         .diagnostics
         .iter()
-        .filter(|d| d.code == Some(NumberOrString::String(FEA_NOT_EVALUATED_CODE.to_string())))
+        .filter(|d| d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into()))
         .map(|d| d.range)
         .collect();
     hinted.sort_by_key(range_key);
@@ -136,8 +137,8 @@ const FRESHNESS_SRC: &str = "structure G {
     }
 }";
 
-/// Drives the private `freshness_diagnostics` directly, as its siblings in
-/// `diagnostics/tests.rs` do: no public route puts a cell in Failed or
+/// Drives `freshness::freshness_diagnostics` directly, as its own tests in
+/// `diagnostics/freshness.rs` do: no public route puts a cell in Failed or
 /// Pending. `Engine::eval` records no cache entry for a guarded `let`, so
 /// the states are seeded through the test-instrumentation cache seam.
 #[test]
@@ -189,17 +190,20 @@ fn freshness_reports_a_guarded_member_of_the_active_arm_only() {
             .unwrap_or_else(|| panic!("fixture sanity: no member {member}"));
         document.template_span_range(FRESHNESS_SRC, index, decl.span)
     };
-    let ranges_coded = |code: &str| -> Vec<Range> {
+    let ranges_coded = |code: LspDiagnosticCode| -> Vec<Range> {
         diagnostics
             .iter()
-            .filter(|d| d.code == Some(NumberOrString::String(code.to_string())))
+            .filter(|d| d.code == Some(code.into()))
             .map(|d| d.range)
             .collect()
     };
 
-    assert_eq!(ranges_coded("computation-failed"), [range_of("inner")]);
     assert_eq!(
-        ranges_coded("computation-pending"),
+        ranges_coded(LspDiagnosticCode::ComputationFailed),
+        [range_of("inner")]
+    );
+    assert_eq!(
+        ranges_coded(LspDiagnosticCode::ComputationPending),
         [range_of("inner_next")]
     );
     let other = range_of("other");

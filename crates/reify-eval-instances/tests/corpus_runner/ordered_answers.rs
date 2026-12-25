@@ -12,7 +12,7 @@ use reify_ir::Value;
 
 use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, in_entry, path};
-use crate::solving::{load, solve_host};
+use crate::solving::{Solving, load, solve_host};
 
 /// What a fresh host, loaded with `source` and `member_kinds` at `root`,
 /// answers at each of `paths`, asked in that order: with no solve, or,
@@ -62,7 +62,7 @@ pub fn answers_on(
         member_kinds,
         &[in_entry(root)],
         &Settings::default(),
-        solving,
+        &Solving::listing_any(solving),
     );
     let answers = paths
         .iter()

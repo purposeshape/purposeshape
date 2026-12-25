@@ -1,6 +1,6 @@
-//! Pin: the `reify` workspace binary embeds a RUNPATH entry and does NOT
-//! link conda-forge OCCT 7.9 (which would tie it to the
-//! `/etc/ld.so.conf.d/reify-deps.conf` system linker cache entry).
+//! Pin: the `reify` workspace binary embeds a RUNPATH entry and maps exactly
+//! one OCCT, the deps tree's, which it links and libgmsh loads too (task
+//! #8269); `scripts/occt_closure.py` owns that rule and its pin.
 //!
 //! This test is the binary-side complement to
 //! `crates/reify-kernel-gmsh/tests/rpath_smoke.rs`, which only inspects an
@@ -32,52 +32,14 @@ fn reify_binary_embeds_runpath() {
     );
 }
 
-/// The `reify` binary's NEEDED entries for OCCT libs must reference the
-/// system SONAME (e.g. `libTKernel.so.7.8`), never `.7.9`. Regression guard
-/// for Bug 2: the conda env at `/opt/reify-deps/lib` ships OCCT 7.9 as a
-/// transitive dep of gmsh=4.15.2; without SONAME pinning in
-/// `crates/reify-kernel-occt/build.rs`, the conda OCCT 7.9 silently shadows
-/// the system OCCT 7.8 in the link.
-///
-/// The test is skipped when no OCCT NEEDED entries are present (e.g. a
-/// stub-only build with OCCT undetected at build time).
+/// One OCCT in process (tasks #7440, #8269): the binary's resolved NEEDED
+/// closure maps exactly one OCCT copy, at the exact pin
+/// `scripts/occt_closure.py` owns (PROCESS_OCCT), and the SONAME this build
+/// links (`reify_kernel_occt::occt_soname()`) is at the pin's major.minor. That
+/// walker is the one place the rule and the pin live, so this test restates
+/// neither version. It skips only when python3 cannot be spawned.
 #[test]
-fn reify_binary_does_not_link_conda_occt_7_9() {
-    let exe = &reify_exe();
-    let Some(stdout) = readelf_d(exe) else {
-        return;
-    };
-    let needed_tk: Vec<&str> = stdout
-        .lines()
-        .filter(|l| l.contains("(NEEDED)") && l.contains("libTK"))
-        .collect();
-    if needed_tk.is_empty() {
-        eprintln!("no NEEDED libTK* entries in {exe}; OCCT likely stubbed — skipping");
-        return;
-    }
-    let leaks_7_9: Vec<&&str> = needed_tk.iter().filter(|l| l.contains(".7.9")).collect();
-    assert!(
-        leaks_7_9.is_empty(),
-        "{exe} NEEDS conda-forge OCCT 7.9 libs (set by SONAME pinning bug \
-         in reify-kernel-occt/build.rs):\n{leaks}\n\nFull NEEDED libTK* \
-         lines:\n{all}",
-        leaks = leaks_7_9
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        all = needed_tk.join("\n"),
-    );
-}
-
-/// The interim OCCT split (task #7440): the binary's resolved NEEDED closure
-/// maps exactly two OCCT copies, the system one this build links
-/// (`reify_kernel_occt::occt_soname()`, at major.minor) and libgmsh's, at the
-/// exact pin `scripts/occt_closure.py` owns. That walker is the one place the
-/// rule and the pin live, so this test restates neither version. It skips
-/// only when python3 cannot be spawned.
-#[test]
-fn reify_binary_occt_closure_is_the_interim_split() {
+fn reify_binary_maps_exactly_one_occt() {
     let exe = reify_exe();
     let Some((ok, report)) = occt_closure_walk(&repo_root(), &exe) else {
         return;
@@ -85,6 +47,43 @@ fn reify_binary_occt_closure_is_the_interim_split() {
     assert!(
         ok,
         "scripts/occt_closure.py rejects the OCCT closure of {exe}:\n{report}"
+    );
+}
+
+/// The kernel stamp (task #8269): `reify_kernel_occt::OCCT_KERNEL_VERSION`,
+/// the OCC_VERSION_COMPLETE the C++ wrapper compiled against, is exactly the
+/// process OCCT pin `scripts/occt_closure.py pinned` prints. It skips only when
+/// python3 cannot be spawned, as `occt_closure_walk` does.
+#[test]
+fn occt_kernel_version_is_the_process_occt() {
+    let walker = repo_root().join("scripts/occt_closure.py");
+    let output = match Command::new("python3")
+        .arg("-I")
+        .arg(&walker)
+        .arg("pinned")
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("python3 cannot be spawned ({e}); skipping");
+            return;
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{walker:?} pinned exited {:?}:\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pin = stdout.trim();
+    assert_eq!(
+        reify_kernel_occt::OCCT_KERNEL_VERSION,
+        pin,
+        "reify-kernel-occt compiled against OCCT {} (OCCT_KERNEL_VERSION), but the process \
+         OCCT pin (scripts/occt_closure.py PROCESS_OCCT) is {pin}: the kernel must build \
+         against the one OCCT the process maps",
+        reify_kernel_occt::OCCT_KERNEL_VERSION
     );
 }
 
@@ -399,11 +398,12 @@ fn reify_binary_has_direct_needed_libtbb_and_pin_first_in_runpath() {
     );
 }
 
-/// (e) EAGER BINDING (task 7439). Parallel OCCT booleans are the first code
-/// path that calls OCCT 7.8's TBB entry points, and lazy binding would defer a
-/// missing symbol to the first parallel boolean. `LD_BIND_NOW=1` makes the
-/// loader resolve every libTKernel->libtbb reference against the single pinned
-/// libtbb.so.12 before `main` runs.
+/// (e) EAGER BINDING (task 7439). Lazy binding would defer a missing TBB symbol
+/// to its first call. `LD_BIND_NOW=1` makes the loader resolve every libtbb
+/// reference against the single pinned libtbb.so.12 before `main` runs. Written
+/// for system OCCT 7.8's libTKernel->libtbb edge; since #8269 the deps OCCT
+/// toolkits NEED no libtbb (measured: 0 of 51), and in reify's closure only
+/// libopenvdb does, so this now guards that edge and the pin's own.
 #[test]
 fn reify_binary_binds_every_symbol_eagerly_against_pinned_tbb() {
     let exe = &reify_exe();
@@ -443,97 +443,103 @@ fn reify_binary_binds_every_symbol_eagerly_against_pinned_tbb() {
     );
 }
 
-/// (f) C++ RUNTIME BINDING (task 10113). Bare `ldd` must resolve `reify`'s
-/// libstdc++.so.6 and libgcc_s.so.1 outside the deps prefix, as it does for
-/// `reify-gui`: the deps prefix ships its own copies, and the installer bundles
-/// one copy for both binaries. The mechanism, also asserted, is OCCT's lib dir
-/// preceding the deps prefix in RUNPATH.
+/// The system multiarch dir: where noble's own copies of every system soname
+/// live (the canonical build is scoped to x86_64-unknown-linux-gnu).
+const SYSTEM_LIB_DIR: &str = "/usr/lib/x86_64-linux-gnu";
+
+/// Bound to the deps copy through the tbb pin by design (task #5192), so it is
+/// the one system-provided soname that must NOT bind the system copy.
+const TBB_PINNED_SONAME: &str = "libtbb.so.12";
+
+/// (f) SYSTEM SONAME BINDING (tasks 10113, 8269). For every direct `(NEEDED)`
+/// soname of `reify` that the system multiarch dir also provides, bare `ldd`
+/// must bind it outside the deps prefix (the dir where the NEEDED libgmsh.so*
+/// resolves). The deps prefix is a conda prefix that ships its own copies of
+/// system sonames (libstdc++, libgcc_s, the glib family); `reify-gui` binds the
+/// system copies, and the installer bundles one copy for both binaries, so
+/// `reify` must bind the system's too. libtbb.so.12 is exempt: the tbb pin binds
+/// it to the deps copy on purpose. The mechanism, also asserted: the RUNPATH
+/// entry that is the system multiarch dir precedes the deps prefix
+/// (`reify_build_utils::emit_system_lib_dir_for_bins`). Since #8269 OCCT's lib
+/// dir IS the deps prefix, so the two resolving in one dir is the normal state,
+/// not a reason to skip.
 #[test]
-fn reify_binary_binds_the_cxx_runtime_outside_the_deps_prefix() {
+fn reify_binary_binds_system_sonames_outside_the_deps_prefix() {
     let exe = &reify_exe();
     let Some(readelf) = readelf_d(exe) else {
         return;
     };
-    let (Some(tkernel), Some(gmsh)) = (
-        needed_starting_with(&readelf, "libTKernel.so"),
-        needed_starting_with(&readelf, "libgmsh.so"),
-    ) else {
-        eprintln!("{exe} lacks a NEEDED libTKernel.so* or libgmsh.so*; stub build — skipping");
+    let Some(gmsh) = needed_starting_with(&readelf, "libgmsh.so") else {
+        eprintln!("{exe} lacks a NEEDED libgmsh.so*; stub build — skipping");
         return;
     };
     let Some(ldd_out) = bare_ldd(exe) else {
         return;
     };
-    let required_dir = |soname: &str| {
-        ldd_resolved_dir(&ldd_out, soname)
-            .unwrap_or_else(|| panic!("bare ldd of {exe} does not resolve {soname}:\n{ldd_out}"))
-    };
-    let occt_dir = required_dir(tkernel);
-    let deps_dir = required_dir(gmsh);
-    if occt_dir == deps_dir {
-        eprintln!(
-            "{tkernel} and {gmsh} both resolve in {occt_dir:?}; no order or binding to check \
-             — skipping"
-        );
-        return;
-    }
-
+    let deps_dir = ldd_resolved_dir(&ldd_out, gmsh)
+        .unwrap_or_else(|| panic!("bare ldd of {exe} does not resolve {gmsh}:\n{ldd_out}"));
+    // usrmerge: ldd prints /lib/x86_64-linux-gnu, which canonicalizes to this.
+    let system_dir = std::fs::canonicalize(SYSTEM_LIB_DIR)
+        .unwrap_or_else(|e| panic!("canonicalize {SYSTEM_LIB_DIR}: {e}"));
     let runpath = runpath_entry(&readelf)
         .unwrap_or_else(|| panic!("no RUNPATH/RPATH entry in readelf -d {exe}:\n{readelf}"));
+
+    let mut checked = Vec::new();
+    let mut offenders = Vec::new();
+    for soname in needed_sonames(&readelf) {
+        if soname == TBB_PINNED_SONAME || !system_dir.join(soname).exists() {
+            continue;
+        }
+        let Some(dir) = ldd_resolved_dir(&ldd_out, soname) else {
+            // The program interpreter has no `<soname> =>` line in ldd output.
+            assert!(
+                soname.starts_with("ld-linux"),
+                "bare ldd of {exe} does not resolve {soname}, which readelf -d lists as \
+                 NEEDED:\n{ldd_out}"
+            );
+            continue;
+        };
+        checked.push(soname);
+        if dir == deps_dir {
+            offenders.push(format!(
+                "{soname}: binds {:?}, not the system copy {:?}",
+                deps_dir.join(soname),
+                system_dir.join(soname)
+            ));
+        }
+    }
+    assert!(
+        !checked.is_empty(),
+        "no direct NEEDED soname of {exe} has a copy in {system_dir:?}; the binding check \
+         has nothing to check, which is unexpected for a dynamically-linked binary.\n\n\
+         Full readelf -d output:\n{readelf}"
+    );
+    assert!(
+        offenders.is_empty(),
+        "bare ldd of {exe} binds system-provided sonames from the deps prefix {deps_dir:?} \
+         (where {gmsh} resolves):\n  {}\n\
+         The deps prefix is a conda prefix that ships its own copies of system sonames; \
+         reify-gui binds the system copies, and the installer bundles one copy for both \
+         binaries (#10113), so every system-provided soname must bind outside the deps \
+         prefix. {exe}'s RUNPATH is [{runpath}].\n\nFull ldd output:\n{ldd_out}",
+        offenders.join("\n  ")
+    );
+
     let dirs: Vec<std::path::PathBuf> = runpath
         .split(':')
         .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into()))
         .collect();
     let rank = |dir: &std::path::Path| dirs.iter().position(|d| d == dir);
-    let (occt_rank, deps_rank) = (rank(&occt_dir), rank(&deps_dir));
     // A dir missing from RUNPATH is searched after every RUNPATH entry.
-    let occt_searched_first = occt_rank.unwrap_or(dirs.len()) < deps_rank.unwrap_or(dirs.len());
-    let explain_runpath_order = || {
-        if occt_rank.is_none() && deps_rank.is_none() {
-            format!(
-                "Neither OCCT's lib dir {occt_dir:?} (where {tkernel} resolves) nor the deps \
-                 prefix {deps_dir:?} (where {gmsh} resolves) is in {exe}'s RUNPATH [{runpath}], \
-                 so both resolve through the loader's default search or the ld.so cache rather \
-                 than RUNPATH. crates/reify-cli/build.rs's emit_rpath_for_bins calls may have \
-                 regressed."
-            )
-        } else if occt_searched_first {
-            format!(
-                "{exe}'s RUNPATH [{runpath}] searches OCCT's lib dir {occt_dir:?} (where \
-                 {tkernel} resolves) before the deps prefix {deps_dir:?} (where {gmsh} \
-                 resolves), so the deps copy is reached through another route: a later RUNPATH \
-                 entry, or the ld.so cache."
-            )
-        } else {
-            format!(
-                "{exe}'s RUNPATH [{runpath}] searches the deps prefix {deps_dir:?} (where \
-                 {gmsh} resolves) before OCCT's lib dir {occt_dir:?} (where {tkernel} \
-                 resolves). An unscoped `cargo:rustc-link-arg` -rpath emitted earlier in \
-                 crates/reify-cli/build.rs reaches the bin ahead of the bin-scoped OCCT dir, so \
-                 any libstdc++/libgcc_s the deps prefix ships binds ahead of the system's."
-            )
-        }
-    };
-
-    for soname in ["libstdc++.so.6", "libgcc_s.so.1"] {
-        match ldd_resolved_dir(&ldd_out, soname) {
-            Some(dir) => assert!(
-                dir != deps_dir,
-                "bare ldd of {exe} binds {soname} from {dir:?}, the deps prefix (where {gmsh} \
-                 resolves). reify-gui binds the system's {soname}, and the installer bundles \
-                 one copy for both binaries, so reify must bind it outside the deps prefix \
-                 too. {}\n\nFull ldd output:\n{ldd_out}",
-                explain_runpath_order()
-            ),
-            None if needed_sonames(&readelf).any(|needed| needed == soname) => panic!(
-                "bare ldd of {exe} does not resolve {soname}, which readelf -d lists as \
-                 NEEDED:\n{ldd_out}"
-            ),
-            None => eprintln!("{exe} neither NEEDs nor loads {soname}; skipping its binding check"),
-        }
-    }
-
-    assert!(occt_searched_first, "{}", explain_runpath_order());
+    let (system_rank, deps_rank) = (rank(&system_dir), rank(&deps_dir));
+    assert!(
+        system_rank.unwrap_or(dirs.len()) < deps_rank.unwrap_or(dirs.len()),
+        "{exe}'s RUNPATH [{runpath}] must reach the system multiarch dir {system_dir:?} \
+         (rank {system_rank:?}) before the deps prefix {deps_dir:?} (rank {deps_rank:?}): \
+         RUNPATH is searched per directory, so the first dir holding a soname supplies it. \
+         crates/reify-cli/build.rs must call reify_build_utils::emit_system_lib_dir_for_bins \
+         after emit_tbb_pin_for_bins and before its emit_rpath_for_bins calls."
+    );
 }
 
 /// The `(NEEDED)` sonames in `readelf -d` output, in order.

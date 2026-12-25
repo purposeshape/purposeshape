@@ -102,7 +102,7 @@
 //!
 //! ## CLI posture — opt-in, like PDIAG
 //!
-//! The DETECTORS row in `bin/reify-audit.rs` keeps PDOCCOVER out of the
+//! The DETECTORS row in `cli/detectors.rs` keeps PDOCCOVER out of the
 //! pattern-less default sweep. Its findings are High and the exit code is
 //! the High-severity count, so a ledger drifting against an unrelated edit
 //! would move every bare `reify-audit` exit code. The hard gate is

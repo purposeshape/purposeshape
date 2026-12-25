@@ -290,7 +290,7 @@ pub trait JCodemunchOps {
 /// 2. Detector runs that never touch the seam (`needs_jcodemunch() == false`).
 /// 3. The fallback for a needed seam that is unreachable, refused the
 ///    handshake, or sits over an unusable index
-///    ([`jcodemunch_seam::Seam::Unavailable`](crate::jcodemunch_seam::Seam::Unavailable)). The bin records the affected
+///    ([`jcodemunch_seam::Seam::Unavailable`](crate::jcodemunch_seam::Seam::Unavailable)). The CLI (`cli`) records the affected
 ///    detectors as unexamined in that case, so their silence is not read as
 ///    a clean result.
 /// 4. The `*-baseline-gen` structural censuses, which still have to populate

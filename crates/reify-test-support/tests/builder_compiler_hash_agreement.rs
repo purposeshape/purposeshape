@@ -121,10 +121,10 @@ fn user_fn_call_content_hash_matches_compiler() {
     let compiler_expr = &compiled.functions[1].body.result_expr;
     match &compiler_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "add1");
+            assert_eq!(function_name.name(), "add1");
             assert_eq!(args.len(), 1);
         }
         other => panic!("expected UserFunctionCall kind, got {:?}", other),

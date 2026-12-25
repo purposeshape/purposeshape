@@ -57,6 +57,7 @@ use crate::assembly::{
 };
 use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination, apply_point_load};
 use crate::constitutive::IsotropicElastic;
+use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::elements::shell_frame::{build_shell_frame, plane_stress_d};
 use crate::form_find::MemberKind;
 use crate::geometric_stiffness::{MembranePrestress, bar_tangent_stiffness, membrane_tangent_stiffness};
@@ -127,7 +128,7 @@ impl Default for MembraneLoadOptions {
 
 /// Reason a membrane load solve is infeasible. Surfaced by the trampoline as an
 /// `E_MembraneLoadInfeasible` diagnostic (PRD §11 contract).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MembraneLoadError {
     /// Input arrays disagree in length (e.g. `loads.len() != nodes.len()`), or a
     /// bar endpoint / patch corner / support node index is out of range for the
@@ -135,9 +136,13 @@ pub enum MembraneLoadError {
     DimensionMismatch,
     /// Every node is fixed — there is no free DOF to solve for.
     EmptyFreeSet,
-    /// The assembled tangent system was singular (a free node touched by no
-    /// active bar or patch), or the inner CG solve failed to converge.
+    /// The assembled tangent system was singular: a free node touched by no
+    /// active bar or patch.
     SingularSystem,
+    /// An inner CG pass used its whole `options.cg.max_iter` without reaching
+    /// `options.cg.tolerance`, so its iterate is not a displacement field. The
+    /// verdict is [`cg_cap_failure`]'s.
+    CgCapExhausted(CgCapExhausted),
     /// The tension-only active set did not reach a fixed point within
     /// `max_active_set_iters` passes (PRD §11 Q5 defensive guard).
     ActiveSetDidNotConverge {
@@ -174,8 +179,9 @@ pub struct MembraneLoadSolve {
     /// Number of tension-only active-set passes performed before the fixed point
     /// (all elements active ⇒ `1`).
     pub active_set_iterations: usize,
-    /// Whether the solve converged: the inner CG converged on every pass and the
-    /// active set reached a fixed point within the iteration cap.
+    /// Whether the solve converged. Always `true` on `Ok`: a capped inner CG
+    /// pass is [`MembraneLoadError::CgCapExhausted`] and an active set that
+    /// misses its fixed point is [`MembraneLoadError::ActiveSetDidNotConverge`].
     pub converged: bool,
 }
 
@@ -195,8 +201,10 @@ pub struct MembraneLoadSolve {
 /// - [`MembraneLoadError::DimensionMismatch`] — `loads.len() != nodes.len()`, or
 ///   a bar endpoint / patch corner / support index lies outside `0..nodes.len()`.
 /// - [`MembraneLoadError::EmptyFreeSet`] — every node is anchored.
-/// - [`MembraneLoadError::SingularSystem`] — an inner CG pass failed to converge,
-///   or a free node has no incident bar or patch.
+/// - [`MembraneLoadError::SingularSystem`] — a free node has no incident bar or
+///   patch.
+/// - [`MembraneLoadError::CgCapExhausted`] — an inner CG pass exhausted
+///   `options.cg.max_iter` without reaching `options.cg.tolerance`.
 /// - [`MembraneLoadError::ActiveSetDidNotConverge`] — the tension-only active set
 ///   did not reach a fixed point within `options.max_active_set_iters` passes.
 pub fn membrane_load_analysis(
@@ -286,7 +294,7 @@ pub fn membrane_load_analysis(
 
     let displacements = loop {
         iterations += 1;
-        let (disp, conv) = solve_active_pass(
+        let disp = solve_active_pass(
             nodes,
             bar_members,
             membrane_patches,
@@ -297,11 +305,6 @@ pub fn membrane_load_analysis(
             &is_fixed,
             options,
         )?;
-        // A pass whose inner CG did not converge ⇒ a singular / ill-conditioned
-        // reduced tangent system. Surface it rather than a silently-wrong field.
-        if !conv {
-            return Err(MembraneLoadError::SingularSystem);
-        }
 
         let mut dropped_any = false;
         // Drop any active cable that has gone compressive (struts carry
@@ -411,8 +414,12 @@ pub fn membrane_load_analysis(
 /// [`assemble_global_stiffness`] into ONE system), applies the per-node external
 /// loads, pins every `fixed_nodes` support in all three axes via homogeneous
 /// Dirichlet BCs, and solves the reduced system with CG. Returns the per-node
-/// displacement field and the CG convergence flag. The tension-only active set
-/// calls it once per pass with a shrinking active set.
+/// displacement field. The tension-only active set calls it once per pass with
+/// a shrinking active set.
+///
+/// Returns [`MembraneLoadError::CgCapExhausted`] when the CG solve exhausts its
+/// cap. `solve_cg` without a progress callback ends only converged or at its
+/// cap, so every unconverged pass is a capped one.
 ///
 /// Returns [`MembraneLoadError::SingularSystem`] if any free (non-`is_fixed`) node
 /// is touched by no currently-active bar or patch — a zero-stiffness, rigid-body
@@ -431,7 +438,7 @@ fn solve_active_pass(
     fixed_nodes: &[usize],
     is_fixed: &[bool],
     options: &MembraneLoadOptions,
-) -> Result<(Vec<[f64; 3]>, bool), MembraneLoadError> {
+) -> Result<Vec<[f64; 3]>, MembraneLoadError> {
     let n_nodes = nodes.len();
 
     // Per-active-element connectivity + tangent stiffness, plus the 1-node
@@ -531,6 +538,9 @@ fn solve_active_pass(
     apply_dirichlet_row_elimination(&mut k_global, &mut f, &bcs);
 
     let result = solve_cg(&k_global, &f, options.cg, SolverMode::Deterministic);
+    if let Some(cap) = cg_cap_failure(&result, &options.cg) {
+        return Err(MembraneLoadError::CgCapExhausted(cap));
+    }
 
     // Scatter the flat displacement vector into per-node [x, y, z].
     let u = result.u();
@@ -539,7 +549,7 @@ fn solve_active_pass(
         *d = [u[3 * node], u[3 * node + 1], u[3 * node + 2]];
     }
 
-    Ok((displacements, result.converged))
+    Ok(displacements)
 }
 
 /// Constant in-plane membrane stress delta `Δσ` (symmetric 2×2, local frame) for
@@ -1036,5 +1046,57 @@ mod tests {
             vec![false, true],
             "patch B slackens, patch A stays taut",
         );
+    }
+
+    // ---- task 12420 (Item 2): a capped inner CG pass is CgCapExhausted ------
+
+    /// A well-posed two-patch square: nodes 0 and 1 anchored, the free nodes 2
+    /// and 3 coupled through the shared diagonal patch edge, and an oblique load
+    /// on node 2, so no single CG iteration reaches the solution.
+    fn coupled_square_problem() -> KernelProblem {
+        let nodes = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let patches = vec![patch(0, 1, 2), patch(0, 2, 3)];
+        let mut loads = vec![[0.0, 0.0, 0.0]; nodes.len()];
+        loads[2] = [0.3, 0.5, -0.2];
+        (nodes, patches, loads, vec![0, 1])
+    }
+
+    #[test]
+    fn a_capped_inner_cg_pass_is_cg_cap_exhausted_not_singular() {
+        let (nodes, patches, loads, fixed) = coupled_square_problem();
+        let options = MembraneLoadOptions {
+            cg: CgSolverOptions {
+                max_iter: 1,
+                tolerance: 1e-30,
+            },
+            ..guard_options(64)
+        };
+        match membrane_load_analysis(&nodes, &[], &patches, &loads, &fixed, &options) {
+            Err(MembraneLoadError::CgCapExhausted(cap)) => {
+                assert_eq!(cap.max_iter, 1);
+                assert_eq!(cap.iterations, 1);
+                assert!(
+                    cap.relative_residual > cap.tolerance,
+                    "a capped pass's residual is above its tolerance, got {cap:?}",
+                );
+            }
+            other => panic!("a one-iteration cap must be CgCapExhausted, got {other:?}"),
+        }
+    }
+
+    /// Control: the same problem with a working cap solves, so the failure
+    /// above is the cap and not an infeasible problem.
+    #[test]
+    fn the_coupled_square_solves_under_a_working_cap() {
+        let (nodes, patches, loads, fixed) = coupled_square_problem();
+        let solve =
+            membrane_load_analysis(&nodes, &[], &patches, &loads, &fixed, &guard_options(64))
+                .expect("the coupled square is well posed");
+        assert!(solve.converged);
     }
 }

@@ -1,0 +1,4 @@
+structure def Part {
+    param geometry : Solid = difference(box(20mm, 20mm, 10mm), box(5mm, 5mm, 10mm))
+    sub display = DisplayOutput(subject: geometry)
+}

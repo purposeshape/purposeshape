@@ -34,12 +34,13 @@ pub(crate) fn contexts() -> Result<&'static [ModuleContext<'static>], SourceRefu
     Ok(CONTEXTS.get_or_init(|| {
         parsed
             .iter()
-            .map(|(module, compiled)| {
-                let imports = imports_of(compiled);
+            .map(|stdlib| {
+                let imports = imports_of(stdlib.compiled);
                 ModuleContext::new(
-                    Some(module_name(&module.path)),
-                    module,
-                    compiled,
+                    Some(module_name(&stdlib.parsed.path)),
+                    &stdlib.source,
+                    &stdlib.parsed,
+                    stdlib.compiled,
                     imports.clone(),
                     &imports,
                 )
@@ -75,18 +76,24 @@ fn lower() -> Result<StdlibPart, SourceRefusal> {
     })
 }
 
-type ParsedStdlib = Vec<(ParsedModule, &'static CompiledModule)>;
+/// One stdlib module: its embedded source, its parse, and the stdlib build's
+/// compile of it.
+struct StdlibModule {
+    source: String,
+    parsed: ParsedModule,
+    compiled: &'static CompiledModule,
+}
+
+type ParsedStdlib = Vec<StdlibModule>;
 
 /// Every stdlib module parsed, the way the stdlib build parses it, beside
-/// that build's compile of it; parsed on the first call.
+/// its source and that build's compile of it; parsed on the first call.
 fn parsed() -> &'static Result<ParsedStdlib, SourceRefusal> {
     static PARSED: OnceLock<Result<ParsedStdlib, SourceRefusal>> = OnceLock::new();
     PARSED.get_or_init(|| stdlib_sources().into_iter().map(parse_module).collect())
 }
 
-fn parse_module(
-    (registered, source): (&str, String),
-) -> Result<(ParsedModule, &'static CompiledModule), SourceRefusal> {
+fn parse_module((registered, source): (&str, String)) -> Result<StdlibModule, SourceRefusal> {
     let path = ModulePath::from_dotted(registered)
         .unwrap_or_else(|e| panic!("a stdlib module is registered by its path: {e:?}"));
     let module = compiled()
@@ -99,7 +106,11 @@ fn parse_module(
         .collect();
     let parsed = reify_syntax::parse_with_prelude_enums(&source, path.clone(), &enum_names);
     if parsed.errors.is_empty() {
-        Ok((parsed, module))
+        Ok(StdlibModule {
+            source,
+            parsed,
+            compiled: module,
+        })
     } else {
         Err(SourceRefusal::NotParsed {
             module: path,

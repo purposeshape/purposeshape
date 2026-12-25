@@ -1,0 +1,13 @@
+#precision(0.05mm)
+structure def Fine {
+    #precision(0.5mm)
+    sub leaf : Leaf
+    let made = Leaf()
+}
+structure def Leaf {
+    let body = box(1mm, 1mm, 1mm)
+}
+structure def Top {
+    sub f : Fine
+    sub l : Leaf
+}

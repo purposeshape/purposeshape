@@ -14,8 +14,8 @@ use std::collections::{BTreeSet, HashMap};
 use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_expr::{
-    CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
-    eval_expr, eval_expr_or_pending,
+    CallRequest, CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader,
+    UncalledFunction, eval_expr, eval_expr_or_pending,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledMatchArm, CompiledPattern,
@@ -79,6 +79,10 @@ impl PendingReader for TestReader {
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
         panic!("no expression of this file calls a function: {function} ({why:?})")
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("no expression of this file calls a built-in given a shape: {request:?}")
     }
 }
 
@@ -609,7 +613,7 @@ fn unary_fn(name: &str, body: CompiledExpr) -> CompiledFunction {
 }
 
 fn call(function: &CompiledFunction, args: Vec<CompiledExpr>) -> CompiledExpr {
-    CompiledExpr::user_function_call(function.name.clone(), args, function.return_type.clone())
+    CompiledExpr::user_function_call(function.fn_ref(), args, function.return_type.clone())
 }
 
 #[test]
@@ -767,11 +771,11 @@ fn identity(captures: &[&ValueCellId]) -> CompiledExpr {
 }
 
 fn map_or(subject: CompiledExpr, default: CompiledExpr, f: CompiledExpr) -> CompiledExpr {
-    CompiledExpr::user_function_call("map_or".to_string(), vec![subject, default, f], Type::Int)
+    reify_test_support::builders::user_fn_call("map_or", vec![subject, default, f], Type::Int)
 }
 
 fn map_err(subject: CompiledExpr, f: CompiledExpr) -> CompiledExpr {
-    CompiledExpr::user_function_call("map_err".to_string(), vec![subject, f], result_type())
+    reify_test_support::builders::user_fn_call("map_err", vec![subject, f], result_type())
 }
 
 fn result_value(variant: &str, field: &str, n: i64) -> Value {
@@ -878,8 +882,8 @@ fn map_err_on_err_with_a_pending_capture_does_not_apply_its_function() {
 /// `MultiLoadEmptyCases` to the runtime sink.
 fn solve_with_no_cases(m: &ValueCellId) -> CompiledExpr {
     let no_cases = CompiledExpr::list_literal(vec![], Type::List(Box::new(Type::Int)));
-    CompiledExpr::user_function_call(
-        "solve_load_cases".to_string(),
+    reify_test_support::builders::user_fn_call(
+        "solve_load_cases",
         vec![
             list_expr(vec![read_int(m)]),
             int(1),
@@ -1030,4 +1034,22 @@ fn a_face_or_edge_selector_evaluates_its_arguments() {
         assert_eq!(pending_eval(&expr, &reader), Evaluated::Value(Value::Undef));
         assert_eq!(asked(&reader), ids(&[&n]));
     }
+}
+
+// ── a sub's geometry member is read under the new entry ─────────────────────
+
+/// Under the new entry a sub's geometry member (`self.a.body`) is read
+/// through the scope as any cell is: its value when here, pending when not
+/// here yet (geometry-on-the-core 5.5). The old entry still refuses it, as
+/// `reify-expr`'s own `cross_sub_geometry_ref_panics_in_eval_when_not_consumed`
+/// pins.
+#[test]
+fn a_sub_s_geometry_member_is_read_through_the_scope_under_the_new_entry() {
+    let body = ValueCellId::new("Probe.a", "body");
+    let expr = CompiledExpr::cross_sub_geometry_ref(body.clone(), Type::Geometry);
+    let here = TestReader::new().with(&body, Value::Int(7));
+    assert_eq!(pending_eval(&expr, &here), Evaluated::Value(Value::Int(7)));
+    assert_eq!(asked(&here), ids(&[&body]));
+    let not_yet = TestReader::new().not_yet(&body);
+    assert_eq!(pending_eval(&expr, &not_yet), Evaluated::Pending);
 }

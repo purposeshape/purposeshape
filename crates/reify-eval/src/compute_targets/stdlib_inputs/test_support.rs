@@ -164,6 +164,11 @@ pub(crate) fn as_printed_options() -> Value {
     )
 }
 
+/// A complete `FDMSliceOptions`: the default R-fast `target_fidelity`.
+pub(crate) fn fdm_slice_options() -> Value {
+    structure("FDMSliceOptions", vec![("target_fidelity", Value::Int(0))])
+}
+
 /// A complete `FDMProcess`: Z build axis, 0.2 mm layers, 3 walls, 4
 /// top/bottom layers, 20 % gyroid infill, an ABS-like base material.
 pub(crate) fn fdm_process() -> Value {

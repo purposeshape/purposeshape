@@ -258,7 +258,7 @@ fn manifold_extract_faces_returns_stable_ids() {
     );
     let mut manifold = ManifoldKernel::new();
     let handle = manifold
-        .ingest_mesh(&mesh)
+        .ingest_mesh(&reify_test_support::validated(mesh))
         .expect("ingest_mesh should accept a validated real OCCT box mesh");
 
     let runs = run_thrice("manifold extract_faces", || {
@@ -307,7 +307,7 @@ fn manifold_extract_edges_returns_stable_ids() {
     );
     let mut manifold = ManifoldKernel::new();
     let handle = manifold
-        .ingest_mesh(&mesh)
+        .ingest_mesh(&reify_test_support::validated(mesh))
         .expect("ingest_mesh should accept a validated real OCCT box mesh");
 
     let runs = run_thrice("manifold extract_edges", || {

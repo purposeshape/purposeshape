@@ -9,9 +9,10 @@
 # REIFY_WARM_LANE_GC_SWEEP_MODE.
 #
 # Driven by deploy/systemd/reify-warm-lane-gc.timer (periodic oneshot).
-# The on-demand path, dark-factory's per-acquire reclaim (git_ops.py
-# _run_warm_lane_gc_reclaim: disk-guard check → reclaim → requeue on low disk),
-# is separate; this wrapper is the BACKGROUND sweep that keeps the pool lean.
+# The on-demand path, dark-factory's per-acquire reclaim (dark-factory
+# `orchestrator/src/orchestrator/git_ops.py::GitOps._run_warm_lane_gc_reclaim`:
+# disk-guard check → reclaim → requeue on low disk), is separate; this wrapper
+# is the BACKGROUND sweep that keeps the pool lean.
 #
 # Fail-open: if the warm-lane worktrees dir (worktree_base / --mount) does not exist,
 # warn on stderr and exit 0 — the timer must degrade quietly on a cold host or
@@ -22,27 +23,12 @@
 # rename-then-background-rm leaves behind when SIGKILL'd mid-reseed. An entry is
 # removed only when its encoded PID is dead AND no live process still references
 # it (cwd / open fd / mmap). This lives in the periodic sweep, not gc.sh's
-# per-acquire reclaim — see _reap_stale_trash below for the reason, which is
-# NOT "the /proc scan is too costly for the per-acquire reclaim": task 5572 moved the lane guard's own
-# per-entry scan onto exactly that path, cost measured and accepted.
+# per-acquire reclaim, for the janitorial-scope reason _reap_stale_trash states.
 #
-# Live-consumer lane guard (task 5378 → MOVED INTO warm-lane-gc.sh by task 5572):
-# this sweep no longer computes a live-lane CSV and no longer passes
-# --extra-protect-glob. The guard now lives in the PRIMITIVE, checked per lane
-# (and per orphan) immediately before that entry's reset/remove.
-#
-# Two reasons, both load-bearing:
-#   1. Two entry points, one operation. This sweep wrapper was only ONE caller of
-#      gc.sh; dark-factory's per-acquire reclaim (git_ops.py _run_warm_lane_gc_reclaim)
-#      invokes `warm-lane-gc.sh reclaim --mount <base>` and has never passed
-#      --extra-protect-glob. A wrapper-side guard could therefore never cover the
-#      hot per-acquire path — which is precisely where esc-5334-6 (earlier
-#      instance esc-5375-1) bites. In the primitive, every caller inherits it
-#      with no dark-factory change.
-#   2. The up-front CSV was itself a TOCTOU. It was computed ONCE and then
-#      consumed across a 25-40 minute lane-by-lane traversal, so a lane that went
-#      live mid-pass was unprotected. Checking per lane, immediately before that
-#      lane's reset and under the flock gc.sh already holds, closes the window.
+# Live-consumer lane guard: this sweep computes no live-lane CSV and passes no
+# --extra-protect-glob, because the per-entry live-reference guard lives in
+# warm-lane-gc.sh (`_with_entry_gate`; docs/prds/warm-lane-pool-space-safety.md
+# §8.4, "Live-reference gate"), so every caller inherits it.
 # The complementary long-term fix — the verify CONSUMER holding ${LANE_DIR}.lock
 # across its whole run — is dark-factory wiring (cross-repo seam), filed separately.
 #
@@ -55,8 +41,9 @@
 # Options:
 #   --mount DIR        Warm-lane WORKTREES base dir — the value dark-factory
 #                      passes as str(self.worktree_base) to warm-lane scripts
-#                      (git_ops.py _run_warm_lane_gc_reclaim line 1401); NOT
-#                      the XFS mount point.  Forwarded verbatim to gc.sh --mount.
+#                      (dark-factory
+#                      `orchestrator/src/orchestrator/git_ops.py::GitOps._run_warm_lane_gc_reclaim`);
+#                      NOT the XFS mount point.  Forwarded verbatim to gc.sh --mount.
 #                      Default: $REIFY_WARM_LANE_WORKTREES, else
 #                      $REIFY_WARM_LANE_MOUNT/worktrees; no built-in path — the
 #                      installed unit passes --mount. Nothing resolved is a
@@ -75,7 +62,8 @@
 #                      reflink reseed from the base, which stages a rename-to-trash
 #                      (frees 0 bytes) then a reflink clone whose metadata
 #                      write a near-full volume denies — the reset=N/removed=0
-#                      deadlock of the 2026-07-10 outage. Deliberately well
+#                      deadlock (space-safety §8.4, Emergency low-water
+#                      trigger). Deliberately well
 #                      below scripts/warm-lane-disk-guard.sh's 50 GiB admission floor: that
 #                      floor denies NEW work, this floor stops STAGING a
 #                      space-consuming reseed once free is critically low.
@@ -193,18 +181,15 @@ EOF
 # $WORKTREES/.reseed-trash/<basename LANE_DIR>.<pid> then background-rm's it. A
 # SIGKILL between the rename and the rm strands that trash; the seed's own
 # orphan-sweep only recovers it on the NEXT acquire of THAT lane, so a lane
-# never re-acquired strands it forever (observed 224 GB on 2026-07-21). This
+# never re-acquired strands it forever. This
 # reaper generalizes the seed's single-lane, next-acquire-only sweep into a
 # pool-wide dead-PID sweep over the whole .reseed-trash/ dir.
 #
 # It lives in this periodic sweep backstop (systemd timer + hand-run), NOT in
-# warm-lane-gc.sh's per-acquire reclaim hot path. The reason is JANITORIAL
-# SCOPE, not cost: task 5572 put the lane guard's own per-entry /proc scan
-# directly on the per-acquire reclaim path (~1.9s per entry, measured — see the COST REVERSAL note
-# in warm-lane-gc.sh's header), so "too costly for the per-acquire reclaim" is no longer a reason for
-# anything. Trash reaping is pool-wide disk hygiene with no admission-time
-# correctness requirement: a per-acquire caller gains nothing from it, and folding it in
-# would add a whole extra batch /proc scan per admission for zero per-acquire benefit.
+# warm-lane-gc.sh's per-acquire reclaim hot path, for JANITORIAL SCOPE: trash
+# reaping is pool-wide disk hygiene with no admission-time correctness
+# requirement, so folding it in would add a batch /proc scan per admission for
+# no per-acquire benefit.
 #
 # An entry is reaped ONLY when its encoded PID is dead AND no live process still
 # references the dir via cwd / open fd / mmap — defending against PID reuse and
@@ -248,8 +233,8 @@ _reap_stale_trash() {
     [ "${#cand_entries[@]}" -gt 0 ] || return 0
 
     # Observability: a large candidate count means a lot of trash accreted at
-    # once (e.g. the 224 GB 2026-07-21 strand); log it so a pathological count
-    # is visible even though the scan below is single-pass.
+    # once; log it so a pathological count is visible even though the scan
+    # below is single-pass.
     if [ "${#cand_entries[@]}" -ge 16 ]; then
         _info "stale reseed-trash reaper: ${#cand_entries[@]} dead-PID candidate entries this sweep"
     fi

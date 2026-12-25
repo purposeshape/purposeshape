@@ -115,6 +115,12 @@ pub enum Count {
     Decided,
     DecidedNotAtTheFirst,
     DecidedNotAtTheLast,
+    /// A solve decided on a candidate one of whose parts leaves its
+    /// unknown absent.
+    DecidedOnAnAbsentPart,
+    /// A solve decided on a candidate one of whose parts leaves its
+    /// unknown unassigned.
+    DecidedOnAnUnassignedPart,
     NoCandidateHolds,
     /// A candidate up to the decision rejected, on its edited snapshot,
     /// by a deciding constraint that is not the first of its list.
@@ -137,7 +143,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const EVERY: [Count; 51] = [
+    pub const EVERY: [Count; 53] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
@@ -176,6 +182,8 @@ impl Count {
         Count::Decided,
         Count::DecidedNotAtTheFirst,
         Count::DecidedNotAtTheLast,
+        Count::DecidedOnAnAbsentPart,
+        Count::DecidedOnAnUnassignedPart,
         Count::NoCandidateHolds,
         Count::RejectedNotByTheFirstDeciding,
         Count::K6NotJudged,
@@ -253,6 +261,12 @@ impl Count {
             Count::Decided => "solves decided",
             Count::DecidedNotAtTheFirst => "decided at a candidate not the first",
             Count::DecidedNotAtTheLast => "decided at a candidate not the last",
+            Count::DecidedOnAnAbsentPart => {
+                "solves decided on a candidate leaving an unknown absent"
+            }
+            Count::DecidedOnAnUnassignedPart => {
+                "solves decided on a candidate leaving an unknown unassigned"
+            }
             Count::NoCandidateHolds => "solves where no candidate holds",
             Count::RejectedNotByTheFirstDeciding => {
                 "candidates rejected by a deciding constraint not the first"
@@ -313,6 +327,16 @@ impl Reached {
         self.add(Count::DecidedNotAtTheFirst, u64::from(not_first));
         let not_last = decided.is_some_and(|at| at + 1 < candidates);
         self.add(Count::DecidedNotAtTheLast, u64::from(not_last));
+        let parts: &[toy::Part] = match decision {
+            Decision::At { parts, .. } => parts,
+            Decision::NoCandidateHolds => &[],
+        };
+        let leaves = |part: toy::Part| u64::from(parts.contains(&part));
+        self.add(Count::DecidedOnAnAbsentPart, leaves(toy::Part::Absent));
+        self.add(
+            Count::DecidedOnAnUnassignedPart,
+            leaves(toy::Part::Unassigned),
+        );
         self.add(
             Count::RejectedNotByTheFirstDeciding,
             judged.rejected_not_by_the_first,
@@ -348,6 +372,12 @@ impl Reached {
     fn trial(&mut self, truth: &Truth, at: usize, trial: &Trial, row: &[Saw]) {
         self.add(Count::Trials, 1);
         self.add(Count::ReadsJudged, row.len() as u64);
+        let supposes = |outcome: &Expect| u64::from(trial.supposing().any(|(_, at)| at == outcome));
+        self.add(Count::TrialsSupposingAbsent, supposes(&Expect::Absent));
+        self.add(
+            Count::TrialsSupposingAFailure,
+            supposes(&Expect::Failure(toy::unassigned())),
+        );
         match &truth.edited[at] {
             Some(edited) => {
                 let compared = edited.compared.len() as u64;

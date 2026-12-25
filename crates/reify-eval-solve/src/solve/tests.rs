@@ -2,20 +2,31 @@
 //! (docs/prds/solve-on-the-core.md sections 5.5 and 5.6): each model's
 //! answers asked in both orders on fresh debug hosts.
 
-use reify_core::PathStep;
+use reify_core::{InstancePath, PathName, PathStep};
+use reify_eval_core::{Hash128, Input};
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, HostAnswer, ReasonAnswer, Registration, Settings,
-    SolveFailure, UnbuiltSolve,
+    AnswerFailure, Class, DecisionAnswer, Edge, HostAnswer, ObjectiveLine, PartRanksAnswer,
+    RankDid, RankRecord, ReasonAnswer, Registration, Settings, SettledBy, Side, SnapshotInputs,
+    SolveAnswer, SolveFailure, StoppedBy, UnbuiltSolve, Writer,
 };
+use reify_eval_source::Sense;
 use reify_ir::Value;
 
-use crate::search::Search;
-use crate::test_host::{answers, answers_registered, answers_with_settings, mm};
+use crate::search::{Proposals, Search};
+use crate::setting_inputs::{ReadSettings, input_key};
+use crate::setting_value::SettingValue;
+use crate::settings::Setting;
+use crate::test_host::{
+    answers, answers_beside, answers_geometry_row_emptied, answers_registered,
+    answers_with_settings, mm, solves,
+};
 
+/// `value`, decided where fit and the `==` comparison left it one value.
 fn decided(value: Value) -> HostAnswer {
     HostAnswer::Decision(DecisionAnswer::Decided {
         value,
         notes: Vec::new(),
+        settled_by: SettledBy::Pinned,
     })
 }
 
@@ -29,6 +40,53 @@ fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
 
 fn mms(values: &[f64]) -> Vec<Value> {
     values.iter().copied().map(mm).collect()
+}
+
+/// `values` as integers.
+fn ints(values: &[i64]) -> Vec<Value> {
+    values.iter().copied().map(Value::Int).collect()
+}
+
+/// `Host::solve` reads the solve of the group holding an unknown through
+/// its instance's planning node (leaf ζ #11842): each unknown of the group
+/// with its decision, and each part with its unknowns and its ranks, none
+/// for a part that uses no objective. `x` and `y` are one group and one
+/// part; `z`, which nothing ties to them, is a group of its own.
+#[test]
+fn the_host_answers_the_solve_of_the_group_holding_an_unknown() {
+    let answered = solves(
+        "structure def A { let x : Length = auto   let y : Length = auto   \
+         let z : Length = auto   constraint x + y == 25mm   constraint x == 20mm   \
+         constraint z == 7mm }",
+        "A",
+        &[
+            ("A.x", mms(&[10.0, 20.0])),
+            ("A.y", mms(&[5.0, 15.0])),
+            ("A.z", mms(&[7.0, 8.0])),
+        ],
+        &["A.x", "A.y", "A.z"],
+    );
+    let member = |name: &str| vec![PathStep::Member(PathName::new(name).expect("a name"))];
+    let decided = |value: f64| DecisionAnswer::Decided {
+        value: mm(value),
+        notes: Vec::new(),
+        settled_by: SettledBy::Pinned,
+    };
+    let xy = HostAnswer::Solve(SolveAnswer {
+        decisions: vec![(member("x"), decided(20.0)), (member("y"), decided(5.0))],
+        parts: vec![PartRanksAnswer {
+            unknowns: vec![member("x"), member("y")],
+            ranks: Vec::new(),
+        }],
+    });
+    let z = HostAnswer::Solve(SolveAnswer {
+        decisions: vec![(member("z"), decided(7.0))],
+        parts: vec![PartRanksAnswer {
+            unknowns: vec![member("z")],
+            ranks: Vec::new(),
+        }],
+    });
+    assert_eq!(answered, vec![xy.clone(), xy, z]);
 }
 
 #[test]
@@ -78,33 +136,33 @@ fn a_discrete_unknown_two_best_values_fit_is_not_unique() {
     );
 }
 
-/// Two fitting listed lengths that no `==` separates are the default's to
-/// choose, which leaf ζ (#11842) builds.
+/// Fitting listed lengths that no `==` separates and no objective reads
+/// are the default's to choose (specification 2.2, "Third"): the midpoint
+/// of the stretch the reference halves to, 3 mm to 9 mm, settled by the
+/// default with its stretch.
 #[test]
-fn a_real_unknown_two_best_values_fit_is_not_built_yet_for_the_default() {
+fn a_real_unknown_several_listed_values_fit_is_the_defaults_to_choose() {
     let answered = answers(
         "structure def A { let x : Length = auto   constraint x >= 3mm   constraint x <= 9mm }",
         "A",
-        &[("A.x", mms(&[4.0, 6.0]))],
-        &["A/solves.x", "A.x"],
+        &[("A.x", mms(&[2.0, 4.0, 6.0, 10.0]))],
+        &["A/solves.x"],
     );
-    let default = not_built_yet(UnbuiltSolve::WrittenObjectiveOrDefault);
-    assert_eq!(answered, vec![default.clone(), default]);
-    assert_eq!(UnbuiltSolve::WrittenObjectiveOrDefault.task(), 11842);
+    assert_default(&answered[0], mm(6.0), (mm(3.0), mm(9.0)));
 }
 
+/// A written objective over a listed unknown is no longer "not built yet":
+/// `minimize x` decides the smallest fitting value, settled by the
+/// objective at rank 0.
 #[test]
-fn a_part_with_an_objective_is_not_built_yet_for_the_objective() {
+fn a_part_with_an_objective_is_decided_by_it() {
     let answered = answers(
         "structure def A { let x : Length = auto   constraint x >= 3mm   minimize x }",
         "A",
         &[("A.x", mms(&[4.0, 6.0]))],
         &["A/solves.x"],
     );
-    assert_eq!(
-        answered,
-        vec![not_built_yet(UnbuiltSolve::WrittenObjectiveOrDefault)]
-    );
+    assert_eq!(answered, vec![by_objective(mm(4.0), 0)]);
 }
 
 /// An unknown with no listed candidates names the search that would derive
@@ -209,7 +267,9 @@ fn a_group_is_given_only_what_its_own_constraints_read() {
 /// typed steps below the solve's instance.
 #[test]
 fn a_given_argument_that_fails_blocks_the_solve_naming_it() {
-    let answered = answers(
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
         "structure def Beam { param len : Length   let k : Length = auto   constraint k >= len }\n\
          structure def Asm { let blank = box(10mm, 10mm, 10mm)   \
          sub a : Beam { len = volume(self.blank) / 1mm / 1mm } }\n",
@@ -315,7 +375,9 @@ fn a_gap_the_part_can_affect_turns_down_and_one_it_cannot_is_left_out() {
 /// affect blocks the solve, naming where the failure starts.
 #[test]
 fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve() {
-    let answered = answers(
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
         "structure def S { param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
          constraint x >= 3mm   constraint x <= 9mm   \
          constraint x * 100mm * 1mm <= volume(blank) }\n",
@@ -342,21 +404,97 @@ fn a_counting_constraint_failing_for_a_cause_the_candidate_affects_turns_it_down
              constraint x * 100mm * 1mm <= volume(blank) where x > 5mm }}\n"
         )
     };
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
     let listed = [("S.x", mms(&[4.0, 6.0]))];
-    let caused = answers(
+    let caused = answers_geometry_row_emptied(
         &model("box(x, 10mm, 10mm)"),
         "S",
         &listed,
         &["S/solves.x", "S.x"],
     );
     assert_eq!(caused, vec![decided(mm(4.0)), HostAnswer::Value(mm(4.0))]);
-    let outside = answers(
+    let outside = answers_geometry_row_emptied(
         &model("box(10mm, 10mm, 10mm)"),
         "S",
         &listed,
         &["S/solves.x"],
     );
     assert_eq!(outside, vec![blocked_by(vec![member("blank")])]);
+}
+
+/// A guarded sub whose own constraint counts for no unknown.
+const CHILD: &str = "structure def Child { param len : Length = 1mm   constraint len >= 0mm }\n";
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
+/// A structure read of undetermined presence is judged as a verdict is: by
+/// where its gap starts, not by whether the read depended on the trial.
+/// `s`'s guard reads `n`, but its gap starts at `g`, a root parameter with
+/// no value that `n` cannot affect, so `s` is left out and n = 2 decided.
+/// Where the guard's gap starts at what `n` affects (6 / (n - 2) at
+/// n = 2), that candidate is turned down and n = 3 decided.
+#[test]
+fn a_structure_read_of_undetermined_presence_turns_down_only_where_the_part_can_affect_its_gap() {
+    let left_out = answers(
+        &format!(
+            "{CHILD}structure def Top {{ param g : Length   let n : Int = auto   \
+             constraint n >= 2   sub s : Child where n * 1mm > g }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(left_out, vec![decided(Value::Int(2))]);
+    let turned_down = answers(
+        &format!(
+            "{CHILD}structure def Top {{ let n : Int = auto   constraint n >= 2   \
+             sub s : Child where 6 / (n - 2) >= 3 }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[2, 3]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(turned_down, vec![decided(Value::Int(3))]);
+}
+
+/// The counted-collection twin of the test above: `xs`'s count reads `n`,
+/// but is `n + g`, `g` a root parameter with no value, so the elements
+/// read's gap starts at `g`, which `n` cannot affect. `xs` is left out
+/// and n = 2 decided.
+#[test]
+fn an_elements_read_whose_count_the_part_cannot_affect_leaves_the_collection_out() {
+    let answered = answers(
+        "structure def Vent { param w : Int = 2 }\nstructure def Top { param g : Int   \
+         let n : Int = auto   constraint n >= 2   sub xs : List<Vent>   \
+         constraint xs.count == n + g }\n",
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(answered, vec![decided(Value::Int(2))]);
+}
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
+/// A structure read that fails for a cause the part cannot affect blocks
+/// the solve (D10), naming where the failure starts: `s`'s guard reads `n`
+/// and `volume(blank)`, and fails at `blank`, built from constants. Its
+/// counterpart, a structure read failing where the part does affect it, is
+/// `a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down`.
+#[test]
+fn a_structure_read_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve() {
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
+        &format!(
+            "{CHILD}structure def Top {{ let blank = box(10mm, 10mm, 10mm)   \
+             let n : Int = auto   constraint n >= 2   \
+             sub s : Child where n * 1mm * 1mm * 1mm > volume(blank) }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
 }
 
 /// D10 does not depend on the order the constraints are written in: with
@@ -375,7 +513,10 @@ fn a_blocking_failure_read_after_a_violation_still_blocks_in_either_order() {
             "structure def S {{ param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
              {body} }}\n"
         );
-        let answered = answers(&source, "S", &[("S.x", mms(&[1.0]))], &["S.x"]);
+        // `blank` fails: the geometry member row is emptied in this test's
+        // own setup (geometry-on-the-core 5.1, D26).
+        let answered =
+            answers_geometry_row_emptied(&source, "S", &[("S.x", mms(&[1.0]))], &["S.x"]);
         assert_eq!(
             answered,
             vec![blocked_by(vec![member("blank")])],
@@ -401,7 +542,9 @@ fn a_block_in_one_part_outranks_a_real_tie_in_another_whichever_is_written_first
              constraint b * 100mm * 1mm <= volume(blank)   \
              constraint a + b <= 100mm where link }}\n"
         );
-        let answered = answers(
+        // `blank` fails: the geometry member row is emptied in this test's
+        // own setup (geometry-on-the-core 5.1, D26).
+        let answered = answers_geometry_row_emptied(
             &source,
             "S",
             &[("S.a", mms(&[4.0, 6.0])), ("S.b", mms(&[4.0]))],
@@ -458,6 +601,30 @@ fn an_inner_solve_s_own_failure_under_one_trial_is_the_outer_answer_though_anoth
     assert_eq!(answered, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
 }
 
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec Part 3 C4, D10).
+/// C4 with an inner block: under each outer trial, the inner solve of `k`
+/// is blocked by `a.blank`, which fails for a cause no unknown can affect.
+/// The outer solve, re-answering that failure under C4, names it below
+/// `Asm`, as `a.blank`, never as `blank`, a member `Asm` does not have.
+#[test]
+fn an_inner_solve_s_blocked_failure_is_named_below_the_outer_solve_s_instance() {
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
+        "structure def Beam { param len : Length   let blank = box(10mm, 10mm, 10mm)   \
+         pub let k : Length = auto   constraint k * len * 1mm <= volume(blank) }\n\
+         structure def Asm { let u : Length = auto   constraint u >= 10mm   \
+         sub a : Beam { len = u }   constraint self.a.k <= 95mm }\n",
+        "Asm",
+        &[("Asm.u", mms(&[10.0, 20.0])), ("Asm.a.k", mms(&[90.0]))],
+        &["Asm/solves.u"],
+    );
+    assert_eq!(
+        answered,
+        vec![blocked_by(vec![member("a"), member("blank")])]
+    );
+}
+
 /// With the inner `k` listed too, each outer trial runs the inner solve,
 /// and the last trial agrees with the accepting one.
 #[test]
@@ -512,6 +679,57 @@ fn a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down() {
     );
 }
 
+// A setting's input that no load through `SettingInputs::with` sets
+// (section 5.10).
+
+/// An unknown the reference decides at 3 under any setting that lets it try
+/// both values, and its decision asked at its decision node, beside a raw
+/// input `input` under the key of `discrete_combinations`.
+fn decided_beside_a_raw_combinations_input(input: Input) -> Vec<HostAnswer> {
+    answers_beside(
+        &SnapshotInputs::new().with(input_key(Setting::DiscreteCombinations), input),
+        "structure def A { let n : Int = auto   constraint n == 3 }",
+        "A",
+        &[("A.n", vec![Value::Int(2), Value::Int(3)])],
+        &["A/solves.n"],
+    )
+}
+
+/// A set input of the table's value type but not of its row's shape, which
+/// `SettingInputs::with` refuses, breaks the crate's invariant: the solve's
+/// body panics naming the setting and its row's shape, so the host answers
+/// the decision pending with that message, never decided under a value the
+/// search cannot read.
+#[test]
+fn a_setting_input_not_of_its_row_s_shape_is_pending_naming_the_setting_and_its_shape() {
+    let range = SettingValue::Range(crate::setting_value::RealRange {
+        length: (0.001, 1.0),
+        angle: (-1.0, 1.0),
+        other: (-10.0, 10.0),
+    });
+    let answered = decided_beside_a_raw_combinations_input(Input::of(range, range.content()));
+    let [HostAnswer::Pending(why)] = answered.as_slice() else {
+        panic!("the decision is pending with the body's panic, got {answered:?}");
+    };
+    assert!(
+        why.contains("BodyPanicked")
+            && why.contains("`discrete_combinations`")
+            && why.contains("Count(100000)"),
+        "the panic names the setting and its row's shape, the default's: {why}"
+    );
+}
+
+/// A set input that is no setting's value at all blocks the solve at the
+/// setting's binding; the host's answer names no ref, so it is `blocked`.
+#[test]
+fn a_setting_input_that_is_no_setting_s_value_blocks_the_solve() {
+    let answered = decided_beside_a_raw_combinations_input(Input::of(
+        5_u64,
+        Hash128::of_bytes(&5_u64.to_le_bytes()),
+    ));
+    assert_eq!(answered, vec![HostAnswer::Failed(AnswerFailure::Blocked)]);
+}
+
 // Scenario V1 (PRD section 10): a proposal a trial turns down is
 // not the answer.
 
@@ -523,8 +741,13 @@ const BOUNDED: &str =
 struct TwelveThenFive;
 
 impl Search for TwelveThenFive {
-    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
-        vec![vec![mm(12.0)], vec![mm(5.0)]]
+    const SETTINGS: &'static [Setting] = &[];
+
+    fn proposals(_lists: &[Vec<Value>], _settings: &ReadSettings) -> Proposals {
+        Proposals {
+            candidates: vec![vec![mm(12.0)], vec![mm(5.0)]],
+            stopped: None,
+        }
     }
 }
 
@@ -532,8 +755,13 @@ impl Search for TwelveThenFive {
 struct TwelveAlone;
 
 impl Search for TwelveAlone {
-    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
-        vec![vec![mm(12.0)]]
+    const SETTINGS: &'static [Setting] = &[];
+
+    fn proposals(_lists: &[Vec<Value>], _settings: &ReadSettings) -> Proposals {
+        Proposals {
+            candidates: vec![vec![mm(12.0)]],
+            stopped: None,
+        }
     }
 }
 
@@ -571,5 +799,576 @@ fn scenario_v1() {
             turned_down: vec![vec![PathStep::Constraint(1)]],
             inner: None,
         })]
+    );
+}
+
+// Leaf ζ (#11842): the written objectives, rank by rank, and the default
+// (specification 2.2, "Second" and "Third"; PRD 5.7).
+
+/// `value`, decided by the objectives' rank `rank`.
+fn by_objective(value: Value, rank: usize) -> HostAnswer {
+    HostAnswer::Decision(DecisionAnswer::Decided {
+        value,
+        notes: Vec::new(),
+        settled_by: SettledBy::Objective { rank },
+    })
+}
+
+/// A line written by the instance at `steps` below the solve's owner, of
+/// its own definition.
+fn line(steps: &[&str], text: &str, sense: Sense) -> ObjectiveLine {
+    ObjectiveLine {
+        writer: Writer::Below(steps.iter().map(|step| member(step)).collect()),
+        line: text.into(),
+        sense,
+        in_braces_of: None,
+    }
+}
+
+fn rank(terms: Vec<ObjectiveLine>, did: RankDid) -> RankRecord {
+    RankRecord { terms, did }
+}
+
+/// The solve `answer` is.
+fn solve_of(answer: &HostAnswer) -> &SolveAnswer {
+    match answer {
+        HostAnswer::Solve(solve) => solve,
+        other => panic!("a solve, not {other:?}"),
+    }
+}
+
+/// Each part's ranks of the solve `answer` is.
+fn ranks_of(answer: &HostAnswer) -> Vec<Vec<RankRecord>> {
+    solve_of(answer)
+        .parts
+        .iter()
+        .map(|part| part.ranks.clone())
+        .collect()
+}
+
+/// The decision node of the unknown at `unknown`: its owner's `solves`,
+/// then the unknown's own step.
+fn decision_at(unknown: &str) -> String {
+    let path: InstancePath = unknown.parse().expect("a path");
+    let (last, owner) = path.steps().split_last().expect("an unknown's path");
+    let steps = owner
+        .iter()
+        .cloned()
+        .chain([PathStep::Solves, last.clone()])
+        .collect();
+    InstancePath::from_steps(path.root().clone(), steps)
+        .expect("a decision node's path")
+        .to_string()
+}
+
+/// Whether `value` is a value of `expected`'s kind and dimension, within
+/// `expected`'s stated tolerance of it.
+fn near(value: &Value, expected: &Value) -> bool {
+    let tolerance = crate::stated_tolerance(expected).expect("a real value");
+    std::mem::discriminant(value) == std::mem::discriminant(expected)
+        && value.dimension() == expected.dimension()
+        && value
+            .as_f64()
+            .zip(expected.as_f64())
+            .is_some_and(|(value, expected)| (value - expected).abs() <= tolerance)
+}
+
+/// `answer` decides near `value`, settled by the default with a stretch
+/// whose ends are near `stretch`'s.
+fn assert_default(answer: &HostAnswer, value: Value, stretch: (Value, Value)) {
+    let HostAnswer::Decision(DecisionAnswer::Decided {
+        value: decided,
+        notes,
+        settled_by: SettledBy::Default { stretch: found },
+    }) = answer
+    else {
+        panic!("decided by the default, not {answer:?}");
+    };
+    assert!(near(decided, &value), "{decided:?} is not {value:?}");
+    assert!(notes.is_empty(), "no note: {notes:?}");
+    assert!(
+        near(&found.low, &stretch.0),
+        "{:?} is not {:?}",
+        found.low,
+        stretch.0
+    );
+    assert!(
+        near(&found.high, &stretch.1),
+        "{:?} is not {:?}",
+        found.high,
+        stretch.1
+    );
+}
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.2 "Third", shared rule 6).
+/// A constructor call's `auto` is solved as the type of the parameter it
+/// fills, as any unknown of that type is. `Plate(t: auto)`, `t` a length:
+/// with nothing listed it waits for the real search, not the discrete one;
+/// with lengths listed, the fitting ones that no `==` separates are the
+/// default's to choose, the midpoint of 3 mm to 9 mm, as for a plain
+/// `let x : Length = auto` with the same bounds. The same call filling an
+/// `Int` parameter still waits for the discrete search.
+#[test]
+fn a_constructor_auto_is_solved_as_the_type_of_the_parameter_it_fills() {
+    let model = "structure def Plate { param t : Length   constraint t >= 3mm }\n\
+                 structure def Asm { let d = Plate(t: auto)   constraint d.t <= 9mm }\n";
+    let unknown = "Asm/auto[d#0.t]";
+    let unlisted = answers(model, "Asm", &[], &[unknown]);
+    assert_eq!(unlisted, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
+    let lists = [(unknown, mms(&[2.0, 4.0, 6.0, 10.0]))];
+    let answered = solves(model, "Asm", &lists, &[unknown]);
+    let decision = solve_of(&answered[0]).decisions[0].1.clone();
+    assert_default(&HostAnswer::Decision(decision), mm(6.0), (mm(3.0), mm(9.0)));
+    let discrete = answers(
+        "structure def Plate { param n : Int   constraint n >= 3 }\n\
+         structure def Asm { let d = Plate(n: auto)   constraint d.n <= 9 }\n",
+        "Asm",
+        &[],
+        &["Asm/auto[d#0.n]"],
+    );
+    assert_eq!(discrete, vec![not_built_yet(UnbuiltSolve::DiscreteSearch)]);
+}
+
+/// (a) `minimize t` with `t` listed: the smallest fitting value, settled by
+/// the objective at rank 0, and the part's one rank narrowed.
+#[test]
+fn a_written_objective_decides_the_listed_value_it_prefers() {
+    let source = "structure def A { let t : Length = auto   constraint t >= 3mm   \
+                  constraint t <= 9mm   minimize t }";
+    let lists = [("A.t", mms(&[2.0, 4.0, 6.0, 10.0]))];
+    let answered = answers(source, "A", &lists, &["A/solves.t", "A.t"]);
+    assert_eq!(
+        answered,
+        vec![by_objective(mm(4.0), 0), HostAnswer::Value(mm(4.0))]
+    );
+    let solved = solves(source, "A", &lists, &["A.t"]);
+    assert_eq!(
+        ranks_of(&solved[0]),
+        vec![vec![rank(
+            vec![line(&[], "minimize t", Sense::Minimize)],
+            RankDid::Narrowed
+        )]]
+    );
+}
+
+/// (h) A discrete unknown an objective reads, its values listed, is decided
+/// by it.
+#[test]
+fn a_discrete_unknown_an_objective_reads_is_decided_by_it() {
+    let answered = answers(
+        "structure def A { let n : Int = auto   constraint n >= 1   constraint n <= 3   \
+         minimize n }",
+        "A",
+        &[("A.n", vec![Value::Int(1), Value::Int(2), Value::Int(3)])],
+        &["A/solves.n"],
+    );
+    assert_eq!(answered, vec![by_objective(Value::Int(1), 0)]);
+}
+
+/// (b) `braces-objective-ranks-as-its-writers`: `sub p : PlateOwn
+/// { maximize t }` over the plate's own `minimize t`; the braces line's
+/// writer wrote the owner's braces, so it comes first (ruled answer 9 mm).
+#[test]
+fn a_braces_line_ranks_as_its_writers_before_the_owners_own() {
+    let source = "structure def PlateOwn { param t : Length = auto   constraint t >= 3mm   \
+                  constraint t <= 9mm   minimize t }\n\
+                  structure def Asm8 { sub p : PlateOwn { maximize t } }\n";
+    let lists = [("Asm8.p.t", mms(&[3.0, 6.0, 9.0]))];
+    let answered = answers(source, "Asm8", &lists, &["Asm8.p/solves.t", "Asm8.p.t"]);
+    assert_eq!(
+        answered,
+        vec![by_objective(mm(9.0), 0), HostAnswer::Value(mm(9.0))]
+    );
+    let solved = solves(source, "Asm8", &lists, &["Asm8.p.t"]);
+    let braces = ObjectiveLine {
+        writer: Writer::OwnersWriter,
+        line: "maximize t".into(),
+        sense: Sense::Maximize,
+        in_braces_of: Some(Vec::new()),
+    };
+    assert_eq!(
+        ranks_of(&solved[0]),
+        vec![vec![
+            rank(vec![braces], RankDid::Narrowed),
+            rank(
+                vec![line(&[], "minimize t", Sense::Minimize)],
+                RankDid::NotReached
+            ),
+        ]]
+    );
+}
+
+const OPPOSITE_SENSES: &str = "structure def BeamL { param len : Length   \
+    constraint len >= 10mm   constraint len <= 100mm   minimize len }\n\
+    structure def Peg { param h : Length   constraint h >= 0mm   constraint h <= 50mm   \
+    maximize h }\n\
+    structure def AsmBP { sub a : BeamL { len = auto }   sub p : Peg { h = auto }   \
+    constraint self.p.h <= self.a.len   maximize self.p.h }\n\
+    structure def AsmBPBare { sub a : BeamL { len = auto }   sub p : Peg { h = auto }   \
+    constraint self.p.h <= self.a.len }\n";
+
+/// The lists of `two-parts-of-opposite-sense-in-one-rank` at `root`.
+fn opposite_lists(root: &str) -> [(String, Vec<Value>); 2] {
+    [
+        (format!("{root}/auto[a.len]"), mms(&[10.0, 50.0, 100.0])),
+        (format!("{root}/auto[p.h]"), mms(&[10.0, 50.0])),
+    ]
+}
+
+/// `lines` in the order of their text: a rank's lines are listed in the
+/// order the walk read them, which the corpus compares as a multiset.
+fn by_text(mut lines: Vec<ObjectiveLine>) -> Vec<ObjectiveLine> {
+    lines.sort_by(|a, b| a.line.cmp(&b.line));
+    lines
+}
+
+/// Each part's ranks of `answer`, each rank's lines [`by_text`].
+fn ranks_by_text(answer: &HostAnswer) -> Vec<Vec<RankRecord>> {
+    ranks_of(answer)
+        .into_iter()
+        .map(|ranks| {
+            ranks
+                .into_iter()
+                .map(|record| rank(by_text(record.terms), record.did))
+                .collect()
+        })
+        .collect()
+}
+
+/// `answer` with the lines of an objectives-conflict reason [`by_text`].
+fn conflict_by_text(answer: HostAnswer) -> HostAnswer {
+    match answer {
+        HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::ObjectivesConflict {
+            rank,
+            objectives,
+        })) => not_decided(ReasonAnswer::ObjectivesConflict {
+            rank,
+            objectives: by_text(objectives),
+        }),
+        other => other,
+    }
+}
+
+/// (c) `two-parts-of-opposite-sense-in-one-rank`: AsmBP's own line ranks
+/// first and settles h = 50 mm; both parts' lines share rank 1, which
+/// settles len = 50 mm. AsmBPBare has no line of its own, so both parts'
+/// lines are rank 0, no candidate is best for both, and both unknowns have
+/// no value: objectives conflict, naming both lines.
+#[test]
+fn two_parts_lines_of_opposite_sense_share_a_rank_and_conflict_only_with_no_best() {
+    let lists = opposite_lists("AsmBP");
+    let lists: Vec<(&str, Vec<Value>)> = lists
+        .iter()
+        .map(|(at, values)| (at.as_str(), values.clone()))
+        .collect();
+    let len = decision_at("AsmBP/auto[a.len]");
+    let h = decision_at("AsmBP/auto[p.h]");
+    let answered = answers(OPPOSITE_SENSES, "AsmBP", &lists, &[&len, &h]);
+    assert_eq!(
+        answered,
+        vec![by_objective(mm(50.0), 1), by_objective(mm(50.0), 0)]
+    );
+    let solved = solves(OPPOSITE_SENSES, "AsmBP", &lists, &["AsmBP/auto[a.len]"]);
+    assert_eq!(
+        ranks_by_text(&solved[0]),
+        vec![vec![
+            rank(
+                vec![line(&[], "maximize self.p.h", Sense::Maximize)],
+                RankDid::Narrowed
+            ),
+            rank(
+                vec![
+                    line(&["p"], "maximize h", Sense::Maximize),
+                    line(&["a"], "minimize len", Sense::Minimize),
+                ],
+                RankDid::Narrowed
+            ),
+        ]]
+    );
+
+    let lists = opposite_lists("AsmBPBare");
+    let lists: Vec<(&str, Vec<Value>)> = lists
+        .iter()
+        .map(|(at, values)| (at.as_str(), values.clone()))
+        .collect();
+    let len = decision_at("AsmBPBare/auto[a.len]");
+    let h = decision_at("AsmBPBare/auto[p.h]");
+    let both = vec![
+        line(&["p"], "maximize h", Sense::Maximize),
+        line(&["a"], "minimize len", Sense::Minimize),
+    ];
+    let conflict = not_decided(ReasonAnswer::ObjectivesConflict {
+        rank: 0,
+        objectives: both.clone(),
+    });
+    let answered = answers(OPPOSITE_SENSES, "AsmBPBare", &lists, &[&len, &h]);
+    let answered: Vec<HostAnswer> = answered.into_iter().map(conflict_by_text).collect();
+    assert_eq!(answered, vec![conflict.clone(), conflict]);
+    let solved = solves(
+        OPPOSITE_SENSES,
+        "AsmBPBare",
+        &lists,
+        &["AsmBPBare/auto[a.len]"],
+    );
+    assert_eq!(
+        ranks_by_text(&solved[0]),
+        vec![vec![rank(both, RankDid::Conflict)]]
+    );
+}
+
+/// (d) `objective-undetermined-under-fitting-trial`: `minimize t * load`
+/// with `load` given no value; its cause starts at `load`, which `t`
+/// cannot affect, so the rank is undetermined and `t` has no value.
+#[test]
+fn a_term_undefined_for_a_cause_the_part_cannot_affect_leaves_the_objective_undetermined() {
+    let source = "structure def Bracket { param load : Force   param t : Length = auto   \
+                  constraint t >= 3mm   constraint t <= 12mm   minimize t * load }";
+    let lists = [("Bracket.t", mms(&[3.0, 7.5, 12.0]))];
+    let objective = line(&[], "minimize t * load", Sense::Minimize);
+    let answered = answers(source, "Bracket", &lists, &["Bracket/solves.t"]);
+    assert_eq!(
+        answered,
+        vec![not_decided(ReasonAnswer::ObjectiveUndetermined {
+            rank: 0,
+            objective: objective.clone(),
+            term: 0,
+            cause: vec![vec![member("load")]],
+        })]
+    );
+    let solved = solves(source, "Bracket", &lists, &["Bracket.t"]);
+    assert_eq!(
+        ranks_of(&solved[0]),
+        vec![vec![rank(vec![objective], RankDid::Undetermined)]]
+    );
+}
+
+/// (e) `default-is-the-middle-of-the-widest-stretch-that-fits`'s `Plain`:
+/// the midpoint of 3 mm to 12 mm, within the stated tolerance, settled by
+/// the default with its stretch.
+#[test]
+fn the_default_is_the_midpoint_of_the_stretch_that_fits() {
+    let answered = answers(
+        "structure def Plain { param t : Length = auto   constraint t >= 3mm   \
+         constraint t <= 12mm }",
+        "Plain",
+        &[("Plain.t", mms(&[2.0, 3.0, 7.5, 12.0, 13.0]))],
+        &["Plain/solves.t"],
+    );
+    assert_default(&answered[0], mm(7.5), (mm(3.0), mm(12.0)));
+}
+
+/// (e) A run of fitting values that reaches the last listed value has no
+/// end the reference can see: "none found", naming the missing bound
+/// above.
+#[test]
+fn a_run_of_fitting_values_reaching_the_last_listed_value_is_none_found_above() {
+    let answered = answers(
+        "structure def A { let x : Length = auto   constraint x >= 3mm   constraint x <= 9mm }",
+        "A",
+        &[("A.x", mms(&[2.0, 4.0, 6.0]))],
+        &["A/solves.x"],
+    );
+    assert_eq!(
+        answered,
+        vec![not_decided(ReasonAnswer::NoneFound {
+            stopped_by: StoppedBy::RangeEdge {
+                edge: Edge::Upper,
+                missing_bound: Side::Above,
+            },
+            tie: Vec::new(),
+        })]
+    );
+}
+
+/// (f) `two-roots-of-an-equality-are-not-unique`: `side * side == 1`
+/// leaves -1 and 1, which are not unique.
+#[test]
+fn two_roots_of_an_equality_are_not_unique() {
+    let reals = |values: &[f64]| values.iter().copied().map(Value::Real).collect::<Vec<_>>();
+    let answered = answers(
+        "structure def Unit { param side : Real = auto   constraint side * side == 1 }",
+        "Unit",
+        &[("Unit.side", reals(&[-2.0, -1.0, 0.0, 1.0, 2.0]))],
+        &["Unit/solves.side"],
+    );
+    assert_eq!(
+        answered,
+        vec![not_decided(ReasonAnswer::NotUnique {
+            shown: Box::new([Value::Real(-1.0), Value::Real(1.0)]),
+        })]
+    );
+}
+
+// Reproduces followup:11846:stretch177-default-panic.
+/// (f) The same entry's `Unit` and `UnitBounded` as the corpus lists them:
+/// `side` is real and listed -2 to 2 as integers, which are numbers to the
+/// default like any other, so -1 and 1 are not unique, as listed as reals.
+#[test]
+fn two_roots_of_an_equality_listed_as_integers_are_not_unique() {
+    let source = "structure def Unit        { param side : Real = auto   constraint side * side == 1 }\n\
+                  structure def UnitBounded { param side : Real = auto   constraint side * side == 1   \
+                  constraint side >= -5   constraint side <= 10 }\n";
+    for root in ["Unit", "UnitBounded"] {
+        let unknown = format!("{root}.side");
+        let decision = format!("{root}/solves.side");
+        let answered = answers(
+            source,
+            root,
+            &[(unknown.as_str(), ints(&[-2, -1, 0, 1, 2]))],
+            &[decision.as_str()],
+        );
+        assert_eq!(
+            answered,
+            vec![not_decided(ReasonAnswer::NotUnique {
+                shown: Box::new([Value::Real(-1.0), Value::Real(1.0)]),
+            })],
+            "{root}"
+        );
+    }
+}
+
+// Reproduces followup:11846:stretch177-default-panic.
+/// `objective-reading-an-unknown-decided-below-beside-its-own-warns-rivet`:
+/// `Rivet`'s real `n`, listed 5 to 105 as integers, is decided by its own
+/// part: 55, the default's midpoint of the stretch 10 to 100, and the
+/// unknown's value is that decision's.
+#[test]
+fn a_real_unknown_listed_as_integers_is_the_defaults_to_choose() {
+    let source = "structure def Rivet  { param n : Real = auto   constraint n >= 10   \
+                  constraint n <= 100   pub let cost = 0.5 * n }\n\
+                  structure def Panel2 { sub r : Rivet   param w : Real = auto   constraint w >= 1   \
+                  constraint w <= 2\n                       minimize self.r.cost * w }\n";
+    let answered = answers(
+        source,
+        "Panel2",
+        &[("Panel2.r.n", ints(&[5, 10, 55, 100, 105]))],
+        &["Panel2.r/solves.n", "Panel2.r.n"],
+    );
+    let [decision, value] = answered.as_slice() else {
+        panic!("two answers, not {answered:?}");
+    };
+    assert_default(
+        decision,
+        Value::Real(55.0),
+        (Value::Real(10.0), Value::Real(100.0)),
+    );
+    let HostAnswer::Decision(DecisionAnswer::Decided { value: decided, .. }) = decision else {
+        unreachable!("assert_default passed");
+    };
+    assert_eq!(value, &HostAnswer::Value(decided.clone()));
+}
+
+/// (f) The default never ranks candidates that differ in an integer: `n`
+/// is not unique, and `pitch`, still open in the same part, is not unique
+/// either.
+#[test]
+fn a_real_unknown_beside_a_discrete_one_left_not_unique_is_not_unique_too() {
+    let answered = answers(
+        "structure def Row { param n : Int = auto   param pitch : Length = auto   \
+         constraint n >= 2   constraint n <= 4   constraint pitch >= 10mm   \
+         constraint n * pitch <= 120mm }",
+        "Row",
+        &[
+            (
+                "Row.n",
+                vec![
+                    Value::Int(1),
+                    Value::Int(2),
+                    Value::Int(3),
+                    Value::Int(4),
+                    Value::Int(5),
+                ],
+            ),
+            ("Row.pitch", mms(&[10.0, 20.0, 30.0, 40.0])),
+        ],
+        &["Row/solves.n", "Row/solves.pitch"],
+    );
+    for answer in &answered {
+        assert!(
+            matches!(
+                answer,
+                HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NotUnique { .. }))
+            ),
+            "not unique: {answer:?}"
+        );
+    }
+}
+
+/// (g) Two tied real unknowns that no objective reads, beside a second
+/// part of the same group: the rooms search is not built yet (#12086),
+/// and its failure covers every unknown of the group.
+#[test]
+fn several_tied_real_unknowns_are_not_built_yet_for_every_unknown_of_the_group() {
+    let answered = answers(
+        "structure def S { param link : Bool = false   let a : Length = auto   \
+         let b : Length = auto   let c : Length = auto   constraint a >= 1mm   \
+         constraint b >= 1mm   constraint a + b <= 10mm   constraint c == 5mm   \
+         constraint a + c <= 100mm where link }\n",
+        "S",
+        &[
+            ("S.a", mms(&[2.0, 4.0])),
+            ("S.b", mms(&[2.0, 4.0])),
+            ("S.c", mms(&[5.0, 6.0])),
+        ],
+        &["S/solves.a", "S/solves.b", "S/solves.c"],
+    );
+    let tied = not_built_yet(UnbuiltSolve::SeveralTiedRealUnknowns);
+    assert_eq!(answered, vec![tied.clone(), tied.clone(), tied]);
+    assert_eq!(UnbuiltSolve::SeveralTiedRealUnknowns.task(), 12086);
+}
+
+/// (i) Ordering against the settings (ι, #11845): a search stopped by
+/// `discrete_combinations` claims no best, so a part with a written
+/// objective answers "none found" naming the setting, with no rank run and
+/// no default.
+#[test]
+fn a_stopped_part_with_an_objective_answers_none_found_naming_the_setting() {
+    let limit = crate::SettingInputs::new()
+        .with(Setting::DiscreteCombinations, SettingValue::Count(2))
+        .expect("a count is the row's shape");
+    let answered = answers_beside(
+        &limit.snapshot_inputs(SnapshotInputs::new()),
+        "structure def A { let t : Length = auto   constraint t >= 3mm   minimize t }",
+        "A",
+        &[("A.t", mms(&[4.0, 6.0, 8.0]))],
+        &["A/solves.t"],
+    );
+    assert_eq!(
+        answered,
+        vec![not_decided(ReasonAnswer::NoneFound {
+            stopped_by: StoppedBy::Setting {
+                key: "discrete_combinations",
+                value: 2,
+            },
+            tie: Vec::new(),
+        })]
+    );
+}
+
+/// `owner-constraint-on-child-decision-counts`: `a`'s own `k == 100mm -
+/// len` holds exactly in real numbers at every listed `u`, but `100mm -
+/// 60mm` is not `40mm` in floating point. A miss below the arithmetic's
+/// rounding is no miss, so the `==` comparison leaves 60 mm and 70 mm and
+/// `minimize u` takes 60 mm (ruled answer), not the comparison 70 mm.
+#[test]
+fn an_eq_missed_only_by_rounding_leaves_the_choice_to_the_objective() {
+    let source = "structure def Beam { param len : Length   param k : Length = auto   \
+                  constraint k == 100mm - len }\n\
+                  structure def Asm { let u : Length = auto   constraint u >= 1mm   \
+                  constraint u <= 99mm   minimize u   sub a : Beam { len = u }   \
+                  constraint self.a.k <= 40mm }\n";
+    let lists = [
+        ("Asm.u", mms(&[50.0, 60.0, 70.0])),
+        ("Asm.a.k", mms(&[30.0, 40.0, 50.0])),
+    ];
+    let answered = answers(source, "Asm", &lists, &["Asm/solves.u", "Asm.a/solves.k"]);
+    assert_eq!(answered[0], by_objective(mm(60.0), 0));
+    assert_eq!(
+        answered[1],
+        HostAnswer::Decision(DecisionAnswer::Decided {
+            value: mm(40.0),
+            notes: Vec::new(),
+            settled_by: SettledBy::Pinned,
+        })
     );
 }
