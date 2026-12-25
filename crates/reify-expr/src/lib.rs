@@ -87,7 +87,7 @@ use reify_core::scalar_tolerance::scalars_equal;
 use reify_core::vecmath::{quat_mul, quat_rotate};
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
-use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
+use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
 
 use ctor_member_order::{CtorMember, ctor_member_order};
 use datum_projection::{datum_vec3, eval_datum_projection, eval_self_datum_projection};
@@ -933,35 +933,6 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
         CompiledExprKind::UserFunctionCall { callee, args } => {
             // The name intercepts below compare the callee's bare name.
             let function_name = callee.name();
-            // Intercept `solve_load_cases` before the body-evaluation path so
-            // `EvalContext` is available for per-case `solve_elastic_static`
-            // dispatch.  `solve_load_cases` is a `pub fn` in `fea_multi_case.ri`
-            // (compiled to `UserFunctionCall`), so the FunctionCall match block
-            // above never sees it — the intercept lives here instead, mirroring
-            // how `engine_eval.rs` intercepts @optimized `UserFunctionCall` nodes
-            // before handing off to the body-eval path.
-            //
-            // Arity guard: 5 or 6 args (6th = `options`, may be default-padded).
-            // Undef propagation: consistent with `eval_user_function_call` — if any
-            // arg is Undef, skip the intercept and let the body return Undef.
-            if function_name == "solve_load_cases" && (args.len() == 5 || args.len() == 6) {
-                // Cheap arity precheck on the compiled arg count (no evaluation
-                // yet). Wrong-arity calls fall straight through to
-                // eval_user_function_call without paying arg-evaluation cost here
-                // and without triggering double-evaluation on the decline path.
-                let mark = ctx.pending_mark();
-                let evaluated_args: Vec<Value> =
-                    args.iter().map(|a| eval_expr(a, ctx)).collect();
-                // Strict Undef propagation: return Undef directly (consistent with
-                // eval_user_function_call's own Undef check) so the decline path
-                // does not re-evaluate the args a second time inside
-                // eval_user_function_call. The solve runs only on defined
-                // arguments, under either reader, and never on a pending one.
-                if evaluated_args.iter().any(|v| v.is_undef()) || ctx.pending_since(mark) {
-                    return Value::Undef;
-                }
-                return eval_solve_load_cases(&evaluated_args, ctx);
-            }
             // Intercept Option/Map recovery combinators (task β, PRD §11 Q1).
             //
             // Combinators are declared as `pub fn` in stdlib/option_recovery.ri
@@ -987,14 +958,14 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // higher-order stdlib combinators incl. map_or).  Delegated to the
             // free fn `eval_map_or` (NOT inlined here) so its locals are not
             // reserved in every recursive `eval_expr` frame — same convention as
-            // the `solve_load_cases` / `option_recovery::eval_combinator`
-            // intercepts above.  See `eval_map_or` for the full semantics.
+            // the `option_recovery::eval_combinator` intercept above.  See
+            // `eval_map_or` for the full semantics.
             //
             // Reserved-name intercept: the bare `name == "map_or" && arity == 3`
             // gate makes `map_or/3` effectively a reserved stdlib name — a user
             // fn of the same name+arity is shadowed by this intercept and never
             // reaches `eval_user_function_call` (identical to the `is_combinator`
-            // and `solve_load_cases` name-based intercepts above).  Acceptable
+            // name-based intercept above).  Acceptable
             // under the prelude/stdlib trust model; if call-binding resolution to
             // `std.option_recovery` is ever threaded into eval, gate on that
             // resolved binding here instead of the bare name.
@@ -1322,8 +1293,8 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 ///
 /// While an operand is pending, nothing that acts beyond giving a value runs:
 /// no built-in is dispatched (nor the selector hook), no `@optimized`
-/// function's compute dispatch probed, no `solve_load_cases` solve run, no
-/// user function entered and no function of `map_or` or `map_err` applied.
+/// function's compute dispatch probed, no user function entered and no
+/// function of `map_or` or `map_err` applied.
 /// Pure operations, the operators and the option-recovery combinators
 /// (`unwrap_or`, `ok_or`, ...), do run on the stand-in; the evaluation is then
 /// pending, so their value is discarded.
@@ -1824,9 +1795,9 @@ pub fn find_matching_compiled_function<'a>(
 /// evaluates any `let`-bindings in order, then evaluates the result expression.
 /// Recursion-depth checking is the caller's responsibility.
 ///
-/// Extracted to eliminate duplication between `eval_user_function_call`
-/// (which evaluates `CompiledExpr` args and then calls this) and
-/// `invoke_solve_elastic_static` (which already holds `Value` args).
+/// Shared by `eval_user_function_call` (which evaluates `CompiledExpr` args
+/// and then calls this), its failed-dispatch fallback
+/// (`try_compute_dispatch_reporting_fallback`) and `making::in_function_body`.
 fn eval_compiled_function_with_values(
     func: &CompiledFunction,
     args: &[Value],
@@ -2696,243 +2667,6 @@ fn eval_flat_map_dispatch(args: &[Value], ctx: &EvalContext) -> Value {
     }
 }
 
-/// Resolve the effective `ElasticOptions` for a single `LoadCase`.
-///
-/// `LoadCase.options` is declared `Option<ElasticOptions> = none` in
-/// `fea_multi_case.ri`, so at runtime:
-///   - `Some(Value::Option(Some(X)))` → `X` (per-case override)
-///   - `Some(Value::Option(None))` → `shared_options` (inherited default)
-///   - absent / unexpected shape → `shared_options` (silent-Undef discipline;
-///     per-field diagnostics are PRD task #10 scope)
-///
-/// Extracted from `eval_solve_load_cases` to enable direct unit testing of the
-/// branching logic — the E2E smoke test with `make_simple_engine()` cannot
-/// distinguish between branches because the stub solver returns the same result
-/// regardless of which options are passed.
-fn resolve_load_case_options(fields: &PersistentMap<String, Value>, shared_options: &Value) -> Value {
-    match fields.get(&"options".to_string()) {
-        Some(Value::Option(Some(per_case_opts))) => (**per_case_opts).clone(),
-        _ => shared_options.clone(),
-    }
-}
-
-/// Dispatch `solve_load_cases(material, length, width, height, cases, options)` —
-/// iterate `cases : List<LoadCase>`, call `solve_elastic_static` per case
-/// (using shared `options` or per-case override), and collect per-case
-/// `ElasticResult` into a `MultiCaseResult`-shaped
-/// `Value::Map { "cases" -> Map<String, ElasticResult> }`.
-///
-/// Extracted from `eval_expr` to keep that recursive frame small (mirrors the
-/// extraction of `eval_worst_case_dispatch` and `eval_quantifier`).
-///
-/// Dispatch site: the `"solve_load_cases"` inline arm in `eval_expr` — requires
-/// `EvalContext` to re-invoke `solve_elastic_static` per case via
-/// `invoke_solve_elastic_static`.  The `eval_fea` arm for `"solve_load_cases"`
-/// is a permanent `Value::Undef` stub (recognised-name contract for wrong-arity
-/// callers; mirrors the `"worst_case"` dual-arm pattern).
-///
-/// # Cache-key invariant (step-6 / PRD task 3005)
-///
-/// The geometry/mesh-affecting arguments (`material`, `length`, `width`, `height`)
-/// are bound ONCE from `args[]` and passed by CLONE to every per-case
-/// `invoke_solve_elastic_static` call.  They are never re-evaluated or derived
-/// from per-case data — ensuring that all cases sharing the same outer arguments
-/// pass an identical mesh-cache key to the `@optimized` trampoline (geometry +
-/// mesh params).  Only `loads` and `supports` vary per case.
-///
-/// The effective `ElasticOptions` per case is resolved as:
-///   - `LoadCase.options == Value::Option(Some(X))` → `X` (per-case override)
-///   - `Value::Option(None)` / absent → `shared_options` arg (inherited default)
-///
-/// This means cases that share the same body/material/options AND override their
-/// ElasticOptions to the SAME effective value will produce the SAME mesh-cache key,
-/// while cases that override to a DIFFERENT value (different element_order /
-/// mesh_size) will produce a DIFFERENT mesh-cache key (intentional — they want a
-/// different mesh).
-///
-/// With the current `invoke_solve_elastic_static` implementation (evaluates the
-/// contract body directly, bypassing the `@optimized` ComputeNode trampoline),
-/// no actual ComputeNode realization occurs — mesh-reuse verification requires
-/// routing through the engine's @optimized dispatch (future work; see step-5 test).
-///
-/// Failure modes (PRD task #10 now diagnoses empty-cases and duplicate-names;
-/// the remaining shape mismatches stay silent-Undef):
-/// - `args.len() < 5`: wrong arity (guarded by dispatch arm; defensive here) → Undef
-/// - `cases` arg is not `Value::List`: Undef (silent)
-/// - cases list is empty: Undef + `MultiLoadEmptyCases` diagnostic (task #10)
-/// - duplicate case names: Undef + `MultiLoadDuplicateCaseName` diagnostic
-///   naming the offending case (task #10). An up-front uniqueness pre-pass
-///   rejects the second occurrence — no longer the silent last-wins overwrite
-///   it was while task #10 was deferred.
-/// - any case is not `Value::StructureInstance`: Undef (silent)
-/// - any `LoadCase.name` is not `Value::String`: Undef (silent; such cases are
-///   skipped by the duplicate pre-pass and rejected by the main solve loop)
-fn eval_solve_load_cases(args: &[Value], ctx: &EvalContext) -> Value {
-    if args.len() < 5 {
-        return Value::Undef;
-    }
-    let material = &args[0];
-    let length = &args[1];
-    let width = &args[2];
-    let height = &args[3];
-    let cases_val = &args[4];
-    // Shared options: arg[5] when present (fn-param-default padding supplies it);
-    // Undef for 5-arg calls (step-4 resolves effective options per-case).
-    let shared_options = args.get(5).cloned().unwrap_or(Value::Undef);
-
-    let cases = match cases_val {
-        Value::List(v) => v,
-        _ => return Value::Undef,
-    };
-
-    if cases.is_empty() {
-        // task #10 (multi-load-case FEA): empty cases is a user error, not a
-        // silent Undef. Emit MultiLoadEmptyCases into the runtime sink (when
-        // present) and still return Undef.
-        if let Some(sink) = ctx.diagnostics {
-            sink.borrow_mut().push(
-                Diagnostic::error(
-                    "Multi-load case analysis requires at least one LoadCase. Use solve_elastic_static for single-case analysis.",
-                )
-                .with_code(DiagnosticCode::MultiLoadEmptyCases),
-            );
-        }
-        return Value::Undef;
-    }
-
-    // task #10 (multi-load-case FEA): reject duplicate case names up front.
-    // Each LoadCase in a single solve_load_cases call must have a unique name
-    // so downstream linear_combine weight maps can reference cases
-    // unambiguously. This pre-pass runs before any solve invocation, so the
-    // diagnostic fires with zero solver work. Cases lacking a `Value::String`
-    // name are skipped here and handled as before by the main loop below.
-    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for case_val in cases.iter() {
-        if let Value::StructureInstance(data) = case_val
-            && let Some(Value::String(name)) = data.fields.get(&"name".to_string())
-            && !seen_names.insert(name.clone())
-        {
-            if let Some(sink) = ctx.diagnostics {
-                sink.borrow_mut().push(
-                    Diagnostic::error(format!(
-                        "Duplicate load case name: '{name}'. Each LoadCase in a single solve_load_cases call must have a unique name."
-                    ))
-                    .with_code(DiagnosticCode::MultiLoadDuplicateCaseName),
-                );
-            }
-            return Value::Undef;
-        }
-    }
-
-    let mut out: std::collections::BTreeMap<Value, Value> = std::collections::BTreeMap::new();
-
-    for case_val in cases.iter() {
-        let data = match case_val {
-            Value::StructureInstance(d) => d,
-            _ => return Value::Undef,
-        };
-
-        let name = match data.fields.get(&"name".to_string()) {
-            Some(Value::String(s)) => s.clone(),
-            _ => return Value::Undef,
-        };
-
-        let loads = match data.fields.get(&"loads".to_string()) {
-            Some(v) => v.clone(),
-            None => return Value::Undef,
-        };
-
-        let supports = match data.fields.get(&"supports".to_string()) {
-            Some(v) => v.clone(),
-            None => return Value::Undef,
-        };
-
-        // Resolve effective options per case via the extracted helper
-        // (enables direct unit testing of the branching logic).
-        let effective_options = resolve_load_case_options(&data.fields, &shared_options);
-
-        let per_case = invoke_solve_elastic_static(
-            &[
-                material.clone(),
-                length.clone(),
-                width.clone(),
-                height.clone(),
-                loads,
-                supports,
-                effective_options,
-            ],
-            ctx,
-        );
-
-        out.insert(Value::String(name), per_case);
-    }
-
-    let mut outer: std::collections::BTreeMap<Value, Value> = std::collections::BTreeMap::new();
-    outer.insert(Value::String("cases".to_string()), Value::Map(out));
-    Value::Map(outer)
-}
-
-/// Invoke the `solve_elastic_static` compiled function directly with runtime
-/// `Value` args (no `CompiledExpr` wrappers needed).
-///
-/// Finds the compiled function by name + arity in `ctx.functions`, builds a
-/// fresh scope binding params to args, and evaluates the function body.
-/// When the FEA compute trampoline is not registered (e.g. in unit tests using
-/// `make_simple_engine()`), this evaluates the contract body `ElasticResult()`
-/// and returns a `Value::StructureInstance { type_name: "ElasticResult", .. }`.
-fn invoke_solve_elastic_static(args: &[Value], ctx: &EvalContext) -> Value {
-    // Lookup by name + arity only (not param types), because `solve_elastic_static`
-    // has a single definition at any given arity and no overloads.
-    //
-    // ASSUMPTION: exactly one `solve_elastic_static` function exists at arity
-    // `args.len()` in `ctx.functions`. If a future overload were added at the
-    // same arity, `.find()` would return whichever definition appears first —
-    // a latent footgun. If a second arity-7 overload lands, look the call's
-    // callee up exactly with `find_matching_compiled_function` (C-I8) instead.
-    // For now, document the single-definition invariant.
-    let func = match ctx
-        .functions
-        .iter()
-        .find(|f| f.name == "solve_elastic_static" && f.params.len() == args.len())
-    {
-        Some(f) => f,
-        None => return Value::Undef,
-    };
-
-    if ctx.recursion_depth >= MAX_RECURSION_DEPTH {
-        return Value::Undef;
-    }
-
-    // Delegate scope-building and body evaluation to the shared helper (shared
-    // with eval_user_function_call to keep the scope-bind/let-bind/result-eval
-    // loop in a single place).
-    let result = eval_compiled_function_with_values(func, args, ctx);
-    if result.is_undef() {
-        // The contract body yielded Undef. Synthesise the intended
-        // `Value::StructureInstance` fallback so callers in non-trampoline
-        // contexts (e.g. `make_simple_engine()`) receive a non-Undef placeholder — consistent with the docstring's contract-body-fallback
-        // description.  The real ElasticResult (with displacement, stress, etc.) is
-        // produced by the `@optimized` trampoline in engine_eval.rs; the simple
-        // StructureInstance here is only the stub path.
-        //
-        // KNOWN LIMITATION — this fallback is broader than the contract-body case:
-        // it activates on ANY Undef returned by the function body, including genuine
-        // solve failures (e.g. invalid geometry causing the @optimized trampoline to
-        // return Undef). Under `make_simple_engine()` that path never fires, so the
-        // masking is invisible in unit tests — but with the real engine, a failed
-        // solve would appear as a stub `ElasticResult` rather than `Value::Undef`.
-        // Narrowing to the exact contract-body case (detect that the function body
-        // is the stub) is deferred; the docstring above acknowledges the limitation.
-        return Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "ElasticResult".to_string(),
-            version: 0,
-            fields: PersistentMap::new(),
-        }));
-    }
-    result
-}
-
 /// Evaluate the free-function `generate(n, |i| expr)` combinator (task 3994,
 /// structural-query ζ).  Applies the lambda to indices `0..n-1` in order and
 /// collects the results into a `Value::List`.
@@ -3404,8 +3138,8 @@ fn construct_field_op_recording_failure(
 /// in every recursive `eval_expr` stack frame.  Inlining them cost ~3 `Value`
 /// slots per `eval_expr` frame and overflowed the debug-build stack in the
 /// deep-recursion guard test (`eval_user_fn_recursion_depth_exceeded`).  This
-/// mirrors the `eval_solve_load_cases` / `option_recovery::eval_combinator`
-/// intercept convention (the arm delegates; the logic lives in a helper).
+/// mirrors the `option_recovery::eval_combinator` intercept convention (the
+/// arm delegates; the logic lives in a helper).
 ///
 /// Unlike the seven pure `option_recovery` combinators (INV-1), map_or must
 /// APPLY its function argument `f` to the unwrapped Some value, which needs the
@@ -3460,8 +3194,8 @@ fn eval_map_or(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) ->
 /// Layer-B γ #4037).
 ///
 /// Kept in its own function — deliberately NOT inlined into `eval_expr`'s
-/// `UserFunctionCall` arm — mirroring the `eval_map_or` / `eval_solve_load_cases`
-/// / `option_recovery::eval_combinator` intercept convention (the arm
+/// `UserFunctionCall` arm — mirroring the `eval_map_or` /
+/// `option_recovery::eval_combinator` intercept convention (the arm
 /// delegates; the logic lives in a helper, keeping recursive `eval_expr`
 /// stack frames small).
 ///
@@ -5281,7 +5015,7 @@ fn eval_unop(op: UnOp, operand: &CompiledExpr, ctx: &EvalContext) -> Value {
 mod tests {
     use super::*;
     use reify_core::{DimensionVector, Type, ValueCellId};
-    use reify_ir::CompiledMatchArm;
+    use reify_ir::{CompiledMatchArm, StructureInstanceData, StructureTypeId};
 
     // Helper to build a literal expression
     fn lit(v: Value, ty: Type) -> CompiledExpr {
@@ -8730,173 +8464,6 @@ mod tests {
             result.is_undef(),
             "ValueRef with absent cell should return Value::Undef, got {:?}",
             result
-        );
-    }
-
-    // ── resolve_load_case_options unit tests (task 3005 / amendment pass) ────
-    //
-    // These tests directly pin the options-resolution branching in
-    // `resolve_load_case_options`, which cannot be observed through the E2E
-    // smoke tests: with `make_simple_engine()`, `invoke_solve_elastic_static`
-    // evaluates the contract body and always returns the same stub
-    // `Value::StructureInstance{ElasticResult}` regardless of which
-    // `ElasticOptions` were passed — so the branch `Some(Value::Option(Some(X)))`
-    // is executed but its correctness is not assertable from the outside.
-    //
-    // Addresses: amendment review suggestion 1 (test_coverage_gap).
-
-    /// Pins the `Some(...)` branch: when the LoadCase `options` field is
-    /// `Value::Option(Some(X))`, the per-case value `X` must be returned
-    /// (not `shared_options`).
-    #[test]
-    fn resolve_load_case_options_returns_per_case_when_some() {
-        let per_case = Value::Int(42);
-        let shared = Value::Int(99);
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert(
-            "options".to_string(),
-            Value::Option(Some(Box::new(per_case.clone()))),
-        );
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, per_case,
-            "Value::Option(Some(X)) should return the per-case value X, not shared_options"
-        );
-    }
-
-    /// Pins the `None` branch: when `options` is `Value::Option(None)`, the
-    /// shared options must be returned (inherited default).
-    #[test]
-    fn resolve_load_case_options_returns_shared_when_none() {
-        let shared = Value::Int(99);
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert("options".to_string(), Value::Option(None));
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, shared,
-            "Value::Option(None) should fall back to shared_options"
-        );
-    }
-
-    /// Pins the absent-field branch: when the LoadCase has no `options` field,
-    /// the shared options must be returned (malformed LoadCase → silent-Undef
-    /// discipline: fall back to shared rather than Undef-ing the entire solve).
-    #[test]
-    fn resolve_load_case_options_returns_shared_when_absent() {
-        let shared = Value::Int(99);
-        let fields: PersistentMap<String, Value> = PersistentMap::new();
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, shared,
-            "absent options field should fall back to shared_options"
-        );
-    }
-
-    /// Pins the unexpected-shape branch: when `options` holds a value that is
-    /// not `Value::Option(...)`, the shared options must be returned.
-    /// (silent-Undef discipline — unexpected shapes are not diagnosticated here)
-    #[test]
-    fn resolve_load_case_options_returns_shared_for_unexpected_shape() {
-        let shared = Value::Int(99);
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert("options".to_string(), Value::Int(777)); // not a Value::Option
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, shared,
-            "unexpected options shape should fall back to shared_options"
-        );
-    }
-
-    // ── task 3029 step-1: solve_load_cases empty-cases diagnostic (RED) ──────
-    //
-    // `eval_solve_load_cases` with an empty `cases` list (args[4]) must emit a
-    // `MultiLoadEmptyCases` error diagnostic into the runtime sink and still
-    // return `Value::Undef`. Before v0.3.x task #10 this path returned Undef
-    // silently (lib.rs empty-cases guard). White-box test: calls the private
-    // fn directly with a sink-bearing EvalContext — the FEA solve trampoline is
-    // irrelevant because the empty-cases guard fires before the solve loop.
-    #[test]
-    fn solve_load_cases_empty_cases_emits_diagnostic() {
-        let values = ValueMap::new();
-        let sink: RefCell<Vec<Diagnostic>> = RefCell::new(Vec::new());
-        let ctx = EvalContext::simple(&values).with_runtime_diagnostics(&sink);
-
-        // 5-element args slice: material/length/width/height are irrelevant
-        // here because the empty-cases guard fires before they are used.
-        let args = [
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::List(vec![]),
-        ];
-
-        let result = eval_solve_load_cases(&args, &ctx);
-
-        assert_eq!(result, Value::Undef, "empty cases must return Undef");
-
-        let diags = sink.borrow();
-        assert_eq!(
-            diags.len(),
-            1,
-            "expected exactly one diagnostic, got {diags:?}"
-        );
-        assert_eq!(
-            diags[0].code,
-            Some(reify_core::DiagnosticCode::MultiLoadEmptyCases)
-        );
-        assert_eq!(
-            diags[0].message,
-            "Multi-load case analysis requires at least one LoadCase. Use solve_elastic_static for single-case analysis."
-        );
-    }
-
-    /// Build a minimal `LoadCase` `Value::StructureInstance` with the given
-    /// `name` and empty `loads`/`supports` lists (task 3029 multi-load tests).
-    fn load_case(name: &str) -> Value {
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert("name".to_string(), Value::String(name.to_string()));
-        fields.insert("loads".to_string(), Value::List(vec![]));
-        fields.insert("supports".to_string(), Value::List(vec![]));
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "LoadCase".to_string(),
-            version: 0,
-            fields,
-        }))
-    }
-
-    // ── task 3029 step-3: solve_load_cases duplicate-names diagnostic (RED) ──
-    //
-    // Two LoadCases sharing the same `name` must emit a
-    // MultiLoadDuplicateCaseName error diagnostic (naming the offending case)
-    // and return Value::Undef. Before task #10 duplicates were silently
-    // last-wins in the output BTreeMap with no diagnostic emitted.
-    #[test]
-    fn solve_load_cases_duplicate_names_emits_diagnostic() {
-        let values = ValueMap::new();
-        let sink: RefCell<Vec<Diagnostic>> = RefCell::new(Vec::new());
-        let ctx = EvalContext::simple(&values).with_runtime_diagnostics(&sink);
-
-        let args = [
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::List(vec![load_case("operating"), load_case("operating")]),
-        ];
-
-        let result = eval_solve_load_cases(&args, &ctx);
-
-        assert_eq!(result, Value::Undef, "duplicate names must return Undef");
-
-        let diags = sink.borrow();
-        assert!(
-            diags.iter().any(|d| d.code
-                == Some(reify_core::DiagnosticCode::MultiLoadDuplicateCaseName)
-                && d.message
-                    == "Duplicate load case name: 'operating'. Each LoadCase in a single solve_load_cases call must have a unique name."),
-            "expected a MultiLoadDuplicateCaseName diagnostic naming 'operating', got {diags:?}"
         );
     }
 
