@@ -40,7 +40,7 @@ is unaffected. When the executable cannot be started, the prefix starts the test
 Unit id and attempt come from structured values, never from parsing a command line: for Rust, nextest's
 `NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME` and `NEXTEST_ATTEMPT`, and one variable of reify's that each Rust step
 sets to its pass (`debug`, `release`, `debug+gui`), because two passes can share a binary id. `run_all.sh` and
-the GUI runner know their own attempt number.
+the GUI runner know their own attempt number, and every caller passes the time it gives the unit as `--limit`.
 
 **Build, list, run.** #12901 (in flight) splits the debug pass into a build step with its own time limit and a run
 step. α1 extends that split; it does not invent a second one. In each pass the order becomes: `begin`; a build of
@@ -58,7 +58,8 @@ once, at its end; after a signal `close` only writes the report. Checked with ne
 - A program outside the filter need not exist on disk. A program inside it must.
 - The target runner applies to listing and to running, from a directory inside the workspace only.
 - A run that selects no test exits 4. That guards against a filter that matches nothing, so the run step gets
-  `--no-tests=pass` only when a program was left out of its pass, and is not started when nothing was built.
+  `--no-tests=pass`, or is not started because nothing was built, only when the programs left out of its pass
+  hold at least one selected test.
 
 **The plan stays static.** Every step is rendered before the first one runs, and `--print-plan` is a contract others
 parse. So the build is one script step that reads its targets from a file: all of the pass's programs, or `begin`'s
@@ -128,10 +129,11 @@ build runs the check over the programs built, with the ones left out named to it
 task verifies too, which skip it today. Otherwise a program it refuses could be recorded, and left out next time.
 
 **The GUI unit.** As it stands it could never be recorded. `npm test` first regenerates the parser, a tracked
-file; vitest can write a cache under `node_modules`; and two reporters append to files whose paths change with every
-run. So δ makes generating the grammar a step of its own before the unit, sends vitest's cache to the unit's
-temporary directory, and passes the reporters' files as `--output`. A replay then writes the recorded test counts
-again, and the attestation reads them as it does today.
+file; vitest can write a cache under `node_modules`; and two reporters append to files whose paths change with
+every run. So δ makes generating the grammar a step of its own before the unit, sends vitest's cache to the
+unit's temporary directory, and passes as `--output` every file the reporters write for a caller: the counts, the
+confirm events, and the mark the runner's own retry reads. A replay then writes the recorded test counts again,
+and the attestation reads them as it does today.
 
 ## Decisions
 
@@ -195,11 +197,12 @@ stand-in executable with canned answers, so that the gate needs no dark-factory 
 | Scenario | Expected |
 |---|---|
 | variables unset | no call is made; every test of the pass runs; no process sees a new variable |
-| the executable is absent, or exits non-zero, at each call | every test builds and runs; the verdict is theirs; one line says why |
+| the executable is absent at any call; `begin` or `open` exits non-zero | every test builds and runs; the verdict is theirs; one line says why |
+| `run` exits non-zero without having run the test | the test counts as failed, and nothing in reify runs it again: only dark-factory can tell a fault from a failure (A8 R1) |
 | nothing left out | the tests listed by the split build equal the unsplit listing, by id, in every pass, the release and gui passes and a `-p` task verify included |
 | one program left out | the ids listed plus the ids `begin` gave for it equal the full list; the attested counts are the full list's |
 | every program of a pass left out; and all but one, which has no selected test | the pass runs nothing, succeeds, and its tests are attested |
-| nothing left out and a filter that matches nothing | the pass fails, as today |
+| a filter that matches nothing, with nothing left out, and with a program left out that has no selected test | the pass fails, as today |
 | the harness check fails after a build, in a merge and in a task verify | nothing about that build is recorded, and the next verify builds and fails again |
 | a library left out by `begin` and built with another one | it runs, and is counted once |
 | a source file embedded from another package | is among the program's build inputs |
