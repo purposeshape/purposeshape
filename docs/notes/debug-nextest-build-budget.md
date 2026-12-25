@@ -7,7 +7,11 @@ Sources, tagged inline:
 
 - **[ledger]** `data/verify-logs/verify-runs.jsonl` in the main checkout,
   read 2026-12-25T09:01Z (6,260 records, 1 malformed line skipped) with the
-  probe in the appendix.
+  probe in appendix (f).
+- **[ledger-12907]** the same file, read 2026-12-25T13:34Z (6,267 records,
+  1 malformed line skipped) with the probe in appendix (g), over legs started
+  from 2026-12-01T00:00Z and ended by 2026-12-25T12:50Z. Task 12907's outer-wall
+  figures in (d); (g) defines each one.
 - **[seed]** `lane_seed` blocks of those records, and `/home/leo/src/warm-lanes/base/`.
 - **[obs]** `data/verify-logs/build-cache-observations.jsonl`.
 - **[git]** this repository's history.
@@ -160,14 +164,33 @@ record.
 - **Build length.** A build over 60m is still killed: those five steps would
   be killed now too, by the build step. The kill now reads as rc 124 on
   `debug_nextest_build`, which names the build.
-- **The leg's outer wall.** `verify_command_timeout_secs` is 7200 and
-  `merge_verify_cold_command_timeout_secs` is 10800 in
-  `dark-factory-orchestrator.yaml`. A task leg that spends 60m on the build and
-  60m on the run reaches the 7200 s outer wall first. For a merge leg, the
-  worst-case terminal sum is now 60m build + 60m run + 90m release = 12,600 s,
-  over 10,800 s. `tests/infra/test_verify_role_policy.py` bounds only the run
-  walls, by design: it is a necessary-condition lower bound. Raising either
-  outer wall is an orchestrator-config decision and is not made here.
+- **The leg's outer wall.** Task 12907 decided it for each role. The figures
+  below are [ledger-12907]. "Net of admission waits" means minus the walls of
+  the leg's `test_slot_acquire` and `psi_gate` steps, the two clock-stop
+  admission waits; appendix (g) gives each figure's computation.
+  - **Merge.** Task 12907 raised `merge_verify_cold_command_timeout_secs` so
+    that it covers the debug build wall too. The arithmetic is in that key's
+    comment block in `dark-factory-orchestrator.yaml`, its single source.
+    `TestMergeOuterWall` in `tests/infra/test_verify_role_policy.py` now counts
+    each pass's build wall. The measured basis: merge legs (n=231) peaked at
+    8,268 s, and none reached the old wall. Net of admission waits, the segment
+    before the debug pass had p90 3,535 s, and the segment after a passing debug
+    pass had p90 1,685 s. A debug pass can now take up to 120m inside its two
+    walls. Between two such p90 segments, a debug pass over 5,580 s (about 93m)
+    takes the leg past 10,800 s, and a full 7,200 s pass makes it 12,420 s.
+  - **Task.** `verify_command_timeout_secs` stays 7200. Its value is a
+    temporary bump that Leo holds, and its recorded direction is down: task
+    4665's runbook, step 8, says not to re-add the 7200 s override. Raising it
+    is a human ruling and is not made here. It equals the task role's build wall
+    plus its run wall, 3,600 + 3,600 s. Task legs (n=353), net of the test-slot
+    and PSI-gate admission waits, peaked at 6,396 s.
+  - **Why no build wall was lowered instead.** Passing debug pre-exec (the
+    build plus listing) reached 2,751 s on task legs (17 of 297 over 30m) and
+    2,549 s on merge legs (3 of 131 over 30m). A shorter build wall would kill
+    builds that the old single wall passed.
+  - **The residual.** A task leg whose build and run both approach their walls
+    reaches the 7200 s outer wall first, and that kill names no step. Before
+    task 12901, the single 60m wall killed every debug pass over 60m.
 
 **Levers left to dark-factory.** Reify ships the primitive; dark-factory wires
 the invocation.
@@ -377,6 +400,142 @@ def main():
                 f"  {iso(step['began_at'])} {lane_class(run.get('lane')):<14} rc {step['rc']:>3}  wall {fmt(step.get('wall_secs')):>6}  "
                 f"pre-exec {fmt(pre):>6}  exec {fmt(exe):>6}  base_gen {gen}  head {run.get('head', '')[:10]}"
             )
+
+
+main()
+```
+
+## (g) Appendix: the outer-wall probe (task 12907)
+
+Read-only, stdlib only: `python3 -I probe.py <verify-runs.jsonl> [window-end-iso]`.
+It prints the [ledger-12907] figures in (d). The window end defaults to
+2026-12-25T12:50:00, the read behind task 12907's plan, so a later read of the
+same ledger gives the same figures. Each figure is defined as follows:
+
+- **Legs**: records with action `test` and that role, started from
+  2026-12-01T00:00Z and ended by the window end. A leg's wall is the record's
+  `wall_secs`.
+- **Net of admission waits**: minus the `wall_secs` of the leg's
+  `test_slot_acquire` and `psi_gate` steps, the two clock-stop admission waits.
+- **Pre-debug segment**: from the leg's start to the start of the debug pass's
+  first step, net of the admission waits in that span. Once a pass's build is
+  its own step (`debug_nextest_build`, see (e)), that step is its first.
+- **Post-debug segment**: for a passing debug pass (`debug_nextest` rc 0),
+  from that step's end to the leg's end, net of the admission waits in that span.
+- **p50 / p90 / p99**: the value at sorted index floor(q/100 * n).
+- **Pre-exec**: `nextest.pre_exec_secs` of each passing debug pass in records of
+  that role of any action, `test` and `all` (hence n=131 and n=297 against 130
+  and 296 test legs with a passing debug pass). After the cutover in (e) it
+  adds the build step's `wall_secs`.
+
+Task 12907's plan first took these figures from an untracked probe. That probe
+gives the same figures as this one except for the post-debug segment, which it
+summed as the walls of the steps after the pass (p90 1,683 s merge, 473 s task).
+Here the segment is the clock span, the same measure the leg wall uses, so it
+also counts the gaps between steps (p90 1,685 s and 475 s).
+
+```python
+"""Read-only probe of verify-runs.jsonl: test-leg walls and the segments around the debug pass.
+
+Usage: python3 -I 12907-probe.py <verify-runs.jsonl> [window-end-iso]
+Prints the outer-wall figures of docs/notes/debug-nextest-build-budget.md (d). Reads one file,
+writes nothing.
+"""
+
+import json
+import sys
+from datetime import datetime, timezone
+
+SINCE = "2026-12-01T00:00:00"
+ADMISSION = ("test_slot_acquire", "psi_gate")  # clock-stop admission waits, netted out
+
+
+def epoch(iso):
+    return datetime.fromisoformat(iso).replace(tzinfo=timezone.utc).timestamp()
+
+
+def pct(values, q):
+    """The value at sorted index floor(q/100 * n), clamped to the last."""
+    ordered = sorted(values)
+    return ordered[min(int(q / 100 * len(ordered)), len(ordered) - 1)]
+
+
+def admission(steps):
+    return sum(s.get("wall_secs") or 0 for s in steps if s.get("phase") in ADMISSION)
+
+
+def debug_pass(steps):
+    """(first index, run step) of the debug pass; the first index is its build step once that exists."""
+    first = None
+    for i, step in enumerate(steps):
+        if step.get("began_at") is None:
+            continue
+        if step.get("phase") in ("debug_nextest_build", "debug_nextest") and first is None:
+            first = i
+        if step.get("phase") == "debug_nextest":
+            return first, step
+    return None, None
+
+
+def pre_exec(steps, run):
+    """Build plus listing: pre_exec_secs, plus the build step's wall once it is its own step."""
+    value = (run.get("nextest") or {}).get("pre_exec_secs")
+    if value is None:
+        return None
+    build = [s for s in steps if s.get("phase") == "debug_nextest_build" and s.get("rc") == 0]
+    return value + sum(s.get("wall_secs") or 0 for s in build[:1])
+
+
+def fmt(value):
+    return f"{value:,.0f}"
+
+
+def main():
+    path = sys.argv[1]
+    end = epoch(sys.argv[2]) if len(sys.argv) > 2 else epoch("2026-12-25T12:50:00")
+    since = epoch(SINCE)
+    records, bad = [], 0
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                bad += 1
+    window = [r for r in records if since <= r["started_at"] and r["ended_at"] <= end]
+    print(f"records {len(records)}, malformed lines skipped {bad}; legs started from {SINCE}Z, ended by "
+          f"{datetime.fromtimestamp(end, timezone.utc):%Y-%m-%dT%H:%MZ}")
+    for role in ("merge", "task"):
+        legs = [r for r in window if r.get("role") == role and r.get("action") == "test"]
+        walls = [r["wall_secs"] for r in legs]
+        nets = [r["wall_secs"] - admission(r.get("steps") or []) for r in legs]
+        pres, posts = [], []
+        for r in legs:
+            steps = r.get("steps") or []
+            first, run = debug_pass(steps)
+            if run is None:
+                continue
+            pres.append(steps[first]["began_at"] - r["started_at"] - admission(steps[:first]))
+            if run.get("rc") == 0:
+                after = steps[steps.index(run) + 1:]
+                posts.append(r["ended_at"] - run["ended_at"] - admission(after))
+        print(f"\n{role}: test legs n={len(legs)}")
+        print(f"  leg wall          max {fmt(max(walls))}  p99 {fmt(pct(walls, 99))}  "
+              f"at or over the old merge wall (10,800): {sum(w >= 10800 for w in walls)}")
+        print(f"  net of admission  max {fmt(max(nets))}  p99 {fmt(pct(nets, 99))}")
+        print(f"  pre-debug         n={len(pres)}  p50 {fmt(pct(pres, 50))}  p90 {fmt(pct(pres, 90))}  "
+              f"max {fmt(max(pres))}")
+        print(f"  post-debug (pass) n={len(posts)}  p50 {fmt(pct(posts, 50))}  p90 {fmt(pct(posts, 90))}  "
+              f"max {fmt(max(posts))}")
+        values = []
+        for r in window:
+            if r.get("role") != role:
+                continue
+            steps = r.get("steps") or []
+            _, run = debug_pass(steps)
+            if run is not None and run.get("rc") == 0 and pre_exec(steps, run) is not None:
+                values.append(pre_exec(steps, run))
+        print(f"  passing debug pre-exec, any action  n={len(values)}  max {fmt(max(values))}  "
+              f"over 1,800: {sum(v > 1800 for v in values)}  over 2,400: {sum(v > 2400 for v in values)}")
 
 
 main()
