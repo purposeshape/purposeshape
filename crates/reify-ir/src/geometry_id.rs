@@ -329,6 +329,53 @@ mod surface_curve_kind_tests {
         let copied: EdgeCurveKind = k;
         let _ = format!("{:?}", copied);
     }
+
+    /// `index()` is the one ordering the C++ kind byte, the FFI decode and the
+    /// analytic-datum wire share: declaration order, and `ALL` is its inverse.
+    #[test]
+    fn face_surface_kind_index_is_declaration_order_and_all_inverts_it() {
+        for (i, k) in FaceSurfaceKind::ALL.iter().enumerate() {
+            assert_eq!(k.index() as usize, i, "{k:?} sits at ALL[{i}]");
+            assert_eq!(FaceSurfaceKind::ALL[k.index() as usize], *k);
+        }
+        assert_eq!(FaceSurfaceKind::Plane.index(), 0);
+        assert_eq!(FaceSurfaceKind::Cylinder.index(), 1);
+        assert_eq!(FaceSurfaceKind::Cone.index(), 2);
+        assert_eq!(FaceSurfaceKind::Sphere.index(), 3);
+        assert_eq!(FaceSurfaceKind::Torus.index(), 4);
+        assert_eq!(FaceSurfaceKind::BezierSurface.index(), 5);
+        assert_eq!(FaceSurfaceKind::BSplineSurface.index(), 6);
+        assert_eq!(FaceSurfaceKind::OffsetSurface.index(), 7);
+        assert_eq!(FaceSurfaceKind::Other.index(), 8);
+    }
+
+    #[test]
+    fn edge_curve_kind_index_is_declaration_order_and_all_inverts_it() {
+        for (i, k) in EdgeCurveKind::ALL.iter().enumerate() {
+            assert_eq!(k.index() as usize, i, "{k:?} sits at ALL[{i}]");
+            assert_eq!(EdgeCurveKind::ALL[k.index() as usize], *k);
+        }
+        assert_eq!(EdgeCurveKind::Line.index(), 0);
+        assert_eq!(EdgeCurveKind::Circle.index(), 1);
+        assert_eq!(EdgeCurveKind::Ellipse.index(), 2);
+        assert_eq!(EdgeCurveKind::Hyperbola.index(), 3);
+        assert_eq!(EdgeCurveKind::Parabola.index(), 4);
+        assert_eq!(EdgeCurveKind::BezierCurve.index(), 5);
+        assert_eq!(EdgeCurveKind::BSplineCurve.index(), 6);
+        assert_eq!(EdgeCurveKind::OffsetCurve.index(), 7);
+        assert_eq!(EdgeCurveKind::Other.index(), 8);
+    }
+
+    /// `name()` is the inverse of `try_from_str` for every variant.
+    #[test]
+    fn kind_name_round_trips_through_try_from_str() {
+        for k in FaceSurfaceKind::ALL {
+            assert_eq!(FaceSurfaceKind::try_from_str(k.name()), Ok(k));
+        }
+        for k in EdgeCurveKind::ALL {
+            assert_eq!(EdgeCurveKind::try_from_str(k.name()), Ok(k));
+        }
+    }
 }
 
 /// Structured feature identifier for v0.2 persistent naming.

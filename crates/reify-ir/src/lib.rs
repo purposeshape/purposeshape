@@ -27,6 +27,7 @@ pub mod boundary_attachment;
 pub mod color;
 pub mod completeness;
 pub mod constraint;
+pub mod datum_attrs;
 pub mod datum_projection;
 mod declared_partition;
 pub mod dense_sdf;
