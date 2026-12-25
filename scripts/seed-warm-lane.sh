@@ -591,7 +591,7 @@ _build_config_value() {
 # RECORDED_INVOCATION from them and warn; else return 1 and set nothing. Called
 # only when <gen_dir>.buildconfig is absent. Self-closing: refresh no longer
 # writes those files and removes any it finds after its swap, so once the first
-# stamped gen is live this branch is unreachable, and a follow-up deletes this
+# stamped gen is live this branch is unreachable, and #9456 deletes this
 # function whole.
 _legacy_build_config() {
     local gen_dir="$1" legacy
@@ -797,9 +797,9 @@ _assert_delta_newer_than_build_outputs() {
     return 1
 }
 
-# Seed-time post-condition (task 5632): under --fresh-checkout, when all three
-# delta-touch-base resolution tiers come back empty, the seed must REFUSE
-# rather than return a lane whose freshness claim it cannot substantiate.
+# Seed-time post-condition (task 5632): under --fresh-checkout, when both
+# delta-touch-base resolution tiers (--base-commit, <base_target_dir>.basecommit)
+# come back empty, the seed must REFUSE rather than return a lane whose freshness claim it cannot substantiate.
 # Sibling of _assert_no_stale_delta_stamp and _assert_delta_newer_than_build_outputs
 # above, same defense-in-depth posture.
 #
