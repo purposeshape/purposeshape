@@ -110,7 +110,22 @@ impl CompiledModuleBuilder {
         self
     }
 
-    pub fn build(self) -> CompiledModule {
+    pub fn build(mut self) -> CompiledModule {
+        // Every definition of the module records the module's path (C-I4), as
+        // a compile stamps it. Functions keep the module they were built with.
+        for t in &mut self.templates {
+            t.module = self.path.clone();
+        }
+        for e in &mut self.enum_defs {
+            e.module = self.path.clone();
+        }
+        for t in &mut self.trait_defs {
+            t.module = self.path.clone();
+        }
+        for a in &mut self.type_aliases {
+            a.module = self.path.clone();
+        }
+
         // Build a content-sensitive hash matching compile() logic.
         let content_hash = {
             let path_hash = ContentHash::of_str(&format!("{}", self.path));
@@ -227,6 +242,7 @@ mod tests {
             doc: None,
             type_params: vec![],
             is_pub: true,
+            module: module_path(),
         };
         let module = CompiledModuleBuilder::new(module_path())
             .enum_def(e)
@@ -241,6 +257,7 @@ mod tests {
         use reify_compiler::CompiledTypeAlias;
         use reify_core::{ContentHash, SourceSpan, Type};
         let alias = CompiledTypeAlias {
+            module: reify_core::ModulePath::single("test"),
             name: "Stress".to_string(),
             resolved_type: Some(Type::length()),
             type_params: vec![],
@@ -263,6 +280,7 @@ mod tests {
         use reify_core::{ContentHash, SourceSpan, Type};
         let module_no_aliases = CompiledModuleBuilder::new(module_path()).build();
         let alias = CompiledTypeAlias {
+            module: reify_core::ModulePath::single("test"),
             name: "Foo".to_string(),
             resolved_type: Some(Type::length()),
             type_params: vec![],

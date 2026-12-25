@@ -89,6 +89,7 @@ fn template(name: &str) -> TopologyTemplate {
 
 fn enum_def(name: &str) -> EnumDef {
     EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         variants: vec!["V".into()],
         doc: None,
@@ -128,6 +129,7 @@ fn int_fn(name: &str) -> CompiledFunction {
 
 fn type_alias(name: &str, is_pub: bool) -> CompiledTypeAlias {
     CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         resolved_type: Some(Type::length()),
         type_params: vec![],
@@ -141,6 +143,7 @@ fn type_alias(name: &str, is_pub: bool) -> CompiledTypeAlias {
 
 fn constraint_def(name: &str, is_pub: bool) -> CompiledConstraintDef {
     CompiledConstraintDef {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         is_pub,
         type_params: vec![],

@@ -8,6 +8,7 @@ use crate::types::{EntityKind, ValueCellKind, Visibility};
 
 fn marker_trait(name: &str) -> CompiledTrait {
     CompiledTrait {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         is_pub: false,
         doc: None,
@@ -23,6 +24,7 @@ fn marker_trait(name: &str) -> CompiledTrait {
 
 fn template_declaring(name: &str, traits: &[&str]) -> TopologyTemplate {
     TopologyTemplate {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         doc: None,
         entity_kind: EntityKind::Structure,

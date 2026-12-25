@@ -773,6 +773,10 @@ pub(crate) struct TypeAliasEntry {
     pub(crate) is_pub: bool,
     pub(crate) span: SourceSpan,
     pub(crate) content_hash: ContentHash,
+    /// The module that declared the alias, when the entry was seeded from a
+    /// compiled one (C-I4). `None` for an alias the registry's own module
+    /// declares: [`Self::into_compiled`] stamps it with that module.
+    pub(crate) module: Option<reify_core::ModulePath>,
 }
 
 impl TypeAliasEntry {
@@ -799,13 +803,16 @@ impl TypeAliasEntry {
     /// Convert to the public `CompiledTypeAlias` representation, carrying the `type_expr`
     /// body across the module boundary for parameterized alias instantiation,
     /// together with the scope the entry was itself imported with, if any.
-    pub(crate) fn into_compiled(self) -> CompiledTypeAlias {
+    /// `local` is the module whose registry holds the entry: an entry with no
+    /// stamp of its own was declared there.
+    pub(crate) fn into_compiled(self, local: &reify_core::ModulePath) -> CompiledTypeAlias {
         let body_scope = self
             .body_scope
             .as_deref()
-            .map(TypeAliasRegistry::scope_members);
+            .map(|scope| scope.scope_members(local));
         CompiledTypeAlias {
             name: self.name,
+            module: self.module.unwrap_or_else(|| local.clone()),
             resolved_type: self.resolved_type,
             type_params: self.type_params,
             type_expr: self.type_expr,
@@ -855,6 +862,7 @@ impl TypeAliasEntry {
             is_pub: cta.is_pub,
             span: cta.span,
             content_hash: cta.content_hash,
+            module: Some(cta.module.clone()),
         }
     }
 }
@@ -968,18 +976,20 @@ impl TypeAliasRegistry {
     /// Every alias whose body is read at a use site ([`body_read_at_use_site`])
     /// is exported with its [`Self::defining_scope`], so an importer resolves
     /// its body's alias names against this module's bindings.
-    pub(crate) fn into_compiled(self) -> Vec<CompiledTypeAlias> {
+    /// `module` is the compiling module: each of its own aliases is stamped
+    /// with it, and a seeded body-scope member keeps its own stamp (C-I4).
+    pub(crate) fn into_compiled(self, module: &reify_core::ModulePath) -> Vec<CompiledTypeAlias> {
         let mut scopes: HashMap<String, Vec<CompiledTypeAlias>> = self
             .iter()
             .filter(|e| body_read_at_use_site(&e.type_params, e.resolved_type.as_ref()))
-            .map(|e| (e.name.clone(), self.defining_scope(e)))
+            .map(|e| (e.name.clone(), self.defining_scope(e, module)))
             .collect();
         self.entries
             .into_iter()
             .filter(|(name, _)| !self.seeded_names.contains(name))
             .map(|(name, e)| CompiledTypeAlias {
                 body_scope: scopes.remove(&name),
-                ..e.into_compiled()
+                ..e.into_compiled(module)
             })
             .collect()
     }
@@ -999,7 +1009,11 @@ impl TypeAliasRegistry {
     /// non-pub one (`validate_pub_parametric_alias_def_site` case (c)) is a
     /// visibility policy on its direct body names, not what makes this scope
     /// resolve.
-    fn defining_scope(&self, entry: &TypeAliasEntry) -> Vec<CompiledTypeAlias> {
+    fn defining_scope(
+        &self,
+        entry: &TypeAliasEntry,
+        module: &reify_core::ModulePath,
+    ) -> Vec<CompiledTypeAlias> {
         let mut members: BTreeMap<&str, &TypeAliasEntry> = BTreeMap::new();
         let mut pending = vec![entry];
         while let Some(owner) = pending.pop() {
@@ -1024,7 +1038,7 @@ impl TypeAliasRegistry {
         members
             .into_values()
             .cloned()
-            .map(TypeAliasEntry::into_compiled)
+            .map(|member| member.into_compiled(module))
             .collect()
     }
 
@@ -1037,12 +1051,13 @@ impl TypeAliasRegistry {
         registry
     }
 
-    /// The inverse of [`Self::from_scope`].
-    fn scope_members(&self) -> Vec<CompiledTypeAlias> {
+    /// The inverse of [`Self::from_scope`]. A member keeps its stamp; one
+    /// without a stamp was declared in `local`.
+    fn scope_members(&self, local: &reify_core::ModulePath) -> Vec<CompiledTypeAlias> {
         self.entries
             .values()
             .cloned()
-            .map(TypeAliasEntry::into_compiled)
+            .map(|member| member.into_compiled(local))
             .collect()
     }
 }
@@ -4122,6 +4137,7 @@ pub(crate) fn resolve_alias_dfs(
             is_pub: decl.is_pub,
             span: decl.span,
             content_hash: decl.content_hash,
+            module: None,
         };
         let _ = alias_registry.register(entry);
         return;
@@ -4167,6 +4183,7 @@ pub(crate) fn resolve_alias_dfs(
         is_pub: decl.is_pub,
         span: decl.span,
         content_hash: decl.content_hash,
+        module: None,
     };
     // May fail if cycle detection already registered this name — that's OK
     let _ = alias_registry.register(entry);
@@ -5066,6 +5083,7 @@ mod tests {
     #[test]
     fn resolve_enum_type_returns_some_for_matching_name() {
         let enum_defs = EnumTable::all_nameable(vec![reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("test"),
             name: "Direction".to_string(),
             variants: vec!["In".into(), "Out".into()],
             doc: None,
@@ -5081,6 +5099,7 @@ mod tests {
     #[test]
     fn resolve_enum_type_returns_none_for_non_matching_name() {
         let enum_defs = EnumTable::all_nameable(vec![reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("test"),
             name: "Direction".to_string(),
             variants: vec!["In".into(), "Out".into()],
             doc: None,
@@ -5334,6 +5353,7 @@ mod tests {
             is_pub: true,
             span: reify_core::SourceSpan::new(0, 0),
             content_hash: reify_core::ContentHash::of_str(name),
+            module: None,
         };
         if seeded {
             reg.register_as_prelude_seed(entry)
@@ -7147,6 +7167,7 @@ mod tests {
     /// A non-generic, private test enum named `name`.
     fn table_enum(name: &str) -> reify_ir::EnumDef {
         reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             variants: vec!["V".into()],
             doc: None,
@@ -7572,6 +7593,7 @@ mod tests {
         type_params: Vec<reify_ir::TypeParam>,
     ) -> TopologyTemplate {
         TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             doc: None,
             entity_kind: crate::types::EntityKind::Structure,

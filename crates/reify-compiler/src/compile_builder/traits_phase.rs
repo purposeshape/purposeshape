@@ -114,6 +114,7 @@ pub(crate) fn phase_traits(
             &ctx.resolution_enums,
             &ResolutionCtx::module(&ctx.alias_registry, ctors, &trait_names, &ctx.enum_shadow),
             &mut ctx.diagnostics,
+            &ctx.module,
         );
         ctx.trait_defs.push(compiled_trait);
     }

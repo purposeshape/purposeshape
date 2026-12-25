@@ -27,6 +27,10 @@ pub struct CompiledImport {
 #[derive(Debug, Clone)]
 pub struct CompiledTrait {
     pub name: String,
+    /// The module whose compile declared this trait (C-I4). It joins no
+    /// content hash, display or diagnostic text; a substituted or monomorph
+    /// copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     pub is_pub: bool,
     /// Doc comment extracted from the `///` lines preceding the declaration.
     pub doc: Option<String>,
@@ -46,6 +50,11 @@ pub struct CompiledTrait {
 }
 
 impl CompiledTrait {
+    /// This trait named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// Return the (name, Type) pairs for all value-bearing required members.
     ///
     /// Only `RequirementKind::Param(ty)` and `RequirementKind::Let(ty)` entries
@@ -732,6 +741,10 @@ pub enum CompiledForallBody {
 #[derive(Debug, Clone)]
 pub struct TopologyTemplate {
     pub name: String,
+    /// The module whose compile declared this structure or occurrence
+    /// (C-I4). It joins no content hash, display or diagnostic text; a
+    /// substituted or monomorph copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     /// Documentation comment from the source `///` lines preceding the declaration.
     ///
     /// `None` when the entity has no doc comment.  Populated by `compile_entity`
@@ -851,6 +864,12 @@ pub struct TopologyTemplate {
 }
 
 impl TopologyTemplate {
+    /// This structure or occurrence named by its module and name (C-I5: from
+    /// the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// Returns `true` if this template is tagged with the `@test` annotation.
     ///
     /// Derived from `annotations` on each call (linear scan) — symmetric with
@@ -2163,11 +2182,22 @@ pub struct InstanceMemberRef {
 #[derive(Debug, Clone)]
 pub struct CompiledUnit {
     pub name: String,
+    /// The module whose compile declared this unit (C-I4). It joins no
+    /// content hash, display or diagnostic text; a substituted or monomorph
+    /// copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     pub is_pub: bool,
     pub dimension: DimensionVector,
     pub factor: f64,
     pub offset: Option<f64>,
     pub content_hash: ContentHash,
+}
+
+impl CompiledUnit {
+    /// This unit named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
 }
 
 /// A compiled type alias — the public output representation in `CompiledModule`.
@@ -2185,6 +2215,10 @@ pub struct CompiledUnit {
 #[derive(Debug, Clone)]
 pub struct CompiledTypeAlias {
     pub name: String,
+    /// The module whose compile declared this type alias (C-I4). It joins no
+    /// content hash, display or diagnostic text; a substituted or monomorph
+    /// copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     /// The resolved type for non-parameterized aliases; `None` for parameterized aliases.
     pub resolved_type: Option<Type>,
     /// Type parameters for parameterized aliases (empty for simple aliases).
@@ -2203,6 +2237,13 @@ pub struct CompiledTypeAlias {
     pub is_pub: bool,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
+}
+
+impl CompiledTypeAlias {
+    /// This type alias named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
 }
 
 /// A compiled parameter in a constraint definition.
@@ -2234,6 +2275,10 @@ pub struct CompiledConstraintParam {
 #[derive(Debug, Clone)]
 pub struct CompiledConstraintDef {
     pub name: String,
+    /// The module whose compile declared this constraint def (C-I4). It joins no
+    /// content hash, display or diagnostic text; a substituted or monomorph
+    /// copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     /// `true` if declared with the `pub` modifier (exported to importing modules).
     pub is_pub: bool,
     /// Type parameters declared on this constraint def (e.g., `<T: Rigid>`).
@@ -2256,6 +2301,11 @@ pub struct CompiledConstraintDef {
 }
 
 impl CompiledConstraintDef {
+    /// This constraint def named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// Returns `true` if this constraint def is tagged with the `@test` annotation.
     pub fn is_test(&self) -> bool {
         reify_ir::annotation::has_test_annotation(&self.annotations)
@@ -2836,6 +2886,7 @@ mod monomorph_collision_tests {
     /// predicates, so a full-fidelity template is not required.
     fn minimal_template(name: &str) -> TopologyTemplate {
         TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             doc: None,
             entity_kind: EntityKind::Structure,

@@ -1209,6 +1209,7 @@ pub type MyLength = Length
 #[test]
 fn alias_with_no_body_renders_unresolved_not_parameterized() {
     let alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Bodyless".to_string(),
         resolved_type: None,
         type_params: vec![],

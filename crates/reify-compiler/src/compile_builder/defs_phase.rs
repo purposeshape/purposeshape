@@ -66,6 +66,8 @@ fn compile_constraint_def(
     rctx: &ResolutionCtx,
     enum_defs: &crate::type_resolution::EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
+    // The module being compiled: the def records it (C-I4).
+    module: &reify_core::ModulePath,
 ) -> CompiledConstraintDef {
     // Extract @optimized target from raw syntax annotations BEFORE lowering so the
     // raw-annotation extractor sees the original parse tree.
@@ -159,6 +161,7 @@ fn compile_constraint_def(
 
     CompiledConstraintDef {
         name: c.name.clone(),
+        module: module.clone(),
         is_pub: c.is_pub,
         type_params,
         params,
@@ -214,6 +217,7 @@ pub(crate) fn phase_constraint_defs(
                 .with_enum_fallback(fallback),
                 &ctx.resolution_enums,
                 &mut ctx.diagnostics,
+                &ctx.module,
             );
             ctx.constraint_defs.push(compiled);
         }
@@ -281,6 +285,7 @@ mod tests {
 
     fn mk_cd(name: &str, is_pub: bool, span: SourceSpan) -> CompiledConstraintDef {
         CompiledConstraintDef {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             is_pub,
             type_params: vec![],

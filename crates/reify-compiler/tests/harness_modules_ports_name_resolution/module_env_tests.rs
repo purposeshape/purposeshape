@@ -46,7 +46,11 @@ fn compile_at(path: &ModulePath) -> CompiledModule {
 fn assert_every_definition_is_stamped(module: &CompiledModule, path: &ModulePath) {
     let names = |v: Vec<&str>| v.join(", ");
     assert_eq!(
-        module.enum_defs.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        module
+            .enum_defs
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
         ["Hue"],
         "NON-VACUITY: the fixture's enum compiled"
     );
@@ -64,8 +68,20 @@ fn assert_every_definition_is_stamped(module: &CompiledModule, path: &ModulePath
             && !module.units.is_empty(),
         "NON-VACUITY: traits {}, aliases {}, constraint defs {}, units {}",
         names(module.trait_defs.iter().map(|d| d.name.as_str()).collect()),
-        names(module.type_aliases.iter().map(|d| d.name.as_str()).collect()),
-        names(module.constraint_defs.iter().map(|d| d.name.as_str()).collect()),
+        names(
+            module
+                .type_aliases
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect()
+        ),
+        names(
+            module
+                .constraint_defs
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect()
+        ),
         names(module.units.iter().map(|d| d.name.as_str()).collect()),
     );
 
@@ -102,15 +118,35 @@ fn every_definition_records_the_module_it_was_compiled_in() {
 
     // C-I5: the DefRef of each kind is built from its stamp.
     let def = |name: &str| DefRef::new(lib_parts.clone(), name);
-    let enum_def = module.enum_defs.iter().find(|e| e.name == "Hue").expect("Hue");
+    let enum_def = module
+        .enum_defs
+        .iter()
+        .find(|e| e.name == "Hue")
+        .expect("Hue");
     assert_eq!(enum_def.def_ref(), def("Hue"));
-    let plate = module.templates.iter().find(|t| t.name == "Plate").expect("Plate");
+    let plate = module
+        .templates
+        .iter()
+        .find(|t| t.name == "Plate")
+        .expect("Plate");
     assert_eq!(plate.def_ref(), def("Plate"));
-    let inner = module.templates.iter().find(|t| t.name == "Inner").expect("Inner");
+    let inner = module
+        .templates
+        .iter()
+        .find(|t| t.name == "Inner")
+        .expect("Inner");
     assert_eq!(inner.def_ref(), def("Inner"));
-    let marked = module.trait_defs.iter().find(|t| t.name == "Marked").expect("Marked");
+    let marked = module
+        .trait_defs
+        .iter()
+        .find(|t| t.name == "Marked")
+        .expect("Marked");
     assert_eq!(marked.def_ref(), def("Marked"));
-    let ratio = module.type_aliases.iter().find(|a| a.name == "Ratio").expect("Ratio");
+    let ratio = module
+        .type_aliases
+        .iter()
+        .find(|a| a.name == "Ratio")
+        .expect("Ratio");
     assert_eq!(ratio.def_ref(), def("Ratio"));
     let positive = module
         .constraint_defs
@@ -118,7 +154,11 @@ fn every_definition_records_the_module_it_was_compiled_in() {
         .find(|c| c.name == "Positive")
         .expect("Positive");
     assert_eq!(positive.def_ref(), def("Positive"));
-    let meter = module.units.iter().find(|u| u.name == "meter").expect("meter");
+    let meter = module
+        .units
+        .iter()
+        .find(|u| u.name == "meter")
+        .expect("meter");
     assert_eq!(meter.def_ref(), def("meter"));
 }
 
@@ -137,7 +177,11 @@ fn a_std_definition_records_its_std_module() {
     };
 
     let units = module_at("std.units");
-    let m = units.units.iter().find(|u| u.name == "m").expect("std.units declares `m`");
+    let m = units
+        .units
+        .iter()
+        .find(|u| u.name == "m")
+        .expect("std.units declares `m`");
     assert_eq!(m.module, units.path);
     assert_eq!(m.def_ref(), DefRef::new(units.path.clone(), "m"));
 

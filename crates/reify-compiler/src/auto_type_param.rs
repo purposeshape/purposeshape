@@ -3014,6 +3014,7 @@ mod helper_tests {
     ) -> TopologyTemplate {
         use reify_core::ContentHash;
         TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: name.into(),
             doc: None,
             entity_kind: EntityKind::Structure,

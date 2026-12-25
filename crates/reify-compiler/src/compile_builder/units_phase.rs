@@ -68,6 +68,7 @@ pub(crate) fn phase_units(
                     let entry = ctx.unit_registry.lookup(&unit_decl.name).unwrap();
                     ctx.compiled_units.push(CompiledUnit {
                         name: entry.name.clone(),
+                        module: ctx.module.clone(),
                         is_pub: entry.is_pub,
                         dimension: entry.dimension,
                         factor: entry.factor,

@@ -10,6 +10,7 @@ use crate::types::{CompiledPort, CompiledTrait, EntityKind, Visibility};
 /// empty.
 fn minimal_template(name: &str, cells: Vec<ValueCellDecl>) -> TopologyTemplate {
     TopologyTemplate {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         doc: None,
         entity_kind: EntityKind::Structure,
@@ -76,6 +77,7 @@ fn minimal_template(name: &str, cells: Vec<ValueCellDecl>) -> TopologyTemplate {
 fn walk_param_against_arg_recurses_into_reflective_cell_list_elements() {
     // ── Trait registry ────────────────────────────────────────────────────
     let material_spec = CompiledTrait {
+        module: reify_core::ModulePath::single("test"),
         name: "MaterialSpec".to_string(),
         is_pub: true,
         doc: None,
@@ -178,6 +180,7 @@ fn walk_param_against_arg_recurses_into_reflective_cell_list_elements() {
 /// Build a marker trait with no requirements.
 fn marker_trait(name: &str) -> CompiledTrait {
     CompiledTrait {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         is_pub: false,
         doc: None,
@@ -194,6 +197,7 @@ fn marker_trait(name: &str) -> CompiledTrait {
 /// Build a `TopologyTemplate` with the given `trait_bounds` and no value cells.
 fn template_with_bounds(name: &str, bounds: Vec<&str>) -> TopologyTemplate {
     TopologyTemplate {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         doc: None,
         entity_kind: EntityKind::Structure,
@@ -1758,6 +1762,7 @@ fn enum_table(names: &[&str]) -> Vec<reify_ir::EnumDef> {
     names
         .iter()
         .map(|n| reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("test"),
             name: (*n).to_string(),
             variants: vec![],
             doc: None,

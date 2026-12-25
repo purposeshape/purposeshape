@@ -350,14 +350,14 @@ impl CompilationCtx {
     /// Combines the owned state accumulated across all phases with the external
     /// `compiled_purposes` (produced by `post_passes::phase_purposes`) and the
     /// `content_hash` (produced by `hash::compute_module_hash`). Calls
-    /// `alias_registry.into_compiled()` to finalize type aliases.
+    /// `alias_registry.into_compiled(&module)` to finalize type aliases.
     pub(crate) fn into_compiled_module(
         self,
         parsed: &ParsedModule,
         compiled_purposes: Vec<CompiledPurpose>,
         content_hash: ContentHash,
     ) -> CompiledModule {
-        let type_aliases = self.alias_registry.into_compiled();
+        let type_aliases = self.alias_registry.into_compiled(&self.module);
         CompiledModule {
             path: parsed.path.clone(),
             imports: self.imports,

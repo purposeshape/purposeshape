@@ -3988,6 +3988,7 @@ pub(crate) fn compile_entity(
     );
     let template = TopologyTemplate {
         name: entity_name.to_string(),
+        module: module.clone(),
         doc: structure.doc.clone(),
         entity_kind,
         visibility,

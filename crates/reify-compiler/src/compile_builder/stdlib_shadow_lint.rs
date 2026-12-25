@@ -23,7 +23,6 @@ use reify_ir::{CompiledFunction, EnumDef};
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env::{self, Definition, Origin, Tier};
 use crate::prelude_context::StdlibScope;
-use crate::type_resolution::TypeAliasEntry;
 use crate::types::{
     CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, CompiledTypeAlias,
     TopologyTemplate,
@@ -44,7 +43,7 @@ pub(crate) fn lint(
         .alias_registry
         .iter()
         .cloned()
-        .map(TypeAliasEntry::into_compiled)
+        .map(|alias| alias.into_compiled(&ctx.module))
         .collect();
     let mut shadowings = [
         report(parsed, &ctx.templates, prelude, severity),

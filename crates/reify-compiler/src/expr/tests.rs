@@ -383,6 +383,7 @@ fn sct_template(
         })
         .collect();
     crate::types::TopologyTemplate {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         doc: None,
         entity_kind: crate::types::EntityKind::Structure,
@@ -1058,6 +1059,7 @@ fn sct_template_with_lets(
         });
     }
     crate::types::TopologyTemplate {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         doc: None,
         entity_kind: crate::types::EntityKind::Structure,

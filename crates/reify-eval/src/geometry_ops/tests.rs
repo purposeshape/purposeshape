@@ -24157,6 +24157,7 @@
         };
         use std::collections::{HashMap, HashSet};
         let template = reify_compiler::TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: entity.to_string(),
             doc: None,
             entity_kind: reify_compiler::EntityKind::Structure,

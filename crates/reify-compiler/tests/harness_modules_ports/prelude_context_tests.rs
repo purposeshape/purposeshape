@@ -22,6 +22,7 @@ use reify_test_support::CompiledModuleBuilder;
 #[test]
 fn from_slice_borrows_same_addresses_and_matches_new() {
     let enum_x = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "EnumX".to_string(),
         variants: vec!["X1".into()],
         doc: None,
@@ -29,6 +30,7 @@ fn from_slice_borrows_same_addresses_and_matches_new() {
         is_pub: true,
     };
     let enum_y = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "EnumY".to_string(),
         variants: vec!["Y1".into(), "Y2".into()],
         doc: None,
@@ -97,7 +99,10 @@ fn new_empty_prelude_produces_empty_context() {
 /// enums from m1 come first (in m1.enum_defs order), then enums from m2.
 #[test]
 fn new_two_module_prelude_preserves_enum_order() {
+    // Each literal records the module it is declared in, as the compiled
+    // enum it is compared with does (C-I4).
     let enum_a = EnumDef {
+        module: ModulePath::single("prelude_m1"),
         name: "EnumA".to_string(),
         variants: vec!["A1".into(), "A2".into()],
         doc: None,
@@ -105,6 +110,7 @@ fn new_two_module_prelude_preserves_enum_order() {
         is_pub: true,
     };
     let enum_b = EnumDef {
+        module: ModulePath::single("prelude_m1"),
         name: "EnumB".to_string(),
         variants: vec!["B1".into()],
         doc: None,
@@ -112,6 +118,7 @@ fn new_two_module_prelude_preserves_enum_order() {
         is_pub: true,
     };
     let enum_c = EnumDef {
+        module: ModulePath::single("prelude_m2"),
         name: "EnumC".to_string(),
         variants: vec!["C1".into(), "C2".into(), "C3".into()],
         doc: None,
@@ -242,6 +249,7 @@ structure def S {
 #[test]
 fn compile_with_prelude_context_parity_two_module_prelude_with_enum() {
     let enum_status = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "Status".to_string(),
         variants: vec!["Active".into(), "Inactive".into()],
         doc: None,
@@ -249,6 +257,7 @@ fn compile_with_prelude_context_parity_two_module_prelude_with_enum() {
         is_pub: true,
     };
     let enum_mode = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "Mode".to_string(),
         variants: vec!["Fast".into(), "Slow".into()],
         doc: None,
@@ -350,6 +359,7 @@ fn load_stdlib_context_is_cached() {
 #[test]
 fn compile_with_prelude_context_parity_no_prelude_pragma() {
     let enum_status = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "Status".to_string(),
         variants: vec!["Active".into(), "Inactive".into()],
         doc: None,
@@ -357,6 +367,7 @@ fn compile_with_prelude_context_parity_no_prelude_pragma() {
         is_pub: true,
     };
     let enum_mode = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "Mode".to_string(),
         variants: vec!["Fast".into(), "Slow".into()],
         doc: None,
@@ -419,6 +430,7 @@ structure def Beam {
 
 fn make_alias(name: &str, resolved_type: Option<Type>, is_pub: bool) -> CompiledTypeAlias {
     CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         resolved_type,
         type_params: vec![],
@@ -513,6 +525,7 @@ fn pub_aliases_empty_for_empty_prelude() {
 #[test]
 fn compile_with_prelude_context_parity_two_module_prelude_with_alias() {
     let foo_alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Foo".to_string(),
         resolved_type: Some(Type::Scalar {
             dimension: DimensionVector::LENGTH,
@@ -552,8 +565,10 @@ fn scalar(dimension: DimensionVector) -> Option<Type> {
     Some(Type::Scalar { dimension })
 }
 
-fn tier_enum(variant: &str) -> EnumDef {
+/// `ETier` with one variant, declared in `module`.
+fn tier_enum(module: &ModulePath, variant: &str) -> EnumDef {
     EnumDef {
+        module: module.clone(),
         name: "ETier".to_string(),
         variants: vec![variant.into()],
         doc: None,
@@ -577,17 +592,18 @@ fn alias_shapes(ctx: &PreludeContext<'_>) -> Vec<AliasShape> {
 #[test]
 fn a_prelude_binds_user_import_tier_before_std_tier() {
     let std_path = ModulePath::from_dotted("std.ext_tier").expect("valid dotted path");
-    let std_mod = CompiledModuleBuilder::new(std_path)
+    let import_path = ModulePath::single("ext_import");
+    let std_mod = CompiledModuleBuilder::new(std_path.clone())
         .type_alias(make_alias(
             "Shared",
             scalar(DimensionVector::PRESSURE),
             true,
         ))
-        .enum_def(tier_enum("StdOnly"))
+        .enum_def(tier_enum(&std_path, "StdOnly"))
         .build();
-    let imp = CompiledModuleBuilder::new(ModulePath::single("ext_import"))
+    let imp = CompiledModuleBuilder::new(import_path.clone())
         .type_alias(make_alias("Shared", scalar(DimensionVector::LENGTH), true))
-        .enum_def(tier_enum("ImportOnly"))
+        .enum_def(tier_enum(&import_path, "ImportOnly"))
         .build();
 
     let std_first = PreludeContext::new(&[&std_mod, &imp]);
@@ -600,7 +616,7 @@ fn a_prelude_binds_user_import_tier_before_std_tier() {
     );
     assert_eq!(
         std_first.resolution_enums(),
-        [tier_enum("ImportOnly")].as_slice(),
+        [tier_enum(&import_path, "ImportOnly")].as_slice(),
         "exactly one `ETier`, the user import's"
     );
     assert_eq!(

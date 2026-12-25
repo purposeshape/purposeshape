@@ -265,6 +265,7 @@ pub(crate) fn collect_decl_refs<'a>(
                     // on this populated head.
                     type_params: provisional_type_params(&e.type_params, &ResolutionCtx::empty()),
                     is_pub: e.is_pub,
+                    module: ctx.module.clone(),
                 });
             }
             Declaration::Function(fn_def) => {
