@@ -1,9 +1,10 @@
 # PRD: skip unchanged tests, and the builds they need
 
-**Status:** author-complete, 2026-12-25; revised at decompose the same day (A8.13). Milestone #7700. **Type:** reify's side of a cross-project design.
-**Contract:** dark-factory `plans/verify-result-cache-prd-a8-recorded-runs.md` ("A8"). It owns the seam, the
-tracer, the records, the decision and the rollout loop, and holds Leo's rulings. None of that is restated here.
-**Code anchors** are by symbol, read at reify main `a9d1b355c0a` (2026-12-25).
+**Status:** author-complete, 2026-12-25; revised at decompose the same day (A8.13). Milestone #7700. **Type:**
+reify's side of a cross-project design. **Contract:** dark-factory
+`plans/verify-result-cache-prd-a8-recorded-runs.md` ("A8"). It owns the seam, the tracer, the records, the
+decision and the rollout loop, and holds Leo's rulings. None of that is restated here. **Code anchors** are by
+symbol, read at reify main `a9d1b355c0a` (2026-12-25).
 
 ## Goal
 
@@ -37,15 +38,16 @@ is unaffected. When the executable cannot be started, the prefix starts the test
 | `gui` | `scripts/gui-vitest-run.sh`, around `vitest run` itself and not `npm test`, and the typecheck commands of `build.py::NodeLane` |
 
 Unit id and attempt come from structured values, never from parsing a command line: for Rust, nextest's
-`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME` and `NEXTEST_ATTEMPT`, and one variable of reify's that each Rust step sets to its
-pass (`debug`, `release`, `debug+gui`), because two passes can share a binary id. `run_all.sh` and the GUI runner
-know their own attempt number.
+`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME` and `NEXTEST_ATTEMPT`, and one variable of reify's that each Rust step
+sets to its pass (`debug`, `release`, `debug+gui`), because two passes can share a binary id. `run_all.sh` and
+the GUI runner know their own attempt number.
 
 **Build, list, run.** #12901 (in flight) splits the debug pass into a build step with its own time limit and a run
 step. α1 extends that split; it does not invent a second one. In each pass the order becomes: `begin`; a build of
-the chosen programs; a listing; `open`; the run, against the binaries already built (`--binaries-metadata` and
-`--cargo-metadata`). The passes stay in today's order, each with its own `begin` and `open`; `close` comes once, at
-the end of the verify. Checked with nextest 0.9.136 on a small workspace:
+the chosen programs; the harness check over what was built; a listing; `open`; the run, against the binaries already
+built (`--binaries-metadata` and `--cargo-metadata`). The passes stay in today's order, each with its own `begin` and
+`open`. `verify.sh test` and `verify.sh lint` are separate commands, so each has its own session and calls `close`
+once, at its end; after a signal `close` only writes the report. Checked with nextest 0.9.136 on a small workspace:
 
 - `cargo nextest list --workspace --test <name>... --lib --list-type binaries-only --message-format json` builds the
   chosen programs and writes the binaries metadata. `run --no-run`, which #12901 uses, builds and writes none.
@@ -55,6 +57,12 @@ the end of the verify. Checked with nextest 0.9.136 on a small workspace:
   (`render.py::_filter_fragments`). That is true of every pass, the release pass's own package list included.
 - A program outside the filter need not exist on disk. A program inside it must.
 - The target runner applies to listing and to running, from a directory inside the workspace only.
+- A run that selects no test exits 4. That guards against a filter that matches nothing, so the run step gets
+  `--no-tests=pass` only when a program was left out of its pass, and is not started when nothing was built.
+
+**The plan stays static.** Every step is rendered before the first one runs, and `--print-plan` is a contract others
+parse. So the build is one script step that reads its targets from a file: all of the pass's programs, or `begin`'s
+answer. The plan shows the file's name, not hundreds of `--test` words.
 
 The *selection* A8 asks for is the hash of the heavy expression, the ignored-test choice and the filter keys of
 the generated nextest configuration. The `package()` terms and retry ids stay out of it (A8.4).
@@ -73,10 +81,16 @@ its selection and facts for `begin`, and after the build its content's inputs fo
   module, is a changed input, and `check-dep-info`'s promise (INV-TEST-1) holds for a program left out too;
 - the environment variables that dep-info lists, and the files and variables build scripts declare;
 - manifests, `Cargo.lock`, `.cargo/`, the toolchain file, `crates/reify-build-utils/native-deps.toml`;
+- for a harness unit, `scripts/harness_layout.py` and its tables, because a program left out is not checked again;
 - as facts: profile, rustc version, flags, the `--features` given, `workspace` or the exact `-p` list, the C++
   compiler and linker versions, the native-deps lock and the static libraries `.cargo/config.toml` names, and the
   checkout's absolute path. The resolved features follow from these and the manifests; stable cargo does not
   print them.
+
+For the *launch* it names what runs or is read between `begin` and the prefix: `.cargo/run-with-occt.sh` and
+`scripts/lib_native_ld_path.sh`, the loader path they work out (they probe the host), `.cargo/config.toml`, and the
+generated nextest configuration by content, since its path is new every time. If one of them cannot be stated, the
+pass sends no launch and every program is built.
 
 A program whose dep-info is missing or cannot be decoded (`scripts/cargo_depinfo.py`) is sent to `open` without
 inputs, so nothing is recorded about its build and it is built every time.
@@ -93,7 +107,8 @@ on 2026-12-25 with cargo's own planner at `84868dd1a16`:
   differ from the merge verify's, and passes cannot be shared.
 
 `--lib` and `--bins` are all or nothing, and two programs of one name in different packages are built
-together. That costs time, never correctness. The gui-feature pass selects one package with its own features
+together. That costs time, never correctness: `open` is told every program that was built, and its answer, not
+`begin`'s, says what was left out. The gui-feature pass selects one package with its own features
 (`testregion.py::_gui_feature_pass`) and is never narrowed below that. Selecting a package's test target builds
 that package's binaries, not another's; α1 keeps the binaries that tests of other packages start built, by a step
 of their own if need be.
@@ -109,7 +124,8 @@ a program the first attempt built, so a retry selects among exactly those.
 
 **The harness check that reads the build.** `scripts/harness_layout.py check-dep-info` expects the debug pass
 to have built every harness unit, and `policy.py::refuse_partial_dep_info_check` enforces that. A narrowed
-build runs the check over the programs built, with the ones left out named to it.
+build runs the check over the programs built, with the ones left out named to it. The check runs before `open`, and in
+task verifies too, which skip it today. Otherwise a program it refuses could be recorded, and left out next time.
 
 **The GUI unit.** As it stands it could never be recorded. `npm test` first regenerates the parser, a tracked
 file; vitest can write a cache under `node_modules`; and two reporters append to files whose paths change with every
@@ -121,29 +137,36 @@ again, and the attestation reads them as it does today.
 
 1. Reify makes no skip decision and keeps no record of its own.
 2. The content skip in `run_all.sh` keeps working until the `infra` class is on. In log mode the prefix only
-   observes, so there is still one mechanism that skips. When `DF_VERIFY_UNITS` is set and `DF_VERIFY_UNITS_ON` names
-   `infra`, `run_all.sh` neither reads nor writes the content skip's ledger. An older entry stays correct, because it
-   means "unchanged since that commit", so nothing needs repair if the class goes back to log. Both variables are
-   gone inside a member, so a test that runs `run_all.sh` itself sees today's behaviour. Leaf ζ later removes the
-   mechanism. If infra never pays for itself (A8.5), the content skip stays and ζ is cancelled.
+   observes, so there is still one mechanism that skips. When `DF_VERIFY_UNITS` is set and `DF_VERIFY_UNITS_ON`
+   names `infra`, `run_all.sh` neither reads nor writes the content skip's ledger. An older entry stays correct,
+   because it means "unchanged since that commit", so nothing needs repair if the class goes back to log. When
+   dark-factory runs a verify once more without the cache, that is today's verify, the content skip included.
+   Both variables are gone inside a member, so a test that runs `run_all.sh` itself sees today's behaviour. Leaf
+   ζ later removes the mechanism. If infra never pays for itself (A8.5), the content skip stays and ζ is
+   cancelled.
 3. Test counts attested to dark-factory count a replayed test as selected and reported, and add the tests of
-   programs left out, whose names `begin` gives. The attestation's format does not change (its reader refuses
-   unknown fields); the session report is what says how many replayed.
+   programs left out, whose names the session report gives. The attestation's format does not change (its reader
+   refuses unknown fields); the session report is what says how many replayed.
 4. A failed-only retry runs its tests for real.
 5. Scripts classed `host-exclusive` never carry the prefix.
-6. `verify-units.toml`, reify's policy file, holds the variables to fix, the paths to ignore and the units never to
-   trace. A row needs a reason and goes through review like any change; a row of the last two kinds needs an owner
-   (A8.4). The first list: fix `DF_VERIFY_ROLE` to `task`; remove nextest's per-run values (`NEXTEST_RUN_ID`,
-   `NEXTEST_ATTEMPT_ID`, `NEXTEST_TEST_GLOBAL_SLOT`, `NEXTEST_TEST_GROUP_SLOT`), the run and attempt ids the ledger sets,
-   and the `REIFY_RUN_ALL_*` channel paths; name `/opt/reify-canon/ws` as the checkout's second root; ignore no path
-   beyond A8's three kinds; and the never-trace rows π finds. No code under `crates/`, `gui/`, `scripts/` or `tests/`
-   reads the four nextest values today.
+6. `verify-units.toml`, reify's policy file, holds the variables to fix, the paths to ignore and the units never
+   to trace. A row needs a reason and goes through review like any change; a row of the last two kinds needs an
+   owner (A8.4). The first list: fix `DF_VERIFY_ROLE` to `task`; remove nextest's per-run values
+   (`NEXTEST_RUN_ID`, `NEXTEST_ATTEMPT_ID`, `NEXTEST_TEST_GLOBAL_SLOT`, `NEXTEST_TEST_GROUP_SLOT`), the run and
+   attempt ids the ledger sets, the `REIFY_RUN_ALL_*` channel paths, and the values dark-factory and the
+   canonical build path make anew for every command (`PYTEST_DEBUG_TEMPROOT`, `REIFY_VERIFY_EVENT_LOG`, the
+   server, socket and log paths of `scripts/canon_cache.py`, `REIFY_CANON_ACTIVE`). A value a test needs is fixed
+   to an equivalent one, not removed. The list also names `/opt/reify-canon/ws` as the checkout's second root,
+   ignores no path beyond A8's three kinds, and takes the rows π finds. No code under `crates/`, `gui/`,
+   `scripts/` or `tests/` reads the four nextest values today.
 7. Dark-factory's code has to be running before reify's configuration names its keys, because the config model
-   refuses a key it does not know. So θ waits for A8 I, and ρ confirms that the running orchestrator took them.
+   refuses a key it does not know, and then every reload fails until a restart. Merged is not running. So θ waits
+   for A8 I and first reads, from the newest `merge_verify` event, which dark-factory commit the dispatcher runs;
+   ρ confirms that the running orchestrator took the keys.
 
 ## Pre-conditions
 
-- A8 leaves C1 and C2 before β2; A8 P before π. α1, α2 and β1 need nothing from dark-factory.
+- A8 leaves C1 and C2 before β2; A8 P and G before π. α1, α2 and β1 need nothing from dark-factory.
 - #12901 before α1: it is rewriting the same functions.
 - Substrate, checked present: the target runner, and nextest's use of it for each test and for listing;
   a runner that exits 0 without running the test makes nextest and its JUnit file report a pass; nextest's
@@ -166,7 +189,8 @@ again, and the attestation reads them as it does today.
 
 ## Boundary tests
 
-A8.8 holds the cross-project table. Reify adds, as `tests/infra` members in Python:
+A8.8 holds the cross-project table. Reify adds, as `tests/infra` members in Python that drive reify's side against a
+stand-in executable with canned answers, so that the gate needs no dark-factory code:
 
 | Scenario | Expected |
 |---|---|
@@ -174,7 +198,10 @@ A8.8 holds the cross-project table. Reify adds, as `tests/infra` members in Pyth
 | the executable is absent, or exits non-zero, at each call | every test builds and runs; the verdict is theirs; one line says why |
 | nothing left out | the tests listed by the split build equal the unsplit listing, by id, in every pass, the release and gui passes and a `-p` task verify included |
 | one program left out | the ids listed plus the ids `begin` gave for it equal the full list; the attested counts are the full list's |
-| every program of a pass left out | the pass runs nothing, succeeds, and its tests are attested |
+| every program of a pass left out; and all but one, which has no selected test | the pass runs nothing, succeeds, and its tests are attested |
+| nothing left out and a filter that matches nothing | the pass fails, as today |
+| the harness check fails after a build, in a merge and in a task verify | nothing about that build is recorded, and the next verify builds and fails again |
+| a library left out by `begin` and built with another one | it runs, and is counted once |
 | a source file embedded from another package | is among the program's build inputs |
 | a new file under a harness directory; a second candidate for a module | changes the program's build inputs |
 | nextest's listing calls, and `cargo run` | pass through without the prefix |
@@ -186,29 +213,31 @@ A8.8 holds the cross-project table. Reify adds, as `tests/infra` members in Pyth
 ## Decomposition
 
 Files are the main ones; an architect may add others. Every leaf that changes a plan's commands also updates the
-`tests/infra` members that pin them, and a new module or member is registered in `scripts/verify-pipeline-infra-tests.txt`
-and `tests/infra/run-all-classification.manifest`.
+`tests/infra` members that pin them, and a new module or member is registered in
+`scripts/verify-pipeline-infra-tests.txt` and `tests/infra/run-all-classification.manifest`.
 
 | # | Task | Files | Signal | After |
 |---|---|---|---|---|
-| α1 | Split build, list and run in every Rust pass, selecting by target under `--workspace`, extending #12901's build step; retries and the confirm run follow; `check-dep-info` accepts programs left out | `scripts/reify_verify/render.py`, `scripts/reify_verify/nextest.py`, `scripts/reify_verify/plan.py`, `scripts/reify_verify/testregion.py`, `scripts/reify_verify/retry.py`, `scripts/reify_verify/confirm.py`, `scripts/reify_verify/policy.py`, `scripts/harness_layout.py` | unlocks α2, β1; a verify lists the same test ids as before, pass by pass, and a committed comparison on one host and one built tree, old and split commands run alternately five times each, shows the split's median within the spread of the old one's, and equal program contents for every program | #12901 |
-| α2 | Measure, then switch, task verifies to target selection under `--workspace` | `scripts/reify_verify/narrowing.py`, `scripts/reify_verify/testregion.py` | leaf: a report of compile time both ways and, if switched, a task and a merge verify of one tree with the same program names | α1 |
-| β1 | `programs.py`: programs, selections, facts, and after a build the inputs and directories | `scripts/reify_verify/programs.py`, `scripts/cargo_depinfo.py` | unlocks β2; a verify command prints both documents for its plan | α1 |
+| α1 | Split build, list and run in every Rust pass, selecting by target under `--workspace`, extending #12901's build step; retries and the confirm run follow; `check-dep-info` accepts programs left out | `scripts/reify_verify/render.py`, `scripts/reify_verify/nextest.py`, `scripts/reify_verify/plan.py`, `scripts/reify_verify/testregion.py`, `scripts/reify_verify/retry.py`, `scripts/reify_verify/confirm.py`, `scripts/reify_verify/policy.py`, `scripts/reify_verify/programs.py` (names only), `scripts/harness_layout.py` | unlocks α2, β1; a verify lists the same test ids as before, pass by pass, and a committed comparison on one host and one built tree, old and split commands run alternately five times each, shows the split's median within the spread of the old one's, and equal program contents for every program | #12901 |
+| α2 | Measure, then switch, task verifies to target selection under `--workspace` | `scripts/reify_verify/narrowing.py`, `scripts/reify_verify/testregion.py` | leaf: a report of compile time both ways and, if switched, a task and a merge verify of one tree with the same program names | β1 |
+| β1 | `programs.py`: selections, facts and launch, and after a build the inputs and directories | `scripts/reify_verify/programs.py`, `scripts/cargo_depinfo.py` | unlocks β2; a verify command prints both documents for its plan | α1 |
 | β2 | The Rust prefix, the four calls, the pass variable, the policy file with its row in the census of declarable surfaces | `.cargo/run-with-occt.sh`, `scripts/reify_verify/execute.py`, `scripts/reify_verify/render.py`, `scripts/reify_verify/environment.py`, `verify-units.toml`, `docs/legibility/design-invariants.md` | unlocks β3; with a private session store, a second run of one tree reports at least one Rust test that would replay, and for every other test the reason, by variable or path | β1, A8 C1, A8 C2 |
 | β3 | Counts in the ledger and the attestation, and the closing line | `scripts/verify-ledger.py`, `scripts/reify_verify/testcounts.py`, `docs/notes/verify-instrumentation-ledger.md` | unlocks γ; with a private session store, `verify-runs.jsonl` carries non-zero counts of Rust tests that would replay, and the closing line shows them | β2 |
 | γ | The infra prefix at both tiers and on the static checks; the content skip stands down as decision 2 says | `tests/infra/run_all.sh`, `tests/infra/run_all_content_skip_lib.sh`, `scripts/reify_verify/render.py`, `tests/infra/run-all-ambient-vars.manifest`, `tests/infra/adoption-ratchet.manifest` | unlocks δ; the closing line shows infra scripts that would replay | β3 |
 | δ | The GUI prefix; generating the grammar before the unit; vitest's cache and the reporters' files | `scripts/gui-vitest-run.sh`, `gui/package.json`, `scripts/reify_verify/build.py`, `scripts/reify_verify/render.py`, `scripts/reify_verify/testcounts.py` | unlocks β4; on a second run of one tree the vitest unit and the typecheck would replay. If something still prevents it, the report names it and θ leaves `gui` off | γ |
-| β4 | The command that runs one named unit in the checkout it is called in, as the verify ran it; `close` gets it | `scripts/reify_verify/cli.py`, `scripts/reify_verify/execute.py` | unlocks ε; it re-runs one Rust test of each pass, one infra script and one GUI command by unit id | δ |
+| β4 | A command that runs one class as a merge verify plans it, in whatever role it is started, for recording outside the verify (A8.5) | `scripts/reify_verify/cli.py`, `scripts/reify_verify/policy.py`, `scripts/reify_verify/build.py` | unlocks ε; for each class it runs the same units with the same commands as a merge verify, started from the offline lane's environment | δ |
 | ε | Integration gate: the reify boundary tests | `tests/infra/run-all-classification.manifest` and new members | leaf: the members pass in the gate | β4 |
-| π | Run A8 P's harness on reify's own programs and scripts: outcomes, CPU and wall time traced and untraced, per class; every program of two builds of one tree compared | `docs/notes/verify-units-trace-cost.md`, `verify-units.toml` | leaf: the committed report; it names the host, the classes over 15%, and every test that needs a never-trace row, which it adds | ε, A8 P |
-| θ | Allow the classes in `dark-factory-orchestrator.yaml`: `units_rust`, `units_infra` and, if δ made it recordable, `units_gui` to `auto`; classes over 15% into `units_offline_recording`, with their offline-lane command | `dark-factory-orchestrator.yaml` | unlocks ρ; the keys are on main and dark-factory's loader accepts the file | α2, π, A8 I |
+| π | Run A8 P's harness on reify's own programs and scripts: outcomes, CPU and wall time traced and untraced, per class; every program of two builds of one tree compared. Then two verifies of one tree with the environment a dispatcher and the canonical build path give, first in log, then on | `docs/notes/verify-units-trace-cost.md`, `verify-units.toml` | leaf: the committed report; it names the host, the classes over 15%, the share of recorded units that held in the second verify and every value that differed, and adds the policy rows for tests that cannot be traced and programs whose content is unstable | ε, A8 P, A8 G |
+| θ | Allow the classes in `dark-factory-orchestrator.yaml`: `units_rust`, `units_infra` and, if δ made it recordable, `units_gui` to `auto`; classes over 15% into `units_offline_recording`, with their offline-lane command (β4). A class of which less than half held in π's second verify stays `off` until that is fixed | `dark-factory-orchestrator.yaml` | unlocks ρ; the keys are on main and dark-factory's loader accepts the file | α2, π, A8 I |
 | ρ | Deterministic: reload the configuration and confirm the running orchestrator took the keys | none | unlocks κ; done, with the reload's verdict | θ |
 | κ | Deterministic predicate, asked daily: log mode is live (`units check live`) | none | leaf, and the pair's first production signal: `merge_verify` events from every host that verifies, with non-zero counts of units that would have replayed, for each class allowed | ρ |
-| λ | Deterministic predicate, asked daily: Rust is on (`units check on rust`) | none | leaf, and the goal's signal: a real verify whose event shows Rust tests replayed and programs not built. After thirty "not yet" answers it goes to Leo with the unmet conditions | κ |
+| λ | Deterministic predicate, asked daily: Rust is on (`units check on rust`) | none | leaf, and the goal's signal: a real verify whose event shows Rust tests replayed and programs not built. The unmet conditions are in every answer | κ |
 | μ | Deterministic predicate, asked daily: infra is on (`units check on infra`) | none | unlocks ζ; as λ, for infra. If infra does not pay for itself, whoever answers cancels μ and ζ together and the content skip stays | κ |
 | ζ | Two weeks after μ: remove the content-skip engine, its manifests, guard and tracer | `tests/infra/run_all.sh`, `tests/infra/run_all_content_skip_lib.sh`, `tests/infra/skip_closures_guard.py`, `tests/infra/skip_closure_trace.py`, `tests/infra/run-all-skip-closures.manifest`, `tests/infra/run-all-skip-literals.manifest` | leaf: `run_all.sh` prints no `SKIP (content-clean)` while infra scripts still replay | μ |
-| ι | Assess whether splitting the Rust tests into more, smaller programs would improve throughput, given what builds cost. Measures and recommends; changes no test layout | `docs/notes/test-program-size-assessment.md` | leaf: the committed report described below | κ, and two weeks |
+| ι | Two weeks after κ: assess whether splitting the Rust tests into more, smaller programs would improve throughput, given what builds cost. Measures and recommends; changes no test layout | `docs/notes/test-program-size-assessment.md` | leaf: the committed report described below | κ |
 | η | Close this PRD: terminal status, leaf ids, what stays live. Does not wait for λ, μ, ζ or ι | `docs/prds/v0_6/skip-unchanged-tests.md`, `docs/prds/v0_6/skip-unchanged-tests.capability-manifest.md` | leaf: the header | α2, κ |
+
+κ, λ and μ go to Leo after thirty "not yet" answers. The two weeks of ζ and ι are delayed milestones on the tasks.
 
 **What ι's report holds** (asked for by Leo on 2026-12-25: "assess whether to break up the tests into more smaller
 executables: given build costs would it improve throughput?"). Net CPU time and wall time per merge verify and per
@@ -222,8 +251,9 @@ on by then, it uses the log-mode data and says so. It weighs:
    only if the smaller programs link fewer crates.
 2. *The cost*: more compiling, linking and listing, disk in every warm lane, and sccache, which does not cache test
    programs.
-3. *The decision it would reverse*: `docs/prds/merge-gate-compile-cost.md` merged small test programs into one harness
-   per subsystem to cut build time, and `scripts/harness_layout.py` enforces that. What has changed since, if anything.
+3. *The decision it would reverse*: `docs/prds/merge-gate-compile-cost.md` merged small test programs into one
+   harness per subsystem to cut build time, and `scripts/harness_layout.py` enforces that. What has changed
+   since, if anything.
 4. *The opposite move*: whether merging some programs further would now be better.
 
 Known on 2026-12-25 (A8's evidence): 822 test programs, of them 763 integration, 48 library and 11 binary. On
