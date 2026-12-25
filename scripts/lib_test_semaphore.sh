@@ -62,7 +62,8 @@
 #   source this lib, call test_semaphore_acquire or test_semaphore_run.
 #   When holding the slot across passes via acquire/release, each pass MUST
 #   run with FD 9 closed: `<cmd> 9<&-`. test_semaphore_run already does this.
-#   See the 2026-04-20 wedge class in cargo-test-occt-gated.sh:43-55.
+#   See the 2026-04-20 wedge class in cargo-test-occt-gated.sh's header
+#   paragraph "FD 9 must NOT be inherited by the child process".
 #
 # Direct-exec usage (standalone / mechanism test driver):
 #   REIFY_TEST_SEMAPHORE_LOCK=/tmp/my.lock \
@@ -186,7 +187,7 @@ test_semaphore_acquire() {
     # fail fast here too — without this check a missing flock causes every
     # `flock -xn 9` to return 127 (treated as "slot busy"), spinning until
     # REIFY_TEST_SEMAPHORE_WAIT (default 1800s) elapses with no diagnostic.
-    # Mirrors cargo-test-occt-gated.sh:100-104.
+    # Mirrors cargo-test-occt-gated.sh's top-level `command -v flock` preflight.
     if ! command -v flock >/dev/null 2>&1; then
         echo "lib_test_semaphore.sh: flock not found on PATH — cannot acquire test slot" >&2
         return 1

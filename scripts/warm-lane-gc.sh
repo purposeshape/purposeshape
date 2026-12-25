@@ -4,7 +4,8 @@
 # orphan cold worktrees; respects inv.preserve (dirty/unlanded/live-consumer).
 #
 # Part of PRD docs/prds/warm-lane-pool-space-safety.md §8.4, §10 (GC trigger backstop).
-# Consumer: dark-factory's per-acquire reclaim (git_ops.py _run_warm_lane_gc_reclaim),
+# Consumer: dark-factory's per-acquire reclaim (dark-factory
+# `orchestrator/src/orchestrator/git_ops.py::GitOps._run_warm_lane_gc_reclaim`),
 # which invokes reclaim on the disk-pressure path.
 #
 # Usage:
@@ -31,8 +32,8 @@
 # Options:
 #   --mount WORKTREE_BASE  Warm-lane WORKTREES base dir — the same value dark-factory
 #                          passes as str(self.worktree_base) to BOTH warm-lane scripts
-#                          (git_ops.py _run_warm_lane_gc_reclaim line 1401 and
-#                          _run_warm_lane_disk_guard line 1364).  This is the WORKTREES
+#                          (git_ops.py::GitOps._run_warm_lane_gc_reclaim and
+#                          git_ops.py::GitOps._run_warm_lane_disk_guard).  This is the WORKTREES
 #                          DIR (/home/leo/src/warm-lanes/worktrees), NOT the XFS mount
 #                          point (/home/leo/src/warm-lanes).
 #                          Derives: WORKTREES_DIR=<--mount value> (lanes live
@@ -75,8 +76,8 @@
 #                          entries are skipped entirely. This is the full set
 #                          of orchestrator-managed non-pool worktree kinds
 #                          dark-factory mints directly under the warm-lane
-#                          mount (git_ops.py ephemeral_worktree /
-#                          PROTECTED_PREFIXES); none of them may ever be
+#                          mount (git_ops.py::GitOps.ephemeral_worktree /
+#                          git_ops.py::PROTECTED_PREFIXES); none of them may ever be
 #                          orphan-removed by Pass 2 — e.g. _mainprobe-*/
 #                          _mainsweep-* must survive while a background
 #                          integrity sweep is live (task 5221).
@@ -199,11 +200,11 @@
 #   - Live-reference gate (task 5572, both passes): the inv.2 flock is held only
 #     across the ACQUIRE reseed, NOT across the consumer's long cargo verify
 #     build, so during that build the flock is FREE and always-reclaim would wipe
-#     <lane>/target out from under a live build (esc-5334-6; earlier instance
-#     esc-5375-1). The check lives HERE, in the primitive, rather than in a
+#     <lane>/target out from under a live build (space-safety §8.4).
+#     The check lives HERE, in the primitive, rather than in a
 #     wrapper, because there are TWO entry points and only one of them ever
 #     passed --extra-protect-glob: warm-lane-gc-sweep.sh (the periodic sweep, a systemd backstop)
-#     did; dark-factory's per-acquire reclaim (git_ops.py _run_warm_lane_gc_reclaim) invokes
+#     did; dark-factory's per-acquire reclaim (git_ops.py::GitOps._run_warm_lane_gc_reclaim) invokes
 #     `warm-lane-gc.sh reclaim --mount <base>` and never has. Every caller now
 #     inherits the guard with no dark-factory change. It runs PER ENTRY, in
 #     _with_entry_gate, immediately before that entry's reset or remove and
@@ -211,34 +212,12 @@
 #     would leave an entry that goes live mid-traversal unprotected across a
 #     25-40 minute pass. Over-preserving is safe and TEMPORARY: a lingering
 #     reference costs one extra sweep.
-#   - COST REVERSAL, stated explicitly (task 5572 review). Moving from ONE batch
-#     /proc scan to a PER-ENTRY scan is O(entries × /proc), and the sweep comment
-#     this replaced called a per-entry scan "too costly for the hot path". That
-#     claim is hereby SUPERSEDED, not silently contradicted — with measurements:
-#       * one live_ref_present call ......... ~1.9s  (find+awk over /proc ~1.5s
-#                                                     + grep over /proc/*/maps
-#                                                     ~0.38s), on 1159 live
-#                                                     processes / 11527 fd+cwd
-#                                                     symlinks
-#       * a 93-entry pool, Pass 1 + Pass 2 ... ~2-3 min of added wall clock
-#     measured 2026-07-28 on the live host. This lands on dark-factory's per-acquire reclaim
-#     admission path (git_ops.py _run_warm_lane_gc_reclaim), which imposes NO
-#     timeout, against a reclaim pass that already runs 25-40 minutes.
-#     Accepted, because the alternatives are worse:
-#       * a batch scan is what created the TOCTOU this gate exists to close;
-#       * "only flock-FREE entries pay the walk" is TRUE but nearly vacuous — in
-#         a pool at rest almost every lane is flock-free, so budget for the full
-#         entries × 1.9s, not for a fraction of it;
-#       * awk's early exit only fires once EVERY candidate is found, so the
-#         common case (free entry, about to be reclaimed) always pays the full
-#         walk — and that is exactly the verdict that must be fresh.
-#     What IS bought back, cheaply: live_ref_present short-circuits after the
-#     cwd/fd pass (~1.5s instead of ~1.9s for a live entry), and Pass 2 runs the
-#     ~18ms _is_reclaimable git pair BEFORE the walk so only an orphan that would
-#     actually be removed pays it. An up-front batch classification used only to
-#     pre-mark live entries was CONSIDERED and rejected: it costs one extra full
-#     scan and only breaks even once ≥2 entries are live at pass start, which a
-#     pool at rest never is.
+#   - Cost: budget the per-entry /proc walk for the full entries × per-call
+#     cost (in a pool at rest nearly every lane is flock-free), and Pass 2 runs
+#     the cheaper _is_reclaimable git pair BEFORE the walk. Measurements, the
+#     superseded "too costly for the hot path" judgement and the batch-snapshot
+#     TOCTOU: docs/prds/warm-lane-pool-space-safety.md §8.4,
+#     "Live-reference gate".
 #   - Seed reuse: the base symlink is resolved to its concrete gen PER LANE, and
 #     flock -s is held on that gen during that lane's seed call (D8 reader-refcount
 #     seam; same contract as the acquire path). The gen's <gen>.lock is opened
@@ -479,7 +458,7 @@ fi
 # pair must name both (exit 2 otherwise), exported env or not. Without this, an
 # exported REIFY_WARM_LANE_MOUNT would turn a lone `--base-target X` into
 # "reset the live pool's FREE lanes from base X", and a lone `--worktrees-dir D`
-# into "seed D from the live pool's base" (task 8635 review).
+# into "seed D from the live pool's base".
 if [ -n "$MOUNT_FLAG_GIVEN" ]; then
     WORKTREES="$WORKTREES_FROM_MOUNT_FLAG"
 elif [ -z "$PAIR_FLAG_GIVEN" ]; then
@@ -508,8 +487,8 @@ fi
 
 # ── apply defaults for optional globs and seed-script ─────────────────────────
 [ -n "$LANE_GLOB" ]    || LANE_GLOB="_lane-*,_spec-*"
-# This list mirrors dark-factory's PROTECTED_PREFIXES worktree-kind inventory
-# (git_ops.py) — every orchestrator-managed non-pool worktree kind minted
+# This list mirrors dark-factory's worktree-kind inventory
+# (git_ops.py::PROTECTED_PREFIXES) — every orchestrator-managed non-pool worktree kind minted
 # directly under the warm-lane mount. Keeping the full set here means Pass 2
 # (destructive orphan removal) can only ever target genuine pool lanes
 # (_lane-*/_spec-*, handled by Pass 1's reset instead) and genuine cold
@@ -653,18 +632,18 @@ _reseed_lane_pinned() (
 #
 # Live-reference gate (task 5572). The flock proves no consumer is mid-ACQUIRE;
 # it does NOT prove no consumer is mid-BUILD, because the inv.2 flock is released
-# once the acquire reseed completes while the verify build runs on for minutes
-# (esc-5334-6; earlier instance esc-5375-1). So before acting, ask /proc
-# directly: does any live process reference this entry or anything under it
-# (cwd / open fd / mmap)?
+# once the acquire reseed completes while the verify build runs on for minutes.
+# So before acting, ask /proc directly: does any live process reference this
+# entry or anything under it (cwd / open fd / mmap)?
 #
 # Placement is load-bearing on four axes:
 #   - AFTER the flock acquire, so a flock-held entry keeps its own distinct
 #     diagnostic — the two preserve reasons must stay distinguishable in
-#     dark-factory's logs. This also spares flock-held entries the ~1.9s
+#     dark-factory's logs. This also spares flock-held entries the
 #     O(processes × fds) walk, but do NOT read that as the cost being small: in a
-#     pool at rest nearly every lane is flock-free, so the pass pays entries ×
-#     ~1.9s. See the COST REVERSAL note in the header for the measured budget.
+#     pool at rest nearly every lane is flock-free, so the pass pays the walk for
+#     nearly every entry (measured budget: docs/prds/warm-lane-pool-space-safety.md
+#     §8.4, "Live-reference gate").
 #   - AFTER the precheck, the cheaper decisive check: Pass 1's skip-unchanged
 #     probe (a skip is non-destructive, so it needs no liveness proof) and
 #     Pass 2's _is_reclaimable git pair (see _preserve_if_unreclaimable).
@@ -727,17 +706,13 @@ _skip_if_seed_unchanged() {
 
 # _preserve_if_unreclaimable <orphan> — Pass 2's precheck: the clean+landed
 # _is_reclaimable rule (which warns why it preserves). Ordered BEFORE the
-# live-reference gate, cheapest-decisive-predicate first: measured on this host,
-# `git status --porcelain --untracked-files=no` is ~16ms and
-# `merge-base --is-ancestor` ~2ms, against ~1.9s for one live_ref_present /proc
-# walk — two orders of magnitude apart. A dirty or ahead-of-main orphan is the
-# COMMON Pass-2 preserve case, and it is already preserved by this check, so
-# paying the walk first would burn ~1.9s per orphan to reach the identical
-# decision. (An earlier revision ordered liveness first for diagnostic
-# attribution; the attribution is preserved anyway — a live orphan that is ALSO
-# clean+landed still reaches the gate and is still reported as a live-consumer
-# preserve. The only thing given up is naming liveness on an orphan that git
-# would have preserved regardless, which changes no outcome.)
+# live-reference gate, cheapest-decisive-predicate first: its git pair is far
+# cheaper than one live_ref_present /proc walk
+# (docs/prds/warm-lane-pool-space-safety.md §8.4, "Live-reference gate"), and a
+# dirty or ahead-of-main orphan, the COMMON Pass-2 preserve case, is already
+# preserved by this check. A live
+# orphan that is ALSO clean+landed still reaches the gate and is still reported
+# as a live-consumer preserve.
 _preserve_if_unreclaimable() {
     if _is_reclaimable "$1"; then
         return 0
@@ -760,8 +735,8 @@ _preserve_if_unreclaimable() {
 # target/ is never reused; committed work lives on the durable
 # refs/heads/task/NNNN branch ref and is never moved, and the reset REPLACES only
 # target/ — its sole effect on the lane's source tree is an mtime re-stamp, never
-# a content change and never a deletion (sizing-lifecycle Invariant T1; task
-# 7227 / esc-7227-3, pinned by tests/infra/test_seed_warm_lane.sh Block X).
+# a content change and never a deletion (sizing-lifecycle Invariant T1;
+# #7227, pinned by tests/infra/test_seed_warm_lane.sh Block X).
 # Preserving a flock-free lane's target/ therefore yields zero warm-cache value
 # and only accretes disk. The flock (inv.2) and the live process reference are
 # the two Pass-1 preserve gates; Pass 2 (destructive orphan removal) keeps the
@@ -775,7 +750,7 @@ _preserve_if_unreclaimable() {
 # rm never does). Valid because acquire_lane ALWAYS re-seeds from base (D10
 # §9.5), so an empty/missing target/ is a legal lane state. No gen-lock needed
 # here: unlike the reseed, this path never reads the base/gen tree. Still under the gate's
-# lane lock, mirroring the manual 2026-07-10 remediation.
+# lane lock.
 _rm_lane_target() {
     local lane="$1" name="${1##*/}" rm_err
     info "  resetting lane (disk-pressure): $name"
@@ -796,7 +771,7 @@ _reseed_lane() {
     # subshell inherits it, the gate still owns the lock) AND a shared gen lock is
     # held on FD 9 (flock -s; D8 reader-refcount seam) — both via
     # _reseed_lane_pinned, which passes --assume-lane-lock-held: seed-warm-lane.sh
-    # acquires the lane lock BY DEFAULT under --fresh-checkout (esc-5214/task 5354
+    # acquires the lane lock BY DEFAULT under --fresh-checkout (task 5354
     # fail-safe), and its own acquire would re-open LANE_LOCK_FD 8 and self-refuse
     # against gc's held lane lock. The opt-out makes seed take none of its own;
     # gc's held locks provide the inv.2 one-consumer exclusivity + the gen
