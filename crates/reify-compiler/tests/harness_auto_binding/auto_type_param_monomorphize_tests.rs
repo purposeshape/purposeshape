@@ -2005,9 +2005,11 @@ fn omitted_defaulted_type_arg_seeds_from_default_and_synthesizes_monomorph() {
 /// (`Widget<Holder<Nonexistent>, auto: Gasket>()`) lowers to an applied type
 /// carrying the `Type::Error` poison. The lowering reports it once, coded
 /// `UnresolvedType`, so the poison is never silent: the seeding backstop skips
-/// it as already diagnosed, no monomorph is minted, and evaluation reports the
-/// error instead of panicking on the generic's unsubstituted cells
-/// (esc-7839-11).
+/// it as already diagnosed and no monomorph is minted. This test only
+/// compiles. What prevents the esc-7839-11 panic is that coded error: `reify
+/// check` exits on any compile Error before evaluating
+/// (`reify-cli/src/cmd/check.rs`), so the generic's unsubstituted cells are
+/// never hydrated.
 #[test]
 fn nested_unknown_name_in_a_seeded_type_arg_is_reported_once() {
     let prelude = GASKET_PRELUDE;

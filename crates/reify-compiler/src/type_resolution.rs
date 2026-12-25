@@ -4470,22 +4470,47 @@ fn judge_applied_type_args(
 /// arity-bound, and one whose arity failed resolved to `Type::Error`, which
 /// holds no node to walk, so no arity error is reported twice.
 ///
-/// A monomorph's value cell is the exception: its type holds nodes written at
-/// the use site or in the generic, each judged there already. Such a cell goes
-/// to [`check_substituted_applied_nodes`] instead.
+/// ## Where each applied node's verdict lives
 ///
-/// The walk does not descend into an argument that is its head's concrete
-/// declared default (see [`is_concrete_declared_default`]). The resolver pads
-/// an applied node with its head's trailing defaults (#9358), so without this
-/// rule every use of `H2<Bolt>` (`structure def H2<A, B = Pair<Widget>>`)
-/// would judge `Pair<Widget>` again, with the use's span on correct code. Such
-/// a default's nodes have exactly one home, `PendingBoundCheck::TypeParamDefault`
-/// at the type parameter's declaration. The argument itself is still judged
-/// against its own parameter's bounds by the node's check. A default that
-/// carries a type parameter (`B = Pair<A>`) is not skipped: it changes verdict
-/// per use, so the use-site walk is its only home. An argument written
-/// explicitly that equals the concrete default is skipped as well: its nodes
-/// get the same verdicts, reported once at the declaration.
+/// The one statement of this rule; the other bound-check items point here.
+/// Each applied node is judged in exactly one home:
+///
+/// - **Use-site walk** (this function, over a value-cell type or a sub or
+///   trait-bound type argument): every node written there, with the use's
+///   span, except inside a position that holds its head's concrete declared
+///   default ([`is_concrete_declared_default`]: the default carries no type
+///   parameter). The argument in that position is still judged against its
+///   own parameter's bounds by the node's check. A default that forwards a
+///   parameter (`B = Pair<A>`) changes verdict per use, so it is never
+///   skipped: where the resolver pads it into a use (#9358,
+///   `param c : H4<Widget>` for `H4<X, B = Pair<X>>`), this walk judges it,
+///   per use.
+/// - **Generic sweep**: a generic's own value cells take the use-site walk.
+///   A forwarded argument (`T`, or a projection over one) is unjudged there.
+/// - **Monomorph forwarded positions**: a monomorph's value cell goes to
+///   [`check_substituted_applied_nodes`] instead, which judges only the
+///   arguments the generic wrote as a forwarded parameter, now substituted.
+///   Nothing else in the cell changes verdict under the substitution: a
+///   concrete argument and an applied one (judged by its head) were judged
+///   by the generic sweep, which also reported any arity error, and a node
+///   inside a substituted value was judged at the use site that wrote it or
+///   at a default's declaration (that function walks the written type, where
+///   the value is a type-parameter leaf).
+///   That rests on a seeded value being concrete: one that still carries a
+///   type parameter is never seeded (`classify_non_auto_type_args`, #6854).
+/// - **Concrete default at its declaration**:
+///   `PendingBoundCheck::TypeParamDefault` judges a declared default's nodes
+///   once, at the type parameter's declaration, whether a use omits the
+///   argument, the resolver pads it in (`H2<Bolt>` for
+///   `H2<A, B = Pair<Widget>>`), it is seeded into an `auto:` monomorph, or
+///   it is never used. An explicitly written argument equal to the concrete
+///   default is skipped by the use-site walk too: its verdicts are the
+///   declaration's, reported once.
+///
+/// Not covered: a sub use site does not pad its type arguments, so a
+/// forwarding default it omits has its effective value judged nowhere
+/// (`sub b = B5<Widget>()` for `B5<A, T = Pair<A>>` never judges
+/// `Pair<Widget>`).
 pub(crate) fn check_applied_nodes_in(
     ty: &Type,
     binding: BuiltinBinding,
@@ -4502,9 +4527,8 @@ pub(crate) fn check_applied_nodes_in(
 }
 
 /// Whether `arg`, at `position` of an applied `head`, is `head`'s declared
-/// default for that position and that default carries no type parameter:
-/// the one shape whose applied nodes `PendingBoundCheck::TypeParamDefault`
-/// judges at the declaration, so no use-site walk must judge them again.
+/// default for that position and that default carries no type parameter
+/// (the skip of [`check_applied_nodes_in`]'s use-site walk).
 fn is_concrete_declared_default(
     head: &str,
     position: usize,
@@ -4521,29 +4545,11 @@ fn is_concrete_declared_default(
         })
 }
 
-/// Judge each argument whose bound verdict `substitution` can change in the
-/// generic's `written` cell type: an argument written as a forwarded type
-/// parameter (`T`, or a projection over one) that the substitution replaces,
-/// judged as its substituted value. A monomorph cell (`param px : Pair<T>`
-/// with `T := Widget`) holds such an argument, `Widget` for `Pair`, that only
-/// the monomorph can judge.
-///
-/// It judges nothing else in the cell. The generic's own sweep (or its
-/// module's) skips a forwarded argument and judges every other one: a
-/// concrete argument (`Widget` in `Duo<T, Widget>`) keeps its verdict, and an
-/// applied one (`Holder<T>` in `Pair<Holder<T>>`) is judged by its head,
-/// which the substitution leaves unchanged. An arity error does not depend on
-/// the substitution either, so the generic reported it. A node inside a
-/// substituted value was written either at the use site
-/// (`Bracket<Pair<Widget>, ..>()`) and judged there, with the use site's span,
-/// or as the generic's declared default (`Bracket<.., T = Pair<Widget>>`) and
-/// judged at that type parameter's declaration
-/// (`PendingBoundCheck::TypeParamDefault`, the only home of a concrete
-/// default's nodes: [`check_applied_nodes_in`] does not descend into one); the
-/// walk never reaches it, since a type parameter is a leaf. Both rest on a seeded value being concrete: one
-/// that still carries a type parameter (`T = Pair<A>`) is never seeded
-/// (`classify_non_auto_type_args`), so its verdict cannot change under the
-/// substitution.
+/// Judge, in a monomorph's value cell, only the arguments its generic wrote
+/// as a forwarded type parameter (`T`, or a projection over one) that
+/// `substitution` replaces, each as its substituted value (`Widget` for
+/// `Pair` in `param px : Pair<T>`, `T := Widget`): the "monomorph forwarded
+/// positions" home of [`check_applied_nodes_in`]'s rule.
 pub(crate) fn check_substituted_applied_nodes(
     written: &Type,
     substitution: &HashMap<String, Type>,
