@@ -277,7 +277,7 @@ ScopeDecision(run_rust, run_gui, run_occt_gate, run_gui_vitest, gui_path_signal,
 ### D7 — Machine-readable plan: `--print-plan=json`
 
 `--print-plan` (text) is unchanged. `--print-plan=json` prints JSON lines with `"v": 1`:
-- `header` (action, profile, profiles, scope, include_infra, role);
+- `header` (action, profile, profiles, profile_widened, scope, include_infra, role);
 - `scope` (the D5 record);
 - `narrowing` (narrow_active, affected[], closure[], from_diff);
 - `heavy_partition`;
