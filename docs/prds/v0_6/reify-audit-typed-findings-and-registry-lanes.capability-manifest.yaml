@@ -183,20 +183,22 @@ tasks:
   - name: infallible-p5-wrapper-deleted
     binding: the unwrap_or_default sibling-commit wrapper is deleted (PRD D8)
     verdict: PASS
+    # Re-anchored 2026-12-24: a fallible function took the name; the pattern names the infallible signature.
     delivered_check:
       kind: grep
-      pattern: 'fn task_referencing_commits\('
+      pattern: 'fn task_referencing_commits\(.*-> Vec<'
       paths:
       - crates/reify-audit/src
       expect: absent
   - name: tree-check-variant
     binding: the dispatcher hands &TrackedFiles to tree detectors (PRD §5.4)
     verdict: PASS
+    # Re-anchored 2026-12-25: the detector table moved to src/cli/detectors.rs; the pattern names the variant itself.
     delivered_check:
       kind: grep
-      pattern: 'Check::Tree\('
+      pattern: '^[[:space:]]*Tree\(.*&TrackedFiles\)'
       paths:
-      - crates/reify-audit/src/bin/reify-audit.rs
+      - crates/reify-audit/src
       expect: present
   - name: ptodo-gen-help-exits-2
     binding: 'ptodo-baseline-gen --help exits 2 with nothing on stdout, as pdiag-baseline-gen already does, so the documented redirect can never truncate the merge-gate baseline and report success (gap-fill K9-D8 B, fk-954243388ee9)'
@@ -340,11 +342,12 @@ tasks:
   - name: saturates-at-124
     binding: high_severity_exit_code is count.min(124) (PRD D13, §5.5)
     verdict: PASS
+    # Re-anchored 2026-12-25: the exit mapping moved to src/cli.rs.
     delivered_check:
       kind: grep
       pattern: '\.min\(124\)'
       paths:
-      - crates/reify-audit/src/bin/reify-audit.rs
+      - crates/reify-audit/src
       expect: present
   - name: no-125-disambiguation
     binding: cli-invocation.md §3.1 (125 collision workaround) is deleted
@@ -372,11 +375,12 @@ tasks:
   - name: posture-line-printed
     binding: every --pre-done run prints one effective-posture line
     verdict: PASS
+    # Re-anchored 2026-12-25: the line moved to src/cli/dispatch.rs.
     delivered_check:
       kind: grep
       pattern: 'pre-done posture: refusal='
       paths:
-      - crates/reify-audit/src/bin/reify-audit.rs
+      - crates/reify-audit/src
       expect: present
 - label: κ
   task_id: 8816

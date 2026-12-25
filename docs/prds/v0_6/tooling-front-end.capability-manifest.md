@@ -60,7 +60,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | κ | `LspMethod` enum | `handle_request` matches strings at main; homed in leaf module `crates/reify-lsp/src/lsp_method.rs` (R3 MAJ-3) | PASS | grep `pub enum LspMethod` in `crates/reify-lsp/src` present |
 | κ | GUI lane consumes it | `lane_for_method` lists 8 strings | PASS | grep `LspMethod` in `gui/src-tauri/src/lsp_bridge.rs` present |
 | λ | generated TS method type (HELD S26) | S26's generator, wave 3 | OPEN | manual |
-| ι | hover placed | producer-self; #7272 placed hover through `on_document`; ι labels runs with `LspMethod`, so the check binds the hover call site's method (re-anchored 2026-12-10 from `\.run\("hover"`, in three writes) | PASS | grep `\.on_document\(&uri, LspMethod::Hover` in `crates/reify-lsp/src/server.rs` present |
+| ι | hover placed | producer-self; #7272 placed hover through `on_document`; ι labels runs with `LspMethod`, so the check binds the hover call site's method (re-anchored 2026-12-10 from `\.run\("hover"`, in three writes; 2026-12-24, the call site passes `uri`) | PASS | grep `\.on_document\(&?uri, LspMethod::Hover` in `crates/reify-lsp/src/server.rs` present |
 | μ | `dev_stdlib_root` home | literal 3× server.rs, 1× main.rs, 1× gui engine.rs | PASS | grep `fn dev_stdlib_root` in `crates/reify-compiler/src` present |
 | π | family predicate | no `impl DiagnosticCode` at main; 9 `AutoTypeParam*` variants | PASS | grep `fn is_auto_type_param` in `crates/reify-core/src` present |
 | π | parse-error code adopted | producer #8742 (S9 μ), upstream edge | PASS | grep `diagnostic_code\(\)` in `crates/reify-lsp/src/convert.rs` present |
@@ -72,7 +72,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | ν | chunk table | three in-file lists; reify-mcp depends only on reify-core | PASS | grep `pub const CHUNKS` in `crates/reify-mcp/src` present |
 | ν | no source-text scan | `TOPICS_ANCHOR` in `fence_gate.rs` at main | PASS | grep `TOPICS_ANCHOR` in `crates/reify-compiler/tests/harness_doc_chunks/fence_gate.rs` absent |
 | ξ | false consumer claim gone | reify-config rustdoc; five dependent crates | PASS | grep `no other workspace crate consumes it` in `crates/reify-config/src` absent |
-| ο | optional id | probe: `-32700` reply to a notification | PASS | grep `pub id: Option<` in `crates/reify-mcp/src/jsonrpc.rs` present |
+| ο | optional id | probe: `-32700` reply to a notification | PASS | grep `^[[:space:]]*(pub )?id: Option<` in `crates/reify-mcp/src/jsonrpc.rs` present (re-anchored 2026-12-25: the field is now private) |
 | ρ | stdlib sources public | `stdlib_sources` is `pub(crate)`; probe 269 placeholders | PASS | grep `^pub fn stdlib_sources` in `crates/reify-compiler/src/stdlib_loader.rs` present |
 | ρ | typed expression text | six strategies in `build.rs` | PASS | grep `enum ExprText` in `crates/reify-doc/src` present |
 | σ | `NodeId: FromStr` | `Display` only at main | PASS | grep `FromStr for NodeId` in `crates/reify-eval/src` present |
@@ -94,6 +94,6 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 The `reify mcp-server` probes in the provenance paragraph are historical (#6665 deleted the
 command 2026-10-14).
 
-**Accepted gaps.** `\.on_document\(&uri, LspMethod::Hover` binds ι to the `LspMethod` named at
+**Accepted gaps.** `\.on_document\(&?uri, LspMethod::Hover` binds ι to the `LspMethod` named at
 the hover call site; the behavioural cover is still §5 B5's placement rig. `Declaration::Joint` proves θ's arm exists, not its content; B1 is the cover.
 `LspMethod` in `lsp_bridge.rs` proves adoption, not routing equality; B4 is the cover.

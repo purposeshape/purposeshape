@@ -414,11 +414,12 @@ tasks:
       (iii) the assertion falls through to the language checker, which emits that literal
       string at crates/reify-constraints/src/lib.rs:201. All three links present and wired.'
     verdict: PASS
+    # Re-anchored 2026-12-24: the old check pinned the before-state; this is the test of the attributable reason.
     delivered_check:
       kind: grep
-      pattern: operator undefined for these operand kinds
+      pattern: 'fn build_surface_reports_attributable_indeterminate\('
       paths:
-      - crates/reify-constraints/src/lib.rs
+      - crates/reify-cli/tests
       expect: present
   - name: peel-can-be-lifted-above-the-fast-path-guard
     binding: The peel and the guard live in the same fn, dispatch_constraints (engine_constraints.rs:313);
@@ -519,9 +520,10 @@ tasks:
       refusal must therefore be sited at the EXPORTING call site. Must-not-regress check:
       `reify check` and `reify eval` on the three bound-carrying fixtures are unchanged.'
     verdict: PASS
+    # Re-anchored 2026-12-24: the CLI call sites were renamed; the refusal at the exporting call site is what this leaf delivered.
     delivered_check:
       kind: grep
-      pattern: 'engine\.(realize_for_check|realize)\(&compiled\)'
+      pattern: 'unenforced_representation_bound_diagnostic\('
       paths:
       - crates/reify-cli/src
       expect: present

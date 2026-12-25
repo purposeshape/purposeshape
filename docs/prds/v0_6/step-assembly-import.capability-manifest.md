@@ -36,7 +36,8 @@ it; **substrate** = present on main today, cited by symbol.
   (producer-self).
 - `dual-xcaf-in-process` — hazard acknowledged: `libgmsh.so` pulls `TKXCAF`/`TKLCAF` 7.9 into
   every reify process; α's test runs inside the gmsh-linked workspace binary, and
-  `scripts/check-manifold-deps.sh` gains the toolkits. PASS (producer-self; manual).
+  `scripts/check-manifold-deps.sh` gains the toolkits. PASS (producer-self). Check, re-anchored 2026-12-24: grep
+  `OCCT XDE toolkit missing` present in that script (the names moved to `native-deps.toml`).
 - `reader-under-export-mutex` — substrate: `g_xstep_global_state_mutex` (`step_io.cpp`)
   serialises process-global XSTEP state for STEP export and import; the reader takes it. PASS
   (producer-self).

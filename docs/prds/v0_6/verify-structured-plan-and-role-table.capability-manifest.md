@@ -34,7 +34,7 @@ Machine-readable twin: `verify-structured-plan-and-role-table.capability-manifes
 - `loader-path-helper-substrate` (G3). This leaf consumes S21 γ #8654, which is not on main. Covered by a hard edge. B1 proves the order `deps:snap:ambient`. PASS.
 - `no-plan-line-relies-on-errexit` (G6). All 27 command lines of the widest merge render were read (`plans/merge-both-all.txt`). PASS.
 - `typed-step-kind`. Delivered check: `class StepKind` present in `plan.py`. PASS.
-- `plan-parity-member`. Delivered check: `class .*Parity` present in `tests/infra/test_verify_plan_parity.py`. PASS.
+- `plan-parity-member`. Delivered check: `^class PlanCases\(` present in `tests/infra/test_verify_plan_cases.py` (re-anchored 2026-12-24: the parity member retired at ζ as planned, and its cases moved to this successor). PASS.
 
 ## γ2 — the one nextest emitter
 
