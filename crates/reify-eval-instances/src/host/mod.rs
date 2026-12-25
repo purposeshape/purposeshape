@@ -238,13 +238,15 @@ impl Host {
     }
 
     /// The value of type `T` at `path` of the program `loaded`, taken from
-    /// its final answer; none where that is no such value.
+    /// its final answer; none where that is no such value: the typed read,
+    /// by path, of what a kind registered from outside this crate
+    /// ([`Registration::kind`]) answers.
     ///
     /// # Panics
     ///
     /// If `path` cannot be asked.
-    #[cfg(test)]
-    pub(crate) fn value_at<T: reify_eval_core::Value>(
+    // G-allow: scenario V6 (reify-eval-instances corpus runner) reads its probe's report through it; the session layer (#10551)
+    pub fn value_at<T: reify_eval_core::Value>(
         &mut self,
         loaded: &Loaded,
         path: &InstancePath,

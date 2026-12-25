@@ -4565,6 +4565,7 @@ name = "reify-eval-instances"
 version = "0.1.0"
 dependencies = [
  "reify-ast",
+ "reify-constraints",
  "reify-core",
  "reify-eval-core",
  "reify-eval-kind-checks",

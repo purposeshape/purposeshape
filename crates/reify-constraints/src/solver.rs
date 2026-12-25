@@ -15,10 +15,14 @@ use self::core::{SolveMeta, SolveRegime, solve_core};
 use crate::domain::DomainTable;
 use crate::progress::{ProgressMeter, SolveProgressSink};
 use cost::multistart_points;
-pub(crate) use derive::{ProblemParts, derive_domains};
 use derive::extract_initial_point;
+pub use derive::{ProblemParts, derive_domains};
 use reify_core::ValueCellId;
 use reify_ir::{ConstraintSolver, ResolutionProblem, SolveResult, Value};
+pub use residual::{
+    ConstraintSetVerdict, LeafVerdict, collect_slack_terms, comparison_verdict,
+    comparison_violation, compute_total_violation, judge_constraints, leaf_verdicts,
+};
 use tradeoff::solve_cost_robustness_tradeoff;
 use uniqueness::{best_found_reason, finalise_uniqueness, rank_single, score_solution};
 

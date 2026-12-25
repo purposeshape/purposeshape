@@ -19,7 +19,7 @@
 //! ([`crate::name_declarations::unbuilt_names`]) are left out: the instance
 //! answers the name not built, and its problem is refused.
 
-use reify_core::{AutoSite, PathElement};
+use reify_core::{AutoSite, PathElement, Type};
 use reify_eval_core::Step;
 use reify_eval_source::{
     Argument, At, CollectionMember, ConstructorAuto, Member, MemberKind, MemberTable,
@@ -29,7 +29,7 @@ use crate::auto_sites::AutosAt;
 use crate::guards::GuardTest;
 use crate::name_declarations;
 use crate::placement::{Placement, each_member};
-use crate::problem::{PlacementAuto, UnknownSort};
+use crate::problem::PlacementAuto;
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::written_arguments::WrittenFor;
@@ -48,10 +48,11 @@ pub(crate) struct ArgumentUnknown {
     /// For a single sub's placement written `at auto`, how that `auto` is
     /// written; `None` for every other site.
     pub(crate) placement: Option<PlacementAuto>,
-    /// What it is solved as: an argument's or a constructor call's
-    /// argument's by the declared type of the parameter that receives it,
-    /// other where that type is not known; a placement's other.
-    pub(crate) sort: UnknownSort,
+    /// Its declared value type: the type of the parameter that receives
+    /// it, an argument's or a constructor call's argument's; none where that
+    /// type is not known and for a placement. Its sort is computed from it
+    /// ([`crate::problem::UnknownSort::of_value_type`]).
+    pub(crate) value_type: Option<Type>,
 }
 
 /// Each `auto` the members of `table`, written at `site`, write as
@@ -93,10 +94,10 @@ pub(crate) fn of_member(
         guards: guards.clone(),
         written_under,
         placement: None,
-        sort: UnknownSort::Other,
+        value_type: None,
     };
     let constructor_auto = |site: AutoSite, auto: &ConstructorAuto| ArgumentUnknown {
-        sort: UnknownSort::received_as(auto.parameter_type.as_ref()),
+        value_type: auto.parameter_type.clone(),
         ..unknown(site, None)
     };
     let written = |written_for: WrittenFor, at: Vec<Step>, arguments: &[Argument]| {
@@ -108,9 +109,8 @@ pub(crate) fn of_member(
                     let braces_guard = step_map::braces_guard(guard.index);
                     at.iter().cloned().chain([braces_guard]).collect()
                 });
-                let sort = UnknownSort::received_as(argument.parameter_type.as_ref());
                 found.extend(autos_at.whole_argument().map(|whole| ArgumentUnknown {
-                    sort,
+                    value_type: argument.parameter_type.clone(),
                     ..unknown(whole, under)
                 }));
             }

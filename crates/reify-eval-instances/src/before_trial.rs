@@ -60,11 +60,20 @@ pub struct ReadFailed {
 
 impl ReadFailed {
     /// The cell at `steps` below the solve's instance failed.
-    fn below(steps: &[Step]) -> Self {
+    pub(crate) fn below(steps: &[Step]) -> Self {
         Self {
             at: below_instance(steps),
             below: Some(steps.iter().flat_map(step_map::typed).collect()),
         }
+    }
+
+    /// The name at `steps` below the solve's writer failed.
+    pub(crate) fn at_writer(steps: &[Step]) -> Self {
+        Self::untyped(
+            steps
+                .iter()
+                .fold(Ref::binding(WRITER), |at, step| at.step(step.clone())),
+        )
     }
 
     /// What failed at `at` has no typed step below the solve's instance:
@@ -114,7 +123,7 @@ impl OwnProblem {
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node of reify-eval-solve reads its groups from it and its solve body a part's links and objectives; a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    // G-allow: the planning node of reify-eval-solve reads its groups from it and its solve body a part's links and objectives; scenario V6's probe (reify-eval-instances corpus runner), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
     }
@@ -204,6 +213,11 @@ impl OwnProblem {
     pub(crate) fn as_problem(&self) -> &Problem {
         &self.0
     }
+
+    /// The problem itself, shared, never copied.
+    pub(crate) fn shared(&self) -> Arc<Problem> {
+        Arc::clone(&self.0)
+    }
 }
 
 /// A link of a group read before its first trial: a constraint of the
@@ -262,13 +276,13 @@ impl<'p> OwnUnknown<'p> {
         self.unknown.sort
     }
 
-    /// What it can affect: the constraints that count for it, own and one
-    /// level below, and each instance below it reaches.
-    // G-allow: a part's formulas read the constraints that count for each of its unknowns through it (κ₁ #11846)
-    pub fn reach(&self) -> &'p Reach {
-        self.relation
-            .of_unknown(&self.unknown.name())
-            .expect("a problem's relation lists each of its unknowns")
+    /// Its declared value type: a named unknown's declared type, an
+    /// argument `auto`'s receiving parameter's, a constructor's `auto`'s
+    /// too; none for a placement and an unknown declared a structure or
+    /// text. The flat problem types its auto by it (solve-on-the-core κ₁
+    /// #11846).
+    pub(crate) fn value_type(&self) -> Option<&'p reify_core::Type> {
+        self.unknown.value_type.as_ref()
     }
 }
 
@@ -474,6 +488,7 @@ mod tests {
     use crate::affect::Input;
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::given_arguments::GivenArguments;
+    use crate::member_kinds::MemberKinds;
     use crate::problem::UnknownSort;
     use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
@@ -531,7 +546,8 @@ mod tests {
         );
         let holder = in_entry("Holder");
         let table = &definitions.get(&holder).expect("Holder is defined").members;
-        let problem = problem_of(&holder, table, None, None).expect("Holder lists its problem");
+        let problem = problem_of(&holder, table, None, None, &MemberKinds::built())
+            .expect("Holder lists its problem");
         let own = OwnProblem(Arc::new(problem));
         let forms: Vec<Option<(bool, Vec<&str>)>> = own
             .unknowns()
@@ -565,7 +581,8 @@ mod tests {
         );
         let s = in_entry("S");
         let table = &definitions.get(&s).expect("S is defined").members;
-        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let problem =
+            problem_of(&s, table, None, None, &MemberKinds::built()).expect("S lists its problem");
         let own = OwnProblem(Arc::new(problem));
         let names = ["a", "r", "n", "b", "m", "s"].map(member_step);
         let sorts: Vec<(Step, UnknownSort)> = own
@@ -605,7 +622,8 @@ mod tests {
         );
         let s = in_entry("S");
         let table = &definitions.get(&s).expect("S is defined").members;
-        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let problem =
+            problem_of(&s, table, None, None, &MemberKinds::built()).expect("S lists its problem");
         let own = OwnProblem(Arc::new(problem));
         let sorts: Vec<UnknownSort> = own.unknowns().map(|unknown| unknown.sort()).collect();
         assert_eq!(sorts, [UnknownSort::Real, UnknownSort::Discrete]);
@@ -633,6 +651,7 @@ mod tests {
             table,
             Some(GivenArguments::Written(&arguments)),
             braces.as_ref(),
+            &MemberKinds::built(),
         )
         .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
         OwnProblem(Arc::new(problem))
@@ -645,8 +664,14 @@ mod tests {
             .get(&in_entry(definition))
             .unwrap_or_else(|| panic!("{definition} is defined"))
             .members;
-        let problem = problem_of(&in_entry(definition), table, None, None)
-            .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
+        let problem = problem_of(
+            &in_entry(definition),
+            table,
+            None,
+            None,
+            &MemberKinds::built(),
+        )
+        .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
         OwnProblem(Arc::new(problem))
     }
 

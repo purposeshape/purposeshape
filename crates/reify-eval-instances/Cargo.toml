@@ -30,3 +30,8 @@ reify-eval-solve.workspace = true
 # writes kinds: the corpus runner's order check and scenario H6 use their
 # host-agnostic layer, and src/host/offered_checks.rs their core-backed one.
 reify-eval-kind-checks.workspace = true
+# The solver's own arithmetic, by which scenario V6 (solve-on-the-core κ₁
+# #11846) evaluates a part's flat problem beside the engine's walk. A
+# dev-dependency only: the crate's normal dependencies stay free of
+# reify-constraints (PRD solve-on-the-core 5.1, D2).
+reify-constraints.workspace = true

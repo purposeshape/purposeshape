@@ -36,10 +36,10 @@
 //!   not taken (σ, #10574); every `Disagreed` and `ClaimFailed` the core
 //!   tells meanwhile, while it runs or as the request ends, of this request
 //!   or of any run, is kept as a `CoreReport` (φ, #10665);
-//! - `value_at`, in tests only: the value of a type a test names at one
-//!   path, taken from a final answer as `answer` takes one; none where the
-//!   final answer is no such value or the answer is pending (first used by
-//!   β, #11835);
+//! - `value_at`: the value of a type a reader names at one path, taken
+//!   from a final answer as `answer` takes one; none where the final
+//!   answer is no such value or the answer is pending (first used by β,
+//!   #11835, in tests; public since solve-on-the-core κ₁, #11846);
 //! - `take_reports`: every report kept since they were last taken, in the
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
@@ -48,7 +48,8 @@
 //!   geometry-on-the-core γ (#12296) with another, always registered
 //!   (that plan's 5.1), and γ's tolerance-class and bodies kinds with one
 //!   more each, and geometry leaf ι's (#12303) display-list and export-set
-//!   kinds with one more each;
+//!   kinds with one more each, and solve-on-the-core κ₁'s (#11846) unit
+//!   kind with one more;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -105,6 +106,7 @@ use crate::problem_node::ProblemKind;
 use crate::solve_failure::SolveFailure;
 use crate::summary::SummaryKind;
 use crate::tolerance_class::ToleranceClassKind;
+use crate::unit_node::UnitKind;
 use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
 
@@ -258,6 +260,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
         .and_then(Registered::kind::<ToleranceClassKind>)
+        .and_then(Registered::kind::<UnitKind>)
         .and_then(Registered::kind::<UnknownKind>)
         .and_then(Registered::kind::<UnsuppliedKind>)
 }
@@ -361,7 +364,6 @@ impl OnCore {
     /// # Panics
     ///
     /// As `answer`.
-    #[cfg(test)]
     pub(crate) fn value_at<T: reify_eval_core::Value>(
         &mut self,
         snapshot: &Snapshot,
