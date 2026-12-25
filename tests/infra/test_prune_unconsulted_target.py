@@ -92,6 +92,36 @@ def make_unit(profile, pkg, hash16, last_use, deps_names, size=None):
     return paths
 
 
+def fingerprint_names(pkg):
+    """cargo's real file names in a lib unit's .fingerprint dir: the hash file
+    cargo reads on every freshness check, its JSON record, its dep-info and the
+    build's start stamp."""
+    return {"hash": f"lib-{pkg}", "json": f"lib-{pkg}.json", "dep": f"dep-lib-{pkg}",
+            "invoked": "invoked.timestamp"}
+
+
+def make_unit_files(profile, pkg, hash16, files, deps_names, deps_time):
+    """One cargo unit whose .fingerprint/<pkg>-<hash16>/ holds each file of
+    `files`, a map of file name -> (atime, mtime), plus each named file under
+    <profile>/deps at `deps_time`. Every fingerprint time is applied LAST
+    (FIXTURE TIMES). Returns the deps paths."""
+    deps = profile / "deps"
+    deps.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name in deps_names:
+        path = deps / name
+        path.write_text(f"deps {name}\n")
+        os.utime(path, (deps_time, deps_time))
+        paths.append(path)
+    unit_dir = profile / ".fingerprint" / f"{pkg}-{hash16}"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    for name in files:
+        (unit_dir / name).write_text(f"{name} of {pkg}-{hash16}\n")
+    for name, (atime, mtime) in files.items():
+        os.utime(unit_dir / name, (atime, mtime))
+    return paths
+
+
 def make_anchor(profile, anchor=ANCHOR):
     """The unit consulted at the profile's anchor (FIXTURE RULE)."""
     return make_unit(profile, "anchor", "00000000000000a1", anchor,
@@ -341,6 +371,76 @@ class CorePredicate(PruneHarness):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertPresent(anchor + live)
         self.assertAbsent(dead)
+
+
+class ConsultWitness(PruneHarness):
+    """Which fingerprint-file times count as a consult: every file's mtime,
+    but the atime of cargo's hash file only (no '.' in its name, no 'dep-'
+    prefix). refresh's evict-dirty step reads every *.json and
+    relocate-depinfo-paths.py every dep-*, so their atime is no consult."""
+
+    OLD = ANCHOR - 5 * DAY
+    RECENT = ANCHOR - 1 * DAY
+
+    def make_witness_unit(self, hash16, overrides):
+        """A unit `wit` whose four fingerprint files are all at OLD, except the
+        (atime, mtime) pairs `overrides` gives by fingerprint_names key.
+        Returns its deps paths."""
+        names = fingerprint_names("wit")
+        times = {key: (self.OLD, self.OLD) for key in names}
+        times.update(overrides)
+        return make_unit_files(self.debug, "wit", hash16,
+                               {names[key]: when for key, when in times.items()},
+                               [f"libwit-{hash16}.rlib", f"wit-{hash16}.d"], self.OLD)
+
+    def test_a_recent_read_of_only_the_json_and_dep_info_does_not_keep_the_unit(self):
+        anchor = make_anchor(self.debug)
+        unit = self.make_witness_unit("a000000000009520", {
+            "json": (self.RECENT, self.OLD),
+            "dep": (self.RECENT, self.OLD),
+        })
+
+        result = self.run_prune("--window-days", 3, self.debug)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertAbsent(unit)
+        self.assertPresent(anchor)
+
+    def test_a_recent_read_of_the_hash_file_keeps_the_unit(self):
+        anchor = make_anchor(self.debug)
+        unit = self.make_witness_unit("b000000000009520", {"hash": (self.RECENT, self.OLD)})
+
+        result = self.run_prune("--window-days", 3, self.debug)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(unit + anchor)
+
+    def test_a_recent_write_of_any_fingerprint_file_keeps_the_unit(self):
+        for key in ("invoked", "json", "dep"):
+            with self.subTest(key):
+                shutil.rmtree(self.target, ignore_errors=True)
+                anchor = make_anchor(self.debug)
+                unit = self.make_witness_unit("c000000000009520", {key: (self.OLD, self.RECENT)})
+
+                result = self.run_prune("--window-days", 3, self.debug)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertPresent(unit + anchor)
+
+    def test_a_json_read_newer_than_every_consult_does_not_move_the_anchor(self):
+        anchor = make_anchor(self.debug)
+        live = make_unit(self.debug, "live", "d000000000009520", ANCHOR - 2 * DAY,
+                         ["liblive-d000000000009520.rlib"])
+        names = fingerprint_names("third")
+        third = make_unit_files(self.debug, "third", "e000000000009520", {
+            names["hash"]: (self.RECENT, self.RECENT),
+            names["json"]: (ANCHOR + 20 * DAY, self.RECENT),
+        }, ["libthird-e000000000009520.rlib"], self.RECENT)
+
+        result = self.run_prune("--window-days", 3, self.debug)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertPresent(live + anchor + third)
 
 
 # An rm that fails, deleting nothing, on any call carrying an argument equal to
