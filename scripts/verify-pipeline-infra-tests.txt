@@ -1142,6 +1142,9 @@ scripts/warm-lane-degenerate-ref-check.sh    tests/infra/test_lib_task_status.sh
 # audit, whose suites cover it (Block U, the resident walk, the stash repo).
 scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_audit.sh
 scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_sizing_lifecycle.sh
+# Task 8647 (S20 L4): the audit reads dark-factory's records through this reader.
+scripts/warm_lane_records.py           tests/infra/test_warm_lane_audit.sh
+scripts/warm_lane_records.py           tests/infra/test_warm_lane_sizing_lifecycle.sh
 # The first-party oracle, whose header now names lib_task_status.sh as the consumer contract.
 scripts/lane-task-status.sh            tests/infra/test_lane_task_status.sh
 
