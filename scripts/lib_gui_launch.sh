@@ -164,14 +164,14 @@ gui_launch_env_pin() {
     # #5192 already puts the pin dir first in each binary's DT_RUNPATH, but the
     # loader searches LD_LIBRARY_PATH BEFORE DT_RUNPATH. So a caller exporting
     # LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:... silently defeats that pin:
-    # the binary binds the system libtbb 12.11 instead of the deps 12.18 and
+    # the binary binds the system libtbb 12.11 instead of the deps copy and
     # dies on a missing symbol. Leading with the pin dir restores #5192's
     # guarantee while PRESERVING the caller's entries — we never scrub or
     # reorder them. (#7254)
     if [ -d "$GUI_LAUNCH_TBB_PIN_DIR" ]; then
         export LD_LIBRARY_PATH="$GUI_LAUNCH_TBB_PIN_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         if [ -n "$_GUI_LAUNCH_INHERITED_LD_LIBRARY_PATH" ]; then
-            echo "==> Note: inherited LD_LIBRARY_PATH preserved, but $GUI_LAUNCH_TBB_PIN_DIR prepended ahead of it (the loader searches LD_LIBRARY_PATH before DT_RUNPATH, so an inherited /usr/lib path would otherwise bind system libtbb 12.11 over the deps 12.18 — see #5192/#7254)"
+            echo "==> Note: inherited LD_LIBRARY_PATH preserved, but $GUI_LAUNCH_TBB_PIN_DIR prepended ahead of it (the loader searches LD_LIBRARY_PATH before DT_RUNPATH, so an inherited /usr/lib path would otherwise bind system libtbb 12.11 over the deps copy — see #5192/#7254)"
         fi
     fi
 }
