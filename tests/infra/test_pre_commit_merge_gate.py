@@ -10,12 +10,13 @@ must still run the merge gate (role=merge, --profile both, --scope all), not the
 per-commit gate (--profile debug --scope staged), and must be refused when the
 merge gate is missing or red.
 
-FIXTURE: a canon_run_fixture tree (the real scripts/canon_run.py, which passes
-straight through with no target/ dir), committed on main, carrying COPIES of the
-real hooks/pre-commit, project-checks, pre-merge-commit, main-gate-lib.sh and
-reference-transaction, plus a recording scripts/verify.sh stub that logs its argv
-and DF_VERIFY_ROLE to a file outside the tree and exits $VERIFY_STUB_EXIT. Only
-the commit under test runs with core.hooksPath=hooks, under
+FIXTURE: main_gate_hook_fixture.main_gate_hook_tree, a canon_run_fixture tree
+(the real scripts/canon_run.py, which passes straight through with no target/
+dir), committed on main, carrying COPIES of the real hooks/pre-commit,
+project-checks, pre-merge-commit, main-gate-lib.sh and reference-transaction,
+plus a recording scripts/verify.sh stub that logs its argv and DF_VERIFY_ROLE to
+a file outside the tree and exits $VERIFY_STUB_EXIT. Only the commit under test
+runs with core.hooksPath=hooks, under
 REIFY_MAIN_GATE_ENFORCE=1, except that the two refusal cases switch the
 reference-transaction tripwire's ENFORCE off so only the hook's own refusal can
 stop the commit. Assertions read exit codes, the recorded calls, git state and
@@ -25,8 +26,6 @@ WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_pre_commit_merge_gate.sh.
 """
 
-import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,9 +34,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import canon_run_fixture as fx  # noqa: E402  (imported after sys.path manipulation)
-import seed_warm_lane_harness as harness  # noqa: E402
+import main_gate_hook_fixture as gate_fixture  # noqa: E402
+from main_gate_hook_fixture import diag as _diag  # noqa: E402
 
-REPO_ROOT = fx.REPO_ROOT
 HOOKS = ("pre-commit", "project-checks", "pre-merge-commit", "main-gate-lib.sh",
          "reference-transaction")
 MERGE_GATE_ARGV_TAIL = ["all", "--profile", "both", "--scope", "all"]
@@ -56,11 +55,6 @@ sys.exit(int(os.environ.get("VERIFY_STUB_EXIT", "0")))
 """
 
 
-def _diag(completed):
-    return (f"\n--- exit {completed.returncode} ---\n--- stdout ---\n"
-            f"{completed.stdout}\n--- stderr ---\n{completed.stderr}")
-
-
 class MergeGateFixture(unittest.TestCase):
     """A committed tree on main with the real hooks and a recording verify.sh."""
 
@@ -69,30 +63,15 @@ class MergeGateFixture(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.stub_log = self.tmp / "verify-stub.jsonl"
-        self.env = fx.scratch_env(self.tmp, VERIFY_STUB_LOG=str(self.stub_log),
-                                  REIFY_MAIN_GATE_ENFORCE="1", REIFY_MAIN_GATE_BYPASS="0")
-        self.env.update(harness.isolated_git_env(self.tmp))
-
-        self.tree = Path(fx.make_tree(self.tmp, "tree"))
-        hooks = self.tree / "hooks"
-        hooks.mkdir()
-        for name in HOOKS:
-            shutil.copy2(REPO_ROOT / "hooks" / name, hooks / name)
-            (hooks / name).chmod(0o755)
-        harness.write_executable(self.tree / "scripts" / "verify.sh", VERIFY_STUB)
-        (self.tree / ".gitignore").write_text("target/\n")
-        (self.tree / "f.txt").write_text("base\n")
-        self.git("init", "-q", "-b", "main")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "fixture tree")
+        self.env = gate_fixture.hook_env(self.tmp, VERIFY_STUB_LOG=str(self.stub_log),
+                                         REIFY_MAIN_GATE_ENFORCE="1",
+                                         REIFY_MAIN_GATE_BYPASS="0")
+        self.tree = gate_fixture.main_gate_hook_tree(self.tmp, HOOKS, VERIFY_STUB, self.env,
+                                                     files={"f.txt": "base\n"})
 
     def git(self, *args):
         """git in the tree with no hooks configured; fails the test on a non-zero exit."""
-        completed = subprocess.run(["git", "-C", str(self.tree), *args], env=self.env,
-                                   capture_output=True, text=True)
-        if completed.returncode != 0:
-            self.fail(f"git {' '.join(args)} failed" + _diag(completed))
-        return completed.stdout.strip()
+        return gate_fixture.git(self.tree, self.env, *args)
 
     def hooked(self, *args, **extra_env):
         """git <args> with the tree's hooks armed; unchecked."""
@@ -101,9 +80,7 @@ class MergeGateFixture(unittest.TestCase):
                               capture_output=True, text=True)
 
     def stub_calls(self):
-        if not self.stub_log.exists():
-            return []
-        return [json.loads(line) for line in self.stub_log.read_text().splitlines()]
+        return gate_fixture.stub_calls(self.stub_log)
 
     def commit_file(self, name, text, message):
         (self.tree / name).write_text(text)

@@ -622,9 +622,11 @@ hooks/project-checks                 tests/infra/test_pre_commit_merge_gate.sh
 hooks/main-gate-lib.sh               tests/infra/test_pre_commit_merge_gate.sh
 hooks/reference-transaction          tests/infra/test_pre_commit_merge_gate.sh
 tests/infra/test_pre_commit_merge_gate.py    tests/infra/test_pre_commit_merge_gate.sh
-# It builds its tree through canon_run_fixture.py (scratch_env, make_tree) and
-# seed_warm_lane_harness.py (isolated_git_env, write_executable), which imports
-# refresh_warm_base_harness.py at load, so an edit to any of the three selects it.
+# It builds its tree through main_gate_hook_fixture.py, which builds on
+# canon_run_fixture.py (scratch_env, make_tree) and seed_warm_lane_harness.py
+# (isolated_git_env, write_executable); the latter imports
+# refresh_warm_base_harness.py at load, so an edit to any of the four selects it.
+tests/infra/main_gate_hook_fixture.py        tests/infra/test_pre_commit_merge_gate.sh
 tests/infra/canon_run_fixture.py             tests/infra/test_pre_commit_merge_gate.sh
 tests/infra/seed_warm_lane_harness.py        tests/infra/test_pre_commit_merge_gate.sh
 tests/infra/refresh_warm_base_harness.py     tests/infra/test_pre_commit_merge_gate.sh
