@@ -19,7 +19,7 @@ mod dispatch;
 pub use dispatch::{ComputeFn, ComputeOutcome, DispatchError, StructuredComputeDetail};
 
 mod fea_detail;
-pub use fea_detail::{ElementId, FeaDetail, RigidBodyMode};
+pub use fea_detail::{ElementId, FeaDetail, PointTargetKind, RigidBodyMode};
 
 mod realization;
 pub use realization::{RealizationReadHandle, RealizedContent};

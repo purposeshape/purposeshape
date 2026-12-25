@@ -527,17 +527,22 @@ pub enum DofDirectionInfo {
 
 /// GUI-facing mirror of `reify_eval::FeaDetail` (R3b-2, #4818).
 ///
-/// Three variants covering the FEA diagnostic cases:
+/// Four variants covering the FEA diagnostic cases:
 /// - `Unconstrained` — rigid-body null-space modes that prevent a unique solution.
 /// - `ProblemElements` — element indices flagged by a degenerate stiffness matrix.
 /// - `UnresolvedSelector` — a selector reference that did not match any mesh entity.
+/// - `PointTargetResolved` — where one coordinate target (a `PointSupport`)
+///   resolved on the solved mesh (coordinate-target-fea ζ #8252).
 ///
 /// `ElementId(pub u32)` is widened to bare `usize` in `ProblemElements.ids`
-/// at the IPC boundary (decision-3: drop the newtype on the wire).
+/// at the IPC boundary (decision-3: drop the newtype on the wire), and so are
+/// `PointTargetResolved`'s `index` and `node_count`.
+///
+/// `PartialEq` only, not `Eq`: `PointTargetResolved.centroid` is `f64`.
 ///
 /// `#[serde(default)]` on `GuiState.fea_diagnostics` ensures older payloads
 /// without this field deserialise as an empty vec (forward-compat).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum FeaDiagnosticInfo {
     Unconstrained {
@@ -548,6 +553,16 @@ pub enum FeaDiagnosticInfo {
     },
     UnresolvedSelector {
         selector_path: String,
+    },
+    /// `target_kind` is the stdlib structure name (`"PointSupport"`, ...),
+    /// from `PointTargetKind::stdlib_name`; it is not called `kind` because
+    /// that is this enum's serde tag. `index` is the 0-based position in the
+    /// solve's support list; `centroid` is in SI metres.
+    PointTargetResolved {
+        target_kind: String,
+        index: usize,
+        node_count: usize,
+        centroid: [f64; 3],
     },
 }
 
@@ -583,6 +598,17 @@ impl From<&reify_eval::FeaDetail> for FeaDiagnosticInfo {
                     selector_path: selector_path.clone(),
                 }
             }
+            FeaDetail::PointTargetResolved {
+                kind,
+                index,
+                node_count,
+                centroid,
+            } => FeaDiagnosticInfo::PointTargetResolved {
+                target_kind: kind.stdlib_name().to_string(),
+                index: *index as usize,
+                node_count: *node_count as usize,
+                centroid: *centroid,
+            },
         }
     }
 }

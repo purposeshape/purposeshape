@@ -1,0 +1,52 @@
+// Plate-on-three-points modal fixture: the coordinate-target-fea ζ gate
+// (#8252). A thin steel plate carried by three PointSupports and nothing
+// else, so every restraint is coordinate-addressed.
+//
+// Steel plate L = 500 mm, W = 800 mm, H = 12 mm, P2. H / min(L, W) = 0.024 is
+// below C8's 0.2 shell threshold, so a coordinate kind selects the quadratic
+// rule: nz = 2 and an in-plane size of at most 5H/2 = 30 mm, the C8 grid
+// 17 x 27 x 2, promoted to (2·17+1)(2·27+1)(2·2+1) = 9,625 nodes, i.e.
+// 28,875 DOFs, under SYNTHETIC_GRID_DOF_CEILING (40,000), so the grid is
+// uncapped and no FeaSyntheticGridCapped Warning reports.
+//
+// Each support sits at mid-thickness (z = H/2 = 6 mm, PRD §10): nz = 2 puts
+// a corner-node plane there, so each radius-0 point resolves to one node in
+// that plane, within one element (30 mm) of its `at` in x and y. The three
+// points are not collinear, so together they restrain every rigid-body mode.
+//
+// Modal assembly is always deterministic (AssemblyMode::Deterministic), so
+// no `deterministic` knob applies, unlike the static coordinate fixtures.
+//
+// Ctor arguments bind by name (task 4522), so a misspelled label silently
+// takes its default (see clamped_clamped_beam_modes.ri).
+
+import std.fea.multi_case
+import std.materials.fea
+import std.modal.analysis
+import std.si_units
+import std.solver.elastic
+import std.units
+
+structure PlateThreePointModes {
+    param length : Length = 500mm
+    let width  = 800mm
+    let height = 12mm
+
+    let material = Steel_AISI_1045()
+    let mi = FEAMaterialInput(material: material)
+
+    let opts = ModalOptions(
+        n_modes: 4,
+        boundary_conditions: [
+            PointSupport(at: point3(100mm, 150mm, 6mm)),
+            PointSupport(at: point3(400mm, 150mm, 6mm)),
+            PointSupport(at: point3(250mm, 650mm, 6mm))
+        ],
+        damping: NoDamping(),
+        reference_direction: dir(0.0, 0.0, 1.0),
+        element_order: ElementOrder.P2
+    )
+
+    let result = modal_analysis(mi.material, length, width, height, opts)
+    let f1 = first_frequency(result)
+}

@@ -24,6 +24,16 @@ use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_solver_elastic::{DofDirection, FeaDiagnosticDetail, FeaFailure};
 
+/// The contract's coordinate-target kind, carried by
+/// [`FeaDetail::PointTargetResolved`].
+///
+/// Re-exported at this module path because a front end that depends only on
+/// reify-eval must name it to build that payload (the GUI's IPC mirror tests),
+/// and the crate-root re-export list in lib.rs is on the old-evaluation-core
+/// hold (#10510). Production consumers never need the name: they read
+/// [`PointTargetKind::stdlib_name`] off the value.
+pub use reify_compute_contract::PointTargetKind;
+
 /// Map a `FeaFailure` to a `reify_core::Diagnostic`.
 ///
 /// - `message` is taken verbatim from `failure.message()`.
@@ -69,7 +79,12 @@ pub fn fea_structured_detail(failure: &FeaFailure) -> Option<FeaDetail> {
     failure.structured_detail().and_then(fea_detail_from_solver)
 }
 
-fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
+/// Map any solver-side structured detail onto the contract-owned
+/// [`FeaDetail`] payload: a [`FeaFailure`]'s overlay (through
+/// [`fea_structured_detail`]) or the Info-level `PointTargetResolved` a modal
+/// solve emits. `None` when an id or count does not fit the contract's u32:
+/// the overlay is dropped whole rather than pointing at something else.
+pub(crate) fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
     match detail {
         FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => Some(FeaDetail::Unconstrained {
             rigid_body_modes: rigid_body_modes
@@ -94,6 +109,36 @@ fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
         FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
             Some(FeaDetail::UnresolvedSelector { selector_path })
         }
+        FeaDiagnosticDetail::PointTargetResolved {
+            kind,
+            index,
+            node_count,
+            centroid,
+        } => match (u32::try_from(index), u32::try_from(node_count)) {
+            (Ok(index), Ok(node_count)) => Some(FeaDetail::PointTargetResolved {
+                kind: point_target_kind_from_solver(kind),
+                index,
+                node_count,
+                centroid,
+            }),
+            _ => {
+                tracing::warn!(
+                    index,
+                    node_count,
+                    "FEA point-target index or node count does not fit in u32; \
+                     dropping the overlay"
+                );
+                None
+            }
+        },
+    }
+}
+
+fn point_target_kind_from_solver(kind: reify_solver_elastic::PointTargetKind) -> PointTargetKind {
+    match kind {
+        reify_solver_elastic::PointTargetKind::Support => PointTargetKind::Support,
+        reify_solver_elastic::PointTargetKind::Force => PointTargetKind::Force,
+        reify_solver_elastic::PointTargetKind::Mass => PointTargetKind::Mass,
     }
 }
 
@@ -379,6 +424,97 @@ mod tests {
         assert_eq!(
             fea_structured_detail(&singular_stiffness_at(largest + 1)),
             None
+        );
+    }
+
+    // ── fea_detail_from_solver: PointTargetResolved (ζ #8252) ──────────────
+
+    use super::fea_detail_from_solver;
+    use reify_compute_contract::PointTargetKind;
+    use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind as SolverPointTargetKind};
+
+    fn point_target_resolved(
+        kind: SolverPointTargetKind,
+        index: usize,
+        node_count: usize,
+    ) -> FeaDiagnosticDetail {
+        FeaDiagnosticDetail::PointTargetResolved {
+            kind,
+            index,
+            node_count,
+            centroid: [0.1, 0.148, 0.006],
+        }
+    }
+
+    #[test]
+    fn fea_detail_from_solver_maps_point_target_resolved_to_the_contract_payload() {
+        let centroid = [0.1, 0.148, 0.006];
+        match fea_detail_from_solver(point_target_resolved(SolverPointTargetKind::Support, 2, 1)) {
+            Some(FeaDetail::PointTargetResolved {
+                kind,
+                index,
+                node_count,
+                centroid: got,
+            }) => {
+                assert_eq!(kind, PointTargetKind::Support);
+                assert_eq!(index, 2u32);
+                assert_eq!(node_count, 1u32);
+                assert_eq!(
+                    got.map(f64::to_bits),
+                    centroid.map(f64::to_bits),
+                    "the centroid must cross the boundary bit-identical"
+                );
+            }
+            other => panic!("expected a PointTargetResolved payload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fea_detail_from_solver_maps_every_point_target_kind() {
+        for (solver, contract) in [
+            (SolverPointTargetKind::Support, PointTargetKind::Support),
+            (SolverPointTargetKind::Force, PointTargetKind::Force),
+            (SolverPointTargetKind::Mass, PointTargetKind::Mass),
+        ] {
+            match fea_detail_from_solver(point_target_resolved(solver, 0, 1)) {
+                Some(FeaDetail::PointTargetResolved { kind, .. }) => {
+                    assert_eq!(kind, contract, "for solver kind {solver:?}")
+                }
+                other => panic!("expected a PointTargetResolved payload, got {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn fea_detail_from_solver_drops_a_point_target_count_beyond_u32() {
+        let largest = u32::MAX as usize;
+        assert!(
+            fea_detail_from_solver(point_target_resolved(
+                SolverPointTargetKind::Support,
+                largest,
+                largest
+            ))
+            .is_some(),
+            "non-vacuity: the largest u32 index and node count must map"
+        );
+        assert_eq!(
+            fea_detail_from_solver(point_target_resolved(
+                SolverPointTargetKind::Support,
+                largest + 1,
+                1
+            )),
+            None,
+            "an index beyond u32 must drop the overlay, never wrap"
+        );
+        assert_eq!(
+            fea_detail_from_solver(point_target_resolved(
+                SolverPointTargetKind::Support,
+                0,
+                largest + 1
+            )),
+            None,
+            "a node count beyond u32 must drop the overlay, never wrap"
         );
     }
 }
