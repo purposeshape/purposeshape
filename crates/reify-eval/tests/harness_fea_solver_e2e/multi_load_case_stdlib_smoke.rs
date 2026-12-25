@@ -29,8 +29,8 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use reify_core::ValueCellId;
-use reify_ir::{Value, ValueMap};
+use reify_core::{ConstraintNodeId, ValueCellId};
+use reify_ir::{Satisfaction, Value, ValueMap};
 use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Reify source: a `SmokeFixture` structure that exercises `case_names` and
@@ -1108,4 +1108,60 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
         "expected an FeaCgCapExhausted Error, got: {:#?}",
         result.diagnostics
     );
+}
+
+// ── A solve_load_cases call nested in a constraint ──────────────────────────
+
+/// `make_simple_engine` with every production trampoline registered through
+/// INV-FEA-1's one bundler.
+fn production_engine() -> reify_eval::Engine {
+    let mut engine = make_simple_engine();
+    engine.register_production_compute_fns(reify_eval::MorphRegistration::Unavailable {
+        reason: "this harness does not depend on reify-mesh-morph",
+    });
+    engine
+}
+
+/// [`SOLVE_LOAD_CASES_SOURCE`]'s two cases, solved inside two constraints
+/// rather than in a cell. The 1000 N case's peak stress is about 6 MPa, so
+/// `> 1Pa` holds and `< 1Pa` does not.
+const NESTED_SOLVE_CONSTRAINT_SOURCE: &str = r#"
+structure def NestedSolveConstraintFixture {
+    let lc1       = LoadCase(
+        name:     "operating",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
+    )
+    let lc2       = LoadCase(
+        name:     "overload",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 2000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
+    )
+    let body = box(1000mm, 100mm, 100mm)
+    constraint max(envelope_von_mises(solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1, lc2], ElasticOptions()))) > 1Pa
+    constraint max(envelope_von_mises(solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1, lc2], ElasticOptions()))) < 1Pa
+}
+"#;
+
+/// The nested-call constraint path (PRD builtin-registry-migration §5 row 14).
+/// Both verdicts are decidable only from real per-case stress fields, which
+/// only the `solver::multi_case` trampoline produces.
+#[test]
+fn a_solve_load_cases_call_nested_in_a_constraint_is_decided_by_the_trampoline() {
+    let compiled = bootstrap_parse_and_compile_with_stdlib(NESTED_SOLVE_CONSTRAINT_SOURCE);
+    let result = production_engine().check(&compiled);
+
+    for (index, expected) in [(0, Satisfaction::Satisfied), (1, Satisfaction::Violated)] {
+        let id = ConstraintNodeId::new("NestedSolveConstraintFixture", index);
+        let entry = result
+            .constraint_results
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap_or_else(|| panic!("no verdict for {id}; got {:?}", result.constraint_results));
+        assert_eq!(
+            (entry.satisfaction, &entry.indeterminate_reason),
+            (expected, &None),
+            "{id} must be decided from the trampoline's per-case stress fields"
+        );
+    }
 }

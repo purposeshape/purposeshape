@@ -30,7 +30,9 @@ use std::collections::BTreeMap;
 
 use reify_core::{Type, ValueCellId};
 use reify_expr::{BranchRecord, EvalContext, NonDifferentiable, Seeds, eval_dual, eval_expr};
-use reify_ir::{BinOp, CompiledExpr, CompiledFunction, Value, ValueMap};
+use reify_ir::{
+    BinOp, CompiledExpr, CompiledFunction, ComputeDispatch, ComputeDispatchOutcome, Value, ValueMap,
+};
 use reify_test_support::builders::expr::{binop, literal, user_fn_call};
 use reify_test_support::builders::function::compiled_function;
 use reify_test_support::mm;
@@ -118,6 +120,90 @@ fn placeholder_unwrap_or() -> CompiledFunction {
             CompiledExpr::literal(mm(999.0), Type::length()),
         )
     }
+}
+
+/// Answers `solver::multi_case` with a value neither the `.ri` body nor any
+/// by-name intercept could produce, and leaves every other target unregistered.
+struct MultiCaseProbeDispatch;
+
+impl ComputeDispatch for MultiCaseProbeDispatch {
+    fn dispatch(&self, target: &str, _args: &[Value]) -> ComputeDispatchOutcome {
+        if target == "solver::multi_case" {
+            ComputeDispatchOutcome::Resolved(Value::Real(42.0))
+        } else {
+            ComputeDispatchOutcome::Unregistered
+        }
+    }
+}
+
+#[test]
+fn solve_load_cases_is_an_ordinary_optimized_call_on_both_paths() {
+    // `solve_load_cases` has one implementation, the `solver::multi_case`
+    // trampoline (PRD builtin-registry-migration D10). A call of it is an
+    // ordinary `@optimized` call on both paths: `eval_expr`'s
+    // `UserFunctionCall` arm reaches `try_compute_dispatch`, and with no
+    // dispatcher the body runs. The empty `cases` list would have no solve
+    // to run, so a by-name re-implementation would answer Undef here.
+    let fns = [CompiledFunction {
+        optimized_target: Some("solver::multi_case".into()),
+        is_pub: true,
+        ..compiled_function(
+            "solve_load_cases",
+            &[
+                ("material", dl()),
+                ("length", dl()),
+                ("width", dl()),
+                ("height", dl()),
+                ("cases", Type::List(Box::new(Type::Int))),
+                ("options", dl()),
+            ],
+            vec![],
+            CompiledExpr::literal(Value::Real(7.0), dl()),
+        )
+    }];
+    let expr = user_fn_call(
+        "solve_load_cases",
+        vec![
+            literal(Value::Real(1.0)),
+            literal(Value::Real(2.0)),
+            literal(Value::Real(3.0)),
+            literal(Value::Real(4.0)),
+            CompiledExpr::list_literal(vec![], Type::List(Box::new(Type::Int))),
+            literal(Value::Real(5.0)),
+        ],
+        dl(),
+    );
+    let values = ValueMap::new();
+    let seeds = Seeds::new(&[]);
+
+    let dispatcher = MultiCaseProbeDispatch;
+    let dispatched = EvalContext::new(&values, &fns).with_compute_dispatch(&dispatcher);
+    let plain = eval_expr(&expr, &dispatched);
+    assert_eq!(
+        plain,
+        Value::Real(42.0),
+        "with a dispatcher the trampoline answers the call"
+    );
+    let mut record = BranchRecord::new();
+    assert_eq!(
+        eval_dual(&expr, &dispatched, &seeds, &mut record).value,
+        plain,
+        "the primal invariant with a dispatcher"
+    );
+
+    let undispatched = EvalContext::new(&values, &fns);
+    let plain = eval_expr(&expr, &undispatched);
+    assert_eq!(
+        plain,
+        Value::Real(7.0),
+        "with no dispatcher the call evaluates its body"
+    );
+    let mut record = BranchRecord::new();
+    assert_eq!(
+        eval_dual(&expr, &undispatched, &seeds, &mut record).value,
+        plain,
+        "the primal invariant with no dispatcher"
+    );
 }
 
 #[test]
