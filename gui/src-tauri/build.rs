@@ -27,11 +27,19 @@ fn main() {
         // /opt/reify-deps/lib et al.
         //
         // `_for_bins` only — no `emit_tbb_pin_for_tests()` — mirroring the
-        // emit_rpath_for_bins-only posture below. If an in-process
-        // OCCT/OpenVDB-loading gui test ever hits the system-libtbb
-        // undefined-symbol crash #5192 fixed for the binary, add
-        // emit_tbb_pin_for_tests() here.
+        // emit_rpath_for_bins-only posture below. #5192 wrote the pin for
+        // system OCCT 7.8's libTKernel->libtbb edge (a system-libtbb
+        // undefined-symbol crash); since #8269 no OCCT toolkit NEEDs libtbb,
+        // and the pin's live reason is an inherited LD_LIBRARY_PATH
+        // (docs/notes/occt-dual-load.md, "printer.ri and the tbb pin"). If an
+        // in-process OpenVDB-loading gui test ever binds the system libtbb,
+        // add emit_tbb_pin_for_tests() here.
         reify_build_utils::emit_tbb_pin_for_bins();
+        // The system multiarch dir next, ahead of the deps prefix (task
+        // #8269): that conda prefix ships its own glib/cairo/dbus/libstdc++,
+        // and system GTK/WebKit must not run on them. The rule:
+        // emit_system_lib_dir_for_bins.
+        reify_build_utils::emit_system_lib_dir_for_bins();
         reify_build_utils::emit_rpath_for_bins(NativeDep::Occt);
         reify_build_utils::emit_rpath_for_bins(NativeDep::Gmsh);
         reify_build_utils::emit_rpath_for_bins(NativeDep::OpenVdb);

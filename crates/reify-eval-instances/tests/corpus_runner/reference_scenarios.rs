@@ -30,6 +30,26 @@ use crate::solving::{SOLVE_KIND, Solving, host_and_kinds, load, solve_host, solv
 /// trials.rs), which the core answers as the body's panic.
 const K1_REFUSAL: &str = "K1:";
 
+/// The text of each panic the core catches, as the host passes it on in
+/// the Debug text of an answer or a report (host/core_calls.rs): one in a
+/// kind's body (reify-eval-core's `OutsideFailure::BodyPanicked`), one in
+/// a function the kind supplies beside its body
+/// (`OutsideFailure::FunctionPanicked`, `Failure::FunctionPanicked`), and
+/// one in a resource's work (`OutsideFailure::SectionPanicked` and the
+/// three of `ResourceDeath`).
+const CAUGHT_PANICS: &[&str] = &[
+    "BodyPanicked",
+    "FunctionPanicked",
+    "SectionPanicked",
+    "MakePanicked",
+    "ReleasePanicked",
+];
+
+/// Whether `text` is a panic the core caught.
+fn is_caught_panic(text: &str) -> bool {
+    CAUGHT_PANICS.iter().any(|panic| text.contains(panic))
+}
+
 /// The whole corpus, disputed entries included: a scenario reads a model
 /// by its entry, whatever a row of it is believed to pin.
 fn corpus() -> Vec<LoadedEntry> {
@@ -320,12 +340,15 @@ fn scenario_i9() {
 /// candidates, each listed unknown's decision node and each root's summary
 /// is asked, and no answer, and no report of the core, is a trial
 /// builder's refusal (the K1 guard of reify-eval-solve's trials.rs, a
-/// panic in the solve's body that the core answers with its message).
+/// panic in the solve's body that the core answers with its message). The
+/// guard covers any other panic the core caught as well, in a kind's body,
+/// beside it, or in a resource's work.
 #[test]
 fn scenario_k1() {
     let (entries, _) = scenario_corpus();
     let mut loaded_entries = 0;
     let mut refused = Vec::new();
+    let mut panicked = Vec::new();
     for entry in &entries {
         let Some(file) = entry_file(entry) else {
             continue;
@@ -373,14 +396,20 @@ fn scenario_k1() {
         );
         for at in &asked {
             let answer = format!("{:?}", host.answer(&loaded, at));
+            let line = format!("{}: `{at}` answered {answer}", entry.id);
             if answer.contains(K1_REFUSAL) {
-                refused.push(format!("{}: `{at}` answered {answer}", entry.id));
+                refused.push(line);
+            } else if is_caught_panic(&answer) {
+                panicked.push(line);
             }
         }
         for report in host.take_reports() {
             let report = format!("{report:?}");
+            let line = format!("{}: the core reported {report}", entry.id);
             if report.contains(K1_REFUSAL) {
-                refused.push(format!("{}: the core reported {report}", entry.id));
+                refused.push(line);
+            } else if is_caught_panic(&report) {
+                panicked.push(line);
             }
         }
         loaded_entries += 1;
@@ -395,6 +424,12 @@ fn scenario_k1() {
         "{} trials supposed a place that is not an unknown of their solve's group:\n{}",
         refused.len(),
         refused.join("\n")
+    );
+    assert!(
+        panicked.is_empty(),
+        "{} answers or reports were a panic the core caught:\n{}",
+        panicked.len(),
+        panicked.join("\n")
     );
 }
 

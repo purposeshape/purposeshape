@@ -5,22 +5,27 @@
 //! One walk of the part through the trial reads every constraint that
 //! counts, with its measure, never stopping early: a blocking failure or a
 //! cycle outranks a violation and may be read after one, and the order the
-//! constraints are written in never enters specification 2.1. Each is one
-//! of five things:
-//! - absent or satisfied: no objection (a satisfied one's measure gives the
-//!   candidate's closeness);
+//! constraints are written in never enters specification 2.1. Each
+//! verdict, and each structure read the walk made to find what to read, is
+//! one of five things. A structure read that gave no value is followed to
+//! where it starts, as a verdict is, and judged as a verdict is, naming no
+//! constraint:
+//! - absent, satisfied or read: no objection (a satisfied verdict's
+//!   measure gives the candidate's closeness);
 //! - left out: undetermined, or of undetermined presence, where the part
 //!   can affect no place its gap starts at;
-//! - turning the candidate down: violated; undetermined where the part can
-//!   affect a place its gap starts at, an inner unknown whose solve decided
-//!   nothing included (2.1); failed where the part can affect where the
-//!   failure starts, a fault the candidate causes; a structure read the
-//!   part depends on that failed, a level too deep for the depth limit
-//!   included (2.1's ruled limit rule);
+//! - turning the candidate down: a violated verdict; undetermined where
+//!   the part can affect a place its gap starts at, an inner unknown whose
+//!   solve decided nothing included (2.1); failed where the part can affect
+//!   where the failure starts, a fault the candidate causes. A level too
+//!   deep for the depth limit fails a structure read whose failure starts
+//!   at a node the part reaches, so it turns the candidate down (2.1's
+//!   ruled limit rule);
 //! - showing nothing (C4): its gap starts at an inner unknown whose solve
 //!   found none, or it failed for a solve's own failure inside;
 //! - blocking the solve: it failed for a cause no unknown of the part can
-//!   affect, named by where the failure starts (decision D10).
+//!   affect, named by where the failure starts (decision D10), a depth
+//!   limit whose start no unknown can affect included.
 //!
 //! A trial's judgement takes the first that applies, in this order: the
 //! solve blocked (or on a cycle), the candidate turned down, the trial
@@ -35,8 +40,8 @@
 use reify_core::PathStep;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
 use reify_eval_instances::trial_walk::{
-    self, Asks, DecisionSeen, FailedSeen, Fate, InnerDecision, Measure, Reading, Seen, TermSeen,
-    Walked,
+    self, Asks, DecisionSeen, FailedSeen, Fate, Gap, InnerDecision, Measure, Reading, Seen,
+    TermSeen, Walked,
 };
 use reify_eval_instances::{
     ConstraintName, Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial,
@@ -109,33 +114,37 @@ pub(crate) async fn judge(
     let mut inner: Option<Vec<InnerDecision>> = None;
     for reading in walked.readings() {
         match reading {
-            Reading::Verdict(verdict) => match &verdict.seen {
-                Seen::Satisfied => {
-                    if let Some(Measure::Of(tree)) = &verdict.measure {
-                        judged.satisfied.push(tree.clone());
+            Reading::Verdict(verdict) => {
+                let constraint = Some(&verdict.constraint);
+                match &verdict.seen {
+                    Seen::Satisfied => {
+                        if let Some(Measure::Of(tree)) = &verdict.measure {
+                            judged.satisfied.push(tree.clone());
+                        }
                     }
-                }
-                Seen::Absent => {}
-                Seen::Violated => judged.turn_down(&verdict.constraint),
-                Seen::Undetermined { .. } | Seen::PresenceUndetermined(_) => {
-                    let Some(gap) = &verdict.gap else {
-                        judged.turn_down(&verdict.constraint);
-                        continue;
-                    };
-                    for start in gap.starts() {
-                        let decision = inner_decision(trial, &walked, &mut inner, start).await;
-                        judged.undetermined_at(&walked, &verdict.constraint, start, decision);
+                    Seen::Absent => {}
+                    Seen::Violated => judged.turn_down(constraint),
+                    Seen::Undetermined { .. } | Seen::PresenceUndetermined(_) => {
+                        let gap = verdict.gap.as_ref();
+                        judged
+                            .undetermined(trial, &walked, &mut inner, constraint, gap)
+                            .await;
                     }
-                }
-                Seen::Failed(failed) => judged.failed(&walked, &verdict.constraint, failed),
-            },
-            Reading::Structure(read) => {
-                if read.depended
-                    && matches!(read.fate, Fate::Failed | Fate::PresenceUndetermined(_))
-                {
-                    judged.turned_down_unnamed = true;
+                    Seen::Failed(failed) => judged.failed_at(&walked, constraint, failed),
                 }
             }
+            // A structure read names no constraint: it is judged as a
+            // verdict is, unnamed.
+            Reading::Structure(read) => match &read.fate {
+                Fate::Read | Fate::Absent => {}
+                Fate::PresenceUndetermined(_) => {
+                    let gap = read.gap.as_ref();
+                    judged
+                        .undetermined(trial, &walked, &mut inner, None, gap)
+                        .await;
+                }
+                Fate::Failed(failed) => judged.failed_at(&walked, None, failed),
+            },
         }
     }
     let terms = walked
@@ -219,9 +228,15 @@ struct Judged {
 }
 
 impl Judged {
-    fn turn_down(&mut self, constraint: &ConstraintName) {
-        if !self.turned_down.contains(constraint) {
-            self.turned_down.push(constraint.clone());
+    /// The candidate turned down by `constraint`, a verdict's; unnamed for
+    /// a structure read, so "no value fits" names no constraint for it.
+    fn turn_down(&mut self, constraint: Option<&ConstraintName>) {
+        match constraint {
+            Some(constraint) if !self.turned_down.contains(constraint) => {
+                self.turned_down.push(constraint.clone());
+            }
+            Some(_) => {}
+            None => self.turned_down_unnamed = true,
         }
     }
 
@@ -229,13 +244,18 @@ impl Judged {
         self.nothing.get_or_insert(nothing);
     }
 
-    /// A failed verdict of `constraint`, `failed`: showing nothing where it
-    /// failed for a solve's own failure inside (C4); a cycle; turning the
-    /// candidate down where the part can affect where the failure starts,
-    /// a fault the candidate causes (2.1); otherwise blocking the solve,
-    /// named by where the failure starts (D10), the first such verdict
-    /// read naming it.
-    fn failed(&mut self, walked: &Walked, constraint: &ConstraintName, failed: &FailedSeen) {
+    /// A failed reading, `failed`, a verdict of `constraint` or a structure
+    /// read (none): showing nothing where it failed for a solve's own
+    /// failure inside (C4); a cycle; turning the candidate down where the
+    /// part can affect where the failure starts, a fault the candidate
+    /// causes (2.1); otherwise blocking the solve, named by where the
+    /// failure starts (D10), the first such reading naming it.
+    fn failed_at(
+        &mut self,
+        walked: &Walked,
+        constraint: Option<&ConstraintName>,
+        failed: &FailedSeen,
+    ) {
         if let Some(own) = failed.solves_own() {
             self.shows(ShowsNothing::Failure(own));
         } else if failed.is_cycle() {
@@ -256,12 +276,37 @@ impl Judged {
         }
     }
 
-    /// An undetermined verdict of `constraint` whose gap starts at `start`,
-    /// where `decision` is the inner unknown there, if it is one.
+    /// A reading of undetermined state or presence, a verdict of
+    /// `constraint` or a structure read (none), whose gap is `gap`:
+    /// turning the candidate down where it has none; otherwise judged at
+    /// each place its gap starts at, with the inner unknown there, read
+    /// from `inner` when first needed.
+    async fn undetermined(
+        &mut self,
+        trial: &Trial<'_>,
+        walked: &Walked,
+        inner: &mut Option<Vec<InnerDecision>>,
+        constraint: Option<&ConstraintName>,
+        gap: Option<&Gap>,
+    ) {
+        let Some(gap) = gap else {
+            self.turn_down(constraint);
+            return;
+        };
+        for start in gap.starts() {
+            let decision = inner_decision(trial, walked, inner, start).await;
+            self.undetermined_at(walked, constraint, start, decision);
+        }
+    }
+
+    /// An undetermined reading, a verdict of `constraint` or a structure
+    /// read (none), whose gap starts at `start`, where `decision` is the
+    /// inner unknown there, if it is one. An inner "none found" ties the
+    /// constraint, where there is one.
     fn undetermined_at(
         &mut self,
         walked: &Walked,
-        constraint: &ConstraintName,
+        constraint: Option<&ConstraintName>,
         start: &PlaceName,
         decision: Option<InnerDecision>,
     ) {
@@ -275,7 +320,7 @@ impl Judged {
                 ..
             }))) => self.shows(ShowsNothing::NoneFound {
                 stopped_by,
-                tie: vec![constraint.clone()],
+                tie: constraint.into_iter().cloned().collect(),
             }),
             Some(DecisionSeen::SolvesOwn(failure)) => self.shows(ShowsNothing::Failure(failure)),
             Some(DecisionSeen::Cycle) => self.cycle = true,

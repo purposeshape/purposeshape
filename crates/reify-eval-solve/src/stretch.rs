@@ -7,13 +7,15 @@
 //!
 //! It is given each listed value of the unknown with its fit verdict, from
 //! the reference's own trials, and the values the comparisons before it
-//! left. A stretch is a run of fitting listed values, sorted. A run that
-//! reaches the first or the last listed value has no end the finder can
-//! see, so the answer is "none found", naming the missing bound, whatever
-//! other stretches exist (2.3). Otherwise each end of each stretch it needs
-//! is halved, between the run's outer fitting value and its neighbour that
-//! does not fit, until the bracket is within the stated tolerance; the end
-//! is the bracket's fitting side, so it fits. Then:
+//! left. The unknown is real, so a listed value written as an integer is a
+//! number like any other. A stretch is a run of fitting listed values,
+//! sorted. A run that reaches the first or the last listed value has no
+//! end the finder can see, so the answer is "none found", naming the
+//! missing bound, whatever other stretches exist (2.3). Otherwise each end
+//! of each stretch it needs is halved, between the run's outer fitting
+//! value and its neighbour that does not fit, until the bracket is within
+//! the stated tolerance; the end is the bracket's fitting side, so it fits.
+//! Then:
 //! - where every fitting listed value is left, the midpoint of the widest
 //!   stretch, tried once: where it does not fit, the stretch was not
 //!   unbroken and no value is claimed (C1). Two widest stretches whose
@@ -27,7 +29,7 @@ use reify_core::DimensionVector;
 use reify_eval_instances::{Side, Stretch};
 use reify_ir::Value;
 
-use crate::si_number::real as number;
+use crate::si_number::si_number;
 use crate::stated_tolerance::stated_tolerance;
 
 /// What the finder needs next.
@@ -109,11 +111,11 @@ impl StretchFinder {
     pub(crate) fn new(listed: Vec<(Value, bool)>, left: &[Value]) -> Self {
         let dimension = listed
             .iter()
-            .find_map(|(value, _)| number(value))
+            .find_map(|(value, _)| si_number(value))
             .map_or(DimensionVector::DIMENSIONLESS, |(_, dimension)| dimension);
         let mut sorted: Vec<(f64, bool)> = listed
             .iter()
-            .filter_map(|(value, fits)| number(value).map(|(at, _)| (at, *fits)))
+            .filter_map(|(value, fits)| si_number(value).map(|(at, _)| (at, *fits)))
             .collect();
         sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let done = |answer| Self {
@@ -134,9 +136,10 @@ impl StretchFinder {
             });
         }
 
-        let mut left: Vec<(f64, Value)> = left
+        let given = left;
+        let mut left: Vec<(f64, Value)> = given
             .iter()
-            .filter_map(|value| number(value).map(|(at, _)| (at, value.clone())))
+            .filter_map(|value| si_number(value).map(|(at, _)| (at, value.clone())))
             .collect();
         left.sort_by(|a, b| a.0.total_cmp(&b.0));
         let every_left = sorted
@@ -176,7 +179,8 @@ impl StretchFinder {
         }
         assert!(
             !stretches.is_empty(),
-            "the default is asked only for an unknown with fitting values left"
+            "the default is asked only for an unknown with fitting values left: \
+             listed {listed:?}, left {given:?}"
         );
         Self {
             dimension,
@@ -319,13 +323,15 @@ impl StretchFinder {
     /// The value of `left` with most room in its stretch of `ends`; two
     /// whose rooms agree within twice the tolerance are not unique.
     fn most_room(&self, ends: &[(f64, f64)], left: &[(f64, Value)]) -> StretchAnswer {
-        let rooms: Vec<(f64, &Value, (f64, f64))> = left
+        // Each value left in a stretch, as its room, its number (read once,
+        // in `new`), the value itself and the stretch's ends.
+        let rooms: Vec<(f64, f64, &Value, (f64, f64))> = left
             .iter()
             .filter_map(|(at, value)| {
                 let &(low, high) = ends
                     .iter()
                     .find(|(low, high)| (*low..=*high).contains(at))?;
-                Some(((at - low).min(high - at), value, (low, high)))
+                Some(((at - low).min(high - at), *at, value, (low, high)))
             })
             .collect();
         let most = rooms
@@ -334,16 +340,16 @@ impl StretchFinder {
             .reduce(|best, room| if room.1.0 > best.1.0 { room } else { best })
             .map(|(at, _)| at)
             .expect("a value left lies in a stretch it needs");
-        let (room, value, (low, high)) = &rooms[most];
-        let band = 2.0 * self.tolerance(self.number_of(value));
-        if let Some((_, other, _)) = rooms
+        let (room, number, value, (low, high)) = &rooms[most];
+        let band = 2.0 * self.tolerance(*number);
+        if let Some((_, other_number, other, _)) = rooms
             .iter()
             .enumerate()
-            .find(|(at, (other, _, _))| *at != most && (other - room).abs() <= band)
+            .find(|(at, (other, _, _, _))| *at != most && (other - room).abs() <= band)
             .map(|(_, room)| room)
         {
             let mut shown = [(*value).clone(), (*other).clone()];
-            if self.number_of(&shown[1]) < self.number_of(&shown[0]) {
+            if other_number < number {
                 shown.swap(0, 1);
             }
             return StretchAnswer::NotUnique(shown);
@@ -364,10 +370,6 @@ impl StretchFinder {
     /// The unknown's value whose number is `at`.
     fn value(&self, at: f64) -> Value {
         Value::from_real_scalar(at, self.dimension)
-    }
-
-    fn number_of(&self, value: &Value) -> f64 {
-        number(value).map_or(0.0, |(at, _)| at)
     }
 
     /// The stated tolerance at `at`; none past what is finite.
@@ -420,12 +422,21 @@ mod tests {
                 .map(|(value, _)| value.clone())
                 .collect(),
         };
-        let mut finder = StretchFinder::new(listed, &left);
+        drive(StretchFinder::new(listed, &left), si, fits)
+    }
+
+    /// What `finder` answers, each trial it asks for read by `read` and
+    /// told the verdict `fits` gives, and each number it asked to try.
+    fn drive(
+        mut finder: StretchFinder,
+        read: impl Fn(&Value) -> f64,
+        fits: impl Fn(f64) -> bool,
+    ) -> (StretchAnswer, Vec<f64>) {
         let mut tried = Vec::new();
         loop {
             match finder.next() {
                 Next::Try(value) => {
-                    let at = si(&value);
+                    let at = read(&value);
                     tried.push(at);
                     finder.tell(fits(at));
                 }
@@ -438,29 +449,57 @@ mod tests {
         }
     }
 
-    /// Whether `value` is within its stated tolerance of `millimetres`.
-    fn near(value: &Value, millimetres: f64) -> bool {
-        let tolerance = stated_tolerance(value).expect("a length");
-        (si(value) - millimetres * MM).abs() <= tolerance
+    /// `listed` as integers, each with the verdict `fits` gives.
+    fn ints(listed: &[i64], fits: impl Fn(f64) -> bool) -> Vec<(Value, bool)> {
+        listed
+            .iter()
+            .map(|&n| (Value::Int(n), fits(n as f64)))
+            .collect()
     }
 
-    fn assert_stretch(stretch: &Stretch, low: f64, high: f64, fits: impl Fn(f64) -> bool) {
+    /// A dimensionless real's number: what the finder asks to try for a
+    /// dimensionless unknown, whatever kind its listed values are.
+    fn dimensionless_real(value: &Value) -> f64 {
+        match value {
+            Value::Real(at) => *at,
+            other => panic!("a dimensionless real, not {other:?}"),
+        }
+    }
+
+    /// A number's SI value, whatever its kind.
+    fn number(value: &Value) -> f64 {
+        value
+            .as_f64()
+            .unwrap_or_else(|| panic!("a number, not {value:?}"))
+    }
+
+    /// Whether `value` is a value of `expected`'s kind and dimension,
+    /// within `expected`'s stated tolerance of it.
+    fn near(value: &Value, expected: &Value) -> bool {
+        let tolerance = stated_tolerance(expected).expect("a real value");
+        std::mem::discriminant(value) == std::mem::discriminant(expected)
+            && value.dimension() == expected.dimension()
+            && (number(value) - number(expected)).abs() <= tolerance
+    }
+
+    /// `stretch`'s ends are near `low` and `high`, and each fits.
+    fn assert_stretch(stretch: &Stretch, low: Value, high: Value, fits: impl Fn(f64) -> bool) {
         assert!(
-            near(&stretch.low, low),
-            "low end {:?} is not {low} mm",
+            near(&stretch.low, &low),
+            "low end {:?} is not {low:?}",
             stretch.low
         );
         assert!(
-            near(&stretch.high, high),
-            "high end {:?} is not {high} mm",
+            near(&stretch.high, &high),
+            "high end {:?} is not {high:?}",
             stretch.high
         );
         assert!(
-            fits(si(&stretch.low)),
+            fits(number(&stretch.low)),
             "an end is the fitting side of its bracket"
         );
         assert!(
-            fits(si(&stretch.high)),
+            fits(number(&stretch.high)),
             "an end is the fitting side of its bracket"
         );
     }
@@ -483,8 +522,8 @@ mod tests {
     fn the_default_is_the_midpoint_of_the_stretch_halved_to_the_tolerance() {
         let (answer, tried) = found(&[2.0, 3.0, 7.5, 12.0, 13.0], None, plain);
         let (value, stretch) = midpoint(answer);
-        assert!(near(&value, 7.5), "{value:?} is not 7.5 mm");
-        assert_stretch(&stretch, 3.0, 12.0, plain);
+        assert!(near(&value, &mm(7.5)), "{value:?} is not 7.5 mm");
+        assert_stretch(&stretch, mm(3.0), mm(12.0), plain);
         assert_eq!(
             tried.last(),
             Some(&si(&value)),
@@ -502,8 +541,8 @@ mod tests {
     fn the_listed_values_are_sorted_first() {
         let (answer, _) = found(&[12.0, 2.0, 13.0, 7.5, 3.0], None, plain);
         let (value, stretch) = midpoint(answer);
-        assert!(near(&value, 7.5));
-        assert_stretch(&stretch, 3.0, 12.0, plain);
+        assert!(near(&value, &mm(7.5)));
+        assert_stretch(&stretch, mm(3.0), mm(12.0), plain);
     }
 
     /// A strict and a non-strict bound give the same default: `StrictPlain`
@@ -513,8 +552,8 @@ mod tests {
         let strict = |at: f64| at > 3.0 * MM && at < 12.0 * MM;
         let (answer, _) = found(&[3.0, 7.5, 12.0], None, strict);
         let (value, stretch) = midpoint(answer);
-        assert!(near(&value, 7.5), "{value:?} is not 7.5 mm");
-        assert_stretch(&stretch, 3.0, 12.0, strict);
+        assert!(near(&value, &mm(7.5)), "{value:?} is not 7.5 mm");
+        assert_stretch(&stretch, mm(3.0), mm(12.0), strict);
     }
 
     /// The purpose model: 1 mm to 2 mm, listed 0.5, 1 and 3 mm, gives the
@@ -524,8 +563,8 @@ mod tests {
         let purpose = |at: f64| (1.0 * MM..=2.0 * MM).contains(&at);
         let (answer, _) = found(&[0.5, 1.0, 3.0], None, purpose);
         let (value, stretch) = midpoint(answer);
-        assert!(near(&value, 1.5), "{value:?} is not 1.5 mm");
-        assert_stretch(&stretch, 1.0, 2.0, purpose);
+        assert!(near(&value, &mm(1.5)), "{value:?} is not 1.5 mm");
+        assert_stretch(&stretch, mm(1.0), mm(2.0), purpose);
     }
 
     /// `NotFive`: `t != 5mm` in 3 to 12 mm ends a stretch, so the wider is
@@ -537,10 +576,10 @@ mod tests {
         let listed = [2.0, 3.0, 4.0, 5.0, 6.0, 8.5, 12.0, 13.0];
         let (answer, _) = found(&listed, None, not_five);
         let (value, stretch) = midpoint(answer);
-        assert!(near(&value, 8.5), "{value:?} is not 8.5 mm");
+        assert!(near(&value, &mm(8.5)), "{value:?} is not 8.5 mm");
         // The stretch truly starts where the `!=` stops failing, 1 µm above
         // 5 mm, and the end found is within the tolerance of that.
-        assert_stretch(&stretch, 5.001, 12.0, not_five);
+        assert_stretch(&stretch, mm(5.001), mm(12.0), not_five);
     }
 
     /// `Slot`: a gap from 5 to 9 mm in 3 to 12 mm; the wider stretch is 9
@@ -551,8 +590,8 @@ mod tests {
         let listed = [2.0, 3.0, 4.0, 5.0, 7.0, 9.0, 10.5, 12.0, 13.0];
         let (answer, _) = found(&listed, None, slot);
         let (value, stretch) = midpoint(answer);
-        assert!(near(&value, 10.5), "{value:?} is not 10.5 mm");
-        assert_stretch(&stretch, 9.0, 12.0, slot);
+        assert!(near(&value, &mm(10.5)), "{value:?} is not 10.5 mm");
+        assert_stretch(&stretch, mm(9.0), mm(12.0), slot);
     }
 
     /// `NotMiddle`: `t != 7.5mm` in 3 to 12 mm leaves two stretches whose
@@ -566,8 +605,8 @@ mod tests {
         let StretchAnswer::NotUnique([first, second]) = answer else {
             panic!("not unique, not {answer:?}");
         };
-        assert!(near(&first, 5.25), "{first:?} is not 5.25 mm");
-        assert!(near(&second, 9.75), "{second:?} is not 9.75 mm");
+        assert!(near(&first, &mm(5.25)), "{first:?} is not 5.25 mm");
+        assert!(near(&second, &mm(9.75)), "{second:?} is not 9.75 mm");
     }
 
     /// `SplitOpen`: a run of fitting values reaching the last listed value
@@ -609,7 +648,7 @@ mod tests {
         let StretchAnswer::MidpointDoesNotFit { midpoint } = answer else {
             panic!("the midpoint does not fit, not {answer:?}");
         };
-        assert!(near(&midpoint, 7.5), "{midpoint:?} is not 7.5 mm");
+        assert!(near(&midpoint, &mm(7.5)), "{midpoint:?} is not 7.5 mm");
         assert_eq!(tried.last(), Some(&si(&midpoint)));
     }
 
@@ -626,7 +665,7 @@ mod tests {
             panic!("most room, not {answer:?}");
         };
         assert_eq!(value, mm(40.0), "a listed value already tried");
-        assert_stretch(&stretch, 10.0, 100.0, asm_k);
+        assert_stretch(&stretch, mm(10.0), mm(100.0), asm_k);
     }
 
     /// Two values left with equal room are not unique, both shown.
@@ -636,5 +675,41 @@ mod tests {
         let listed = [5.0, 10.0, 25.0, 85.0, 100.0, 105.0];
         let (answer, _) = found(&listed, Some(&[25.0, 85.0]), asm_k);
         assert_eq!(answer, StretchAnswer::NotUnique([mm(25.0), mm(85.0)]));
+    }
+
+    // Reproduces followup:11846:stretch177-default-panic.
+    /// `Rivet` of `objective-reading-an-unknown-decided-below-beside-its-own-warns-rivet`:
+    /// a real `n` in 10 to 100, listed 5, 10, 55, 100 and 105 as integers,
+    /// every fitting one left. They are numbers to the finder like any
+    /// other, so the default is the midpoint 55 of the stretch 10 to 100,
+    /// each a dimensionless real.
+    #[test]
+    fn integral_listed_values_of_a_real_unknown_are_numbers_to_the_finder() {
+        let rivet = |at: f64| (10.0..=100.0).contains(&at);
+        let listed = ints(&[5, 10, 55, 100, 105], rivet);
+        let left = [Value::Int(10), Value::Int(55), Value::Int(100)];
+        let finder = StretchFinder::new(listed, &left);
+        let (answer, _) = drive(finder, dimensionless_real, rivet);
+        let (value, stretch) = midpoint(answer);
+        assert!(near(&value, &Value::Real(55.0)), "{value:?} is not 55");
+        assert_stretch(&stretch, Value::Real(10.0), Value::Real(100.0), rivet);
+    }
+
+    /// `AsmK`'s shape with a real unknown listed as integers, only 10, 25
+    /// and 40 left: the value with most room is the listed value itself,
+    /// already tried, so it is the integer it was listed as, while the
+    /// stretch's ends, which the finder halved to, are dimensionless reals.
+    #[test]
+    fn a_value_left_with_most_room_is_the_listed_integer_itself() {
+        let asm_k = |at: f64| (10.0..=100.0).contains(&at);
+        let listed = ints(&[5, 10, 25, 40, 55, 100, 105], asm_k);
+        let left = [Value::Int(10), Value::Int(25), Value::Int(40)];
+        let finder = StretchFinder::new(listed, &left);
+        let (answer, _) = drive(finder, dimensionless_real, asm_k);
+        let StretchAnswer::MostRoom { value, stretch } = answer else {
+            panic!("most room, not {answer:?}");
+        };
+        assert_eq!(value, Value::Int(40), "a listed value already tried");
+        assert_stretch(&stretch, Value::Real(10.0), Value::Real(100.0), asm_k);
     }
 }

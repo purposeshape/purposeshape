@@ -145,16 +145,6 @@ impl Requests {
             .is_some_and(|demanded| demanded.insert(key))
     }
 
-    /// Each node a live request on `snapshot` demands, once for each such
-    /// request: each is a keeper of its node (contract 4.4).
-    pub fn demands_on(&self, snapshot: SnapshotId) -> Vec<NodeKey> {
-        self.demands
-            .iter()
-            .filter(|(request, _)| self.on[*request] == snapshot)
-            .flat_map(|(_, demanded)| demanded.iter().copied())
-            .collect()
-    }
-
     /// Whether a live request on `key`'s snapshot demands it.
     pub fn demands(&self, key: NodeKey) -> bool {
         self.demands.iter().any(|(request, demanded)| {

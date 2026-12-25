@@ -2,7 +2,7 @@
 //!
 //! A task is "phantom-done" when `metadata.status == "done"` but its claimed
 //! provenance commit cannot be corroborated against runs.db / `git log main`.
-//! The `reify-audit` binary (`src/bin/reify-audit.rs`) loads the task corpus
+//! The `reify-audit` CLI's policy (the `cli` module) loads the task corpus
 //! into [`crate::TaskMetadata`] through [`crate::fused_memory_client`] and
 //! dispatches both entries: [`check`] for the sweep and [`check_pre_done`] for
 //! its `--pre-done` path.

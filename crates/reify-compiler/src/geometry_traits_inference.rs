@@ -771,6 +771,21 @@ fn infer_op(
         // `infer_geom_ref` (which resolves BRep-shaped `GeomRef::Step`
         // producers) — see `CompiledGeometryOp::Isosurface`'s doc-comment.
         CompiledGeometryOp::Isosurface { .. } => InferredTraits::solid(),
+
+        // Batch difference: the base minus the union of the tools, so exactly
+        // the traits of `difference(base, union_all(tools..))`. A tool-less
+        // op (never emitted: the peephole always has a tool) is the base.
+        CompiledGeometryOp::BatchDifference { base, tools } => {
+            let base = infer_geom_ref(base, ops, current_position, env);
+            match tools
+                .iter()
+                .map(|t| infer_geom_ref(t, ops, current_position, env))
+                .reduce(combine_union)
+            {
+                Some(tools) => combine_difference(base, tools),
+                None => base,
+            }
+        }
     }
 }
 

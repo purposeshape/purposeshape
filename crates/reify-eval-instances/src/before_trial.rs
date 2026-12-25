@@ -309,7 +309,7 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 /// them failed. So under a trial of its writer's solve, a solve takes in
 /// what that trial supposes of those names before it opens a view of its
 /// own, and nests inside that view (instance plan 5.6).
-// G-allow: the public walk of leaf β (#11835), whose seam tests read it through the test-only walk probe (solve_probe); reify-eval-solve reads `given_to`
+// G-allow: the solve seam's read of what a trial is given; its tests read it through the test-only walk probe (solve_probe), and reify-eval-solve reads `given_to`
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
     read_given(cx, problem, outside.arguments.iter(), outside.writer.iter()).await
@@ -592,6 +592,23 @@ mod tests {
                 UnknownSort::Real,
             ]
         );
+    }
+
+    /// A constructor call's `auto` is sorted by the declared type of the
+    /// parameter it fills, as a sub's argument `auto` is: `t : Length`
+    /// real, `n : Int` discrete.
+    #[test]
+    fn a_constructor_auto_s_sort_is_the_type_of_the_parameter_it_fills() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length   param n : Int }\n\
+             structure def S { let d = Plate(t: auto, n: auto) }\n",
+        );
+        let s = in_entry("S");
+        let table = &definitions.get(&s).expect("S is defined").members;
+        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let sorts: Vec<UnknownSort> = own.unknowns().map(|unknown| unknown.sort()).collect();
+        assert_eq!(sorts, [UnknownSort::Real, UnknownSort::Discrete]);
     }
 
     fn name(text: &str) -> PathName {

@@ -1,7 +1,9 @@
 //! What the gate's walks share, and nothing else: `GateWalk`, a walk with
 //! the counts it must reach and the rules it must see fail, and the first
 //! snapshot, the first request and the moves and demands both gate files
-//! (`gate`, `gate_runs`) build their walks from.
+//! (`gate`, `gate_runs`) build their walks from; and the two macros that
+//! expand each gate file's one list of walks into its `WALKS` and into its
+//! gate tests.
 
 use std::collections::BTreeSet;
 
@@ -49,13 +51,14 @@ const EVERY_GATE_WALK: [Count; 7] = [
     Count::LastFinalGiven,
 ];
 
-/// A gate file's tests of its walks, and its list of those walks, made
-/// from one list: each entry the test's name and the function that builds
-/// the walk it walks (`GateWalk::walked`). The list is `WALKS`, each walk
-/// by its function's name, from which `merging::every_gate_walk` builds
-/// what merging's soundness check and its policy test hold: so a walk a
+/// A gate file's list of its walks, `WALKS`, each walk by its function's
+/// name, made from the one list of that file's list macro (`gate::gate_walks`,
+/// `gate_runs::gate_runs_walks`): each entry a gate test's name and the
+/// function that builds the walk it walks. `merging::every_gate_walk` builds
+/// from `WALKS` what merging's soundness check and its policy test hold, and
+/// `gate_walk_tests` makes the gate tests from the same list: so a walk a
 /// gate test walks is one they hold.
-macro_rules! gate_tests {
+macro_rules! gate_walk_list {
     ($($test:ident => $walk:ident;)*) => {
         /// The walk of each of this file's gate tests, by the name of the
         /// function that builds it.
@@ -63,7 +66,15 @@ macro_rules! gate_tests {
             &str,
             fn() -> $crate::snapshot_function::gate_walk::GateWalk,
         )] = &[$((stringify!($walk), $walk)),*];
+    };
+}
+pub(crate) use gate_walk_list;
 
+/// The gate test of each entry of a gate file's list macro, made in that
+/// file's tests file (`gate_tests`, `gate_runs_tests`): each walks the walk
+/// its entry names (`GateWalk::walked`).
+macro_rules! gate_walk_tests {
+    ($($test:ident => $walk:ident;)*) => {
         $(
             #[test]
             fn $test() {
@@ -72,7 +83,7 @@ macro_rules! gate_tests {
         )*
     };
 }
-pub(crate) use gate_tests;
+pub(crate) use gate_walk_tests;
 
 impl GateWalk {
     /// `walk`, which must reach the counts every walk reaches and `required`.

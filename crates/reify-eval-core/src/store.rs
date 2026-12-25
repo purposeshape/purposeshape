@@ -50,7 +50,7 @@ impl StoredResult {
     /// Whether the result is claimed deterministic (contract 5.6): its
     /// body's claim, except that a view-opener whose trials took a result
     /// that is not deterministic, or one whose run asked for last time, is
-    /// not deterministic, whatever its body claims (as ruled, esc-10573-3).
+    /// not deterministic, whatever its body claims (contract 5.6).
     /// A run that asked for last time and was given nothing keeps its
     /// body's claim; the opener whose trials took its result does not. A
     /// result with no claim is not.
@@ -112,7 +112,7 @@ struct Marks {
 /// store: the result the store keeps at a key, with that key; or the
 /// run's own result, which the store did not file. An index entry that
 /// answers with a stored result remembers its key
-/// (`index::Entry::stored_at`), which is what keeps a failure or an absent
+/// (`entry::Entry::stored_at`), which is what keeps a failure or an absent
 /// result from a trim (contract 5.5).
 pub(crate) enum Answering {
     /// The result the store keeps at the key: the first filed there.

@@ -1845,8 +1845,9 @@ fn for_each_template_root_expr(
         }
     }
 
-    // Realizations: geometry-op argument expressions. The Boolean arm has no
-    // inline `CompiledExpr` args (its operands are `GeomRef`s).
+    // Realizations: geometry-op argument expressions. The Boolean and
+    // BatchDifference arms have no inline `CompiledExpr` args (their operands
+    // are `GeomRef`s).
     for realization in &template.realizations {
         for op in &realization.operations {
             match op {
@@ -1863,7 +1864,8 @@ fn for_each_template_root_expr(
                         f(arg, realization.span);
                     }
                 }
-                CompiledGeometryOp::Boolean { .. } => {}
+                CompiledGeometryOp::Boolean { .. }
+                | CompiledGeometryOp::BatchDifference { .. } => {}
             }
         }
     }

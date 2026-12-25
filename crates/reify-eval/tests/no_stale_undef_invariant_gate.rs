@@ -1021,7 +1021,7 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
     },
     BuildSurfaceCase {
         name: "fdm_bracket",
-        targets: &["fdm::as_printed_material_r_fast"],
+        targets: &["fdm::as_printed_material"],
         why: "204ms — the only caller of as_printed_material",
         probe: None,
     },
@@ -1049,6 +1049,14 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
         targets: &["solver::form_find_free", "solver::membrane_load"],
         why: "48.5ms — the only membrane_load caller, and a form_find_free \
               caller in the same file",
+        probe: None,
+    },
+    BuildSurfaceCase {
+        name: "tensegrity_t_prism",
+        targets: &["solver::prestress_stability"],
+        why: "114.79ms on a loaded host (tensegrity_pavilion read 166.91ms in the same \
+              sweep) — the only prestress_stability caller (its form_find_free call \
+              stays credited to tensegrity_pavilion)",
         probe: None,
     },
     BuildSurfaceCase {
@@ -1312,15 +1320,6 @@ const BUILD_SURFACE_DROPPED_DUPLICATES: &[(&str, &str)] = &[
          started walking examples/ recursively.",
     ),
     ("tensegrity_membrane_formfind", "13ms — solver::form_find, covered by tensegrity_cable_net (9.8ms)"),
-    (
-        "tensegrity_t_prism",
-        "45ms — solver::form_find_free, covered by tensegrity_pavilion (48.5ms). \
-         This is task 5578's own reproducer, and it is pinned STRICTLY harder \
-         elsewhere: harness_engine's \
-         `optimized_compute_outputs_are_definite_on_build_surface` builds it under \
-         BOTH schedulers and asserts TPrism.{solved,forces} are DEFINITE, which a \
-         zero-violations sweep cannot.",
-    ),
     (
         "trajectory/ei_robustness",
         "70.4ms — trajectory::input_shape, covered by trajectory/zvd_robustness \

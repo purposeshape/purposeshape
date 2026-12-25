@@ -206,15 +206,20 @@ fn is_limit_failure(read: &Expect) -> bool {
 
 /// A core with every honest toy kind, the warm kinds and a toy kernel in
 /// `world`, built on `store`, in the debug mode: every final answer it
-/// tells is re-derived from its snapshot's index (check 3), and every body
-/// that claims its result deterministic is run again to check the claim.
-/// Its kernel's switch of transient faults is `faults`.
+/// tells is re-derived from its snapshot's index (check 3), every body
+/// that claims its result deterministic is run again to check the claim,
+/// and every run that returns last time's result again is run again cold,
+/// its kind asked whether that result is within its tolerance of the cold
+/// one (contract 5.6). Its kernel's switch of transient faults is
+/// `faults`.
 pub fn toy_core(store: Store, world: &toy::World, faults: &toy::Faults) -> Core {
     core_with_probe::<Probe>(store, world, faults)
 }
 
 /// `toy_core` with `P` registered in the probe's place, so that a core
-/// built with another probe differs from it in that one kind.
+/// built with another probe differs from it in that one kind. Like
+/// `toy_core`, it re-runs every claim of determinism and every result
+/// returned again.
 pub fn core_with_probe<P: Kind<Out = Log>>(
     store: Store,
     world: &toy::World,
@@ -228,6 +233,7 @@ pub fn core_with_probe<P: Kind<Out = Log>>(
             .and_then(|builder| builder.kind::<slow::Slow>())
             .expect("the probe's, the warm kinds' and slow's ids are not a toy kind's")
             .rerun_claims(NonZeroU64::MIN)
+            .rerun_returned_again(NonZeroU64::MIN)
             .on_store(store),
         &toy::Watch::default(),
         world,
@@ -708,8 +714,10 @@ impl<'m> Session<'m> {
         self.take_events(at)?;
         let counters = self.core.counters();
         let (rederived, reruns) = (counters.answers_rederived(), counters.determinism_reruns());
+        let judged = counters.tolerance_reruns() - counters.tolerance_reruns_not_judged();
         self.reach.reached_times(Shape::AnswerRederived, rederived);
         self.reach.reached_times(Shape::DeterminismRerun, reruns);
+        self.reach.reached_times(Shape::ToleranceJudged, judged);
         Ok(())
     }
 

@@ -188,7 +188,7 @@ fn with_box_on_both_kernels(check: impl FnOnce(&BoxView, &BoxView)) {
 
     let mut manifold = ManifoldKernel::new();
     let manifold_body = manifold
-        .ingest_mesh(&common::occt_box())
+        .ingest_mesh(&reify_test_support::validated(common::occt_box()))
         .expect("Manifold must ingest the OCCT box tessellation")
         .id;
     let manifold_faces = reify_ir::kernel_calls::extract_faces(&mut manifold, manifold_body)

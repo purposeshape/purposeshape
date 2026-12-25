@@ -1,0 +1,26 @@
+// PRD evidence (docs/prds/v0_6/tensegrity-structures.md §5 / leaf T2, the
+// "floppy topology" signal): four coplanar nodes joined by four edge cables
+// and no strut carry no self-stress, so `prestress_stability` reports at
+// least one internal mechanism and stable == false. Mirrors the kernel golden
+// floppy_planar_square_is_not_stable in
+// crates/reify-solver-elastic/tests/tensegrity_t2_stability.rs.
+
+import std.tensegrity
+
+structure def FloppySquare {
+    let square = Tensegrity(
+        nodes: [
+            point3(0m, 0m, 0m),
+            point3(1m, 0m, 0m),
+            point3(1m, 1m, 0m),
+            point3(0m, 1m, 0m)
+        ],
+        struts: [],
+        cables: [[0, 1], [1, 2], [2, 3], [3, 0]]
+    )
+    let q = [1.0, 1.0, 1.0, 1.0]
+    let stability = prestress_stability(square, q)
+
+    constraint stability.self_stress_states == 0
+    constraint stability.mechanisms >= 1
+}

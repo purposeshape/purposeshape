@@ -43,7 +43,7 @@ use crate::acceptance::{self, Judgement, Terms};
 use crate::answers::{self, Answered, Compared, DefaultAsk, Fitting, PartAnswer, PartOutcome};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
-use crate::search::Search;
+use crate::search::{Proposals, Search};
 use crate::setting_inputs::{self, ReadSettings};
 use crate::stretch::{Next, StretchFinder};
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
@@ -251,41 +251,25 @@ async fn tried<S: Search>(
         .iter()
         .map(|name| before_first_trial::own_unknown(problem, name))
         .collect();
-    let mut outcome = PartOutcome {
-        unknowns: own
-            .iter()
-            .map(|unknown| (unknown.name(), unknown.sort()))
-            .collect(),
-        listed: lists.clone(),
-        fitting: Vec::new(),
-        turned_down: Vec::new(),
-        inner: None,
-        shows_nothing: None,
-        stopped: None,
-    };
-    let proposals = S::proposals(&lists, settings);
-    outcome.stopped = proposals.stopped;
-    for candidate in proposals.candidates {
+    let Proposals {
+        candidates,
+        stopped,
+    } = S::proposals(&lists, settings);
+    let unknowns = own
+        .iter()
+        .map(|unknown| (unknown.name(), unknown.sort()))
+        .collect();
+    let mut outcome = PartOutcome::new(unknowns, lists, stopped);
+    for candidate in candidates {
         let trial = trials::trial(cx, problem, present, part, &candidate);
         match acceptance::judge(&trial, problem, &own, Terms::Read).await {
-            Judgement::Fits { closeness, terms } => outcome.fitting.push(Fitting {
+            Judgement::Fits { closeness, terms } => outcome.fits(Fitting {
                 values: candidate,
                 closeness,
                 terms,
             }),
-            Judgement::TurnedDown { by, inner } => {
-                for constraint in by {
-                    if !outcome.turned_down.contains(&constraint) {
-                        outcome.turned_down.push(constraint);
-                    }
-                }
-                if outcome.inner.is_none() {
-                    outcome.inner = inner;
-                }
-            }
-            Judgement::ShowsNothing(nothing) => {
-                outcome.shows_nothing.get_or_insert(nothing);
-            }
+            Judgement::TurnedDown { by, inner } => outcome.turned_down(by, inner),
+            Judgement::ShowsNothing(nothing) => outcome.showed_nothing(nothing),
             Judgement::Blocked(by) => return Err(blocked(by)),
             Judgement::Cycle => return Err(core_seam::cycle()),
         }

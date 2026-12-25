@@ -54,7 +54,7 @@ fdr = _load_tool()
 def _row(test, ts="2026-07-19T22:22:50Z", role="merge", task="unknown",
          branch="HEAD", run_id="r1"):
     """One ledger record in the producer's schema
-    (run_all.sh `_ra_flaky_ledger_append`)."""
+    (run_all_flaky_ledger_lib.sh `_ra_flaky_ledger_append`)."""
     return {"ts": ts, "test": test, "role": role, "task": task,
             "branch": branch, "run_id": run_id}
 

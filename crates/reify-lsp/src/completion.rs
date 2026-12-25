@@ -210,10 +210,11 @@ fn push_builtins(items: &mut Vec<CompletionItem>) {
 /// arguments Contract C gates (task 6450).
 /// Keyed by name rather than new `BuiltinFunctionInfo` fields so the other
 /// ~80 non-geometry entries need no touch. This is NOT a restatement of the
-/// authoritative position table — that table is `pub(crate)` to
-/// reify-compiler/reify-eval and unreachable from here (see `arg_acceptance`'s
-/// module doc, crates/reify-eval/src/arg_acceptance.rs) — it is pinned
-/// BEHAVIOURALLY by
+/// per-position record of what Contract C gates — that record is
+/// reify-compiler's `builtin_signatures`, private to reify-compiler and
+/// unreachable from here, together with reify-eval's units-length closure
+/// guard cited below (`reify_ir::arg_acceptance` holds the shared acceptance
+/// predicate, not a position table) — it is pinned BEHAVIOURALLY by
 /// `completion::tests::gated_length_builtins_advertise_their_dimension_requirement`,
 /// which asserts the bare form of every compile-checked row here is actually
 /// rejected and the dimensioned form actually evaluates clean.
@@ -1270,11 +1271,11 @@ mod tests {
 
     // --- task 6450: gated-length builtins advertise their dimension requirement ---
     //
-    // The authoritative per-builtin position table lives outside this crate's
-    // reach — reify-compiler::builtin_signatures and reify-eval::arg_acceptance
-    // are both `pub(crate)` to their own crate (see the module doc of the
-    // latter, crates/reify-eval/src/arg_acceptance.rs, for the full table) —
-    // so instead of hand-copying it, each row below is pinned BEHAVIOURALLY
+    // The per-position record of what Contract C gates lives outside this
+    // crate's reach — reify-compiler::builtin_signatures is private to
+    // reify-compiler, and the rest is reify-eval's units-length closure guard
+    // (crates/reify-eval/tests/harness_geometry/units_length_closure_guard.rs)
+    // — so instead of hand-copying it, each row below is pinned BEHAVIOURALLY
     // against the real gate: the compiler is the oracle, not a restatement of
     // it (G7).
 

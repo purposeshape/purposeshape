@@ -49,13 +49,14 @@
 //!
 //! # Suite census (the locked oracle L5 must preserve)
 //!
-//! 10 `CompiledGeometryOp` variant families × 54 nested kinds, across 11 tests:
-//! Primitive 8, Boolean 3, Modify 10 (+3 edges-selector branch cases), Transform
+//! 11 `CompiledGeometryOp` variant families × 56 nested kinds, across 12 tests:
+//! Primitive 8, Boolean 3, Modify 11 (+3 edges-selector branch cases), Transform
 //! 7, Pattern 5 (+2 value-form branch cases), Sweep 9, Curve 6, Profile 4,
-//! Surface 1, Isosurface 1 (8+3+10+7+5+9+6+4+1+1 = 54). The `coverage_*` test pins
-//! the 10-family / 54-kind census; the per-family `characterize_*` tests plus
+//! Surface 1, Isosurface 1, BatchDifference 1 (+1 unresolvable-tool case)
+//! (8+3+11+7+5+9+6+4+1+1+1 = 56). The `coverage_*` test pins the 11-family /
+//! 56-kind census; the per-family `characterize_*` tests plus
 //! `_assert_variant_families_exhaustive` are the compile-time tripwires for a
-//! newly-added variant or nested kind. L5 MUST keep all 11 tests byte-identical
+//! newly-added variant or nested kind. L5 MUST keep all 12 tests byte-identical
 //! green.
 
 use std::collections::HashMap;
@@ -3885,11 +3886,90 @@ fn characterize_isosurface_family() {
 }
 
 // ---------------------------------------------------------------------------
+// BatchDifference family (1 kind): the `difference` peephole product
+// ---------------------------------------------------------------------------
+
+/// `BatchDifference` (task 5317) has no nested "kind" enum, so — like
+/// `Isosurface` — the variant is one marker family. Its two cases are the
+/// lowering itself and the fail-fast unresolvable-tool path.
+#[derive(Debug, Clone, Copy)]
+enum BatchDifferenceCase {
+    /// `base = Step(0)`, `tools = [Step(1), Step(2)]`, all resolvable.
+    Resolvable,
+    /// The second tool names `Step(9)`, past the three step handles.
+    UnresolvableTool,
+}
+
+/// Every `BatchDifferenceCase`, iterated by `characterize_batch_difference_family`.
+const ALL_BATCH_DIFFERENCE: [BatchDifferenceCase; 2] =
+    [BatchDifferenceCase::Resolvable, BatchDifferenceCase::UnresolvableTool];
+
+/// Step handles backing the base and tool `GeomRef::Step` operands.
+fn batch_difference_step_handles() -> Vec<GeometryHandleId> {
+    vec![GeometryHandleId(20), GeometryHandleId(21), GeometryHandleId(22)]
+}
+
+/// Build the `BatchDifference` op for `k`. EXHAUSTIVE match (no `_`).
+fn batch_difference_case(k: BatchDifferenceCase) -> CompiledGeometryOp {
+    let last_tool = match k {
+        BatchDifferenceCase::Resolvable => GeomRef::Step(2),
+        BatchDifferenceCase::UnresolvableTool => GeomRef::Step(9),
+    };
+    CompiledGeometryOp::BatchDifference {
+        base: GeomRef::Step(0),
+        tools: vec![GeomRef::Step(1), last_tool],
+    }
+}
+
+/// Golden snapshot per case. The probe lowers the compiled `{ base, tools }`
+/// to the runtime `GeometryOp::BatchDifference { operands }`, base first; an
+/// unresolvable tool fails fast with the same Err text as a Boolean operand.
+fn batch_difference_golden(k: BatchDifferenceCase) -> &'static str {
+    match k {
+        BatchDifferenceCase::Resolvable => r#"Ok(
+    BatchDifference {
+        operands: [
+            GeometryHandleId(
+                20,
+            ),
+            GeometryHandleId(
+                21,
+            ),
+            GeometryHandleId(
+                22,
+            ),
+        ],
+    },
+)"#,
+        BatchDifferenceCase::UnresolvableTool => r#"Err(
+    "unresolvable GeomRef::Step(9) — index out of bounds or INVALID handle",
+)"#,
+    }
+}
+
+#[test]
+fn characterize_batch_difference_family() {
+    let handles = batch_difference_step_handles();
+    let drift: Vec<String> = ALL_BATCH_DIFFERENCE
+        .iter()
+        .filter_map(|&k| {
+            characterize(
+                &format!("batch_difference:{k:?}"),
+                &batch_difference_case(k),
+                &handles,
+                batch_difference_golden(k),
+            )
+        })
+        .collect();
+    assert!(drift.is_empty(), "{}", drift_report(&drift));
+}
+
+// ---------------------------------------------------------------------------
 // Coverage (the G2 user-observable signal)
 // ---------------------------------------------------------------------------
 
-/// Compile-time exhaustiveness guard over the 10 `CompiledGeometryOp` VARIANT
-/// FAMILIES. This `match` has **no `_` arm**, so adding an 11th variant to
+/// Compile-time exhaustiveness guard over the 11 `CompiledGeometryOp` VARIANT
+/// FAMILIES. This `match` has **no `_` arm**, so adding a 12th variant to
 /// `reify_compiler::CompiledGeometryOp` is a COMPILE error (E0004) here until a
 /// characterization family is wired up for it. This is the variant-level half of
 /// the G2 coverage signal; the per-kind half is each family's `*_case`/`*_golden`
@@ -3908,6 +3988,7 @@ fn _assert_variant_families_exhaustive(op: &CompiledGeometryOp) {
         CompiledGeometryOp::Profile { .. } => {}
         CompiledGeometryOp::Surface { .. } => {}
         CompiledGeometryOp::Isosurface { .. } => {}
+        CompiledGeometryOp::BatchDifference { .. } => {}
     }
 }
 
@@ -3919,8 +4000,9 @@ fn _assert_variant_families_exhaustive(op: &CompiledGeometryOp) {
 /// `VARIANT_COUNT`s, so if the doc arithmetic is wrong the test fails.
 const DOCUMENTED_KIND_FAMILY_CENSUS: usize = 54;
 
-/// Runtime census cross-check for the 10-family / 55-nested-kind oracle
-/// (nine kind families totalling 54, plus the Isosurface marker family).
+/// Runtime census cross-check for the 11-family / 56-nested-kind oracle
+/// (nine kind families totalling 54, plus the Isosurface and BatchDifference
+/// marker families).
 ///
 /// # Coverage protection model (be precise — this matters for L5)
 ///
@@ -3961,7 +4043,7 @@ const DOCUMENTED_KIND_FAMILY_CENSUS: usize = 54;
 /// catches the unregistered registry row.
 ///
 /// Census: 8 + 3 + 11 + 7 + 5 + 9 + 6 + 4 + 1 = 54 across the nine kind families
-/// (55 including the `ALL_ISOSURFACE` marker family).
+/// (56 including the `ALL_ISOSURFACE` and BatchDifference marker families).
 #[test]
 fn coverage_all_variant_families_and_nested_kinds() {
     // Per-family array widths, each cross-checked against the compiler's
@@ -3983,6 +4065,9 @@ fn coverage_all_variant_families_and_nested_kinds() {
     // Isosurface is a marker family with no nested kind enum, so it has no
     // VARIANT_COUNT to cross-check against; this one stays tautological.
     assert_eq!(ALL_ISOSURFACE.len(), 1, "ALL_ISOSURFACE census (tautological — real tripwire is exhaustive match)");
+    // BatchDifference is likewise a marker family (no nested kind enum); its
+    // two cases exercise one variant, which counts once in the census.
+    assert_eq!(ALL_BATCH_DIFFERENCE.len(), 2, "ALL_BATCH_DIFFERENCE cases (tautological — real tripwire is exhaustive match)");
 
     // Modify: real runtime cross-check against the compiler's source-of-truth.
     assert_eq!(
@@ -3991,9 +4076,9 @@ fn coverage_all_variant_families_and_nested_kinds() {
         "ALL_MODIFY is out of sync with ModifyKind::VARIANT_COUNT — update both together"
     );
 
-    // Exactly 10 CompiledGeometryOp variant families are represented (matches the
+    // Exactly 11 CompiledGeometryOp variant families are represented (matches the
     // no-`_` guard in `_assert_variant_families_exhaustive`). This array's own
-    // .len() == 10 is also tautological (hardcoded 10 entries), but the
+    // .len() == 11 is also tautological (hardcoded 11 entries), but the
     // _assert_variant_families_exhaustive match is the real compile-time guard.
     // Widths taken from the compiler's VARIANT_COUNTs, NOT from the local arrays
     // (task #5754) — so this roll-up is anchored to reify-compiler's source of
@@ -4021,8 +4106,9 @@ fn coverage_all_variant_families_and_nested_kinds() {
         kind_family_counts[7],
         kind_family_counts[8],
         ALL_ISOSURFACE.len(),
+        1, // BatchDifference marker family: one variant, no nested kind
     ];
-    assert_eq!(family_widths.len(), 10, "CompiledGeometryOp variant family count");
+    assert_eq!(family_widths.len(), 11, "CompiledGeometryOp variant family count");
 
     // The nine kind families' census, derived from VARIANT_COUNT, must match the
     // figure documented in this test's doc block above. A doc/data mismatch here
@@ -4034,8 +4120,8 @@ fn coverage_all_variant_families_and_nested_kinds() {
          coverage_all_variant_families_and_nested_kinds — fix the doc block, not this assert"
     );
 
-    // Total nested-kind census across all ten families (the nine kind families
-    // plus the Isosurface marker).
+    // Total nested-kind census across all eleven families (the nine kind
+    // families plus the Isosurface and BatchDifference markers).
     let total: usize = family_widths.iter().sum();
-    assert_eq!(total, 55, "total nested-kind census; update if any ALL_* array is resized");
+    assert_eq!(total, 56, "total nested-kind census; update if any ALL_* array is resized");
 }

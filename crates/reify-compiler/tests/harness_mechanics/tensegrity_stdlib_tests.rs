@@ -105,11 +105,11 @@ fn std_tensegrity_module_loads_with_no_errors() {
     );
 }
 
-/// The std/tensegrity module must declare exactly nine top-level structures:
+/// The std/tensegrity module must declare exactly ten top-level structures:
 /// Strut, Cable, Membrane, Tensegrity, TensegrityWire, TensegritySurface,
-/// FormFindResult, MembraneLoadResult, TensegrityLoadResult.
+/// FormFindResult, MembraneLoadResult, TensegrityLoadResult, StabilityResult.
 #[test]
-fn std_tensegrity_module_has_nine_structures() {
+fn std_tensegrity_module_has_ten_structures() {
     let module = load_stdlib_module();
 
     let structures: Vec<&str> = module
@@ -129,6 +129,7 @@ fn std_tensegrity_module_has_nine_structures() {
         "FormFindResult",
         "MembraneLoadResult",
         "TensegrityLoadResult",
+        "StabilityResult",
     ];
     assert_eq!(
         structures.len(),
@@ -1079,5 +1080,67 @@ fn tensegrity_load_declares_the_trampoline_contract() {
         f.return_type,
         Type::StructureRef("TensegrityLoadResult".to_string()),
         "fn tensegrity_load must return TensegrityLoadResult"
+    );
+}
+
+// ─── prestress_stability stdlib declaration (Tensegrity T2 / #12740) ─────────
+
+/// `StabilityResult` declares exactly the five fields the
+/// `solver::prestress_stability` trampoline's builder writes, none defaulted.
+#[test]
+fn stability_result_declares_the_builder_fields() {
+    let template = find_structure("StabilityResult");
+    let params = param_cells(template);
+
+    let expected: &[(&str, Type)] = &[
+        ("self_stress_states", Type::Int),
+        ("mechanisms", Type::Int),
+        ("maxwell", Type::Int),
+        ("stable", Type::Bool),
+        ("super_stable", Type::Bool),
+    ];
+
+    let got: Vec<(&str, &Type)> = params
+        .iter()
+        .map(|vc| (vc.id.member.as_str(), &vc.cell_type))
+        .collect();
+    let want: Vec<(&str, &Type)> = expected.iter().map(|(n, t)| (*n, t)).collect();
+    assert_eq!(got, want, "StabilityResult fields");
+
+    for cell in &params {
+        assert!(
+            cell.default_expr.is_none(),
+            "StabilityResult.{} should have no default (trampoline-built only)",
+            cell.id.member
+        );
+    }
+}
+
+/// `fn prestress_stability` dispatches to `solver::prestress_stability` with
+/// the two inputs, in the order, the trampoline reads them, and returns
+/// `StabilityResult`.
+#[test]
+fn prestress_stability_declares_the_trampoline_contract() {
+    let f = find_function("prestress_stability");
+
+    assert_eq!(
+        f.optimized_target,
+        Some("solver::prestress_stability".to_string()),
+        "fn prestress_stability must be annotated @optimized(\"solver::prestress_stability\")"
+    );
+
+    let expected: Vec<(String, Type)> = [
+        ("structure", Type::StructureRef("Tensegrity".to_string())),
+        ("force_densities", list_of(Type::dimensionless_scalar())),
+    ]
+    .into_iter()
+    .map(|(name, ty)| (name.to_string(), ty))
+    .collect();
+    assert_eq!(f.params, expected, "prestress_stability params");
+
+    assert_eq!(
+        f.return_type,
+        Type::StructureRef("StabilityResult".to_string()),
+        "fn prestress_stability must return StabilityResult"
     );
 }

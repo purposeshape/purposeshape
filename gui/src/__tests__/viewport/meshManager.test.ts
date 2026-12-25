@@ -112,12 +112,45 @@ vi.mock('three', async () => {
   }
 
   class MockGroup {
-    add = mockGroupAdd;
-    remove = mockGroupRemove;
     name: string = '';
+    /** What the group still holds, so a test can read it after a teardown. */
+    children: any[] = [];
+    add = (obj: any) => {
+      this.children.push(obj);
+      return mockGroupAdd(obj);
+    };
+    remove = (obj: any) => {
+      this.children = this.children.filter((child) => child !== obj);
+      return mockGroupRemove(obj);
+    };
     constructor() {
       mockGroups.push(this);
     }
+  }
+
+  // The edges overlay's classes: just enough for setEdges(true) to build and
+  // dispose one LineSegments per shown mesh.
+  class MockEdgesGeometry {
+    source: any;
+    dispose = vi.fn();
+    constructor(source: any) {
+      this.source = source;
+    }
+  }
+
+  class MockLineSegments {
+    geometry: any;
+    material: any;
+    name: string = '';
+    renderOrder = 0;
+    constructor(geometry: any, material: any) {
+      this.geometry = geometry;
+      this.material = material;
+    }
+  }
+
+  class MockLineBasicMaterial {
+    dispose = vi.fn();
   }
 
   class MockScene {
@@ -153,6 +186,9 @@ vi.mock('three', async () => {
     MeshBasicMaterial: MockMeshBasicMaterial,
     Mesh: MockMesh,
     Group: MockGroup,
+    EdgesGeometry: MockEdgesGeometry,
+    LineSegments: MockLineSegments,
+    LineBasicMaterial: MockLineBasicMaterial,
     Scene: MockScene,
     Color: MockColor,
     DoubleSide: 2,
@@ -3334,6 +3370,93 @@ describe('meshManager', () => {
       // Dispose was NOT called again (still the same count as after first apply)
       expect((matAfterFirst.dispose as any).mock.calls.length).toBe(disposeCallCountAfterFirst);
     });
+  });
+});
+
+describe('removing an entity frees every facet, and a re-arrival inherits none', () => {
+  const BARY: [number, number, number] = [1 / 3, 1 / 3, 1 / 3];
+  const APPEARANCE: MeshAppearance = { color: [0.9, 0.1, 0.1, 1], metalness: 0.8, roughness: 0.3, finish: 1 };
+
+  /** One entity carrying every per-entity facet the manager keeps. */
+  function richMesh(entityPath: string): MeshData {
+    return {
+      ...makeMeshData(entityPath),
+      appearance: APPEARANCE,
+      scalar_channels: { vonMises: new Float32Array([10, 20, 30]) },
+      vector_channels: { displacement: new Float32Array([1, 0, 0, 1, 0, 0, 1, 0, 0]) },
+      displaced_positions: new Float32Array([1, 1, 2, 4, 4, 5, 7, 7, 8]),
+    };
+  }
+
+  const groupNamed = (name: string) => mockGroups.find((g) => g.name === name);
+
+  /** A manager holding 'A' with every facet live: colorized, edged, deformed, overlaid. */
+  function setupLoadedEntity() {
+    const manager = createMeshManager(new Scene());
+    manager.setColorize({ channel: 'vonMises', bake: rampBake });
+    manager.sync({ A: richMesh('A') });
+    manager.setEdges(true);
+    manager.setDeformation({ warpFactor: 2 });
+    manager.setVisibility('A', 'ghost');
+    manager.setVisibility('A', 'show');
+
+    // Every facet is really there before the removal.
+    expect(manager.getSceneMeshes().has('A')).toBe(true);
+    expect(manager.getDeformedOverlays().has('A')).toBe(true);
+    expect(manager.getEdgesOverlays().has('A')).toBe(true);
+    expect(manager.sampleProbe('A', 0, BARY)).not.toBeNull();
+    return manager;
+  }
+
+  it('sync({}) leaves no mesh, ghost, overlay, edges line or probe data behind', () => {
+    const manager = setupLoadedEntity();
+
+    manager.sync({});
+
+    expect(manager.getSceneMeshes().size).toBe(0);
+    expect(manager.getGhostMeshes().size).toBe(0);
+    expect(manager.getDeformedOverlays().size).toBe(0);
+    expect(manager.getEdgesOverlays().size).toBe(0);
+    expect(manager.sampleProbe('A', 0, BARY)).toBeNull();
+    expect(groupNamed('ghostGroup')!.children).toEqual([]);
+    expect(groupNamed('undeformedGroup')!.children).toEqual([]);
+  });
+
+  it('a plain re-arrival at the same path starts fresh', () => {
+    const manager = setupLoadedEntity();
+    manager.sync({});
+
+    // Deformation and colorize are still on; the new data carries neither
+    // appearance, channels nor displaced positions.
+    const plain = makeMeshData('A');
+    manager.sync({ A: plain });
+
+    expect(manager.getDeformedOverlays().has('A')).toBe(false);
+    const mesh = manager.getSceneMeshes().get('A') as any;
+    expect(mesh).toBeDefined();
+    expect(manager.getGhostMeshes().has('A')).toBe(false);
+    expect(Array.from(mesh.geometry.getAttribute('position').array)).toEqual(Array.from(plain.vertices));
+    // The layer-1 hash colour, not the removed entity's appearance colour.
+    expect(mockMaterials).toContain(mesh.material);
+    expect(mesh.material.color.value).toEqual(expect.any(String));
+    expect(mesh.material.color.r).toBeUndefined();
+    expect(manager.sampleProbe('A', 0, BARY)).toEqual({
+      displacement: null,
+      vonMises: null,
+      scalars: {},
+      vectors: {},
+    });
+  });
+
+  it('a visibility pre-set for an entity that never arrived is dropped by the next sync', () => {
+    const manager = createMeshManager(new Scene());
+    manager.setVisibility('late', 'hidden');
+
+    manager.sync({ other: makeMeshData('other') });
+    manager.sync({ late: makeMeshData('late') });
+
+    expect(manager.getSceneMeshes().has('late')).toBe(true);
+    expect(manager.getGhostMeshes().has('late')).toBe(false);
   });
 });
 

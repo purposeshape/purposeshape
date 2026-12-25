@@ -18,9 +18,9 @@
 //! parameter change and the laplacian-quickpass-threshold.
 
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, CgSolverOptions, DirichletBc, ElementOrder, ElementStiffness,
-    IsotropicElastic, SolverMode, apply_dirichlet_row_elimination, assemble_global_stiffness,
-    element_stiffness, solve_cg, tet_volume_p1,
+    AssemblyElement, AssemblyMode, CgCapExhausted, CgSolverOptions, DirichletBc, ElementOrder,
+    ElementStiffness, IsotropicElastic, SolverMode, apply_dirichlet_row_elimination,
+    assemble_global_stiffness, cg_cap_failure, element_stiffness, solve_cg, tet_volume_p1,
 };
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 
@@ -123,16 +123,14 @@ pub enum ElasticityFailure {
     UnsupportedElementOrder(ElementOrderTag),
 
     /// The CG solver hit `max_iter` without meeting the relative-residual
-    /// tolerance. Defensive: for the in-prod case where every surface node is
+    /// tolerance. Carries the shared cap verdict ([`cg_cap_failure`]'s): the
+    /// iterations run, the cap, the final relative residual and the tolerance.
+    /// Defensive: for the in-prod case where every surface node is
     /// pinned by [`crate::compute_dirichlet_bcs`], the post-Dirichlet K is SPD
     /// on the unconstrained block and CG converges in ≤ k iterations
     /// (Cauchy-interlacing argument). Cap-out only occurs for genuinely
     /// under-constrained systems where rigid-body modes survive Dirichlet.
-    SolverNotConverged {
-        /// Number of CG iterations executed before giving up
-        /// (`== CgSolverOptions::max_iter`).
-        iterations: usize,
-    },
+    SolverNotConverged(CgCapExhausted),
 
     /// An entry in `old_mesh.tet_indices` references a node index ≥ `n_nodes`
     /// (overflow-safe check via `(*idx as usize) >= n_nodes`). Validated
@@ -169,6 +167,40 @@ pub enum ElasticityFailure {
         /// The offending `tet_indices.len()` (not a multiple of 4).
         len: usize,
     },
+}
+
+/// The one rendering of a morph failure, so a consumer formats `{failure}`
+/// rather than choosing per variant. `SolverNotConverged` delegates to
+/// [`CgCapExhausted`]'s `Display`, which states the counts and the residual.
+impl std::fmt::Display for ElasticityFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ElasticityFailure::InvalidNodeIndex(idx) => write!(
+                f,
+                "prescribed displacement names node {idx}, which is out of range for the \
+                 source mesh's vertices"
+            ),
+            ElasticityFailure::UnsupportedElementOrder(order) => write!(
+                f,
+                "the elasticity morph supports only P1 meshes; the source mesh is {order:?}"
+            ),
+            ElasticityFailure::SolverNotConverged(cap) => write!(f, "{cap}"),
+            ElasticityFailure::InvalidTetIndex(idx) => write!(
+                f,
+                "a tet of the source mesh names node {idx}, which is out of range for the \
+                 source mesh's vertices"
+            ),
+            ElasticityFailure::NoElementsForPrescribedDisplacements => write!(
+                f,
+                "the source mesh has no tets, so its prescribed displacements have nowhere \
+                 to apply"
+            ),
+            ElasticityFailure::MalformedTetIndices { len } => write!(
+                f,
+                "the source mesh's tet index list has length {len}, which is not a multiple of 4"
+            ),
+        }
+    }
 }
 
 // ── elasticity_morph / elasticity_morph_with_cg_opts ─────────────────────────
@@ -418,11 +450,11 @@ pub fn elasticity_morph_with_cg_opts(
     // opts (tolerance 1e-8, max_iter 1000) are calibrated for general FEA
     // workloads. Custom opts (e.g. tight tolerance + max_iter=1) let tests
     // exercise the SolverNotConverged path without a pathological mesh.
+    // solve_cg without a progress callback ends only converged or at its cap, so
+    // the shared verdict covers every unconverged run.
     let cg_result = solve_cg(&k_global, &f, cg_opts, SolverMode::Deterministic);
-    if !cg_result.converged {
-        return Err(ElasticityFailure::SolverNotConverged {
-            iterations: cg_result.iterations,
-        });
+    if let Some(cap) = cg_cap_failure(&cg_result, &cg_opts) {
+        return Err(ElasticityFailure::SolverNotConverged(cap));
     }
 
     // Apply displacement: new_vertex = old_vertex + u (f64 arithmetic at the
@@ -992,7 +1024,12 @@ mod tests {
     fn elasticity_failure_variants_construct_and_pattern_match_exhaustively() {
         let invalid = ElasticityFailure::InvalidNodeIndex(5);
         let unsupported = ElasticityFailure::UnsupportedElementOrder(ElementOrderTag::P2);
-        let not_converged = ElasticityFailure::SolverNotConverged { iterations: 1000 };
+        let not_converged = ElasticityFailure::SolverNotConverged(CgCapExhausted {
+            iterations: 1000,
+            max_iter: 1000,
+            relative_residual: 2.5e-4,
+            tolerance: 1e-8,
+        });
         let invalid_tet = ElasticityFailure::InvalidTetIndex(7);
         let no_elements = ElasticityFailure::NoElementsForPrescribedDisplacements;
         let malformed = ElasticityFailure::MalformedTetIndices { len: 12 };
@@ -1012,8 +1049,11 @@ mod tests {
                 ElasticityFailure::UnsupportedElementOrder(order) => {
                     assert_eq!(*order, ElementOrderTag::P2);
                 }
-                ElasticityFailure::SolverNotConverged { iterations } => {
-                    assert_eq!(*iterations, 1000);
+                ElasticityFailure::SolverNotConverged(cap) => {
+                    assert_eq!(cap.iterations, 1000);
+                    assert_eq!(cap.max_iter, 1000);
+                    assert_eq!(cap.relative_residual, 2.5e-4);
+                    assert_eq!(cap.tolerance, 1e-8);
                 }
                 ElasticityFailure::InvalidTetIndex(idx) => {
                     assert_eq!(*idx, 7);
@@ -1026,6 +1066,57 @@ mod tests {
                     assert_eq!(*len, 12);
                 }
             }
+        }
+    }
+
+    /// `SolverNotConverged`'s `Display` is exactly the cap verdict's, so the
+    /// counts and residual reach every consumer that formats `{failure}`.
+    #[test]
+    fn solver_not_converged_displays_as_the_cap_verdict() {
+        let cap = CgCapExhausted {
+            iterations: 1000,
+            max_iter: 1000,
+            relative_residual: 2.5e-4,
+            tolerance: 1e-8,
+        };
+        let rendered = ElasticityFailure::SolverNotConverged(cap).to_string();
+        assert_eq!(rendered, cap.to_string());
+        assert!(
+            rendered.contains("1000/1000") && rendered.contains("2.500e-4"),
+            "the cap's counts and residual must survive the rendering: {rendered}"
+        );
+    }
+
+    /// Every other variant renders its payload in prose, not as `Debug`.
+    #[test]
+    fn non_cap_failures_display_their_payload() {
+        let cases = [
+            (ElasticityFailure::InvalidNodeIndex(5), "node 5"),
+            (
+                ElasticityFailure::UnsupportedElementOrder(ElementOrderTag::P2),
+                "P2",
+            ),
+            (ElasticityFailure::InvalidTetIndex(7), "node 7"),
+            (
+                ElasticityFailure::NoElementsForPrescribedDisplacements,
+                "no tets",
+            ),
+            (
+                ElasticityFailure::MalformedTetIndices { len: 13 },
+                "length 13",
+            ),
+        ];
+        for (failure, needle) in cases {
+            let rendered = failure.to_string();
+            assert!(
+                rendered.contains(needle),
+                "{failure:?} must render {needle:?}, got {rendered:?}"
+            );
+            assert_ne!(
+                rendered,
+                format!("{failure:?}"),
+                "Display must not be Debug"
+            );
         }
     }
 
@@ -1118,9 +1209,9 @@ mod tests {
     /// single CG iteration cannot drive the relative residual below 1e-20 for
     /// this 3-DOF post-Dirichlet system — guaranteed cap-out.
     ///
-    /// Asserts `Err(ElasticityFailure::SolverNotConverged { iterations: 1 })`,
-    /// exercising the variant-construction path at elasticity.rs:221-223 with
-    /// a realistic (non-trivial) FEA system.
+    /// Asserts `Err(ElasticityFailure::SolverNotConverged(cap))` carrying the
+    /// full cap verdict (task 12420): the iterations, the cap, and a residual
+    /// above the tolerance, on a realistic (non-trivial) FEA system.
     #[test]
     fn elasticity_morph_with_cg_opts_drives_cg_to_capout_returns_solver_not_converged() {
         let mesh = VolumeMesh {
@@ -1161,13 +1252,22 @@ mod tests {
             },
         );
         match result {
-            Err(ElasticityFailure::SolverNotConverged { iterations }) => {
+            Err(ElasticityFailure::SolverNotConverged(cap)) => {
                 assert_eq!(
-                    iterations, 1,
-                    "expected iterations == 1 (max_iter), got {iterations}"
+                    cap.iterations, 1,
+                    "a capped run used the whole cap: {cap:?}"
+                );
+                assert_eq!(cap.max_iter, 1, "the cap is the caller's max_iter: {cap:?}");
+                assert_eq!(
+                    cap.tolerance, 1e-20,
+                    "the tolerance is the caller's: {cap:?}"
+                );
+                assert!(
+                    cap.relative_residual > cap.tolerance,
+                    "a capped run's residual is above its tolerance: {cap:?}",
                 );
             }
-            other => panic!("expected Err(SolverNotConverged {{ iterations: 1 }}), got: {other:?}"),
+            other => panic!("expected Err(SolverNotConverged(cap)) at a cap of 1, got: {other:?}"),
         }
     }
 

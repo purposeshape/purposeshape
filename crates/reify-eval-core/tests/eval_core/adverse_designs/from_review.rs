@@ -305,23 +305,28 @@ fn children_alike(n: u64) -> Design {
 /// declarer's earlier reads once per such child, about N squared over two
 /// steps that no counter saw. Leaf β (task #11524) counts bookkeeping
 /// steps and pins what main shows to the test of a declarer, task #11140,
-/// which owns that cost: 4N and one constant at every size measured, the
-/// constant being the core's own bookkeeping as it drops and prunes work,
-/// which leaf β itself changes. It is a measurement of main, not a bound.
+/// which owns that cost: a multiple of N and one constant at every size
+/// measured, the constant being the core's own bookkeeping as it drops and
+/// prunes work, which leaf β itself changes. It is a measurement of main,
+/// not a bound.
 ///
 /// That expectation is not what this design does. Traced once in a scratch
 /// build (task #11524's review), at N = 10, 100 and 1,000: the test of a
 /// declarer (`Walk::decide`) runs twice at every size and examines two
 /// recorded reads in all; the re-checks read again N + 7 recorded reads
 /// in all (`Confirmer::check`, which no counter counts), N + 4 re-checks.
-/// Nothing here is quadratic, counted or not: the figure is 4N + 9.
+/// Nothing here is quadratic, counted or not.
+///
+/// The figure also counts the comparison filing makes of what an answer
+/// filed again read with what the kept answer it replaces read: one step
+/// for each read of either (`Index::file`).
 #[test]
 fn n_children_of_one_declarer_changed_each_answering_alike() {
     let measured = bench::on_bench(&bench::SIZES, |at| children_alike(at.n));
     let touched = Meets(Grows(growth("2N", |at| 2 * at.n)));
     measured.expect("index entries touched", bench::touched, touched);
     let pinned = Pinned {
-        shown: Grows(growth("4N", |at| 4 * at.n)),
+        shown: Grows(growth("10N", |at| 10 * at.n)),
         owner: Owner::DeclarerTest,
         then: "Bookkeeping steps counted. Main's test of a declarer reads the declarer's \
                earlier reads once per such child, which is expected to cost about N squared \

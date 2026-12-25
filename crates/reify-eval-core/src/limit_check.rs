@@ -15,8 +15,9 @@
 use std::ops::ControlFlow;
 
 use crate::content::Content;
+use crate::entry::Entry;
 use crate::failure::{BesideBody, Failure, Panicked};
-use crate::index::{Entry, Index};
+use crate::index::Index;
 use crate::kinds::Kinds;
 use crate::limits::Limits;
 use crate::outcome::Outcome;
@@ -103,7 +104,7 @@ pub(crate) fn changed_by_settings(
 /// setting, as a limit failure is, so a node that answered it, or one
 /// passed down from a parent, is answered afresh; a count that meets the
 /// panic under the new setting may come out otherwise, and is answered
-/// afresh too (esc-12076-3).
+/// afresh too (contract 9).
 fn comes_out_otherwise(
     depth_of: usize,
     entry: &Entry,

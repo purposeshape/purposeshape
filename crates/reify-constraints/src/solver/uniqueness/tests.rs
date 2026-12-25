@@ -479,7 +479,7 @@ fn build_perturbation_anchors_upper_half_solution() {
     );
 }
 
-/// Task #5618 step-7: the reflection box is supplied BY THE CALLER, so the
+/// The reflection box is supplied BY THE CALLER, so the
 /// uniqueness re-solve anchors inside the constraint-derived box.
 ///
 /// `verify_uniqueness` reflects to `lo + 0.9·(hi − lo)` of the param's box.  On a
@@ -790,7 +790,7 @@ fn classify_uniqueness_params_agree_with_score_returns_unique() {
 
     // The objective_scores closure must not even be INVOKED once the
     // params already agree — there's nothing to suppress, and the
-    // laziness contract (classify_uniqueness's doc, review suggestion 7)
+    // laziness contract (classify_uniqueness's doc)
     // is structural, not just documented: panic if it's called.
     let verdict = classify_uniqueness(&params, &solved, &perturbed, || {
         panic!("objective_scores must not be consulted when params already agree")
@@ -885,8 +885,7 @@ fn classify_uniqueness_params_differ_perturbed_strictly_lower_returns_incumbent_
     // tolerance: the incumbent was not the argmin, so this is a
     // suboptimality finding, not a non-uniqueness one — suppress.
     let verdict = classify_uniqueness(&params, &solved, &perturbed, || Some((10.0, 5.0)));
-    // Asserts the carried evidence too (review suggestion 8), not just
-    // the variant discriminant.
+    // Asserts the carried evidence too, not just the variant discriminant.
     assert_eq!(
         verdict,
         UniquenessVerdict::IncumbentSuboptimal {
@@ -984,10 +983,11 @@ fn classify_uniqueness_params_missing_returns_non_unique() {
 /// with no special-casing of open intervals.
 ///
 /// MUST be a unit test, not an integration test: the distinction is
-/// invisible through the public `SolveResult` — this fixture already
-/// reports `Solved` (i.e. `verify_uniqueness` already returns `true`)
-/// BOTH before and after step-5, via two entirely different mechanisms.
-/// Precedent for reaching into the private fn directly:
+/// invisible through the public `SolveResult` — this fixture reports
+/// `Solved` (i.e. `verify_uniqueness` returns `Determined`) whichever branch
+/// produced the verdict: the suppression branch, or the non-convergence
+/// `_ =>` arm, which emits only a DEBUG event. Precedent for reaching into
+/// the private fn directly:
 /// `verify_uniqueness_skips_solve_core_when_param_missing`.
 ///
 /// Rebuilds the
@@ -1000,29 +1000,16 @@ fn classify_uniqueness_params_missing_returns_non_unique() {
 /// given incumbent here rather than re-derived, since the mechanism
 /// under test is `verify_uniqueness`'s re-solve, not the main solve.
 ///
-/// RED today (MEASURED, task #5711 pre-step-5 — not guessed): calling
-/// `super::verify_uniqueness` on this exact problem/incumbent under a
-/// WARN-capturing subscriber shows it reaches its `true` verdict via the
-/// inert `_ =>` arm — the anchor from the fixture's then-explicit
-/// `(0, 100mm)` box (`0.09`, i.e. 90mm)
-/// is so far outside the 1mm bracket that `solve_core`'s re-solve from
-/// there lands at `Infeasible` (measured max residual `5.00e-7` — just
-/// outside `FEASIBILITY_THRESHOLD`), so ZERO WARN events fire;
-/// `verify_uniqueness` only ever emits a DEBUG event on this path
-/// ("perturbed solve did not converge; assuming unique"). This is the
-/// part that makes the test RED: `capture.count()` is `0` today.
-///
-/// AFTER step-5 wires the derived box, the SAME incumbent instead
-/// re-solves via a FEASIBLE anchor (MEASURED: derived box `(0.005,
-/// 0.006)`, anchor `0.0051`, re-solve lands `Solved` at exactly `0.0051`
-/// — strictly below the incumbent's `0.0055` under `minimize(x)`),
-/// `classify_uniqueness` returns `IncumbentSuboptimal`, and step-5 wires
-/// `verify_uniqueness` to emit exactly one WARN naming the suppression —
-/// so `capture.count() == 1` afterward. The (b) block below independently
-/// re-derives that same anchor/re-solve/verdict chain from the raw
-/// building blocks (`build_perturbation_anchors`, `solve_core`,
-/// `classify_uniqueness`), pinning the MECHANISM itself, not just its
-/// observable side effect.
+/// What it pins:
+/// - (a) `verify_uniqueness` returns `Determined` for this incumbent;
+/// - (c) it emits exactly one WARN naming `IncumbentSuboptimal`, so the
+///   suppression branch, not the DEBUG-only `_ =>` arm, produced that
+///   verdict;
+/// - (b) the mechanism itself, re-derived from the raw building blocks
+///   (`build_perturbation_anchors`, `solve_core`, `classify_uniqueness`): the
+///   derived-box anchor lies inside the (5mm, 6mm) bracket and re-solves
+///   strictly better than the incumbent under `minimize(x)`, so the pair
+///   classifies `IncumbentSuboptimal`.
 #[test]
 fn incumbent_suboptimal_is_suppressed_not_reported_non_unique() {
     use reify_core::{DimensionVector, Type, ValueCellId};
@@ -1076,11 +1063,11 @@ fn incumbent_suboptimal_is_suppressed_not_reported_non_unique() {
     );
 
     // ---- (a)+(c): the REAL verify_uniqueness call, under a
-    // WARN-capturing subscriber. (a) the verdict is `true` both before
-    // and after step-5 — NOT what distinguishes this test (the public
-    // SolveResult reads Solved either way). (c) the WARN count IS what
-    // distinguishes it: 0 today (inert `_ =>` arm, DEBUG-only), 1 after
-    // step-5 (explicit IncumbentSuboptimal suppression warning).
+    // WARN-capturing subscriber. (a) the verdict is `Determined` — NOT
+    // what distinguishes this test (the public SolveResult reads Solved
+    // whichever branch produced it). (c) the WARN count IS what
+    // distinguishes it: the inert `_ =>` arm is DEBUG-only, so exactly one
+    // IncumbentSuboptimal suppression warning proves that branch fired.
     let (subscriber, capture) = warn_capturing_subscriber();
     let table = domain_table_of(&problem);
     let verdict = tracing::subscriber::with_default(subscriber, || {
@@ -1088,24 +1075,21 @@ fn incumbent_suboptimal_is_suppressed_not_reported_non_unique() {
     });
     assert!(
         matches!(verdict, Determinedness::Determined),
-        "verify_uniqueness must report Determined for this incumbent both before and \
-         after step-5 (the public verdict is unchanged — only the INTERNAL mechanism \
-         differs); got {verdict:?}"
+        "the public verdict for this incumbent is Determined; got {verdict:?}"
     );
     capture.assert_count_and_any_message_contains(1, "IncumbentSuboptimal");
 
     // ---- (b): pin the mechanism directly — recompute the #5618
     // constraint-derived box and this fixture's perturbation anchor, and
-    // confirm the ACTUAL re-solve from that anchor is what step-5's
-    // wired classifier will see as `IncumbentSuboptimal`.
+    // confirm the ACTUAL re-solve from that anchor is what
+    // `verify_uniqueness`'s classifier sees as `IncumbentSuboptimal`.
     let derived_box = table.seed_boxes();
     let (anchor, missing) =
         build_perturbation_anchors(&problem.auto_params, &solved, &derived_box);
     assert!(missing.is_empty(), "x must not be missing from `solved`");
     assert!(
         anchor[0] > 0.005 && anchor[0] < 0.006,
-        "the derived-box anchor must land INSIDE the (5mm, 6mm) bracket, proving the \
-         mechanism is available once step-5 wires it in; got {anchor:?}"
+        "the derived-box anchor must land INSIDE the (5mm, 6mm) bracket; got {anchor:?}"
     );
 
     let (perturbed_result, _meta) = solve_core(

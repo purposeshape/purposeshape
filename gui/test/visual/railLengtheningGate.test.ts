@@ -77,7 +77,6 @@ import {
   checkRejectionAtomicity,
   checkSourceCanonical,
   extractGateInputs,
-  findEditableParams,
   foldPinStatus,
   formatFailures,
   observeThenExtras,
@@ -916,129 +915,9 @@ describe("formatFailures — the single site where a record becomes English", ()
   });
 });
 
-// ─── findEditableParams ──────────────────────────────────────────────────────
-
-/**
- * The STATIC PRECONDITION the AI write path needs at runtime.
- *
- * `reify_set_parameter` rewrites a parameter's DEFAULT LITERAL through alpha's
- * `resolve_param_default_span`, which returns None — and the write is refused —
- * for a cell that is not a `param` carrying a default. So the whole live
- * scenario hinges on a fact about the SOURCE, not about the engine, and that
- * fact is checkable in CI where the live run is not.
- *
- * Both directions matter. `CoreXY.y_rail_len` and `AFrame.rail_span_m` must be
- * editable, or edits 1 and 2 are refused before anything is measured. And
- * `CoreXY.x_rail_len` must stay a derived `let` — it is `y_rail_offset * 2`, the
- * formula that keeps the gantry spanning between the Y rails, and it is the B7
- * rejection subject: a plausible-looking cell id with no default literal, which
- * must produce a structured error and mutate nothing.
- */
-describe("findEditableParams — (i) the write path's static precondition", () => {
-  const SYNTHETIC = [
-    "module demo",
-    "",
-    "pub structure Widget {",
-    "    /// A doc comment must not confuse the scan.",
-    "    param width : Length = 120mm",
-    "    param depth : Length",
-    "    let height = width * 2",
-    "    realize solid {",
-    "        let height = 9mm",
-    "    }",
-    "}",
-    "",
-    "pub structure Gadget {",
-    "    let width = 4mm",
-    "}",
-  ].join("\n");
-
-  it("reports a param carrying a default literal as editable", () => {
-    expect(findEditableParams(SYNTHETIC, ["Widget.width"])).toEqual([
-      { cell: "Widget.width", declared: "param", hasDefaultLiteral: true },
-    ]);
-  });
-
-  it("reports a param with NO default as a param that cannot be written", () => {
-    // `resolve_param_default_span` has no span to rewrite here, so the write is
-    // refused even though the cell really is a parameter.
-    expect(findEditableParams(SYNTHETIC, ["Widget.depth"])).toEqual([
-      { cell: "Widget.depth", declared: "param", hasDefaultLiteral: false },
-    ]);
-  });
-
-  it("reports a derived cell as a `let`", () => {
-    expect(findEditableParams(SYNTHETIC, ["Widget.height"])).toEqual([
-      { cell: "Widget.height", declared: "let", hasDefaultLiteral: true },
-    ]);
-  });
-
-  it("reports an unknown member, and an unknown entity, as absent", () => {
-    expect(findEditableParams(SYNTHETIC, ["Widget.nosuch", "Nosuch.width"])).toEqual([
-      { cell: "Widget.nosuch", declared: "absent", hasDefaultLiteral: false },
-      { cell: "Nosuch.width", declared: "absent", hasDefaultLiteral: false },
-    ]);
-  });
-
-  it("scopes a member to its own entity — a same-named cell next door is not it", () => {
-    expect(findEditableParams(SYNTHETIC, ["Gadget.width"])).toEqual([
-      { cell: "Gadget.width", declared: "let", hasDefaultLiteral: true },
-    ]);
-  });
-
-  it("ignores a declaration nested inside a block rather than reading it as a member", () => {
-    // `Widget.height` is the top-level `let`, not the one inside `realize`.
-    expect(findEditableParams(SYNTHETIC, ["Widget.height"])[0]!.hasDefaultLiteral).toBe(true);
-    expect(findEditableParams(SYNTHETIC, ["Widget.solid"])).toEqual([
-      { cell: "Widget.solid", declared: "absent", hasDefaultLiteral: false },
-    ]);
-  });
-
-  it("returns one record per request, in the order asked", () => {
-    expect(
-      findEditableParams(SYNTHETIC, ["Widget.height", "Widget.width", "Widget.height"]).map(
-        (r) => r.cell,
-      ),
-    ).toEqual(["Widget.height", "Widget.width", "Widget.height"]);
-  });
-
-  it.each([
-    ["a null source", null, ["Widget.width"]],
-    ["a non-string source", 7, ["Widget.width"]],
-    ["a null cell list", SYNTHETIC, null],
-    ["a non-string cell name", SYNTHETIC, [7]],
-    ["a name with no dot", SYNTHETIC, ["width"]],
-  ])("never throws for %s", (_name, source, cells) => {
-    expect(() => findEditableParams(source as never, cells as never)).not.toThrow();
-  });
-});
-
-describe("findEditableParams — (j) against the real prj/printer_v01/printer.ri", () => {
-  const PRINTER_RI = fs.readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", PRINTER_RELPATH),
-    "utf8",
-  );
-
-  it("both edited cells are params carrying a default literal", () => {
-    // Without this the live scenario never starts: `reify_set_parameter` refuses
-    // a cell whose default literal has no span to rewrite, and the run would
-    // report a write failure rather than the value-flow behaviour under test.
-    expect(findEditableParams(PRINTER_RI, [Y_RAIL_LEN_CELL, RAIL_SPAN_CELL])).toEqual([
-      { cell: Y_RAIL_LEN_CELL, declared: "param", hasDefaultLiteral: true },
-      { cell: RAIL_SPAN_CELL, declared: "param", hasDefaultLiteral: true },
-    ]);
-  });
-
-  it("the B7 rejection subject stays a derived `let`", () => {
-    // `x_rail_len = y_rail_offset * 2` keeps the gantry spanning between the Y
-    // rails. If a later refactor promoted it to a param, the B7 half of the gate
-    // would silently start testing a WRITEABLE cell and stop testing rejection
-    // at all — the disarmed-assertion failure mode, caught here instead.
-    expect(findEditableParams(PRINTER_RI, [X_RAIL_LEN_CELL])).toEqual([
-      { cell: X_RAIL_LEN_CELL, declared: "let", hasDefaultLiteral: true },
-    ]);
-  });
-});
+// That CoreXY.y_rail_len and AFrame.rail_span_m are params with a rewritable
+// default, and CoreXY.x_rail_len a let, is pinned through the engine's own parse
+// in gui/src-tauri/src/tests/param_default_tests.rs (PRD ai-native-editing.md §7.1).
 
 /**
  * THE CONSTANT-DRIFT GUARD the pin-selection cases above cannot be.
@@ -1134,12 +1013,8 @@ describe("the constraint-namespace constants — (j2) re-derived from printer.ri
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// The remaining PRD §7 rows. B4 is deliberately ABSENT from this file: the
-// debug path discards the `StateDelta` by design (PRD §6.2 caveat (i), restated
-// on `write_on_engine_and_refresh_baseline`), so no debug tool can return one
-// and no JS predicate could ever be fed. It is asserted where the observable
-// actually lives, driving that seam itself — `tests::debug_protocol_tests::
-// write_tools::write_helper_refreshes_the_delta_baseline`.
+// The remaining PRD §7 rows. B4 is deliberately ABSENT from this file: it is
+// graded in Rust, see PRD ai-native-editing.md §7.1 B4.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -1160,86 +1035,150 @@ const SETTLED_READING = {
   toolDockPinStatus: STATUS_VIOLATED,
 };
 
-/** The post-edit source the B2 cases read, with both params already rewritten. */
-const EDITED_SOURCE = [
-  "pub structure CoreXY {",
-  "  param y_rail_len : Length = 1100mm",
-  "  let x_rail_len = y_rail_offset * 2",
-  "}",
-  "pub structure AFrame {",
-  "  param rail_span_m : Length = 1100mm",
-  "}",
-  "",
-].join("\n");
+/**
+ * The disk source a B2 reading carries. It holds none of the literals: B2 reads
+ * them from the engine's `cell_declaration`, so a scan of the source would find
+ * nothing to compare.
+ */
+const EDITED_SOURCE = "// printer.ri\n";
 
 const EDITED_LITERALS = {
   [Y_RAIL_LEN_CELL]: "1100mm",
   [RAIL_SPAN_CELL]: "1100mm",
 };
 
+/** A `cell_declaration` payload: `{cell_id, kind, default_literal}`. */
+function declaration(cell: string, defaultLiteral: string | null, kind: string | null = "Param") {
+  return { cell_id: cell, kind, default_literal: defaultLiteral };
+}
+
+/** Both edited params, each declaring the literal the edit wrote. */
+const EDITED_DECLARATIONS = {
+  [Y_RAIL_LEN_CELL]: declaration(Y_RAIL_LEN_CELL, "1100mm"),
+  [RAIL_SPAN_CELL]: declaration(RAIL_SPAN_CELL, "1100mm"),
+};
+
+/** A clean B2 reading, with `overrides` replacing whole fields. */
+function canonicalReading(overrides: Record<string, unknown> = {}) {
+  return {
+    source: EDITED_SOURCE,
+    expected: EDITED_LITERALS,
+    declarations: EDITED_DECLARATIONS,
+    saveFile: { success: true },
+    sourceAfterSave: EDITED_SOURCE,
+    ...overrides,
+  };
+}
+
+/** {@link EDITED_DECLARATIONS} with y_rail_len's payload replaced. */
+function withYRailLen(payload: unknown) {
+  return { ...EDITED_DECLARATIONS, [Y_RAIL_LEN_CELL]: payload };
+}
+
 describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () => {
-  it("passes when both params carry the expected literal and the save is a no-op", () => {
-    expect(
-      checkSourceCanonical({
-        source: EDITED_SOURCE,
-        expected: EDITED_LITERALS,
-        saveFile: { success: true },
-        sourceAfterSave: EDITED_SOURCE,
-      }),
-    ).toEqual([]);
+  it("passes when both declarations carry the expected literal and the save is a no-op", () => {
+    expect(checkSourceCanonical(canonicalReading())).toEqual([]);
   });
 
-  it("faults the cell whose default literal still reads the OLD value", () => {
-    const stale = EDITED_SOURCE.replace("= 1100mm", "= 800mm");
-    const failures = checkSourceCanonical({
-      source: stale,
-      expected: EDITED_LITERALS,
-      saveFile: { success: true },
-      sourceAfterSave: stale,
-    }) as Failure[];
-    expect(forGate(failures, "canonical")).toHaveLength(1);
-    expect(failures[0]).toMatchObject({
-      gate: "canonical",
-      tool: SUBJECT_SOURCE_ON_DISK,
-      field: `source[${Y_RAIL_LEN_CELL}]`,
-      observed: "800mm",
-      expected: "1100mm",
-    });
+  it("faults the cell whose declared default literal still reads the OLD value", () => {
+    const failures = checkSourceCanonical(
+      canonicalReading({ declarations: withYRailLen(declaration(Y_RAIL_LEN_CELL, "800mm")) }),
+    ) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "canonical",
+        tool: "cell_declaration",
+        field: `default_literal[${Y_RAIL_LEN_CELL}]`,
+        observed: "800mm",
+        expected: "1100mm",
+      },
+    ]);
   });
 
   it("is unit-preserving: the same magnitude in another unit is NOT canonical", () => {
-    const metres = EDITED_SOURCE.replace(`param y_rail_len : Length = 1100mm`, "param y_rail_len : Length = 1.1m");
-    const failures = checkSourceCanonical({
-      source: metres,
-      expected: EDITED_LITERALS,
-      saveFile: { success: true },
-      sourceAfterSave: metres,
-    }) as Failure[];
+    const failures = checkSourceCanonical(
+      canonicalReading({ declarations: withYRailLen(declaration(Y_RAIL_LEN_CELL, "1.1m")) }),
+    ) as Failure[];
     expect(forGate(failures, "canonical")).toHaveLength(1);
     expect(failures[0].observed).toBe("1.1m");
   });
 
-  it("faults a cell the source declares as a `let` — it has no default to rewrite", () => {
-    const failures = checkSourceCanonical({
-      source: EDITED_SOURCE,
-      expected: { [X_RAIL_LEN_CELL]: "900mm" },
-      saveFile: { success: true },
-      sourceAfterSave: EDITED_SOURCE,
-    }) as Failure[];
-    expect(failures[0]).toMatchObject({
-      gate: "canonical",
-      field: `source[${X_RAIL_LEN_CELL}]`,
-      observed: "let",
-    });
+  it("faults a cell the engine declares as a `let` — it has no default to rewrite", () => {
+    const failures = checkSourceCanonical(
+      canonicalReading({
+        expected: { [X_RAIL_LEN_CELL]: "900mm" },
+        declarations: { [X_RAIL_LEN_CELL]: declaration(X_RAIL_LEN_CELL, null, "Let") },
+      }),
+    ) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "canonical",
+        tool: "cell_declaration",
+        field: `default_literal[${X_RAIL_LEN_CELL}]`,
+        observed: "Let",
+        expected: "900mm",
+      },
+    ]);
+  });
+
+  it("faults a cell the engine has no compiled cell for, reading it as absent", () => {
+    const failures = checkSourceCanonical(
+      canonicalReading({ declarations: withYRailLen(declaration(Y_RAIL_LEN_CELL, null, null)) }),
+    ) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "canonical",
+        tool: "cell_declaration",
+        field: `default_literal[${Y_RAIL_LEN_CELL}]`,
+        observed: PIN_ABSENT,
+        expected: "1100mm",
+      },
+    ]);
+  });
+
+  it("reports a failed declaration read as an OUTAGE, and grades no literal for that cell", () => {
+    const failures = checkSourceCanonical(
+      canonicalReading({ declarations: withYRailLen({ error: "engine busy" }) }),
+    ) as Failure[];
+    expect(failures).toEqual([{ gate: "outage", tool: "cell_declaration", observed: "engine busy" }]);
+    expect(forGate(failures, "canonical")).toEqual([]);
+  });
+
+  it("faults a missing declaration for an expected cell as a shape problem naming the cell", () => {
+    const failures = checkSourceCanonical(
+      canonicalReading({ declarations: { [RAIL_SPAN_CELL]: EDITED_DECLARATIONS[RAIL_SPAN_CELL] } }),
+    ) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "shape",
+        tool: "cell_declaration",
+        field: `declarations[${Y_RAIL_LEN_CELL}]`,
+        observed: undefined,
+        expected: "object",
+      },
+    ]);
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["null", null],
+    ["an array", []],
+    ["a string", "1100mm"],
+  ])("faults `declarations` that is %s as ONE shape problem", (_name, declarations) => {
+    const failures = checkSourceCanonical(canonicalReading({ declarations })) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "shape",
+        tool: "railLengtheningGate",
+        field: "sourceCanonical.declarations",
+        observed: declarations,
+        expected: "object",
+      },
+    ]);
   });
 
   it("faults a source that was never read off disk, naming the disk reader", () => {
-    const failures = checkSourceCanonical({
-      source: undefined,
-      expected: EDITED_LITERALS,
-      saveFile: { success: true },
-      sourceAfterSave: EDITED_SOURCE,
-    }) as Failure[];
+    const failures = checkSourceCanonical(canonicalReading({ source: undefined })) as Failure[];
     expect(forGate(failures, "shape")).toEqual([
       {
         gate: "shape",
@@ -1252,14 +1191,11 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
   });
 
   it("grades an EMPTY source as ONE `canonical` record naming the empty file", () => {
-    // One cause, reported once: every expected literal is also absent from an
-    // empty file, and listing each would bury the reason under its symptoms.
-    const failures = checkSourceCanonical({
-      source: "",
-      expected: EDITED_LITERALS,
-      saveFile: { success: true },
-      sourceAfterSave: "",
-    }) as Failure[];
+    // One cause, reported once: a truncated file is the whole story, and
+    // grading each literal as well would bury the reason under its symptoms.
+    const failures = checkSourceCanonical(
+      canonicalReading({ source: "", sourceAfterSave: "" }),
+    ) as Failure[];
     expect(failures).toEqual([
       {
         gate: "canonical",
@@ -1272,12 +1208,7 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
   });
 
   it("faults a save that EMPTIED the file — B2's no-op half, at its worst", () => {
-    const failures = checkSourceCanonical({
-      source: EDITED_SOURCE,
-      expected: EDITED_LITERALS,
-      saveFile: { success: true },
-      sourceAfterSave: "",
-    }) as Failure[];
+    const failures = checkSourceCanonical(canonicalReading({ sourceAfterSave: "" })) as Failure[];
     expect(failures).toEqual([
       {
         gate: "canonical",
@@ -1290,12 +1221,9 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
   });
 
   it("faults a save that CHANGED the source — B2's no-op half", () => {
-    const failures = checkSourceCanonical({
-      source: EDITED_SOURCE,
-      expected: EDITED_LITERALS,
-      saveFile: { success: true },
-      sourceAfterSave: `${EDITED_SOURCE}// touched\n`,
-    }) as Failure[];
+    const failures = checkSourceCanonical(
+      canonicalReading({ sourceAfterSave: `${EDITED_SOURCE}// touched\n` }),
+    ) as Failure[];
     expect(forGate(failures, "canonical")).toHaveLength(1);
     expect(failures[0].field).toBe("source-after-save");
   });
@@ -1310,12 +1238,7 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
     // drops silently and the predicate returns clean having checked only the
     // save. `requires: ['sourceCanonical']` does not help: it asks whether the
     // reading is present, not whether it carries anything to grade.
-    const failures = checkSourceCanonical({
-      source: EDITED_SOURCE,
-      expected,
-      saveFile: { success: true },
-      sourceAfterSave: EDITED_SOURCE,
-    }) as Failure[];
+    const failures = checkSourceCanonical(canonicalReading({ expected })) as Failure[];
     expect(forGate(failures, "shape")).toEqual([
       {
         gate: "shape",
@@ -1328,12 +1251,9 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
   });
 
   it("reports a failed save as an OUTAGE, not as a canonical violation", () => {
-    const failures = checkSourceCanonical({
-      source: EDITED_SOURCE,
-      expected: EDITED_LITERALS,
-      saveFile: { error: "no active file" },
-      sourceAfterSave: EDITED_SOURCE,
-    }) as Failure[];
+    const failures = checkSourceCanonical(
+      canonicalReading({ saveFile: { error: "no active file" } }),
+    ) as Failure[];
     expect(forGate(failures, "outage")).toHaveLength(1);
     expect(forGate(failures, "canonical")).toHaveLength(0);
     expect(failures[0].tool).toBe("reify_save_file");
@@ -1609,7 +1529,7 @@ describe("the four new predicates never throw, for ANY argument", () => {
     [],
     {},
     { error: "boom" },
-    { source: null, expected: null, saveFile: null, sourceAfterSave: null },
+    { source: null, expected: null, declarations: null, saveFile: null, sourceAfterSave: null },
     { before: null, after: null },
     { cells: null, railSpanPinStatus: null, toolDockPinStatus: null },
   ];
@@ -1639,12 +1559,9 @@ describe("checkRailLengtheningGate — (o) the four rows fold into ONE verdict",
   it("grades a supplied reading and reports it in the ONE failures list", () => {
     const verdict = checkRailLengtheningGate({
       ...AFTER_RAIL_SPAN,
-      sourceCanonical: {
-        source: EDITED_SOURCE.replace("= 1100mm", "= 800mm"),
-        expected: EDITED_LITERALS,
-        saveFile: { success: true },
-        sourceAfterSave: EDITED_SOURCE.replace("= 1100mm", "= 800mm"),
-      },
+      sourceCanonical: canonicalReading({
+        declarations: withYRailLen(declaration(Y_RAIL_LEN_CELL, "800mm")),
+      }),
     }) as Verdict;
     expect(verdict.ok).toBe(false);
     expect(forGate(verdict.failures, "canonical")).toHaveLength(1);
@@ -1723,12 +1640,7 @@ describe("checkRailLengtheningGate — (o) the four rows fold into ONE verdict",
     const verdict = checkRailLengtheningGate({
       ...AFTER_RAIL_SPAN,
       requires: ["sourceCanonical", "fieldCoverage", "idempotentReload", "rejectionAtomicity"],
-      sourceCanonical: {
-        source: EDITED_SOURCE,
-        expected: EDITED_LITERALS,
-        saveFile: { success: true },
-        sourceAfterSave: EDITED_SOURCE,
-      },
+      sourceCanonical: canonicalReading(),
       fieldCoverage: {
         meshes: [{}],
         values: [{}],

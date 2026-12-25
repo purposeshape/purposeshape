@@ -100,52 +100,10 @@ pub struct RefinementBudget {
 }
 
 // ---------------------------------------------------------------------------
-// Per-probe target_accuracy contract (task 3000 / PRD
+// Lazy-refinement timing contract (task 3000 / PRD
 // `docs/prds/v0_4/a-posteriori-error-estimation.md` Task decomposition #5,
-// part (a)).
+// part (b)).
 // ---------------------------------------------------------------------------
-
-/// [`RefinementBudget::target_accuracy`] for an auto-resolve probe classified
-/// as **far** from any constraint boundary.
-///
-/// A coarse solve at this looser tolerance converges immediately (no
-/// refinement loop needed) — the common case, where the probe's feasibility
-/// is not in question. This is a PRD-specified contract constant, not a
-/// measured tolerance.
-pub const FAR_FROM_BOUNDARY_TARGET_ACCURACY: f64 = 0.10;
-
-/// [`RefinementBudget::target_accuracy`] for an auto-resolve probe classified
-/// as **near** a constraint boundary.
-///
-/// The tighter tolerance drives [`run_adaptive_refinement`]'s refinement
-/// loop, so a probe whose feasibility is uncertain gets the accuracy needed
-/// to trust the near-boundary classification. This is a PRD-specified
-/// contract constant, not a measured tolerance.
-pub const NEAR_BOUNDARY_TARGET_ACCURACY: f64 = 0.01;
-
-/// Choose the per-probe [`RefinementBudget::target_accuracy`] from a
-/// near-constraint-boundary classification.
-///
-/// `near_boundary` is the caller's `near_constraint_boundary` result (see
-/// [`crate::progressive::near_constraint_boundary`]) or an equivalent
-/// classification: `true` selects [`NEAR_BOUNDARY_TARGET_ACCURACY`] (0.01),
-/// `false` selects [`FAR_FROM_BOUNDARY_TARGET_ACCURACY`] (0.10).
-///
-/// # Eval-threading scope note
-///
-/// This is a pure kernel-form primitive (see the module's "Kernel-form
-/// primitives; eval threading deferred" doc section above): a live call site
-/// that computes `near_boundary` per auto-resolve probe and feeds this value
-/// into a [`RefinementBudget`] is deferred future work. Today the auto-resolve
-/// loop (`reify-eval`'s symbolic Nelder-Mead dimensional constraint solver)
-/// has no FEA-per-probe call site to wire this into.
-pub fn probe_target_accuracy(near_boundary: bool) -> f64 {
-    if near_boundary {
-        NEAR_BOUNDARY_TARGET_ACCURACY
-    } else {
-        FAR_FROM_BOUNDARY_TARGET_ACCURACY
-    }
-}
 
 /// The event that might trigger an a-posteriori adaptive refinement pass.
 ///
@@ -1153,55 +1111,6 @@ mod tests {
         let a = ConvergenceStatus::Converged { final_indicator: 0.04 };
         let b = a.clone();
         assert_eq!(a, b);
-    }
-
-    // -----------------------------------------------------------------------
-    // step-1: probe_target_accuracy — per-probe target_accuracy contract
-    // (task 3000 / PRD a-posteriori-error-estimation.md Task decomposition #5,
-    // part (a)).
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn probe_target_accuracy_near_boundary_is_near_const() {
-        assert_eq!(
-            probe_target_accuracy(true),
-            NEAR_BOUNDARY_TARGET_ACCURACY,
-            "near-boundary probes use the near-boundary contract constant"
-        );
-        assert_eq!(probe_target_accuracy(true), 0.01, "near-boundary value is 0.01");
-    }
-
-    #[test]
-    fn probe_target_accuracy_far_from_boundary_is_far_const() {
-        assert_eq!(
-            probe_target_accuracy(false),
-            FAR_FROM_BOUNDARY_TARGET_ACCURACY,
-            "far-from-boundary probes use the far-from-boundary contract constant"
-        );
-        assert_eq!(
-            probe_target_accuracy(false),
-            0.10,
-            "far-from-boundary value is 0.10"
-        );
-    }
-
-    #[test]
-    fn probe_target_accuracy_consts_are_distinct_and_ordered() {
-        assert_ne!(
-            NEAR_BOUNDARY_TARGET_ACCURACY, FAR_FROM_BOUNDARY_TARGET_ACCURACY,
-            "the two contract constants must be distinct"
-        );
-        // Both operands are `const`, so the comparison is compile-time
-        // foldable; a runtime `assert!` on it trips
-        // `clippy::assertions_on_constants`. A `const` block makes the check
-        // (and the lint-satisfying intent) explicit: this pins the ordering
-        // at compile time rather than at test-run time.
-        const {
-            assert!(
-                NEAR_BOUNDARY_TARGET_ACCURACY < FAR_FROM_BOUNDARY_TARGET_ACCURACY,
-                "near-boundary is a tighter (smaller) target than far-from-boundary"
-            )
-        };
     }
 
     // -----------------------------------------------------------------------

@@ -103,6 +103,8 @@ serving). `docs/prds/v0_6/driver-contract-implementation.md` §6 decision 11 ("T
 no work on `reify mcp-server`. Its deletion is ratified.") and task #6851's 2026-09-26 note
 both build on it. The S27 ruling and #6665 cannot both stand → **OQ1**.
 
+**[Amended 2026-12-18, Leo's ruling, review-reify-20261218 Q13, task #9257]** The stdio transport, `McpServer` and `McpDispatcher` are deleted; the crate keeps the registry, types, chunk serving and the JSON-RPC envelope with its reply rule, which the GUI's reify-debug endpoint uses.
+
 ### §2.2 A canonical compile entry point is already designed and filed (resolution-unification)
 
 `docs/prds/v0_6/resolution-unification.md` (status active, B+H, authored 2026-07-24 with

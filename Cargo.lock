@@ -4715,6 +4715,7 @@ dependencies = [
  "reify-eval",
  "reify-exec-lookup",
  "reify-geometry",
+ "reify-git-env",
  "reify-ir",
  "reify-kernel-occt",
  "reify-kernel-openvdb",
@@ -4766,6 +4767,7 @@ dependencies = [
  "reify-kernel-manifold",
  "reify-kernel-occt",
  "reify-kernel-openvdb",
+ "reify-test-support",
  "strum 0.26.3",
  "workspace-feature-union",
 ]
@@ -4884,7 +4886,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "tokio",
  "workspace-feature-union",
 ]
 
@@ -4942,7 +4943,6 @@ dependencies = [
  "reify-eval",
  "reify-expr",
  "reify-ir",
- "reify-test-support",
  "tokio",
  "tokio-util",
  "tracing",

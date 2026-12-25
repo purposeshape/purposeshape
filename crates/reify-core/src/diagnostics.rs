@@ -319,7 +319,13 @@ pub enum DiagnosticCode {
     /// or Jacobian entry was NaN or ±∞ where the solve stood, so it could judge
     /// nothing there.
     ConstraintUnsatisfiable,
-    /// Origin: three producers, all carrying the shared "not uniquely determined" phrase:
+    /// Origin: four producers, all carrying the shared "not uniquely determined" phrase:
+    /// - `crates/reify-constraints/src/cpsat/strict_auto.rs` (`StrictWitnesses::non_uniqueness_error`),
+    ///   emitted when an exact CP-SAT enumeration with no objective finds two solutions that
+    ///   disagree on a strict auto (P3 §3.4, interim). Severity::Error, one per CP-SAT
+    ///   component solve. Its message names both solutions' strict projections as
+    ///   `{<id> = <value>, ...}; {<id> = <value>, ...}`, claims no total count, and suggests
+    ///   adding a selecting constraint or declaring the parameters `auto(free)`.
     /// - `crates/reify-constraints/src/solver.rs::verify_uniqueness`, perturbation re-solve
     ///   (`Determinedness::NotDetermined`). Canonical message:
     ///   `"strict auto parameter resolution is not uniquely determined — consider using auto(free) for exploration"`.
@@ -4905,22 +4911,37 @@ pub enum DiagnosticCode {
     /// (see `docs/prds/v0_6/appearance-substrate.md` §7.3).
     UnknownColorName,
     /// Origin: `crates/reify-eval/src/compute_targets/fdm_slice.rs` — the
-    /// `fdm::slice` ComputeNode trampoline (task η #3789).
+    /// `fdm::slice` ComputeNode trampoline (task η #3789) — and
+    /// `crates/reify-eval/src/compute_targets/as_printed_ladder.rs` — the
+    /// `fdm::as_printed_material` fidelity ladder.
     ///
     /// Emitted as a `Severity::Info` diagnostic when no PrusaSlicer binary is
     /// found on `$PATH`: the `fdm_slice` node degrades honestly to an empty
-    /// `Toolpath` value rather than failing. Per
+    /// `Toolpath` value rather than failing, and the ladder asked for R0
+    /// (`target_fidelity = 1`) tops out at the R-fast rung. Per
     /// `docs/prds/v0_5/fdm-as-printed-fea.md` open Q4 the absence of an optional
-    /// external slicer is *informational, not fatal* — it mirrors
-    /// `as_printed_material` topping out at the R-fast rung when no slicer is
-    /// present, keeping the graph live and the "FDMSlice on a body emits a
-    /// Toolpath" signal honest under absence.
+    /// external slicer is *informational, not fatal*, keeping the graph live
+    /// and the "FDMSlice on a body emits a Toolpath" signal honest under
+    /// absence. A slicer that is found but fails is `W_FDM_SLICE_FAILED`
+    /// instead.
     ///
     /// The PRD-prose mnemonic for this code is `W_FDM_SLICER_UNAVAILABLE`.
     /// Despite the conventional `W_` prefix the severity is deliberately `Info`,
     /// not `Warning` (open Q4): an absent optional external tool is not a defect
     /// in the user's model.
     FdmSlicerUnavailable,
+    /// Origin: `crates/reify-eval/src/compute_targets/as_printed_ladder.rs` —
+    /// the `fdm::as_printed_material` fidelity ladder.
+    ///
+    /// Emitted as a `Severity::Warning` when R0 was selected
+    /// (`target_fidelity = 1`) and a PrusaSlicer binary was found, but the
+    /// slice failed or yielded a toolpath with no usable domain (no bead, or
+    /// bead widths of non-finite total). The ladder still returns a usable
+    /// field at the R-fast rung, so the FEA downstream keeps running; unlike
+    /// an absent slicer, a failing one is an anomaly worth a warning.
+    ///
+    /// The PRD-prose mnemonic for this code is `W_FDM_SLICE_FAILED`.
+    FdmSliceFailed,
     /// Origin: `crates/reify-eval/src/engine_eval.rs::optimality_unproven_finding`,
     /// called from both the main eval objective-solve path (inside
     /// `for template in &module.templates`) and its merged-cluster generalisation for
@@ -6891,6 +6912,7 @@ impl DiagnosticCode {
             DiagnosticCode::FdmSlicerUnavailable,
             "W_FDM_SLICER_UNAVAILABLE",
         ),
+        (DiagnosticCode::FdmSliceFailed, "W_FDM_SLICE_FAILED"),
         (
             DiagnosticCode::SolverOptimalityUnproven,
             "W_SOLVER_OPTIMALITY_UNPROVEN",

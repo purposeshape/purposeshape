@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use reify_compiler::program::CompiledProgram;
-use reify_core::{Diagnostic, Severity, ValueCellId};
+use reify_core::{Diagnostic, ValueCellId};
 use reify_eval::LoadedProgram;
 
 use crate::args::split_cfg_args_or_usage;
@@ -38,9 +38,9 @@ use crate::{configured_eval_engine, parse_and_prepare_program};
 /// ## Geometry modules
 ///
 /// [`geometry_routed_front_end`] picks the engine and the evaluation, and its
-/// doc gives the reasons: a module with geometry is realized on a kernel-backed
-/// engine, so geometry-query value cells (e.g. `mass`, `centroid`) resolve
-/// (task 4145). No product export is run — `reify eval` is a value-cell
+/// doc gives the reasons: a module with geometry or relations is realized on a
+/// kernel-backed engine, so geometry-query value cells (e.g. `mass`, `centroid`)
+/// resolve (task 4145) and `relate` blocks are solved. No product export is run — `reify eval` is a value-cell
 /// inspector, not an exporter. That the realization resolves every cell
 /// `build()` did is pinned by
 /// `cli_gdt_integration_gate::b5_oracle_inside_oracles_agree`, which asserts
@@ -73,12 +73,7 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
 
-    if program
-        .evaluated()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.evaluated().diagnostics) {
         return ExitCode::FAILURE;
     }
 

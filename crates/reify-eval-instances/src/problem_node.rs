@@ -812,7 +812,8 @@ mod unit_tests {
             guards: vec![GuardAt::own(step_map::guard(0))],
             given_under: None,
             placement: None,
-            sort: UnknownSort::Other,
+            // Each `Plate(t: auto)` fills `t : Length`.
+            sort: UnknownSort::Real,
         };
         assert_eq!(
             unknowns("Made"),
@@ -821,7 +822,7 @@ mod unit_tests {
                 guards: vec![],
                 given_under: None,
                 placement: None,
-                sort: UnknownSort::Other,
+                sort: UnknownSort::Real,
             }]
         );
         assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);

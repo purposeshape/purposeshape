@@ -11,7 +11,10 @@
 //! # Crate surface
 //!
 //! - [`parse_marlin`] — line-by-line Marlin-dialect parser entry point.
-//! - [`GcodeCommand`] — value-typed AST shared by all dialects.
+//! - [`GcodeCommand`] — value-typed AST shared by all dialects. Every command
+//!   a consumer acts on is a typed value, motion (G0–G3, G92) and non-motion
+//!   alike: M104/M109 hotend temperature, M82/M83 extrusion mode and G90/G91
+//!   positioning mode, so no consumer re-reads raw parameter text.
 //! - [`ParseError`] — diagnostic with 1-indexed source line + dialect-specific
 //!   reason (PRD §1 `E_GcodeParseError`).
 //!

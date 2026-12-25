@@ -6,233 +6,52 @@
 #   β  scripts/agent-bin/cargo       — agent cargo shim (heavy-subcmd gate)
 #   γ  scripts/cpu-governed-exec.sh  — cgroup-v2 cpu.weight placement wrapper
 #
-# §8 boundary-table rows covered:
-#   Row 1  lone governed source, confined+pinned → cpu.stat usage_usec
-#           saturates confine-cores*measured window, cpu.max == max
-#           (no quota throttle on the child scope)                    host-gated
-#   Row 2  heavy mix → after warm-up avg10 < AGENT_THRESHOLD (in-band  host-gated
-#          avg10 SKIPs as inconclusive or hard FAILs — three-band note below)
-#   Row 3  governed probe under mix → slowdown within fair-share band host-gated
-#   Row 4  merge-favored share ≥ W_merge/(W_merge+W_task)−tol        host-gated
+# §8 boundary-table rows, each host-gated and SKIPped when its precondition is
+# unmet (never a false-RED on a hot shared host):
+#   Row 1  lone governed source, confined+pinned, saturates confine-cores x
+#          the measured window; cpu.max == max on the child scope   (ROW1)
+#   Row 2  heavy mix: task-slice avg10 < AGENT_THRESHOLD after warm-up, and
+#          >= 90% of the sources complete                            (ROW2_3)
+#   Row 3  governed probe under the mix: slowdown within the fair-share band
+#                                                                    (ROW2_3)
+#   Row 4  merge-favored share >= W_merge/(W_merge+W_task) - tol      (ROW4)
+# Each live verdict is ONE cpu_gov_instrument.py row-verdict call (row1_verdict,
+# row2_1_verdict, row2_2_verdict, row3_verdict, row4_verdict); bash decides
+# only whether a measurement window exists, then reports the verdict line
+# through _cpu_gov_report_verdict.
 #
-# ALWAYS-ON (even on substrate-absent CI):
-#   Cycle SELF  — pure-analyzer + instrument-reuse self-tests via
-#                 cpu_gov_instrument.py selftest (hermetic, never vacuous)
-#   Cycle FIXTURE — fixture-generator contract (PSI/proc-stat gated)
-#
-# Auto-discovered by tests/infra/run_all.sh (glob test_*.sh).
-# Helper files (cpu_load_fixture.sh, cpu_gov_instrument.py) are NOT test_*.sh
-# so are not auto-run.
-#
-# §8 rows map to Cycles ROW1/ROW2_3/ROW4, each individually skipped when
-# the host precondition is unmet — never false-fails on a hot shared host.
-#
-# ROW2-1 three-band decision (task 4970, esc-4959-53): the TASK SLICE's own
-# avg10 sample (after warm-up) splits into three bands instead of a single
-# threshold:
-#   avg10 <  AGENT_THRESHOLD (50)   → PASS (governance holds).
-#   AGENT_THRESHOLD <= avg10 < 90   → SKIP-inconclusive IFF the slice is
-#                                     STARVED (usage_fraction <
-#                                     REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR)
-#                                     AND windowed-stall-contended
-#                                     (_row1_stall_contended) — i.e. foreign
-#                                     load co-resident on the pinned CPUs.
-#                                     Otherwise the slice is SATURATING its
-#                                     own budget → hard FAIL (genuine
-#                                     quiet-box governance regression; the
-#                                     non-vacuity crux — see
-#                                     _row2_band_inconclusive below).
-#   avg10 >= 90                     → SKIP contention-inflated (unchanged).
-#   non-numeric sample              → SKIP (unchanged).
-# The band discriminator deliberately reuses ROW1-1's usage-fraction
-# saturation machinery and _row1_stall_contended rather than gating on a
-# slice-relative stall signal alone: avg10 (some.pressure) and the windowed
-# some.total stall-fraction are the SAME signal at the SAME cgroup scope, so
-# gating purely on stall would make the ENTIRE band SKIP unconditionally
-# (vacuous — forbidden). No new host-baked constant is introduced: the band
-# edges (50/90) and the saturation floor (0.85) are the existing knobs,
-# just read together.
-#
-# ROW3-1 measurement-usability + high-direction hedge (task 5999): the
-# slowdown = T_mix/T_base ratio's live T_base capture used to collapse a
-# timed-out/errored baseline probe to a literal "1" via `|| echo "1"`,
-# manufacturing an inflated slowdown on a busy host and hard-FAILing what
-# was really a passing measurement — the same flake class as #4656/#4967/
-# #4970/#5998 (a real, transient host condition misread as a genuine
-# governance break). Two structural fixes, both SKIP-direction only — neither
-# ever converts a would-be PASS into a SKIP, nor loosens the anti-runaway
-# (#4415) hard assert on a genuinely quiet box:
-#   - _row3_probe_sample takes the probe's EXIT STATUS as an explicit
-#     parameter, not just its stdout, because stdout ALONE cannot
-#     discriminate an errored probe that still printed a plausible number
-#     from a genuine 1-second measurement — the exit status is the only
-#     honest discriminator. An unusable T_base or T_mix
-#     (_row3_measurement_unusable) SKIPs rather than manufacturing a ratio
-#     from noise.
-#   - _row3_slowdown_inconclusive SKIPs a bound-breaching slowdown IFF
-#     _row3_foreign_load reports a GENUINE foreign-load reading — avg10 >= 90
-#     from an actual PSI read (not the "99" default an unreadable PSI file
-#     produces) AND the slice is starved rather than self-inflicting the
-#     load (review-amendment: raw avg10 >= 90 alone is neither immune to an
-#     unreadable-PSI false positive nor independent of the over-admission
-#     failure this row exists to catch). The bound-breach + contended
-#     conjunction itself is the same shape ROW2-2 already uses, not a new
-#     policy. A breach on an UNCONTENDED (quiet) slice still hard-FAILs, so
-#     #4415 cannot recur.
+# Cycles: CLEANUP-CLONE, FIXTURE, SLICE-HYGIENE, NAMING/CONFINE, the ROW4
+# pin/launch guards, VERDICT-ROUTE, ROW1, ROW2_3, ROW4, ROW4-BYPASS.  Elsewhere:
+#   tests/infra/test_cpu_gov_instrument.py       the instrument's unit tests
+#   tests/infra/cpu_gov_cycle_lib.sh             run lifecycle + confined quota
+#   tests/infra/test_cpu_load_governance_classify.sh  this file's manifest bucket
+# History behind the rules: docs/notes/cpu-load-governance-test-history.md.
 #
 # Design decisions honored here:
 #   G6 CRUX: all bounds PSI-relative/ratio/self-relative with a STATED
 #             fair-share floor; NEVER absolute load==32.
-#   Q5: warm-up default 8 s (knob REIFY_CPU_GOV_TEST_WARMUP_S).
 #   Q2: W_task=100 / W_merge=300 (γ defaults, not retuned).
 #   Row 4: private hermetic slices via REIFY_CPU_GOVERN_SLICE_TASK/MERGE overrides.
 #
-# KNOBS:
-#   REIFY_CPU_GOV_TEST_WARMUP_S         ROW2_3 warm-up seconds, counted from EVERY mix
-#                                       source reporting ready (default 8).  Nominal:
-#                                       ROW2-1 divides by the read-to-read window
-#                                       actually measured
-#   REIFY_CPU_GOV_TEST_MIXFACTOR        UNUSED as of H5/task 4926 — ROW2_3's mix
-#                                       width is confine-cores-scaled (CONFINE_CORES
-#                                       below), never nproc-derived (anti-#4901);
-#                                       kept only for other callers of the pure
-#                                       fair_share_floor primitive, not read here
-#   REIFY_CPU_GOV_TEST_SLOWDOWN_K       slowdown upper-band multiplier (default 4)
-#   REIFY_CPU_GOV_TEST_QUIET_CEILING    host-wide PSI avg10 ceiling above which the
-#                                       box counts as HOT (default 20). READ AGAIN by
-#                                       ROW4-1 as of task 5998 (this entry previously
-#                                       declared it UNUSED on the H5/#4926 premise
-#                                       that confined-quota + pinning made ROW4-1
-#                                       host-load-independent by construction —
-#                                       measurement falsified that: the quota bounds
-#                                       the AGGREGATE, not the SPLIT between the two
-#                                       weighted children, so foreign load on the
-#                                       pinned CPUs still dilutes proportionality.
-#                                       See the ROW4-1-QUIET-VACUITY block below).
-#                                       Raising it cannot make ROW4-1 unfailable:
-#                                       it gates ONLY the corridor between the
-#                                       weights-ignored fair share (widened by
-#                                       _ROW4_TOL) and the proportional floor —
-#                                       (0.60, 0.65) at the defaults — so a share
-#                                       at or below fair share + tol still goes RED
-#                                       at any ceiling (ROW4-1-CORRIDOR-VACUITY-1,
-#                                       and -3/-3b pin that edge to one microsecond).
-#                                       ROW1/ROW2_3 do not read it
-#   REIFY_CPU_GOV_TEST_ROW1_WARMUP_S    ROW1-1 steady-state ramp before sampling,
-#                                       counted from the burn reporting ready
-#                                       (default 1)
-#   REIFY_CPU_GOV_TEST_ROW1_MEASURE_S   ROW1-1 steady-state delta window (default 3).
-#                                       Nominal: the saturation divides by the
-#                                       read-to-read window actually measured
-#   REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR  ROW1-1 saturation floor as a fraction
-#                                       of confine-cores * the measured window
-#                                       (default 0.85; empirically calibrated, H5).
-#                                       Reused (read inverted) as the ROW2-1
-#                                       band's starvation floor (task 4970):
-#                                       usage_fraction < floor => starved.
-#   REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION  ROW1-1 measurement-integrity SKIP
-#                                       threshold (default 0.5): a windowed delta of
-#                                       the task slice's OWN cpu.pressure `some.total`
-#                                       (cumulative stall usec), bracketed over the
-#                                       SAME measure window as the usage_usec delta,
-#                                       as a fraction of that window. Supersedes a
-#                                       single post-hoc avg10>=10 read — avg10 is a
-#                                       10s-decayed moving average that systematically
-#                                       under-reports contention accrued in the ~3s
-#                                       measure window (esc-4031-154 / task 4967); the
-#                                       windowed some.total delta is exact and
-#                                       non-decaying instead. Reused as-is (via
-#                                       _row1_stall_contended, no duplication) by
-#                                       ROW2-1's band decision (task 4970).
-#   REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION  ROW1-1 measurement-integrity SKIP
-#                                       threshold (default 0.02): fires when BOTH the
-#                                       usage fraction and the windowed stall fraction
-#                                       fall below this floor -- the confined scope
-#                                       shows neither meaningful usage NOR meaningful
-#                                       stall, meaning the burn never joined its
-#                                       governed scope within warmup+measure at all
-#                                       (systemd-run/DBus scope-creation and fork/exec
-#                                       latency can exceed the window under extreme
-#                                       load). Distinct from the contention SKIP above:
-#                                       a source that is running-and-contended shows
-#                                       HIGH stall; a source that never joined the
-#                                       cgroup shows near-zero stall too, since a task
-#                                       that does not exist yet is neither running nor
-#                                       runnable-but-stalled (task 4967 follow-up,
-#                                       esc-4031-154 residual: Δusage=2081usec on a
-#                                       ~200+ load-avg host, stall_fraction=0.001).
-#   REIFY_CPU_GOV_TEST_PROC_PATH        synthetic-PSI injection seam (testability seam —
-#                                       mirrors REIFY_CPU_ADMIT_PROC_PATH used in ROW4-BYPASS)
-#   REIFY_CPU_GOV_TEST_BURN_S           per-fixture burn duration seconds (default 4).
-#                                       ROW1 and ROW4 clamp it UP to the deadline-
-#                                       derived cap (ready-deadline + warmup +
-#                                       measure + 2, and + 4 for ROW4), which is
-#                                       also their default when unset; both stop
-#                                       their burns explicitly after the AFTER
-#                                       sample, so the cap never lengthens a run
-#   REIFY_CPU_GOV_TEST_ROW4_WARMUP_S    ROW4 steady-state ramp, counted from both
-#                                       burns reporting ready, before sampling
-#                                       (default 3)
-#   REIFY_CPU_GOV_TEST_ROW4_MEASURE_S   ROW4 steady-state delta window (default 8)
-#   REIFY_CPU_GOV_TEST_ROW4_READY_DEADLINE_S  ROW4 anti-hang bound on waiting for BOTH
-#                                       burns to report ready through the fixture's
-#                                       --ready-file (default 30; task 9698).  ROW1-1
-#                                       waits on its one burn under the same bound.
-#                                       ROW2_3 waits on every mix source under the
-#                                       smaller of this and ROW2-2's fixed 15 s launch
-#                                       slack (_ROW23_LAUNCH_SLACK_S), so raising the
-#                                       knob never loosens ROW2-2.
-#                                       Technique T (docs/prds/infra-test-wallclock-
-#                                       deflake.md): it only keeps a burn that never
-#                                       reports from hanging the suite and NEVER
-#                                       discriminates pass from fail — when it
-#                                       expires ROW1-1 / ROW2-1 / ROW3-1 / ROW4-1
-#                                       SKIP, there being no window to measure.
-#                                       Generous by an order of magnitude over a
-#                                       governed launch, and the base of the ROW1
-#                                       and ROW4 burn caps and, as the smaller value
-#                                       above, of the ROW2_3 burn cap
-#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S  ROW4-BYPASS-VACUITY-2 slow-but-
-#                                       correct stub sleep seconds (default 6;
-#                                       strictly ABOVE the retired 5 s bound,
-#                                       proving a bypass merely slow to START
-#                                       does not flip the verdict; task 6000).
-#                                       Must stay strictly below
-#                                       REIFY_CPU_GOV_TEST_ROW4_BYPASS_TIMEOUT_S
-#                                       (below) or ROW4-BYPASS-VACUITY-2a fails
-#                                       by construction. This default is
-#                                       coupled to the inline rationale at its
-#                                       resolution site (search
-#                                       _ROW4_BYPASS_SLOW_S below) -- move
-#                                       both together if it ever changes.
-#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_TIMEOUT_S  ROW4-2/ROW4-3 anti-hang guard,
-#                                       never a discriminator (default 120;
-#                                       task 6000 T-treatment). The
-#                                       ROW4-BYPASS-VACUITY-2d >=60s floor
-#                                       check applies ONLY to this built-in
-#                                       default: override it (e.g. a tighter
-#                                       CI budget) and 2d SKIPs rather than
-#                                       FAILs, since the floor regression-pins
-#                                       the default, not your override. Gated
-#                                       by _row4_bypass_floor_applies (grep
-#                                       doc -> code).
-#   REIFY_CPU_GOV_TEST_SHARE_TOL        ROW4 merge-share variance budget (default 0.10)
-#   REIFY_CPU_GOV_TEST_CONFINE_CORES    confined-cgroup-quota footprint size in cores
-#                                       (default 2 -> parent CPUQuota=200%; H5/task 4926;
-#                                       fixed scale-invariant knob, NEVER nproc-derived —
-#                                       anti-#4901); bounds the ROW4 parent-slice quota,
-#                                       the confined per-role worker count, and the
-#                                       confined pin-list size (CONFINE_CPUS below)
-#   REIFY_CPU_GOV_TEST_CONFINE_CPUS     explicit pin list override for the ROW4
-#                                       confined burns: CPU ids and ascending N-M
-#                                       ranges, comma-separated ("30,31" or "30-31").
-#                                       Expanded to single ids, since each worker is
-#                                       pinned to ONE CPU (cpu_load_fixture.sh
-#                                       --pin-cpus); anything else (a stride, a
-#                                       typo) exits 64 at startup.  (default: derived
-#                                       at runtime as the LAST confine-cores CPUs of
-#                                       this process's own Cpus_allowed_list;
-#                                       esc-4926-3 ruling)
+# KNOBS (each default is stated once, where the knob is resolved):
+#   REIFY_CPU_GOV_TEST_WARMUP_S         ROW2_3 warm-up, counted from every mix source reporting ready
+#   REIFY_CPU_GOV_TEST_SLOWDOWN_K       ROW3-1 slowdown upper-band multiplier (K x fair-share floor)
+#   REIFY_CPU_GOV_TEST_QUIET_CEILING    host avg10 at or above which ROW4-1 counts the box HOT
+#   REIFY_CPU_GOV_TEST_ROW1_WARMUP_S    ROW1-1 ramp before sampling, counted from the burn reporting ready
+#   REIFY_CPU_GOV_TEST_ROW1_MEASURE_S   ROW1-1 nominal measure window (saturation uses the measured one)
+#   REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR  ROW1-1 saturation floor; ROW2-1/ROW3-1 starvation floor
+#   REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION  windowed-stall contention threshold (ROW1-1, ROW2-1)
+#   REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION  ROW1-1 never-joined-scope SKIP floor (usage and stall)
+#   REIFY_CPU_GOV_TEST_PROC_PATH        synthetic host-PSI path for ROW4-1's sampler (testability seam)
+#   REIFY_CPU_GOV_TEST_BURN_S           per-fixture burn seconds; ROW1/ROW4 clamp it up to their cap
+#   REIFY_CPU_GOV_TEST_ROW4_WARMUP_S    ROW4 ramp before sampling, counted from both burns reporting ready
+#   REIFY_CPU_GOV_TEST_ROW4_MEASURE_S   ROW4 steady-state delta window
+#   REIFY_CPU_GOV_TEST_ROW4_READY_DEADLINE_S  anti-hang bound on burn readiness (never a discriminator)
+#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S  ROW4-BYPASS-VACUITY-2 slow-stub sleep; must stay below the timeout
+#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_TIMEOUT_S  ROW4-2/ROW4-3 anti-hang guard; 2d floor-checks the default only
+#   REIFY_CPU_GOV_TEST_SHARE_TOL        ROW4-1 merge-share tolerance
+#   REIFY_CPU_GOV_TEST_CONFINE_CORES    confined footprint in cores (parent quota, workers, pin-list size)
+#   REIFY_CPU_GOV_TEST_CONFINE_CPUS     explicit pin list (ids and ascending N-M ranges); else derived
 #   REIFY_GOVTEST_TEST_MODE             ARMING KEY for the three seams below (task
 #                                       5930). All are refused unless this is 1.
 #                                       Only infra test drivers set it; no
@@ -245,10 +64,7 @@
 #                                       teardown still fires (task 5930). Exists
 #                                       so test_govtest_slice_reaper.sh can prove
 #                                       the slice lifecycle is WIRED by driving
-#                                       this script for real, sub-second: a full
-#                                       REIFY_CPU_GOVERN_DISABLE=1 drive measures
-#                                       ~22s wall / ~46s CPU, far too heavy for a
-#                                       member of run_all.sh's concurrent pool.
+#                                       this script for real, sub-second.
 #                                       NEVER set in a normal run — it would make
 #                                       this suite vacuously green, and run_all.sh
 #                                       judges a member by exit code alone. Set
@@ -272,10 +88,9 @@
 #                                       oracle used by the startup sweep (task
 #                                       5930; consumed in
 #                                       govtest_slice_reaper_lib.sh). Test seam
-#                                       only — same shape as the
-#                                       REIFY_CPU_GOV_TEST_* seams above, but
-#                                       arming-gated because it selects what gets
-#                                       STOPPED rather than what gets read.
+#                                       only — arming-gated because it selects
+#                                       what gets STOPPED rather than what gets
+#                                       read.
 
 set -euo pipefail
 
@@ -287,7 +102,6 @@ CPU_GOV_EXEC="$REPO_ROOT/scripts/cpu-governed-exec.sh"
 LIB_CGROUP="$REPO_ROOT/scripts/lib_cgroup.sh"
 FIXTURE="$SCRIPT_DIR/cpu_load_fixture.sh"
 INSTRUMENT="$SCRIPT_DIR/cpu_gov_instrument.py"
-CLASSIFICATION_LIB="$SCRIPT_DIR/run-all-classification-lib.sh"
 LOAD_TOLERANCE_LIB="$SCRIPT_DIR/load_tolerance_lib.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
@@ -299,7 +113,7 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 # quiet_box_met (task 5998): ROW4-1's quiet-box escape hatch delegates its
 # hot/quiet decision to this shared helper rather than re-deriving one — see
-# _row4_share_inconclusive below.  The helper's own docstring has claimed ROW4
+# _row4_share_verdict below.  The helper's own docstring has claimed ROW4
 # as its consumer since #4656; this source makes that true again.
 #
 # MANDATORY, not degradable — same idiom as test_helpers.sh directly above,
@@ -332,6 +146,17 @@ GOVTEST_SLICE_REAPER_LIB="$SCRIPT_DIR/govtest_slice_reaper_lib.sh"
 }
 # shellcheck source=tests/infra/govtest_slice_reaper_lib.sh
 source "$GOVTEST_SLICE_REAPER_LIB"
+
+# The per-run substrate the ROW cycles share (task 8707): the run lifecycle
+# (cpu_gov_cycle_begin, _cleanup_all) and the confined-quota derivation
+# (_row4_confine_*).  MANDATORY, same idiom as the sources above.
+CPU_GOV_CYCLE_LIB="$SCRIPT_DIR/cpu_gov_cycle_lib.sh"
+[ -f "$CPU_GOV_CYCLE_LIB" ] || {
+    echo "ERROR: cpu_gov_cycle_lib.sh not found at $CPU_GOV_CYCLE_LIB" >&2
+    exit 1
+}
+# shellcheck source=tests/infra/cpu_gov_cycle_lib.sh
+source "$CPU_GOV_CYCLE_LIB"
 
 echo "=== cpu-load-governance integration tests (task 4634) ==="
 
@@ -387,20 +212,12 @@ live_cycle_gate() {
 }
 
 # ---------------------------------------------------------------------------
-# Hermetic workdir — cleaned up on EXIT.
+# Hermetic workdir, pid registries and the EXIT teardown (cpu_gov_cycle_lib.sh).
+# Slice teardown is unconditional (task 5930): this run's unit names derive
+# from $$ alone, so there is nothing to track.  Installed before the startup
+# sweep below, so the sweep itself is covered.
 # ---------------------------------------------------------------------------
-WORK="$(mktemp -d)"
-# Tracking variables for EXIT cleanup (crash-path protection).
-#
-# NOTE (task 5930): there are deliberately no `_ROW4_*_CREATED` slice-tracking
-# variables here any more.  Slice teardown is UNCONDITIONAL — this run's three
-# unit names are fully determined by `$$` before any cycle runs, so there is
-# nothing to record.  See govtest_slice_teardown in govtest_slice_reaper_lib.sh
-# for why the flags were removed rather than repaired.
-_ALL_MIX_PIDS=""
-# Wrapper pids of ROW4 burns not yet stopped (task 9698); see
-# _row4_launch_role_burn / _row4_stop_burns.
-_ROW4_BURN_PIDS=""
+cpu_gov_cycle_begin
 
 # ---------------------------------------------------------------------------
 # Hermeticity: neutralize default-ON memory gating (task 4911) for the live-PSI
@@ -420,44 +237,7 @@ printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.
     > "$_MEM_PSI_QUIET"
 export REIFY_CPU_ADMIT_MEM_PROC_PATH="$_MEM_PSI_QUIET"
 
-_cleanup_all() {
-    # Acts only in the shell that installed the EXIT trap: a launch clone TERMed before exec runs it too (task 10124).
-    # Keep this a [[ ]] or-list: [ ] and if-forms run the body anyway in some clones; see Cycle CLEANUP-CLONE.
-    [[ "${BASHPID:-$$}" == "$$" ]] || return 0
-    # Kill any lingering ROW2_3 mix background processes (crash-path reap).
-    if [ -n "${_ALL_MIX_PIDS:-}" ]; then
-        for _cpid in ${_ALL_MIX_PIDS}; do
-            kill "$_cpid" 2>/dev/null || true
-        done
-    fi
-    # Likewise any ROW4 burn this run was cut short before it could stop
-    # (task 9698).  The hermetic-guard burns run in this script's own cgroup,
-    # outside the govtest slices, so govtest_slice_teardown below cannot reach
-    # them.
-    if [ -n "${_ROW4_BURN_PIDS:-}" ]; then
-        for _cpid in ${_ROW4_BURN_PIDS}; do
-            kill "$_cpid" 2>/dev/null || true
-        done
-    fi
-    # Stop this run's private test slices — children first, then the
-    # confined-quota parent (H5, task 4926) — so no lingering systemd session
-    # units are left behind.
-    #
-    # UNCONDITIONAL since task 5930.  This previously consulted three
-    # `_ROW4_*_CREATED` flags, but the parent slice is vivified from FOUR
-    # call sites of _row4_confine_apply_quota while only TWO set the parent
-    # flag, and those two sit behind branches additionally requiring
-    # `taskset` and a readable Cpus_allowed_list — so on a host with cgroup
-    # governance but no `taskset`, the parent was created and never stopped
-    # on a fully GREEN exit.  The names are derivable from `$$` alone and
-    # `systemctl --user stop` on a never-started slice is a harmless no-op,
-    # so there is nothing to track and no call site left that can forget to.
-    govtest_slice_teardown "$$"
-    rm -rf "$WORK"
-}
-trap '_cleanup_all' EXIT
-
-# Startup sweep (task 5930) — install the trap FIRST (above) so the sweep
+# Startup sweep (task 5930) — the trap is installed FIRST (above) so the sweep
 # itself is covered, then reap any predecessor run's slices left behind by an
 # UNCATCHABLE exit.  Measured: this script's EXIT trap does run on SIGTERM,
 # SIGINT and SIGHUP, so only SIGKILL — a verify timeout, a harness reap, an
@@ -525,125 +305,6 @@ if [ "${REIFY_CPU_GOV_TEST_GATES_ONLY:-0}" = "1" ] && _govtest_seam_armed REIFY_
         live_cycle_gate "$_cycle" || true
     done
     exit 0
-fi
-
-# ============================================================================
-# Cycle SELF — pure-analyzer + instrument-reuse self-tests.
-# Always runs regardless of PSI/cgroup substrate availability.
-# Hermetic, never vacuous GREEN even on substrate-less CI.
-# ============================================================================
-echo ""
-echo "--- Cycle SELF: pure-analyzer self-tests via cpu_gov_instrument.py ---"
-
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP SELF: python3 not on PATH"
-else
-    # Synthetic quiet-PSI fixture (H5, task 4926): makes the always-on SELF
-    # cycle's PSI touchpoint (SELF-4) deterministic under concurrent pool
-    # load — routed via the REIFY_CPU_GOV_TEST_PROC_PATH testability seam
-    # (file header) instead of live /proc/pressure/cpu.  Mirrors the
-    # _MEM_PSI_QUIET pattern above and ROW4-BYPASS's REIFY_CPU_ADMIT_PROC_PATH.
-    _SELF_PSI_QUIET="$(mktemp -p "$WORK" self-psi-quiet.XXXXXX)"
-    printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        > "$_SELF_PSI_QUIET"
-    _SELF_PROC_PATH="${REIFY_CPU_GOV_TEST_PROC_PATH:-$_SELF_PSI_QUIET}"
-
-    # SELF-1: instrument file exists and is executable-by-python3.
-    assert "SELF-1: cpu_gov_instrument.py exists" \
-        test -f "$INSTRUMENT"
-
-    # SELF-2: selftest subcommand exits 0 (covers all pure-analyzer assertions
-    # with synthetic fixtures — hermetic, never vacuous).
-    assert "SELF-2: cpu_gov_instrument.py selftest exits 0" \
-        python3 "$INSTRUMENT" selftest
-
-    # SELF-3: re-export contract — instrument exposes busy_fraction, _read_proc_stat,
-    # NPROC (importlib reuse contract; verified via CLI probe subcommand).
-    assert "SELF-3: cpu_gov_instrument.py exports busy-fraction CLI" \
-        bash -c '
-            # Provide two identical trivial /proc/stat lines; delta=0 → fraction=0.0
-            f=$(mktemp)
-            echo "cpu  100 0 50 800 10 0 0 0 0 0" > "$f"
-            out=$(python3 "$1" busy-fraction "$f" "$f" 2>&1)
-            rc=$?
-            rm -f "$f"
-            # Should print something like "0.0 0.0" (fraction busy_cores)
-            [ "$rc" -eq 0 ]
-        ' _ "$INSTRUMENT"
-
-    # SELF-4 (H5, task 4926): psi-avg10 reads a synthetic quiet-PSI fixture
-    # deterministically (== 0.0), never live /proc/pressure/cpu — pool-safety
-    # for this always-on cycle (a concurrent pool member's real load can
-    # never perturb it).
-    assert "SELF-4: cpu_gov_instrument.py psi-avg10 <synthetic-quiet-fixture> == 0.0" \
-        bash -c '
-            out=$(python3 "$1" psi-avg10 "$2" 2>/dev/null)
-            [ "$out" = "0.0" ]
-        ' _ "$INSTRUMENT" "$_SELF_PROC_PATH"
-
-    # SELF-5: fair-share CLI: fair_share_floor(48, 32) = 1.5
-    assert "SELF-5: fair-share 48 32 outputs 1.5" \
-        bash -c '
-            out=$(python3 "$1" fair-share 48 32 2>/dev/null)
-            # Accept "1.5" or "1.50" — awk-style float
-            echo "$out" | grep -qE "^1\.5(0+)?$"
-        ' _ "$INSTRUMENT"
-
-    # SELF-6 (task 4967 / esc-4031-154): psi-some-total parses the `some`-line
-    # `total=` field (cumulative CPU-stall usec) from a PSI-formatted file —
-    # the windowed-delta counter ROW1-1 samples before/after its measure
-    # window, replacing the single post-hoc avg10 read that under-reported
-    # short-window contention. Mirrors SELF-4's synthetic-fixture idiom.
-    _SELF6_STALL_FIXTURE="$(mktemp -p "$WORK" self6-stall.XXXXXX)"
-    printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=123456\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        > "$_SELF6_STALL_FIXTURE"
-    assert "SELF-6a: cpu_gov_instrument.py psi-some-total <synthetic-fixture> == 123456" \
-        bash -c '
-            out=$(python3 "$1" psi-some-total "$2" 2>/dev/null)
-            [ "$out" = "123456" ]
-        ' _ "$INSTRUMENT" "$_SELF6_STALL_FIXTURE"
-
-    _SELF6_MALFORMED_FIXTURE="$(mktemp -p "$WORK" self6-malformed.XXXXXX)"
-    printf 'some avg10=0.00 avg60=0.00 avg300=0.00\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        > "$_SELF6_MALFORMED_FIXTURE"
-    assert "SELF-6b: cpu_gov_instrument.py psi-some-total <malformed/missing-total fixture> == unavailable" \
-        bash -c '
-            out=$(python3 "$1" psi-some-total "$2" 2>/dev/null)
-            [ "$out" = "unavailable" ]
-        ' _ "$INSTRUMENT" "$_SELF6_MALFORMED_FIXTURE"
-
-    # SELF-7 (task 10023): cgroup-usage-stamped prints the cpu.stat usage_usec
-    # AND a CLOCK_MONOTONIC stamp taken in the SAME process right after the
-    # read, so ROW1-1 measures its window read-to-read instead of trusting
-    # the nominal sleep.  Contract: one stdout line "<usage_usec> <monotonic_usec>"
-    # or the literal "unavailable", exit 0 either way (same as cgroup-usage).
-    # The fixture path ends in cpu.stat, which read_cgroup_cpu_usage takes verbatim.
-    _SELF7_DIR="$(mktemp -d -p "$WORK" self7.XXXXXX)"
-    printf 'usage_usec 424242\nuser_usec 1\nsystem_usec 2\n' > "$_SELF7_DIR/cpu.stat"
-    assert "SELF-7a: cpu_gov_instrument.py cgroup-usage-stamped <synthetic cpu.stat usage_usec=424242> == '424242 <monotonic_usec>' (exactly two integer fields, exit 0)" \
-        bash -c '
-            out=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            [[ "$out" =~ ^424242\ [0-9]+$ ]]
-        ' _ "$INSTRUMENT" "$_SELF7_DIR/cpu.stat"
-
-    assert "SELF-7b: cpu_gov_instrument.py cgroup-usage-stamped <non-existent cpu.stat> == unavailable (exit 0)" \
-        bash -c '
-            out=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            [ "$out" = "unavailable" ]
-        ' _ "$INSTRUMENT" "$_SELF7_DIR/absent/cpu.stat"
-
-    # Ordering only, no elapsed bound: two successive calls cannot stamp the
-    # same instant, so a constant stamp (or the usage echoed back) fails here.
-    assert "SELF-7c: cpu_gov_instrument.py cgroup-usage-stamped stamps a clock that advances — the second call's stamp is greater than the first's" \
-        bash -c '
-            re="^[0-9]+ ([0-9]+)\$"
-            first=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            second=$(python3 "$1" cgroup-usage-stamped "$2" 2>/dev/null) || exit 1
-            [[ "$first" =~ $re ]] || exit 1
-            first_stamp="${BASH_REMATCH[1]}"
-            [[ "$second" =~ $re ]] || exit 1
-            [ "${BASH_REMATCH[1]}" -gt "$first_stamp" ]
-        ' _ "$INSTRUMENT" "$_SELF7_DIR/cpu.stat"
 fi
 
 # ============================================================================
@@ -820,12 +481,8 @@ fi
 # ============================================================================
 # Confined-quota derivation (H5, task 4926) — shared parent-slice CPUQuota +
 # pin-list machinery, REUSED by Cycle ROW1, Cycle ROW2_3, and Cycle ROW4
-# below.  Hoisted here (ahead of every consumer) because bash requires a
-# function to be defined before its first call, and Cycle ROW1 is now the
-# first confined+pinned consumer in execution order.  Content is UNCHANGED
-# from the landed ROW4-1 implementation (task 4926 H5 phase 1) — only the
-# POSITION moved so cycles other than ROW4 can reuse it without re-deriving
-# delegation/pin logic.
+# below.  The _row4_confine_* functions live in cpu_gov_cycle_lib.sh; the
+# _ROW4_CONFINE_* values derived from them are assigned further down.
 #
 # cpu-governed-exec.sh deliberately NEVER sets CPUQuota on the governed scope
 # (keeps cpu.max=max, C-G1 work-conserving).  Capping the SHARED PARENT slice
@@ -851,98 +508,7 @@ fi
 # load on those CPUs shrinks the parent's time there, but it can no longer
 # re-place a spinner onto a CPU the other role does not share.
 #
-# _row4_confine_cores/_row4_confine_quota/_row4_confine_workers are pure (no
-# I/O beyond the fixed knob read, never nproc) so CONFINE-2's
-# nproc-independence check can invoke them directly under a faked nproc.
-# _row4_confine_cpus additionally reads ONLY this process's own
-# Cpus_allowed_list (never nproc), so the same faked-nproc idiom applies.
 # ============================================================================
-_row4_confine_cores() {
-    # Fixed scale-invariant knob — NEVER derived from nproc (anti-#4901: a
-    # measurement-footprint bound, not an admission count).
-    echo "${REIFY_CPU_GOV_TEST_CONFINE_CORES:-2}"
-}
-_row4_confine_quota() {
-    local cores
-    cores="$(_row4_confine_cores)"
-    echo "$(( cores * 100 ))%"
-}
-_row4_confine_workers() {
-    # Bounded per-role confined worker count derives from confine-cores, NOT
-    # nproc — so 2×workers ≈ 2×confine-cores oversubscribes the confined cap
-    # regardless of host size (mirrors ROW4-1's full-box "_ROW4_W=nproc"
-    # oversubscription idiom, scaled down to the confined budget).
-    _row4_confine_cores
-}
-# _row4_expand_cpu_list <list>
-#   Expands a CPU list of ids and N-M ranges ("0-3,7,9-10") into one decimal id
-#   per line.  Returns 1 for anything else — an empty or non-numeric entry, a
-#   descending range, a stride — with whatever it had expanded so far on stdout,
-#   so a caller must discard the output when it fails.
-_row4_expand_cpu_list() {
-    awk -v list="$1" 'BEGIN {
-        n = split(list, entry, ",")
-        for (i = 1; i <= n; i++) {
-            if (entry[i] ~ /^[0-9]+$/) { print entry[i] + 0; continue }
-            if (split(entry[i], bound, "-") == 2 &&
-                    bound[1] ~ /^[0-9]+$/ && bound[2] ~ /^[0-9]+$/ &&
-                    bound[1] + 0 <= bound[2] + 0) {
-                for (cpu = bound[1] + 0; cpu <= bound[2] + 0; cpu++) print cpu
-                continue
-            }
-            malformed = 1
-        }
-        exit malformed
-    }'
-}
-_row4_confine_cpus() {
-    # Confined burn pin list (esc-4926-3 ruling): the LAST confine-cores CPUs
-    # of this process's OWN allowed set, comma-joined as SINGLE ids — every
-    # worker is pinned to one of them (cpu_load_fixture.sh --pin-cpus takes ids
-    # and commas only), and the same list serves `taskset -c` for the launcher.
-    # SHARED, not per-run: concurrent pool runs deliberately derive the SAME
-    # list — cross-run contention on the pair deepens per-CPU co-residency
-    # and empirically improves ratio convergence (0.74 shared vs 0.69
-    # disjoint), while bounding the whole pool's aggregate ROW4 footprint to
-    # ~confine-cores CPUs.  Derived at runtime from the affinity mask — never
-    # a frozen CPU-id list, never nproc (anti-#4901).  Empty output = mask
-    # unreadable (caller must SKIP, not fall back to unpinned: unpinned is a
-    # guaranteed ~50/50 false-RED).  The LAST CPUs (not the first) avoid
-    # cpu0-adjacent housekeeping/IRQ bias.
-    if [ -n "${REIFY_CPU_GOV_TEST_CONFINE_CPUS:-}" ]; then
-        # The override is an operator's value, so it is expanded to single ids
-        # here and refused if it is not a CPU list at all: handed on as it
-        # stands, a range or a typo only surfaces as a fixture that never
-        # reports ready.  Exit 64 aborts the suite (set -e) at the hoisted
-        # _ROW4_CONFINE_CPUS assignment, before any guard that uses the list.
-        local override_ids
-        if ! override_ids="$(_row4_expand_cpu_list "$REIFY_CPU_GOV_TEST_CONFINE_CPUS")"; then
-            echo "ERROR: REIFY_CPU_GOV_TEST_CONFINE_CPUS must list CPU ids and ascending N-M ranges, e.g. 30,31 or 30-31 (got '${REIFY_CPU_GOV_TEST_CONFINE_CPUS}')" >&2
-            return 64
-        fi
-        echo "${override_ids//$'\n'/,}"
-        return 0
-    fi
-    local want mask
-    want="$(_row4_confine_cores)"
-    mask="$(awk '/^Cpus_allowed_list/{print $2}' /proc/self/status 2>/dev/null)"
-    [ -z "$mask" ] && return 0
-    # Keep the last $want ids of the expanded mask; comma-join.
-    _row4_expand_cpu_list "$mask" | tail -n "$want" | paste -sd, -
-}
-# _row4_confine_apply_quota <parent_slice> <quota>
-#   Best-effort: vivify the parent slice, then set its CPUQuota as a runtime
-#   property, through lib_cgroup.sh's shared setter
-#   cgroup_set_slice_runtime_property.  NEVER applied to the child
-#   scope/slice (that stays cpu.max=max, C-G1) — only ever to the shared
-#   parent, confining the whole subtree's footprint.
-_row4_confine_apply_quota() {
-    (
-        # shellcheck source=scripts/lib_cgroup.sh
-        source "$LIB_CGROUP" 2>/dev/null
-        cgroup_set_slice_runtime_property "$1" "CPUQuota=$2"
-    ) || true
-}
 
 # ============================================================================
 # Cycle SLICE-HYGIENE (task 8826) — the suite's systemd writes leave no
@@ -2317,6 +1883,96 @@ EOF_LAUNCH_STUB
     done
 fi
 
+# _cpu_gov_report_verdict <row-id> <verdict-line> [<label-suffix>]
+#   Reports one cpu_gov_instrument.py row-verdict line, "<OUTCOME> <reason>
+#   <detail>": SKIP echoes the detail, PASS asserts green.  Anything else (a
+#   FAIL, an empty capture, more than one line, a malformed reason) asserts
+#   RED, so a broken instrument never reads as a SKIP.
+_cpu_gov_report_verdict() {
+    local row_id="$1" line="$2" suffix="${3:-}"
+    local outcome="" reason="" detail=""
+    case "$line" in
+        *$'\n'*) ;;
+        *) read -r outcome reason detail <<< "$line" || true ;;
+    esac
+    if ! [[ "$reason" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || [ -z "$detail" ]; then
+        assert "${row_id}: no well-formed verdict from cpu_gov_instrument.py (got '${line}')${suffix}" \
+            test "malformed" = PASS
+        return 0
+    fi
+    case "$outcome" in
+        SKIP) echo "  SKIP ${row_id}: ${detail}" ;;
+        PASS) assert "${row_id}: ${detail}${suffix}" test PASS = PASS ;;
+        *) assert "${row_id}: ${detail}${suffix}" test "$outcome" = PASS ;;
+    esac
+}
+
+# ============================================================================
+# Cycle VERDICT-ROUTE — _cpu_gov_report_verdict fails safe.  Always runs: it
+# plants verdict lines, so it needs no PSI, python3 or cgroup substrate.
+# Every live ROW verdict reaches PASS, FAIL or SKIP only through this router,
+# and on a governance host it only ever sees well-formed lines, so its
+# fail-safe routes are pinned here: an empty capture, a non-verdict line, two
+# lines, a malformed reason, an unknown outcome and a FAIL each report RED;
+# only a well-formed SKIP echoes a SKIP, and only a well-formed PASS is green.
+# ============================================================================
+echo ""
+echo "--- Cycle VERDICT-ROUTE: _cpu_gov_report_verdict fails safe (always-on) ---"
+
+# _verdict_route_probe <line>: what the router prints for <line>, then "counts <PASS> <FAIL>".  It
+#   runs in a subshell with its own test_helpers counters, so a planted RED never reaches this run's.
+_verdict_route_probe() {
+    (
+        PASS=0
+        FAIL=0
+        _cpu_gov_report_verdict ROUTE-PROBE "$1"
+        echo "counts $PASS $FAIL"
+    )
+}
+
+# _verdict_routed_red <out>: the probe output is one RED assert and nothing else, never a SKIP echo.
+#   Each checker prints the probe output it judged: assert shows it only on a FAIL, so a green run
+#   never prints the planted FAIL lines.
+_verdict_routed_red() {
+    local out="$1"
+    printf 'probe output:\n%s\n' "$out"
+    [[ "$out" == "  FAIL: ROUTE-PROBE: "* ]] || return 1
+    [[ "$out" != *$'\n  SKIP '* ]] || return 1
+    [ "${out##*$'\n'}" = "counts 0 1" ]
+}
+# _verdict_routed_as <want> <out>: the probe output is exactly <want>.
+_verdict_routed_as() {
+    printf 'probe output:\n%s\n' "$2"
+    [ "$2" = "$1" ]
+}
+# Non-vacuity: the RED check rejects what a SKIP route prints, so VERDICT-ROUTE-1 can fail.
+_verdict_not_routed_red() { ! _verdict_routed_red "$1"; }
+
+_verdict_route_red_lines=(
+    ''
+    'garbage'
+    $'PASS within-bound d\nPASS within-bound d'
+    'SKIP Not_A_Reason d'
+    'SKIP probe-unusable'
+    'MAYBE within-bound d'
+    'FAIL above-bound d'
+)
+for _verdict_route_line in "${_verdict_route_red_lines[@]}"; do
+    _verdict_route_out="$(_verdict_route_probe "$_verdict_route_line")"
+    assert "VERDICT-ROUTE-1: '${_verdict_route_line//$'\n'/\\n}' reports RED, never SKIP" \
+        _verdict_routed_red "$_verdict_route_out"
+done
+
+_verdict_route_out="$(_verdict_route_probe 'SKIP probe-unusable d')"
+assert "VERDICT-ROUTE-2: a well-formed SKIP echoes exactly '  SKIP <row>: <detail>' and counts nothing" \
+    _verdict_routed_as $'  SKIP ROUTE-PROBE: d\ncounts 0 0' "$_verdict_route_out"
+assert "VERDICT-ROUTE-2b: the RED check rejects a SKIP-routed line" \
+    _verdict_not_routed_red "$_verdict_route_out"
+
+_verdict_route_out="$(_verdict_route_probe 'PASS within-bound d')"
+assert "VERDICT-ROUTE-3: a well-formed PASS asserts green" \
+    _verdict_routed_as $'  PASS: ROUTE-PROBE: d\ncounts 1 0' "$_verdict_route_out"
+
 # ============================================================================
 # Cycle ROW1 — §8 Row 1: lone governed source, box idle.
 # HOST-GATED (host_supports_governance + PSI + python3).
@@ -2381,904 +2037,16 @@ _ROW1_BURN_S="${REIFY_CPU_GOV_TEST_BURN_S:-$_ROW1_CONFINE_BURN_MIN}"
 _ROW1_SATURATION_FLOOR="${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85}"
 # Measurement-inactive floor (task 4967 follow-up / esc-4031-154 residual):
 # derived from the observed never-joined-scope residual (~0.001-0.003) plus
-# margin — see _row1_measurement_inactive below and the header knob doc.
+# margin — see cpu_gov_instrument.py's measurement_inactive.
 _ROW1_INACTIVE_FRACTION="${REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION:-0.02}"
-
-# _row1_stall_contended <total_before> <total_after> <window_us>
-#   Windowed-stall measurement-integrity predicate (task 4967 / esc-4031-154):
-#   delegates to cpu_gov_instrument.py's stall_fraction_contended, binding the
-#   REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION knob (default 0.5) read fresh
-#   at call time (mirrors the _row4_confine_* knob-reading idiom, so a
-#   per-call env override — e.g. a future faked-knob check in the style of
-#   CONFINE-2b — takes effect deterministically). Returns 0 (contended ->
-#   caller should SKIP) iff the windowed some.total delta as a fraction of
-#   window_us is >= the threshold; 1 (not contended) otherwise. A
-#   non-integer/"unavailable" sample (e.g. cpu.pressure unreadable) returns 1
-#   without invoking python3 — parity with the old avg10-unavailable branch,
-#   so an unreadable-pressure edge never masks a genuine governance break.
-_row1_stall_contended() {
-    local before="$1" after="$2" window_us="$3"
-    local threshold="${REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION:-0.5}"
-    case "$before" in ''|*[!0-9]*) return 1 ;; esac
-    case "$after" in ''|*[!0-9]*) return 1 ;; esac
-    python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import stall_fraction_contended
-ok = stall_fraction_contended(${before}, ${after}, ${window_us}, ${threshold})
-sys.exit(0 if ok else 1)
-" 2>/dev/null
-}
-
-# _row1_measurement_inactive <usage_fraction> <stall_fraction> <floor>
-#   Measurement-integrity predicate distinct from _row1_stall_contended above
-#   (task 4967 follow-up / esc-4031-154 residual): detects a confined scope
-#   that shows NEITHER meaningful usage NOR meaningful stall during the
-#   measurement window, i.e. the burn never joined its governed scope at all
-#   within warmup+measure. cpu-governed-exec.sh's own scope-creation
-#   (two systemd-run/DBus round-trips) plus the fixture's fork/exec can, under
-#   sufficiently extreme host load, take longer than the whole warmup+measure
-#   window — the confined workers are still stuck in an ANCESTOR cgroup's
-#   scheduling queue when BEFORE/AFTER are sampled, so the target slice's own
-#   usage_usec and cpu.pressure some.total both stay near-zero. This is the
-#   opposite failure shape from genuine contention (_row1_stall_contended):
-#   a task that is running-and-contended accrues HIGH stall; a task that does
-#   not exist yet in this cgroup accrues NEAR-ZERO stall too, because it is
-#   neither running nor runnable-but-stalled. Pure awk, no I/O, mirrors the
-#   ROW1-1-VACUITY-1/2 inline-awk idiom (simple threshold comparison, unlike
-#   the windowed-delta/counter-wrap arithmetic that justified a python
-#   analyzer for _row1_stall_contended). Returns 0 (inactive -> caller should
-#   SKIP) iff BOTH fractions are numeric and strictly below floor; 1 (not
-#   inactive -> proceed) if stall_fraction is "unavailable" or either
-#   fraction is >= floor — an unreadable sample never masks a genuine break,
-#   parity with _row1_stall_contended's unavailable handling.
-_row1_measurement_inactive() {
-    local usage_fraction="$1" stall_fraction="$2" floor="$3"
-    case "$stall_fraction" in unavailable) return 1 ;; esac
-    awk -v u="$usage_fraction" -v s="$stall_fraction" -v f="$floor" \
-        'BEGIN{ exit !((u+0) < (f+0) && (s+0) < (f+0)) }'
-}
-
-# _row1_measure_window <before_sample> <after_sample> <cores>
-#   Sample = a cgroup-usage-stamped line "<usage_usec> <stamp_us>" or "unavailable".
-#   Prints "<delta_usage_us> <window_us> <saturation>", the window being the interval
-#   MEASURED between the two stamps; a counter wrap clamps delta to 0.  Prints
-#   "unavailable" for a bad sample, non-positive cores, or a stamp that did not advance.
-_row1_measure_window() {
-    awk -v before="$1" -v after="$2" -v cores="$3" 'BEGIN {
-        stamped = "^[0-9]+ [0-9]+$"
-        split(before, b, " "); split(after, a, " ")
-        if (cores !~ /^[0-9]+$/ || cores + 0 <= 0 ||
-                before !~ stamped || after !~ stamped || a[2] + 0 <= b[2] + 0) {
-            print "unavailable"
-            exit
-        }
-        delta = a[1] - b[1]
-        if (delta < 0) delta = 0
-        window = a[2] - b[2]
-        printf "%d %d %.6f\n", delta, window, delta / (cores * window)
-    }'
-}
-
-# _row2_band_inconclusive <avg10> <threshold> <usage_fraction> <stall_before>
-#   <stall_after> <window_us>
-#   ROW2-1 band-decision predicate (task 4970, esc-4959-53): decides whether
-#   an in-band [threshold, 90) avg10 sample should SKIP as inconclusive
-#   (foreign load co-resident on the pinned CPUs) rather than fall through to
-#   the caller's existing hard FAIL. Reads the starvation floor internally
-#   from REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR (default 0.85 — the same
-#   knob ROW1-1 uses for its saturation check, read INVERTED here: a slice
-#   usage_fraction below the floor means the slice is STARVED rather than
-#   saturating its own confine-cores budget), mirroring how
-#   _row1_stall_contended reads its own threshold knob fresh at call time.
-#   Returns 0 (inconclusive -> caller SKIPs) IFF ALL hold: avg10 is numeric
-#   AND threshold <= avg10 < 90 (in-band; the < 90 keeps this predicate
-#   self-contained even though the caller's own >=90 branch already guards
-#   it) AND usage_fraction is numeric AND usage_fraction < floor (slice
-#   STARVED, not saturating its own budget — a genuine quiet-box regression
-#   would instead saturate it, the non-vacuity crux) AND
-#   _row1_stall_contended reports the windowed some.total stall as contended.
-#   Returns 1 (NOT inconclusive -> caller's hard assert stays reachable)
-#   otherwise, including any non-numeric/"unavailable" avg10 or
-#   usage_fraction — fail-safe, parity with _row1_stall_contended's /
-#   _row1_measurement_inactive's own unavailable handling: an unreadable
-#   sample must never mask a genuine break.
-_row2_band_inconclusive() {
-    local avg10="$1" threshold="$2" usage_fraction="$3"
-    local stall_before="$4" stall_after="$5" window_us="$6"
-    local floor="${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85}"
-
-    case "$avg10" in ''|*[!0-9.]*) return 1 ;; esac
-    case "$usage_fraction" in ''|*[!0-9.]*) return 1 ;; esac
-
-    awk -v a="$avg10" -v t="$threshold" \
-        'BEGIN{ exit !((a+0) >= (t+0) && (a+0) < 90) }' || return 1
-
-    awk -v u="$usage_fraction" -v f="$floor" \
-        'BEGIN{ exit !((u+0) < (f+0)) }' || return 1
-
-    _row1_stall_contended "$stall_before" "$stall_after" "$window_us"
-}
-
-# _row2_band_window <before_sample> <after_sample> <cores>
-#   Samples as in _row1_measure_window.  Prints "<usage_fraction> <window_us>" from the
-#   MEASURED window, or exactly "unavailable unavailable"; returns 0 on every path.
-_row2_band_window() {
-    local measured
-    measured="$(_row1_measure_window "$1" "$2" "$3" || true)"
-    awk 'NF == 3 { print $3, $2; found = 1 }
-         END { if (!found) print "unavailable unavailable" }' <<< "$measured"
-}
-
-# _row3_sample_usable <value>
-#   Shared numeric-usability predicate (task 5999 review-amendment,
-#   reviewer_comprehensive/duplication): a value is usable iff it is numeric
-#   (float-permissive, file's `case ''|*[!0-9.]*)` idiom) AND strictly
-#   positive by awk. Extracted so _row3_probe_sample and
-#   _row3_measurement_unusable cannot silently drift apart on what counts as
-#   a usable sample — two independently-editable copies of the identical
-#   case+awk triad is exactly the G7 no-lockstep-duplication shape
-#   _row3_within_bound was already extracted below to avoid. The literal
-#   "unavailable" sentinel needs no separate case: it already fails the
-#   numeric guard. Returns 0 (usable) / 1 (not usable).
-_row3_sample_usable() {
-    local v="$1"
-    case "$v" in ''|*[!0-9.]*) return 1 ;; esac
-    awk -v x="$v" 'BEGIN{ exit !((x+0) > 0) }'
-}
-
-# _row3_probe_sample <rc> <raw>
-#   Probe-sample normalizer for ROW3-1 (task 5999, #5999 false-RED): the
-#   live T_base capture used to collapse a timed-out (rc 124) or errored
-#   (rc != 0) probe to a literal "1" via `|| echo "1"` plus a rescue
-#   `[ -z "${_T_BASE}" ] || [ "${_T_BASE}" = "0" ] && _T_BASE="1"` — which
-#   reads as a legitimate 1.000000-second baseline and, divided into a real
-#   T_mix, manufactures an inflated slowdown ratio (the false RED this task
-#   fixes). Mirrors _row2_band_window's sentinel-propagation shape above:
-#   an unreadable/untrustworthy sample must propagate the literal
-#   "unavailable" sentinel rather than collapse to a numeric that reads as
-#   legitimate. Despite the historical name, this normalizer is probe-
-#   agnostic (review-amendment: the T_mix capture had the SAME
-#   stdout-only-collapse defect, asymmetrically left unfixed — see the T_mix
-#   live capture below), so it is called for BOTH T_base and T_mix.
-#
-#   Takes the probe's EXIT STATUS as an explicit first parameter because
-#   stdout ALONE cannot discriminate an errored probe that still printed a
-#   plausible number (e.g. a partial "1.000000") from a genuine measurement
-#   — the exit status is the only honest discriminator.
-#
-#   Echoes "unavailable" when: rc is non-zero or non-numeric; OR raw fails
-#   _row3_sample_usable (empty/non-numeric/<= 0 — a degenerate divisor or
-#   probe-work-time can never be a real wall-clock measurement). Otherwise
-#   echoes raw verbatim.
-_row3_probe_sample() {
-    local rc="$1" raw="$2"
-    case "$rc" in ''|*[!0-9]*) echo unavailable; return 0 ;; esac
-    [ "$rc" -ne 0 ] && { echo unavailable; return 0; }
-    _row3_sample_usable "$raw" || { echo unavailable; return 0; }
-    echo "$raw"
-}
-
-# _row3_measurement_unusable <t_base> <t_mix>
-#   ROW3-1 measurement-usability predicate (task 5999): both T_base and
-#   T_mix must be usable numeric samples (_row3_sample_usable) before the
-#   slowdown ratio (T_mix/T_base) means anything. Subsumes the pre-existing
-#   inline `awk -v m="${_T_MIX:-0}" 'BEGIN{exit !(m+0 <= 0)}'` T_mix-only
-#   hatch and closes the missing T_base arm — the #5999 defect WAS this
-#   asymmetry: T_mix got a guard (`|| echo "0"` plus this hatch), T_base got
-#   an ungarded `|| echo "1"` and no hatch at all. Both arguments run
-#   through the SAME loop AND the SAME usability predicate _row3_probe_sample
-#   itself uses on its raw value, so the symmetry is structural on two axes
-#   (T_base/T_mix, and capture-time normalization/here) rather than
-#   conventional.
-#
-#   Returns 0 (unusable -> caller SKIPs) iff EITHER argument fails
-#   _row3_sample_usable — which already covers the literal "unavailable"
-#   sentinel (it fails that predicate's numeric guard), empty/non-numeric,
-#   and <= 0 (a degenerate/negative divisor or probe-work-time can never be
-#   real). Returns 1 (usable -> the hard assert stays reachable) only when
-#   BOTH arguments pass.
-#
-#   Fails SAFE toward SKIP (rc 0) on a non-numeric/unavailable input — the
-#   OPPOSITE direction from _row1_stall_contended/_row1_measurement_inactive/
-#   _row2_band_inconclusive, which all fail toward "assert stays reachable"
-#   because there an unreadable sample could otherwise MASK a genuine break.
-#   Here T_base is the DIVISOR of the slowdown ratio: an unreadable divisor
-#   cannot produce evidence of anything, only noise, so continuing to the
-#   assert would manufacture a verdict rather than preserve one.
-_row3_measurement_unusable() {
-    local t_base="$1" t_mix="$2"
-    local v
-    for v in "$t_base" "$t_mix"; do
-        _row3_sample_usable "$v" || return 0
-    done
-    return 1
-}
-
-# _row3_within_bound <slowdown> <k> <floor>
-#   ROW3-1's bound predicate (task 5999): the SINGLE source of truth for "is
-#   this slowdown acceptable", encoding exactly what the inline
-#   `python3 -c` ROW3-1 assert used to evaluate: s <= k*floor AND s < 10.0.
-#   Extracting it here — and reusing it from the step-9 high-direction
-#   hedge — means the assert and the hedge cannot silently diverge the
-#   moment either bound is retuned (G7 no-lockstep-duplication); mirrors
-#   #5998's share_ge_proportional extraction (6b3c6c2879).
-#
-#   The 10.0 absolute ceiling is kept as a documented in-helper constant, NOT
-#   a new env knob: it already existed as an inline literal in the ROW3-1
-#   assert, so lifting it in here is a MOVE, not a new host-baked tunable
-#   (the file header's G6 CRUX forbids the latter). It independently bounds
-#   a runaway slowdown even when a large floor would otherwise satisfy the
-#   proportional K*floor clause (ROW3-1-BOUND-VACUITY-4/5 non-vacuity cases).
-#
-#   Returns 0 (within bound) iff slowdown is numeric AND s <= k*floor AND
-#   s < 10.0. Returns 1 (breached / NOT within) on a non-numeric slowdown —
-#   fail-safe, so an unreadable measurement can never be laundered into a
-#   PASS.
-_row3_within_bound() {
-    local slowdown="$1" k="$2" floor="$3"
-    # Absolute anti-runaway ceiling (4415 cannot recur) — moved verbatim
-    # from the old inline `python3 -c` copy, not a new tunable.
-    local ceiling=10.0
-    case "$slowdown" in ''|*[!0-9.]*) return 1 ;; esac
-    awk -v s="$slowdown" -v k="$k" -v f="$floor" -v c="$ceiling" \
-        'BEGIN{ exit !((s+0) <= (k+0)*(f+0) && (s+0) < (c+0)) }'
-}
-
-# _row3_slowdown_inconclusive <slowdown> <k> <floor> <contended>
-#   ROW3-1's high-direction hedge (task 5999): the row currently has NO hatch
-#   at all in the high-slowdown direction, which is exactly the direction a
-#   busy host pushes it (the #5999 false RED). COMPOSED from
-#   _row3_within_bound above — never a second copy of the bound — so the
-#   hedge SKIPs in exactly the cases the assert would otherwise FAIL
-#   (G7 no-lockstep-duplication; mirrors #5998's share_ge_proportional
-#   extraction, 6b3c6c2879).
-#
-#   Returns 0 (inconclusive -> caller SKIPs) iff the slowdown is NOT within
-#   _row3_within_bound's bound AND contended="1". Returns 1 (not
-#   inconclusive -> the hard assert stays reachable) otherwise — including
-#   when the slowdown IS within bound (a hedge must never suppress a green,
-#   mirrors 2908c04db0 test(5998): ROW4-1-QUIET-VACUITY-3) and when the
-#   slowdown breaches the bound but contended != "1" (a runaway slowdown on
-#   a quiet box must still hard-FAIL, so the #4415 regression this row
-#   exists to catch cannot recur).
-#
-#   The conjunction (breach AND contended) is not a new policy: ROW2-2 (see
-#   the ROW2-2 assert below) already SKIPs on precisely "sub-90% completion
-#   AND _ROW23_CONTENDED" — this hedge follows the same precedent. contended
-#   is a plain 0/1 flag; the live caller passes _row3_foreign_load's
-#   refined verdict below rather than _ROW23_CONTENDED directly (review-
-#   amendment: raw _ROW23_CONTENDED alone is neither immune to an
-#   unreadable-PSI false positive nor independent of this row's own failure
-#   mode — see _row3_foreign_load's docstring) — no new sample, threshold,
-#   or env knob is introduced beyond what _row3_foreign_load documents.
-#
-#   Fails SAFE toward "hard assert stays reachable" (rc 1) on a non-numeric
-#   slowdown — the SAME direction as _row3_within_bound's own fail-safe
-#   (deliberately the OPPOSITE direction from _row3_measurement_unusable,
-#   which guards the slowdown ratio's divisor rather than the ratio itself).
-#   Without this explicit guard, composing through _row3_within_bound alone
-#   would flip an unreadable slowdown into a false "breached" signal and
-#   this hedge would SKIP it — swallowing the very case that must surface as
-#   a hard, visible FAIL at the assert below instead (never masked).
-_row3_slowdown_inconclusive() {
-    local slowdown="$1" k="$2" floor="$3" contended="$4"
-    [ "$contended" = "1" ] || return 1
-    case "$slowdown" in ''|*[!0-9.]*) return 1 ;; esac
-    if _row3_within_bound "$slowdown" "$k" "$floor"; then
-        return 1
-    else
-        return 0
-    fi
-}
-
-# _row3_foreign_load <contended> <avg10_rc> <usage_fraction>
-#   ROW3-1 review-amendment (task 5999, reviewer_comprehensive/robustness +
-#   /test-quality): refines the raw _ROW23_CONTENDED signal before it may
-#   license _row3_slowdown_inconclusive's SKIP. Reads the starvation floor
-#   internally from REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR (default 0.85)
-#   — the SAME knob _row2_band_inconclusive already reads for the identical
-#   starved-vs-saturating distinction — fresh at call time.
-#
-#   Closes two gaps a genuine over-admission regression (#4415) could
-#   otherwise exploit to launder itself into a green ROW3-1 run:
-#     1. avg10_rc must be "0" (a genuine PSI read): _ROW23_CONTENDED is "1"
-#        whenever avg10 >= 90, but the live capture defaults avg10 to "99"
-#        when the PSI read itself FAILS (an unreadable cpu.pressure file,
-#        not genuine contention) — the same "unreadable sample collapsing to
-#        a numeric that reads as legitimate" defect class _row3_probe_sample
-#        exists to eliminate, reintroduced on the contention axis. avg10_rc
-#        carries whether the read actually succeeded, so an unreadable PSI
-#        file can no longer manufacture contended=1.
-#     2. the slice must be STARVED (usage_fraction < floor), mirroring
-#        _row2_band_inconclusive's own starved-vs-saturating discriminator:
-#        a genuine over-admission regression drives too many governed
-#        sources into the SAME task slice, which self-inflicts high avg10 on
-#        that slice WHILE the slice keeps consuming its own cpu.pressure
-#        budget (NOT starved) — so avg10 alone cannot distinguish foreign
-#        load from the exact failure this row exists to catch; a saturating
-#        slice must still hard-FAIL.
-#
-#   Echoes "1" iff contended="1" AND avg10_rc="0" AND usage_fraction is
-#   numeric AND usage_fraction < floor; "0" otherwise — including a
-#   non-numeric usage_fraction (fail-safe: an unreadable STARVATION signal
-#   must not license a SKIP either).
-_row3_foreign_load() {
-    local contended="$1" avg10_rc="$2" usage_fraction="$3"
-    local floor="${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85}"
-    [ "$contended" = "1" ] || { echo 0; return 0; }
-    [ "$avg10_rc" = "0" ] || { echo 0; return 0; }
-    case "$usage_fraction" in ''|*[!0-9.]*) echo 0; return 0 ;; esac
-    awk -v u="$usage_fraction" -v f="$floor" 'BEGIN{ exit !((u+0) < (f+0)) }' || { echo 0; return 0; }
-    echo 1
-}
-
-# Non-vacuity guard (always-on, no cgroup needed): proves the saturation
-# comparison below is capable of going RED — a synthetic usage just BELOW
-# floor·budget must be rejected, one just AT floor·budget must be accepted.
-# Mirrors CONFINE-VACUITY-1/2's tight-boundary shape; exercises only pure
-# awk arithmetic so it is expected to pass immediately (no orchestration
-# seam needed).
-_row1_vacuity_budget=1000000
-_row1_vacuity_below="$(awk -v f="$_ROW1_SATURATION_FLOOR" -v b="$_row1_vacuity_budget" 'BEGIN{printf "%d", f*b - b*0.01}')"
-_row1_vacuity_at="$(awk -v f="$_ROW1_SATURATION_FLOOR" -v b="$_row1_vacuity_budget" 'BEGIN{printf "%d", f*b}')"
-assert "ROW1-1-VACUITY-1: saturation check rejects just-below-floor usage (${_row1_vacuity_below}/${_row1_vacuity_budget} vs floor=${_ROW1_SATURATION_FLOOR})" \
-    bash -c '
-        awk -v d="$1" -v b="$2" -v f="$3" "BEGIN{ ok=((d+0)/(b+0) >= f+0); exit (ok ? 1 : 0) }"
-    ' _ "$_row1_vacuity_below" "$_row1_vacuity_budget" "$_ROW1_SATURATION_FLOOR"
-assert "ROW1-1-VACUITY-2: saturation check accepts at-floor usage (${_row1_vacuity_at}/${_row1_vacuity_budget} vs floor=${_ROW1_SATURATION_FLOOR})" \
-    bash -c '
-        awk -v d="$1" -v b="$2" -v f="$3" "BEGIN{ ok=((d+0)/(b+0) >= f+0); exit (ok ? 0 : 1) }"
-    ' _ "$_row1_vacuity_at" "$_row1_vacuity_budget" "$_ROW1_SATURATION_FLOOR"
-
-# Non-vacuity guard for the windowed stall-contention SKIP predicate
-# (task 4967 / esc-4031-154): a single post-hoc cpu.pressure avg10 read is a
-# 10s-decayed moving average sampled against a ~3s measure window, and
-# systematically under-reports contention accrued in that short window — the
-# exact gap that let esc-4031-154 false-RED (saturation 0.137 while avg10
-# stayed < 10). _row1_stall_contended instead windows a `some.total`
-# before/after delta over the SAME measure window. High measured stall must
-# trigger SKIP; low measured stall must NOT (so a genuine quiet-box
-# governance break stays reachable — the non-vacuity crux); a counter-wrap
-# sample must fail safe to NOT-contended. Mirrors CONFINE-VACUITY-1/2's
-# tight-boundary shape.
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP ROW1-1-STALL-VACUITY: python3 not on PATH"
-else
-    assert "ROW1-1-STALL-VACUITY-1: high stall (before=0 after=900000 window=1000000) => contended (SKIP)" \
-        _row1_stall_contended 0 900000 1000000
-
-    _row1_stall_vacuity2_rc=0
-    _row1_stall_contended 0 100000 1000000 || _row1_stall_vacuity2_rc=$?
-    assert "ROW1-1-STALL-VACUITY-2: low stall (before=0 after=100000 window=1000000) => NOT contended (assertion stays reachable)" \
-        test "$_row1_stall_vacuity2_rc" -ne 0
-
-    _row1_stall_vacuity3_rc=0
-    _row1_stall_contended 500000 100000 1000000 || _row1_stall_vacuity3_rc=$?
-    assert "ROW1-1-STALL-VACUITY-3: counter-wrap (before=500000 after=100000 window=1000000) => NOT contended (safe)" \
-        test "$_row1_stall_vacuity3_rc" -ne 0
-fi
-
-# Non-vacuity guard for the second, distinct measurement-integrity predicate
-# (task 4967 follow-up / esc-4031-154 residual): _row1_stall_contended above
-# only catches a source that IS running and IS contended (high stall).
-# Under sufficiently extreme host load the burn can instead fail to join its
-# governed scope at all within warmup+measure, showing NEITHER meaningful
-# usage NOR meaningful stall — the opposite shape, which the stall-SKIP is
-# structurally incapable of catching. A synthetic near-zero usage+stall pair
-# must be accepted as inactive (SKIP); a genuine sub-saturation governance
-# break (meaningful usage, low stall) must NOT be masked (the non-vacuity
-# crux); a contended source (low usage, high stall) is the stall-SKIP's job,
-# not this one's; an unavailable stall sample must fail safe to NOT-inactive
-# (parity with _row1_stall_contended's unavailable handling). Pure awk, no
-# cgroup/python3 needed, so always-on — mirrors CONFINE-VACUITY-1/2's
-# tight-boundary shape.
-assert "ROW1-1-INACTIVE-VACUITY-1: near-zero usage+stall (u=0.001 s=0.001 f=0.02) => inactive (SKIP)" \
-    _row1_measurement_inactive 0.001 0.001 0.02
-
-_row1_inactive_vacuity2_rc=0
-_row1_measurement_inactive 0.5 0.001 0.02 || _row1_inactive_vacuity2_rc=$?
-assert "ROW1-1-INACTIVE-VACUITY-2: genuine sub-saturation (u=0.5 s=0.001 f=0.02) => NOT inactive (assertion stays reachable)" \
-    test "$_row1_inactive_vacuity2_rc" -ne 0
-
-_row1_inactive_vacuity3_rc=0
-_row1_measurement_inactive 0.001 0.9 0.02 || _row1_inactive_vacuity3_rc=$?
-assert "ROW1-1-INACTIVE-VACUITY-3: contended source (u=0.001 s=0.9 f=0.02) => NOT inactive (stall-SKIP's job, not this one's)" \
-    test "$_row1_inactive_vacuity3_rc" -ne 0
-
-_row1_inactive_vacuity4_rc=0
-_row1_measurement_inactive 0.001 unavailable 0.02 || _row1_inactive_vacuity4_rc=$?
-assert "ROW1-1-INACTIVE-VACUITY-4: unavailable stall sample (u=0.001 s=unavailable f=0.02) => NOT inactive (fails safe)" \
-    test "$_row1_inactive_vacuity4_rc" -ne 0
-
-# ROW1-1-WINDOW-VACUITY (task 10023): ROW1-1 divides by the interval MEASURED
-# between its two cgroup-usage-stamped reads, never by the nominal MEASURE_S
-# sleep.  _row1_measure_window <before_sample> <after_sample> <cores> takes two
-# "<usage_usec> <stamp_us>" samples (or "unavailable") and prints
-# "<delta_usage_us> <window_us> <saturation>", or "unavailable".  Pure awk, no
-# python3, no cgroup: always-on.
-# Every capture is `$(helper ... || true)`, never `|| echo <sentinel>`: an
-# undefined helper must leave an EMPTY capture, which FAILs, rather than
-# manufacture the sentinel a case expects.  Outputs compare by exact string.
-_row1_window_vacuity1="$(_row1_measure_window "1000000 5000000" "7000000 8600000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-1: NON-VACUITY CRUX -- 6.0 CPU-s over a MEASURED 3.6 s window on 2 cores => '6000000 3600000 0.833333' (got '${_row1_window_vacuity1}'); a nominal 3 s budget would have read 1.000000 and hidden the deficit" \
-    test "$_row1_window_vacuity1" = "6000000 3600000 0.833333"
-
-_row1_window_vacuity2="$(_row1_measure_window "0 0" "6000000 3000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-2: 6.0 CPU-s over a 3.0 s window on 2 cores => '6000000 3000000 1.000000' (got '${_row1_window_vacuity2}')" \
-    test "$_row1_window_vacuity2" = "6000000 3000000 1.000000"
-
-_row1_window_vacuity3="$(_row1_measure_window unavailable "6000000 3000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-3: unavailable BEFORE sample => 'unavailable' (got '${_row1_window_vacuity3}')" \
-    test "$_row1_window_vacuity3" = "unavailable"
-
-_row1_window_vacuity4="$(_row1_measure_window "0 0" unavailable 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-4: unavailable AFTER sample => 'unavailable' (got '${_row1_window_vacuity4}')" \
-    test "$_row1_window_vacuity4" = "unavailable"
-
-_row1_window_vacuity5="$(_row1_measure_window "100 5000000" "200 5000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-5: non-advancing stamp (before=after=5000000) => 'unavailable' (got '${_row1_window_vacuity5}'); never a divide-by-zero, never a nominal-window fallback" \
-    test "$_row1_window_vacuity5" = "unavailable"
-
-_row1_window_vacuity6="$(_row1_measure_window "9000000 1000000" "100 4000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-6: counter wrap (after usage < before usage) => '0 3000000 0.000000' (got '${_row1_window_vacuity6}'); delta clamps to 0 so the live chain's delta<=0 SKIP still fires" \
-    test "$_row1_window_vacuity6" = "0 3000000 0.000000"
-
-_row1_window_vacuity7="$(_row1_measure_window 123 "6000000 3000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7: malformed one-field BEFORE sample => 'unavailable' (got '${_row1_window_vacuity7}')" \
-    test "$_row1_window_vacuity7" = "unavailable"
-
-_row1_window_vacuity7b="$(_row1_measure_window "abc 5000000" "6000000 8000000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7b: non-numeric field in a two-field BEFORE sample => 'unavailable' (got '${_row1_window_vacuity7b}'); awk would otherwise coerce it to 0 and print a plausible number" \
-    test "$_row1_window_vacuity7b" = "unavailable"
-
-_row1_window_vacuity7c="$(_row1_measure_window "1000000 5000000" "abc 8600000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7c: non-numeric field in the AFTER sample => 'unavailable' (got '${_row1_window_vacuity7c}'); both samples are held to the same format" \
-    test "$_row1_window_vacuity7c" = "unavailable"
-
-_row1_window_vacuity7d="$(_row1_measure_window "1000000 5000000 9" "7000000 8600000" 2 || true)"
-assert "ROW1-1-WINDOW-VACUITY-7d: three-field BEFORE sample => 'unavailable' (got '${_row1_window_vacuity7d}'); a sample is exactly two fields" \
-    test "$_row1_window_vacuity7d" = "unavailable"
-
-_row1_window_vacuity8="$(_row1_measure_window "1000000 5000000" "7000000 8600000" x || true)"
-assert "ROW1-1-WINDOW-VACUITY-8: non-numeric cores => 'unavailable' (got '${_row1_window_vacuity8}')" \
-    test "$_row1_window_vacuity8" = "unavailable"
-
-_row1_window_vacuity8c="$(_row1_measure_window "1000000 5000000" "7000000 8600000" 2x || true)"
-assert "ROW1-1-WINDOW-VACUITY-8c: cores with trailing garbage ('2x') => 'unavailable' (got '${_row1_window_vacuity8c}'); awk alone would coerce it to 2" \
-    test "$_row1_window_vacuity8c" = "unavailable"
-
-_row1_window_vacuity8b="$(_row1_measure_window "1000000 5000000" "7000000 8600000" 0 || true)"
-assert "ROW1-1-WINDOW-VACUITY-8b: zero cores => 'unavailable' (got '${_row1_window_vacuity8b}'); never a divide-by-zero" \
-    test "$_row1_window_vacuity8b" = "unavailable"
-
-# Non-vacuity guard for the NEW ROW2-1 band-decision predicate (task 4970,
-# esc-4959-53/esc-4959-57): closes the 50-90 avg10 gap in Cycle ROW2_3's
-# ROW2-1 assertion, where an in-band [AGENT_THRESHOLD, 90) avg10 sample falls
-# through to a hard FAIL today even when it is caused by foreign load
-# co-resident on the pinned CPUs. _row2_band_inconclusive
-# <avg10> <threshold> <usage_fraction> <stall_before> <stall_after>
-# <window_us> decides SKIP (rc 0, inconclusive) vs. NOT-inconclusive (rc != 0,
-# the caller's existing hard assert stays reachable).
-#
-# A slice-relative stall signal ALONE cannot gate this without making ROW2-1
-# vacuous: avg10 (some.pressure) and the windowed some.total stall-fraction
-# are the SAME signal at the SAME cgroup scope (avg10 ~= 100*stall-fraction
-# at steady state), so avg10>=50 implies windowed stall-fraction gtrsim 0.5
-# implies _row1_stall_contended fires across the ENTIRE band -- gating on
-# stall alone would make the FAIL branch unreachable. The discriminator that
-# separates a genuine quiet-box regression from foreign load is the slice's
-# OWN usage-fraction, reusing the existing ROW1-1 saturation floor (default
-# 0.85) read inverted: usage_fraction < floor => starved => foreign;
-# usage_fraction >= floor => saturating => genuine regression (case 2 below
-# is the non-vacuity crux this guards). Gated on python3 (case 1 exercises
-# _row1_stall_contended); pure synthetic inputs, no cgroup/PSI needed.
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP ROW2-1-BAND-VACUITY: python3 not on PATH"
-else
-    # (1) FOREIGN / esc-4959-53 replay: in-band avg10=57 (threshold=50),
-    # slice STARVED (usage_fraction=0.30 < floor 0.85), windowed stall high
-    # (before=0 after=900000 window=1000000) => INCONCLUSIVE (rc 0 => SKIP).
-    assert "ROW2-1-BAND-VACUITY-1: FOREIGN replay (avg10=57 threshold=50 usage_fraction=0.30 starved, stall high) => inconclusive (SKIP)" \
-        _row2_band_inconclusive 57 50 0.30 0 900000 1000000
-
-    # (2) NON-VACUITY CRUX / quiet-box governance break: SAME in-band avg10
-    # and SAME high stall as (1), but the slice's OWN usage is SATURATING
-    # (0.95 >= floor 0.85) => a genuine governance regression, NOT foreign
-    # load => NOT inconclusive (rc != 0 => the caller's hard assert/FAIL
-    # stays reachable). Forbids gating the SKIP on stall/avg10 alone.
-    _row2_band_vacuity2_rc=0
-    _row2_band_inconclusive 57 50 0.95 0 900000 1000000 || _row2_band_vacuity2_rc=$?
-    assert "ROW2-1-BAND-VACUITY-2: NON-VACUITY CRUX -- same in-band avg10+stall but SATURATING usage (0.95 >= floor) => NOT inconclusive (FAIL stays reachable)" \
-        test "$_row2_band_vacuity2_rc" -ne 0
-
-    # (3) BELOW BAND: avg10=30 < threshold=50 => not this predicate's job (the
-    # caller's own < threshold pass-branch handles it) => NOT inconclusive.
-    _row2_band_vacuity3_rc=0
-    _row2_band_inconclusive 30 50 0.30 0 900000 1000000 || _row2_band_vacuity3_rc=$?
-    assert "ROW2-1-BAND-VACUITY-3: below band (avg10=30 < threshold=50) => NOT inconclusive" \
-        test "$_row2_band_vacuity3_rc" -ne 0
-
-    # (4) AT/ABOVE 90: avg10=95 => the existing _ROW23_CONTENDED (>=90) branch's
-    # job, not this predicate's => NOT inconclusive. Keeps the predicate
-    # self-contained/correct even called without the caller's own >=90 guard.
-    _row2_band_vacuity4_rc=0
-    _row2_band_inconclusive 95 50 0.30 0 900000 1000000 || _row2_band_vacuity4_rc=$?
-    assert "ROW2-1-BAND-VACUITY-4: at/above 90 (avg10=95) => NOT inconclusive (other branch's job)" \
-        test "$_row2_band_vacuity4_rc" -ne 0
-
-    # (5) FAIL-SAFE: usage_fraction unavailable (in-band avg10=57) => never
-    # mask a genuine break => NOT inconclusive, parity with
-    # _row1_stall_contended's/_row1_measurement_inactive's own unavailable
-    # handling.
-    _row2_band_vacuity5_rc=0
-    _row2_band_inconclusive 57 50 unavailable 0 900000 1000000 || _row2_band_vacuity5_rc=$?
-    assert "ROW2-1-BAND-VACUITY-5: FAIL-SAFE -- usage_fraction unavailable (avg10=57) => NOT inconclusive (never mask a genuine break)" \
-        test "$_row2_band_vacuity5_rc" -ne 0
-fi
-
-# ROW2-1-BAND-WINDOW-VACUITY (task 10025): ROW2_3's ROW2-1 sizes its usage
-# fraction and its stall window from the interval MEASURED between two
-# cgroup-usage-stamped reads, never from a nominal warm-up budget.
-# _row2_band_window <before_sample> <after_sample> <cores> takes two
-# "<usage_usec> <stamp_us>" samples (or "unavailable") and prints
-# "<usage_fraction> <window_us>", or exactly "unavailable unavailable".
-# Cases 1-5 are pure awk: always-on.  Cases 6-8 feed the two fields into
-# _row2_band_inconclusive as the live cycle does, which reaches python3 through
-# _row1_stall_contended: gated on _PYTHON_AVAILABLE like ROW2-1-BAND-VACUITY.
-# Every capture is `$(helper ... || true)`, never `|| echo <sentinel>`: an
-# undefined helper must leave an EMPTY capture, which FAILs.  Outputs compare by
-# exact string and rcs by exact value, never `-ne 0`.
-_row2_band_window1="$(_row2_band_window "0 0" "14000000 10000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-1: NON-VACUITY CRUX -- 14.0 CPU-s over a MEASURED 10 s window on 2 cores => '0.700000 10000000' (got '${_row2_band_window1}'); a nominal 8 s budget would have read 0.875000, i.e. saturating, and hidden the starvation" \
-    test "$_row2_band_window1" = "0.700000 10000000"
-
-_row2_band_window2="$(_row2_band_window unavailable "14000000 10000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-2: unavailable BEFORE sample => 'unavailable unavailable' (got '${_row2_band_window2}')" \
-    test "$_row2_band_window2" = "unavailable unavailable"
-
-_row2_band_window3="$(_row2_band_window "0 0" unavailable 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-3: unavailable AFTER sample => 'unavailable unavailable' (got '${_row2_band_window3}')" \
-    test "$_row2_band_window3" = "unavailable unavailable"
-
-_row2_band_window4="$(_row2_band_window "100 5000000" "200 5000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-4: non-advancing stamp (before=after=5000000) => 'unavailable unavailable' (got '${_row2_band_window4}'); never a divide-by-zero, never a nominal-window fallback" \
-    test "$_row2_band_window4" = "unavailable unavailable"
-
-_row2_band_window5="$(_row2_band_window "9000000 1000000" "100 4000000" 2 || true)"
-assert "ROW2-1-BAND-WINDOW-VACUITY-5: counter wrap (after usage < before usage) => '0.000000 3000000' (got '${_row2_band_window5}'); delta clamps to 0, never a negative fraction" \
-    test "$_row2_band_window5" = "0.000000 3000000"
-
-# _row2_band_window_verdict_is <expected_capture> <expected_rc> <before_sample>
-#   <after_sample> <stall_after>
-#   Test-side composition of ROW2-1's band decision on 2 cores (avg10 57 against
-#   threshold 50, stall 0 -> <stall_after>).  Passes iff _row2_band_window's
-#   capture equals <expected_capture> AND _row2_band_inconclusive's rc equals
-#   <expected_rc>, both exactly, so an empty capture cannot pass by yielding rc 1.
-_row2_band_window_verdict_is() {
-    local expected_capture="$1" expected_rc="$2" before="$3" after="$4" stall_after="$5"
-    local capture usage_fraction window_us rc=0
-    capture="$(_row2_band_window "$before" "$after" 2 || true)"
-    if [ "$capture" != "$expected_capture" ]; then
-        echo "capture '${capture}' != expected '${expected_capture}'"
-        return 1
-    fi
-    read -r usage_fraction window_us <<< "$capture"
-    _row2_band_inconclusive 57 50 "$usage_fraction" 0 "$stall_after" "$window_us" || rc=$?
-    if [ "$rc" -ne "$expected_rc" ]; then
-        echo "band decision rc ${rc} != expected ${expected_rc}"
-        return 1
-    fi
-}
-
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP ROW2-1-BAND-WINDOW-VACUITY-6..8: python3 not on PATH"
-else
-    assert "ROW2-1-BAND-WINDOW-VACUITY-6: USAGE CRUX -- measured usage 0.70 is starved (< floor 0.85) and stall 0->6000000 over the 10 s window is contended (0.6) => '0.700000 10000000' and inconclusive (rc 0); a nominal 8 s budget reads 0.875, saturating, and would leave the hard assert reachable" \
-        _row2_band_window_verdict_is "0.700000 10000000" 0 "0 0" "14000000 10000000" 6000000
-    assert "ROW2-1-BAND-WINDOW-VACUITY-7: STALL-WINDOW CRUX -- stall 0->4500000 over the MEASURED 10 s window is 0.45, not contended => '0.700000 10000000' and NOT inconclusive (rc 1, the hard assert stays reachable); a nominal 8 s window would read 0.5625 and SKIP" \
-        _row2_band_window_verdict_is "0.700000 10000000" 1 "0 0" "14000000 10000000" 4500000
-    assert "ROW2-1-BAND-WINDOW-VACUITY-8: END-TO-END FAIL-SAFE -- an unavailable sample (avg10=57 in-band, stall 0->6000000) => 'unavailable unavailable' and NOT inconclusive (rc 1, never masks a genuine regression)" \
-        _row2_band_window_verdict_is "unavailable unavailable" 1 unavailable "14000000 10000000" 6000000
-fi
-
-# Non-vacuity guard for the NEW ROW3-1 baseline-sample normalizer (task 5999,
-# #5999 false-RED): the live T_base capture used to collapse a timed-out or
-# errored probe to a literal "1" (`|| echo "1"` plus a
-# `[ -z ] || [ = "0" ]` rescue), which reads as a legitimate 1.000000-second
-# baseline and, divided into a real T_mix, manufactures an inflated slowdown
-# ratio -- the false RED. _row3_probe_sample <rc> <raw> takes the probe's EXIT
-# STATUS as an explicit parameter because stdout alone cannot discriminate an
-# errored probe that still printed a plausible number from a genuine
-# measurement (case 2 below). Mirrors _row2_band_window's
-# "unavailable"-sentinel-propagation shape above -- same class of
-# defect (an unreadable/untrustworthy sample collapsing to a numeric that
-# reads as legitimate), same remedy.
-#
-# Pure shell+awk, NO python3 needed, so always-on -- same wider-coverage
-# rationale as ROW2-1-BAND-WINDOW-VACUITY-1..5 above.
-#
-# Capture idiom: "$(_row3_probe_sample ... || true)" -- MUST be `|| true`, NOT
-# `|| echo unavailable`: an echo-unavailable fallback would make every case
-# below pass even while the helper is undefined and would destroy the RED
-# signal (same prohibition as ROW2-1-BAND-WINDOW-VACUITY's capture idiom above).
-
-# (1) REGRESSION CRUX / #5999 replay: probe timed out (rc=124, no stdout) =>
-# propagate "unavailable", never the old collapse to "1".
-_row3_bsv1="$(_row3_probe_sample 124 "" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-1: REGRESSION CRUX -- timed-out probe (rc=124, raw='') => 'unavailable' (never the old '1')" \
-    test "$_row3_bsv1" = "unavailable"
-
-# (2) Probe errored but still printed a plausible number -- stdout alone
-# cannot discriminate this from a genuine 1-second baseline; the EXIT STATUS
-# is the only honest discriminator, so rc=1 must still sentinel even though
-# raw looks legitimate.
-_row3_bsv2="$(_row3_probe_sample 1 "1.000000" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-2: errored probe (rc=1) with plausible stdout ('1.000000') => 'unavailable' (a failed probe must never be laundered into a legitimate-looking baseline)" \
-    test "$_row3_bsv2" = "unavailable"
-
-# (3) rc=0 but empty stdout => unavailable.
-_row3_bsv3="$(_row3_probe_sample 0 "" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-3: rc=0 with empty stdout => 'unavailable'" \
-    test "$_row3_bsv3" = "unavailable"
-
-# (4) rc=0, degenerate divisor "0.000000" => unavailable.
-_row3_bsv4="$(_row3_probe_sample 0 "0.000000" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-4: rc=0 with degenerate divisor ('0.000000') => 'unavailable'" \
-    test "$_row3_bsv4" = "unavailable"
-
-# (5) rc=0, non-numeric stdout => unavailable.
-_row3_bsv5="$(_row3_probe_sample 0 "abc" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-5: rc=0 with non-numeric stdout ('abc') => 'unavailable'" \
-    test "$_row3_bsv5" = "unavailable"
-
-# (6) NON-VACUITY CRUX: rc=0 with a genuine positive baseline passes through
-# verbatim, asserted NUMERICALLY via awk (locale-proof) -- sentinelling a GOOD
-# baseline would make ROW3-1 SKIP unconditionally, which is vacuous.
-_row3_bsv6="$(_row3_probe_sample 0 "2.750000" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-6: NON-VACUITY CRUX -- rc=0 with genuine baseline ('2.750000') passes through (got ${_row3_bsv6})" \
-    awk -v v="$_row3_bsv6" 'BEGIN{ exit !((v+0) > 2.74 && (v+0) < 2.76) }'
-
-# (7)/(8) task 5999 review-amendment (reviewer_comprehensive/test-coverage):
-# the rc guard (case ''|*[!0-9]*)) is not reachable from the only production
-# call site, which always assigns rc from a literal "0" or a captured "$?"
-# (always numeric 0-255) -- but it was also previously unverified by any
-# case here. Pin it directly rather than dropping it: dropping would leave
-# `[ "$rc" -ne 0 ]` to run on a raw empty/non-numeric rc, which errors under
-# `set -e` instead of returning false.
-_row3_bsv7="$(_row3_probe_sample "" "2.0" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-7: rc='' (empty, non-numeric) => 'unavailable' even with a plausible raw value" \
-    test "$_row3_bsv7" = "unavailable"
-
-_row3_bsv8="$(_row3_probe_sample "abc" "2.0" 2>/dev/null || true)"
-assert "ROW3-1-BASE-SAMPLE-VACUITY-8: rc='abc' (non-numeric) => 'unavailable' even with a plausible raw value" \
-    test "$_row3_bsv8" = "unavailable"
-
-# Non-vacuity guard for the NEW ROW3-1 measurement-usability predicate (task
-# 5999): both T_base and T_mix must be usable numeric samples before ROW3-1's
-# slowdown ratio (T_mix/T_base) means anything.
-# _row3_measurement_unusable <t_base> <t_mix> subsumes today's inline
-# `awk -v m="${_T_MIX:-0}" 'BEGIN{exit !(m+0 <= 0)}'` T_mix-only hatch (case 4
-# below is byte-equivalent to it) and closes the missing T_base arm the #5999
-# false-RED exploited -- the #5999 defect IS the asymmetry: T_mix got a
-# hatch, T_base did not. Treating both probes through ONE predicate makes the
-# symmetry structural rather than conventional.
-#
-# Predicate-rc contract (rc 0 = unusable/inconclusive -> caller SKIPs; rc != 0
-# = usable -> the hard assert stays reachable), same convention as
-# _row2_band_inconclusive/_row1_stall_contended/_row1_measurement_inactive.
-# Fails SAFE toward SKIP (rc 0) on a non-numeric input -- the OPPOSITE
-# direction from those predicates' "fail toward assert stays reachable": this
-# predicate guards the DIVISOR of the slowdown ratio, and an unreadable
-# divisor can only manufacture noise, never evidence of a governance break,
-# so continuing to the assert would manufacture a verdict rather than
-# preserve one.
-#
-# Pure shell+awk, NO python3 needed, so always-on -- same wider-coverage
-# rationale as ROW3-1-BASE-SAMPLE-VACUITY above.
-
-# (1) THE GAP: t_base unavailable, t_mix usable => unusable (SKIP). No guard
-# at all exists for this direction today -- the #5999 defect.
-assert "ROW3-1-UNUSABLE-VACUITY-1: THE GAP -- t_base=unavailable, t_mix=3.0 => unusable (SKIP; no guard exists for this direction today)" \
-    _row3_measurement_unusable unavailable 3.0
-
-# (2) t_base non-numeric.
-assert "ROW3-1-UNUSABLE-VACUITY-2: t_base=abc (non-numeric), t_mix=3.0 => unusable (SKIP)" \
-    _row3_measurement_unusable abc 3.0
-
-# (3) t_base degenerate divisor.
-assert "ROW3-1-UNUSABLE-VACUITY-3: t_base=0 (degenerate divisor), t_mix=3.0 => unusable (SKIP)" \
-    _row3_measurement_unusable 0 3.0
-
-# (4) PRESERVES THE EXISTING HATCH: t_mix<=0, byte-equivalent to today's
-# inline `awk -v m="${_T_MIX:-0}" 'BEGIN{exit !(m+0 <= 0)}'` T_mix-only hatch.
-assert "ROW3-1-UNUSABLE-VACUITY-4: PRESERVES THE EXISTING HATCH -- t_base=2.0, t_mix=0 => unusable (SKIP; byte-equivalent to today's inline T_mix<=0 hatch)" \
-    _row3_measurement_unusable 2.0 0
-
-# (5) Symmetric counterpart: t_mix unavailable.
-assert "ROW3-1-UNUSABLE-VACUITY-5: t_base=2.0, t_mix=unavailable => unusable (SKIP; symmetric treatment of both probes)" \
-    _row3_measurement_unusable 2.0 unavailable
-
-# (6) NON-VACUITY CRUX: both usable => NOT unusable, so ROW3-1's hard assert
-# stays reachable.
-_row3_muv6_rc=0
-_row3_measurement_unusable 3.0 9.0 || _row3_muv6_rc=$?
-assert "ROW3-1-UNUSABLE-VACUITY-6: NON-VACUITY CRUX -- t_base=3.0, t_mix=9.0 (both usable) => NOT unusable (ROW3-1's hard assert stays reachable)" \
-    test "$_row3_muv6_rc" -ne 0
-
-# (7) END-TO-END COMPOSE / #5999 false-RED replay: feed a timed-out probe
-# through the step-2 helper, then into this predicate. The OLD collapse
-# produced t_base=1 (usable) => slowdown 9.0/1=9.0 > K*floor=6.0 (K=4,
-# floor=1.5 defaults) => the false RED this task fixes; the fix instead SKIPs
-# as inconclusive.
-_row3_muv7_tb="$(_row3_probe_sample 124 "" 2>/dev/null || true)"
-assert "ROW3-1-UNUSABLE-VACUITY-7: END-TO-END COMPOSE / #5999 false-RED replay -- timed-out probe -> _row3_probe_sample -> t_base=${_row3_muv7_tb}, t_mix=9.000000 => unusable (SKIP; OLD collapse made t_base=1 => usable => slowdown 9.0/1=9.0 > K*floor=6.0 => the false RED)" \
-    _row3_measurement_unusable "$_row3_muv7_tb" "9.000000"
-
-# (8) COMPOSE CRUX counterpart: a genuine baseline through the step-2 helper
-# must NOT blanket-SKIP ROW3-1 -- real slowdown 9.0/3.0=3.0 is inside the
-# bound and must still be evaluated.
-_row3_muv8_tb="$(_row3_probe_sample 0 "3.000000" 2>/dev/null || true)"
-_row3_muv8_rc=0
-_row3_measurement_unusable "$_row3_muv8_tb" "9.000000" || _row3_muv8_rc=$?
-assert "ROW3-1-UNUSABLE-VACUITY-8: COMPOSE CRUX counterpart -- genuine probe -> _row3_probe_sample -> t_base=${_row3_muv8_tb}, t_mix=9.000000 => NOT unusable (the fix must not blanket-SKIP; real slowdown 9.0/3.0=3.0 must still be evaluated)" \
-    test "$_row3_muv8_rc" -ne 0
-
-# Non-vacuity guard for the NEW ROW3-1 bound predicate (task 5999): the
-# SINGLE source of truth for ROW3-1's bound, encoding EXACTLY what the
-# inline `python3 -c` ROW3-1 assert evaluates today: `s <= k*floor AND
-# s < 10.0`. _row3_within_bound <slowdown> <k> <floor> (rc 0 = within the
-# bound, rc != 0 = breached) will replace that inline copy in step-7 so the
-# bound has one definition instead of two independently-driftable ones
-# (G7 no-lockstep-duplication) — the new high-direction hedge (step-9) must
-# skip in EXACTLY the cases the assert would fail, so both consult this same
-# predicate rather than restating the comparison.
-#
-# Pure awk, NO python3 needed, so always-on.
-
-# (1) s=3.0 k=4 floor=1.5 (bound=6.0) => within.
-assert "ROW3-1-BOUND-VACUITY-1: s=3.0 k=4 floor=1.5 (bound=6.0) => within_bound" \
-    _row3_within_bound 3.0 4 1.5
-
-# (2) BOUNDARY: s exactly AT K*floor => within, pinning the <= inclusivity.
-assert "ROW3-1-BOUND-VACUITY-2: BOUNDARY -- s=6.0 k=4 floor=1.5, exactly K*floor => within_bound (pins <= inclusivity)" \
-    _row3_within_bound 6.0 4 1.5
-
-# (3) s beyond K*floor => NOT within.
-_row3_bndv3_rc=0
-_row3_within_bound 7.0 4 1.5 || _row3_bndv3_rc=$?
-assert "ROW3-1-BOUND-VACUITY-3: s=7.0 k=4 floor=1.5 (bound=6.0) => NOT within_bound" \
-    test "$_row3_bndv3_rc" -ne 0
-
-# (4) HARD-CEILING NON-VACUITY: the proportional clause is satisfied
-# (K*floor=160 >> s) but the absolute < 10.0 ceiling still breaches => NOT
-# within. Proves the ceiling clause is independently load-bearing and cannot
-# be dissolved by a large floor.
-_row3_bndv4_rc=0
-_row3_within_bound 10.5 4 40 || _row3_bndv4_rc=$?
-assert "ROW3-1-BOUND-VACUITY-4: HARD-CEILING NON-VACUITY -- s=10.5 k=4 floor=40 (K*floor=160, proportional clause satisfied) => NOT within_bound (absolute ceiling independently load-bearing)" \
-    test "$_row3_bndv4_rc" -ne 0
-
-# (5) CEILING BOUNDARY: s exactly AT the absolute ceiling => NOT within,
-# pinning the strict < (not <=).
-_row3_bndv5_rc=0
-_row3_within_bound 10.0 4 40 || _row3_bndv5_rc=$?
-assert "ROW3-1-BOUND-VACUITY-5: CEILING BOUNDARY -- s=10.0 k=4 floor=40, exactly the absolute ceiling => NOT within_bound (pins strict <)" \
-    test "$_row3_bndv5_rc" -ne 0
-
-# (6) FAIL-SAFE: non-numeric slowdown => NOT within, so an unreadable
-# measurement can never be laundered into a PASS.
-_row3_bndv6_rc=0
-_row3_within_bound abc 4 1.5 || _row3_bndv6_rc=$?
-assert "ROW3-1-BOUND-VACUITY-6: FAIL-SAFE -- s=abc (non-numeric) k=4 floor=1.5 => NOT within_bound (never laundered into a PASS)" \
-    test "$_row3_bndv6_rc" -ne 0
-
-# Non-vacuity guard for the NEW ROW3-1 high-direction hedge (task 5999):
-# _row3_slowdown_inconclusive <slowdown> <k> <floor> <contended> (rc 0 =
-# inconclusive -> caller SKIPs; rc != 0 = the hard assert stays reachable) is
-# the high-direction hedge ROW3-1 currently lacks entirely -- composed from
-# _row3_within_bound (step-9's definition), never a second copy of the bound.
-# SKIPs only on the conjunction NOT within_bound AND _ROW23_CONTENDED==1,
-# mirroring ROW2-2's existing "sub-90% completion AND _ROW23_CONTENDED =>
-# SKIP" conjunction (see the ROW2-2 assert below) -- a precedent-following
-# hedge, not new policy.
-#
-# Pure shell, NO python3 needed, so always-on.
-
-# (1) FALSE-RED REPLAY: s=9.0 breaches the 6.0 bound (k=4 floor=1.5) on a
-# slice whose own avg10 >= 90 => inconclusive (SKIP). The exact #5999 shape.
-assert "ROW3-1-CONTENDED-VACUITY-1: FALSE-RED REPLAY -- s=9.0 k=4 floor=1.5 (breaches bound=6.0) contended=1 => inconclusive" \
-    _row3_slowdown_inconclusive 9.0 4 1.5 1
-
-# (2) NON-VACUITY CRUX: same breach, but UNCONTENDED => NOT inconclusive, so
-# the hard assert stays reachable -- a runaway slowdown on a quiet box must
-# still hard-FAIL (the #4415 regression this row exists to catch cannot
-# recur).
-_row3_civ2_rc=0
-_row3_slowdown_inconclusive 9.0 4 1.5 0 || _row3_civ2_rc=$?
-assert "ROW3-1-CONTENDED-VACUITY-2: NON-VACUITY CRUX -- s=9.0 k=4 floor=1.5 (breaches bound) contended=0 => NOT inconclusive (hard assert stays reachable, #4415 cannot recur)" \
-    test "$_row3_civ2_rc" -ne 0
-
-# (3) FORBIDS SUPPRESSING A GREEN: s=3.0 is well inside the bound; even
-# contended, a hedge must never convert a green into a SKIP (mirrors
-# 2908c04db0 test(5998): ROW4-1-QUIET-VACUITY-3 forbids suppressing a green).
-_row3_civ3_rc=0
-_row3_slowdown_inconclusive 3.0 4 1.5 1 || _row3_civ3_rc=$?
-assert "ROW3-1-CONTENDED-VACUITY-3: FORBIDS SUPPRESSING A GREEN -- s=3.0 k=4 floor=1.5 (well within bound=6.0) contended=1 => NOT inconclusive (assert still runs and PASSes)" \
-    test "$_row3_civ3_rc" -ne 0
-
-# (4) CEILING DIRECTION: the absolute-ceiling breach (not just the
-# proportional K*floor clause) is covered too.
-assert "ROW3-1-CONTENDED-VACUITY-4: CEILING DIRECTION -- s=10.5 k=4 floor=40 (K*floor=160 satisfied, absolute ceiling breached) contended=1 => inconclusive" \
-    _row3_slowdown_inconclusive 10.5 4 40 1
-
-# (5) same ceiling breach, UNCONTENDED => NOT inconclusive.
-_row3_civ5_rc=0
-_row3_slowdown_inconclusive 10.5 4 40 0 || _row3_civ5_rc=$?
-assert "ROW3-1-CONTENDED-VACUITY-5: s=10.5 k=4 floor=40 (ceiling breach) contended=0 => NOT inconclusive (hard assert stays reachable)" \
-    test "$_row3_civ5_rc" -ne 0
-
-# (6) FAIL-SAFE: unreadable slowdown is never masked by the hedge.
-_row3_civ6_rc=0
-_row3_slowdown_inconclusive abc 4 1.5 1 || _row3_civ6_rc=$?
-assert "ROW3-1-CONTENDED-VACUITY-6: FAIL-SAFE -- s=abc (non-numeric) k=4 floor=1.5 contended=1 => NOT inconclusive (unreadable measurement never masked)" \
-    test "$_row3_civ6_rc" -ne 0
-
-# Non-vacuity guard for the NEW ROW3-1 contention-refinement predicate (task
-# 5999 review-amendment, reviewer_comprehensive/robustness + /test-quality):
-# _row3_foreign_load <contended> <avg10_rc> <usage_fraction> is what the live
-# caller now feeds into _row3_slowdown_inconclusive's <contended> argument
-# instead of raw _ROW23_CONTENDED, closing two gaps: (1) an unreadable PSI
-# read defaults avg10 to "99" (>= 90), which would otherwise manufacture
-# contended=1 with zero genuine evidence; (2) avg10 >= 90 alone is not
-# independent of the failure ROW3-1 exists to catch, since a genuine
-# over-admission regression self-inflicts pressure on its OWN slice -- so a
-# starved-vs-saturating check (mirroring _row2_band_inconclusive) is
-# required too.
-#
-# Pure shell+awk, NO python3 needed, so always-on.
-
-# (1) FOREIGN LOAD CONFIRMED: contended, a genuine PSI read (avg10_rc=0),
-# and the slice is STARVED (0.5 < default floor 0.85) => foreign load.
-_row3_flv1="$(_row3_foreign_load 1 0 0.5 2>/dev/null || true)"
-assert "ROW3-1-FOREIGN-LOAD-VACUITY-1: contended=1 avg10_rc=0 usage_fraction=0.5 (starved) => '1' (got '${_row3_flv1}')" \
-    test "$_row3_flv1" = "1"
-
-# (2) NON-VACUITY CRUX (self-inflicted / SATURATING): same contended+genuine
-# signal, but usage_fraction=0.95 is AT/ABOVE the floor -- the slice is
-# saturating its OWN budget, exactly the over-admission regression this row
-# exists to catch, so foreign load must NOT be reported.
-_row3_flv2="$(_row3_foreign_load 1 0 0.95 2>/dev/null || true)"
-assert "ROW3-1-FOREIGN-LOAD-VACUITY-2: NON-VACUITY CRUX -- contended=1 avg10_rc=0 usage_fraction=0.95 (saturating, not starved) => '0' (got '${_row3_flv2}')" \
-    test "$_row3_flv2" = "0"
-
-# (3) UNREADABLE PSI: avg10_rc != 0 means _ROW23_AVG10 was the manufactured
-# "99" fallback, not a genuine reading -- must not license a SKIP.
-_row3_flv3="$(_row3_foreign_load 1 1 0.5 2>/dev/null || true)"
-assert "ROW3-1-FOREIGN-LOAD-VACUITY-3: contended=1 avg10_rc=1 (PSI read failed) usage_fraction=0.5 => '0' (got '${_row3_flv3}')" \
-    test "$_row3_flv3" = "0"
-
-# (4) NOT CONTENDED at all (avg10 genuinely < 90).
-_row3_flv4="$(_row3_foreign_load 0 0 0.5 2>/dev/null || true)"
-assert "ROW3-1-FOREIGN-LOAD-VACUITY-4: contended=0 avg10_rc=0 usage_fraction=0.5 => '0' (got '${_row3_flv4}')" \
-    test "$_row3_flv4" = "0"
-
-# (5) FAIL-SAFE: non-numeric/unavailable usage_fraction must not license a
-# SKIP either -- an unreadable starvation signal is not evidence of foreign
-# load.
-_row3_flv5="$(_row3_foreign_load 1 0 unavailable 2>/dev/null || true)"
-assert "ROW3-1-FOREIGN-LOAD-VACUITY-5: FAIL-SAFE -- contended=1 avg10_rc=0 usage_fraction=unavailable => '0' (got '${_row3_flv5}')" \
-    test "$_row3_flv5" = "0"
-
-# (6) BOUNDARY: usage_fraction exactly AT the default floor (0.85) is NOT
-# starved -- pins the strict '<', same convention _row2_band_inconclusive
-# uses for the identical starvation check.
-_row3_flv6="$(_row3_foreign_load 1 0 0.85 2>/dev/null || true)"
-assert "ROW3-1-FOREIGN-LOAD-VACUITY-6: BOUNDARY -- contended=1 avg10_rc=0 usage_fraction=0.85 (== floor) => '0' (got '${_row3_flv6}')" \
-    test "$_row3_flv6" = "0"
+# Windowed-stall contention threshold (task 4967 / esc-4031-154), shared by
+# ROW1-1 and ROW2-1's band decision.
+_ROW1_STALL_SKIP_FRACTION="${REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION:-0.5}"
 
 if ! live_cycle_gate ROW1-1; then
     :
+elif [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
+    echo "  SKIP ROW1-1: python3 unavailable"
 elif ! command -v taskset >/dev/null 2>&1; then
     # Measurement-integrity skip (esc-4926-3): without affinity pinning the
     # confined saturation measurement is unreliable — never fall back to
@@ -3370,53 +2138,26 @@ else
     # Stop the burn now that the AFTER sample is taken (or the window never opened).
     _row4_stop_burns
 
-    _ROW1_WINDOW="$(_row1_measure_window "$_ROW1_SAMPLE_BEFORE" "$_ROW1_SAMPLE_AFTER" "$_ROW4_CONFINE_CORES" || true)"
-    read -r _ROW1_USAGE_DELTA _ROW1_WINDOW_US _ROW1_SATURATION <<< "${_ROW1_WINDOW:-unavailable}"
-
-    # Windowed stall fraction (display-only; the decision itself is made by
-    # _row1_stall_contended below) over the SAME measured window as the usage
-    # delta, so it exists only once that window does.  Non-positive window or
-    # counter-wrap prints "0".
-    _ROW1_STALL_FRACTION="unavailable"
-    _ROW1_CONTENDED=0
-    if [[ "$_ROW1_WINDOW_US" =~ ^[0-9]+$ ]]; then
-        if [ "$_ROW1_STALL_BEFORE" != "unavailable" ] && \
-           [ "$_ROW1_STALL_AFTER" != "unavailable" ]; then
-            _ROW1_STALL_FRACTION="$(awk -v b="$_ROW1_STALL_BEFORE" -v a="$_ROW1_STALL_AFTER" -v w="$_ROW1_WINDOW_US" \
-                'BEGIN{ if (w+0<=0 || (a+0)<(b+0)) {print "0"} else {printf "%.6f", (a-b)/w} }')"
-        fi
-        if _row1_stall_contended "$_ROW1_STALL_BEFORE" "$_ROW1_STALL_AFTER" "$_ROW1_WINDOW_US"; then
-            _ROW1_CONTENDED=1
-        fi
-    fi
-
-    # Measurement-integrity SKIP (never a false-RED under concurrent load):
-    # a burn that never reported ready (no window to measure), empty slice
-    # rel-path, an unreadable stamped sample, non-positive delta, detected
-    # foreign contention on the pinned CPUs (esc-4926-3, a WINDOWED some.total
-    # stall-fraction delta bracketed over the measure window rather than a
-    # single post-hoc decayed avg10 read), or a never-joined-scope measurement
-    # artifact (esc-4031-154 residual, task 4967 follow-up: under extreme load
-    # the burn can fail to join its governed scope within warmup+measure at
-    # all, showing neither meaningful usage nor meaningful stall — the opposite
-    # shape from contention, so distinct from the stall-SKIP above).
+    # Measurement-integrity SKIPs (never a false-RED under concurrent load): a
+    # burn that never reported ready has no window, and an empty slice
+    # rel-path has nothing to read.  The rest is one row1-verdict call over
+    # the MEASURED window: an unreadable stamped sample or a zero delta, a
+    # contended windowed some.total stall (foreign load on the pinned CPUs,
+    # esc-4926-3), or a never-joined-scope measurement (esc-4031-154 residual)
+    # SKIP; then the saturation floor decides.
     if [ "$_ROW1_READY" -eq 0 ]; then
         echo "  SKIP ROW1-1: burn did not report ready within the ${_ROW4_READY_DEADLINE_S}s anti-hang bound — no window to measure"
     elif [ -z "${_ROW1_TASK_SLICE_REL:-}" ]; then
         echo "  SKIP ROW1-1: slice rel-path discovery failed (empty) — cannot compute saturation"
-    elif [ "$_ROW1_USAGE_DELTA" = "unavailable" ]; then
-        echo "  SKIP ROW1-1: a stamped cpu.stat sample was unreadable, or its stamp did not advance — measurement inconclusive"
-    elif [ "$_ROW1_USAGE_DELTA" -le 0 ]; then
-        echo "  SKIP ROW1-1: cpu.stat usage_usec delta is zero — measurement inconclusive"
-    elif [ "$_ROW1_CONTENDED" -eq 1 ]; then
-        echo "  SKIP ROW1-1: foreign contention detected on pinned CPUs (task-slice windowed stall_fraction=${_ROW1_STALL_FRACTION} >= threshold=${REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION:-0.5}) — inconclusive, not a governance failure"
-    elif _row1_measurement_inactive "$_ROW1_SATURATION" "$_ROW1_STALL_FRACTION" "$_ROW1_INACTIVE_FRACTION"; then
-        echo "  SKIP ROW1-1: measurement inactive — confined scope shows neither meaningful usage nor stall (usage_fraction=${_ROW1_SATURATION}, stall_fraction=${_ROW1_STALL_FRACTION}, both < floor=${_ROW1_INACTIVE_FRACTION}) — burn likely never joined its governed scope within warmup+measure, not a governance failure"
     else
-        assert "ROW1-1: lone confined+pinned source saturates >= ${_ROW1_SATURATION_FLOOR} of cores×measured window (Δusage=${_ROW1_USAGE_DELTA}usec, window=${_ROW1_WINDOW_US}usec, cores=${_ROW4_CONFINE_CORES}, saturation=${_ROW1_SATURATION}, stall_fraction=${_ROW1_STALL_FRACTION}, host_avg10=${_ROW1_HOST_AVG10}, worker_cpus=${_ROW1_WORKER_CPUS//$'\n'/,})" \
-            bash -c '
-                awk -v s="$1" -v f="$2" "BEGIN{ exit !(s+0 >= f+0) }"
-            ' _ "$_ROW1_SATURATION" "$_ROW1_SATURATION_FLOOR"
+        _ROW1_VERDICT="$(python3 "$INSTRUMENT" row1-verdict \
+            --usage-before="$_ROW1_SAMPLE_BEFORE" --usage-after="$_ROW1_SAMPLE_AFTER" \
+            --stall-before="$_ROW1_STALL_BEFORE" --stall-after="$_ROW1_STALL_AFTER" \
+            --cores="$_ROW4_CONFINE_CORES" --saturation-floor="$_ROW1_SATURATION_FLOOR" \
+            --stall-threshold="$_ROW1_STALL_SKIP_FRACTION" \
+            --inactive-floor="$_ROW1_INACTIVE_FRACTION" || true)"
+        _cpu_gov_report_verdict ROW1-1 "$_ROW1_VERDICT" \
+            " (host_avg10=${_ROW1_HOST_AVG10}, worker_cpus=${_ROW1_WORKER_CPUS//$'\n'/,})"
     fi
 fi
 
@@ -3445,18 +2186,19 @@ fi
 #      slice's OWN cpu.pressure avg10 (per-cgroup, not global).  When every
 #      source reported ready, the mix is stopped right after T_mix.
 #
-# §8 Row 2 assertions: subtree avg10 < REIFY_CPU_ADMIT_AGENT_THRESHOLD; all
-#   confined+pinned sources completed.
-# §8 Row 3 assertion (ROW3-1, task 5999 — see the ROW3-1 note above): the
-#   slowdown = T_mix/T_base decision is a four-branch chain, in order:
-#     1. either probe unusable (_row3_measurement_unusable)         → SKIP
+# §8 Row 2 assertions: subtree avg10 < REIFY_CPU_ADMIT_AGENT_THRESHOLD
+#   (row2_1_verdict); >= 90% of confined+pinned sources completed
+#   (row2_2_verdict).
+# §8 Row 3 assertion (ROW3-1, task 5999): once the mix reported ready, the
+#   slowdown = T_mix/T_base verdict is ONE cpu_gov_instrument.py row3-verdict
+#   call (row3_verdict), in order:
+#     1. either probe unusable                                      → SKIP
 #     2. slowdown < fair_share_floor(active, confine-cores)         → SKIP
-#     3. slowdown breaches [.., K·floor] AND < 10 (_row3_within_bound)
-#        AND the task slice has a GENUINE foreign-load reading
-#        (_row3_foreign_load: avg10 >= 90 from an actual PSI read, AND
-#        the slice is starved rather than self-inflicting the load)  → SKIP
-#     4. otherwise → hard assert: slowdown within [fair_share_floor,
-#        K·floor] AND < 10 (the anti-runaway guarantee; #4415 cannot recur).
+#     3. slowdown above K·floor or the 10 ceiling AND a GENUINE
+#        foreign-load reading (avg10 >= 90 from an actual PSI read,
+#        slice starved rather than self-inflicting the load)        → SKIP
+#     4. otherwise PASS within the band, FAIL above it (the
+#        anti-runaway guarantee; #4415 cannot recur).
 # Every real assertion carries a measurement-integrity SKIP fallback (never a
 # false-RED under concurrent pool load, esc-4926-3).
 # ============================================================================
@@ -3702,10 +2444,13 @@ _row23_window_fixture() {
         > "$1/cpu.pressure"
 }
 
-# _row23_window_advanced <before_sample> <after_sample>: both are stamped samples and the stamp advanced.
+# _row23_window_advanced <before_sample> <after_sample>: both are stamped samples and the stamp advanced (cpu_gov_instrument.py's measure_window).
 _row23_window_advanced() {
-    local window_re='^[0-9.]+ [0-9]+$'
-    [[ "$(_row2_band_window "$1" "$2" 1 || true)" =~ $window_re ]]
+    PYTHONPATH="$SCRIPT_DIR" python3 -c '
+import sys
+import cpu_gov_instrument as cgi
+sys.exit(0 if cgi.measure_window(sys.argv[1], sys.argv[2], 1) is not None else 1)
+' "$1" "$2"
 }
 
 if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
@@ -3880,8 +2625,7 @@ else
     # No cleanup marking needed (task 5930): teardown is unconditional.
 
     # Mix width (H5, task 4926): confine-cores task-role sources + 1
-    # merge-role source — footprint-bound, NOT nproc-scaled (anti-#4901;
-    # REIFY_CPU_GOV_TEST_MIXFACTOR no longer applies here, see file header).
+    # merge-role source — footprint-bound, NOT nproc-scaled (anti-#4901).
     _MIX_N="$_ROW4_CONFINE_W"
     # active_sources for fair_share_floor: _MIX_N task + 1 merge.
     _ACTIVE_SOURCES=$(( _MIX_N + 1 ))
@@ -3934,22 +2678,15 @@ PROBE_PY
     # (a) Pre-measure T_base: uncontended CONFINED+PINNED governed probe
     #     (H5: same confine-cores CPUs the mix will run on, so the baseline
     #     is a fair comparison point, not diluted by a different slice/CPU
-    #     set). Captures the probe's EXIT STATUS explicitly (task 5999,
-    #     #5999 false-RED) instead of masking it behind `|| echo "1"` — no
-    #     `|| echo <sentinel>` fallback appears in this capture at all, which
-    #     is strictly stronger than swapping the old numeric fallback for a
-    #     string one and sidesteps the fallback class this file prohibits
-    #     (see ROW2-1-BAND-WINDOW-VACUITY's capture-idiom comment above).
-    #     _row3_probe_sample turns (rc, raw) into either the literal
-    #     "unavailable" or the genuine measurement — never a manufactured
-    #     "1" that reads as a legitimate 1-second baseline.
+    #     set). Keeps the probe's raw stdout AND its exit status, with no
+    #     `|| echo <sentinel>` fallback: row3_verdict judges the pair, since
+    #     stdout alone cannot tell an errored probe from a genuine one.
     _T_BASE_RC=0
     _T_BASE_RAW="$(
         REIFY_CPU_GOVERN_SLICE_TASK="$_ROW4_SLICE_TASK" \
         timeout 30 taskset -c "$_ROW4_CONFINE_CPUS" bash "$CPU_GOV_EXEC" --role task -- \
         python3 "$WORK/row23_probe.py" "$_PROBE_ITERS" 2>/dev/null
     )" || _T_BASE_RC=$?
-    _T_BASE="$(_row3_probe_sample "$_T_BASE_RC" "$_T_BASE_RAW")"
 
     # (b) Launch mix: _MIX_N task-role + 1 merge-role, each through composed
     #     wrappers (γ cpu-governed-exec → β agent-bin/cargo shim → α
@@ -3992,33 +2729,19 @@ PROBE_PY
     #     mix source has reported ready, warms up, then samples the TASK
     #     SLICE's OWN usage_usec, cpu.pressure some.total and avg10 (Row 2 PSI
     #     measurement — per-cgroup, H5).  Sample order and the globals it sets:
-    #     _row23_sample_window.  _ROW23_AVG10_RC lets the ROW3-1 hedge
-    #     (_row3_foreign_load below) tell a genuine 99+ reading apart from a
-    #     defaulted-because-unreadable one (task 5999 review-amendment).
+    #     _row23_sample_window.  _ROW23_AVG10_RC lets ROW3-1's foreign-load
+    #     hedge tell a genuine 99+ reading apart from a defaulted-because-
+    #     unreadable one (task 5999 review-amendment).
     _row23_sample_window "$_ROW23_READY_DEADLINE_S" "$_ROW23_WARMUP_S" \
         "$_ROW23_TASK_SLICE_REL" "$_ROW23_TASK_PRESSURE_PATH" $_ROW23_READY_FILES
 
-    # Usage fraction and stall window over the MEASURED read-to-read window
-    # (task 4970 review-amendment): _row2_band_window PROPAGATES the
-    # "unavailable" sentinel when either bracket is unreadable instead of
-    # collapsing to a numeric "0.000000" — an unreadable bracket must never
-    # read as maximally STARVED and mask a genuine over-admission regression.
-    read -r _ROW23_USAGE_FRACTION _ROW23_WINDOW_US <<< "$(_row2_band_window \
-        "$_ROW23_SAMPLE_BEFORE" "$_ROW23_SAMPLE_AFTER" "$_ROW4_CONFINE_CORES")"
-
     # (d) Timed work-based probe under the mix, CONFINED+PINNED → T_mix
-    #     (Row 3 slowdown). Mirrors the T_base capture above (task 5999
-    #     review-amendment, reviewer_comprehensive/correctness-symmetry): the
-    #     previous `|| echo "0"` + `[ -z ] && _T_MIX="0"` pair discarded the
-    #     probe's exit status exactly like the old T_base collapse did — an
-    #     errored probe (rc!=0) that still printed a partial/plausible
-    #     elapsed value would be accepted as a genuine measurement. Routes
-    #     through the SAME _row3_probe_sample normalizer so both probes share
-    #     one usability rule; _row3_measurement_unusable already handles the
-    #     "unavailable" sentinel on either arm, so no other change is needed.
-    #     Not run when the mix never reported ready: there is no mix to probe
-    #     under, and T_mix stays "unavailable".
-    _T_MIX="unavailable"
+    #     (Row 3 slowdown), captured exactly like T_base: raw stdout plus exit
+    #     status, judged by the same row3_verdict usability rule.  Not run
+    #     when the mix never reported ready: there is no mix to probe under,
+    #     and ROW3-1 SKIPs on readiness before reading it.
+    _T_MIX_RC=""
+    _T_MIX_RAW=""
     if [ "$_ROW23_READY" -eq 1 ]; then
         _T_MIX_RC=0
         _T_MIX_RAW="$(
@@ -4026,7 +2749,6 @@ PROBE_PY
             timeout 60 taskset -c "$_ROW4_CONFINE_CPUS" bash "$CPU_GOV_EXEC" --role task -- \
             python3 "$WORK/row23_probe.py" "$_PROBE_ITERS" 2>/dev/null
         )" || _T_MIX_RC=$?
-        _T_MIX="$(_row3_probe_sample "$_T_MIX_RC" "$_T_MIX_RAW")"
     fi
 
     # (e) Stop the mix only when every source reported ready (a stopped source still exits 0 and
@@ -4043,110 +2765,55 @@ PROBE_PY
 
     # (f) Progress accounting: count done-markers.
     _ROW23_DONE_COUNT="$(ls "$_ROW23_MARKER_DIR"/done_* 2>/dev/null | wc -l || echo 0)"
-    # ceil(0.9 * ACTIVE_SOURCES) — at least 90% must complete.
-    _ROW23_THRESHOLD=$(( (_ACTIVE_SOURCES * 9 + 9) / 10 ))
-    _ROW23_ALL_PROGRESSED=0
-    if [ "$_ROW23_DONE_COUNT" -ge "$_ROW23_THRESHOLD" ]; then
-        _ROW23_ALL_PROGRESSED=1
-    fi
-
-    # Foreign-contention signal (H5): a numeric avg10 far beyond cpu-admit's
-    # own admission ceiling suggests the pinned CPUs are contended by
-    # something OUTSIDE this subtree's control (e.g. a concurrent pool run
-    # sharing the deterministically-derived pin list, esc-4926-3) — never a
-    # governance failure, so it gates the SKIP fallbacks below.
-    _ROW23_CONTENDED=0
-    if awk -v a="${_ROW23_AVG10:-unavailable}" 'BEGIN{
-            if (a == "unavailable") { exit 1 }
-            exit !(a+0 >= 90)
-        }' 2>/dev/null; then
-        _ROW23_CONTENDED=1
-    fi
-
-    # Refined foreign-load verdict for ROW3-1's hedge ONLY (task 5999
-    # review-amendment, reviewer_comprehensive/robustness + /test-quality;
-    # see _row3_foreign_load's docstring above) — ROW2-1/ROW2-2 below keep
-    # consuming raw _ROW23_CONTENDED unchanged.
-    _ROW23_FOREIGN_LOAD="$(_row3_foreign_load "${_ROW23_CONTENDED}" "${_ROW23_AVG10_RC}" "${_ROW23_USAGE_FRACTION}")"
 
     # ── Row 2 assertions ──
     # ROW2-1: after warm-up, the TASK SLICE's OWN cpu.pressure avg10 (H5:
-    # per-cgroup, not global) < AGENT_THRESHOLD.
-    # Guard: psi-avg10 CLI returns exit 0 even when printing "unavailable" (when
-    # the subtree's cpu.pressure is transiently unreadable mid-run), so a
-    # non-numeric sample SKIPs rather than raising a confusing python
-    # ValueError.  A numeric-but-far-beyond-ceiling sample SKIPs too
-    # (contention-inflated, not a governance failure).  No window to measure
-    # when the mix never reported ready: SKIP before looking at the sample.
+    # per-cgroup, not global) < AGENT_THRESHOLD.  No window to measure when
+    # the mix never reported ready; otherwise one row2-1-verdict call decides
+    # (non-numeric or contended avg10, the in-band foreign-load SKIP over the
+    # MEASURED window, then psi_below_band).  An avg10 >= 90 suggests foreign
+    # contention on the pinned CPUs (e.g. a concurrent pool run sharing the
+    # derived pin list, esc-4926-3), never a governance failure.
     if [ "$_ROW23_READY" -eq 0 ]; then
         echo "  SKIP ROW2-1: mix did not report ready within ROW2_3's ${_ROW23_READY_DEADLINE_S}s readiness bound — no window to measure"
-    elif ! python3 -c "float('${_ROW23_AVG10}')" 2>/dev/null; then
-        echo "  SKIP ROW2-1: avg10 sample non-numeric (${_ROW23_AVG10}) — PSI transiently unreadable mid-run"
-    elif [ "$_ROW23_CONTENDED" -eq 1 ]; then
-        echo "  SKIP ROW2-1: contention-inflated avg10 (${_ROW23_AVG10} >= 90 on the task slice's own cpu.pressure) — likely foreign load on the pinned CPUs, inconclusive"
-    elif _row2_band_inconclusive "$_ROW23_AVG10" "$_ADMIT_THRESHOLD" "$_ROW23_USAGE_FRACTION" "$_ROW23_STALL_BEFORE" "$_ROW23_STALL_AFTER" "$_ROW23_WINDOW_US"; then
-        echo "  SKIP ROW2-1: inconclusive — foreign load on the pinned CPUs (avg10=${_ROW23_AVG10} in the [${_ADMIT_THRESHOLD},90) band, slice starved: usage_fraction=${_ROW23_USAGE_FRACTION} < floor=${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85} + windowed stall contended) — not a governance failure"
     else
-        assert "ROW2-1: avg10 after warm-up < AGENT_THRESHOLD=${_ADMIT_THRESHOLD} (avg10=${_ROW23_AVG10}, subtree-relative; usage_fraction=${_ROW23_USAGE_FRACTION}, window=${_ROW23_WINDOW_US}us)" \
-            python3 -c "
-import sys
-v = float('${_ROW23_AVG10}')
-t = float('${_ADMIT_THRESHOLD}')
-sys.exit(0 if v < t else 1)
-"
+        _ROW21_VERDICT="$(python3 "$INSTRUMENT" row2-1-verdict \
+            --avg10="$_ROW23_AVG10" --threshold="$_ADMIT_THRESHOLD" \
+            --usage-before="$_ROW23_SAMPLE_BEFORE" --usage-after="$_ROW23_SAMPLE_AFTER" \
+            --cores="$_ROW4_CONFINE_CORES" \
+            --stall-before="$_ROW23_STALL_BEFORE" --stall-after="$_ROW23_STALL_AFTER" \
+            --saturation-floor="$_ROW1_SATURATION_FLOOR" \
+            --stall-threshold="$_ROW1_STALL_SKIP_FRACTION" || true)"
+        _cpu_gov_report_verdict ROW2-1 "$_ROW21_VERDICT"
     fi
-    # ROW2-2: >= 90% of confined+pinned sources completed (none starved).
-    # Assert >= 90% completion (not strict equality) — serialized cpu-admit admission
-    # under oversubscription can SIGTERM the slowest sources before their outer timeout,
-    # making strict equality unreliable even when governance is correct.  SKIP (not
-    # FAIL) when sub-90% AND foreign contention was detected — inconclusive.
+    # ROW2-2: >= 90% of confined+pinned sources completed (none starved), as
+    # one row2-2-verdict call.  >= 90% rather than all: serialized cpu-admit
+    # admission under oversubscription can SIGTERM the slowest sources before
+    # their outer timeout even when governance is correct.  A shortfall SKIPs
+    # only under a contended avg10 (foreign load).
     # A source not started _ROW23_LAUNCH_SLACK_S after launch is killed by its outer timeout
     # before its marker.  The post-T_mix stop runs only when every source reported within the
     # readiness bound, which never exceeds that slack, so the stop never rescues a starved source.
-    if [ "$_ROW23_ALL_PROGRESSED" -eq 0 ] && [ "$_ROW23_CONTENDED" -eq 1 ]; then
-        echo "  SKIP ROW2-2: sub-90% completion (${_ROW23_DONE_COUNT}/${_ACTIVE_SOURCES}) under detected foreign load on the pinned CPUs — inconclusive, not a governance failure"
-    else
-        assert "ROW2-2: >= 90% (${_ROW23_THRESHOLD}/${_ACTIVE_SOURCES}) confined+pinned sources completed — none starved (done=${_ROW23_DONE_COUNT}; launch slack ${_ROW23_LAUNCH_SLACK_S}s)" \
-            test "${_ROW23_ALL_PROGRESSED}" -eq 1
-    fi
+    _ROW22_VERDICT="$(python3 "$INSTRUMENT" row2-2-verdict \
+        --done="$_ROW23_DONE_COUNT" --active="$_ACTIVE_SOURCES" --avg10="$_ROW23_AVG10" || true)"
+    _cpu_gov_report_verdict ROW2-2 "$_ROW22_VERDICT" " [confined+pinned; launch slack ${_ROW23_LAUNCH_SLACK_S}s]"
 
-    # ── Row 3 assertions ──
-    # Compute slowdown = T_mix / T_base (float division via awk).
-    _ROW3_SLOWDOWN="$(awk -v m="${_T_MIX}" -v b="${_T_BASE}" \
-        'BEGIN{if(b+0<=0){print "0"}else{print m/b}}')"
-    # fair_share_floor = active_sources / confine-cores (H5: confined
-    # budget, not nproc — anti-#4901).
-    _ROW3_FLOOR="$(python3 "$INSTRUMENT" fair-share "$_ACTIVE_SOURCES" "$_ROW4_CONFINE_CORES" \
-        2>/dev/null || echo "0")"
-    # ROW3-1: slowdown <= K·floor AND < 10 (4415 cannot recur — the DANGEROUS
-    # direction, a real runaway-slowdown governance break, stays a hard assert).
-    # Skip if either probe is unusable (task 5999: _row3_measurement_unusable
-    # subsumes the former T_mix-only hatch and closes the matching T_base
-    # arm — a timed-out/errored baseline probe used to collapse to a literal
-    # "1" and manufacture an inflated slowdown, the #5999 false-RED) — on a
-    # heavily contended host a probe can exceed its budget when a large
-    # slowdown is real, making an unusable T_base/T_mix an inconclusive
-    # measurement, not a governance failure.
-    # Skip (not FAIL) if slowdown < floor too (H5, esc-4926-3 follow-up,
-    # empirically observed): at confine-cores scale (active_sources=3 by
-    # default) cpu-admit's OWN legitimate admission staggering means not all
-    # active_sources are concurrently contending every instant, so the naive
-    # fair_share_floor assumption can be violated in the SAFE direction
-    # (faster than modeled) — inconclusive for the anti-runaway guarantee
-    # below, never a governance failure (mirrors fair_share_floor's own
-    # docstring: below-floor is "physically impossible" for the model, i.e.
-    # a modeling/measurement mismatch, not evidence of broken governance).
+    # ── Row 3 assertion ──
+    # ROW3-1: one row3-verdict call decides the whole measurement (probe
+    # usability, the fair-share floor, the K·floor / 10 bound and the
+    # foreign-load hedge); bash only decides whether a mix window exists.
+    # fair_share_floor uses confine-cores, not nproc (H5, anti-#4901).
     if [ "$_ROW23_READY" -eq 0 ]; then
         echo "  SKIP ROW3-1: mix did not report ready within ROW2_3's ${_ROW23_READY_DEADLINE_S}s readiness bound — no mix to probe under"
-    elif _row3_measurement_unusable "${_T_BASE}" "${_T_MIX}"; then
-        echo "  SKIP ROW3-1: baseline or mix probe unusable (T_base=${_T_BASE}, T_mix=${_T_MIX}) — inconclusive"
-    elif awk -v s="${_ROW3_SLOWDOWN:-0}" -v f="${_ROW3_FLOOR:-0}" 'BEGIN{exit !(s+0 < f+0)}'; then
-        echo "  SKIP ROW3-1: slowdown=${_ROW3_SLOWDOWN} below fair-share floor=${_ROW3_FLOOR} — inconclusive (cpu-admit's own admission staggering at confined scale, not all active_sources concurrently contending; anti-runaway guarantee below is unaffected)"
-    elif _row3_slowdown_inconclusive "${_ROW3_SLOWDOWN}" "${_SLOWDOWN_K}" "${_ROW3_FLOOR}" "${_ROW23_FOREIGN_LOAD}"; then
-        echo "  SKIP ROW3-1: slowdown=${_ROW3_SLOWDOWN} exceeds bound(K=${_SLOWDOWN_K},floor=${_ROW3_FLOOR}) but the task slice's own avg10 (${_ROW23_AVG10}) >= 90 with a genuine PSI read and usage_fraction=${_ROW23_USAGE_FRACTION} < floor (starved, not self-inflicted) — foreign load on the pinned CPUs inflated it, inconclusive"
     else
-        assert "ROW3-1: slowdown=${_ROW3_SLOWDOWN} within_bound(floor=${_ROW3_FLOOR},K=${_SLOWDOWN_K}) [confined+pinned]" \
-            _row3_within_bound "${_ROW3_SLOWDOWN}" "${_SLOWDOWN_K}" "${_ROW3_FLOOR}"
+        _ROW3_VERDICT="$(python3 "$INSTRUMENT" row3-verdict \
+            --t-base-rc="$_T_BASE_RC" --t-base-raw="$_T_BASE_RAW" \
+            --t-mix-rc="$_T_MIX_RC" --t-mix-raw="$_T_MIX_RAW" \
+            --active="$_ACTIVE_SOURCES" --cores="$_ROW4_CONFINE_CORES" --k="$_SLOWDOWN_K" \
+            --avg10="$_ROW23_AVG10" --avg10-rc="$_ROW23_AVG10_RC" \
+            --usage-before="$_ROW23_SAMPLE_BEFORE" --usage-after="$_ROW23_SAMPLE_AFTER" \
+            --saturation-floor="$_ROW1_SATURATION_FLOOR" || true)"
+        _cpu_gov_report_verdict ROW3-1 "$_ROW3_VERDICT"
     fi
 fi
 
@@ -4235,153 +2902,28 @@ _ROW4_BURN_S="${REIFY_CPU_GOV_TEST_BURN_S:-$_ROW4_BURN_MIN}"
 # Quiet-box gate (mirrors ROW1/ROW2_3; reuses shared QUIET_CEILING knob).
 _ROW4_QUIET_CEILING="${REIFY_CPU_GOV_TEST_QUIET_CEILING:-20}"
 
-# _row4_share_inconclusive <merge_delta> <task_delta> <w_merge> <w_task> <tol>
-#                          <host_avg10> <ceiling>
-#   ROW4-1 quiet-box escape-hatch predicate (task 5998): decides whether a
-#   measured merge_share that misses the proportional floor should SKIP as
-#   inconclusive (foreign load co-resident on the pinned CPUs diluting
-#   cpu.weight arbitration) rather than fall through to ROW4-1's hard FAIL.
-#   Returns 0 (inconclusive -> caller SKIPs); 1 (NOT inconclusive -> ROW4-1's
-#   hard assert stays reachable and can still go RED).
-#
-#   The hot/quiet decision is DELEGATED to quiet_box_met (load_tolerance_lib.sh)
-#   — never re-implemented here and never given a second ceiling constant. That
-#   helper is the one #4656 landed for exactly this gate, its fail-open
-#   semantics are already unit-tested (test_load_tolerance_lib.sh:168-194), and
-#   reusing it is what makes its own ROW4-naming docstring true again.
-#
-#   Deterministic on its arguments — it reads NO ambient host state, so it
-#   stays hermetically testable with synthetic literals like
-#   _row2_band_inconclusive and _row1_measurement_inactive above.  But unlike
-#   those two (which are awk-only) it is NOT I/O-free: it forks python3 and
-#   reads the global $SCRIPT_DIR to import share_ge_proportional.  That is
-#   deliberate — importing the live assertion's own floor function is what
-#   keeps the corridor bounds from drifting from the floor they bracket — and
-#   it means this helper must not be called where a process spawn is unsafe
-#   (a signal handler, a tight loop) or where $SCRIPT_DIR is unset.
-_row4_share_inconclusive() {
-    local merge_delta="$1" task_delta="$2"
-    local w_merge="$3" w_task="$4" tol="$5"
-    local host_avg10="$6" ceiling="$7"
-
-    # FAIL-SAFE on an unusable cpu.stat delta (pinned by
-    # ROW4-1-QUIET-VACUITY-6/7): "unavailable" is what cgroup-usage emits when
-    # a slice read fails, and ROW4's bracket arithmetic propagates it verbatim
-    # rather than coercing it to 0 — see the sentinel note at that bracket for
-    # why the distinction matters. This MUST come before any python3/float()
-    # conversion — a raw string reaching
-    # float() raises ValueError, and a non-zero python exit is
-    # byte-indistinguishable from an honest below-floor verdict, so the
-    # predicate would wrongly conclude "sub-floor AND hot" and SKIP away a
-    # measurement it never actually evaluated. Returns 1 (NOT inconclusive) so
-    # ROW4-1's hard assert stays reachable. Uses the file's established awk
-    # numeric-validity idiom, same discipline as _row1_stall_contended's
-    # non-integer guard (which likewise short-circuits without invoking
-    # python3).
-    local _valid
-    _valid="$(awk -v m="$merge_delta" -v t="$task_delta" \
-        'BEGIN{ print (m+0 == m && m != "" && t+0 == t && t != "") ? "ok" : "bad" }' \
-        2>/dev/null || true)"
-    if [ "${_valid:-bad}" != "ok" ]; then
-        return 1
+# _row4_share_verdict <task_before> <task_after> <merge_before> <merge_after> <host_avg10>
+#   Prints ROW4-1's row4-verdict line for raw cgroup-usage samples.  The box
+#   is HOT unless quiet_box_met (load_tolerance_lib.sh, the one hot/quiet
+#   policy and its fail-open) reports it quiet against _ROW4_QUIET_CEILING;
+#   no second ceiling exists here.  Shared by the live ROW4-1 branch and the
+#   ROW4-1-QUIET-VACUITY composition asserts.
+_row4_share_verdict() {
+    local hot=1
+    if quiet_box_met "$5" "$_ROW4_QUIET_CEILING"; then
+        hot=0
     fi
-
-    # Box temperature: quiet_box_met returns 0 = quiet/proceed, 1 = hot.
-    # Inconclusive requires HOT, so a quiet box falls through to NOT
-    # inconclusive and ROW4-1's hard assert stays reachable.
-    #
-    # LOAD-BEARING (task 5998, pinned by ROW4-1-QUIET-VACUITY-4/5): this
-    # branch inherits quiet_box_met's FAIL-OPEN — an empty, "unavailable" or
-    # non-numeric avg10 returns rc 0 (quiet), NOT rc 1 (hot). That is what
-    # makes "cannot measure the box" compose to "box was quiet" and therefore
-    # NOT inconclusive, so an unreadable /proc/pressure/cpu can never turn a
-    # genuine governance regression into a silent SKIP. Do NOT "harden" this
-    # by treating an unmeasurable sample as hot, and do not add a
-    # pre-validation guard on host_avg10 here — either inverts the fail-safe
-    # direction. Measured semantics (load_tolerance_lib.sh:146):
-    #   'unavailable' -> rc 0   'nan-ish' -> rc 0   '' -> rc 0
-    #   '5.0'         -> rc 0   '64.92'   -> rc 1
-    if quiet_box_met "$host_avg10" "$ceiling"; then
-        return 1
-    fi
-
-    # Share: the inconclusive quadrant is the OPEN corridor
-    #     fair_share + tol  <  merge_share  <  proportional_floor - tol
-    # measured on a hot box.  Both ends are computed by share_ge_proportional
-    # — the SAME function the live ROW4-1 assertion below calls — so neither
-    # bound can drift from the assertion's floor.
-    #
-    # UPPER bound (share >= floor): the measurement PASSES, so it is NOT
-    # inconclusive no matter how hot the box was — a green is never
-    # suppressed.
-    #
-    # LOWER bound (share <= fair share + tol): bounding above ALONE would make
-    # every sub-floor share on a hot box a SKIP, including a TOTAL governance
-    # failure — and since an orchestrator host is essentially never quiet (see
-    # the escape-hatch comment at the live branch), that is the branch that
-    # actually runs, so ROW4-1 would collapse to "PASS or SKIP, never RED".
-    # Fair share is what this measures when cpu.weight arbitration is absent
-    # or ignored: two sibling slices under one parent split evenly at ~0.50,
-    # and a starved merge slice reads ~0.00.  Neither is dilution — every
-    # dilution observation on record is far above (0.6355, plus
-    # 0.6435/0.6471/0.639 at :1378) — so both fall through to the hard assert.
-    #
-    # The lower bound is a BAND, not the point share == fair share.  A
-    # weights-ignored regression does not land on 0.5000000 exactly: it is an
-    # even split measured over ~16M usec of counters with noise in BOTH
-    # directions, so an exact-equality bound would be conclusive with
-    # probability ~0 and roughly half of such regressions would measure
-    # 0.50xx, land inside the corridor and SKIP instead of going RED — on the
-    # hot host where this row actually runs.  Widening it by tol makes the
-    # whole weights-ignored neighbourhood conclusive.
-    # G6 (no new number): the bound is share_ge_proportional with the two
-    # weights held EQUAL (w_task twice — the literal reading of "weights
-    # ignored") and the SAME tol the live assertion uses, evaluated on the
-    # SWAPPED pair so the comparison is task_share >= 0.5 - tol, i.e.
-    # merge_share <= 0.5 + tol.  Swapping rather than negating is what makes
-    # the bound STRICT: a share at fair share + tol is conclusive, while one
-    # microsecond above it is still inside the corridor
-    # (ROW4-1-CORRIDOR-VACUITY-3).  At the default tol=0.10 the corridor is
-    # (0.60, 0.65), which still contains every recorded dilution observation
-    # above, so widening the band re-arms the RED without re-opening #4656.
-    #
-    # Verdict is read from STDOUT, not from python3's exit status: a failed
-    # import or a missing interpreter also exits non-zero, which would be
-    # byte-indistinguishable from an honest below-floor verdict and would make
-    # a broken python mask a regression.  Defaulting the empty capture to
-    # "conclusive" keeps that failure in the fail-safe direction.  Same
-    # discipline as quiet_box_met's own `|| echo quiet` capture.
-    local _corridor
-    _corridor="$(python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-m = float('${merge_delta}')
-t = float('${task_delta}')
-w_merge = float('${w_merge}')
-w_task = float('${w_task}')
-tol = float('${tol}')
-if m + t <= 0:
-    print('conclusive')          # nothing ran; not evidence of dilution
-elif share_ge_proportional(m, t, w_merge, w_task, tol):
-    print('conclusive')          # at/above the floor -> ROW4-1 PASSES
-elif share_ge_proportional(t, m, w_task, w_task, tol):
-    print('conclusive')          # merge_share <= fair share + tol -> BROKEN
-else:
-    print('corridor')            # strictly inside the dilution corridor
-" 2>/dev/null || true)"
-    [ "${_corridor:-conclusive}" = "corridor" ] || return 1
-
-    # Share strictly inside the dilution corridor AND a hot box — the only
-    # inconclusive quadrant.
-    return 0
+    python3 "$INSTRUMENT" row4-verdict \
+        --task-before="$1" --task-after="$2" --merge-before="$3" --merge-after="$4" \
+        --w-merge="$_ROW4_W_MERGE" --w-task="$_ROW4_W_TASK" --tol="$_ROW4_TOL" \
+        --hot="$hot" || true
 }
 
-# _ROW4_SLICE_TASK/_MERGE, the naming derivation, the _row4_confine_* helper
-# functions, and _ROW4_CONFINE_CORES/QUOTA/W/CPUS/PARENT are now computed in
-# the hoisted "Confined-quota derivation" section ABOVE Cycle ROW1 (H5, task
-# 4926), so Cycle ROW1 and Cycle ROW2_3 can reuse the same shared parent +
-# pin list before Cycle ROW4 runs.  Nothing here re-derives them.
+# _ROW4_SLICE_TASK/_MERGE, the naming derivation and _ROW4_CONFINE_CORES/
+# QUOTA/W/CPUS/PARENT are computed ABOVE Cycle ROW1 (H5, task 4926) from
+# cpu_gov_cycle_lib.sh's _row4_confine_*, so Cycle ROW1 and Cycle ROW2_3 reuse
+# the same shared parent + pin list before Cycle ROW4 runs.  Nothing here
+# re-derives them.
 
 # ----------------------------------------------------------------------------
 # ROW4-NAMING: hermetic slice-parent invariants (always-on, no cgroup required)
@@ -4520,32 +3062,6 @@ for _confine_pin_override_bad in "a,b" "30-" "30,,31" "0-8:2" "31-30"; do
         test "$_confine_pin_override_bad_got" = "rc 64, stdout ''"
 done
 
-# CONFINE-VACUITY: pin non-vacuity of share_ge_proportional at ROW4-1's exact
-# weights (w_merge=300, w_task=100) + tol — an equal-usage (broken)
-# measurement MUST be rejected (observed 0.5 < floor 0.65) and a 3:1
-# measurement MUST be accepted.  Guards against a future confined-ROW4-1
-# refactor silently becoming vacuously-always-pass.
-if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
-    echo "  SKIP CONFINE-VACUITY: python3 not on PATH"
-else
-    assert "CONFINE-VACUITY-1: share_ge_proportional rejects equal-usage (observed 0.5 < floor 0.65)" \
-        python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-ok = share_ge_proportional(50.0, 50.0, float('${_ROW4_W_MERGE}'), float('${_ROW4_W_TASK}'), float('${_ROW4_TOL}'))
-sys.exit(0 if not ok else 1)
-"
-    assert "CONFINE-VACUITY-2: share_ge_proportional accepts a 3:1 measurement (observed 0.75 >= floor 0.65)" \
-        python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-ok = share_ge_proportional(75.0, 25.0, float('${_ROW4_W_MERGE}'), float('${_ROW4_W_TASK}'), float('${_ROW4_TOL}'))
-sys.exit(0 if ok else 1)
-"
-fi
-
 # ----------------------------------------------------------------------------
 # ROW4-CONFINE-APPLIED (H5, task 4926): host-gated proof that the confined
 # quota lands on the PARENT slice while the CHILD governed scope stays
@@ -4608,226 +3124,42 @@ EOF_CONFINE_PROBE
 fi
 
 # ----------------------------------------------------------------------------
-# ROW4-1-QUIET-VACUITY (task 5998): non-vacuity guard for the RESTORED ROW4-1
-# quiet-box escape hatch.
-#
-# ROW4-1 below carried the design claim that "the confined parent quota makes
-# this measurement host-load-independent, so it asserts directly" — which is
-# why it was, uniquely in this file, the ONLY live-measurement assertion with
-# no load/contention escape hatch (ROW1-1 has four SKIP branches, ROW2-1
-# three, ROW2-2 and ROW3-1 partial ones). MEASUREMENT FALSIFIES THAT PREMISE:
-# on tip 6f234cf98d at loadavg ~190/32, four back-to-back runs of this file
-# produced one FAIL —
-#     Δmerge=10367459, Δtask=5945387 => merge_share 0.6355 < floor 0.65
-# — against a passing run minutes later on the same tip
-#     Δmerge=11214247, Δtask=4615047 => merge_share 0.7084.
-# The quota bounds the AGGREGATE (both runs saturated it: usage fractions
-# 1.019 and 0.989 against the 2-core × 8 s budget) but NOT the SPLIT between
-# the two weighted children. The burns are taskset-pinned to the confine
-# CPUs, and pinning does not exclude FOREIGN processes from those CPUs
-# (task 4967); under heavy oversubscription that foreign traffic perturbs the
-# interleaving and cpu.weight proportionality — only asymptotically enforced —
-# degrades from 0.75 toward 0.50. Every observation of this shape sits in that
-# corridor: 0.6355, plus the 0.6435/0.6471/0.639 already recorded in this
-# file's own history (:1378). This is a recurrence of the #4656 flake class,
-# whose quiet-box gate H5/#4926 removed on the now-falsified premise.
-#
-# The fix restores that gate as a POST-measurement guard, NOT a pre-gate, and
-# loosens no threshold (_ROW4_TOL stays byte-identical; the ceiling reused is
-# the existing shared REIFY_CPU_GOV_TEST_QUIET_CEILING, default 20 — G6, no
-# new number). _row4_share_inconclusive returns rc 0 (inconclusive -> caller
-# SKIPs) ONLY when the measured share sits strictly inside the OPEN dilution
-# corridor (fair + tol, floor) = (0.60, 0.65) at the defaults AND the box was
-# hot, which keeps all four outcomes maximally informative:
-#   share >= floor                -> assert runs and PASSES, even on a hot box
-#                                    (no green is ever suppressed);
-#   share <= fair + tol           -> assert runs (a weights-ignored or starved
-#                                    split is a governance break, not dilution,
-#                                    and goes RED at any ceiling);
-#   in corridor, box QUIET        -> assert runs and goes RED (non-vacuous — a
-#                                    genuine governance regression still fails);
-#   in corridor, box HOT          -> SKIP-inconclusive (the false-RED case).
-# Mirrors ROW2-2's existing post-measurement idiom in this same file.
-#
-# Pure synthetic literals, no cgroup/live measurement — deterministic at any
-# host load. Python-gated because the predicate consults share_ge_proportional
-# (the SAME function the live ROW4-1 assertion calls, so the guard's floor can
-# never drift from the assertion's floor).
+# ROW4-1-QUIET-VACUITY (task 5998): ROW4-1's quiet-box escape hatch is decided
+# by cpu_gov_instrument.py's row4_verdict (unit-tested there, the corridor
+# included); these always-on asserts pin the bash half — the host-PSI sampler
+# and quiet_box_met composing into row4-verdict's --hot through
+# _row4_share_verdict.  Pure synthetic literals, deterministic at any host
+# load; python3-gated because the composer calls the instrument.
 # ----------------------------------------------------------------------------
 if [ "$_PYTHON_AVAILABLE" -eq 0 ]; then
     echo "  SKIP ROW4-1-QUIET-VACUITY: python3 not on PATH"
 else
-    # (1) The escape hatch FIRES on the real measured false-RED: sub-floor
-    # share measured on a hot box (host avg10 64.92 was the live
-    # /proc/pressure/cpu reading at loadavg 138/32 while reproducing this).
-    assert "ROW4-1-QUIET-VACUITY-1: measured false-RED replay (Δmerge=10367459 Δtask=5945387 => share 0.6355 < floor 0.65, host avg10=64.92 >= ceiling=20) => inconclusive (SKIP)" \
-        _row4_share_inconclusive 10367459 5945387 300 100 0.10 64.92 20
+    # (4)/(5) FAIL-SAFE on an unmeasurable box, through the bash composer
+    # _row4_share_verdict <task_before> <task_after> <merge_before>
+    # <merge_after> <host_avg10>, which turns quiet_box_met's hot/quiet
+    # decision into row4-verdict's --hot.  These pin that composition, which
+    # no Python test can see: quiet_box_met fails OPEN on an "unavailable" or
+    # non-numeric avg10, so "cannot measure the box" reads as "box was quiet"
+    # and the sub-floor share stays a FAIL, never a SKIP.  The recorded
+    # false-RED deltas (Δmerge=10367459, Δtask=5945387 => 0.6355) at the
+    # default W 300/100, tol 0.10 and ceiling 20, pinned in the subshell.
+    # Captures are `|| true`; the FIRST token is compared exactly.
+    _row4_quiet_vacuity4="$(_ROW4_W_MERGE=300 _ROW4_W_TASK=100 _ROW4_TOL=0.10 _ROW4_QUIET_CEILING=20; \
+        _row4_share_verdict 0 5945387 0 10367459 unavailable 2>/dev/null || true)"
+    assert "ROW4-1-QUIET-VACUITY-4: FAIL-SAFE -- sub-floor share but host PSI unreadable (avg10=unavailable) => FAIL, never SKIP (got '${_row4_quiet_vacuity4}')" \
+        test "${_row4_quiet_vacuity4%% *}" = "FAIL"
 
-    # (2) NON-VACUITY CRUX: the SAME sub-floor deltas as (1), but measured on
-    # a QUIET box — the "others quiet" precondition PRD §8 row 4 actually
-    # assumes. A sub-floor share there is a genuine cpu.weight governance
-    # regression, not foreign dilution, so the predicate must report NOT
-    # inconclusive and leave ROW4-1's hard assert reachable to go RED.
-    # Forbids degenerating the guard into an unconditional SKIP.
-    _row4_quiet_vacuity2_rc=0
-    _row4_share_inconclusive 10367459 5945387 300 100 0.10 5.0 20 \
-        || _row4_quiet_vacuity2_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-2: NON-VACUITY CRUX -- same sub-floor share but QUIET box (avg10=5.0 < ceiling=20) => NOT inconclusive (hard assert stays reachable; a real governance regression still goes RED)" \
-        test "$_row4_quiet_vacuity2_rc" -ne 0
-
-    # (3) A SATURATING share on a HOT box must still be NOT inconclusive, so
-    # the guard never suppresses a green: the assert runs and PASSES. Replays
-    # the real measured PASSING run from the same reproduction session (same
-    # tip, same box, minutes from the failing run replayed in (1)) — this is
-    # what forbids short-circuiting on box temperature alone, which is
-    # precisely what the implementation does today.
-    _row4_quiet_vacuity3_rc=0
-    _row4_share_inconclusive 11214247 4615047 300 100 0.10 64.92 20 \
-        || _row4_quiet_vacuity3_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-3: hot box but SATURATING share (Δmerge=11214247 Δtask=4615047 => 0.7084 >= floor 0.65) => NOT inconclusive (a passing measurement still PASSES; the guard never suppresses a green)" \
-        test "$_row4_quiet_vacuity3_rc" -ne 0
-
-    # (4) FAIL-SAFE on an unmeasurable box: sub-floor share, but the host PSI
-    # sample is the literal "unavailable" sentinel (/proc/pressure/cpu
-    # unreadable). quiet_box_met deliberately fails OPEN on that input, so
-    # "cannot measure the box" must read as "box was quiet" => NOT
-    # inconclusive. An unmeasurable box must never mask a genuine governance
-    # regression behind a SKIP. Mirrors ROW2-1-BAND-VACUITY-5 and
-    # _row1_measurement_inactive's unavailable fail-safe convention.
-    _row4_quiet_vacuity4_rc=0
-    _row4_share_inconclusive 10367459 5945387 300 100 0.10 unavailable 20 \
-        || _row4_quiet_vacuity4_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-4: FAIL-SAFE -- sub-floor share but host PSI unreadable (avg10=unavailable) => NOT inconclusive (an unmeasurable box never masks a genuine break)" \
-        test "$_row4_quiet_vacuity4_rc" -ne 0
-
-    # (5) Same fail-safe for a non-numeric (garbage) PSI sample — a truncated
-    # or malformed /proc read must take the same never-mask path as an absent
-    # one, not fall through to a SKIP.
-    _row4_quiet_vacuity5_rc=0
-    _row4_share_inconclusive 10367459 5945387 300 100 0.10 nan-ish 20 \
-        || _row4_quiet_vacuity5_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-5: FAIL-SAFE -- sub-floor share but non-numeric PSI sample (avg10='nan-ish') => NOT inconclusive (malformed read takes the same never-mask path as an absent one)" \
-        test "$_row4_quiet_vacuity5_rc" -ne 0
-
-    # (6)/(7) FAIL-SAFE on an unusable cpu.stat delta. "unavailable" is the
-    # exact shape `cpu_gov_instrument.py cgroup-usage` emits when a slice read
-    # fails, and the ROW4 bracket below propagates it verbatim (it used to
-    # collapse it to 0, which made a read failure indistinguishable from a
-    # starved slice; the sentinel note at that bracket has the argument, and
-    # CORRIDOR-VACUITY-2 pins the starved shape it is now distinct from). A
-    # delta that cannot be read is NOT evidence of dilution, so even on a HOT
-    # box it must be NOT inconclusive — otherwise an unreadable measurement
-    # silently becomes a SKIP that hides a regression. The bracket's own
-    # guard chain SKIPs the sentinel before the predicate ever sees it; this
-    # is the second line of defence. Mirrors _row1_stall_contended's
-    # numeric-validity guard, which returns rc 1 on non-integer input WITHOUT
-    # invoking python3 (a raw string reaching float() raises ValueError, which
-    # is indistinguishable from an honest below-floor verdict).
-    _row4_quiet_vacuity6_rc=0
-    _row4_share_inconclusive unavailable 5945387 300 100 0.10 64.92 20 \
-        || _row4_quiet_vacuity6_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-6: FAIL-SAFE -- merge delta unreadable (Δmerge=unavailable, hot box) => NOT inconclusive (an unreadable measurement never becomes a SKIP)" \
-        test "$_row4_quiet_vacuity6_rc" -ne 0
-
-    _row4_quiet_vacuity7_rc=0
-    _row4_share_inconclusive 10367459 unavailable 300 100 0.10 64.92 20 \
-        || _row4_quiet_vacuity7_rc=$?
-    assert "ROW4-1-QUIET-VACUITY-7: FAIL-SAFE -- task delta unreadable (Δtask=unavailable, hot box) => NOT inconclusive (symmetric with -6)" \
-        test "$_row4_quiet_vacuity7_rc" -ne 0
-
-    # ── ROW4-1-CORRIDOR-VACUITY: the inconclusive quadrant's LOWER bound ────
-    # The QUIET family above bounds the inconclusive quadrant ABOVE (share <
-    # floor). Bounding it above ALONE is not enough: it would make every
-    # sub-floor share on a hot box a SKIP, including a TOTAL governance
-    # failure. That matters because this row's own escape-hatch comment
-    # concedes an orchestrator host "is essentially never quiet" — so the hot
-    # branch is the branch that actually runs here, and if it swallowed
-    # everything below the floor, ROW4-1 could only PASS or SKIP in practice
-    # and VACUITY-2's quiet-box crux would pin a case that never occurs.
-    #
-    # The lower bound is the WEIGHTS-IGNORED FAIR SHARE, WIDENED BY tol: with
-    # two sibling slices under one parent, cpu.weight arbitration being absent
-    # or broken yields ~0.50 (equal split), and a starved merge slice yields
-    # ~0.00. Neither is dilution. Every dilution observation on record sits
-    # well ABOVE that: 0.6355 (the #5998 reproduction) plus 0.6435/0.6471/0.639
-    # from this file's history (:1378). So the corridor is
-    # (fair + tol, floor) — (0.60, 0.65) at the default tol — open at BOTH
-    # ends, and a share at or below fair share + tol falls through to ROW4-1's
-    # hard assert no matter how hot the box was.
-    #
-    # Why a BAND and not the point 0.50: a weights-ignored regression is an
-    # even split measured over ~16M usec of counters, noisy in both
-    # directions, so it lands on 0.5000000 exactly with probability ~0. An
-    # exact-equality bound would therefore be conclusive almost never and
-    # would SKIP roughly half of real weights-ignored regressions on the hot
-    # host where this row runs — the exact failure mode ROW4-1 exists to
-    # catch. Widening by tol makes the whole neighbourhood conclusive while
-    # leaving every recorded dilution observation inside the corridor.
-    #
-    # G6 (no new number): the bound is not a tuned constant. It is
-    # share_ge_proportional applied with the two weights held EQUAL — the
-    # literal meaning of "weights ignored" — reusing _ROW4_W_TASK and the SAME
-    # _ROW4_TOL the live assertion uses, so it can no more drift from the
-    # assertion than the upper bound can.
-    #
-    # (1) pins a REALISTICALLY NOISY near-fair split rather than an exact tie:
-    # 0.500110 is the shape the wired path actually produces when cpu.weight
-    # is ignored, and it is the case an exact-equality bound would have missed.
-    _row4_corridor_vacuity1_rc=0
-    _row4_share_inconclusive 5948000 5945387 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity1_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-1: LOWER-BOUND CRUX -- noisy weights-ignored split (Δmerge=5948000 Δtask=5945387 => 0.500110, just off an exact tie) on a HOT box => NOT inconclusive (forbids 'hot box => never RED'; broken cpu.weight still goes RED where the row actually runs, even though it never measures 0.50 exactly)" \
-        test "$_row4_corridor_vacuity1_rc" -ne 0
-
-    # (2) A STARVED merge slice (share 0.00) on a hot box is the other end of
-    # the same argument, and it is a shape the WIRED path really produces: the
-    # merge slice reads fine, its usage_usec simply never advances. That is a
-    # governance break of the most total kind and must reach the hard assert.
-    # It is deliberately NOT the same as an unreadable slice — the bracket
-    # below propagates "unavailable" for that and SKIPs it — which is the
-    # whole point of keeping the two apart (VACUITY-6/7 guard the sentinel).
-    _row4_corridor_vacuity2_rc=0
-    _row4_share_inconclusive 0 5945387 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity2_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-2: starved merge slice (Δmerge=0 => share 0.00, hot box) => NOT inconclusive (a slice that reads fine but never advances is a total governance break, not dilution)" \
-        test "$_row4_corridor_vacuity2_rc" -ne 0
-
-    # (3) NON-VACUITY for the bound itself: the lower bound must be STRICT, or
-    # it would swallow the corridor it exists to preserve and re-open the
-    # #4656 false-RED this task closes. Pinned to one microsecond above the
-    # widened bound fair + tol = 0.60 — the tightest statement that the hatch
-    # still fires just inside the corridor. (The measured false-RED at 0.6355
-    # sits far above this.) Its one-microsecond-lower neighbour is the
-    # conclusive side of the same edge, pinned by (3b).
-    assert "ROW4-1-CORRIDOR-VACUITY-3: one microsecond ABOVE fair share + tol (Δmerge=8918081 Δtask=5945387 => 0.60000001 > 0.60) on a HOT box => inconclusive (the lower bound is strict and does not swallow the dilution corridor)" \
-        _row4_share_inconclusive 8918081 5945387 300 100 0.10 64.92 20
-
-    # (3b) The other side of that same microsecond: one usec LOWER is at/below
-    # fair + tol and must be conclusive. Together with (3) this pins the bound
-    # to a single microsecond, so neither a silently-widened corridor (which
-    # would re-swallow weights-ignored regressions) nor a silently-narrowed
-    # one (which would re-open the #5998 false-RED) can pass unnoticed.
-    _row4_corridor_vacuity3b_rc=0
-    _row4_share_inconclusive 8918080 5945387 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity3b_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-3b: one microsecond BELOW the same edge (Δmerge=8918080 Δtask=5945387 => 0.59999999 <= 0.60) on a HOT box => NOT inconclusive (the conclusive side of the strict bound)" \
-        test "$_row4_corridor_vacuity3b_rc" -ne 0
-
-    # (4) No usage at all is not evidence of dilution either. The live branch
-    # already guards both-zero ahead of the predicate; this keeps the
-    # predicate itself total, so a future caller cannot reach a 0/0 SKIP.
-    _row4_corridor_vacuity4_rc=0
-    _row4_share_inconclusive 0 0 300 100 0.10 64.92 20 \
-        || _row4_corridor_vacuity4_rc=$?
-    assert "ROW4-1-CORRIDOR-VACUITY-4: FAIL-SAFE -- no usage at all (Δmerge=Δtask=0, hot box) => NOT inconclusive (an empty measurement is not evidence of dilution)" \
-        test "$_row4_corridor_vacuity4_rc" -ne 0
+    _row4_quiet_vacuity5="$(_ROW4_W_MERGE=300 _ROW4_W_TASK=100 _ROW4_TOL=0.10 _ROW4_QUIET_CEILING=20; \
+        _row4_share_verdict 0 5945387 0 10367459 nan-ish 2>/dev/null || true)"
+    assert "ROW4-1-QUIET-VACUITY-5: FAIL-SAFE -- sub-floor share but non-numeric PSI sample (avg10='nan-ish') => FAIL, never SKIP (got '${_row4_quiet_vacuity5}')" \
+        test "${_row4_quiet_vacuity5%% *}" = "FAIL"
 
     # ── ROW4-1-SAMPLE-VACUITY: the host-PSI sampler feeding the guard ───────
     # _row4_sample_host_avg10 <proc_path> echoes the `some` line's avg10 field,
     # or the literal "unavailable" when the path is missing/unreadable/
     # malformed — the sentinel VACUITY-4 above already proves composes to a
     # fail-safe verdict. Exercised against a synthetic fixture written in the
-    # _MEM_PSI_QUIET / _SELF_PSI_QUIET / ROW4-BYPASS style, so the sampler is
+    # _MEM_PSI_QUIET / ROW4-BYPASS style, so the sampler is
     # hermetic and needs no particular host PSI state.
     #
     # Capture idiom: "$(... || true)" — MUST NOT be `|| echo unavailable`,
@@ -4850,13 +3182,13 @@ else
     assert "ROW4-1-SAMPLE-VACUITY-2: nonexistent PSI path => 'unavailable' (never '' or 0, which would read as a maximally QUIET box) (got '${_row4_sampled_missing}')" \
         test "$_row4_sampled_missing" = "unavailable"
 
-    # (c) END-TO-END: drive the sampled-from-fixture value straight into the
-    # predicate with the real measured false-RED deltas, proving sampler and
-    # predicate compose through the REIFY_CPU_GOV_TEST_PROC_PATH seam that
-    # step-12 wires into the live ROW4-1 branch. Mirrors
-    # ROW2-1-BAND-WINDOW-VACUITY-8's END-TO-END idiom.
-    assert "ROW4-1-QUIET-VACUITY-8: END-TO-END -- avg10 sampled from a HOT fixture ('${_row4_sampled_hot}' >= ceiling=20) + the measured false-RED deltas => inconclusive (sampler and predicate compose)" \
-        _row4_share_inconclusive 10367459 5945387 300 100 0.10 "$_row4_sampled_hot" 20
+    # (c) END-TO-END: drive the sampled-from-fixture value through the same
+    # composer with the recorded false-RED deltas, proving sampler, quiet_box_met
+    # and row4-verdict compose as the live ROW4-1 branch wires them.
+    _row4_quiet_vacuity8="$(_ROW4_W_MERGE=300 _ROW4_W_TASK=100 _ROW4_TOL=0.10 _ROW4_QUIET_CEILING=20; \
+        _row4_share_verdict 0 5945387 0 10367459 "$_row4_sampled_hot" 2>/dev/null || true)"
+    assert "ROW4-1-QUIET-VACUITY-8: END-TO-END -- avg10 sampled from a HOT fixture ('${_row4_sampled_hot}' >= ceiling=20) + the recorded false-RED deltas => SKIP (got '${_row4_quiet_vacuity8}')" \
+        test "${_row4_quiet_vacuity8%% *}" = "SKIP"
 fi
 
 if ! live_cycle_gate ROW4; then
@@ -5041,81 +3373,26 @@ else
     #     well before it.
     _row4_stop_burns
 
-    # An unreadable endpoint stays OUT of the numeric coercion (task 5998
-    # amendment).  Initializing the deltas to 0 instead made a FAILED cpu.stat
-    # read byte-indistinguishable from a genuinely STARVED merge slice: both
-    # arrive as Δmerge=0, but the first is a measurement failure that must SKIP
-    # and the second is a real governance break that must go RED.  Propagating
-    # the sentinel — the same shape _row2_band_window adopted for the same
-    # reason — lets the guard chain below tell them apart, and makes
-    # _row4_share_inconclusive's string guard (ROW4-1-QUIET-VACUITY-6/7) a real
-    # second line of defence on the wired path rather than a contract on an
-    # input this bracket could never actually produce.
-    _ROW4_TASK_DELTA="unavailable"
-    _ROW4_MERGE_DELTA="unavailable"
-    if [ "$_ROW4_TASK_BEFORE" != "unavailable" ] && \
-       [ "$_ROW4_TASK_AFTER" != "unavailable" ]; then
-        _ROW4_TASK_DELTA=$(( _ROW4_TASK_AFTER - _ROW4_TASK_BEFORE ))
-        [ "$_ROW4_TASK_DELTA" -lt 0 ] && _ROW4_TASK_DELTA=0  # guard counter wrap
-    fi
-    if [ "$_ROW4_MERGE_BEFORE" != "unavailable" ] && \
-       [ "$_ROW4_MERGE_AFTER" != "unavailable" ]; then
-        _ROW4_MERGE_DELTA=$(( _ROW4_MERGE_AFTER - _ROW4_MERGE_BEFORE ))
-        [ "$_ROW4_MERGE_DELTA" -lt 0 ] && _ROW4_MERGE_DELTA=0
-    fi
-    # ─────────────────────────────────────────────────────────────────────────
-
     # ROW4-1: merge_share >= W_merge/(W_merge+W_task) - tol.
     # Asserts the C-G2 proportional cpu.weight enforcement under contention,
     # measured INSIDE the confined parent-slice budget with every burn worker
     # pinned to one of the confined CPUs (H5 + esc-4926-3; per worker since
-    # task 9698).
+    # task 9698).  The quota bounds the AGGREGATE, not the SPLIT, so foreign
+    # load on the pinned CPUs can still dilute the share (task 5998); the
+    # quiet-box escape hatch in row4_verdict handles that without loosening
+    # any threshold.  Default tol=0.10 (floor 0.65), REIFY_CPU_GOV_TEST_SHARE_TOL.
     #
-    # SCOPE OF THE CONFINEMENT (task 5998 — corrects the earlier claim that
-    # pinning makes this bound host-load-independent, and the "foreign load
-    # only deepens co-residency and improves convergence" gloss): the quota
-    # bounds the AGGREGATE, not the SPLIT. Both runs of the 5998 reproduction
-    # saturated the aggregate — usage fractions 1.019 (failing) and 0.989
-    # (passing) against the 2-core × 8 s budget — while their merge_share
-    # differed by 0.07. Pinning does not exclude FOREIGN processes from the
-    # pinned CPUs (task 4967); under heavy oversubscription that foreign
-    # traffic perturbs the interleaving and cpu.weight proportionality, which
-    # is only asymptotically enforced, degrades from 0.75 toward 0.50. The
-    # measured false-RED was 0.6355 vs the 0.65 floor (#4656 flake class; this
-    # file's own history at :1378 records 0.639 of the same shape). The
-    # quiet-box escape hatch below closes it WITHOUT loosening any threshold.
-    # W_merge/(W_merge+W_task) = 300/(300+100) = 0.75; floor = 0.75 - tol.
-    # Default tol=0.10 (floor=0.65) accounts for real-world cgroup scheduling
-    # measurement variance (startup stagger, scope-creation lag, process overhead).
-    # Overridable via REIFY_CPU_GOV_TEST_SHARE_TOL. INHERITED VERBATIM (G6) --
-    # no new number, tol untouched (re-tightening reopens the #4656 flake class).
-    #
-    # Skip when no window was measured at all (task 9698): the burns never
-    # reported ready within the anti-hang bound, or ROW4-PIN-LIVE already failed
-    # — that FAIL reds the suite on its own, so the share of a mis-placed burn is
-    # not reported a second time.
-    #
-    # Skip if slice discovery failed (empty rel-path — probe timed out/errored) or
-    # both deltas are zero (measurement inconclusive).  Without this guard an empty
-    # rel-path causes cgroup-usage to read the root cgroup, both roles get the same
-    # usage_usec, merge_share ≈ 0.5 which is below the 0.65 floor — a false-RED.
-    # These are measurement-integrity guards (not load-based) and are retained.
+    # Measurement-integrity SKIPs (not load-based): no window when the burns
+    # never reported ready or ROW4-PIN-LIVE already failed (that FAIL reds the
+    # suite on its own); an empty slice rel-path, which would read the root
+    # cgroup for both roles and fake a ~0.5 split; and a worker that exited
+    # inside the window.
     if [ "$_ROW4_READY" -eq 0 ]; then
         echo "  SKIP ROW4-1: burns did not report ready within the ${_ROW4_READY_DEADLINE_S}s anti-hang bound — no window to measure"
     elif [ "$_ROW4_PIN_LIVE_RC" -ne 0 ]; then
         echo "  SKIP ROW4-1: ROW4-PIN-LIVE failed (task=${_ROW4_PIN_TASK_CPUS//$'\n'/,}, merge=${_ROW4_PIN_MERGE_CPUS//$'\n'/,}) — that FAIL already reds the suite; the share of a mis-placed burn is not a governance verdict"
     elif [ -z "${_ROW4_TASK_SLICE_REL:-}" ] || [ -z "${_ROW4_MERGE_SLICE_REL:-}" ]; then
         echo "  SKIP ROW4-1: slice rel-path discovery failed (empty) — cannot compute share"
-    elif [ "$_ROW4_TASK_DELTA" = "unavailable" ] || \
-         [ "$_ROW4_MERGE_DELTA" = "unavailable" ]; then
-        # A cpu.stat endpoint could not be read, so there is no measurement to
-        # judge.  Deliberately distinct from the starved-slice case below: a
-        # starved merge slice READS fine and simply does not advance, which
-        # still reaches ROW4-1's hard assert and goes RED.  Only an actual read
-        # failure lands here.  Measurement-integrity guard, not load-based.
-        echo "  SKIP ROW4-1: cpu.stat read failed (Δmerge=${_ROW4_MERGE_DELTA},Δtask=${_ROW4_TASK_DELTA}) — no measurement to judge"
-    elif [ "$_ROW4_TASK_DELTA" -le 0 ] && [ "$_ROW4_MERGE_DELTA" -le 0 ]; then
-        echo "  SKIP ROW4-1: both cpu.stat deltas are zero — measurement inconclusive"
     elif [ "$_ROW4_PIN_HELD" -eq 0 ]; then
         # Co-residency held when the window opened (ROW4-PIN-LIVE) but not when
         # it closed: a worker exited inside the window — the burn ended early or
@@ -5123,35 +3400,16 @@ else
         # not the steady-state one this row judges.  Measurement integrity, like
         # the arms above, and deliberately NOT load-based.
         echo "  SKIP ROW4-1: a pinned worker exited inside the measured window (co-residency not held at window close: task=${_ROW4_PIN_TASK_CPUS_END//$'\n'/,}, merge=${_ROW4_PIN_MERGE_CPUS_END//$'\n'/,}) — teardown contaminates the split"
-    elif _row4_share_inconclusive "$_ROW4_MERGE_DELTA" "$_ROW4_TASK_DELTA" \
-            "$_ROW4_W_MERGE" "$_ROW4_W_TASK" "$_ROW4_TOL" \
-            "$_ROW4_HOST_AVG10" "$_ROW4_QUIET_CEILING"; then
-        # Quiet-box escape hatch (task 5998, restoring the gate H5/#4926
-        # removed). Ordered AFTER the measurement, never as a pre-gate: a
-        # pre-gate would discard every ROW4-1 measurement on an orchestrator
-        # host, which is essentially never quiet, making the assertion
-        # vacuous in practice. Here it fires in exactly one quadrant — a share
-        # strictly inside the dilution corridor (fair + tol, floor) AND a hot
-        # box — so a share at/above the floor still PASSES even on a hot box,
-        # a corridor share on a QUIET box still goes RED
-        # (ROW4-1-QUIET-VACUITY-2 is the non-vacuity crux pinning that), and a
-        # share at or below fair + tol — the weights-ignored shape this row
-        # exists to catch — goes RED at ANY ceiling, hot box included
-        # (ROW4-1-CORRIDOR-VACUITY-1). No threshold is loosened: _ROW4_TOL is
-        # untouched and the ceiling is the existing shared
-        # REIFY_CPU_GOV_TEST_QUIET_CEILING.
-        echo "  SKIP ROW4-1: inconclusive — sub-floor merge_share (Δmerge=${_ROW4_MERGE_DELTA},Δtask=${_ROW4_TASK_DELTA},W=${_ROW4_W_MERGE}/${_ROW4_W_TASK},tol=${_ROW4_TOL}) measured on a NON-QUIET box (host avg10=${_ROW4_HOST_AVG10} >= ceiling=${_ROW4_QUIET_CEILING}) — foreign load on the pinned CPUs dilutes cpu.weight proportionality, not a governance failure"
     else
-        assert "ROW4-1: merge_share >= W_merge/(W_merge+W_task)-tol=${_ROW4_TOL} (Δmerge=${_ROW4_MERGE_DELTA},Δtask=${_ROW4_TASK_DELTA},W=${_ROW4_W_MERGE}/${_ROW4_W_TASK},host avg10=${_ROW4_HOST_AVG10})" \
-            python3 -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from cpu_gov_instrument import share_ge_proportional
-ok = share_ge_proportional(float('${_ROW4_MERGE_DELTA}'), float('${_ROW4_TASK_DELTA}'),
-                           float('${_ROW4_W_MERGE}'), float('${_ROW4_W_TASK}'),
-                           float('${_ROW4_TOL}'))
-sys.exit(0 if ok else 1)
-"
+        # One row4-verdict call over the raw samples: an unreadable cpu.stat
+        # side or zero deltas SKIP, a share at/above the floor PASSes, and the
+        # quiet-box escape hatch (task 5998) SKIPs a sub-floor share only
+        # inside the dilution corridor on a HOT box — a post-measurement
+        # guard, never a pre-gate.
+        _cpu_gov_report_verdict ROW4-1 \
+            "$(_row4_share_verdict "$_ROW4_TASK_BEFORE" "$_ROW4_TASK_AFTER" \
+                "$_ROW4_MERGE_BEFORE" "$_ROW4_MERGE_AFTER" "$_ROW4_HOST_AVG10")" \
+            " (host avg10=${_ROW4_HOST_AVG10}, ceiling=${_ROW4_QUIET_CEILING})"
     fi
 fi
 
@@ -5338,11 +3596,9 @@ assert "ROW4-BYPASS-VACUITY-1c: mutant stub => captured stderr does NOT match 'b
 _ROW4_BYPASS_SLOW_S="${REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S:-6}"
 # Strictly greater than the RETIRED 5 s bound, so a bypass that is merely
 # slow to start (process-spawn latency on an oversubscribed host) is proven
-# not to flip the verdict. This default (6) is coupled to the knob-header
-# doc above (REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S) -- if it ever changes,
-# move the header line and this rationale together, or the two silently
-# drift apart again (task 6000 review-cycle-1 caught exactly that drift:
-# the header briefly said "default 1" while this line stayed "6").
+# not to flip the verdict. This line is the default's one statement (the
+# header knob list names no defaults), and it must stay strictly below
+# _ROW4_BYPASS_TIMEOUT_S or ROW4-BYPASS-VACUITY-2a fails by construction.
 _row4_bypass_slow_stub="$(mktemp -p "$WORK" row4-bypass-stub-slow.XXXXXX)"
 printf '#!/usr/bin/env bash\nsleep "%s"\necho "cpu-admit: bypass (role=merge)" >&2\nexit 0\n' \
     "$_ROW4_BYPASS_SLOW_S" > "$_row4_bypass_slow_stub"
@@ -5453,44 +3709,6 @@ _row4_bypass_vacuity3c_rc=0
 _row4_bypass_floor_applies "240" || _row4_bypass_vacuity3c_rc=$?
 assert "ROW4-BYPASS-VACUITY-3c: generous override (240) => floor STILL SKIPs (got rc=${_row4_bypass_vacuity3c_rc}, want EXACTLY 1)" \
     test "$_row4_bypass_vacuity3c_rc" -eq 1
-
-# ============================================================================
-# Cycle CLASSIFY — run_all.sh classification-manifest self-check (H5, task
-# 4926; always-on, hermetic — no host/PSI/cgroup precondition, pure file
-# reads). Proves this file is declared `host-exclusive` (not `pool`) in
-# run-all-classification.manifest — task 4997 (fa7fbc3481) reclassified it
-# host-exclusive and superseded the earlier H5 pool-rescue (run-all-host-infra-
-# partition.md S3); this self-check tracks that CURRENT intent. (Stale until
-# task 5011: 4997 flipped the manifest bucket but left this block asserting
-# `pool`, which failed on the leo-laptop merge host — where host-exclusive
-# tests still run — while staying dormant on the hot path that sets
-# REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1.) Whole-manifest drift (declared-union == discovered set, no
-# overlap, every entry resolves) is enforced by the standalone
-# test_run_all_classification.sh, which already runs as its own
-# independent pool test — re-running it here would couple this file's
-# health to unrelated manifest changes elsewhere in tests/infra/, so only
-# this-file-specific bucket membership is asserted.
-# ============================================================================
-echo ""
-echo "--- Cycle CLASSIFY: run_all.sh manifest self-classification (always-on) ---"
-
-_CLASSIFY_SELF="$(basename "${BASH_SOURCE[0]}")"
-
-if [ ! -f "$CLASSIFICATION_LIB" ]; then
-    echo "  SKIP CLASSIFY: run-all-classification-lib.sh not found at $CLASSIFICATION_LIB"
-else
-    assert "CLASSIFY-1: ${_CLASSIFY_SELF} is declared host-exclusive in run-all-classification.manifest" \
-        bash -c '
-            source "$1"
-            classification_bucket host-exclusive | grep -qxF -- "$2"
-        ' _ "$CLASSIFICATION_LIB" "$_CLASSIFY_SELF"
-
-    assert "CLASSIFY-2: ${_CLASSIFY_SELF} is NOT declared pool in run-all-classification.manifest" \
-        bash -c '
-            source "$1"
-            ! classification_bucket pool | grep -qxF -- "$2"
-        ' _ "$CLASSIFICATION_LIB" "$_CLASSIFY_SELF"
-fi
 
 # ---------------------------------------------------------------------------
 # Final summary — PASS/FAIL count from test_helpers.sh.

@@ -150,7 +150,6 @@ impl Registered {
 /// Kinds and resources a host's core is built with beside this crate's
 /// kinds, given from outside the crate: the solve crate's, say (PRD
 /// solve-on-the-core 5.1).
-// G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
 pub struct Registration {
     kinds: Vec<AddKind>,
     resources: Vec<AddResource>,
@@ -165,7 +164,7 @@ type AddResource = Box<dyn FnOnce(&mut Core) + Send>;
 
 impl Registration {
     /// No kind and no resource.
-    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+    // G-allow: reify-eval-solve registers its kinds through it, and the corpus runner builds its hosts with it
     pub fn new() -> Self {
         Self {
             kinds: Vec::new(),
@@ -174,7 +173,6 @@ impl Registration {
     }
 
     /// This registration with the kind `K` too.
-    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
     pub fn kind<K: Kind>(mut self) -> Self {
         self.kinds.push(Registered::kind::<K>);
         self

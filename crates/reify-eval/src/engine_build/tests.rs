@@ -1189,6 +1189,9 @@ structure Assembly {
         // the new `execute_realization_ops` signature.
         dispatch_count_by_realization: HashMap<RealizationNodeId, usize>,
         produced_repr_out: Option<ReprKind>,
+        // Kernel-interface ζ₂: the mesh-contract posture `run_demand` threads
+        // into `execute_realization_ops` (production default Enforce).
+        mesh_contract_mode: reify_ir::geometry::MeshContractMode,
     }
 
     // Hand-written `Default` instead of `#[derive(Default)]`: the inner
@@ -1211,6 +1214,7 @@ structure Assembly {
                 dispatch_count: 0,
                 dispatch_count_by_realization: HashMap::new(),
                 produced_repr_out: None,
+                mesh_contract_mode: reify_ir::geometry::MeshContractMode::Enforce,
             }
         }
     }
@@ -1360,6 +1364,7 @@ structure Assembly {
                 .with_demanded_tol(demanded_tol)
                 .with_demanded_repr(demanded_repr)
                 .with_prefer_kernel(prefer_kernel)
+                .with_mesh_contract_mode(self.mesh_contract_mode)
                 // Test helpers operate on a single realization; it is always terminal.
                 .with_is_terminal_realization(true)
                 // Amendment (reviewer_comprehensive robustness @ engine_build.rs:230):
@@ -3199,6 +3204,281 @@ structure Assembly {
             Some(ReprKind::Voxel),
             "produced_repr_out must be Voxel for the two-stage BRep→Voxel realization"
         );
+    }
+
+    /// Drive one BRep box demanded as Voxel through the post-loop Voxel
+    /// realization edge: occt (the box's only kernel) tessellates `surface`,
+    /// and the edge ingests it into an "openvdb" mock. Returns the diagnostics
+    /// and the openvdb ingest count.
+    fn run_voxel_edge(
+        surface: reify_ir::Mesh,
+        posture: reify_ir::geometry::MeshContractMode,
+    ) -> (Vec<Diagnostic>, usize) {
+        use reify_compiler::{CompiledGeometryOp, PrimitiveKind};
+        use reify_core::Type;
+        use reify_ir::{CapabilityDescriptor, CompiledExpr, GeometryKernel, Operation, ReprKind};
+        use reify_test_support::mocks::MockGeometryKernel;
+
+        let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
+        let openvdb = MockGeometryKernel::new().with_mesh_ingest(7000);
+        let ingested = openvdb.ingested_handles_ref();
+        let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
+        kernels.insert(
+            "occt".to_string(),
+            Box::new(MockGeometryKernel::new().with_tessellation_output(surface)),
+        );
+        kernels.insert("openvdb".to_string(), Box::new(openvdb));
+
+        let desc_occt = CapabilityDescriptor {
+            supports: vec![(Operation::PrimitiveBox, ReprKind::BRep)],
+        };
+        let mut registry: BTreeMap<String, &CapabilityDescriptor> = BTreeMap::new();
+        registry.insert("occt".to_string(), &desc_occt);
+
+        let ops = vec![CompiledGeometryOp::Primitive {
+            kind: PrimitiveKind::Box,
+            args: vec![
+                ("size_x".into(), mm_lit(10.0)),
+                ("size_y".into(), mm_lit(20.0)),
+                ("size_z".into(), mm_lit(5.0)),
+            ],
+        }];
+
+        let realization_id = RealizationNodeId::new("MyDesign", 0);
+        let mut state = DispatchTestState {
+            mesh_contract_mode: posture,
+            ..DispatchTestState::default()
+        };
+        state.run_demand(
+            &mut kernels,
+            &registry,
+            "occt",
+            &ops,
+            &realization_id,
+            Some("solid"),
+            SourceSpan::new(0, 0),
+            ReprKind::Voxel,
+            None,
+            None,
+        );
+        let count = ingested.lock().unwrap().len();
+        (state.diagnostics, count)
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1, esc-8971-3): the post-loop Voxel
+    /// realization edge admits the tessellated surface through the
+    /// mesh-contract front door. Under Enforce an open surface is refused with
+    /// a Warning carrying the edge's own "Voxel realization" prefix (so the
+    /// refusal is the Voxel edge's, not the conversion handoff's) and the
+    /// mesh contract, and openvdb's ingest never fires.
+    #[test]
+    fn voxel_edge_refuses_an_open_surface_under_enforce() {
+        let (diagnostics, ingested) = run_voxel_edge(
+            reify_test_support::mesh_fixtures::open_triangle_mesh(),
+            reify_ir::geometry::MeshContractMode::Enforce,
+        );
+        assert!(
+            diagnostics.iter().any(|d| matches!(d.severity, reify_core::Severity::Warning)
+                && d.message.contains("Voxel realization")
+                && d.message.contains("mesh contract")),
+            "the Voxel edge must refuse an open surface with a 'Voxel realization … mesh \
+             contract' Warning; got: {diagnostics:?}"
+        );
+        assert_eq!(
+            ingested, 0,
+            "a refused surface must never reach openvdb.ingest_mesh"
+        );
+    }
+
+    /// Under Warn the same open surface is admitted (Closed waived) and the
+    /// Voxel edge's openvdb ingest fires once.
+    #[test]
+    fn voxel_edge_ingests_an_open_surface_under_warn() {
+        let (diagnostics, ingested) = run_voxel_edge(
+            reify_test_support::mesh_fixtures::open_triangle_mesh(),
+            reify_ir::geometry::MeshContractMode::Warn,
+        );
+        assert_eq!(
+            ingested, 1,
+            "Warn must admit the open surface into openvdb.ingest_mesh once; \
+             diagnostics: {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| matches!(d.severity, reify_core::Severity::Warning)
+                && d.message.contains("Voxel realization")
+                && d.message.contains("mesh contract")),
+            "the Voxel edge must surface the waived Closed violation as a 'Voxel \
+             realization … mesh contract' Warning; got: {diagnostics:?}"
+        );
+    }
+
+    /// Drive `let solid = box(..); let shell = isosurface(solid)` as two
+    /// realizations sharing one test state, the shape production runs
+    /// `examples/multi_kernel/voxel_to_mesh.ri` in. "solid" realizes the box on
+    /// an "occt" mock at Voxel demand, so the post-loop Voxel edge carries it
+    /// into an "openvdb" mock. "shell"'s `Isosurface` op, at Mesh demand, then
+    /// crosses the MarchingCubes (Voxel→Mesh) conversion handoff, whose
+    /// surfacing returns `surfaced`, and finalizes through openvdb's
+    /// `register_mesh_handle`. Returns the test state and the number of meshes
+    /// openvdb took during "shell".
+    fn run_marching_cubes_conversion(
+        surfaced: reify_ir::Mesh,
+        posture: reify_ir::geometry::MeshContractMode,
+    ) -> (DispatchTestState, usize) {
+        use reify_compiler::{CompiledGeometryOp, GeomRef, PrimitiveKind};
+        use reify_core::Type;
+        use reify_ir::{CapabilityDescriptor, CompiledExpr, GeometryKernel, Operation, ReprKind};
+        use reify_test_support::mocks::MockGeometryKernel;
+
+        let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
+        let openvdb = MockGeometryKernel::new()
+            .with_mesh_ingest(7000)
+            .with_voxel_surfacing_output(surfaced);
+        let ingested = openvdb.ingested_handles_ref();
+        let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
+        kernels.insert("occt".to_string(), Box::new(MockGeometryKernel::new()));
+        kernels.insert("openvdb".to_string(), Box::new(openvdb));
+
+        let desc_occt = CapabilityDescriptor {
+            supports: vec![(Operation::PrimitiveBox, ReprKind::BRep)],
+        };
+        // The real OpenVDB rows the isosurface needs (reify-kernel-openvdb
+        // register.rs): the Voxel→Mesh surfacing stage and the isosurface
+        // terminal anchor at Mesh.
+        let desc_openvdb = CapabilityDescriptor {
+            supports: vec![
+                (
+                    Operation::Convert {
+                        from: ReprKind::Voxel,
+                    },
+                    ReprKind::Mesh,
+                ),
+                (Operation::Surface, ReprKind::Mesh),
+            ],
+        };
+        let mut registry: BTreeMap<String, &CapabilityDescriptor> = BTreeMap::new();
+        registry.insert("occt".to_string(), &desc_occt);
+        registry.insert("openvdb".to_string(), &desc_openvdb);
+
+        let mut state = DispatchTestState {
+            mesh_contract_mode: posture,
+            ..DispatchTestState::default()
+        };
+        let solid = vec![CompiledGeometryOp::Primitive {
+            kind: PrimitiveKind::Box,
+            args: vec![
+                ("size_x".into(), mm_lit(10.0)),
+                ("size_y".into(), mm_lit(20.0)),
+                ("size_z".into(), mm_lit(5.0)),
+            ],
+        }];
+        state.run_demand(
+            &mut kernels,
+            &registry,
+            "occt",
+            &solid,
+            &RealizationNodeId::new("Surfaced", 0),
+            Some("solid"),
+            SourceSpan::new(0, 0),
+            ReprKind::Voxel,
+            None,
+            None,
+        );
+        assert_eq!(
+            state.named_step_reprs.get("solid"),
+            Some(&ReprKind::Voxel),
+            "fixture: the Voxel edge must carry the box into openvdb; diagnostics: {:?}",
+            state.diagnostics
+        );
+        let before_shell = ingested.lock().unwrap().len();
+        let shell = vec![CompiledGeometryOp::Isosurface {
+            grid: GeomRef::Sub("solid".to_string()),
+            args: vec![],
+        }];
+        state.run_demand(
+            &mut kernels,
+            &registry,
+            "occt",
+            &shell,
+            &RealizationNodeId::new("Surfaced", 1),
+            Some("shell"),
+            SourceSpan::new(0, 0),
+            ReprKind::Mesh,
+            None,
+            None,
+        );
+        let count = ingested.lock().unwrap().len() - before_shell;
+        (state, count)
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1): MarchingCubes output is minted under
+    /// Warn whatever the engine posture, and its waiver is not surfaced
+    /// (removing the exemption is owned by #8973). So under the default
+    /// Enforce posture an open but finite, index-valid surfaced mesh is still
+    /// registered on openvdb, and no mesh-contract diagnostic is emitted.
+    #[test]
+    fn marching_cubes_output_passes_no_semantic_gate_under_enforce() {
+        let (state, ingested) = run_marching_cubes_conversion(
+            reify_test_support::mesh_fixtures::open_triangle_mesh(),
+            reify_ir::geometry::MeshContractMode::Enforce,
+        );
+        assert_eq!(
+            ingested, 1,
+            "the open surfaced mesh must reach openvdb.register_mesh_handle once; \
+             diagnostics: {:?}",
+            state.diagnostics
+        );
+        assert!(
+            state.kernel_error_out.is_none(),
+            "the MarchingCubes exemption must not abort the conversion, got {:?}",
+            state.kernel_error_out
+        );
+        assert!(
+            !state.diagnostics.iter().any(|d| d.message.contains("mesh contract")),
+            "the MarchingCubes waiver must not be surfaced; got: {:?}",
+            state.diagnostics
+        );
+    }
+
+    /// Kernel-interface ζ₂ (INV-GEO-1, ruling R3): the MarchingCubes exemption
+    /// covers only the semantic obligations. A surfaced mesh with a NaN
+    /// coordinate is refused under either engine posture, through the
+    /// conversion's own abort path (a Severity::Error naming the source kernel
+    /// and the Finite obligation, and `kernel_error_out`), and is never
+    /// registered.
+    #[test]
+    fn marching_cubes_output_with_a_non_finite_coordinate_aborts_the_conversion() {
+        for posture in [
+            reify_ir::geometry::MeshContractMode::Enforce,
+            reify_ir::geometry::MeshContractMode::Warn,
+        ] {
+            let nan_triangle = reify_ir::Mesh {
+                vertices: vec![f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                indices: vec![0, 1, 2],
+                normals: None,
+            };
+            let (state, ingested) = run_marching_cubes_conversion(nan_triangle, posture);
+            assert!(
+                state.diagnostics.iter().any(|d| matches!(
+                    d.severity,
+                    reify_core::Severity::Error
+                ) && d.message.contains("'openvdb'")
+                    && d.message.contains("mesh contract")
+                    && d.message.contains("Finite")),
+                "{posture:?}: a NaN surfaced mesh must abort the conversion with an \
+                 Error naming openvdb and the Finite obligation; got: {:?}",
+                state.diagnostics
+            );
+            assert!(
+                state.kernel_error_out.is_some(),
+                "{posture:?}: the refusal must set kernel_error_out"
+            );
+            assert_eq!(
+                ingested, 0,
+                "{posture:?}: a refused surfaced mesh must never reach \
+                 openvdb.register_mesh_handle"
+            );
+        }
     }
 
     /// Amendment (suggestion 4): NEGATIVE — unsupported conversion crossing
@@ -5197,7 +5477,7 @@ structure Assembly {
     impl reify_ir::MeshIngest for FailingUnionManifoldKernel {
         fn ingest_mesh(
             &mut self,
-            _mesh: &reify_ir::Mesh,
+            _mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             *self.ingest_count.lock().unwrap() += 1;
             let id = reify_ir::GeometryHandleId(self.next_ingest_id);
@@ -5207,7 +5487,7 @@ structure Assembly {
 
         fn register_mesh_handle(
             &mut self,
-            mesh: &reify_ir::Mesh,
+            mesh: &reify_ir::geometry::ValidatedMesh,
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             reify_ir::MeshIngest::ingest_mesh(self, mesh)
         }
@@ -6973,6 +7253,22 @@ structure Assembly {
                 expected: vec![GeometryHandleId(104)],
                 label: "Surface → [grid] (voxel grid parent for isosurface)",
             },
+            // ── BatchDifference (task 5317): every operand is a parent ─────────
+            Case {
+                op: GeometryOp::BatchDifference {
+                    operands: vec![
+                        GeometryHandleId(105),
+                        GeometryHandleId(106),
+                        GeometryHandleId(107),
+                    ],
+                },
+                expected: vec![
+                    GeometryHandleId(105),
+                    GeometryHandleId(106),
+                    GeometryHandleId(107),
+                ],
+                label: "BatchDifference → base then every tool, in order",
+            },
         ];
 
         for case in &cases {
@@ -7430,6 +7726,21 @@ structure Assembly {
                     assert_eq!(guides.as_slice(), &[h(30), h(31)], "LoftGuided: guides must NOT be remapped");
                 }
                 _ => panic!("op must still be LoftGuided"),
+            }
+        }
+
+        // ── VariadicOperands (task 5317): every operand remapped ──────────────
+        {
+            let mut op = GeometryOp::BatchDifference { operands: vec![h(10), h(11), h(12)] };
+            seen.insert(GeometryOpDiscriminants::from(&op));
+            substitute_op_parents(&mut op, &make_map(&[(10, 110), (11, 111), (12, 112)]));
+            match &op {
+                GeometryOp::BatchDifference { operands } => assert_eq!(
+                    operands.as_slice(),
+                    &[h(110), h(111), h(112)],
+                    "BatchDifference: the base and every tool must be remapped"
+                ),
+                _ => panic!("op must still be BatchDifference"),
             }
         }
 
@@ -8100,6 +8411,14 @@ structure Assembly {
                 },
                 expected: Operation::Surface,
                 label: "Surface → Operation::Surface (isosurface / marching-cubes)",
+            },
+            // BatchDifference (task 5317) shares the binary difference classifier
+            Case {
+                op: GeometryOp::BatchDifference {
+                    operands: vec![h(1), h(2), h(3)],
+                },
+                expected: Operation::BooleanDifference,
+                label: "BatchDifference → BooleanDifference (shared classifier)",
             },
         ];
 
@@ -11156,4 +11475,87 @@ structure def D {
              serialization; got {:?}",
             probe.exported
         );
+    }
+
+    // ── populate_attribute_history: BatchDifference (task 5317) ──────────────
+
+    /// The batch difference's Boolean history names `operands[i]` with
+    /// `parent_index` i (the OCCT batch arm keeps only base records), so the
+    /// held populate arm maps `BatchDifference { operands }` to
+    /// `(operands[0], operands[1])` and reuses `populate_boolean_op`: a base
+    /// face's `Role::Side` attribute reaches the result face its record names.
+    #[test]
+    fn populate_attribute_history_carries_base_attributes_through_batch_difference() {
+        use reify_ir::{
+            BooleanOpHistoryRecords, FeatureId, HistoryRecord, KernelHandle, Role,
+            TopologyAttribute, TopologyAttributeTable,
+        };
+        use reify_test_support::mocks::MockGeometryKernel;
+
+        let base = GeometryHandleId(1);
+        let tool_a = GeometryHandleId(2);
+        let tool_b = GeometryHandleId(3);
+        let result = GeometryHandleId(100);
+        let base_face = GeometryHandleId(10);
+        let base_edge = GeometryHandleId(20);
+        let tool_a_face = GeometryHandleId(30);
+        let tool_a_edge = GeometryHandleId(40);
+        let result_face = GeometryHandleId(110);
+        let result_edge = GeometryHandleId(120);
+
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(base, vec![base_face])
+            .with_extracted_edges(base, vec![base_edge])
+            .with_extracted_faces(tool_a, vec![tool_a_face])
+            .with_extracted_edges(tool_a, vec![tool_a_edge])
+            .with_extracted_faces(result, vec![result_face])
+            .with_extracted_edges(result, vec![result_edge]);
+
+        let box_fid = FeatureId::realization("Box", 0);
+        let mut table = TopologyAttributeTable::default();
+        table.record(
+            KernelHandle {
+                kernel: KernelId::Occt,
+                id: base_face,
+            },
+            TopologyAttribute {
+                feature_id: box_fid.clone(),
+                role: Role::Side,
+                local_index: 0,
+                mod_history: vec![],
+            },
+        );
+
+        let history = AttributeHistory::Boolean(BooleanOpHistoryRecords {
+            face_modified: vec![HistoryRecord {
+                parent_index: 0,
+                parent_subshape_index: 0,
+                result_subshape_index: 0,
+            }],
+            ..Default::default()
+        });
+        let geom_op = GeometryOp::BatchDifference {
+            operands: vec![base, tool_a, tool_b],
+        };
+
+        populate_attribute_history(
+            &mut table,
+            KernelId::Occt,
+            &mut kernel,
+            &FeatureId::realization("Plate", 0),
+            &geom_op,
+            result,
+            &history,
+        )
+        .expect("a BatchDifference's Boolean history must populate like a binary difference");
+
+        let attr = table
+            .lookup(KernelHandle {
+                kernel: KernelId::Occt,
+                id: result_face,
+            })
+            .expect("the result face must carry the base face's attribute");
+        assert_eq!(attr.feature_id, box_fid);
+        assert_eq!(attr.role, Role::Side);
+        assert_eq!(attr.local_index, 0);
     }

@@ -380,8 +380,8 @@ fn defined_objective_at_fallback_returns_solved() {
             // non-uniqueness, not the drift-fallback mechanism this
             // fixture exists to cover. free: true keeps the fallback
             // path under test alive without asserting a uniqueness
-            // verdict this problem cannot support. See verify_uniqueness's
-            // doc comment (§ Per-fixture measurement) for the full ruling.
+            // verdict this problem cannot support. The four-branch rule on
+            // `verify_uniqueness`'s doc: an objective tie is `NonUnique`.
             free: true,
         }],
         constraints: vec![(ConstraintNodeId::new("Part", 0), le_expr)],

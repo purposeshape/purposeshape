@@ -3,9 +3,9 @@
 use std::process::ExitCode;
 
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::Severity;
 
 use crate::args::split_cfg_args_or_usage;
+use crate::check_verdict::has_error_diagnostic;
 use crate::help::REPORT_USAGE;
 use crate::{configured_eval_engine, parse_and_compile_program};
 
@@ -66,12 +66,7 @@ pub(crate) fn cmd_report(args: &[String]) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    if program
-        .entry()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.entry().diagnostics) {
         return ExitCode::FAILURE;
     }
 
@@ -87,11 +82,7 @@ pub(crate) fn cmd_report(args: &[String]) -> ExitCode {
     // report, so on an eval error we must NOT emit a partial/misleading report
     // that a downstream consumer would treat as authoritative — diagnostics go
     // to stderr and the run fails with no report on stdout.
-    if result
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&result.diagnostics) {
         for diag in &result.diagnostics {
             eprintln!("{}: {}", diag.severity, diag.message);
         }

@@ -261,7 +261,7 @@ pub(super) fn h2_inert_skip_breadcrumb(
 ///
 /// Returns `None` when at least one symbol was examined (normal sweep; no
 /// annotation needed). Mirrors the `Option<String>`-diagnostic pattern from
-/// `jcodemunch_client.rs::read_source_lines_for_enrichment`.
+/// `jcodemunch_client/enrich.rs::read_source_lines_for_enrichment`.
 fn h2_vacuous_breadcrumb(
     symbols: &[ChangedSymbol],
     task_id: &str,

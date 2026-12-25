@@ -21,7 +21,9 @@
 
 use reify_core::{AutoSite, PathElement};
 use reify_eval_core::Step;
-use reify_eval_source::{Argument, At, CollectionMember, Member, MemberKind, MemberTable};
+use reify_eval_source::{
+    Argument, At, CollectionMember, ConstructorAuto, Member, MemberKind, MemberTable,
+};
 
 use crate::auto_sites::AutosAt;
 use crate::guards::GuardTest;
@@ -46,8 +48,9 @@ pub(crate) struct ArgumentUnknown {
     /// For a single sub's placement written `at auto`, how that `auto` is
     /// written; `None` for every other site.
     pub(crate) placement: Option<PlacementAuto>,
-    /// What it is solved as: an argument's by the type of the parameter
-    /// that receives it, every other `auto` other.
+    /// What it is solved as: an argument's or a constructor call's
+    /// argument's by the declared type of the parameter that receives it,
+    /// other where that type is not known; a placement's other.
     pub(crate) sort: UnknownSort,
 }
 
@@ -92,6 +95,10 @@ pub(crate) fn of_member(
         placement: None,
         sort: UnknownSort::Other,
     };
+    let constructor_auto = |site: AutoSite, auto: &ConstructorAuto| ArgumentUnknown {
+        sort: UnknownSort::received_as(auto.parameter_type.as_ref()),
+        ..unknown(site, None)
+    };
     let written = |written_for: WrittenFor, at: Vec<Step>, arguments: &[Argument]| {
         let mut found = Vec::new();
         for argument in arguments {
@@ -101,10 +108,7 @@ pub(crate) fn of_member(
                     let braces_guard = step_map::braces_guard(guard.index);
                     at.iter().cloned().chain([braces_guard]).collect()
                 });
-                let sort = argument
-                    .parameter_type
-                    .as_ref()
-                    .map_or(UnknownSort::Other, UnknownSort::of);
+                let sort = UnknownSort::received_as(argument.parameter_type.as_ref());
                 found.extend(autos_at.whole_argument().map(|whole| ArgumentUnknown {
                     sort,
                     ..unknown(whole, under)
@@ -114,7 +118,7 @@ pub(crate) fn of_member(
                 argument
                     .constructor_autos
                     .iter()
-                    .map(|auto| unknown(autos_at.site(auto), None)),
+                    .map(|auto| constructor_auto(autos_at.site(auto), auto)),
             );
         }
         found
@@ -142,7 +146,7 @@ pub(crate) fn of_member(
             member
                 .constructor_autos
                 .iter()
-                .map(|auto| unknown(own.site(auto), None))
+                .map(|auto| constructor_auto(own.site(auto), auto))
         })
         .collect();
     if let Some(At::Auto(form)) = &member.at {

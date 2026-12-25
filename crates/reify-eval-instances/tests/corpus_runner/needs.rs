@@ -242,7 +242,7 @@ vocabulary! {
     TrackedSources = "tracked-sources", solve 12088;
     GeometryValue = "geometry-value", geometry 12296;
     Display = "display", geometry 12303;
-    Geometry = "geometry", task 10611;
+    Geometry = "geometry", geometry 12299;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
     RequiredArguments = "required-arguments", task 7874;
@@ -485,8 +485,12 @@ fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_b
 }
 
 #[test]
-fn the_words_of_the_geometry_plan_are_geometry_value_and_display_each_owned_by_its_leaf() {
-    for (word, owner, leaf) in [("geometry-value", 12296, "γ"), ("display", 12303, "ι")] {
+fn the_words_of_the_geometry_plan_are_each_owned_by_its_leaf() {
+    for (word, owner, leaf) in [
+        ("geometry-value", 12296, "γ"),
+        ("display", 12303, "ι"),
+        ("geometry", 12299, "ζ₁"),
+    ] {
         let need = Need::try_from(word.to_string())
             .unwrap_or_else(|error| panic!("`{word}` must be a word: {error}"));
         assert_eq!(
@@ -505,5 +509,5 @@ fn the_words_of_the_geometry_plan_are_geometry_value_and_display_each_owned_by_i
         .filter(|need| need.owning_plan() == Some(Plan::Geometry))
         .map(|need| need.word())
         .collect();
-    assert_eq!(geometry_words, ["geometry-value", "display"]);
+    assert_eq!(geometry_words, ["geometry-value", "display", "geometry"]);
 }

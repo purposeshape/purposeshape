@@ -42,7 +42,15 @@ compile_error!(
 );
 
 use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mesh};
-use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, MeshIngest};
+
+// Only its BoundingBox decoder is used here; `index_list` serves
+// queries.rs and the conformance crate's adjacency parity test.
+#[path = "support/query_wire.rs"]
+#[allow(dead_code)]
+mod query_wire;
+use reify_ir::{
+    GeometryError, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, MeshIngest, Value,
+};
 
 /// Round-trip integration: construct kernel → ingest two cubes → chain
 /// three boolean ops → tessellate the final result.
@@ -71,11 +79,11 @@ fn boolean_ops_round_trip_via_factory_and_geometry_kernel_trait_object() {
     let mut kernel = ManifoldKernel::new();
 
     let a: GeometryHandleId = kernel
-        .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.0, 0.0, 0.0])))
         .expect("unit_cube_mesh fixture must be a valid manifold")
         .id;
     let b: GeometryHandleId = kernel
-        .ingest_mesh(&unit_cube_mesh([0.5, 0.0, 0.0]))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh([0.5, 0.0, 0.0])))
         .expect("unit_cube_mesh fixture must be a valid manifold")
         .id;
 
@@ -145,4 +153,145 @@ fn boolean_ops_round_trip_via_factory_and_geometry_kernel_trait_object() {
         "max x-coordinate of u ∩ d must reach d's far face at 0.5; got {max_x:.6} — \
          if max_x ≪ 0.5, Intersection produced a degenerate sliver",
     );
+}
+
+// ── BatchDifference (task 5317) ─────────────────────────────────────────────
+//
+// The batch difference shares the `BooleanDifference` classifier, so a kernel
+// that claims difference executes it: `operands[0]` minus every later operand,
+// through manifold-csg's `Manifold::batch_difference`. Manifold answers no
+// Volume query, so the results are compared by bounding box, surface area and
+// point containment. Every cube corner sits at a dyadic offset, so each value
+// is exact up to float rounding.
+
+/// Ingest `unit_cube_mesh(offset)`, the unit cube spanning
+/// `[offset, offset + 1]`.
+fn cube_at(kernel: &mut ManifoldKernel, offset: [f32; 3]) -> GeometryHandleId {
+    kernel
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh(offset)))
+        .expect("unit_cube_mesh fixture must be a valid manifold")
+        .id
+}
+
+/// `[xmin, ymin, zmin, xmax, ymax, zmax]` of a whole-mesh handle, decoded
+/// from the BoundingBox reply by the crate's shared wire decoder.
+fn bbox_of(kernel: &ManifoldKernel, id: GeometryHandleId) -> [f64; 6] {
+    match kernel.query(&GeometryQuery::BoundingBox(id)) {
+        Ok(Value::String(json)) => query_wire::parse_bbox(&json),
+        other => panic!("BoundingBox must answer a JSON string, got {other:?}"),
+    }
+}
+
+fn surface_area_of(kernel: &ManifoldKernel, id: GeometryHandleId) -> f64 {
+    match kernel.query(&GeometryQuery::SurfaceArea(id)) {
+        Ok(Value::Real(a)) => a,
+        other => panic!("SurfaceArea must answer a Real, got {other:?}"),
+    }
+}
+
+fn contains(kernel: &ManifoldKernel, id: GeometryHandleId, p: [f64; 3]) -> bool {
+    match kernel.query(&GeometryQuery::Contains {
+        handle: id,
+        px: p[0],
+        py: p[1],
+        pz: p[2],
+        tolerance: reify_ir::DEFAULT_CONTAINS_TOLERANCE_M,
+    }) {
+        Ok(Value::Bool(b)) => b,
+        other => panic!("Contains must answer a Bool, got {other:?}"),
+    }
+}
+
+fn assert_bbox(actual: [f64; 6], expected: [f64; 6], ctx: &str) {
+    for (a, e) in actual.iter().zip(expected) {
+        assert!(
+            (a - e).abs() <= 1e-9,
+            "{ctx}: bbox {actual:?} must be {expected:?} within 1e-9"
+        );
+    }
+}
+
+fn assert_area(actual: f64, expected: f64, ctx: &str) {
+    assert!(
+        (actual - expected).abs() <= 1e-9 * expected,
+        "{ctx}: surface area {actual} must be {expected} within 1e-9 relative"
+    );
+}
+
+/// Two disjoint tools trim both ends of the base: `[0,1]^3` minus
+/// `[0.75, 1.75]` and `[-0.75, 0.25]` in x leaves the `[0.25, 0.75]` slab.
+#[test]
+fn batch_difference_subtracts_every_disjoint_tool_from_the_base() {
+    let mut kernel = ManifoldKernel::new();
+    let base = cube_at(&mut kernel, [0.0, 0.0, 0.0]);
+    let t1 = cube_at(&mut kernel, [0.75, 0.0, 0.0]);
+    let t2 = cube_at(&mut kernel, [-0.75, 0.0, 0.0]);
+
+    let result = kernel
+        .execute(&GeometryOp::BatchDifference {
+            operands: vec![base, t1, t2],
+        })
+        .expect("BatchDifference of valid cubes must succeed")
+        .id;
+
+    assert_bbox(
+        bbox_of(&kernel, result),
+        [0.25, 0.0, 0.0, 0.75, 1.0, 1.0],
+        "disjoint-tool batch",
+    );
+    assert_area(surface_area_of(&kernel, result), 4.0, "disjoint-tool batch");
+    assert!(contains(&kernel, result, [0.5, 0.5, 0.5]), "the slab keeps its centre");
+    assert!(!contains(&kernel, result, [0.1, 0.5, 0.5]), "t2 removed x < 0.25");
+    assert!(!contains(&kernel, result, [0.9, 0.5, 0.5]), "t1 removed x > 0.75");
+}
+
+/// Overlapping tools: the batch result equals the pairwise
+/// `Difference(base, Union(t1, t2))` on fresh handles — `[0,1]^3` minus
+/// `[0.5, 1.5]` and `[0.25, 1.25]` in x leaves the `[0, 0.25]` slab.
+#[test]
+fn batch_difference_of_overlapping_tools_matches_the_pairwise_difference() {
+    let mut kernel = ManifoldKernel::new();
+    let base = cube_at(&mut kernel, [0.0, 0.0, 0.0]);
+    let t1 = cube_at(&mut kernel, [0.5, 0.0, 0.0]);
+    let t2 = cube_at(&mut kernel, [0.25, 0.0, 0.0]);
+    let batched = kernel
+        .execute(&GeometryOp::BatchDifference {
+            operands: vec![base, t1, t2],
+        })
+        .expect("BatchDifference of overlapping cubes must succeed")
+        .id;
+
+    let base2 = cube_at(&mut kernel, [0.0, 0.0, 0.0]);
+    let t1b = cube_at(&mut kernel, [0.5, 0.0, 0.0]);
+    let t2b = cube_at(&mut kernel, [0.25, 0.0, 0.0]);
+    let tools = kernel
+        .execute(&GeometryOp::Union { left: t1b, right: t2b })
+        .expect("Union of overlapping cubes must succeed")
+        .id;
+    let pairwise = kernel
+        .execute(&GeometryOp::Difference { left: base2, right: tools })
+        .expect("Difference must succeed")
+        .id;
+
+    let batch_bbox = bbox_of(&kernel, batched);
+    assert_bbox(batch_bbox, bbox_of(&kernel, pairwise), "batch vs pairwise");
+    assert_bbox(batch_bbox, [0.0, 0.0, 0.0, 0.25, 1.0, 1.0], "overlapping-tool batch");
+    let batch_area = surface_area_of(&kernel, batched);
+    assert_area(batch_area, surface_area_of(&kernel, pairwise), "batch vs pairwise");
+    assert_area(batch_area, 3.0, "overlapping-tool batch");
+}
+
+/// A one-operand op is refused by the shared operand invariant, not by the
+/// kernel's unsupported-op arm.
+#[test]
+fn one_operand_batch_difference_is_rejected_by_the_operand_invariant() {
+    let mut kernel = ManifoldKernel::new();
+    let base = cube_at(&mut kernel, [0.0, 0.0, 0.0]);
+    match kernel.execute(&GeometryOp::BatchDifference { operands: vec![base] }) {
+        Err(GeometryError::OperationFailed(msg)) => assert!(
+            msg.contains("a base and at least one tool"),
+            "the refusal must name the operand invariant, got {msg:?}"
+        ),
+        other => panic!("a one-operand BatchDifference must be OperationFailed, got {other:?}"),
+    }
 }

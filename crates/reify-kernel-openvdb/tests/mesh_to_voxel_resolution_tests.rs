@@ -33,11 +33,11 @@ fn ingest_mesh_at_resolution_honest_floor_matches_ingest_mesh() {
     let plate = plate_100x100x1();
 
     let mut k_plain = OpenVdbKernel::new();
-    let plain = MeshIngest::ingest_mesh(&mut k_plain, &plate);
+    let plain = MeshIngest::ingest_mesh(&mut k_plain, &reify_test_support::validated(plate.clone()));
 
     let mut k_req = OpenVdbKernel::new();
     let requested =
-        Voxelization::ingest_mesh_at_resolution(&mut k_req, &plate, VoxelResolution::HonestFloor);
+        Voxelization::ingest_mesh_at_resolution(&mut k_req, &reify_test_support::validated(plate.clone()), VoxelResolution::HonestFloor);
 
     assert_eq!(
         plain.is_ok(),
@@ -75,7 +75,7 @@ fn min_feature_request_resolves_the_thin_plate_interior() {
     let mut k = OpenVdbKernel::new();
 
     let handle =
-        Voxelization::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::MinFeature(1.0))
+        Voxelization::ingest_mesh_at_resolution(&mut k, &reify_test_support::validated(plate.clone()), VoxelResolution::MinFeature(1.0))
             .expect("MinFeature(1.0) on a valid closed plate must succeed");
 
     let v = k
@@ -104,10 +104,10 @@ fn min_feature_request_produces_a_strictly_finer_grid_than_honest_floor() {
 
     let mut k = OpenVdbKernel::new();
     let coarse =
-        Voxelization::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::HonestFloor)
+        Voxelization::ingest_mesh_at_resolution(&mut k, &reify_test_support::validated(plate.clone()), VoxelResolution::HonestFloor)
             .expect("HonestFloor must succeed");
     let fine =
-        Voxelization::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::MinFeature(1.0))
+        Voxelization::ingest_mesh_at_resolution(&mut k, &reify_test_support::validated(plate.clone()), VoxelResolution::MinFeature(1.0))
             .expect("MinFeature(1.0) must succeed");
 
     let coarse_count = k
@@ -153,7 +153,7 @@ fn over_budget_request_is_rejected_with_a_named_diagnostic() {
     let mut k = OpenVdbKernel::new();
     let got = Voxelization::ingest_mesh_at_resolution(
         &mut k,
-        &plate,
+        &reify_test_support::validated(plate.clone()),
         VoxelResolution::TargetVoxelSize(0.001),
     );
     let Err(GeometryError::OperationFailed(msg)) = got else {
@@ -213,7 +213,7 @@ fn invalid_resolution_requests_are_rejected() {
 
         // (b) The kernel surfaces it as OperationFailed.
         let mut k = OpenVdbKernel::new();
-        let got = Voxelization::ingest_mesh_at_resolution(&mut k, &plate, resolution);
+        let got = Voxelization::ingest_mesh_at_resolution(&mut k, &reify_test_support::validated(plate.clone()), resolution);
         let Err(GeometryError::OperationFailed(msg)) = got else {
             panic!("expected Err(OperationFailed) for {resolution:?}; got {got:?}");
         };
@@ -253,7 +253,7 @@ fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
     let mut k = OpenVdbKernel::new();
     let got = Voxelization::ingest_mesh_at_resolution(
         &mut k,
-        &plate,
+        &reify_test_support::validated(plate.clone()),
         VoxelResolution::TargetVoxelSize(4.0),
     );
     let Err(GeometryError::OperationFailed(msg)) = got else {

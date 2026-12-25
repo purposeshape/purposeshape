@@ -56,7 +56,7 @@ use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mes
 /// Helper: ingest `unit_cube_mesh(offset)` and return the parent `GeometryHandleId`.
 fn ingest(kernel: &mut ManifoldKernel, offset: [f32; 3]) -> reify_ir::GeometryHandleId {
     kernel
-        .ingest_mesh(&unit_cube_mesh(offset))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh(offset)))
         .expect("unit_cube_mesh fixture must produce a valid manifold")
         .id
 }

@@ -121,8 +121,6 @@ fn solutions_agree(
 /// must be either uniquely determined by constraints, or uniquely optimal
 /// under the applicable objective.
 ///
-/// Wired into [`verify_uniqueness`] as of task #5711 step-5.
-///
 /// `PartialEq` only (no `Eq`): `IncumbentSuboptimal` carries `f64` evidence,
 /// which is not `Eq`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,13 +144,12 @@ enum UniquenessVerdict {
     /// suppress this verdict (report "cannot prove non-unique") rather than
     /// `ConstraintNonUnique`.
     ///
-    /// Carries the two scores that justified the verdict (task #5711
-    /// suggestion 8) rather than making callers re-derive them: the ONLY
-    /// producer is this function's `Some(scores)` arm below, but nothing
-    /// structurally prevented a caller from having to `.expect()` its way
-    /// back to the evidence — a future edit adding an `IncumbentSuboptimal`
-    /// return on some `None`-scores path would have turned that `.expect()`
-    /// into a production panic.
+    /// Carries the two scores that justified the verdict rather than making
+    /// callers re-derive them: the ONLY producer is this function's
+    /// `Some(scores)` arm below, but nothing structurally prevented a caller
+    /// from having to `.expect()` its way back to the evidence — a future edit
+    /// adding an `IncumbentSuboptimal` return on some `None`-scores path would
+    /// have turned that `.expect()` into a production panic.
     IncumbentSuboptimal { incumbent: f64, perturbed: f64 },
 }
 
@@ -164,9 +161,9 @@ enum UniquenessVerdict {
 /// objective exists or either score is incomparable (`eval_objective_set`
 /// already collapses `Undef`/non-finite to `None`).
 ///
-/// The laziness is load-bearing, not an optimisation nicety (task #5711
-/// review suggestion 7): it makes "the objective is never consulted when
-/// params agree" a STRUCTURAL guarantee rather than a merely documented one
+/// The laziness is load-bearing, not an optimisation nicety: it makes "the
+/// objective is never consulted when params agree" a STRUCTURAL guarantee
+/// rather than a merely documented one
 /// — a caller building `objective_scores` from a re-solve's value maps can
 /// skip that work entirely on the common well-determined path, instead of
 /// computing it only to have this function discard it.
@@ -342,32 +339,24 @@ pub(super) fn score_solution(
 ///
 /// Objective scoring below consults ONLY `problem.objective.as_ref()` —
 /// deliberately NEVER `.or(build_centrality_objective(..))`, diverging from
-/// [`solve_core`]'s `effective_objective`. Steward ruling
-/// (esc-5711-1): the synthetic centrality objective (PRD η) exists only to
-/// pick a deterministic representative point out of a feasible continuum; it
-/// is not a user-authored semantic contract and must never DISCHARGE a
-/// §11.6 well-determinedness obligation the user never authored. Worse, a
+/// [`solve_core`]'s `effective_objective`. Ruled on #5711: the synthetic
+/// centrality objective (PRD η) exists only to pick a deterministic
+/// representative point out of a feasible continuum; it is not a
+/// user-authored semantic contract and must never DISCHARGE a §11.6
+/// well-determinedness obligation the user never authored. Worse, a
 /// strictly-better centrality score at a different point is POSITIVE
 /// EVIDENCE of non-uniqueness (the feasible region has interior room to
 /// move) — feeding it into the suppression branch would invert that signal.
-/// Measured self-defeat if this rule is ignored: with the synthetic fallback
-/// wired in, `strict_auto_non_unique_returns_infeasible`
-/// (`solver_integration.rs`; `x>10mm ∧ y>10mm`, no explicit objective)
-/// flips to `Solved{unique:true}` — its incumbent (0.0505,0.0505) scores
-/// -0.0405 on the synthetic min-slack objective, but the derived-box
-/// perturbed anchor (0.091,0.091) re-solves to itself at -0.081, strictly
-/// better — converting the codebase's canonical deliberately-underdetermined
-/// fixture into exactly the silent false-negative #5711 exists to
-/// eliminate. Do NOT "fix" this by adding `.or(synth)` back.
+/// Never add `.or(synth)` here.
 ///
-/// # The γ `cost_robustness_tradeoff` path (task #5711 amendment 2)
+/// # The γ `cost_robustness_tradeoff` path
 ///
 /// When `problem.objective` carries the γ `cost_robustness_tradeoff` marker
 /// (task #4791) this function does not perturb at all: it reports
 /// `default_bounded_strict`'s evidence directly, before the re-solve below,
 /// with the domain table's blind spots supplying the abstention evidence that
 /// keeps a derivation blind spot (`Eq`, nonlinear or coupled bounds) from
-/// masquerading as an unbounded side (esc-5711-3).
+/// masquerading as an unbounded side.
 ///
 /// **Why the perturbation machinery is STRUCTURALLY INAPPLICABLE here.**
 /// `solve_cost_robustness_tradeoff` is NOT SEED-INVARIANT — its own doc
@@ -400,63 +389,11 @@ pub(super) fn score_solution(
 /// DEFAULT-BOUNDS-determined rather than model-determined — genuine
 /// non-determinedness, return `false`.
 ///
-/// **A/B evidence.** MEASURED, not asserted. The full per-model A/B table
-/// (main vs. branch-before-fix vs. branch-after-fix) is recorded in task
-/// #5711's record rather than inlined here; both of its rows are pinned as
-/// LIVE TESTS, which is the form that cannot go stale:
-/// `gamma_strict_auto_two_sided_bracket_is_solved` for the two-sided bracket
-/// (`Infeasible{ConstraintNonUnique}` for ALL THREE λ before this fix,
-/// `Solved{unique:true}` on main and after it) and
-/// `gamma_strict_auto_one_sided_stays_non_unique` for the one-sided shape
-/// (`ConstraintNonUnique` throughout — a pre-existing verdict, not a
-/// regression), both in `tests/cost_robustness_tradeoff_blend.rs`.
-///
-/// λ=1 regressing is what identifies the mechanism: there the blend is a
-/// positive-affine transform of cost alone, so "λ<1 pulls the blend off the
-/// min-cost point" cannot be the explanation. Also measured and REJECTED: a
-/// dispatch-consistent re-solve (running `solve_cost_robustness_tradeoff` for
-/// the perturbed anchor and comparing on the blend scale) recovers only λ=0 and
-/// leaves λ=0.5 and λ=1 `Infeasible` — because it does not address
-/// seed-dependence, it merely relabels it.
-///
-/// **Do NOT simplify this to `return true` for γ.** A blanket abstention was
-/// MEASURED to turn the one-sided prd-gate fixture's loud `error: strict auto
-/// parameter resolution is not uniquely determined` into a silent
-/// `thickness = 10 m` — 10 m being `default_bounds_for`'s `Length` ceiling,
-/// i.e. a value pinned by a SOLVER-INTERNAL default rather than by the user's
-/// model. That is a second, opposite behaviour change in the very commit meant
-/// to remove one. `gamma_strict_auto_one_sided_stays_non_unique`
-/// (`tests/cost_robustness_tradeoff_blend.rs`) is the standing guard against it;
-/// its already-green status is deliberate, not accidental. Same convention as
-/// the "Do NOT fix this by adding `.or(synth)`" note above.
-///
-/// # Per-fixture measurement (task #5711 pre-1)
-///
-/// Swapping only the anchor box for the derived seed box flips SIX
-/// previously-`Solved` fixtures — re-derived per fixture from a real
-/// measurement rather than generalised from one probe (the exact error
-/// esc-5618-3 warned against), all six carrying an EXPLICIT
-/// `problem.objective`, so the explicit-only scoring rule above changes none
-/// of the six. The per-fixture incumbent-vs-perturbed SCORE table lives in
-/// task #5711's record, not here: raw scores rot against any solver retune
-/// while the disposition below does not.
-///
-/// - FIVE (the `warm_start_*` family) classify `IncumbentSuboptimal` — their
-///   incumbent is the drift-fallback or budget-exhausted seed, which the
-///   perturbed re-solve beats — and KEEP `free: false`, so the load-bearing
-///   warm-start signal is preserved rather than bulk-flipped.
-/// - Exactly ONE is a genuine tie:
-///   `defined_objective_at_fallback_returns_solved`
-///   (`tests/solver_integration/objective_validation.rs`), whose `Minimize(if x<=22mm then 1e8 else x)` is the CONSTANT
-///   `1e8` across the entire feasible region, so both points score
-///   identically → `NonUnique`. It is flipped to `free: true`, with a
-///   comment at the fixture naming this mechanism.
-///
-/// Also confirmed at the same measurement: the flip set is exactly six (all
-/// other test binaries in the crate stayed 100% green), and the dedicated
-/// uniqueness 2×2 matrix (`strict_auto_unique_solution_returns_unique_true` /
-/// `strict_auto_non_unique_returns_infeasible`) is unaffected by
-/// the box swap alone.
+/// `gamma_strict_auto_two_sided_bracket_is_solved` pins the bracketed half,
+/// and `gamma_strict_auto_one_sided_stays_non_unique` the missing-side half:
+/// a one-sided strict auto stays `ConstraintNonUnique` rather than resolving
+/// to a `default_bounds_for` edge (both in
+/// `tests/cost_robustness_tradeoff_blend.rs`).
 ///
 /// # Open interval / infimum-not-attained ruling
 ///
@@ -465,8 +402,9 @@ pub(super) fn score_solution(
 /// applicable objective" is VACUOUS rather than false: the problem is not
 /// underdetermined, it simply has no optimum. `verify_uniqueness` is
 /// DEFINED to ABSTAIN — report "cannot prove non-unique" — rather than
-/// manufacture a `ConstraintNonUnique` report here; doing otherwise would be
-/// exactly the conflation esc-5618-3 identified. The `IncumbentSuboptimal`
+/// manufacture a `ConstraintNonUnique` report here; reporting an
+/// open-interval no-optimum as `ConstraintNonUnique` would conflate "no
+/// optimum" with "underdetermined". The `IncumbentSuboptimal`
 /// branch delivers this for free, with no special case: on an open interval
 /// every incumbent is beaten by a point nearer the (unattainable) bound, so
 /// the suppression branch always fires. Detecting "no optimum exists" and
@@ -484,12 +422,11 @@ fn verify_uniqueness(
     progress: Option<&ProgressMeter>,
 ) -> Determinedness {
     // Build perturbed initial point: reflect each param to the opposite
-    // end of its bounds range from the solution.  #5711 step-5: this is now
-    // the #5618 constraint-derived SEED box (`table.seed_boxes()`, the same
+    // end of its bounds range from the solution.  The anchor box is the
+    // #5618 constraint-derived SEED box (`table.seed_boxes()`, the same
     // projection `multistart_points` reads; `StrictBound::Kept` since an
-    // anchor is a seed point, not a clamp target) rather than the
-    // unconstrained dimension-default box — see the header note above for the
-    // measured mechanism this fixes.
+    // anchor is a seed point, not a clamp target), not the unconstrained
+    // dimension-default box.
     let bounds = table.seed_boxes();
     let (perturbed, missing) =
         build_perturbation_anchors(&problem.auto_params, solved_values, &bounds);
@@ -504,11 +441,11 @@ fn verify_uniqueness(
         return Determinedness::NotDetermined;
     }
 
-    // #5711 amendment 2: the γ `cost_robustness_tradeoff` path answers §11.6
-    // WITHOUT a re-solve. `solve_cost_robustness_tradeoff` is not seed-invariant
-    // where its blend is FLAT over a sub-interval (its argmin is a SET there), so
-    // the perturbation machinery below is structurally inapplicable — see this
-    // function's doc for the measured ruling and the A/B evidence table.
+    // The γ `cost_robustness_tradeoff` path answers §11.6 WITHOUT a re-solve.
+    // `solve_cost_robustness_tradeoff` is not seed-invariant where its blend
+    // is FLAT over a sub-interval (its argmin is a SET there), so the
+    // perturbation machinery below is structurally inapplicable — see this
+    // function's doc for the ruling.
     // Positioned deliberately: AFTER the missing/non-numeric guard above, so γ
     // keeps `solutions_agree`'s loud-not-silent contract, and BEFORE the
     // re-solve, so the inapplicable solve never runs.
@@ -522,13 +459,14 @@ fn verify_uniqueness(
         .and_then(|obj| obj.cost_robustness_lambda)
         .is_some()
     {
-        // esc-5711-3: a param whose missing side is attributable to a
+        // A param whose missing side is attributable to a
         // constraint the derivation could not READ (a blind spot of the
         // table) abstains rather than reporting non-uniqueness.
         let default_bounded = default_bounded_strict(&problem.auto_params, table);
         // debug!, deliberately NOT warn!: solver_tracing.rs's
-        // `normal_solve_emits_zero_warns` expectation and step-4's exact-WARN-count
-        // assertion must both stay untouched by this branch.
+        // `normal_solve_emits_zero_warns` expectation and the exact-WARN-count
+        // assertion in `incumbent_suboptimal_is_suppressed_not_reported_non_unique`
+        // must both stay untouched by this branch.
         tracing::debug!(
             default_bounded = default_bounded.len(),
             "uniqueness check: cost_robustness_tradeoff objective — deciding by \
@@ -564,13 +502,8 @@ fn verify_uniqueness(
         "verifying uniqueness via perturbation"
     );
 
-    // Re-solve from the perturbed starting point at the tight NM_SD_TOLERANCE.
-    // The task #4700 decoupling (UNIQUENESS_SD_TOLERANCE = 1e-15) has been
-    // reverted by task #4710: connector-internal autos are now pinned at the
-    // eval layer (engine_eval::connector_pin_if_determined) and excluded from
-    // the parent solver problem, so no unconstrained strict autos reach the
-    // solver from that path.  The tight tolerance correctly flags any genuinely
-    // unconstrained strict auto as ConstraintNonUnique (esc-4700-34 root-fixed).
+    // Re-solve from the perturbed starting point at the tight NM_SD_TOLERANCE;
+    // `solve_core`'s doc states the one-tolerance contract.
     match solve_core(
         problem,
         table,
@@ -590,7 +523,7 @@ fn verify_uniqueness(
             // the EXPLICIT `problem.objective` — never
             // `.or(build_centrality_objective(..))` — deliberately diverging
             // from `solve_core`'s `effective_objective`.
-            // See this function's doc for the ruling (esc-5711-1): the
+            // See this function's doc for the ruling: the
             // centrality objective is a solver-internal tie-break with no
             // user-authored semantic contract behind it, and a
             // strictly-better centrality score at a different point is
@@ -599,11 +532,11 @@ fn verify_uniqueness(
             //
             // The closure below is invoked at most once, and only if
             // `classify_uniqueness` finds the params differ — see this
-            // function's doc for why that laziness matters (review
-            // suggestion 7). It carries NO γ special case: #5711 amendment 2
-            // returns for the `cost_robustness_tradeoff` marker before the
-            // re-solve above, so no γ problem can reach this point and a
-            // second γ policy here would be dead code implying a live one.
+            // function's doc for why that laziness matters. It carries NO γ
+            // special case: the γ branch above returns for the
+            // `cost_robustness_tradeoff` marker before the re-solve, so no γ
+            // problem can reach this point, and a second γ policy here would
+            // be dead code implying a live one.
             match classify_uniqueness(&problem.auto_params, solved_values, &perturbed_values, || {
                 score_solution(problem, solved_values, dispatch)
                     .zip(score_solution(problem, &perturbed_values, dispatch))
@@ -617,7 +550,7 @@ fn verify_uniqueness(
                     // non-uniqueness one — see
                     // `UniquenessVerdict::IncumbentSuboptimal`'s doc.
                     //
-                    // KNOWN GAP, tracked on task #6901 (review suggestion 1).
+                    // KNOWN GAP, tracked on task #6901.
                     // Returning `true` here makes `finalise_uniqueness` emit
                     // `Solved { unique: true }` carrying the INCUMBENT — a
                     // point we have just obtained POSITIVE EVIDENCE is not the
@@ -626,8 +559,7 @@ fn verify_uniqueness(
                     // it never reaches the `.ri` author, and the resulting
                     // `OptimalityStatus::BestFound { reason }` is
                     // indistinguishable from a clean converged solve. Not a
-                    // corner — per the per-fixture measurement above this arm
-                    // fires on all five `warm_start_*` fixtures today.
+                    // corner: the `warm_start_*` fixtures reach this arm.
                     //
                     // NOT fixable inside #5711, and the two candidate fixes
                     // are both larger than a warn-string change:
@@ -638,9 +570,10 @@ fn verify_uniqueness(
                     //       outside this task's scope;
                     //   (b) ADOPT the better perturbed point instead of
                     //       discarding it — changes resolved VALUES on those
-                    //       five fixtures and breaks the monotonicity property
-                    //       documented on `classify_uniqueness`, so it needs
-                    //       its own measurement pass.
+                    //       `warm_start_*` fixtures and breaks the
+                    //       monotonicity property documented on
+                    //       `classify_uniqueness`, so it needs its own
+                    //       measurement pass.
                     // #6901's constituent β ("honesty floor — stop asserting
                     // unproven uniqueness, typed cause") already owns this
                     // class and already retypes this function's

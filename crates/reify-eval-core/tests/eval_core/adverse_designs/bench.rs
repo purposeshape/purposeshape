@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use reify_eval_core::{Binding, Builder, Core, Declaration, Event, Input, InputKey, Kind, KindId};
-use reify_eval_core::{Path, Request, Step};
+use reify_eval_core::{Path, Request, Snapshot, Step};
 
 use super::kinds;
 use crate::tally::Tallied;
@@ -201,19 +201,36 @@ pub fn measure(kinds: &Kinds, point: Point, design: &Design) -> Cost {
     let kept: Vec<Request> = (design.first.iter())
         .map(|paths| toy::evaluate_to_rest(&mut core, &s1, &refs(paths)).0)
         .collect();
-    let before = Work::of(&core, kinds.counted);
+    let cost = measure_from(&mut core, &tallies, &s1, kinds, point, design);
+    kept.into_iter().for_each(|request| core.end(request));
+    cost
+}
+
+/// S2 of `design` at `point`, measured on `core`, a core of `kinds` with
+/// `tallies`, where `s1` is S1, its requests at rest: S2 is `s1` with
+/// `design`'s edit, its request run to rest and ended; the cost is S2's.
+/// Every answer told to S2's request must be a fresh core's. `design`'s
+/// own `first` is not read.
+pub fn measure_from(
+    core: &mut Core,
+    tallies: &[(KindId, Tallied)],
+    s1: &Snapshot,
+    kinds: &Kinds,
+    point: Point,
+    design: &Design,
+) -> Cost {
+    let before = Work::of(core, kinds.counted);
     let bookkept = core.counters().bookkeeping_steps();
     let tallied: Vec<u64> = tallies.iter().map(|(_, tally)| tally.sections()).collect();
-    let s2 = toy::edited(&s1, design.changed.iter().cloned());
-    let (request, events) = toy::evaluate_to_rest(&mut core, &s2, &refs(&design.second));
-    let work = Work::of(&core, kinds.counted).since(&before);
+    let s2 = toy::edited(s1, design.changed.iter().cloned());
+    let (request, events) = toy::evaluate_to_rest(core, &s2, &refs(&design.second));
+    let work = Work::of(core, kinds.counted).since(&before);
     let bookkeeping = core.counters().bookkeeping_steps() - bookkept;
     let tallies = (tallies.iter().zip(tallied))
         .map(|((kind, tally), before)| (*kind, tally.sections() - before))
         .collect();
     let told = told(&events, &request, &design.second);
     core.end(request);
-    kept.into_iter().for_each(|request| core.end(request));
     assert_as_fresh(point, &design.second, &told, &fresh(kinds, design));
     Cost {
         work,
@@ -435,8 +452,6 @@ pub enum Owner {
     Delta,
     /// Leaf ε, the repair of task #10926.
     Epsilon,
-    /// Narrowed demand.
-    NarrowedDemand,
     /// The test of a declarer.
     DeclarerTest,
 }
@@ -448,7 +463,6 @@ impl Owner {
             Owner::Gamma => 11515,
             Owner::Delta => 12118,
             Owner::Epsilon => 10926,
-            Owner::NarrowedDemand => 12070,
             Owner::DeclarerTest => 11140,
         }
     }
@@ -467,7 +481,6 @@ impl fmt::Display for Owner {
             Owner::Gamma => "leaf γ",
             Owner::Delta => "leaf δ",
             Owner::Epsilon => "leaf ε",
-            Owner::NarrowedDemand => "narrowed demand",
             Owner::DeclarerTest => "the declarer test",
         };
         write!(f, "{name}, task #{}", self.task())
@@ -553,4 +566,25 @@ pub fn divisors() -> [(InputKey, Input); 2] {
         toy::named("hundred", 100_i64),
         toy::named("two hundred", 200_i64),
     ]
+}
+
+/// The member h = g / 100 of group A's rows (`nothing_costly`, and S3 in
+/// `narrowed_designs`).
+pub fn h() -> (String, Declaration) {
+    (String::from("h"), hundredth("g"))
+}
+
+/// The inputs of group A's rows unless a row says otherwise: g = 30, the
+/// divisors, and a_i = i for each of `n` parts.
+pub fn g_and_parts(n: u64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("g", 30_i64)];
+    inputs.extend(divisors());
+    inputs.extend(inputs_each("a", n, int));
+    inputs
+}
+
+/// The edit of group A's rows unless a row says otherwise: g from 30 to
+/// 31, so that h stays 0.
+pub fn g_edited() -> Vec<(InputKey, Input)> {
+    vec![toy::named("g", 31_i64)]
 }

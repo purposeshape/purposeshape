@@ -980,3 +980,85 @@ fn a_rerun_of_a_result_not_hashed_by_value_compares_its_requests_alone() {
         "o's re-run, of a stub with no content; the root scope's result is hashed by value"
     );
 }
+
+/// Reads the i64 at "x" and answers it, claiming it deterministic where
+/// `CLAIMS` holds and not otherwise.
+struct Echo<const CLAIMS: bool>;
+
+impl<const CLAIMS: bool> Kind for Echo<CLAIMS> {
+    type Out = i64;
+    const ID: KindId = match CLAIMS {
+        true => KindId("test.echo.claims"),
+        false => KindId("test.echo.unclaimed"),
+    };
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let outcome = match toy::read_int(cx, "x").await {
+            Ok(Some(x)) => Outcome::of(x),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+        };
+        match CLAIMS {
+            true => Produced::Deterministic(outcome),
+            false => Produced::NotDeterministic(outcome),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The sample of claims is drawn among the runs that ended claiming their
+/// result deterministic (contract 7.6, "how many of the bodies that claimed
+/// determinism"): the first, then one in every n. Six roots, each over an
+/// input of its own, are asked one request each, alternating a run that
+/// claims nothing with one that claims determinism, so a draw among every
+/// body started would sample only the runs that claim nothing.
+#[test]
+fn one_in_every_n_of_the_runs_that_claimed_determinism_is_rerun() {
+    let mut core = Builder::new()
+        .kind::<Echo<true>>()
+        .and_then(|builder| builder.kind::<Echo<false>>())
+        .expect("distinct kinds")
+        .rerun_claims(NonZeroU64::new(2).expect("two is not zero"))
+        .build();
+    let roots: Vec<String> = (0..6).map(|at| format!("r{at}")).collect();
+    let mut inputs = Vec::new();
+    for (at, root) in (0_i64..).zip(&roots) {
+        let kind = match at % 2 {
+            0 => Echo::<false>::ID,
+            _ => Echo::<true>::ID,
+        };
+        let x = format!("x{at}");
+        let echo = Declaration::new(kind).bind("x", toy::input(&x));
+        inputs.push(toy::root(root, echo));
+        inputs.push(toy::named(&x, at));
+    }
+    let snapshot = core.snapshot(inputs);
+    for root in &roots {
+        let at = toy::at(root);
+        let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&at]);
+        assert_eq!(claims_failed(&events), [], "every claim is true");
+        core.end(request);
+    }
+    let counters = core.counters();
+    assert_eq!(
+        (
+            counters.body_runs(Echo::<false>::ID),
+            counters.body_runs(Echo::<true>::ID)
+        ),
+        (3, 3),
+        "each request ran one body"
+    );
+    assert_eq!(
+        counters.determinism_reruns(),
+        2,
+        "the first and the third of the three runs that claimed determinism"
+    );
+}

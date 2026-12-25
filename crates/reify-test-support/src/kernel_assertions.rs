@@ -52,7 +52,10 @@ mod self_tests;
 ///   ```ignore
 ///   reify_test_support::assert_kernel_contract!(core;
 ///       ManifoldKernel::new,
-///       fixture = |k| reify_ir::MeshIngest::ingest_mesh(k, &reify_test_support::mesh_fixtures::unit_cube_mesh()),
+///       fixture = |k| reify_ir::MeshIngest::ingest_mesh(
+///           k,
+///           &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
+///       ),
 ///       probe = reify_ir::GeometryQuery::SurfaceArea,
 ///   );
 ///   ```

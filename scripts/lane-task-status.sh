@@ -2,14 +2,13 @@
 # scripts/lane-task-status.sh — first-party backing-task status oracle for the
 # warm-lane leak machinery (the REIFY_LANE_LEAK_STATUS_CMD contract).
 #
-# Contract (warm-lane-preflight.sh Check 6 / warm-lane-audit.sh --status-cmd /
-# warm-lane-degenerate-ref-check.sh --status-cmd, all byte-for-byte identical;
-# warm-lane-gc.sh dropped this consumer in task 5326 — Tier-3 subsumed):
-#   Invoked as `<cmd> <task_id>`. Prints that task's Taskmaster status
-#   (e.g. done, cancelled, pending, in-progress, blocked, deferred) to stdout
-#   and exits 0. A non-zero exit OR empty output is treated by every consumer
-#   as UNKNOWN / non-terminal — the lane is preserved, never reclaimed. Only
-#   `done` / `cancelled` are terminal (a leaked lane whose task already finished).
+# How every consumer READS this oracle's answer (whitespace deletion, what
+# counts as unknown, and that only `done` / `cancelled` are terminal) is
+# defined once, in scripts/lib_task_status.sh (task_status_raw /
+# task_status_bucket). This script's own side of the contract stays here:
+#   Invoked as `<cmd> <task_id>`. Prints that task's stored Taskmaster status
+#   (e.g. done, cancelled, pending, in-progress, blocked, deferred) to stdout,
+#   always exits 0, and prints nothing on any error path.
 #
 # FAIL-SAFE BY CONSTRUCTION: every error path degrades to empty output. The one
 # genuinely dangerous outcome would be reporting `done`/`cancelled` for a task
@@ -93,8 +92,9 @@ PY
 )"
 fi
 
-# Trim any surrounding whitespace; print only a non-empty status. Consumers
-# strip whitespace themselves (tr -d '[:space:]'), but keep stdout clean.
+# Trim any surrounding whitespace; print only a non-empty status.
+# task_status_raw strips whitespace on the consumer side
+# (scripts/lib_task_status.sh), but keep stdout clean.
 status="$(printf '%s' "$status" | tr -d '[:space:]')"
 [ -n "$status" ] && printf '%s\n' "$status"
 exit 0

@@ -293,11 +293,14 @@ fn describe(e: TensegrityLoadError) -> String {
             "every node is anchored — there is no free node to solve for".to_string()
         }
         TensegrityLoadError::SingularSystem => {
-            "singular tangent system — the inner CG solve did not converge (a free \
-             node with no taut load path to a support, or an ill-conditioned reduced \
-             stiffness once slack cables were dropped)"
+            "singular tangent system — a free node with no taut load path to a support \
+             once slack cables were dropped"
                 .to_string()
         }
+        TensegrityLoadError::CgCapExhausted(cap) => format!(
+            "inner linear solve: {cap} (often an ill-conditioned or near-mechanism \
+             tangent system once slack cables were dropped)"
+        ),
         TensegrityLoadError::ActiveSetDidNotConverge { iterations } => format!(
             "tension-only active set did not reach a fixed point within {iterations} \
              passes (the PRD §11 Q5 cap) — drop-only monotonicity should converge in \
@@ -355,6 +358,35 @@ mod tests {
         assert_ne!(
             msg7, msg42,
             "distinct iteration counts must yield distinct messages",
+        );
+    }
+
+    /// task 12420: a capped inner CG pass is reported as the cap it is — the
+    /// iteration count and the residual — never as a singular system.
+    #[test]
+    fn describe_cg_cap_exhausted_names_the_cap_and_the_residual() {
+        let cap = reify_solver_elastic::CgCapExhausted {
+            iterations: 1000,
+            max_iter: 1000,
+            relative_residual: 2.5e-3,
+            tolerance: 1e-8,
+        };
+        let msg = describe(TensegrityLoadError::CgCapExhausted(cap));
+        assert!(
+            msg.contains("1000/1000"),
+            "must name the iteration cap: {msg:?}"
+        );
+        assert!(
+            msg.contains(&format!("{:.3e}", 2.5e-3)),
+            "must name the residual: {msg:?}",
+        );
+        assert!(
+            !msg.contains("singular"),
+            "a cap is not a singular system: {msg:?}"
+        );
+        assert!(
+            msg.contains("near-mechanism") && msg.contains("dropped"),
+            "must keep the modelling hint about dropped slack members: {msg:?}"
         );
     }
 

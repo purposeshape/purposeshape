@@ -228,7 +228,6 @@ fn minting(kind: KindId, side: &str) -> Declaration {
 /// The entry of a minting `kind`, its answers compared as `T`.
 fn minting_entry<T: Value + PartialEq>(kind: KindId) -> Entry {
     Entry {
-        kind,
         subject: minting(kind, "side"),
         siblings: Vec::new(),
         inputs: vec![number("side", 2)],
@@ -250,14 +249,15 @@ fn mints_first() -> Unrelated {
 #[test]
 fn the_offered_two_places_check_catches_a_kind_that_copies_a_minted_number() {
     let leaky = minting_entry::<Leaky>(MintsIntoResult::ID);
-    assert_eq!(
-        check(&leaky, kinds, build, &mints_first()),
-        Err(Mismatch::Differs {
-            kind: MintsIntoResult::ID
-        })
+    let found = check(&leaky, kinds, build, &mints_first());
+    assert!(
+        matches!(found, Err(Mismatch::Differs { kind, .. }) if kind == MintsIntoResult::ID),
+        "{found:?}"
     );
     let honest = minting_entry::<Thing>(Mints::ID);
-    assert_eq!(check(&honest, kinds, build, &mints_first()), Ok(()));
+    if let Err(mismatch) = check(&honest, kinds, build, &mints_first()) {
+        panic!("{mismatch:?}");
+    }
 }
 
 /// What a session saw at a path: a `Thing` at "m", else an i64.

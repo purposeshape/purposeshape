@@ -15,7 +15,7 @@ use reify_test_support::mesh_fixtures::unit_cube_mesh;
 fn a_non_unit_quaternion_is_refused_with_the_shared_text() {
     let mut kernel = OpenVdbKernel::new();
     let target = kernel
-        .register_mesh_handle(&unit_cube_mesh())
+        .register_mesh_handle(&reify_test_support::validated(unit_cube_mesh()))
         .expect("registering the unit cube mesh succeeds")
         .id;
     let rotation = [2.0, 0.0, 0.0, 0.0];
@@ -39,7 +39,7 @@ fn a_non_unit_quaternion_is_refused_with_the_shared_text() {
 fn a_unit_quaternion_quarter_turn_about_z_is_applied() {
     let mut kernel = OpenVdbKernel::new();
     let target = kernel
-        .register_mesh_handle(&unit_cube_mesh())
+        .register_mesh_handle(&reify_test_support::validated(unit_cube_mesh()))
         .expect("registering the unit cube mesh succeeds")
         .id;
     let placed = kernel

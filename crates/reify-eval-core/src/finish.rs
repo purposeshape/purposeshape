@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::content::Content;
 use crate::dependence::Dependence;
+use crate::entry::{Entry, Views};
 use crate::erased_kind::ErasedKind;
 use crate::event::{ClaimFailure, RequestId};
 use crate::failure::{Failure, Panicked};
 use crate::hash::Hash128;
-use crate::index::{Entry, Indexes, LastResult, NodeKey, Views};
+use crate::index::{Indexes, LastResult, NodeKey};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
 use crate::nonce::{Nonces, Unique};
@@ -260,8 +261,8 @@ fn content_and_state(
 /// `claim`, except that a body that used `previous` returns a result that
 /// is not deterministic, whatever it claims. One that was given nothing
 /// ran cold, and keeps its body's claim even where it asked for last time;
-/// a view-opener whose trials took its result does not (`filed`, as
-/// ruled, esc-10573-3).
+/// a view-opener whose trials took its result does not (`filed`;
+/// contract 5.6).
 pub(crate) fn stood_by(claim: Claim, used_previous: bool) -> Claim {
     if used_previous {
         Claim::NotDeterministic
@@ -303,8 +304,8 @@ fn held_differs(
 /// waited on it as their parent and can now be worked out, the nodes that
 /// deferred to it, which answer as it does, and the bodies whose reads it
 /// was the last to answer; how many other index entries filing it touched
-/// (`Indexes::file`); and what its waits and its wanting ending loosened
-/// in the wait relation.
+/// and how many bookkeeping steps it took (`Indexes::file`); and what its
+/// waits and its wanting ending loosened in the wait relation.
 #[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
 pub(crate) struct Answered {
     pub tell: BTreeSet<RequestId>,
@@ -312,6 +313,7 @@ pub(crate) struct Answered {
     pub follow: Vec<NodeKey>,
     pub resume: Vec<NodeKey>,
     pub touched: u64,
+    pub bookkeeping: u64,
     pub loosened: Loosened,
 }
 
@@ -337,9 +339,10 @@ pub(crate) fn answered(
     requests: &mut Requests,
     waiting: Waiting<'_>,
 ) -> Answered {
-    let touched = indexes.file(key.state, key.path, entry, waiting.paths);
+    let filed = indexes.file(key.state, key.path, entry, waiting.paths);
     Answered {
-        touched,
+        touched: filed.touched,
+        bookkeeping: filed.bookkeeping,
         ..released(key, waits, requests, waiting)
     }
 }
@@ -375,6 +378,7 @@ pub(crate) fn released(
         follow,
         resume,
         touched: 0,
+        bookkeeping: 0,
         loosened: loosened.and(unwanted),
     }
 }

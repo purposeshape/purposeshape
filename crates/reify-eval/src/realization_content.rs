@@ -1149,7 +1149,7 @@ mod tests {
         // Ingest the closed box into the live openvdb kernel instance.
         let mesh = box_2mm();
         let mut openvdb = OpenVdbKernel::new();
-        let handle = reify_ir::kernel_calls::ingest_mesh(&mut openvdb, &mesh)
+        let handle = reify_ir::kernel_calls::ingest_mesh(&mut openvdb, &reify_test_support::validated(mesh))
             .expect("ingest_mesh must succeed for a valid closed box");
         engine
             .geometry_kernels
@@ -1246,7 +1246,7 @@ mod tests {
 
         let mesh = box_2mm();
         let mut openvdb = OpenVdbKernel::new();
-        let handle = reify_ir::kernel_calls::ingest_mesh(&mut openvdb, &mesh)
+        let handle = reify_ir::kernel_calls::ingest_mesh(&mut openvdb, &reify_test_support::validated(mesh))
             .expect("ingest_mesh must succeed");
         engine
             .geometry_kernels

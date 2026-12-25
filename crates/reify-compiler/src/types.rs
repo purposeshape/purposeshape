@@ -1727,13 +1727,25 @@ pub enum CompiledGeometryOp {
         grid: GeomRef,
         args: Vec<(String, CompiledExpr)>,
     },
+    /// Batch boolean difference: `base` minus every one of `tools`, as one
+    /// op, so a kernel can subtract them together (Manifold in one
+    /// `batch_difference` call, OCCT as one n-ary fuse of the tools plus one
+    /// cut; OpenVDB and Fidget fold one difference per tool).
+    ///
+    /// No surface function names it: it is the `difference` peephole's
+    /// product for `difference(x, union_all(..))` (the fold written inline or
+    /// reached through one geometry let; one tool per fold operand) and for
+    /// `difference(x, <pattern>)` (one tool). Lowers to the runtime-IR
+    /// `GeometryOp::BatchDifference`, whose operands are `base` then `tools`.
+    BatchDifference { base: GeomRef, tools: Vec<GeomRef> },
 }
 
 impl CompiledGeometryOp {
-    /// The op's named scalar arguments; a `Boolean` has none, only operands.
+    /// The op's named scalar arguments; a `Boolean` or `BatchDifference` has
+    /// none, only operands.
     pub fn args(&self) -> &[(String, CompiledExpr)] {
         match self {
-            CompiledGeometryOp::Boolean { .. } => &[],
+            CompiledGeometryOp::Boolean { .. } | CompiledGeometryOp::BatchDifference { .. } => &[],
             CompiledGeometryOp::Primitive { args, .. }
             | CompiledGeometryOp::Modify { args, .. }
             | CompiledGeometryOp::Transform { args, .. }

@@ -73,11 +73,9 @@
 #   --status-cmd <cmd>      (--audit only) Optional advisory status oracle:
 #                           invoked as `<cmd> <task_id>`, expected to print a
 #                           task status (e.g. done/cancelled/blocked) to
-#                           stdout. Empty output or non-zero exit is treated
-#                           as `unknown` (non-terminal). Also settable via
-#                           REIFY_DEGENERATE_REF_STATUS_CMD. Mirrors
-#                           warm-lane-preflight.sh Check 6's
-#                           REIFY_LANE_LEAK_STATUS_CMD contract.
+#                           stdout; an empty answer prints as `unknown`. Also
+#                           settable via REIFY_DEGENERATE_REF_STATUS_CMD.
+#                           Contract: scripts/lib_task_status.sh.
 #   -h, --help              Print this message and exit 0.
 #
 # Stdout contract:
@@ -113,6 +111,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib_task_citation.sh
 source "$SCRIPT_DIR/lib_task_citation.sh"
+
+# ── the status-oracle contract (sourced, never re-inlined) ───────────────────
+# --audit reads --status-cmd through scripts/lib_task_status.sh, the one home
+# of how an oracle's answer is read and which answers are terminal.
+# shellcheck source=scripts/lib_task_status.sh
+source "$SCRIPT_DIR/lib_task_status.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -270,18 +274,6 @@ _classify_ref() {
     return 0
 }
 
-# _ref_status <task_id>
-# Invokes the optional advisory status oracle ($STATUS_CMD <task_id>),
-# trims whitespace, and treats a non-zero exit or empty output as "unknown"
-# (non-terminal). Mirrors warm-lane-preflight.sh Check 6's
-# REIFY_LANE_LEAK_STATUS_CMD contract byte-for-byte so the two advisory
-# oracles behave identically. Only called when STATUS_CMD is non-empty.
-_ref_status() {
-    local id="$1" st
-    st="$("$STATUS_CMD" "$id" 2>/dev/null | tr -d '[:space:]' || true)"
-    printf '%s' "${st:-unknown}"
-}
-
 if [ "$AUDIT_MODE" -eq 1 ]; then
     # ── fleet-audit mode ───────────────────────────────────────────────────
     degenerate_n=0; live_n=0; landed_n=0; absent_n=0; total_n=0; flagged_n=0
@@ -308,13 +300,11 @@ if [ "$AUDIT_MODE" -eq 1 ]; then
             absent)     absent_n=$((absent_n + 1)) ;;
         esac
         if [ -n "$STATUS_CMD" ]; then
-            _status="$(_ref_status "$_id")"
+            _raw="$(task_status_raw "$STATUS_CMD" "$_id")"
+            _status="${_raw:-unknown}"
             printf '%s %s %s %s\n' "$_id" "$_class" "$_tip" "$_status"
-            if [ "$_class" = "degenerate" ]; then
-                case "$_status" in
-                    done|cancelled) ;;
-                    *) flagged_n=$((flagged_n + 1)) ;;
-                esac
+            if [ "$_class" = "degenerate" ] && [ "$(task_status_bucket "$_raw")" != terminal ]; then
+                flagged_n=$((flagged_n + 1))
             fi
         else
             printf '%s %s %s\n' "$_id" "$_class" "$_tip"

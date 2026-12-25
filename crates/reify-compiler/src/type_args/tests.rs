@@ -173,9 +173,9 @@ fn bind_substitutes_a_written_earlier_position_into_a_nested_default() {
 
 #[test]
 fn bind_fills_a_whole_default_naming_an_earlier_sibling_with_its_bound_arg() {
-    // convert_type_params lowers a sibling name in a default to `StructureRef("A")`
-    // until #5994; the binder reads it as the earlier position's bound argument.
-    let params = vec![param("A"), defaulted("B", sref("A"))];
+    // Both lowerings name an earlier sibling in a default as a type parameter, so
+    // the binder fills it from the earlier position's bound argument.
+    let params = vec![param("A"), defaulted("B", Type::TypeParam("A".to_string()))];
     let sigma = bind_type_args(
         TypeArity::Declared(&params),
         vec![Type::Int],
@@ -184,6 +184,21 @@ fn bind_fills_a_whole_default_naming_an_earlier_sibling_with_its_bound_arg() {
     )
     .expect("binds");
     assert_eq!(sigma.args(), &[Type::Int, Type::Int]);
+}
+
+#[test]
+fn bind_does_not_read_a_structure_ref_default_as_a_sibling() {
+    // A `StructureRef` default names a structure, even one that shares an earlier
+    // parameter's name: it is filled unchanged, never from that parameter.
+    let params = vec![param("A"), defaulted("B", sref("A"))];
+    let sigma = bind_type_args(
+        TypeArity::Declared(&params),
+        vec![Type::Int],
+        ctor(TypeCtorKind::Structure, "Twin"),
+        span(),
+    )
+    .expect("binds");
+    assert_eq!(sigma.args(), &[Type::Int, sref("A")]);
 }
 
 // --- (d) too few / too many -----------------------------------------------------------

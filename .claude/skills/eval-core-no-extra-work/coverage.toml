@@ -13,11 +13,13 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
+blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
-counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
+counted; since #11889 it also says whether the run is recorded for a debug-mode
+re-run, which no walk of this check sets and no counter counts), `found`,
+`step_check`, `reply_to_body`, `release_joined`,
 `remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `sync_roots`,
 `hand_in`, `note_started`, `settled`, `drop_unawaited_work` and
 `drop_loose_work` (since #11524, in place of `awaited_work`,
@@ -39,7 +41,10 @@ the nodes live requests want as `sync_roots` starts, neither moving a counter),
 `charge_resolution`, `end_exhausted`, `end_outside`, `prune` (since #11524 by
 `Waits::awaits_work_on`); `break_rings` (since #11524 the nodes it started
 again are marked `Mark::Restarted` in the wait relation, kept until the next
-drop or ring-breaking)'''
+drop or ring-breaking); since #12070 `end` and `end_exhausted` let a snapshot's
+kept set go by `let_go_ended`, in one step where the ended request was the last
+on it and its walk has ended, which withdraws no work: the drop after it is
+`drop_unawaited_work`, as before'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
@@ -63,7 +68,7 @@ mutators put on and take off as nodes start and stop being wanted,
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '1b48ca54c3b50627a2acc3ce2a06f7eea1b1f1e0'
+blob = '7349f3023d2b8dffd242e4ab2b1d38f33f041809'
 what = '''
 since #11524: which nodes a demanded path waits on, kept up to date by the
 support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
@@ -73,7 +78,7 @@ mutators put on and take off as nodes start and stop being wanted,
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
+blob = '5a969de621f07f9aba20d0a5b445cb677d772edc'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
 a view-opener's members beside its outside set, which files nothing more; since
@@ -84,7 +89,7 @@ nothing more or less: the run's own result is dropped as before)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
+blob = '09263bc1dc547c6cf2ea64122a4770d94be4ab60'
 what = '''
 `Store::file`, `file_rested_on`, `probe`, `selected`'''
 
@@ -106,7 +111,7 @@ body'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+blob = '2063889a5d4de4361f3fc4c970fd8bb275cb794a'
 what = '''
 what makes two nodes one computation: a lookup following the store from its
 recipe's key through the contents of what each stored request reads, to a
@@ -121,13 +126,15 @@ outcome, what a reader sees of it, hashed (`Content`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
-blob = 'cb8cdf03db615131c89d569de92de01a84b5d6d4'
+blob = '52e27bf625560a10d8719589859146a43414922d'
 what = '''
-`kept::take_over` (what a new snapshot keeps of its source's demand)'''
+`kept::take_over` (what a new snapshot keeps, for its first request's demand,
+of what its source kept: since #12070 the roots test, a remembered result or
+the race, none of which starts or withdraws work)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = '2f2a1dc09782b9d98f03e710edcd198ea6cae297'
+blob = 'a8a170e055bf791136050ce1b0ff3c0384869f85'
 what = '''
 `Walk::decide` (reader-first; a kept reader that declared the entry, by
 `Entry::declared_child` in `index.rs` since #10576; since #11524 it also
@@ -136,27 +143,33 @@ and the entries and recorded reads examined, each a bookkeeping step, which
 changes no decision)'''
 
 [[file]]
-path = 'crates/reify-eval-core/src/index.rs'
-blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+path = 'crates/reify-eval-core/src/entry.rs'
+blob = '6f90f82db5a5ea689a65b0f8e28f83da12fbcc7b'
 what = '''
-`Entry::declared_child`, which `Walk::decide` calls for its reader-first test
-since #10576: a node one step below an answer, at a step its run declared, is
-a child it declared'''
+`Entry::declared_child` (in `index.rs` until #12070 moved it here), which
+`Walk::decide` calls for its reader-first test since #10576: a node one step
+below an answer, at a step its run declared, is a child it declared'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = 'dbdb7ccc21a1f86109e8dbe38dd891b9289eb2f9'
+blob = 'a285b612d30a392cb4f072c625aea0b2e2ade11f'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,
 since #10574), `sections`, `results_trimmed`; `bookkeeping_steps` (since
-#11524), which the bench's bounds read and no walk does, counted by its
-readers through the one `Bookkeeping` tally, the telling of a note or a partial
-a resource's thread sent included, in whichever call takes the report in'''
+#11524), which the bench's bounds read and no walk does, counted by its readers
+through the one `Bookkeeping` tally, the telling of a note or a partial a
+resource's thread sent included, in whichever call takes the report in; since
+#12070 also each entry an unfinished confirmation had still to check as a new
+snapshot's confirmation takes it over, each step of a first request's take-over
+but the entries its winning loop handled, each entry of a remembered result's
+list the walk handles, and each read compared where a kept answer is filed
+again (the doc comment in the words Leo approved on 2026-12-23, contract 4.4's
+amendment log)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
+blob = '134a8b0ce60e9ef6cacccaf748ff7ed44672f8c5'
 what = '''
 `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so
@@ -171,7 +184,7 @@ groups'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/display.rs'
-blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+blob = '8b207ced491725149d1be2cc7e22a9f8b791fcaf'
 what = '''
 `display::publish` (since #10574): the display runs that show a reader's
 outcome, counted apart from body runs (`count_display_run`)'''

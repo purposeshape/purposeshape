@@ -148,12 +148,12 @@ impl EnumFallback {
 /// what a shadowed name means, or trait conformance and overload resolution
 /// reject the mismatched pair (esc-5429-1).
 ///
-/// The generic members are read only by [`convert_type_params`]: a
+/// The generic members are read only by [`provisional_type_params`]: a
 /// type-parameter default naming one keeps the `StructureRef` fallback, because
 /// a bare `Type::Enum` would fill none of the enum's defaults and check no
 /// arity, so a declaration whose direct spelling is rejected would pass
-/// silently (#6399). Lowering such a default through the full resolver is
-/// #5994's.
+/// silently (#6399). The full lowering, [`lower_type_params`], applies the
+/// bare-generic-enum arity rule to such a default instead (#5994).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EnumShadow {
     names: HashSet<String>,
@@ -201,7 +201,7 @@ pub(crate) struct ResolutionCtx<'a> {
 enum WrittenDefaults {
     /// Through the full resolver (PRD D2), falling back to the lowering.
     Resolve,
-    /// By [`convert_type_params`]'s lowering only: a constructor padded while
+    /// By [`provisional_type_params`]'s lowering only: a constructor padded while
     /// one of its own defaults is being resolved, so a self-referential
     /// default (`structure def A<T, U = A<T>>`) terminates.
     Lower,
@@ -433,15 +433,14 @@ fn resolve_fallback_bare_enum(
 /// docs/prds/v0_6/generic-instantiation-and-call-binding.md §5 D2).
 ///
 /// A prelude constructor's compiled parameters are borrowed. A local one starts
-/// from [`convert_type_params`]'s lowering (bounds and the fallback defaults);
+/// from [`provisional_type_params`]'s lowering (bounds and the fallback defaults);
 /// each written default is then resolved through the full resolver, with the
-/// earlier sibling parameters in scope as plain type parameters, and replaces
-/// the lowering when it resolves. An unresolved default keeps the lowering (an
-/// unknown name stays a `StructureRef`). The diagnostics raised here are
-/// discarded: no declaration site validates a written default through the
-/// full resolver yet (`convert_type_params` only lowers it), so a malformed
-/// default pads silently. Declaration-site default validation is owned by
-/// #5994.
+/// earlier sibling parameters in scope, each kinded as written (see
+/// [`resolve_written_defaults`]), and replaces the lowering when it resolves.
+/// An unresolved default keeps the lowering (an unknown name stays a
+/// `StructureRef`). The diagnostics raised here are
+/// discarded: declaration-site default validation is the type_param_defaults
+/// phase's (#5994), which reports a malformed default once, at the default.
 fn ctor_type_params<'p>(
     params: &'p CtorTypeParams,
     rctx: &ResolutionCtx,
@@ -450,35 +449,128 @@ fn ctor_type_params<'p>(
         CtorTypeParams::Compiled(compiled) => return Cow::Borrowed(compiled),
         CtorTypeParams::Written(decls) => decls,
     };
-    let mut lowered = convert_type_params(decls, rctx);
+    let mut lowered = provisional_type_params(decls, rctx);
     if rctx.written_defaults == WrittenDefaults::Lower {
         return Cow::Owned(lowered);
     }
-    // A constructor with no written default has nothing to resolve (the common
-    // case), and a parameter after the last default is never in scope for one,
-    // so the loop stops there and a defaultless constructor builds no set.
+    for written in resolve_written_defaults(decls, rctx) {
+        if let Some(resolved) = written.resolved {
+            lowered[written.index].default = Some(resolved);
+        }
+    }
+    Cow::Owned(lowered)
+}
+
+/// The full lowering of a written type-parameter list: each default resolves
+/// as the same type written in an annotation would under `rctx`, with only the
+/// earlier sibling parameters in scope, and a default that names nothing is one
+/// coded `UnresolvedType` error at the default, lowered to `Type::Error`.
+/// [`provisional_type_params`] is the other lowering, used where the module's
+/// entity names are not bound yet.
+pub(crate) fn lower_type_params(
+    decls: &[reify_ast::TypeParamDecl],
+    rctx: &ResolutionCtx,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<reify_ir::TypeParam> {
+    let mut lowered: Vec<reify_ir::TypeParam> = decls
+        .iter()
+        .map(|decl| reify_ir::TypeParam {
+            name: decl.name.clone(),
+            bounds: trait_bounds_of(decl),
+            default: None,
+        })
+        .collect();
+    for mut written in resolve_written_defaults(decls, rctx) {
+        let decl = &decls[written.index];
+        let Some(default) = decl.default.as_ref() else {
+            continue;
+        };
+        // A qualified associated-type default is not resolved here: it lowers
+        // to `None`, with no diagnostic.
+        if matches!(default.kind, reify_ast::TypeExprKind::QualifiedAssoc { .. }) {
+            continue;
+        }
+        let reported = written
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == reify_core::Severity::Error);
+        diagnostics.append(&mut written.diagnostics);
+        lowered[written.index].default = Some(written.resolved.unwrap_or_else(|| {
+            if !reported {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "unresolved type in the default of type parameter '{}': {default}",
+                        decl.name
+                    ))
+                    .with_code(DiagnosticCode::UnresolvedType)
+                    .with_label(DiagnosticLabel::new(default.span, "unknown type")),
+                );
+            }
+            Type::Error
+        }));
+    }
+    lowered
+}
+
+/// One written default resolved by [`resolve_written_defaults`].
+struct WrittenDefault {
+    /// The parameter's position in its list.
+    index: usize,
+    /// The resolver's result; `None` when the default did not resolve.
+    resolved: Option<Type>,
+    /// What the resolver reported while resolving it.
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// Each written default of `decls` resolved through the full resolver under
+/// `rctx`'s names, with only the parameters declared EARLIER in scope, each
+/// kinded as written (a `Dimension`-bounded sibling is dimension-kinded, as a
+/// fn signature kinds it). Constructors named inside a default are
+/// padded by the lowering only, so a self-referential default terminates.
+fn resolve_written_defaults(
+    decls: &[reify_ast::TypeParamDecl],
+    rctx: &ResolutionCtx,
+) -> Vec<WrittenDefault> {
+    // A list with no written default has nothing to resolve (the common case),
+    // and a parameter after the last default is never in scope for one, so the
+    // loop stops there and a defaultless list builds no set.
     let Some(last_defaulted) = decls.iter().rposition(|decl| decl.default.is_some()) else {
-        return Cow::Owned(lowered);
+        return Vec::new();
     };
     let base = rctx.without_params().lowering_written_defaults();
     // The parameters declared before the one being resolved, grown as the loop
     // advances. A parameter joins only AFTER its own default is resolved, so a
     // default never sees its own parameter or a later sibling.
     let mut earlier: HashSet<String> = HashSet::with_capacity(last_defaulted);
-    for (i, decl) in decls[..=last_defaulted].iter().enumerate() {
+    // The dimension-kinded subset of `earlier`.
+    let mut earlier_dim: HashSet<String> = HashSet::new();
+    let mut written = Vec::new();
+    for (index, decl) in decls[..=last_defaulted].iter().enumerate() {
         if let Some(default) = decl.default.as_ref() {
-            let mut scratch = Vec::new();
-            if let Some(resolved) = resolve_type_expr(
+            let mut diagnostics = Vec::new();
+            let resolved = resolve_type_expr(
                 default,
-                &base.with_plain_type_params(&earlier),
-                &mut scratch,
-            ) {
-                lowered[i].default = Some(resolved);
-            }
+                &base.with_type_params(&earlier, &earlier_dim),
+                &mut diagnostics,
+            );
+            written.push(WrittenDefault {
+                index,
+                resolved,
+                diagnostics,
+            });
+        }
+        if is_dimension_kinded(decl) {
+            earlier_dim.insert(decl.name.clone());
         }
         earlier.insert(decl.name.clone());
     }
-    Cow::Owned(lowered)
+    written
+}
+
+/// Whether a written type parameter is dimension-kinded: declared with a
+/// `Dimension` bound (`Q: Dimension`).
+pub(crate) fn is_dimension_kinded(decl: &reify_ast::TypeParamDecl) -> bool {
+    decl.bounds.iter().any(|b| b == "Dimension")
 }
 
 /// A registry entry's identity for the alias cycle checks: its address.
@@ -680,6 +772,23 @@ impl TypeAliasRegistry {
         self.entries
             .get(name)
             .filter(|e| !self.seeded_names.contains(&e.name))
+    }
+
+    /// Replace the type-parameter head of the alias this module declares as
+    /// `name` at `span`. A prelude seed, and a duplicate declaration (whose
+    /// span is not the registered entry's), are left untouched.
+    pub(crate) fn set_declared_type_params(
+        &mut self,
+        name: &str,
+        span: SourceSpan,
+        type_params: Vec<reify_ir::TypeParam>,
+    ) {
+        if self.seeded_names.contains(name) {
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(name).filter(|e| e.span == span) {
+            entry.type_params = type_params;
+        }
     }
 
     /// Iterate over user-declared alias entries (excluding prelude-seeded entries),
@@ -4201,7 +4310,7 @@ pub(crate) fn resolve_alias_dfs(
                 .with_label(DiagnosticLabel::new(decl.span, "forms a cycle")),
         );
         // Register placeholder to prevent re-processing
-        let type_params = convert_type_params(&decl.type_params, &shadow_only);
+        let type_params = provisional_type_params(&decl.type_params, &shadow_only);
         let entry = TypeAliasEntry {
             name: name.to_string(),
             resolved_type: None,
@@ -4246,7 +4355,7 @@ pub(crate) fn resolve_alias_dfs(
         diagnostics,
         inner_diag_policy,
     );
-    let type_params = convert_type_params(&decl.type_params, &shadow_only);
+    let type_params = provisional_type_params(&decl.type_params, &shadow_only);
     let entry = TypeAliasEntry {
         name: name.to_string(),
         resolved_type: resolved,
@@ -4263,18 +4372,25 @@ pub(crate) fn resolve_alias_dfs(
     resolving.remove(name);
 }
 
-/// The lowering of a type-parameter default naming no builtin: the shadowing
-/// enum when the shadow set holds the bare name, the enum is not generic (see
-/// [`EnumShadow`]) and no sibling parameter in `params`
-/// takes the name (a type parameter outranks the shadow, as in the resolver),
-/// else a `StructureRef`.
+/// The lowering of the default of `params[index]` when it names no builtin: a
+/// type parameter when it is a bare name of a parameter declared EARLIER in
+/// `params`; else the shadowing enum when the shadow set holds the bare name,
+/// the enum is not generic (see [`EnumShadow`]) and neither this parameter nor
+/// a later one takes the name (a type parameter outranks the shadow, as in the
+/// resolver); else a `StructureRef`.
 fn non_builtin_default(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
     params: &[reify_ast::TypeParamDecl],
+    index: usize,
     rctx: &ResolutionCtx,
 ) -> Type {
-    let is_sibling = params.iter().any(|p| p.name == name);
+    let (earlier, own_or_later) = params.split_at(index);
+    let is_earlier_sibling = earlier.iter().any(|p| p.name == name);
+    if is_earlier_sibling && type_args.is_empty() {
+        return Type::TypeParam(name.to_string());
+    }
+    let is_sibling = is_earlier_sibling || own_or_later.iter().any(|p| p.name == name);
     let is_generic_shadowing_enum = rctx.shadow.generic.contains(name);
     if !is_sibling && !is_generic_shadowing_enum && names_shadowing_enum(name, type_args, rctx) {
         Type::Enum(name.to_string())
@@ -4283,37 +4399,48 @@ fn non_builtin_default(
     }
 }
 
-/// Convert parsed TypeParamDecl to compiled TypeParam structs.
-pub(crate) fn convert_type_params(
+/// A written type parameter's bounds, each a trait reference with no arguments.
+fn trait_bounds_of(decl: &reify_ast::TypeParamDecl) -> Vec<reify_ir::TraitBound> {
+    decl.bounds
+        .iter()
+        .map(|b| reify_ir::TraitBound {
+            trait_ref: reify_ir::TraitRef {
+                name: b.clone(),
+                type_args: vec![],
+            },
+        })
+        .collect()
+}
+
+/// The provisional lowering of a written type-parameter list, made without the
+/// module's entity names: a default is a builtin, an earlier sibling, a shadowing
+/// non-generic enum, or else a guessed `StructureRef`. It is read only where
+/// those names are not bound yet (the enum-head seed, the alias DFS) and as
+/// [`ctor_type_params`]' Lower-mode and unresolved fallback; [`lower_type_params`]
+/// is the full lowering.
+pub(crate) fn provisional_type_params(
     decls: &[reify_ast::TypeParamDecl],
     rctx: &ResolutionCtx,
 ) -> Vec<reify_ir::TypeParam> {
     decls
         .iter()
-        .map(|d| {
-            let bounds = d
-                .bounds
-                .iter()
-                .map(|b| reify_ir::TraitBound {
-                    trait_ref: reify_ir::TraitRef {
-                        name: b.clone(),
-                        type_args: vec![],
-                    },
-                })
-                .collect();
-            // Resolve a named default: a builtin type first; then a bare
-            // non-generic shadowing enum from the shadow set, unless a sibling
-            // type parameter has that name; else a StructureRef (a concrete name,
-            // not a type variable). Lowering through the full resolver is #5994's.
+        .enumerate()
+        .map(|(index, d)| {
+            let bounds = trait_bounds_of(d);
+            // Resolve a named default: a builtin type first; then a bare earlier
+            // sibling as a type parameter; then a bare non-generic shadowing enum
+            // from the shadow set, unless a sibling type parameter has that name;
+            // else a StructureRef (a concrete name, not a type variable).
             // DimensionalOp/IntegerLiteral/Auto cannot appear as type-parameter defaults —
             // the grammar restricts those to type_arg_list slots, so those arms are unreachable.
             // QualifiedAssoc defaults (e.g. `T = Beam::Material`) are valid grammar but
             // resolution to a concrete Type is deferred to task ιₑ; they produce None here.
             let default = d.default.as_ref().and_then(|te| match &te.kind {
-                reify_ast::TypeExprKind::Named { name, type_args } => Some(
-                    resolve_type_name(name)
-                        .unwrap_or_else(|| non_builtin_default(name, type_args, decls, rctx)),
-                ),
+                reify_ast::TypeExprKind::Named { name, type_args } => {
+                    Some(resolve_type_name(name).unwrap_or_else(|| {
+                        non_builtin_default(name, type_args, decls, index, rctx)
+                    }))
+                }
                 reify_ast::TypeExprKind::DimensionalOp { .. } => {
                     unreachable!(
                         "dimensional operator cannot appear as a type-parameter default; \
@@ -6039,10 +6166,10 @@ mod tests {
     }
 
     /// `structure def Foo<T = Beam::Material>` parses to a `QualifiedAssoc` default.
-    /// `convert_type_params` must defer gracefully (default = None) rather than
+    /// `provisional_type_params` must defer gracefully (default = None) rather than
     /// panicking — resolution is deferred to task ιₑ.
     #[test]
-    fn convert_type_params_qualified_assoc_default_defers_to_none() {
+    fn provisional_type_params_qualified_assoc_default_defers_to_none() {
         let span = reify_core::SourceSpan::new(0, 0);
         let decl = reify_ast::TypeParamDecl {
             name: "T".into(),
@@ -6057,7 +6184,7 @@ mod tests {
             }),
             span,
         };
-        let result = convert_type_params(&[decl], &ResolutionCtx::empty());
+        let result = provisional_type_params(&[decl], &ResolutionCtx::empty());
         assert_eq!(result.len(), 1, "expected one TypeParam");
         assert_eq!(result[0].name, "T");
         assert_eq!(
@@ -6495,8 +6622,8 @@ mod tests {
     }
 
     /// A default that names an earlier type parameter below its top level
-    /// (`<A = Length, B = Option<A>>`, in the `TypeParam` form #5994 lowers the
-    /// name to) takes that parameter's filled argument at depth.
+    /// (`<A = Length, B = Option<A>>`, in the `TypeParam` form the full lowering
+    /// gives the name, #5994) takes that parameter's filled argument at depth.
     #[test]
     fn argless_enum_annotation_fills_nested_earlier_param_default() {
         let defaulted = |name: &str, default: Type| reify_ir::TypeParam {
@@ -7686,11 +7813,11 @@ mod tests {
     /// a generic shadowing enum keeps the `StructureRef` fallback, and a sibling
     /// type parameter outranks the shadow.
     #[test]
-    fn convert_type_params_generic_shadowing_default_keeps_structure_ref() {
+    fn provisional_type_params_generic_shadowing_default_keeps_structure_ref() {
         let shadow = EnumShadow::new(name_set(&["G", "P"]), name_set(&["G"]));
         let rctx = ResolutionCtx::empty().with_enum_shadow(&shadow);
         let defaults = |decls: &[reify_ast::TypeParamDecl]| {
-            convert_type_params(decls, &rctx)
+            provisional_type_params(decls, &rctx)
                 .into_iter()
                 .map(|tp| tp.default)
                 .collect::<Vec<_>>()
@@ -7774,7 +7901,7 @@ mod tests {
     }
 
     /// A constructor with no written default resolves nothing: its parameters
-    /// come back exactly as `convert_type_params` lowered them, and a parameter
+    /// come back exactly as `provisional_type_params` lowered them, and a parameter
     /// after the last default keeps its (absent) default.
     #[test]
     fn ctor_type_params_without_a_default_is_the_lowering() {
@@ -7789,10 +7916,13 @@ mod tests {
         assert_eq!(resolved[0], Some(Type::List(Box::new(Type::Int))));
         assert_eq!(
             resolved[1],
-            convert_type_params(&trailing, &rctx)[1].default
+            provisional_type_params(&trailing, &rctx)[1].default
         );
     }
 }
 
 #[cfg(test)]
 mod ctor_default_tests;
+
+#[cfg(test)]
+mod type_param_default_tests;

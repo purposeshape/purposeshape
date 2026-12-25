@@ -2,7 +2,8 @@
 //! is the one place the core calls the functions a kind supplies beside
 //! its body, and it contains their panics: each such call returns the
 //! panic, naming the function, in place of what the function gives
-//! (contract 9; Leo's ruling of 2026-12-15 on O17).
+//! (contract 9; Leo's ruling of 2026-12-15 on O17), but for
+//! `within_tolerance`, whose panic says that the kind cannot say.
 
 use std::any::{Any, type_name};
 use std::future::Future;
@@ -16,8 +17,9 @@ use crate::declaration::Declaration;
 use crate::failure::{BesideBody, Panicked, panic_message};
 use crate::hash::Hash128;
 use crate::kind::Kind;
-use crate::outcome::Erased;
+use crate::outcome::{Erased, Outcome};
 use crate::produced::Produced;
+use crate::read_answers::ReadAnswers;
 use crate::recipe::Recipe;
 use crate::step::Step;
 
@@ -60,6 +62,18 @@ pub(crate) trait ErasedKind: Send + Sync {
     /// What `out`, a value this kind produced, costs the store; the panic,
     /// where the kind's `size` panicked.
     fn size(&self, out: &Erased) -> Result<u64, Panicked>;
+
+    /// Whether `again`, a value this kind's run returned again, is within
+    /// the kind's tolerance of `cold`, its cold re-run's outcome, given
+    /// the answers `read` holds (`Kind::within_tolerance`). None: the kind
+    /// cannot say, as one that panics when asked cannot (contract Part C,
+    /// esc-11889-4, choice (c)).
+    fn within_tolerance(
+        &self,
+        again: &Erased,
+        cold: &Outcome<Erased>,
+        read: &ReadAnswers<'_>,
+    ) -> Option<bool>;
 }
 
 pub(crate) struct Of<K>(PhantomData<fn() -> K>);
@@ -130,6 +144,21 @@ impl<K: Kind> ErasedKind for Of<K> {
     fn size(&self, out: &Erased) -> Result<u64, Panicked> {
         let out = typed::<K>(out);
         caught(BesideBody::Size, || K::size(out))
+    }
+
+    fn within_tolerance(
+        &self,
+        again: &Erased,
+        cold: &Outcome<Erased>,
+        read: &ReadAnswers<'_>,
+    ) -> Option<bool> {
+        let (again, cold) = (typed::<K>(again), cold.clone().downcast::<K::Out>());
+        let said = catch_unwind(AssertUnwindSafe(|| K::within_tolerance(again, &cold, read)));
+        said.unwrap_or_else(|payload| {
+            // A panic while dropping the payload cannot escape the core.
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(payload)));
+            None
+        })
     }
 }
 

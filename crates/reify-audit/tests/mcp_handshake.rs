@@ -215,6 +215,60 @@ fn fused_memory_client_accepts_a_well_formed_initialize_under_both_framings() {
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
+/// A well-formed `InitializeResult` body, for a reply whose only defect is
+/// the missing session id.
+const WELL_FORMED_INITIALIZE_RESULT: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock-mcp","version":"0.1"}}}"#;
+
+/// α's share of contract item 5: a responder that assigns no session id is
+/// not a live seam, so the jcodemunch handshake must fail.
+///
+/// Without an assigned id, contract item 3 (replay it on every later POST)
+/// is unsatisfiable by construction — there is nothing to replay. Returning
+/// `Ok` here would hand back a client whose every subsequent call is
+/// answered `400 Missing session ID`, which is exactly the PASS-shaped
+/// nothing this contract exists to remove.
+///
+/// The other half — a reply that DOES carry a session id but whose body is
+/// not an initialize result — is [`NON_MCP_REPLIES`]'s table above.
+#[test]
+fn initialize_without_an_assigned_session_id_is_a_protocol_error() {
+    match connect_jcodemunch(replying(InitializeReply::Unassigned {
+        status: 200,
+        body: WELL_FORMED_INITIALIZE_RESULT,
+    })) {
+        Outcome::Protocol(_) => {} // expected
+        Outcome::Accepted => panic!(
+            "expected Protocol error when the initialize response carries no \
+             Mcp-Session-Id header, got Ok — a client with no session id fails \
+             every later call",
+        ),
+        Outcome::OtherError(other) => {
+            panic!("expected Protocol error for the missing session id, got {other}")
+        }
+    }
+}
+
+/// The same claim through the 202 shape: an `initialize` answered `202` with
+/// an empty body and no session header assigns nothing, so it too must fail
+/// rather than yield a session-less client.
+#[test]
+fn initialize_answered_202_without_a_session_id_is_a_protocol_error() {
+    match connect_jcodemunch(replying(InitializeReply::Unassigned {
+        status: 202,
+        body: "",
+    })) {
+        Outcome::Protocol(_) => {} // expected
+        Outcome::Accepted => panic!(
+            "expected Protocol error when initialize is answered 202 with no \
+             Mcp-Session-Id header, got Ok",
+        ),
+        Outcome::OtherError(other) => panic!(
+            "expected Protocol error for the 202-without-session-id handshake, \
+             got {other}",
+        ),
+    }
+}
+
 /// An endpoint that ANSWERED `initialize` is reachable — a live serve refusing
 /// a stale session, a foreign HTTP service on the port, or one that broke its
 /// reply off mid-body — so it must not share a variant with one that never

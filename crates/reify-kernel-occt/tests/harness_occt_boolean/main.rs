@@ -1,5 +1,6 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
+mod batch_difference_fold;
 mod boolean_cancel_progress;
 mod boolean_handle_control;
 mod boolean_normalization_operand_isolation;

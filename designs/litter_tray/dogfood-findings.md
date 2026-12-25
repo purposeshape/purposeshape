@@ -530,3 +530,67 @@ at 0.5 m, so parts under ~150 mm cannot be framed (→ combined into #6965), and
   always `get_task` after `resolve_ticket` and rewrite the whole record if needed.
 - A fused-memory `update_task` that times out may or may not have landed (the #6648
   amendment did NOT; the #7065 one did) — read back before resending.
+
+## Addendum — task 5317: the Manifold batch-difference route on the release CLI (2026-12-24)
+
+**What changed.** `difference(x, union_all(..))` (inline, or through one geometry
+let) and `difference(x, <pattern>)` now compile to ONE
+`CompiledGeometryOp::BatchDifference`, which every BooleanDifference kernel
+executes as one op: Manifold in one `batch_difference` call, OCCT as one n-ary
+fuse of the tools plus one cut, OpenVDB and Fidget as one difference per tool.
+`reify build -o x.stl|3mf` acquires Manifold for it, so
+the cut runs as `manifold::batch_difference` (not `-o x.obj`: Manifold has no OBJ
+exporter, so an OBJ build keeps main's route). OCCT keeps its BRep cut for STEP.
+
+**Scope.** Only modules that pass `module_routes_batch_difference_to_manifold`
+(reify-cli `module_capabilities.rs`) take the Manifold route. A module passes when
+its batch difference is the last op of its realization, the module holds no plain
+boolean, every operand is in-realization, and nothing queries the batch
+realization. The batch difference's template must also be the module's only
+geometry-bearing template, and it must never be instanced as a `sub`: export
+places sub bodies and compounds several bodies on the owning kernel, which
+Manifold cannot do. So assemblies and multi-part files holding a perforated part
+stay on OCCT. Every other module, every STEP build, Mode (B) `: Output` exports,
+`reify check` / `eval` and the GUI stay on OCCT. The general mesh-boolean route
+is still #5220.
+
+**Method.** The release CLI was built from the task/5317 branch tip
+`71450749b491` ("feat(cli): reify build acquires Manifold for a gated
+batch-difference module (step-10, GREEN)"); that sha changes when the branch is
+rebased. The scratch sieves were flat plates minus `union_all` of two interleaved
+`linear_pattern_2d` grids of Ø4 mm through-holes on a 10 mm pitch (a×b + (a−1)×(b−1)
+holes), so every rung passes the gate. Each rung was timed with `/usr/bin/time -v`,
+once per route: `-o out.stl --verbose`, which printed `kernel: manifold, repr:
+Mesh` at every rung, and `-o out.step`, the OCCT batch-cut arm, which printed
+`kernel: occt`. OCCT's own STL path is unreachable in the shipped CLI (#6104),
+so STEP is the honest OCCT baseline for the cut. Host: 32 cores, load average
+137 at the start falling to 77 by the last rung (2026-12-24 16:21–16:24Z). CPU
+is user+sys.
+
+| holes | STL (Manifold) wall | STL CPU | STL triangles | STEP (OCCT) wall | STEP CPU | STEP CYLINDRICAL_SURFACE |
+|---|---|---|---|---|---|---|
+| 33    | 0.45s  | 0.48s  | 3,580   | 0.57s   | 0.84s   | 33 |
+| 313   | 1.77s  | 1.90s  | 33,816  | 2.54s   | 3.11s   | 313 |
+| 1,152 | 5.47s  | 5.97s  | 124,428 | 11.65s  | 13.27s  | 1,152 |
+| 4,608 | 25.23s | 42.34s | 497,676 | 103.93s | 167.17s | 4,608 |
+
+A repeat of the top two STL rungs at load ≈71 gave 4.12s / 6.33s CPU (1,152) and
+27.15s / 48.17s CPU (4,608).
+
+**Correctness at every rung.** Each STL is one closed, consistently oriented body
+(every edge is shared by exactly two facets in opposite directions) whose extent
+is the plate's. Its enclosed volume is +0.14 %, +0.24 %, +0.28 % and +0.30 % over
+the exact plate-minus-holes volume, the expected sign and size for inscribed hole
+polygons. Each STEP carries exactly one cylindrical face per hole.
+
+**Scaling.** Between the two largest rungs (4× the holes), the OCCT STEP column
+grows with local exponent 1.58 wall / 1.83 CPU, the superlinear cut already on
+record. The Manifold STL column grows with exponent 1.10 wall / 1.41 CPU (repeat:
+1.36 / 1.46). It is 3.5–4.1× faster than OCCT at 4,608 holes, but **not clearly
+linear** above ~1,000 holes. A decomposition sample (grid A alone, no boolean, to
+STL: 600 → 2,352 holes, 1.77s → 6.17s CPU, exponent 0.91) shows that pattern
+construction, tessellation and STL writing for one grid stay linear and small.
+Grid B goes through the same stages, so the super-linear share lies in what
+follows: the Manifold ingest of the tessellated operands, `batch_difference`
+itself, or the export of the result. Which of these it is has not been measured;
+it is reported as a finding on task 5317.

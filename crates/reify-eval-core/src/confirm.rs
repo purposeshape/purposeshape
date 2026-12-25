@@ -1,7 +1,7 @@
 //! Confirming what a new snapshot inherited (contract 4.4), outward from
 //! the places that changed. The kept readers of a changed place are dirty.
 //! Dirty entries are taken one at a time, in the order of their keys
-//! (`index::Order`), in which every entry lies after what it read: each is
+//! (`entry::Order`), in which every entry lies after what it read: each is
 //! re-checked if a live request demands it, or if some kept reader of it
 //! read nothing before it that is not as it was; otherwise it is deferred,
 //! and its readers become dirty, each to re-check it on its own behalf if
@@ -48,8 +48,9 @@ use std::mem;
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::entry::{Entry, Order, Place, read_keys};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
-use crate::index::{Entry, Index, Order, Place, read_keys};
+use crate::index::Index;
 use crate::input::InputKey;
 use crate::kinds::Kinds;
 use crate::path_table::{PathId, PathTable};
@@ -155,7 +156,10 @@ impl Walk {
     /// that walk, and the new one takes over what it still had to check:
     /// its changed inputs and altered nodes, and, dirty again, each entry
     /// it had dirty, deferred or being worked on that `index` inherited.
-    /// With the walk, how many altered nodes it copied from that walk.
+    /// With the walk, the bookkeeping steps of taking that walk over: each
+    /// altered node it copied, and each entry the walk had dirty, deferred
+    /// or being worked on, which it looks at whether or not `index`
+    /// inherited it.
     pub fn start(
         changed_inputs: Arc<BTreeSet<InputKey>>,
         changed_sites: &[Site],
@@ -163,7 +167,10 @@ impl Walk {
         outstanding: Option<&Walk>,
         index: &Index,
     ) -> (Self, u64) {
-        let copied = outstanding.map_or(0, |source| source.altered.len() as u64);
+        let taken_over = outstanding.map_or(0, |source| {
+            let behind = source.dirty.len() + source.deferred.len() + source.working.len();
+            (source.altered.len() + behind) as u64
+        });
         let (changed, altered) = match outstanding {
             Some(source) => {
                 let inputs = source.changed.union(&changed_inputs).cloned();
@@ -192,7 +199,7 @@ impl Walk {
         for orphan in orphans {
             walk.dirty(*orphan, index);
         }
-        (walk, copied)
+        (walk, taken_over)
     }
 
     /// The entries it has still to bring up to date: those dirty, deferred

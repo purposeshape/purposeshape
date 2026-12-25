@@ -1559,7 +1559,6 @@ git:
     - "crates/reify-solver-elastic/src/*"
     - "crates/reify-solver-elastic/tests/*"
     - "crates/reify-audit/src/*"
-    - "crates/reify-audit/tests/engine_seam_orphans_g_allow.rs"
     - "crates/reify-compiler/src/lib.rs"
     - "crates/reify-compiler/src/module_dag.rs"
     - "crates/reify-eval/src/compute_targets/elastic_static.rs"

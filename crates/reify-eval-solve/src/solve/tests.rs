@@ -42,6 +42,11 @@ fn mms(values: &[f64]) -> Vec<Value> {
     values.iter().copied().map(mm).collect()
 }
 
+/// `values` as integers.
+fn ints(values: &[i64]) -> Vec<Value> {
+    values.iter().copied().map(Value::Int).collect()
+}
+
 /// `Host::solve` reads the solve of the group holding an unknown through
 /// its instance's planning node (leaf ζ #11842): each unknown of the group
 /// with its decision, and each part with its unknowns and its ranks, none
@@ -143,7 +148,7 @@ fn a_real_unknown_several_listed_values_fit_is_the_defaults_to_choose() {
         &[("A.x", mms(&[2.0, 4.0, 6.0, 10.0]))],
         &["A/solves.x"],
     );
-    assert_default(&answered[0], 6.0, (3.0, 9.0));
+    assert_default(&answered[0], mm(6.0), (mm(3.0), mm(9.0)));
 }
 
 /// A written objective over a listed unknown is no longer "not built yet":
@@ -418,6 +423,80 @@ fn a_counting_constraint_failing_for_a_cause_the_candidate_affects_turns_it_down
     assert_eq!(outside, vec![blocked_by(vec![member("blank")])]);
 }
 
+/// A guarded sub whose own constraint counts for no unknown.
+const CHILD: &str = "structure def Child { param len : Length = 1mm   constraint len >= 0mm }\n";
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
+/// A structure read of undetermined presence is judged as a verdict is: by
+/// where its gap starts, not by whether the read depended on the trial.
+/// `s`'s guard reads `n`, but its gap starts at `g`, a root parameter with
+/// no value that `n` cannot affect, so `s` is left out and n = 2 decided.
+/// Where the guard's gap starts at what `n` affects (6 / (n - 2) at
+/// n = 2), that candidate is turned down and n = 3 decided.
+#[test]
+fn a_structure_read_of_undetermined_presence_turns_down_only_where_the_part_can_affect_its_gap() {
+    let left_out = answers(
+        &format!(
+            "{CHILD}structure def Top {{ param g : Length   let n : Int = auto   \
+             constraint n >= 2   sub s : Child where n * 1mm > g }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(left_out, vec![decided(Value::Int(2))]);
+    let turned_down = answers(
+        &format!(
+            "{CHILD}structure def Top {{ let n : Int = auto   constraint n >= 2   \
+             sub s : Child where 6 / (n - 2) >= 3 }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[2, 3]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(turned_down, vec![decided(Value::Int(3))]);
+}
+
+/// The counted-collection twin of the test above: `xs`'s count reads `n`,
+/// but is `n + g`, `g` a root parameter with no value, so the elements
+/// read's gap starts at `g`, which `n` cannot affect. `xs` is left out
+/// and n = 2 decided.
+#[test]
+fn an_elements_read_whose_count_the_part_cannot_affect_leaves_the_collection_out() {
+    let answered = answers(
+        "structure def Vent { param w : Int = 2 }\nstructure def Top { param g : Int   \
+         let n : Int = auto   constraint n >= 2   sub xs : List<Vent>   \
+         constraint xs.count == n + g }\n",
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(answered, vec![decided(Value::Int(2))]);
+}
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
+/// A structure read that fails for a cause the part cannot affect blocks
+/// the solve (D10), naming where the failure starts: `s`'s guard reads `n`
+/// and `volume(blank)`, and fails at `blank`, built from constants. Its
+/// counterpart, a structure read failing where the part does affect it, is
+/// `a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down`.
+#[test]
+fn a_structure_read_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve() {
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
+        &format!(
+            "{CHILD}structure def Top {{ let blank = box(10mm, 10mm, 10mm)   \
+             let n : Int = auto   constraint n >= 2   \
+             sub s : Child where n * 1mm * 1mm * 1mm > volume(blank) }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
+}
+
 /// D10 does not depend on the order the constraints are written in: with
 /// a candidate (1 mm) that an earlier constraint turns down, the
 /// constraint failing for a cause the part cannot affect is still read,
@@ -520,6 +599,30 @@ fn an_inner_solve_s_own_failure_under_one_trial_is_the_outer_answer_though_anoth
         &["Asm/solves.u"],
     );
     assert_eq!(answered, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
+}
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec Part 3 C4, D10).
+/// C4 with an inner block: under each outer trial, the inner solve of `k`
+/// is blocked by `a.blank`, which fails for a cause no unknown can affect.
+/// The outer solve, re-answering that failure under C4, names it below
+/// `Asm`, as `a.blank`, never as `blank`, a member `Asm` does not have.
+#[test]
+fn an_inner_solve_s_blocked_failure_is_named_below_the_outer_solve_s_instance() {
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
+        "structure def Beam { param len : Length   let blank = box(10mm, 10mm, 10mm)   \
+         pub let k : Length = auto   constraint k * len * 1mm <= volume(blank) }\n\
+         structure def Asm { let u : Length = auto   constraint u >= 10mm   \
+         sub a : Beam { len = u }   constraint self.a.k <= 95mm }\n",
+        "Asm",
+        &[("Asm.u", mms(&[10.0, 20.0])), ("Asm.a.k", mms(&[90.0]))],
+        &["Asm/solves.u"],
+    );
+    assert_eq!(
+        answered,
+        vec![blocked_by(vec![member("a"), member("blank")])]
+    );
 }
 
 /// With the inner `k` listed too, each outer trial runs the inner solve,
@@ -758,19 +861,21 @@ fn decision_at(unknown: &str) -> String {
         .to_string()
 }
 
-/// Whether `value`, a length, is within its stated tolerance of
-/// `millimetres`.
-fn near(value: &Value, millimetres: f64) -> bool {
-    let tolerance = crate::stated_tolerance(value).expect("a length");
-    match value {
-        Value::Scalar { si_value, .. } => (si_value - millimetres / 1000.0).abs() <= tolerance,
-        _ => false,
-    }
+/// Whether `value` is a value of `expected`'s kind and dimension, within
+/// `expected`'s stated tolerance of it.
+fn near(value: &Value, expected: &Value) -> bool {
+    let tolerance = crate::stated_tolerance(expected).expect("a real value");
+    std::mem::discriminant(value) == std::mem::discriminant(expected)
+        && value.dimension() == expected.dimension()
+        && value
+            .as_f64()
+            .zip(expected.as_f64())
+            .is_some_and(|(value, expected)| (value - expected).abs() <= tolerance)
 }
 
-/// `answer` decides near `value` mm, settled by the default with a stretch
+/// `answer` decides near `value`, settled by the default with a stretch
 /// whose ends are near `stretch`'s.
-fn assert_default(answer: &HostAnswer, value: f64, stretch: (f64, f64)) {
+fn assert_default(answer: &HostAnswer, value: Value, stretch: (Value, Value)) {
     let HostAnswer::Decision(DecisionAnswer::Decided {
         value: decided,
         notes,
@@ -779,20 +884,49 @@ fn assert_default(answer: &HostAnswer, value: f64, stretch: (f64, f64)) {
     else {
         panic!("decided by the default, not {answer:?}");
     };
-    assert!(near(decided, value), "{decided:?} is not {value} mm");
+    assert!(near(decided, &value), "{decided:?} is not {value:?}");
     assert!(notes.is_empty(), "no note: {notes:?}");
     assert!(
-        near(&found.low, stretch.0),
-        "{:?} is not {} mm",
+        near(&found.low, &stretch.0),
+        "{:?} is not {:?}",
         found.low,
         stretch.0
     );
     assert!(
-        near(&found.high, stretch.1),
-        "{:?} is not {} mm",
+        near(&found.high, &stretch.1),
+        "{:?} is not {:?}",
         found.high,
         stretch.1
     );
+}
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.2 "Third", shared rule 6).
+/// A constructor call's `auto` is solved as the type of the parameter it
+/// fills, as any unknown of that type is. `Plate(t: auto)`, `t` a length:
+/// with nothing listed it waits for the real search, not the discrete one;
+/// with lengths listed, the fitting ones that no `==` separates are the
+/// default's to choose, the midpoint of 3 mm to 9 mm, as for a plain
+/// `let x : Length = auto` with the same bounds. The same call filling an
+/// `Int` parameter still waits for the discrete search.
+#[test]
+fn a_constructor_auto_is_solved_as_the_type_of_the_parameter_it_fills() {
+    let model = "structure def Plate { param t : Length   constraint t >= 3mm }\n\
+                 structure def Asm { let d = Plate(t: auto)   constraint d.t <= 9mm }\n";
+    let unknown = "Asm/auto[d#0.t]";
+    let unlisted = answers(model, "Asm", &[], &[unknown]);
+    assert_eq!(unlisted, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
+    let lists = [(unknown, mms(&[2.0, 4.0, 6.0, 10.0]))];
+    let answered = solves(model, "Asm", &lists, &[unknown]);
+    let decision = solve_of(&answered[0]).decisions[0].1.clone();
+    assert_default(&HostAnswer::Decision(decision), mm(6.0), (mm(3.0), mm(9.0)));
+    let discrete = answers(
+        "structure def Plate { param n : Int   constraint n >= 3 }\n\
+         structure def Asm { let d = Plate(n: auto)   constraint d.n <= 9 }\n",
+        "Asm",
+        &[],
+        &["Asm/auto[d#0.n]"],
+    );
+    assert_eq!(discrete, vec![not_built_yet(UnbuiltSolve::DiscreteSearch)]);
 }
 
 /// (a) `minimize t` with `t` listed: the smallest fitting value, settled by
@@ -1020,7 +1154,7 @@ fn the_default_is_the_midpoint_of_the_stretch_that_fits() {
         &[("Plain.t", mms(&[2.0, 3.0, 7.5, 12.0, 13.0]))],
         &["Plain/solves.t"],
     );
-    assert_default(&answered[0], 7.5, (3.0, 12.0));
+    assert_default(&answered[0], mm(7.5), (mm(3.0), mm(12.0)));
 }
 
 /// (e) A run of fitting values that reaches the last listed value has no
@@ -1063,6 +1197,65 @@ fn two_roots_of_an_equality_are_not_unique() {
             shown: Box::new([Value::Real(-1.0), Value::Real(1.0)]),
         })]
     );
+}
+
+// Reproduces followup:11846:stretch177-default-panic.
+/// (f) The same entry's `Unit` and `UnitBounded` as the corpus lists them:
+/// `side` is real and listed -2 to 2 as integers, which are numbers to the
+/// default like any other, so -1 and 1 are not unique, as listed as reals.
+#[test]
+fn two_roots_of_an_equality_listed_as_integers_are_not_unique() {
+    let source = "structure def Unit        { param side : Real = auto   constraint side * side == 1 }\n\
+                  structure def UnitBounded { param side : Real = auto   constraint side * side == 1   \
+                  constraint side >= -5   constraint side <= 10 }\n";
+    for root in ["Unit", "UnitBounded"] {
+        let unknown = format!("{root}.side");
+        let decision = format!("{root}/solves.side");
+        let answered = answers(
+            source,
+            root,
+            &[(unknown.as_str(), ints(&[-2, -1, 0, 1, 2]))],
+            &[decision.as_str()],
+        );
+        assert_eq!(
+            answered,
+            vec![not_decided(ReasonAnswer::NotUnique {
+                shown: Box::new([Value::Real(-1.0), Value::Real(1.0)]),
+            })],
+            "{root}"
+        );
+    }
+}
+
+// Reproduces followup:11846:stretch177-default-panic.
+/// `objective-reading-an-unknown-decided-below-beside-its-own-warns-rivet`:
+/// `Rivet`'s real `n`, listed 5 to 105 as integers, is decided by its own
+/// part: 55, the default's midpoint of the stretch 10 to 100, and the
+/// unknown's value is that decision's.
+#[test]
+fn a_real_unknown_listed_as_integers_is_the_defaults_to_choose() {
+    let source = "structure def Rivet  { param n : Real = auto   constraint n >= 10   \
+                  constraint n <= 100   pub let cost = 0.5 * n }\n\
+                  structure def Panel2 { sub r : Rivet   param w : Real = auto   constraint w >= 1   \
+                  constraint w <= 2\n                       minimize self.r.cost * w }\n";
+    let answered = answers(
+        source,
+        "Panel2",
+        &[("Panel2.r.n", ints(&[5, 10, 55, 100, 105]))],
+        &["Panel2.r/solves.n", "Panel2.r.n"],
+    );
+    let [decision, value] = answered.as_slice() else {
+        panic!("two answers, not {answered:?}");
+    };
+    assert_default(
+        decision,
+        Value::Real(55.0),
+        (Value::Real(10.0), Value::Real(100.0)),
+    );
+    let HostAnswer::Decision(DecisionAnswer::Decided { value: decided, .. }) = decision else {
+        unreachable!("assert_default passed");
+    };
+    assert_eq!(value, &HostAnswer::Value(decided.clone()));
 }
 
 /// (f) The default never ranks candidates that differ in an integer: `n`

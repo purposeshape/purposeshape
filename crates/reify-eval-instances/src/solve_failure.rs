@@ -77,6 +77,22 @@ impl SolveFailure {
         content_of(self)
     }
 
+    /// The failure as the solve of an instance above would name it, where
+    /// `instance` is the typed steps, below that outer instance, of the
+    /// instance whose solve answered it: a `Blocked`'s steps prefixed by
+    /// `instance`, since they are below the solving instance; every other
+    /// failure unchanged. The one home of the rule, for the trial walk
+    /// ([`crate::trial_walk`]), which alone knows the solving instance
+    /// where it reads an inner solve's own failure (C4).
+    pub(crate) fn below(self, instance: &[PathStep]) -> SolveFailure {
+        match self {
+            SolveFailure::Blocked { by } => SolveFailure::Blocked {
+                by: instance.iter().cloned().chain(by).collect(),
+            },
+            not_built @ SolveFailure::NotBuiltYet { .. } => not_built,
+        }
+    }
+
     /// `failure` as a solve's own, which a node reading the solve answers
     /// as its own rather than blocked by it: the core's cycle, or a failure
     /// a solve described as a `SolveFailure`; none for every other failure.
@@ -255,6 +271,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn name(text: &str) -> PathStep {
+        PathStep::Member(PathName::new(text).expect("a test name is a name"))
+    }
+
+    /// An inner solve's `Blocked` re-answered by an outer solve names its
+    /// steps below the outer instance: the solving instance's steps first.
+    #[test]
+    fn a_blocked_failure_below_an_instance_is_prefixed_by_its_steps() {
+        let blocked = SolveFailure::Blocked {
+            by: vec![name("blank")],
+        };
+        assert_eq!(
+            blocked.below(&[name("a"), name("b")]),
+            SolveFailure::Blocked {
+                by: vec![name("a"), name("b"), name("blank")],
+            }
+        );
+    }
+
+    /// "Not built yet" names a kind, not a place: below any instance it is
+    /// the same failure.
+    #[test]
+    fn a_not_built_yet_below_an_instance_is_unchanged() {
+        let not_built = SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::RealSearch,
+        };
+        assert_eq!(not_built.clone().below(&[name("a")]), not_built);
+    }
+
+    /// Below no steps, the outer instance is the solving one: nothing
+    /// changes.
+    #[test]
+    fn a_failure_below_no_steps_is_unchanged() {
+        let blocked = SolveFailure::Blocked {
+            by: vec![name("blank")],
+        };
+        assert_eq!(blocked.clone().below(&[]), blocked);
     }
 
     /// The report for a loop is not built yet, and leaf η builds it.

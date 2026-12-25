@@ -273,6 +273,15 @@ scripts/drop-canon-invocation-files.py    tests/infra/test_seed_timing_record.sh
 scripts/verify-ledger.py    tests/infra/test_seed_timing_record.sh
 scripts/relocate-depinfo-paths.py    tests/infra/test_seed_timing_record.sh
 scripts/cargo_depinfo.py    tests/infra/test_seed_timing_record.sh
+# Task 11078: a failed reflink clone in seed-warm-lane.sh names the cause cp
+# reported (cause=<token>), pinned by a .py suite behind a thin .sh wrapper. It
+# runs the REAL seed through the shared seed harness, seed_warm_lane_harness.py,
+# which imports refresh_warm_base_harness.py, so an edit to either can break this
+# suite's import and selects it.
+scripts/seed-warm-lane.sh    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/test_seed_clone_failure_cause.py    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_clone_failure_cause.sh
 # Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
 # race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
 # also selects every suite that imports it.
@@ -590,6 +599,12 @@ scripts/cpu-admit.sh                 tests/infra/test_cpu_admit.sh
 tests/infra/run_all.sh               tests/infra/test_run_all*.sh
 # Task 8696: the shared preamble of test_run_all.sh and its satellites.
 tests/infra/run_all_test_preamble_lib.sh    tests/infra/test_run_all*.sh
+# Task 8689: the libs run_all.sh sources (its h14 partition); every
+# test_run_all*.sh member drives the runner, and each lib's own unit test
+# matches the glob too.
+tests/infra/run_all_output_lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run_all_flaky_ledger_lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run_all_content_skip_lib.sh    tests/infra/test_run_all*.sh
 scripts/land.sh                      tests/infra/test_land_*.sh
 hooks/pre-merge-commit               tests/infra/test_hooks_call_verify.sh
 hooks/pre-commit                     tests/infra/test_hooks_call_verify.sh
@@ -766,8 +781,9 @@ scripts/verify-pipeline-paths.txt    tests/infra/test_verify_pipeline_guard.sh
 #   - scripts/native_deps_table.py          (the stdlib reader the guard evals)
 #   - crates/reify-build-utils/src/lib.rs   (decodes the same table for the
 #     build's has_<dep> verdict)
-#   - scripts/setup-dev.sh                  (its dpkg OCCT expectation must be
-#     a member of OCCT_ACCEPTED_SONAMES)
+#   - environment.yml, environment.linux-64.lock (task 8269: section 7 pins
+#     their occt version to OCCT_ACCEPTED_SONAMES and to PROCESS_OCCT in
+#     scripts/occt_closure.py; setup-dev.sh installs the lock)
 # check-manifold-deps.sh needs no scripts/verify-pipeline-paths.txt row: it is
 # an emitted gate script, so the guard's planner clause already derives it as
 # load-bearing from verify.py --print-gates. These rows are the cheap per-task fail-fast
@@ -778,7 +794,8 @@ scripts/check-manifold-deps.sh          tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/src/lib.rs     tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_occt_deps_preflight.sh
 scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
-scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
+environment.yml                         tests/infra/test_occt_deps_preflight.sh
+environment.linux-64.lock               tests/infra/test_occt_deps_preflight.sh
 # Task 7440: the OCCT closure arm of check-manifold-deps.sh and its walker.
 # scripts/occt_closure.py is read by both members (test_occt_deps_preflight.sh
 # derives its gmsh fixtures' pin from it); the shared ELF fixture builder feeds
@@ -813,7 +830,8 @@ crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_pa
 # scripts/verify-pipeline-paths.txt (`verify-pipeline-guard.sh
 # requires-full-gate scripts/setup-dev.sh` -> exit 1), so such a diff does not
 # force the full --scope all gate either. Multiple rows per artifact are the
-# established pattern — setup-dev.sh already carries the OCCT row above.
+# established pattern — check-manifold-deps.sh and occt_closure.py already carry
+# two rows each above.
 # The suite is `pool`-classified and hermetic (mktemp git fixtures, a recording
 # systemctl shim, sandboxed HOME; ~4s measured 2026-09-03 with Parts A-C, up
 # from ~2s when only Parts A-B existed), so it is safe to run inline in the
@@ -840,7 +858,7 @@ scripts/lib_git_env_scrub.sh            tests/infra/test_host_global_unit_pinnin
 #   row 2  test_host_global_unit_pinning.sh Part C sed-EXTRACTS install_boot_unit()
 #          out of that same file, so an edit to the script changes the artifact
 #          under test there too — the one-artifact-multiple-rows pattern
-#          setup-dev.sh already uses for its OCCT and pinning rows. This is the
+#          setup-dev.sh already uses for its pinning row. This is the
 #          row that carries the migration's actual CONTRACT: Part C is the only
 #          coverage in the repo that runs the resolver with REIFY_MAIN_CHECKOUT
 #          UNSET, and so the only thing that reds on a silent revert.
@@ -947,7 +965,7 @@ scripts/git-rerere-guard.sh    tests/infra/test_git_rerere_guard.sh
 # commenting out the invocation, which is exactly how the guard becomes dead code
 # — never selects the suite that would catch it. Multiple rows per artifact are
 # the established pattern (scripts/warm-lane-audit.sh appears twice above, and
-# scripts/setup-dev.sh already has an OCCT row).
+# scripts/setup-dev.sh already has a host-global-unit-pinning row).
 scripts/setup-dev.sh           tests/infra/test_git_rerere_guard.sh
 
 # Task 7044 (Gap 2, follow-up from task 6920): test_jcodemunch_index_units.sh's
@@ -1106,6 +1124,30 @@ scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc_sweep.sh
 scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_preflight.sh
 scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_pool.sh
 
+# Task 8641 (S20 L3): scripts/lib_task_status.sh owns the status-oracle consumer
+# contract; its own member, keyed here on its exact .py path too.
+scripts/lib_task_status.sh             tests/infra/test_lib_task_status.sh
+tests/infra/test_lib_task_status.py    tests/infra/test_lib_task_status.sh
+# ...each consumer's own suite runs the lib through its CLI...
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_audit.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_preflight.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_pool.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_degenerate_ref.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_sizing_lifecycle.sh
+# ...and an edit to any one consumer selects the case proving the three still agree.
+scripts/warm-lane-audit.sh                   tests/infra/test_lib_task_status.sh
+scripts/warm-lane-preflight.sh               tests/infra/test_lib_task_status.sh
+scripts/warm-lane-degenerate-ref-check.sh    tests/infra/test_lib_task_status.sh
+# scripts/lib_lane_entry.sh owns the lane-entry helpers; its one consumer is the
+# audit, whose suites cover it (Block U, the resident walk, the stash repo).
+scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_audit.sh
+scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_sizing_lifecycle.sh
+# Task 8647 (S20 L4): the audit reads dark-factory's records through this reader.
+scripts/warm_lane_records.py           tests/infra/test_warm_lane_audit.sh
+scripts/warm_lane_records.py           tests/infra/test_warm_lane_sizing_lifecycle.sh
+# The first-party oracle, whose header now names lib_task_status.sh as the consumer contract.
+scripts/lane-task-status.sh            tests/infra/test_lane_task_status.sh
+
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
 # core.hooksPath re-pinning helper had no row anywhere in this map, so a
 # task-scope verify whose diff touched ONLY scripts/setup-main-gate-worktree-config.sh
@@ -1119,7 +1161,7 @@ scripts/setup-main-gate-worktree-config.sh    tests/infra/test_main_gate_worktre
 # Without this row a task-scope verify that edits only setup-dev.sh —
 # dropping or commenting out the call site — never selects the suite that
 # would catch it. Mirrors the scripts/setup-dev.sh -> test_git_rerere_guard.sh
-# row above (same wiring-assert shape); setup-dev.sh already carries OCCT,
+# row above (same wiring-assert shape); setup-dev.sh already carries
 # host-global-unit-pinning, git-rerere-guard and jcodemunch-index-units rows.
 scripts/setup-dev.sh                          tests/infra/test_main_gate_worktree_config.sh
 
@@ -1281,6 +1323,20 @@ tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/test_run_all_ledger_paths.py    tests/infra/test_run_all_ledger_paths.sh
 tests/infra/test_run_all_test_preamble_lib.py    tests/infra/test_run_all_test_preamble_lib.sh
+tests/infra/test_run_all_output_lib.py    tests/infra/test_run_all_output_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_output_lib.sh
+tests/infra/test_run_all_flaky_ledger_lib.py    tests/infra/test_run_all_flaky_ledger_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_flaky_ledger_lib.sh
+tests/infra/test_run_all_content_skip_lib.py    tests/infra/test_run_all_content_skip_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_content_skip_lib.sh
+# Task 8707: the governance instrument and its unit tests select the instrument's wrapper.
+tests/infra/cpu_gov_instrument.py    tests/infra/test_cpu_gov_instrument.sh
+tests/infra/test_cpu_gov_instrument.py    tests/infra/test_cpu_gov_instrument.sh
+# Task 8707: the governance cycle lib and its unit tests select the lib's wrapper; Block F of
+# test_govtest_slice_reaper.sh drives the lib's lifecycle through the real governance suite.
+tests/infra/cpu_gov_cycle_lib.sh    tests/infra/test_cpu_gov_cycle_lib.sh
+tests/infra/test_cpu_gov_cycle_lib.py    tests/infra/test_cpu_gov_cycle_lib.sh
+tests/infra/cpu_gov_cycle_lib.sh    tests/infra/test_govtest_slice_reaper.sh
 scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh

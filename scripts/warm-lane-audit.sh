@@ -78,10 +78,9 @@
 #   --format table|json  Output format (default: table).
 #   --status-cmd CMD     Backing-task status oracle: invoked as `<cmd> <id>`,
 #                         expected to print a status (e.g. done/cancelled/
-#                         pending) to stdout. Empty output or a non-zero exit
-#                         is treated as unknown. Default: REIFY_LANE_LEAK_STATUS_CMD
-#                         (the same oracle warm-lane-preflight.sh Check 6 /
-#                         warm-lane-gc.sh consume — D6, no new status plumbing).
+#                         pending) to stdout. How its answer is read: the
+#                         contract in scripts/lib_task_status.sh. Default:
+#                         REIFY_LANE_LEAK_STATUS_CMD.
 #   --stale-age-min N     Minutes; a LEAKED candidate is stale when
 #                         age_min >= N (env: REIFY_WARM_LANE_AUDIT_STALE_AGE_MIN;
 #                         default: 60).
@@ -179,17 +178,19 @@
 #        residue `free` (the conservative reading), a live one is counted
 #        `live` like any other. Such lanes are surfaced separately -- a stderr
 #        warning naming the lane, which of those causes fired
-#        (no-readable-record | unparseable-record | unrecognized-state:<raw>;
-#        see _read_lane_assignment), and which bucket it was counted in, plus
+#        (no-readable-record | unparseable-record | unrecognized-state:<raw> |
+#        reader-unavailable; see _read_lane_assignment, and _read_record for
+#        the last), and which bucket it was counted in, plus
 #        the HEADROOM state_unknown field -- so "no pins" stays distinguishable
 #        from "pins could not be evaluated", the same treatment A3 gives an
 #        unresolvable backing-task status. A state dir that is absent ENTIRELY
 #        warns ONCE for the directory instead of once per lane, so the per-lane
 #        naming keeps meaning "this lane, unlike its neighbours".
-#   A6 — the plan-record read is fail-safe and read-only. A missing,
-#        unreadable or corrupt <lane>/.task/plan.json, an anchor commit absent
-#        from the object DB, or an anchor whose patch equivalence cannot be
-#        decided, all degrade that lane to `plan_sync=UNKNOWN`; it never
+#   A6 — the plan-record read is fail-safe and read-only. An unreadable or
+#        corrupt <lane>/.task/plan.json, reader-unavailable (see
+#        _read_record), an anchor commit absent from the object DB, or
+#        an anchor whose patch equivalence cannot be decided, all degrade that
+#        lane to `plan_sync=UNKNOWN`; it never
 #        aborts, never creates the `.task/` dir or the record (guaranteed by
 #        _plan_record, exactly as A1's guarantee is by _lane_record), and
 #        NEVER accuses a strand it cannot evidence -- an absent anchor object
@@ -223,6 +224,19 @@ source "$SCRIPT_DIR/lib_lane_lock.sh"
 # looks-like-the-mount note) — shared by every warm-lane script taking that dir.
 # shellcheck source=scripts/lib_warm_lane_worktrees.sh
 source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
+
+# The status-oracle consumer contract (raw read, terminal bucket, task/NNNN
+# parse) — shared with warm-lane-preflight.sh and warm-lane-degenerate-ref-check.sh.
+# shellcheck source=scripts/lib_task_status.sh
+source "$SCRIPT_DIR/lib_task_status.sh"
+
+# The lane-entry helpers (glob match, is-a-git-worktree) for the resident walk,
+# the dirty-state residue test and the stash-repo check.
+# shellcheck source=scripts/lib_lane_entry.sh
+source "$SCRIPT_DIR/lib_lane_entry.sh"
+
+# The reader of dark-factory's lane-state and plan records (see _read_record).
+RECORDS_READER="$SCRIPT_DIR/warm_lane_records.py"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -417,13 +431,6 @@ fi
 
 info "warm-lane-audit.sh: worktrees=$WORKTREES format=$FORMAT stale_age_min=$STALE_AGE_MIN main_ref=$MAIN_REF safety=$SAFETY state_dir=$STATE_DIR"
 
-# ── helper: is this dir a git worktree? ───────────────────────────────────────
-_is_git_worktree() {
-    local dir="$1"
-    [ -d "$dir" ] || return 1
-    git -C "$dir" rev-parse --git-dir >/dev/null 2>&1
-}
-
 # ── helper: role from the resident dir's basename ─────────────────────────────
 # _lane-* -> lane; _spec-* -> spec; anything else (that is still a git
 # worktree) -> orphan. Mirrors warm-lane-gc.sh's lane-glob/orphan bucketing.
@@ -474,50 +481,75 @@ _probe_live() {
 }
 
 # ── assignment state: read the orchestrator's own durable record (A5) ─────────
-# _record_text <file>
-# Slurps <file> with its newlines stripped, so indent=2 and compact records
-# parse identically downstream. Returns NON-ZERO (printing nothing) when the
-# file cannot be read at all -- the `no-readable-record` cause.
+# _read_record <kind> <file>
+# Reads ONE dark-factory record through scripts/warm_lane_records.py (kind
+# lane-state or plan) and publishes three globals:
 #
-# The bytes are read ONCE and every scalar is then extracted from that in-memory
-# snapshot, never by re-opening the file: see _read_lane_assignment for why a
-# second read of these records is not merely wasteful but able to report a pair
-# of values that never coexisted.
+#   RECORD_FIELDS  the reader's fields, read BY POSITION as ${RECORD_FIELDS[i]:-}
+#                    lane-state  0 state     1 task_id
+#                    plan        0 task_id   1 anchor_id   2 anchor_commit
+#   RECORD_CAUSE   the UNKNOWN cause; EMPTY when the record was read
+#   RECORD_DETAIL  the last non-empty line the reader (or the shell running it)
+#                  wrote on stderr when it did not exit 0; EMPTY otherwise. It
+#                  is for the per-lane WARNING, never the cause: the cause keeps
+#                  its fixed vocabulary, and this says why.
 #
-# `2>/dev/null` precedes the input redirection deliberately: bash applies
-# redirections left to right, so the stderr redirect must already be in place to
-# suppress the shell's own "No such file or directory" for a record that
-# vanished after the guard.
-_record_text() {
-    local file="$1"
-    local text
-    text="$(tr -d '\n' 2>/dev/null < "$file")" || return 1
-    printf '%s' "$text"
-    return 0
-}
-
-# _record_scalar <record-text> <key>
-# Prints the value of a flat top-level STRING scalar in an already-slurped
-# record, or nothing on any miss (absent key, or a non-string value such as
-# `null`).
+# One reader call is ONE read of the file, so every field describes one
+# snapshot of the record: see _read_lane_assignment for why a second read could
+# pair values that never coexisted.
 #
-# No jq/python3 dependency by design: this script has none today (it even
-# hand-rolls _json_escape), is meant to run unattended (timer-friendly, PRD
-# §13 Q3) and runs from the disk-pressure paths, and is forbidden from ever
-# aborting -- a hard jq requirement would be a new environmental failure mode
-# for an advisory-only tool. Only two flat top-level string scalars are ever
-# needed (`state`, `task_id`).
+# The reader writes one field per line, and an empty field is an empty line.
+# `$(...)` strips only TRAILING empty fields, which the `:-` default restores,
+# and the reader refuses any field holding a newline, so every field keeps its
+# position.
 #
-# Two properties the regex depends on: the BARE double quote before <key> is
-# what makes it safe against a value CONTAINING the key text (json escapes any
-# inner quote as \", so `"state"` can only be a real key); and the required
-# quotes make a `null` value yield empty -- the desired reading for an
-# unassigned task_id.
-_record_scalar() {
-    local text="$1" key="$2"
-    printf '%s' "$text" \
-        | sed -n -E "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" \
-        || true
+# The reader's exit code, mapped:
+#   0  parsed        -> RECORD_FIELDS
+#   3  unparseable   -> unparseable-record
+#   4  unreadable    -> no-readable-record
+#   *  anything else -> reader-unavailable: the reader gave no answer (127
+#                       python3 missing from PATH, 2 the reader missing beside
+#                       this script or a usage error, 1 a crash), so the record
+#                       was never judged and nothing here says it is at fault.
+# Always returns 0 (never aborts; A5, A6).
+#
+# -S skips the site import. The reader is stdlib-only, so it needs nothing site
+# adds, and no site-packages .pth file runs at each record read.
+#
+# One capture holds both streams, with no temp file: the subshell sends its own
+# stderr into the capture, the reader's stdout goes to the inner `$(...)`, and
+# the subshell then appends \001<rc>\001<stdout>. The reader refuses any field
+# holding a character below U+0020, so the LAST \001 always opens the stdout
+# part, and the one before it opens the exit code.
+RECORD_FIELDS=()
+RECORD_CAUSE=''
+RECORD_DETAIL=''
+_read_record() {
+    RECORD_FIELDS=()
+    RECORD_CAUSE=''
+    RECORD_DETAIL=''
+    local framed out rc err line
+    framed="$(
+        exec 2>&1
+        rc=0
+        out="$(python3 -I -S "$RECORDS_READER" "$1" "$2")" || rc=$?
+        printf '\001%s\001%s' "$rc" "$out"
+    )" || true
+    out="${framed##*$'\001'}"
+    framed="${framed%$'\001'*}"
+    rc="${framed##*$'\001'}"
+    err="${framed%$'\001'*}"
+    case "$rc" in
+        0) mapfile -t RECORD_FIELDS <<< "$out" ;;
+        3) RECORD_CAUSE='unparseable-record' ;;
+        4) RECORD_CAUSE='no-readable-record' ;;
+        *) RECORD_CAUSE='reader-unavailable' ;;
+    esac
+    if [ "$rc" != 0 ]; then
+        while IFS= read -r line; do
+            if [ -n "$line" ]; then RECORD_DETAIL="$line"; fi
+        done <<< "$err"
+    fi
     return 0
 }
 
@@ -540,20 +572,23 @@ _lane_record() {
 # _read_lane_assignment <lane>
 # Resolves EVERYTHING this script needs from <lane>'s assignment record --
 # <STATE_DIR>/<lane>.json, the pool's RESERVATION truth, wholly independent of
-# the liveness probe -- from a SINGLE read, and publishes it in three globals:
+# the liveness probe -- from a SINGLE read, and publishes it in four globals:
 #
 #   LANE_ASSIGNED_STATE  ASSIGNED|RELEASED|QUARANTINED|UNKNOWN
 #   LANE_UNKNOWN_CAUSE   why the state is UNKNOWN; EMPTY when it is not
+#   LANE_UNKNOWN_DETAIL  the reader's RECORD_DETAIL when the reader refused the
+#                        record or gave no answer; EMPTY otherwise
 #   LANE_RECORD_TASK_ID  the record's task_id ('' when absent, null, or unread)
 #
-# Globals, and one slurp, because the three values must describe ONE observation
-# of ONE record. The orchestrator rewrites these records on every acquire and
+# Globals, and one reader call, because the values must describe ONE
+# observation of ONE record. The orchestrator rewrites these records on every acquire and
 # release, so a second read is a DIFFERENT INSTANT: re-deriving the cause would
 # let a record that was absent during the first read and valid during the second
 # report `assigned=UNKNOWN` paired with `unrecognized-state:<raw>` -- a cause the
 # runbook tells operators to read as dark-factory LaneState schema drift, aiming
 # triage at a schema problem that does not exist. Deriving all three from one
-# in-memory snapshot makes the triple self-consistent by construction.
+# _read_record call, one read of the file, makes the triple self-consistent by
+# construction.
 #
 # The raw-state -> column mapping in the `case` below is the normative table (it
 # lives in the code, not only in a comment). Raw values are dark-factory's
@@ -563,22 +598,25 @@ _lane_record() {
 #   quarantined                   -> QUARANTINED  (withheld from the pool)
 #   anything else / unresolvable  -> UNKNOWN      (A5)
 #
-# A5 folds three DISTINCT causes into that one UNKNOWN column value, and they
-# send an operator to three different places, so the stderr warning names which
-# one fired rather than asserting a single guess:
+# A5 folds four DISTINCT causes into that one UNKNOWN column value, and they
+# send an operator to different places, so the stderr warning names which one
+# fired rather than asserting a single guess:
 #   no-readable-record        no state dir, or no readable <lane>.json there --
 #                             the only cause that is a filesystem/permissions
 #                             question, and the only one where the file an
 #                             operator is told to look for may not exist.
-#   unparseable-record        the record IS present and readable, but no `state`
-#                             string could be read out of it -- a corrupt,
-#                             truncated, or reshaped write.
+#   unparseable-record        the record IS present and readable, but is not a
+#                             JSON object with a string `state` -- a corrupt,
+#                             truncated, or reshaped write (or a wrongly typed
+#                             field; a `null` task_id is fine).
 #   unrecognized-state:<raw>  the record parsed and named a state this mapping
 #                             does not know. Reported VERBATIM, because a mass
 #                             state_unknown spike carrying one repeated raw
 #                             value is the SCHEMA-DRIFT signal (a new
 #                             dark-factory LaneState member), and no other cause
 #                             looks like that.
+#   reader-unavailable        the record reader gave no answer; _read_record's
+#                             exit table says when.
 # Each cause is set on the arm of the single `case` that produced it, so there
 # is no second copy of the recognized-state table to drift out of sync.
 #
@@ -587,25 +625,33 @@ _lane_record() {
 # for a record that already exists and is readable.
 LANE_ASSIGNED_STATE='UNKNOWN'
 LANE_UNKNOWN_CAUSE=''
+LANE_UNKNOWN_DETAIL=''
 LANE_RECORD_TASK_ID=''
 _read_lane_assignment() {
-    # Reset first: every lane's triple is resolved from scratch, so a lane whose
-    # record cannot be read can never inherit its predecessor's values.
+    # Reset first: every lane's values are resolved from scratch, so a lane
+    # whose record cannot be read can never inherit its predecessor's values.
     LANE_ASSIGNED_STATE='UNKNOWN'
     LANE_UNKNOWN_CAUSE=''
+    LANE_UNKNOWN_DETAIL=''
     LANE_RECORD_TASK_ID=''
 
-    local record text
+    local record
     record="$(_lane_record "$1")"
-    if [ -z "$record" ] || ! text="$(_record_text "$record")"; then
+    if [ -z "$record" ]; then
         LANE_UNKNOWN_CAUSE='no-readable-record'
         return 0
     fi
 
-    LANE_RECORD_TASK_ID="$(_record_scalar "$text" task_id)"
+    _read_record lane-state "$record"
+    if [ -n "$RECORD_CAUSE" ]; then
+        LANE_UNKNOWN_CAUSE="$RECORD_CAUSE"
+        LANE_UNKNOWN_DETAIL="$RECORD_DETAIL"
+        return 0
+    fi
 
-    local raw
-    raw="$(_record_scalar "$text" state)"
+    LANE_RECORD_TASK_ID="${RECORD_FIELDS[1]:-}"
+
+    local raw="${RECORD_FIELDS[0]:-}"
     case "$raw" in
         assigned|in_use)          LANE_ASSIGNED_STATE='ASSIGNED' ;;
         released|seed|registered) LANE_ASSIGNED_STATE='RELEASED' ;;
@@ -625,7 +671,7 @@ _lane_branch_raw() {
     git -C "$dir" symbolic-ref --short HEAD 2>/dev/null || true
 }
 
-# ── backing-task resolution (D6 reuse, lifted from warm-lane-gc.sh) ──────────
+# ── backing-task resolution ──────────────────────────────────────────────────
 # _backing_task_id <dir>
 # Prints the numeric task id backing <dir>'s HEAD, or nothing if none can be
 # resolved. Never fails under set -e (all git calls guarded with `|| true`).
@@ -634,19 +680,11 @@ _lane_branch_raw() {
 #             id ONLY when exactly one DISTINCT task/NNNN branch matches.
 _backing_task_id() {
     local dir="$1"
-    local br id
+    local br
     br="$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null || true)"
     if [ -n "$br" ]; then
-        case "$br" in
-            task/*)
-                id="${br#task/}"
-                case "$id" in
-                    ''|*[!0-9]*) return 0 ;;  # non-numeric id — no match
-                esac
-                printf '%s' "$id"
-                ;;
-        esac
-        return 0  # attached to a non-task (or non-numeric-task) branch — no id
+        # Attached: a task/NNNN branch yields NNNN; any other branch, no id.
+        task_branch_id "$br"; return 0
     fi
 
     # Detached HEAD: resolve via containing task/* branches.
@@ -654,10 +692,8 @@ _backing_task_id() {
     local ref rid
     while IFS= read -r ref; do
         [ -n "$ref" ] || continue
-        rid="${ref#task/}"
-        case "$rid" in
-            ''|*[!0-9]*) continue ;;  # non-numeric id — skip
-        esac
+        rid="$(task_branch_id "$ref")"
+        [ -n "$rid" ] || continue  # non-numeric id — skip
         ids+=("$rid")
     done < <(git -C "$dir" for-each-ref --format='%(refname:short)' --contains HEAD refs/heads/task/* 2>/dev/null || true)
 
@@ -665,36 +701,6 @@ _backing_task_id() {
         printf '%s' "${ids[0]}"
     fi
     return 0
-}
-
-# _task_status_raw <id>
-# The SINGLE site in this script that invokes the status oracle. Prints the
-# whitespace-trimmed RAW status string (e.g. pending / infra-hold / done), or
-# nothing when it cannot be resolved. Oracle contract mirrors
-# warm-lane-preflight.sh Check 6 / warm-lane-gc.sh _backing_task_terminal
-# byte-for-byte: unset STATUS_CMD, empty id, non-zero exit, or empty output
-# all yield empty (A3 -- never aborts, never invents a status).
-_task_status_raw() {
-    local id="$1"
-    [ -n "$STATUS_CMD" ] || return 0
-    [ -n "$id" ] || return 0
-    # `|| true` covers the whole pipeline: under `set -o pipefail` a non-zero
-    # oracle exit fails the pipeline even though `tr` itself succeeds.
-    "$STATUS_CMD" "$id" 2>/dev/null | tr -d '[:space:]' || true
-    return 0
-}
-
-# _status_bucket <raw_status>
-# The SINGLE definition of the terminal/non-terminal/unknown mapping. Kept
-# apart from _task_status_raw so the raw string stays available to callers
-# that need full fidelity (the `pin` column) while classification consumers
-# share one predicate.
-_status_bucket() {
-    case "$1" in
-        done|cancelled) printf 'terminal' ;;
-        '')             printf 'unknown' ;;
-        *)              printf 'non-terminal' ;;
-    esac
 }
 
 # _pin_bucket <pin>
@@ -714,8 +720,8 @@ _status_bucket() {
 #                         precisely so this rollup never has to guess.
 #   unknown               the holder could not be resolved (A3).
 #
-# `terminal` delegates to _status_bucket so the done|cancelled predicate keeps
-# exactly ONE definition in this script. The literal `unknown` is the pin
+# `terminal` delegates to task_status_bucket: the done|cancelled predicate
+# lives in scripts/lib_task_status.sh. The literal `unknown` is the pin
 # column's own sentinel for an unresolvable holder, so it buckets as unknown
 # rather than falling through to `other`.
 _pin_bucket() {
@@ -723,7 +729,7 @@ _pin_bucket() {
     case "$pin" in
         ''|unknown) printf 'unknown'; return 0 ;;
     esac
-    if [ "$(_status_bucket "$pin")" = "terminal" ]; then
+    if [ "$(task_status_bucket "$pin")" = "terminal" ]; then
         printf 'terminal'; return 0
     fi
     case "$pin" in
@@ -780,123 +786,6 @@ _plan_record() {
     return 0
 }
 
-# _plan_record_parses <record-text>
-# True iff the slurped record is structurally a JSON OBJECT: non-empty, opening
-# `{` and closing `}` once surrounding whitespace is stripped.
-#
-# Deliberately STRUCTURAL, not semantic. A hand-rolled reader cannot validate
-# JSON, and pretending otherwise would be worse than not trying: this check is
-# calibrated to the corruption mode that actually occurs -- a record truncated
-# mid-write by a producer that died -- which never closes its object. Its ONLY
-# job is to keep an unparseable record from silently reaching the anchor scan,
-# where it would find no anchor and be reported as the innocuous `-` ("nothing
-# recorded yet") instead of UNKNOWN ("could not be evaluated"). That is exactly
-# the A3/A5 distinction, on a third surface.
-_plan_record_parses() {
-    local text="$1"
-    text="${text#"${text%%[![:space:]]*}"}"
-    text="${text%"${text##*[![:space:]]}"}"
-    case "$text" in
-        '{'*'}') return 0 ;;
-    esac
-    return 1
-}
-
-# _plan_anchor <record-text>
-# Prints "<entry_id> <commit>" for the ANCHOR -- the plan-order-LAST entry
-# (prerequisites then steps) whose status is done and whose commit is non-empty
-# -- or nothing when there is no such entry.
-#
-# Takes already-slurped TEXT, not a path, exactly as _record_scalar does: the
-# record is read ONCE by _read_plan_sync and every value is extracted from that
-# one in-memory snapshot, so the verdict and the anchor it names can never
-# describe two different instants of a record being rewritten underneath them
-# (the property _read_lane_assignment documents at length).
-#
-# The LAST done entry rather than every done entry, because steps execute in
-# order and each commits atop the previous: if the deepest done commit is an
-# ancestor of the tip then every earlier one is too. Two git calls per lane,
-# which matters for a pool walked unattended or repeatedly. Because
-# `prerequisites` precedes `steps` in the emitted document, plain document
-# order already yields the required traversal -- no separate array handling.
-#
-# awk, not jq/python3: this script declares no-jq/no-python3 as a design
-# property (see _record_scalar). awk is already used here for the df/du
-# arithmetic, so this adds no dependency.
-#
-# A pending entry's commit is unquoted `null`, and the required quotes below
-# read that as empty -- the same property that makes _record_scalar report an
-# unassigned task_id as empty.
-_plan_anchor() {
-    local text="$1"
-    printf '%s' "$text" | awk '
-        {
-            text = $0
-            pos = 1
-            id = ""; pending_status = ""; pending_id = ""
-            anchor_id = ""; anchor_commit = ""
-            n = length(text)
-            # ONE pass in document order. `pos` walks the ORIGINAL text rather
-            # than truncating a remainder, so the character immediately BEFORE
-            # a match is always addressable -- which is what makes guard (1)
-            # below expressible at all.
-            while (pos <= n && match(substr(text, pos), /"(id|status|commit)"[[:space:]]*:[[:space:]]*/)) {
-                abs = pos + RSTART - 1          # index of the opening quote
-                key = substr(text, abs, RLENGTH)
-                sub(/^"/, "", key)
-                sub(/".*/, "", key)
-                pos = abs + RLENGTH             # advance past the whole token
-
-                # ── Guard (1): the key opening quote must be UN-BACKSLASHED.
-                # JSON escapes any inner quote as \", so a bare quote before a
-                # key can only be a REAL key. This is not hypothetical: a
-                # plan analysis or step description routinely quotes the very
-                # keys being parsed (task 5876/#5866 plans do), and without
-                # this an escaped \"status\": \"done\", \"commit\": \"...\"
-                # inside prose would be adopted as the anchor.
-                if (abs > 1 && substr(text, abs - 1, 1) == "\\") { continue }
-
-                # ── Guard (2): the value must be QUOTED. Two jobs. It makes a
-                # pending entry -- whose commit the producer writes as
-                # unquoted `null` -- read as empty, exactly as _record_scalar
-                # treats an unassigned task_id. And it independently defeats
-                # the same escaped-prose hazard, since an escaped value opens
-                # with \" rather than a bare quote.
-                val = ""
-                if (substr(text, pos, 1) == "\"") {
-                    v = substr(text, pos + 1)
-                    q = index(v, "\"")
-                    if (q > 0) { val = substr(v, 1, q - 1) }
-                }
-
-                if (key == "id") {
-                    # A new entry begins; drop any status left unpaired by a
-                    # malformed predecessor rather than pairing it across an
-                    # entry boundary.
-                    id = val
-                    pending_status = ""
-                } else if (key == "status") {
-                    # Pair each status with the commit that FOLLOWS it, and
-                    # carry the enclosing entry id for the operator warning.
-                    pending_status = val
-                    pending_id = id
-                } else if (key == "commit") {
-                    # Keep the LAST done+commit pair. Document order already
-                    # gives the prerequisites-then-steps traversal, because
-                    # the producer emits prerequisites before steps -- no
-                    # separate array handling is needed.
-                    if (pending_status == "done" && val != "") {
-                        anchor_id = pending_id
-                        anchor_commit = val
-                    }
-                    pending_status = ""
-                }
-            }
-            if (anchor_commit != "") { printf "%s %s", anchor_id, anchor_commit }
-        }' 2>/dev/null || true
-    return 0
-}
-
 # _read_plan_sync <dir>
 # Resolves EVERYTHING this script needs about <dir>'s plan from a SINGLE read,
 # and publishes it in three globals -- the same shape, and for the same reason,
@@ -904,16 +793,24 @@ _plan_anchor() {
 #
 #   PLAN_SYNC_STATE     OK | REWRITTEN | STRANDED | UNKNOWN | -
 #   PLAN_SYNC_CAUSE     why the state is UNKNOWN; EMPTY when it is not
+#   PLAN_SYNC_DETAIL    the reader's RECORD_DETAIL when the reader refused the
+#                       record or gave no answer; EMPTY otherwise
 #   PLAN_ANCHOR_ID      the anchor entry's id  ('' when there is no anchor)
 #   PLAN_ANCHOR_COMMIT  the anchor entry's commit ('' when there is no anchor)
 #   PLAN_TASK_ID        the plan's own top-level task_id ('' when absent)
 #
-# PLAN_TASK_ID is published from the SAME slurped text rather than by a second
-# `_plan_task_id <dir>` read, for this function's stated reason: a second read
-# is a different INSTANT, and the architect and the implementer both rewrite
-# plan.json mid-run, so the two columns could otherwise describe two different
-# records side by side in one row. It is a flat top-level scalar, so it is
-# extracted with _record_scalar verbatim -- not the anchor scan.
+# PLAN_TASK_ID is published from the SAME _read_record call rather than by a
+# second `_plan_task_id <dir>` read, for this function's stated reason: a second
+# read is a different INSTANT, and the architect and the implementer both
+# rewrite plan.json mid-run, so the two columns could otherwise describe two
+# different records side by side in one row.
+#
+# The anchor is the reader's: the LAST entry, walking prerequisites and then
+# steps, whose status is done and whose commit is non-empty. The LAST done entry
+# rather than every one, because steps execute in order and each commits atop
+# the previous: if the deepest done commit is an ancestor of the tip then every
+# earlier one is too. Two git calls per lane, which matters for a pool walked
+# unattended or repeatedly.
 #
 # Globals rather than a printed value, because the warning an operator reads
 # must name the SAME anchor the verdict was computed from. A second read is a
@@ -927,7 +824,10 @@ _plan_anchor() {
 #
 #   1. no readable record          -> `-`       (the fresh-lane shape: most of
 #                                                the pool, not a failure)
-#   2. readable but unparseable    -> UNKNOWN   (unparseable-record)
+#   2. unparseable, or the reader
+#      unavailable                 -> UNKNOWN   (unparseable-record, or
+#                                                reader-unavailable: see
+#                                                _read_record)
 #   3. parsed, no done entry with
 #      a commit                    -> `-`       (nothing recorded yet)
 #   4. anchor object ABSENT        -> UNKNOWN   (anchor-object-absent:<sha>)
@@ -965,6 +865,7 @@ _plan_anchor() {
 # returns 0, so nothing here can abort the walk under `set -euo pipefail`.
 PLAN_SYNC_STATE='-'
 PLAN_SYNC_CAUSE=''
+PLAN_SYNC_DETAIL=''
 PLAN_ANCHOR_ID=''
 PLAN_ANCHOR_COMMIT=''
 PLAN_TASK_ID=''
@@ -973,26 +874,25 @@ _read_plan_sync() {
     # cannot be read can never inherit its predecessor's anchor.
     PLAN_SYNC_STATE='-'
     PLAN_SYNC_CAUSE=''
+    PLAN_SYNC_DETAIL=''
     PLAN_ANCHOR_ID=''
     PLAN_ANCHOR_COMMIT=''
     PLAN_TASK_ID=''
 
     local dir="$1"
-    local record text anchor
+    local record
 
     record="$(_plan_record "$dir")"
     # No plan recorded at all -- no .task/, no plan.json, or the usual dangling
     # .task-meta symlink. The fresh-lane shape, and NOT a failure to evaluate.
     [ -n "$record" ] || return 0
 
-    if ! text="$(_record_text "$record")"; then
+    # A record that vanished after the guard reads no-readable-record here.
+    _read_record plan "$record"
+    if [ -n "$RECORD_CAUSE" ]; then
         PLAN_SYNC_STATE='UNKNOWN'
-        PLAN_SYNC_CAUSE='no-readable-record'
-        return 0
-    fi
-    if ! _plan_record_parses "$text"; then
-        PLAN_SYNC_STATE='UNKNOWN'
-        PLAN_SYNC_CAUSE='unparseable-record'
+        PLAN_SYNC_CAUSE="$RECORD_CAUSE"
+        PLAN_SYNC_DETAIL="$RECORD_DETAIL"
         return 0
     fi
 
@@ -1000,14 +900,13 @@ _read_plan_sync() {
     # BEFORE the anchor branches return: a plan that records nothing yet (`-`
     # for plan_sync) still binds the lane to a task, and that binding is
     # exactly what a fresh, wrongly-bound lane would show.
-    PLAN_TASK_ID="$(_record_scalar "$text" task_id)"
+    PLAN_TASK_ID="${RECORD_FIELDS[0]:-}"
+    PLAN_ANCHOR_ID="${RECORD_FIELDS[1]:-}"
+    PLAN_ANCHOR_COMMIT="${RECORD_FIELDS[2]:-}"
 
-    anchor="$(_plan_anchor "$text")"
     # Parsed cleanly, but no done entry carries a commit yet: `-`, never
     # UNKNOWN. This is the split A6 exists to hold.
-    [ -n "$anchor" ] || return 0
-    PLAN_ANCHOR_ID="${anchor%% *}"
-    PLAN_ANCHOR_COMMIT="${anchor##* }"
+    [ -n "$PLAN_ANCHOR_COMMIT" ] || return 0
 
     if ! git -C "$dir" cat-file -e "${PLAN_ANCHOR_COMMIT}^{commit}" 2>/dev/null; then
         PLAN_SYNC_STATE='UNKNOWN'
@@ -1113,29 +1012,11 @@ _plan_task() {
     return 0
 }
 
-# ── helper: name/path matches a glob pattern ──────────────────────────────────
-# _matches_glob <value> <comma-separated-globs>
-# Lifted verbatim from warm-lane-gc.sh's identically-named helper.
-_matches_glob() {
-    local value="$1" g
-    local -a globs=()
-    # Split with read: an unquoted $globs would also pathname-expand each glob
-    # against the caller's CWD (tests/infra/test_warm_lane_audit.sh Block U).
-    IFS=, read -r -a globs <<< "$2"
-    for g in "${globs[@]+"${globs[@]}"}"; do
-        # shellcheck disable=SC2254
-        case "$value" in
-            $g) return 0 ;;
-        esac
-    done
-    return 1
-}
-
 # ── dirty-state: clean | residue-only | wip ───────────────────────────────────
 # _dirty_state <dir>
-# git status --porcelain --untracked-files=no (reuse gc.sh's _is_reclaimable
-# dirty predicate verbatim: --untracked-files=no excludes untracked artifacts
-# like target/, so only uncommitted changes to TRACKED files are considered).
+# git status --porcelain --untracked-files=no: --untracked-files=no excludes
+# untracked artifacts like target/, so only uncommitted changes to TRACKED
+# files are considered.
 # Empty -> clean. Non-empty AND every changed path matches RESIDUE_GLOB
 # (default data/queue/*.db*, the §2/D1 write_queue.db residue) -> residue-only.
 # Any non-residue path -> wip (genuine unrecoverable WIP). A `git status`
@@ -1155,7 +1036,7 @@ _dirty_state() {
         case "$path" in
             *' -> '*) path="${path#*' -> '}" ;;
         esac
-        if ! _matches_glob "$path" "$RESIDUE_GLOB"; then
+        if ! lane_entry_matches_glob "$path" "$RESIDUE_GLOB"; then
             printf 'wip'
             return 0
         fi
@@ -1367,7 +1248,7 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
         entry="${entry%/}"
         [ -d "$entry" ] || continue
         name="$(basename "$entry")"
-        _is_git_worktree "$entry" || continue
+        lane_entry_is_git_worktree "$entry" || continue
 
         # First resident git worktree: the default repo for the pool-wide stash
         # query below (refs/stash is shared, so any one lane answers for all).
@@ -1418,7 +1299,7 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
                 unknown_accounting='counted free (conservative)'
             fi
             if [ "$STATE_DIR_PRESENT" -eq 1 ]; then
-                warn "lane=$name: assignment state unknown ($LANE_UNKNOWN_CAUSE) at ${STATE_DIR:-<unset>}/$name.json; ${unknown_accounting}. See HEADROOM state_unknown."
+                warn "lane=$name: assignment state unknown ($LANE_UNKNOWN_CAUSE) at ${STATE_DIR:-<unset>}/$name.json; ${unknown_accounting}.${LANE_UNKNOWN_DETAIL:+ Reader stderr: \"$LANE_UNKNOWN_DETAIL\".} See HEADROOM state_unknown."
             elif [ "$STATE_DIR_ABSENT_WARNED" -eq 0 ]; then
                 # Whole-directory absence: ONE warning for the dir, not one per
                 # lane. No accounting clause -- it differs per lane, and the
@@ -1435,8 +1316,8 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
         # value is kept because the `pin` column needs full fidelity while
         # `status` needs only the terminal/non-terminal/unknown bucket.
         backing_id="$(_backing_task_id "$entry")"
-        backing_raw="$(_task_status_raw "$backing_id")"
-        status="$(_status_bucket "$backing_raw")"
+        backing_raw="$(task_status_raw "$STATUS_CMD" "$backing_id")"
+        status="$(task_status_bucket "$backing_raw")"
 
         # pin: WHO holds a reserved-but-idle lane, and in what state. Only a
         # lane that is both ASSIGNED and not LIVE is pinned -- a live lane is
@@ -1448,14 +1329,14 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
             # detached HEAD), whereas the reservation record is written by
             # whoever made the reservation. Falls back to the branch-derived id
             # when the record carries no usable id, notably `"task_id": null`,
-            # which _record_scalar reports as empty because it requires a quoted
-            # value. Both halves come from reads already done above, so nothing
-            # here re-opens the record or re-walks the refs.
+            # which the record reader reports as an empty field. Both halves
+            # come from reads already done above, so nothing here re-opens the
+            # record or re-walks the refs.
             pin_id="${LANE_RECORD_TASK_ID:-$backing_id}"
             if [ "$pin_id" = "$backing_id" ]; then
                 pin_raw="$backing_raw"   # same task -- don't ask the oracle twice
             else
-                pin_raw="$(_task_status_raw "$pin_id")"
+                pin_raw="$(task_status_raw "$STATUS_CMD" "$pin_id")"
             fi
             pin="${pin_raw:-unknown}"
         fi
@@ -1501,7 +1382,7 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
                 # The wording avoids the token an operator greps for when
                 # triaging the OTHER verdict: this line reaches no verdict and
                 # implies none, so it must not surface in that search at all.
-                warn "lane=$name: plan_sync=UNKNOWN (${PLAN_SYNC_CAUSE:-unspecified-cause}) -- the plan record could not be evaluated; no verdict was reached and none is implied. See HEADROOM plan_unknown." ;;
+                warn "lane=$name: plan_sync=UNKNOWN (${PLAN_SYNC_CAUSE:-unspecified-cause}) -- the plan record could not be evaluated; no verdict was reached and none is implied.${PLAN_SYNC_DETAIL:+ Reader stderr: \"$PLAN_SYNC_DETAIL\".} See HEADROOM plan_unknown." ;;
         esac
 
         plan_task="$(_plan_task "$backing_id")"
@@ -1594,7 +1475,7 @@ _stash_repo="$STASH_REPO"
 _stash_out=""
 if [ -z "$_stash_repo" ]; then
     STASH_UNKNOWN_CAUSE="no-repo-resolved"
-elif ! _is_git_worktree "$_stash_repo"; then
+elif ! lane_entry_is_git_worktree "$_stash_repo"; then
     STASH_UNKNOWN_CAUSE="not-a-git-worktree"
 else
     # ONE query, US-separated (\x1f) so a message containing spaces or colons
@@ -1650,6 +1531,38 @@ fi
 # ── emit: table (default) or json ─────────────────────────────────────────────
 # The machine report goes to stdout; all diagnostics above went to stderr
 # (unchanged stdout-contract convention, mirroring warm-lane-disk-guard.sh).
+#
+# Append-never-interpose: a new HEADROOM field is ONE name:VAR element appended here.
+HEADROOM_FIELDS=(resident:RESIDENT live:LIVE_COUNT pinned:PINNED_COUNT quarantined:QUARANTINED_COUNT free:FREE_COUNT assigned:ASSIGNED_COUNT state_unknown:STATE_UNKNOWN_COUNT reclaimable:RECLAIMABLE_COUNT leaked:LEAKED_COUNT leak_unknown:LEAK_UNKNOWN_COUNT divergent_gib:DIVERGENT_TOTAL_GIB free_gib:FREE_GIB budget_gib:BUDGET_GIB plan_stranded:PLAN_STRANDED_COUNT plan_unknown:PLAN_UNKNOWN_COUNT plan_rewritten:PLAN_REWRITTEN_COUNT plan_mismatch:PLAN_MISMATCH_COUNT stash_entries:STASH_ENTRIES stash_unknown:STASH_UNKNOWN)
+
+# _headroom_join <out-var> <per-field printf template> <separator>
+# Sets <out-var> to every HEADROOM_FIELDS pair, formatted as `printf <template>
+# name value` with each value read by indirection, joined by <separator>. Both
+# emitters build their HEADROOM from this one list.
+#
+# It ASSIGNS rather than prints, and each emitter calls it in this shell before
+# writing anything to stdout. Inside a `$(...)` an exit ends only the subshell,
+# so an element naming an unset variable would print a field-less HEADROOM and
+# the audit would still exit 0. Here it aborts the audit, with stdout empty.
+_headroom_join() {
+    local _hj_out="$1" tmpl="$2" sep="$3" pair var piece joined='' first=1
+    for pair in "${HEADROOM_FIELDS[@]}"; do
+        var="${pair#*:}"
+        if [[ "$pair" != *:* || ! -v "$var" ]]; then
+            err "HEADROOM_FIELDS: element '$pair' does not name a set variable"
+            exit 1
+        fi
+        printf -v piece "$tmpl" "${pair%%:*}" "${!var}"
+        if [ "$first" -eq 1 ]; then
+            joined="$piece"
+            first=0
+        else
+            joined="$joined$sep$piece"
+        fi
+    done
+    printf -v "$_hj_out" '%s' "$joined"
+}
+
 if [ "$FORMAT" = "json" ]; then
     lanes_json=""
     if [ "${#JSON_LANE_OBJS[@]}" -gt 0 ]; then
@@ -1660,9 +1573,6 @@ if [ "$FORMAT" = "json" ]; then
     # pinned_by_status sits ALONGSIDE headroom rather than inside it, and
     # carries only the six buckets: their total is headroom.pinned, so
     # repeating it here would be a second copy of a number that must agree.
-    # The plan_* counters land after budget_gib here too -- the same append
-    # position as the table's HEADROOM line -- so the two emitters stay
-    # structurally parallel and a future field has one obvious place in each.
     # `plan_sync` is a fixed enum (OK|REWRITTEN|STRANDED|UNKNOWN|-) so it needs
     # no _json_escape, consistent with the other enum columns; only the
     # free-form lane/branch/pin values are escaped.
@@ -1676,17 +1586,14 @@ if [ "$FORMAT" = "json" ]; then
         stash_json="${STASH_JSON_OBJS[*]}"
         unset IFS
     fi
-    printf '{"lanes":[%s],"headroom":{"resident":%d,"live":%d,"pinned":%d,"quarantined":%d,"free":%d,"assigned":%d,"state_unknown":%d,"reclaimable":%d,"leaked":%d,"leak_unknown":%d,"divergent_gib":%d,"free_gib":%d,"budget_gib":%d,"plan_stranded":%d,"plan_unknown":%d,"plan_rewritten":%d,"plan_mismatch":%d,"stash_entries":%d,"stash_unknown":%d},"pinned_by_status":{"pending":%d,"infra-hold":%d,"blocked":%d,"terminal":%d,"other":%d,"unknown":%d},"stash_stack":[%s]}\n' \
-        "$lanes_json" "$RESIDENT" "$LIVE_COUNT" "$PINNED_COUNT" "$QUARANTINED_COUNT" "$FREE_COUNT" "$ASSIGNED_COUNT" "$STATE_UNKNOWN_COUNT" "$RECLAIMABLE_COUNT" "$LEAKED_COUNT" "$LEAK_UNKNOWN_COUNT" "$DIVERGENT_TOTAL_GIB" "$FREE_GIB" "$BUDGET_GIB" "$PLAN_STRANDED_COUNT" "$PLAN_UNKNOWN_COUNT" "$PLAN_REWRITTEN_COUNT" "$PLAN_MISMATCH_COUNT" "$STASH_ENTRIES" "$STASH_UNKNOWN" \
+    _headroom_join headroom_json '"%s":%d' ','
+    printf '{"lanes":[%s],"headroom":{%s},"pinned_by_status":{"pending":%d,"infra-hold":%d,"blocked":%d,"terminal":%d,"other":%d,"unknown":%d},"stash_stack":[%s]}\n' \
+        "$lanes_json" "$headroom_json" \
         "$PIN_PENDING_COUNT" "$PIN_INFRA_HOLD_COUNT" "$PIN_BLOCKED_COUNT" "$PIN_TERMINAL_COUNT" "$PIN_OTHER_COUNT" "$PIN_UNKNOWN_COUNT" "$stash_json"
 else
+    _headroom_join headroom_text '%s=%d' ' '
     printf '%s' "$TABLE_OUT"
-    # The plan_* cross-cuts are APPENDED after budget_gib, leaving every
-    # existing field's position untouched, so a consumer matching a prefix or a
-    # fixed field order keeps working (the runbook's append-never-interpose
-    # convention).
-    printf 'HEADROOM resident=%d live=%d pinned=%d quarantined=%d free=%d assigned=%d state_unknown=%d reclaimable=%d leaked=%d leak_unknown=%d divergent_gib=%d free_gib=%d budget_gib=%d plan_stranded=%d plan_unknown=%d plan_rewritten=%d plan_mismatch=%d stash_entries=%d stash_unknown=%d\n' \
-        "$RESIDENT" "$LIVE_COUNT" "$PINNED_COUNT" "$QUARANTINED_COUNT" "$FREE_COUNT" "$ASSIGNED_COUNT" "$STATE_UNKNOWN_COUNT" "$RECLAIMABLE_COUNT" "$LEAKED_COUNT" "$LEAK_UNKNOWN_COUNT" "$DIVERGENT_TOTAL_GIB" "$FREE_GIB" "$BUDGET_GIB" "$PLAN_STRANDED_COUNT" "$PLAN_UNKNOWN_COUNT" "$PLAN_REWRITTEN_COUNT" "$PLAN_MISMATCH_COUNT" "$STASH_ENTRIES" "$STASH_UNKNOWN"
+    printf 'HEADROOM %s\n' "$headroom_text"
     # Always emitted, zeros included: a stable grep shape means "no pins" reads
     # as a value an operator can see, never as an absent line.
     printf 'PINNED total=%d pending=%d infra-hold=%d blocked=%d terminal=%d other=%d unknown=%d\n' \

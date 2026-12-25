@@ -26,14 +26,20 @@ RUST_SOURCES = "crates/*/src/**/*.rs"
 GUI_SOURCES = "gui/src-tauri/src/**/*.rs"
 
 VISIBILITY = r"(?:pub(?:\([^)]*\))?[ \t]+)?"
-WIRE_CODEC_FNS = ("read_f64_slab", "write_f64_slab", "severity_to_u8", "severity_from_u8")
-WIRE_CODEC_CONST = "MAX_F64_ELEMENTS"
+# The wire primitives reify-core's persistent_cache defines, exactly once each.
+WIRE_CODEC_FNS = ("read_slab", "write_slab", "severity_to_u8", "severity_from_u8")
+WIRE_CODEC_CONST = "MAX_SLAB_ELEMENTS"
+# What a copy outside reify-core looks like: any slab codec, typed or generic
+# (`read_slab`, a revived `read_f64_slab`, a `write_u32x3_slab`), the severity
+# pair, and the slab cap under its current or its retired name.
+SLAB_CODEC_FAMILY = r"(?:read|write)_(?:\w+_)?slab"
+WIRE_CODEC_CONSTS = (WIRE_CODEC_CONST, "MAX_F64_ELEMENTS")
 WIRE_CODEC_COPY = Row(
     row_id="wire-codec-copy",
     pattern=re.compile(
         rf"^[ \t]*{VISIBILITY}(?:(?:const|unsafe|async)[ \t]+)*fn[ \t]+"
-        rf"(?:{'|'.join(WIRE_CODEC_FNS)})\b"
-        rf"|^[ \t]*{VISIBILITY}const[ \t]+{WIRE_CODEC_CONST}\b",
+        rf"(?:{SLAB_CODEC_FAMILY}|severity_to_u8|severity_from_u8)\b"
+        rf"|^[ \t]*{VISIBILITY}const[ \t]+(?:{'|'.join(WIRE_CODEC_CONSTS)})\b",
         re.MULTILINE),
     scan=(RUST_SOURCES, GUI_SOURCES),
     excluded=("crates/reify-core/",),
@@ -82,11 +88,11 @@ class WireCodecHome(unittest.TestCase):
 
 
 SEEDED_DEFINITIONS = (
-    "pub fn read_f64_slab<R: Read>(r: &mut R, len: usize) {}\n"
-    "fn write_f64_slab<W: Write>(w: &mut W, slab: &[f64]) {}\n"
+    "pub fn read_slab<T: SlabElement, R: Read>(r: &mut R, len: usize) {}\n"
+    "fn write_slab<T: SlabElement, W: Write>(w: &mut W, slab: &[T]) {}\n"
     "pub(crate) fn severity_to_u8(s: Severity) -> u8 { 0 }\n"
     "fn severity_from_u8(b: u8) {}\n"
-    "pub const MAX_F64_ELEMENTS: u64 = 1 << 24;\n"
+    "pub const MAX_SLAB_ELEMENTS: u64 = 1 << 24;\n"
 )
 SEEDED_FILE = "crates/x/src/lib.rs"
 TEST_MODULE_WITH_LEXICAL_BRACES = r"""#[cfg(test)]
@@ -133,6 +139,17 @@ class RowEngine(unittest.TestCase):
         self.assertEqual(result.count, 5)
         for line in range(1, 6):
             self.assertIn(f"{SEEDED_FILE}:{line}", result.violation)
+
+    def test_typed_slab_codec_copies_count_one_hit_per_line(self):
+        self.write(SEEDED_FILE, "fn read_u32x3_slab<R: Read>(r: &mut R, len: usize) {}\n"
+                                "pub(crate) fn write_i32x3_slab() {}\n")
+        result = self.evaluate()
+        self.assertEqual(result.count, 2)
+        self.assertEqual(result.hits, (f"{SEEDED_FILE}:1", f"{SEEDED_FILE}:2"))
+
+    def test_retired_names_still_count_as_copies(self):
+        self.write(SEEDED_FILE, "fn read_f64_slab() {}\npub const MAX_F64_ELEMENTS: u64 = 1;\n")
+        self.assertEqual(self.evaluate().count, 2)
 
     def test_definitions_under_reify_core_are_not_counted(self):
         self.write("crates/reify-core/src/persistent_cache.rs", SEEDED_DEFINITIONS)
@@ -189,10 +206,10 @@ class RowEngine(unittest.TestCase):
 
     def test_non_definitions_are_not_counted(self):
         self.write(SEEDED_FILE,
-                   "// fn read_f64_slab\n"
-                   "use reify_core::persistent_cache::read_f64_slab;\n"
-                   "fn decode() { let v = read_f64_slab(&mut r, n)?; }\n"
-                   "fn check() { check_len(\"x\", n, MAX_F64_ELEMENTS)?; }\n"
+                   "// fn read_slab\n"
+                   "use reify_core::persistent_cache::read_slab;\n"
+                   "fn decode() { let v = read_slab::<f64, _>(&mut r, n)?; }\n"
+                   "fn check() { check_len(\"x\", n, MAX_SLAB_ELEMENTS)?; }\n"
                    "fn read_f64_slab_le() {}\n")
         result = self.evaluate()
         self.assertEqual(result.count, 0, result.hits)

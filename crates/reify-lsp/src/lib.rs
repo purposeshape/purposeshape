@@ -72,8 +72,7 @@ mod tests {
 
     use super::stdio_language_server;
     use crate::blocking_work::test_support::{
-        IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests,
-        inline_work_methods, poll_once,
+        SaturatedBlockingPool, blocking_work_requests, inline_work_methods, poll_once,
     };
     use crate::lsp_method::LspMethod;
     use crate::server::ReifyLanguageServer;
@@ -210,7 +209,9 @@ mod tests {
                      its blocking work to the pool"
                 );
             }
-            tokio::time::sleep(IDLE_POOL_WOULD_HAVE_RUN_IT_BY).await;
+            // Let any work a handler handed to this current-thread executor,
+            // instead of the pool, run to completion before the second round.
+            tokio::task::yield_now().await;
             for (method, answer) in &mut answers {
                 assert!(
                     poll_once(answer).await.is_pending(),

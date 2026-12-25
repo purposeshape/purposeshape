@@ -1,7 +1,7 @@
 //! Progress (contract 9, 2.4): a note a running body or its section sends
 //! while it works, told to every live request whose demand needs a node it
 //! is told for, and kept nowhere. Who is told it is one rule, which a
-//! partial follows too (as Leo ruled choices 4, 5 and 9, esc-10574-4): "A
+//! partial follows too (contract 9): "A
 //! partial and a note of progress are told for the node whose run
 //! published or sent it and for each lookup joined to that run (10), each
 //! at its own path, where that node is in a snapshot's own state. Nothing

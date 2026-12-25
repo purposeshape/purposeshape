@@ -42,7 +42,7 @@ pub(crate) fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o Membe
 
 /// What the sources of `definition`'s own table affect.
 pub(crate) fn affects<'o>(output: &'o SourceOutput, definition: &str) -> &'o TableAffects {
-    &table(output, definition).reads().affects
+    table(output, definition).affects()
 }
 
 /// The braces table of the sub `sub` of `definition`.
@@ -56,12 +56,11 @@ pub(crate) fn braces_affects<'o>(
         .iter()
         .find(|member| member.name.as_ref() == Some(&sub))
         .unwrap_or_else(|| panic!("`{definition}` declares `{}`", sub.as_str()));
-    &member
+    member
         .braces
         .as_ref()
         .expect("the sub is written with braces")
-        .reads()
-        .affects
+        .affects()
 }
 
 /// The sources that can affect `place`, where `affects` lists it.

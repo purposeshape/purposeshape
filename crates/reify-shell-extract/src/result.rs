@@ -11,9 +11,12 @@
 //! The encoding pipeline mirrors `reify_compute_contract::ElasticResult`
 //! verbatim (see `crates/reify-compute-contract/src/elastic_result.rs`):
 //! bincode 1.3 fixint-LE for the header, zstd 0.13 level-0 for the
-//! compressed body, bytemuck LE casts for the f64/u32 slabs. Reusing the
-//! precedent means every cacheable type in the engine shares one
-//! wire-format contract — no per-type branching in the cache read/write path.
+//! compressed body, and little-endian slabs for the bulk data. The slabs go
+//! through the very primitives `ElasticResult` uses —
+//! `reify_core::persistent_cache`'s generic `write_slab` / `read_slab`, each
+//! header-declared length checked against its one `MAX_SLAB_ELEMENTS` cap —
+//! so every cacheable type in the engine shares the codec itself, not a
+//! per-type copy of it.
 //!
 //! # Length invariant
 //!
@@ -30,33 +33,12 @@ use crate::mid_surface_naming::{MidSurfaceAttributes, MidSurfaceEdgeRecord};
 use crate::segmentation::{RegionClassification, RegionInfo, SegmentationResult};
 use reify_core::diagnostics::{Diagnostic, DiagnosticLabel, Severity, SourceSpan};
 use reify_core::persistent_cache::{
-    MAX_F64_ELEMENTS, check_len, read_f64_slab, severity_from_u8, severity_to_u8, write_f64_slab,
+    MAX_SLAB_ELEMENTS, check_len, read_slab, severity_from_u8, severity_to_u8, write_slab,
 };
 use reify_ir::geometry::{AxisSign, CapKind, FeatureId, ModEntry, Role, TopologyAttribute};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-// ---- Bounds on length-prefix fields read from the on-disk header ----
-//
-// These guards mirror `reify_core::persistent_cache::MAX_F64_ELEMENTS` (the
-// imported f64 slab bound) and prevent a corrupted or tampered cache entry
-// from triggering a gigabyte-scale `Vec::with_capacity` allocation during
-// deserialization. Sized for shell-extract producer outputs at workstation
-// scale.
-
-/// Maximum number of vertices in a deserialized `MidSurfaceMesh`. Each
-/// vertex is 24 bytes on the slab (3 × `f64`), so 1 << 24 ≈ 16 M
-/// vertices ≈ 384 MiB. Mirrors the rationale in the rustdoc of
-/// `reify_core::persistent_cache::MAX_F64_ELEMENTS`.
-const MAX_VERTICES: u64 = 1 << 24;
-/// Maximum number of triangles in a deserialized `MidSurfaceMesh`. Each
-/// triangle is 12 bytes on the slab (3 × `u32`), so 1 << 24 ≈ 16 M
-/// triangles ≈ 192 MiB.
-const MAX_TRIANGLES: u64 = 1 << 24;
-/// Maximum length of `u32` label slabs (`vertex_labels`, `triangle_labels`).
-const MAX_U32_ELEMENTS: u64 = 1 << 24;
-/// Maximum voxels per region. Each voxel is 12 bytes on the slab (3 × `i32`).
-const MAX_VOXELS_PER_REGION: u64 = 1 << 24;
 /// Maximum bytes bincode is allowed to consume while deserializing the
 /// header. Defends against the DoS hazard that the slab-side `check_len`
 /// caps don't cover: bincode's seq deserializer reads a `u64` length
@@ -70,11 +52,11 @@ const MAX_VOXELS_PER_REGION: u64 = 1 << 24;
 /// with `SizeLimit`. 4 MiB (`1 << 22`) sits comfortably above any
 /// realistic shell-extract producer's header — real headers are
 /// KB-range, since the bulk f64/u32 data lives in uncompressed slabs
-/// (not subject to this cap) bounded by the per-field `MAX_*` constants
-/// above. The previous 256 MiB ceiling left a quarter-gigabyte
-/// `Vec::with_capacity` window on a tampered nested-Vec length prefix;
-/// 4 MiB closes that window while remaining well above any realistic
-/// header size.
+/// (not subject to this cap), each bounded by
+/// `reify_core::persistent_cache::MAX_SLAB_ELEMENTS`. The previous 256 MiB
+/// ceiling left a quarter-gigabyte `Vec::with_capacity` window on a
+/// tampered nested-Vec length prefix; 4 MiB closes that window while
+/// remaining well above any realistic header size.
 const MAX_HEADER_BYTES: u64 = 1 << 22;
 
 /// Construct the bincode `Options` chain used for both encode and decode
@@ -595,229 +577,6 @@ fn diagnostic_from_disk(d: &DiagnosticOnDisk) -> io::Result<Diagnostic> {
     Ok(out)
 }
 
-// ---- u32 / [u32;3] / [f64;3] / [i32;3] slab read/write helpers ----
-//
-// The plain f64 slab codec is `reify_core::persistent_cache`'s
-// (`write_f64_slab` / `read_f64_slab`); these follow its shape for the other
-// element types. On LE hosts a zero-copy `bytemuck::cast_slice` reinterprets
-// the typed slice as `&[u8]` without copying; on BE hosts a manual
-// per-element byte-swap path. Empty input produces zero bytes. On-disk format
-// is unconditionally LE regardless of host byte order.
-
-fn write_u32_slab<W: Write>(w: &mut W, slab: &[u32]) -> io::Result<()> {
-    #[cfg(target_endian = "little")]
-    {
-        w.write_all(bytemuck::cast_slice::<u32, u8>(slab))
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let byte_count = slab.len() * 4;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.try_reserve_exact(byte_count).map_err(io::Error::other)?;
-        for v in slab {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        w.write_all(&buf)
-    }
-}
-
-fn read_u32_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<u32>> {
-    let mut vec: Vec<u32> = Vec::new();
-    vec.try_reserve_exact(len).map_err(io::Error::other)?;
-    #[cfg(target_endian = "little")]
-    {
-        let spare = vec.spare_capacity_mut();
-        // SAFETY: see reify_core::persistent_cache::read_f64_slab; u32 is Pod,
-        // 4-byte aligned ≥ u8.
-        let byte_slice: &mut [u8] =
-            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 4) };
-        r.read_exact(byte_slice)?;
-        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
-        unsafe {
-            vec.set_len(len);
-        }
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let bytes = len
-            .checked_mul(4)
-            .ok_or_else(|| io::Error::other("BE read: u32 slab byte size overflow"))?;
-        let mut byte_buf: Vec<u8> = Vec::new();
-        byte_buf.try_reserve_exact(bytes).map_err(io::Error::other)?;
-        byte_buf.resize(bytes, 0u8);
-        r.read_exact(&mut byte_buf)?;
-        for chunk in byte_buf.chunks_exact(4) {
-            vec.push(u32::from_le_bytes(
-                chunk.try_into().expect("chunks_exact(4) yields 4-byte slices"),
-            ));
-        }
-    }
-    Ok(vec)
-}
-
-/// `[u32; 3]` is Pod, so vertices/triangles flatten via bytemuck on LE.
-fn write_u32x3_slab<W: Write>(w: &mut W, slab: &[[u32; 3]]) -> io::Result<()> {
-    #[cfg(target_endian = "little")]
-    {
-        w.write_all(bytemuck::cast_slice::<[u32; 3], u8>(slab))
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let byte_count = slab.len() * 12;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.try_reserve_exact(byte_count).map_err(io::Error::other)?;
-        for v in slab {
-            buf.extend_from_slice(&v[0].to_le_bytes());
-            buf.extend_from_slice(&v[1].to_le_bytes());
-            buf.extend_from_slice(&v[2].to_le_bytes());
-        }
-        w.write_all(&buf)
-    }
-}
-
-fn read_u32x3_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<[u32; 3]>> {
-    let mut vec: Vec<[u32; 3]> = Vec::new();
-    vec.try_reserve_exact(len).map_err(io::Error::other)?;
-    #[cfg(target_endian = "little")]
-    {
-        let spare = vec.spare_capacity_mut();
-        // SAFETY: [u32;3] is Pod (12 bytes, 4-byte aligned);
-        // see reify_core::persistent_cache::read_f64_slab.
-        let byte_slice: &mut [u8] =
-            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 12) };
-        r.read_exact(byte_slice)?;
-        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
-        unsafe {
-            vec.set_len(len);
-        }
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let bytes = len
-            .checked_mul(12)
-            .ok_or_else(|| io::Error::other("BE read: [u32;3] slab byte size overflow"))?;
-        let mut byte_buf: Vec<u8> = Vec::new();
-        byte_buf.try_reserve_exact(bytes).map_err(io::Error::other)?;
-        byte_buf.resize(bytes, 0u8);
-        r.read_exact(&mut byte_buf)?;
-        for chunk in byte_buf.chunks_exact(12) {
-            let a = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
-            let b = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
-            let c = u32::from_le_bytes(chunk[8..12].try_into().unwrap());
-            vec.push([a, b, c]);
-        }
-    }
-    Ok(vec)
-}
-
-fn write_f64x3_slab<W: Write>(w: &mut W, slab: &[[f64; 3]]) -> io::Result<()> {
-    #[cfg(target_endian = "little")]
-    {
-        w.write_all(bytemuck::cast_slice::<[f64; 3], u8>(slab))
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let byte_count = slab.len() * 24;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.try_reserve_exact(byte_count).map_err(io::Error::other)?;
-        for v in slab {
-            buf.extend_from_slice(&v[0].to_le_bytes());
-            buf.extend_from_slice(&v[1].to_le_bytes());
-            buf.extend_from_slice(&v[2].to_le_bytes());
-        }
-        w.write_all(&buf)
-    }
-}
-
-fn read_f64x3_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<[f64; 3]>> {
-    let mut vec: Vec<[f64; 3]> = Vec::new();
-    vec.try_reserve_exact(len).map_err(io::Error::other)?;
-    #[cfg(target_endian = "little")]
-    {
-        let spare = vec.spare_capacity_mut();
-        // SAFETY: [f64;3] is Pod (24 bytes, 8-byte aligned);
-        // see reify_core::persistent_cache::read_f64_slab.
-        let byte_slice: &mut [u8] =
-            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 24) };
-        r.read_exact(byte_slice)?;
-        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
-        unsafe {
-            vec.set_len(len);
-        }
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let bytes = len
-            .checked_mul(24)
-            .ok_or_else(|| io::Error::other("BE read: [f64;3] slab byte size overflow"))?;
-        let mut byte_buf: Vec<u8> = Vec::new();
-        byte_buf.try_reserve_exact(bytes).map_err(io::Error::other)?;
-        byte_buf.resize(bytes, 0u8);
-        r.read_exact(&mut byte_buf)?;
-        for chunk in byte_buf.chunks_exact(24) {
-            let a = f64::from_le_bytes(chunk[0..8].try_into().unwrap());
-            let b = f64::from_le_bytes(chunk[8..16].try_into().unwrap());
-            let c = f64::from_le_bytes(chunk[16..24].try_into().unwrap());
-            vec.push([a, b, c]);
-        }
-    }
-    Ok(vec)
-}
-
-fn write_i32x3_slab<W: Write>(w: &mut W, slab: &[[i32; 3]]) -> io::Result<()> {
-    #[cfg(target_endian = "little")]
-    {
-        w.write_all(bytemuck::cast_slice::<[i32; 3], u8>(slab))
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let byte_count = slab.len() * 12;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.try_reserve_exact(byte_count).map_err(io::Error::other)?;
-        for v in slab {
-            buf.extend_from_slice(&v[0].to_le_bytes());
-            buf.extend_from_slice(&v[1].to_le_bytes());
-            buf.extend_from_slice(&v[2].to_le_bytes());
-        }
-        w.write_all(&buf)
-    }
-}
-
-fn read_i32x3_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<[i32; 3]>> {
-    let mut vec: Vec<[i32; 3]> = Vec::new();
-    vec.try_reserve_exact(len).map_err(io::Error::other)?;
-    #[cfg(target_endian = "little")]
-    {
-        let spare = vec.spare_capacity_mut();
-        // SAFETY: [i32;3] is Pod (12 bytes, 4-byte aligned);
-        // see reify_core::persistent_cache::read_f64_slab.
-        let byte_slice: &mut [u8] =
-            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 12) };
-        r.read_exact(byte_slice)?;
-        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
-        unsafe {
-            vec.set_len(len);
-        }
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let bytes = len
-            .checked_mul(12)
-            .ok_or_else(|| io::Error::other("BE read: [i32;3] slab byte size overflow"))?;
-        let mut byte_buf: Vec<u8> = Vec::new();
-        byte_buf.try_reserve_exact(bytes).map_err(io::Error::other)?;
-        byte_buf.resize(bytes, 0u8);
-        r.read_exact(&mut byte_buf)?;
-        for chunk in byte_buf.chunks_exact(12) {
-            let a = i32::from_le_bytes(chunk[0..4].try_into().unwrap());
-            let b = i32::from_le_bytes(chunk[4..8].try_into().unwrap());
-            let c = i32::from_le_bytes(chunk[8..12].try_into().unwrap());
-            vec.push([a, b, c]);
-        }
-    }
-    Ok(vec)
-}
-
 // Compile-time assertion that `ShellExtractionResult: PersistentlyCacheable`.
 // Lives at module scope (outside `#[cfg(test)]`) so the trait-bound is
 // enforced on every build, not only when `cargo test` links. Mirrors the
@@ -857,9 +616,8 @@ impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResu
     ///    (step-5).
     /// 3. Raw little-endian slabs in fixed order: vertices, triangles,
     ///    thickness, vertex_labels, triangle_labels, per-region voxels.
-    ///    On LE hosts the slabs go via `bytemuck::cast_slice` (zero-copy);
-    ///    on BE hosts a per-element `to_le_bytes()` fallback. See
-    ///    `write_f64x3_slab` etc. for the byte-order contract.
+    ///    Each goes through `reify_core::persistent_cache::write_slab`; see
+    ///    it for the byte-order contract.
     ///
     /// Bumping `bincode` past `=1.3` or `zstd` past `0.13` must be paired
     /// with a `FORMAT_VERSION` bump in the same commit, mirroring
@@ -892,13 +650,13 @@ impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResu
             .map_err(io::Error::other)?;
 
         // Bulk slab writes in the fixed order pinned by the round-trip test.
-        write_f64x3_slab(&mut encoder, &self.mid_surface.vertices)?;
-        write_u32x3_slab(&mut encoder, &self.mid_surface.triangles)?;
-        write_f64_slab(&mut encoder, &self.mid_surface.thickness)?;
-        write_u32_slab(&mut encoder, &self.segmentation.vertex_labels)?;
-        write_u32_slab(&mut encoder, &self.segmentation.triangle_labels)?;
+        write_slab(&mut encoder, &self.mid_surface.vertices)?;
+        write_slab(&mut encoder, &self.mid_surface.triangles)?;
+        write_slab(&mut encoder, &self.mid_surface.thickness)?;
+        write_slab(&mut encoder, &self.segmentation.vertex_labels)?;
+        write_slab(&mut encoder, &self.segmentation.triangle_labels)?;
         for region in &self.segmentation.regions {
-            write_i32x3_slab(&mut encoder, &region.voxels)?;
+            write_slab(&mut encoder, &region.voxels)?;
         }
 
         encoder.finish()?;
@@ -942,27 +700,27 @@ impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResu
         let vertices_cap = check_len(
             "ShellExtractionResult.vertices",
             header.vertices_len,
-            MAX_VERTICES,
+            MAX_SLAB_ELEMENTS,
         )?;
         let triangles_cap = check_len(
             "ShellExtractionResult.triangles",
             header.triangles_len,
-            MAX_TRIANGLES,
+            MAX_SLAB_ELEMENTS,
         )?;
         let thickness_cap = check_len(
             "ShellExtractionResult.thickness",
             header.thickness_len,
-            MAX_F64_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let vertex_labels_cap = check_len(
             "ShellExtractionResult.vertex_labels",
             header.vertex_labels_len,
-            MAX_U32_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
         let triangle_labels_cap = check_len(
             "ShellExtractionResult.triangle_labels",
             header.triangle_labels_len,
-            MAX_U32_ELEMENTS,
+            MAX_SLAB_ELEMENTS,
         )?;
 
         // Step-10 length-invariant check: enforce vertices.len() ==
@@ -1025,17 +783,17 @@ impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResu
             let cap = check_len(
                 &format!("ShellExtractionResult.regions[{i}].voxels"),
                 ron.voxels_len,
-                MAX_VOXELS_PER_REGION,
+                MAX_SLAB_ELEMENTS,
             )?;
             per_region_voxel_caps.push(cap);
         }
 
         // Bulk slab reads in the same fixed order as serialize_to_writer.
-        let vertices = read_f64x3_slab(&mut decoder, vertices_cap)?;
-        let triangles = read_u32x3_slab(&mut decoder, triangles_cap)?;
-        let thickness = read_f64_slab(&mut decoder, thickness_cap)?;
-        let vertex_labels = read_u32_slab(&mut decoder, vertex_labels_cap)?;
-        let triangle_labels = read_u32_slab(&mut decoder, triangle_labels_cap)?;
+        let vertices = read_slab::<[f64; 3]>(&mut decoder, vertices_cap)?;
+        let triangles = read_slab::<[u32; 3]>(&mut decoder, triangles_cap)?;
+        let thickness = read_slab::<f64>(&mut decoder, thickness_cap)?;
+        let vertex_labels = read_slab::<u32>(&mut decoder, vertex_labels_cap)?;
+        let triangle_labels = read_slab::<u32>(&mut decoder, triangle_labels_cap)?;
 
         // Per-region voxel slabs + classification disambiguation.
         let mut regions: Vec<RegionInfo> = Vec::new();
@@ -1043,7 +801,7 @@ impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResu
             .try_reserve_exact(header.regions.len())
             .map_err(io::Error::other)?;
         for (ron, voxel_cap) in header.regions.iter().zip(per_region_voxel_caps.iter()) {
-            let voxels = read_i32x3_slab(&mut decoder, *voxel_cap)?;
+            let voxels = read_slab::<[i32; 3]>(&mut decoder, *voxel_cap)?;
             regions.push(RegionInfo {
                 label: ron.label,
                 voxels,
