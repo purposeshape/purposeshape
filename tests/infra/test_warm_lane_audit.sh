@@ -34,6 +34,9 @@
 #       a done step writing "commit" before "status" still anchors, a plan with
 #       no task_id shifts no field, and with python3 off the audit's PATH or the
 #       reader missing beside it the records read UNKNOWN (reader-unavailable).
+#   Z — HEADROOM: the table line and the JSON headroom object carry the same
+#       fields in the same order with the same values, and both begin with
+#       the 19 names consumers parse today (append-never-interpose; task 8647).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -4121,5 +4124,99 @@ assert "Y4: the plan-carrying lane reports plan_sync=UNKNOWN" \
 assert "Y4: ...with the cause reader-unavailable" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-plan: plan_sync=UNKNOWN (reader-unavailable)"' \
     _ "$ERR_OUT"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block Z — HEADROOM: table and JSON emit one ordered field list (task 8647)
+#
+# A characterization pin. dark-factory's _run_warm_lane_audit parses the
+# HEADROOM line, so its field order is a consumer contract: a new field is
+# APPENDED, never interposed. Z checks parity on three existing pools: the
+# table's HEADROOM keys equal the JSON headroom keys in order, every value is
+# equal, and the keys BEGIN with today's 19 names. That is a prefix check, so a
+# later appended field still passes while a reordered or interposed one fails.
+# Both runs use Block G's df stub, so free_gib and budget_gib cannot move
+# between the two runs.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block Z: HEADROOM table and JSON emit one ordered field list ---"
+
+Z_PY="$_PY_HELPER_DIR/z-headroom.py"
+cat > "$Z_PY" << 'PYEOF'
+import json, re, sys
+
+NAMES = ("resident live pinned quarantined free assigned state_unknown "
+         "reclaimable leaked leak_unknown divergent_gib free_gib budget_gib "
+         "plan_stranded plan_unknown plan_rewritten plan_mismatch "
+         "stash_entries stash_unknown").split()
+
+def no_duplicate_keys(pairs):
+    keys = [k for k, _ in pairs]
+    assert len(keys) == len(set(keys)), keys
+    return dict(pairs)
+
+line = sys.argv[1]
+assert "\n" not in line and line.startswith("HEADROOM "), repr(line)
+table = []
+for token in line[len("HEADROOM "):].split(" "):
+    key, sep, value = token.partition("=")
+    assert sep and re.fullmatch(r"[0-9]+", value), token
+    table.append((key, int(value)))
+
+headroom = json.load(sys.stdin, object_pairs_hook=no_duplicate_keys)["headroom"]
+table_keys = [k for k, _ in table]
+json_keys = list(headroom)
+assert table_keys == json_keys, ("key order", table_keys, json_keys)
+for key, value in table:
+    got = headroom[key]
+    assert type(got) is int and got == value, ("value", key, value, got)
+assert table_keys[:len(NAMES)] == NAMES, ("19-name prefix", table_keys)
+PYEOF
+
+# _z_pair MOUNT — one table run and one --format json run of the same pool.
+_z_pair() {
+    REIFY_WARM_LANE_AUDIT_DF="$G_DF_STUB_DIR/df-fake.sh" run_helper --mount "$1"
+    Z_TABLE_RC=$RC
+    Z_TABLE_OUT="$OUT"
+    Z_TABLE_LINE="$(printf '%s\n' "$OUT" | grep '^HEADROOM ' || true)"
+    REIFY_WARM_LANE_AUDIT_DF="$G_DF_STUB_DIR/df-fake.sh" run_helper --mount "$1" --format json
+    Z_JSON_RC=$RC
+    Z_JSON_OUT="$OUT"
+}
+
+# _z_parity — the last _z_pair's two runs exited 0 and the checker passes.
+_z_parity() {
+    [ "$Z_TABLE_RC" -eq 0 ] && [ "$Z_JSON_RC" -eq 0 ] \
+        && printf '%s' "$Z_JSON_OUT" | python3 "$Z_PY" "$Z_TABLE_LINE"
+}
+
+# _z_nonzero KEY — the last _z_pair's table carries a non-zero KEY, so parity
+# is proven on a value other than the default.
+_z_nonzero() {
+    local v
+    v="$(_headroom_field "$Z_TABLE_OUT" "$1")"
+    case "$v" in ''|*[!0-9]*) echo "$1=[$v]"; return 1 ;; esac
+    [ "$v" -gt 0 ]
+}
+
+_z_pair "$L_MOUNT"
+assert "Z1: L_MOUNT carries non-zero assigned" _z_nonzero assigned
+assert "Z1: L_MOUNT carries non-zero state_unknown" _z_nonzero state_unknown
+assert "Z1: L_MOUNT table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
+
+_z_pair "$R11_MOUNT"
+assert "Z2: R11_MOUNT (plan counters) carries non-zero plan_stranded" _z_nonzero plan_stranded
+assert "Z2: R11_MOUNT table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
+
+REIFY_WARM_LANE_AUDIT_STASH_REPO="$S_NOTGIT" _z_pair "$S_MOUNT"
+assert "Z3: S_MOUNT with a non-git stash repo carries stash_unknown=1" _z_nonzero stash_unknown
+assert "Z3: ...and its table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
+REIFY_WARM_LANE_AUDIT_STASH_REPO="$S_ALT/repo" _z_pair "$S_MOUNT"
+assert "Z3: S_MOUNT with the one-entry stash repo carries non-zero stash_entries" \
+    _z_nonzero stash_entries
+assert "Z3: ...and its table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
 
 test_summary
