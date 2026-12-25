@@ -836,9 +836,8 @@ pub const BASELINE_HEADER: &str = "\
 ///
 /// Grammar: one `<repo-relative-path> <count>` row per line, strictly ascending
 /// by path, with `#`-comment and blank lines ignored — deliberately the same
-/// two-field comment-stripped shape as
-/// `tests/infra/run-all-classification.manifest`, so the format is already
-/// familiar in-repo.
+/// two-field comment-stripped row shape the tests/infra manifests use, so
+/// the format is already familiar in-repo.
 ///
 /// Every rejection below closes a way the ratchet could quietly stop
 /// ratcheting, so all of them are hard errors rather than skipped rows:
@@ -2413,8 +2412,8 @@ mod tests {
 
     #[test]
     fn comment_and_blank_lines_are_ignored() {
-        // Same stripping style as tests/infra/run-all-classification.manifest,
-        // so a reader who knows one manifest already knows this one.
+        // `#`-comment and blank lines are skipped, the stripping rule every
+        // tests/infra manifest follows (e.g. adoption-ratchet.manifest).
         let content = "# pdiag baseline — regenerate, never hand-edit\n\
                        \n   \n\
                           # indented comment\n\

@@ -110,7 +110,7 @@
 //! override classifying as neither heavy nor gate-resident. A block that does
 //! not exist cannot red.
 //!
-//! **`tests/infra/run-all-classification.manifest`: nothing owed.** No
+//! **`tests/infra` bucket pragma: nothing owed.** No
 //! `tests/infra/test_*.sh` is added — this is a Rust integration test, reached
 //! by `cargo test -p reify-eval` (the `test-instrumentation` self-dev-dep
 //! activates the probe seam, so no `--features` flag is needed).

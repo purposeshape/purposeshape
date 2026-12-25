@@ -47,7 +47,7 @@
 # testability envs so nothing touches real repo state.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
-# `pool` (hermetic) in tests/infra/run-all-classification.manifest.
+# `pool` (hermetic) by its `# run-all-bucket:` line.
 
 set -euo pipefail
 

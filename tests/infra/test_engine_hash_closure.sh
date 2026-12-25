@@ -18,7 +18,7 @@
 # documented in the manifest header (and used to author it), so the ⊇ check is
 # meaningful.
 #
-# Classified `pool` in run-all-classification.manifest: hermetic — `cargo tree
+# Classified `pool` by its `# run-all-bucket:` line: hermetic — `cargo tree
 # --frozen` is resolve-only (reads the committed Cargo.lock + shared registry
 # cache; no compile, no target/ mutation). The guard fetches those locked
 # inputs first, so a cold shared registry costs time, not the verdict.

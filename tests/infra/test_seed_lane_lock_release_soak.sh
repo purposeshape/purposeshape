@@ -68,7 +68,7 @@
 # tests/infra/test_no_new_wallclock_upper_bounds.sh.)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
-# `host-exclusive` in tests/infra/run-all-classification.manifest because the
+# `host-exclusive` by its `# run-all-bucket:` line because the
 # armed layer does real CPU burn.
 
 set -euo pipefail

@@ -42,7 +42,7 @@
 # tests/infra/, following test_no_new_wallclock_upper_bounds.sh.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
-# `pool` in run-all-classification.manifest -- it is hermetic (its own mktemp
+# `pool` by its `# run-all-bucket:` line -- it is hermetic (its own mktemp
 # fixtures, a read-only scan of the tree) and nests no suite.
 
 set -euo pipefail

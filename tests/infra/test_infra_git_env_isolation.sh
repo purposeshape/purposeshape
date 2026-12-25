@@ -42,7 +42,7 @@
 #      tests/infra/run-all-ambient-vars.manifest injects into every pool
 #      member), so borrowing one would red this file on a healthy scrub.
 #
-# Classified `intra-run-serial` in tests/infra/run-all-classification.manifest
+# Classified `intra-run-serial` by its `# run-all-bucket:` line
 # because it re-enters the infra harness twice over: arm F3 spawns a nested
 # `bash tests/infra/run_all.sh` on a fixture INFRA_DIR, and arm G re-invokes
 # tests/infra/test_host_global_unit_pinning.sh.  Either alone is enough to keep

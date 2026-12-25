@@ -8,7 +8,7 @@
 # repositories and a fake reify handed over through REIFY_BIN.
 #
 # This wrapper is the member run_all.sh discovers (it globs `test_*.sh` only)
-# and the one that holds the run-all-classification.manifest row. The
+# and the one that carries the `# run-all-bucket:` pragma. The
 # assertions live in the sibling tests/infra/test_migration_note.py.
 #
 # Verifies that:

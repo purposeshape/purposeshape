@@ -20,8 +20,8 @@
 # touches real repo state.
 #
 # All ENGINE facets (SKIP/RUN decision lines, backstop, fail-open storm-escape,
-# inert gating, state-ledger update) live in this one file — one `pool` row in
-# run-all-classification.manifest, shared fixture builders, mirroring how
+# inert gating, state-ledger update) live in this one file — one `# run-all-bucket: pool`
+# pragma, shared fixture builders, mirroring how
 # test_run_all.sh houses many sub-cases. What a computed closure contains, and
 # the closures manifest's lint, are a separate subject: they live in
 # tests/infra/test_run_all_skip_closures.sh over skip_closures_guard.py.

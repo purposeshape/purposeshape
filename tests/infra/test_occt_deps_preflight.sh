@@ -9,9 +9,8 @@
 # libgmsh walkable for it (see _GMSH_LIB_OK).
 #
 # FILENAME IS DELIBERATELY UNCHANGED despite the widened scope.
-# tests/infra/run-all-classification.manifest and
-# scripts/verify-pipeline-infra-tests.txt both already reference this path;
-# renaming would churn two gates for no behavioural gain.
+# scripts/verify-pipeline-infra-tests.txt already references this path;
+# renaming would churn that gate for no behavioural gain.
 #
 # WHY this guard exists: since kernel-interface β₁ (#8935) every build.rs
 # that detects a native dep fails closed through reify_build_utils::require,

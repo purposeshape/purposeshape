@@ -22,26 +22,65 @@ on the next `run_all.sh` invocation and in CI.
 **Exception:** `test_helpers.sh` is a shared library, not a test runner.
 It is excluded from discovery by exact name.
 
-**Mandatory, mechanically-gated: a `run-all-classification.manifest` row.**
-Every `test_*.sh` discovered by the rule above (i.e. excluding
-`test_helpers.sh`) also needs a `<test_basename> <bucket>` row in
-[`run-all-classification.manifest`](run-all-classification.manifest) —
-`bucket` is one of `pool`, `intra-run-serial`, or `host-exclusive`; see that
-file's header comment for the definition of each.
-`scripts/check-infra-classification-manifest.sh` runs as
-`scripts/verify.sh`'s **first** plan entry whenever `RUN_RUST=1` and fails
-the build in *both* directions: a `test_*.sh` on disk with no manifest row,
-or a manifest row with no backing file. **Add the test file and its
-manifest row in the same commit** — because the gate fails both ways,
-splitting them across commits leaves an intermediate commit red, and the
-failure surfaces at that first gate entry, far from this README. The
-executable bit is *not* required: every runner path invokes the file via
+The executable bit is *not* required: every runner path invokes the file via
 `bash <file>`.
+
+### Member header: the `# run-all-bucket:` pragma
+
+Every member (a `test_*.sh` the rule above discovers, so not
+`test_helpers.sh`) declares how `run_all.sh` schedules it in its own header.
+The header is one comment block starting on line 2, right after the shebang:
+
+```bash
+#!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: temp fixtures and a private pool lock; no real CPU burn.
+```
+
+- Line 2 is `# run-all-bucket: <bucket>`, where `<bucket>` is one of the
+  three below. S18 τ's `# guards:` line joins this same block when it lands.
+- Any rationale for the bucket goes on the lines directly beneath it.
+- There is **exactly one** pragma line in the first 20 lines. A second one,
+  even an identical one, is refused, and so is a line past line 20.
+
+The buckets:
+
+- `pool` — hermetic; safe to run concurrently in `run_all.sh`'s
+  host-global-bounded pool.
+- `intra-run-serial` — mutates the invoking lane's own shared state (CoW
+  `target/`, the working-tree parser.c); runs serially within one `run_all`
+  invocation, though different lanes' serial groups may run concurrently.
+  A failure gets one serial retry.
+- `host-exclusive` — does real CPU burn, real cgroup delegation or real
+  reflink-FS + cargo work, and gives wrong answers under concurrent host load.
+  It runs serially on the hot path while `REIFY_RUN_ALL_EXCLUDE_HOST_INFRA` is
+  unset, and moves to the `--scope host-infra` cold lane once that knob is
+  `1`. Rationale: `docs/prds/run-all-host-infra-partition.md` §3.
+
+Classify conservative-first, refine later: a member that might burn real host
+resources starts `host-exclusive`, and a later task moves its hermetic part to
+`pool` by editing that member's pragma. Refinement is not one-way: a pool
+rescue that fails to converge under real host load goes back to
+`host-exclusive` (task #4997 did this for `test_cpu_load_governance.sh`).
+
+**It fails closed.** `scripts/check-infra-classification-manifest.sh` is
+verify's first plan entry: it names every member without a valid pragma,
+with the reason, and reds the plan before any compile. If one reaches
+`run_all.sh` anyway, the runner records it as a named `FAIL` without running
+it, and runs the rest. The grammar, the discovery predicate and the bucket
+accessors live in `run-all-classification-lib.sh`; nothing stores the bucket
+anywhere else, so the same-diff manifest-row rule (D8) is retired.
+
+**Fixture members.** A suite that runs `run_all.sh` on a fixture dir stamps
+each fixture member through the lib, never by spelling the line: bash uses
+`classification_stamp_bucket <bucket> <file>` or `mk_test_mock <path>
+<exit_code> <bucket>` (run_all_test_preamble_lib.sh), and Python uses
+`run_all_fixture.write_member(path, bucket, text)`.
 
 ### Python members need a `.sh` wrapper — `test_*.py` is NOT discovered
 
 Discovery matches **`test_*.sh` only**. A `test_<name>.py` dropped in this
-directory matches no glob, takes no manifest row, and is **never executed** —
+directory matches no glob, takes no bucket pragma, and is **never executed** —
 it reads as coverage while asserting nothing, and no gate will tell you.
 (`scripts/test_legibility_reify_config.py` is the live casualty: no wrapper, no
 runner, red today.)
@@ -56,8 +95,8 @@ assert "python3 is available" command -v python3
 assert "test_<name>.py exits 0" python3 "$SCRIPT_DIR/test_<name>.py"
 ```
 
-**The wrapper is the discovered file and the wrapper is what takes the
-`run-all-classification.manifest` row** — not the `.py`. Copy any of
+**The wrapper is the discovered file and the wrapper is what carries the
+`# run-all-bucket:` pragma** — not the `.py`. Copy any of
 `test_sn_gate.sh`, `test_prd_capability_check.sh`,
 `test_prd_decompose_verify.sh` or `test_reify_overlap_detector.sh`.
 
@@ -67,7 +106,7 @@ task #7445. Making `test_*.py` discovery native — which would retire
 this wrapper idiom — is task #7445.
 
 **Moves are not authorship (D7).** New *assertions* are Python (stdlib
-`unittest` + `.sh` wrapper + manifest row). A satellite that *receives*
+`unittest` + `.sh` wrapper + `# run-all-bucket:` pragma). A satellite that *receives*
 existing bash blocks from an h14 partition stays bash: that is a
 behaviour-preserving move, not new authorship, consistent with the policy's
 "no scheduled mass migration". See PRD
@@ -843,7 +882,7 @@ runs every adopting member with an empty `CARGO_HOME` and
 | File | Purpose |
 |------|---------|
 | `run_all.sh` | Discovery runner — runs every member `classification_discovered_set` returns |
-| `run-all-classification-lib.sh` | Shared library: the discovery predicate (`classification_discovered_set`) and the manifest bucket accessors |
+| `run-all-classification-lib.sh` | Shared library: the discovery predicate (`classification_discovered_set`), the `# run-all-bucket:` pragma grammar, its bucket accessors (`classification_bucket`, `classification_unclassified`) and its one writer (`classification_stamp_bucket`) |
 | `run-all-member-budget-lib.sh` | Shared library: runs one member under its wall-clock budget in a process group of its own (`member_budget_run`) and attributes a timeout (`member_budget_exceeded`) |
 | `run-all-member-tmpdir-lib.sh` | Shared library: runs one member with a private, flock-leased TMPDIR that is removed when it exits (`member_tmpdir_run`), and removes the unleased ones a killed run left behind (`member_tmpdir_reap`); neither removes a dir a live process was started with as its TMPDIR |
 | `run-all-spawn-order-lib.sh` | Shared library: orders the pool's member spawns by expected duration (`spawn_order`, `spawn_weights`, `spawn_weights_malformed`) |

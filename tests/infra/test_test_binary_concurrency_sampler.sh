@@ -44,10 +44,7 @@
 # bash/awk/readlink (plus python3 for C4b's Landlock helper) only, no cargo, no
 # nextest, no workspace compile (task 4613).
 #
-# Bucket `pool` in tests/infra/run-all-classification.manifest: hermetic, safe to
-# run concurrently.  That row and this file MUST land in the same commit —
-# tests/infra/test_run_all_classification.sh fails on a discovered-but-undeclared
-# file AND on a declared row with no file.
+# Bucket `pool` (its `# run-all-bucket:` line): hermetic, safe to run concurrently.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

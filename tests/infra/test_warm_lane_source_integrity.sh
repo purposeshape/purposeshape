@@ -92,7 +92,7 @@
 #       produces a false exit-3 sentinel rather than harmless noise.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
-# `pool` in run-all-classification.manifest (hermetic: temp-dir git repos only,
+# `pool` by its `# run-all-bucket:` line (hermetic: temp-dir git repos only,
 # no cargo, no host state, no pool state).
 
 set -euo pipefail

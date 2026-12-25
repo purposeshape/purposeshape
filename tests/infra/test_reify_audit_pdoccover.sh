@@ -30,8 +30,8 @@
 # An absent binary exits 1.  The RAN floor refuses a green that asserted
 # nothing.
 #
-# Auto-discovered by tests/infra/run_all.sh; bucketed intra-run-serial in
-# tests/infra/run-all-classification.manifest (the freshness guard may fork
+# Auto-discovered by tests/infra/run_all.sh; bucketed intra-run-serial by
+# its `# run-all-bucket:` line (the freshness guard may fork
 # cargo and mutate the lane-shared CoW target/).
 
 set -euo pipefail

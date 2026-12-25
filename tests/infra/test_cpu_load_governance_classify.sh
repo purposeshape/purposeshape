@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # run-all-bucket: pool
-# pool: reads run-all-classification.manifest only, asserting test_cpu_load_governance.sh's bucket by name.
+# pool: reads tests/infra pragmas through the classification lib only, asserting test_cpu_load_governance.sh's bucket by name.
 #
 # Infrastructure test for task 8707 (moved out of test_cpu_load_governance.sh's
 # Cycle CLASSIFY): test_cpu_load_governance.sh is declared host-exclusive, and
-# not pool, in tests/infra/run-all-classification.manifest (task 4997 moved it
+# not pool, by its `# run-all-bucket:` line (task 4997 moved it
 # back to host-exclusive). It names that file, not itself; this satellite only
-# reads files, so it is a pool member of its own. Whole-manifest drift
-# (declared union == discovered set, no overlap, every entry resolves) is
-# tests/infra/test_run_all_classification.sh's job.
+# reads files, so it is a pool member of its own. Every member having one valid
+# pragma is scripts/check-infra-classification-manifest.sh's job.
 
 set -euo pipefail
 
@@ -29,14 +28,14 @@ echo "=== test_cpu_load_governance_classify ==="
 if [ ! -f "$CLASSIFICATION_LIB" ]; then
     echo "  SKIP CLASSIFY: run-all-classification-lib.sh not found at $CLASSIFICATION_LIB"
 else
-    assert "CLASSIFY-1: ${GOVERNANCE_SUITE} is declared host-exclusive in run-all-classification.manifest" \
+    assert "CLASSIFY-1: ${GOVERNANCE_SUITE} is declared host-exclusive by its pragma" \
         bash -c '
             source "$1"
             members="$(classification_bucket host-exclusive "$3")"
             grep -qxF -- "$2" <<< "$members"
         ' _ "$CLASSIFICATION_LIB" "$GOVERNANCE_SUITE" "$SCRIPT_DIR"
 
-    assert "CLASSIFY-2: ${GOVERNANCE_SUITE} is NOT declared pool in run-all-classification.manifest" \
+    assert "CLASSIFY-2: ${GOVERNANCE_SUITE} is NOT declared pool by its pragma" \
         bash -c '
             source "$1"
             members="$(classification_bucket pool "$3")"

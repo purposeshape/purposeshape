@@ -85,8 +85,8 @@
 # The ratchet runs in TWO DIRECTIONS, which is what makes it shrink-only. A live
 # record absent from the baseline is `+` and reds; a baseline row matching
 # nothing live is `-` and ALSO reds, so a fixed site must be drained in the same
-# diff. That follows tests/infra/run-all-classification.manifest, whose stale
-# rows red (run-all-classification-lib.sh's classification_orphaned) --
+# diff. That follows the retired run_all classification manifest, whose stale
+# rows redded --
 # deliberately not ptodo-baseline.txt's subset-only rule, which
 # has no forcing function to drain it (a limitation #6859 accepts openly, and
 # one this guard need not inherit at a row count small enough to audit by
@@ -142,7 +142,7 @@
 #     self-reference. Keep it a .txt.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
-# `pool` in run-all-classification.manifest (hermetic, load-independent).
+# `pool` by its `# run-all-bucket:` line (hermetic, load-independent).
 
 set -euo pipefail
 

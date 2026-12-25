@@ -82,8 +82,8 @@
 # PDIAG is a purely STRUCTURAL lane (git ls-files plus working-tree reads, no
 # task statuses, no jcodemunch), so its runs need no --statuses-file.
 #
-# Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; bucketed in
-# tests/infra/run-all-classification.manifest as intra-run-serial (the freshness
+# Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; bucketed
+# intra-run-serial by its `# run-all-bucket:` line (the freshness
 # guard may fork cargo and mutate the lane-shared CoW target/).
 
 set -euo pipefail

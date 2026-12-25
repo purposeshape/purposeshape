@@ -70,7 +70,7 @@
 # below.
 #
 # Concurrent hermetic pool (H2, task 4924): the `pool`-bucket tests (as
-# classified by tests/infra/run-all-classification.manifest, H1 task 4921)
+# declared by each member's `# run-all-bucket:` line, H1 task 4921)
 # run concurrently under a host-global counting semaphore + a soft PSI gate.
 # The `intra-run-serial` and `host-exclusive` buckets, and any UNCLASSIFIED
 # test (fail-safe), run serially in a disjoint phase -- they never overlap

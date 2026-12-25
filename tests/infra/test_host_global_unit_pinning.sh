@@ -43,7 +43,7 @@
 # --git-common-dir)"` yields `.` exactly where it must not.  These cases pin
 # `--path-format=absolute` and the `git -C` anchoring that make it uniform.
 #
-# HERMETIC (`pool` bucket in run-all-classification.manifest): every fixture is
+# HERMETIC (`pool` by its `# run-all-bucket:` line): every fixture is
 # a mktemp -d git repo.  Nothing here reads or writes the real
 # ~/.config/systemd/user, runs systemctl, or touches a host FIFO.
 #

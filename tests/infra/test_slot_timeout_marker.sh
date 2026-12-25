@@ -49,7 +49,7 @@
 #   incident (tests/infra/test_test_run_semaphore.sh:61-69, esc-3940-81).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
-# `pool` in tests/infra/run-all-classification.manifest (hermetic mktemp
+# `pool` by its `# run-all-bucket:` line (hermetic mktemp
 # fixtures, private lock paths, no cargo and no CPU burn).
 #
 # THE TEXT CONTRACT AND THE CHANNEL. With dark-factory ε deployed, a verify

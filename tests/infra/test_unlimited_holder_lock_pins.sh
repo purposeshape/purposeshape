@@ -5,7 +5,7 @@
 # keys at lock_depth and pin every ancestor directory key.
 #
 # This wrapper is the member run_all.sh discovers (it globs `test_*.sh` only)
-# and the one that holds the run-all-classification.manifest row. The
+# and the one that carries the `# run-all-bucket:` pragma. The
 # assertions live in the sibling tests/infra/test_unlimited_holder_lock_pins.py.
 #
 # Verifies that:

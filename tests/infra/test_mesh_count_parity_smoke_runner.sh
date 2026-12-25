@@ -37,7 +37,7 @@
 #    belong there, not here.
 #
 # Auto-discovered by tests/infra/run_all.sh (matches test_*.sh pattern), and
-# separately required to appear in tests/infra/run-all-classification.manifest.
+# separately required to carry a `# run-all-bucket:` line.
 
 set -euo pipefail
 

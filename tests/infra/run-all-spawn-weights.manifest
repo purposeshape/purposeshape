@@ -18,8 +18,8 @@
 # row measured on another host, or on a one-off local run, must not be mixed
 # in: re-derive the whole file on one host's ledger.
 #
-# Every row must be well-formed and name a `pool` member of
-# run-all-classification.manifest; test_run_all_spawn_order.sh checks both.
+# Every row must be well-formed and name a member whose `# run-all-bucket:` pragma
+# is `pool`; test_run_all_spawn_order.sh checks both.
 test_with_jcodemunch_serve.sh 147
 test_verify_scope_record.sh 137
 test_run_all_ambient_isolation.sh 121

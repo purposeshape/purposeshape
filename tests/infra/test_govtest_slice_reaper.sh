@@ -18,8 +18,8 @@
 # teardown and (2) with a startup sweep of dead predecessors.  This file is
 # that library's test.
 #
-# HERMETIC — which is what justifies the `pool` bucket in
-# run-all-classification.manifest.  It is pure bash string handling plus a
+# HERMETIC — which is what justifies its `# run-all-bucket: pool`
+# pragma.  It is pure bash string handling plus a
 # STUBBED `systemctl` placed first on PATH; it never touches real cgroups,
 # never contacts the real systemd user session, and never stops a real unit.
 # Process liveness is driven through the REIFY_GOVTEST_REAP_FAKE_ALIVE_PIDS

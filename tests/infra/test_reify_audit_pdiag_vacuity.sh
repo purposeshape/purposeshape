@@ -63,7 +63,7 @@
 # explicitly and arms REIFY_AUDIT_NO_COLD_BUILD=1, so reify_audit_guard never
 # reaches its `cargo build` path (a fresh binary short-circuits at the top of
 # reify_audit_guard; a stale or absent one returns 75 under that knob).  That
-# is what keeps this file `pool` in run-all-classification.manifest while the
+# is what keeps this file `pool` by its `# run-all-bucket:` line while the
 # gate it drives is intra-run-serial: the shared CoW target/ is never mutated.
 #
 # SELF-MATCH SAFETY: like the gate it drives, this file carries no literal
