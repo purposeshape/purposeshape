@@ -234,6 +234,13 @@ classification_bucket() {
 # a bad argument or a bucket outside classification_all_buckets; rc 1, naming
 # the file, when it is not a regular file or already has a pragma line in its
 # window. Writes nothing on refusal.
+#
+# The new text is built in a temp file first and copied over the member only
+# when it was built whole; the temp file is removed on every path. The copy
+# rewrites the member in place rather than renaming the temp over it, so a
+# symlinked member (discovery follows symlinks) stays a symlink and the
+# inode is kept; the cost is that a stamp killed mid-copy leaves the member
+# truncated, which `git diff` shows.
 classification_stamp_bucket() {
     if [ "$#" -ne 2 ]; then
         echo "usage: classification_stamp_bucket <bucket> <file>" >&2
@@ -266,16 +273,24 @@ classification_stamp_bucket() {
     _line="# $_CLASSIFICATION_PRAGMA_KEY $_bucket"
     IFS= read -r _first < "$_file" || true
     _tmp="$(mktemp)" || return 1
+    local _rc=0
     if [[ "$_first" == '#!'* ]]; then
         {
-            head -n 1 -- "$_file"
-            # A shebang-only file with no newline gets one before the pragma.
-            [ "$(head -n 1 -- "$_file" | wc -l)" -eq 1 ] || printf '\n'
-            printf '%s\n' "$_line"
-            tail -n +2 -- "$_file"
-        } > "$_tmp"
+            head -n 1 -- "$_file" &&
+                # A shebang-only file with no newline gets one before the pragma.
+                { [ "$(head -n 1 -- "$_file" | wc -l)" -eq 1 ] || printf '\n'; } &&
+                printf '%s\n' "$_line" &&
+                tail -n +2 -- "$_file"
+        } > "$_tmp" || _rc=$?
     else
-        { printf '%s\n' "$_line"; cat -- "$_file"; } > "$_tmp"
+        { printf '%s\n' "$_line" && cat -- "$_file"; } > "$_tmp" || _rc=$?
     fi
-    cat -- "$_tmp" > "$_file" && rm -f -- "$_tmp"
+    if [ "$_rc" -eq 0 ]; then
+        cat -- "$_tmp" > "$_file" || _rc=$?
+    fi
+    rm -f -- "$_tmp"
+    if [ "$_rc" -ne 0 ]; then
+        echo "classification_stamp_bucket: could not stamp $_file (rc $_rc)" >&2
+        return 1
+    fi
 }

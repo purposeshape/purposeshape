@@ -210,6 +210,20 @@ class PragmaContract(unittest.TestCase):
                 self.assertIn(str(path), proc.stderr)
                 self.assertEqual(path.read_text(), text)
 
+    def test_a_stamp_that_cannot_write_keeps_the_file_and_leaks_no_temp(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes a read-only file, so the write cannot be made to fail")
+        text = SHEBANG + BODY
+        path = self.member("test_s.sh", text)
+        path.chmod(0o555)
+        self.addCleanup(path.chmod, 0o755)
+        tmpdir = self.base / "stamp-tmp"
+        tmpdir.mkdir()
+        proc = run_lib(LIB, 'classification_stamp_bucket "$1" "$2"', "pool", path, TMPDIR=str(tmpdir))
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(path.read_text(), text)
+        self.assertEqual(sorted(p.name for p in tmpdir.iterdir()), [], "the stamp's temp file leaked")
+
     def test_stamped_members_are_classified(self):
         path = self.member("test_s.sh", SHEBANG + BODY)
         self.assertEqual(self.stamp("pool", path).returncode, 0)
