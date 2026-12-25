@@ -34,7 +34,7 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from scope_record_harness import base_env  # noqa: E402
-from tree_under_test import shared_clone  # noqa: E402
+from tree_under_test import scratch_git, shared_clone  # noqa: E402
 from verify_scenarios import PLAN_HEADER, path_farm  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -140,16 +140,18 @@ class WallSite:
         return match.group(1)
 
 
+NO_RUN = "--no-run"
 DURATION_SITES = (
     WallSite(
         "REIFY_VERIFY_TEST_TIMEOUT",
         MERGE_TEST,
         ("cargo nextest run --workspace",),
-        (" --release",),
+        (" --release", NO_RUN),
     ),
     WallSite(
         "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", MERGE_TEST, ("cargo nextest run ", " --release")
     ),
+    WallSite("REIFY_VERIFY_TEST_BUILD_TIMEOUT", MERGE_TEST, (f"cargo nextest run {NO_RUN} --workspace",)),
     WallSite(
         "REIFY_VERIFY_PREBUILD_TIMEOUT", MERGE_ALL, ("cargo build --release -p reify-audit",)
     ),
@@ -327,7 +329,7 @@ class TestUsage(unittest.TestCase):
 
 
 class TestKnobRegistry(unittest.TestCase):
-    """`--print-knobs` record shape, the six duration knobs against the plan's walls,
+    """`--print-knobs` record shape, the seven duration knobs against the plan's walls,
     one sampled knob per other parser, and the doc. It does not check that the
     registry covers every knob verify.sh reads."""
 
@@ -336,7 +338,7 @@ class TestKnobRegistry(unittest.TestCase):
     VALID_DURATIONS = ("7", "7s", "7m", "7h", "7d")
     INVALID_DURATIONS = ("7x", "7mm", "m", "-1", "1.5", " 7")
     OVERRIDES = dict(
-        zip((site.knob for site in DURATION_SITES), ("11m", "12m", "13m", "14m", "15m", "16m"))
+        zip((site.knob for site in DURATION_SITES), ("11m", "12m", "13m", "14m", "15m", "16m", "17m"), strict=True)
     )
     PARSER_CASES = (
         ("REIFY_GATE_EXCLUDE_HEAVY", "flag-one", (("1", True), ("0", False), ("true", False), ("", False))),
@@ -667,6 +669,7 @@ CARGO_LINE_RE = re.compile(r"timeout --kill-after=60 (\S+) (.*?)cargo (.*)")
 MAKEFLAGS_EXPORT = "export CARGO_MAKEFLAGS=--jobserver-auth=fifo:"
 OFFLINE_MAKEFLAGS_NOTE = "CARGO_MAKEFLAGS left unset (offline role"
 NEXTEST_RUN = "nextest run "
+NEXTEST_BUILD = f"nextest run {NO_RUN} "
 GUI_FEATURE_ARGS = "-p reify-gui --features gui"
 ROLES = tuple(D3_ROWS)
 
@@ -721,12 +724,40 @@ class TextPlan:
         return prios.pop()
 
     def nextest(self, kind):
-        """The `cargo nextest run` lines of one kind: debug, release or gui-feature."""
+        """The `cargo nextest run` lines of one kind, debug, release or gui-feature, that run tests."""
         return [
             line
             for line in self.cargo_lines()
-            if line.args.startswith(NEXTEST_RUN) and _nextest_kind(line.args) == kind
+            if line.args.startswith(NEXTEST_RUN)
+            and not line.args.startswith(NEXTEST_BUILD)
+            and _nextest_kind(line.args) == kind
         ]
+
+    def nextest_builds(self):
+        """The `cargo nextest run --no-run` lines: each builds a pass without running it."""
+        return [line for line in self.cargo_lines() if line.args.startswith(NEXTEST_BUILD)]
+
+    def index_of(self, cargo_line):
+        """The plan line index of `cargo_line`, which the plan holds once."""
+        (index,) = [
+            i for i, line in enumerate(self.lines)
+            if not line.startswith("#") and (match := CARGO_LINE_RE.search(line))
+            and CargoLine(*match.groups()) == cargo_line
+        ]
+        return index
+
+
+def _selector_of(args):
+    """The cargo selector tokens of a `nextest run [--no-run] <selector> …` argument string."""
+    tokens = args.split()[2:]
+    if tokens[:1] == [NO_RUN]:
+        tokens = tokens[1:]
+    if tokens[:1] == ["--workspace"]:
+        return ["--workspace"]
+    selector = []
+    while tokens[:1] == ["-p"]:
+        selector, tokens = selector + tokens[:2], tokens[2:]
+    return selector
 
 
 def _nextest_kind(args):
@@ -807,8 +838,11 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 policy, resolved = line["policy"], line["resolved"]
                 (debug,) = plan.nextest("debug")
                 (release,) = plan.nextest("release")
+                (debug_build,) = plan.nextest_builds()
                 self.assertEqual(debug.wall, resolved["walls"]["debug"])
                 self.assertEqual(release.wall, resolved["walls"]["release"])
+                self.assertEqual(debug_build.wall, resolved["build_walls"]["debug"])
+                self.assertLess(plan.index_of(debug_build), plan.index_of(debug))
                 self.assertEqual(plan.prio(), resolved["prio_prefix"])
                 self.assertIsNone(resolved["prio_warning"])
                 workspace = policy["release_selector"] == "workspace"
@@ -849,6 +883,9 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 self.assertEqual(walls, {"debug": "7m", "release": "7h"})
                 self.assertEqual(plan.nextest("debug")[0].wall, walls["debug"])
                 self.assertEqual(plan.nextest("release")[0].wall, walls["release"])
+                (debug_build,) = plan.nextest_builds()
+                self.assertEqual(debug_build.wall, roles[role]["resolved"]["build_walls"]["debug"])
+                self.assertNotEqual(debug_build.wall, "7m", "the run knob leaves the build wall")
 
     def test_a_malformed_release_wall_warns_once_per_default(self):
         knob = "REIFY_VERIFY_TEST_TIMEOUT_RELEASE"
@@ -915,6 +952,51 @@ class TestDebugBuildWall(unittest.TestCase):
             for default in ("60m", "13h")
         ]
         self.assertEqual(py_stderr.splitlines(), expected)
+
+
+class TestDebugBuildPlanLines(unittest.TestCase):
+    """The text plan builds the debug pass as one `cargo nextest run --no-run` line ahead of its run,
+    under the build knob's wall, and builds what the run runs."""
+
+    def merge_plan(self, **env):
+        plan, _ = shim_role_plan("merge", ["test", "--profile", "both", "--print-plan"], base_env(**env))
+        return plan
+
+    def test_a_merge_plan_builds_the_debug_pass_once_before_running_it(self):
+        plan = self.merge_plan()
+        (build,) = plan.nextest_builds()
+        (debug,) = plan.nextest("debug")
+        self.assertTrue(build.args.startswith(f"{NEXTEST_BUILD}--workspace "), build.args)
+        self.assertLess(plan.index_of(build), plan.index_of(debug))
+        self.assertEqual(build.prio, debug.prio)
+        for run_only in (" -E ", "--no-fail-fast", "--test-threads", "--run-ignored"):
+            with self.subTest(flag=run_only):
+                self.assertNotIn(run_only, f" {build.args} ")
+        self.assertEqual(build.args.split()[-2], "--config-file")
+        self.assertEqual(build.args.split()[-2:], debug.args.split()[-2:], "both name one nextest config")
+
+    def test_each_knob_moves_only_its_own_line(self):
+        default = self.merge_plan()
+        (default_build,), (default_run,) = default.nextest_builds(), default.nextest("debug")
+        self.assertNotEqual("7m", default_build.wall, "premise: 7m is no default")
+        self.assertNotEqual("7m", default_run.wall, "premise: 7m is no default")
+        built = self.merge_plan(**{BUILD_WALL_KNOB: "7m"})
+        self.assertEqual((built.nextest_builds()[0].wall, built.nextest("debug")[0].wall), ("7m", default_run.wall))
+        ran = self.merge_plan(REIFY_VERIFY_TEST_TIMEOUT="7m")
+        self.assertEqual((ran.nextest_builds()[0].wall, ran.nextest("debug")[0].wall), (default_build.wall, "7m"))
+
+    def test_a_task_branch_plan_builds_what_it_runs(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            clone = shared_clone(Path(scratch) / "tree")
+            scratch_git(clone, "branch", "-f", "main", "HEAD")
+            changed = clone / "crates" / "reify-doc" / "src" / "lib.rs"
+            with changed.open("a", encoding="utf-8") as out:
+                out.write("\n")
+            plan, _ = shim_role_plan("task", ["test", "--scope", "branch", "--print-plan"], base_env(), tree=clone)
+        (build,) = plan.nextest_builds()
+        (debug,) = plan.nextest("debug")
+        self.assertEqual(_selector_of(debug.args)[:1], ["-p"], f"premise: the branch plan narrows: {debug.args}")
+        self.assertEqual(_selector_of(build.args), _selector_of(debug.args))
 
 
 class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):

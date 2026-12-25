@@ -623,7 +623,14 @@ def _stub_body(label: str, key: str) -> str:
 
 
 _CARGO_PROBE = 'if [ "${1:-}" = nextest ] && [ "${2:-}" = --version ]; then exit 0; fi\n'
-_CARGO_KEY = "CARGO_$(printf '%s' \"${1:-}\" | tr 'a-z-' 'A-Z_')"
+# The cargo stub's subcommand key for a nextest build, `cargo nextest run --no-run …`: its own
+# cargo_knob(NEXTEST_BUILD, …) knobs drive it, so a cargo_knob("nextest", …) setup (a planted JUnit
+# report, an exit status) drives the runs alone and a build exits 0 writing no report by default.
+NEXTEST_BUILD = "nextest-build"
+_CARGO_KEY = (
+    "CARGO_$(if [ \"${1:-} ${2:-} ${3:-}\" = 'nextest run --no-run' ]; then printf NEXTEST_BUILD; "
+    "else printf '%s' \"${1:-}\" | tr 'a-z-' 'A-Z_'; fi)"
+)
 
 
 def _knob_word(text: str) -> str:
@@ -631,7 +638,8 @@ def _knob_word(text: str) -> str:
 
 
 def cargo_knob(subcommand: str, what: str = "RC") -> str:
-    """The knob of the cargo stub's `subcommand` (RC, SIGNAL, FIFO, IGNORE_TERM, EXEC or STDIN_FILE)."""
+    """The knob of the cargo stub's `subcommand` (RC, SIGNAL, FIFO, IGNORE_TERM, EXEC or STDIN_FILE);
+    NEXTEST_BUILD names a nextest build, "nextest" every other nextest call."""
     return f"STUB_CARGO_{_knob_word(subcommand)}_{what}"
 
 
