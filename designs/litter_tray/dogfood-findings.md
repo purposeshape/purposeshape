@@ -677,3 +677,126 @@ polygons, and the same sign and size as the task-5317 ladder's +0.14 % to
 +0.30 %. The predicates are a
 stdlib Python reimplementation of `reify-test-support`'s `stl_bytes` helpers
 (exact f32-bit welding), run on the file each timing round wrote.
+
+**Sampling method.** `perf` cannot run for a dispatched agent on this host
+(`perf_event_paranoid` reads 4, and `sudo -n` is refused under
+no-new-privileges), so the profile is a gdb stack-sampling profile. The sieve
+build is launched with an `LD_PRELOAD` shim whose constructor calls
+`prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)`, which lets a separate
+`gdb -batch -p PID -ex 'thread apply all bt 40' -ex detach` attach to the
+unprivileged child. A driver captures the child's pid at launch and repeats
+that attach, one stack dump of every thread per sample, until the child
+exits. A gdb attach took a median of 2.5 s on the 313-hole rung (1.8–3.8 s over
+7 samples), and per-run medians of 3.2–4.8 s at 4,608 holes and 3.4–7.4 s at
+1,152, at load 122–238. That gives 43–62 samples per 4,608-hole run and 9–16
+per 1,152-hole run. Attaching stops every thread, so a sampled run's wall time
+is inflated: 215–244 s against the 42.6 s unsampled median at 4,608 holes, and
+42–77 s against 11.4 s at 1,152. A sample still lands in the same function it
+would have without the attach, so every second below is a sample share times
+the unsampled median of step 1, never a sampled run's own time. Eight sampled
+runs were taken, three at 4,608 holes and five at 1,152, one at a time, and
+all eight exited 0 and printed `kernel: manifold, repr: Mesh`; none was
+discarded. A ninth, on the 313-hole rung, only validated the tooling and is not
+counted.
+
+Each sample is classified by its stacks. The main thread's stack gives WALL
+attribution, because it parks in a TBB or OCCT wait under the frame that
+launched the work. Every thread that is not parked (frame #0 not a futex,
+`sched_yield`, `epoll` or TBB scheduler leaf) gives CPU attribution, and a
+bucket's CPU share is its share of those running thread-stacks. A stack maps
+to the first bucket that matches, with the manifold boolean frames checked
+first (`Boolean3`, `CsgOpNode`, `Face2Tri`, `EarClip`, `SimplifyTopology`), so
+the lazily forced boolean counts as boolean wherever it is forced from. A
+worker stack with no bucket-specific frame takes the main thread's bucket for
+that sample. The patterns were checked against the raw stacks of a 313-hole and
+a 1,152-hole run; at 4,608 holes none of the 153 main-thread samples is
+"other" and none is unclassified engine glue. The release binary carries
+symbols but no line tables, so frames are named at function level.
+
+**Attribution at 1,152 and 4,608 holes.** 64 main-thread samples and 86 running
+thread-stacks at 1,152 holes (runs of 14, 9, 16, 15 and 10 samples); 153 and
+281 at 4,608 holes (runs of 62, 48 and 43). CPU seconds are the bucket's share
+of running thread-stacks times the step-1 median CPU (5.86 s and 39.01 s). The
+excess is t(4,608) − 4·t(1,152) in CPU seconds: 39.01 − 4 × 5.86 = 15.57 s in
+total. The local exponent is log(t4608 / t1152) / log 4. A bucket with no
+sample at a rung carries the rule-of-three bound, 3 / N of the running
+thread-stacks: at most 3.5 % at 1,152 holes (0.20 s) and 1.1 % at 4,608 holes
+(0.42 s).
+
+| bucket | share at 4,608 (main / CPU) | CPU s at 1,152 | CPU s at 4,608 | local exponent | share of excess |
+|---|---|---|---|---|---|
+| boolean: face re-triangulation (Face2Tri / EarClip) | 28.8 % / 53.4 % | 0.55 | 20.82 | **2.63** | **120 %** (18.64 s) |
+| boolean: intersection / collider | 2.0 % / 1.1 % | 0.48 | 0.42 | −0.10 | −10 % |
+| boolean: result assembly | 4.6 % / 2.8 % | 0.55 | 1.11 | 0.51 | −7 % |
+| boolean: simplify (DedupeEdges, CollapseEdge) | 6.5 % / 14.2 % | 1.43 | 5.55 | 0.98 | −1 % |
+| attribute propagation | 0.7 % / 0.4 % | 0 (≤ 0.20) | 0.14 | — | −4 % to +1 % |
+| export | 1.3 % / 0.0 % | 0 (≤ 0.20) | 0 (≤ 0.42) | — | 0 % |
+| Manifold ingest | 3.9 % / 1.1 % | 0.14 | 0.42 | 0.81 | −1 % |
+| mesh mint / weld | 2.6 % / 1.4 % | 0.14 | 0.56 | 1.01 | 0 % |
+| OCCT tessellation | 38.6 % / 20.6 % | 1.91 | 8.05 | 1.04 | 3 % |
+| OCCT construction | 10.5 % / 5.0 % | 0.34 | 1.94 | 1.26 (5 and 14 stacks) | 4 % |
+| frontend (read, parse, compile) | 0.7 % / 0.0 % | 0.34 | 0 (≤ 0.42) | — (fixed cost) | −9 % |
+| engine glue, other | 0 % / 0 % | 0 | 0 | — | 0 % |
+| total | 100 % / 100 % | 5.86 | 39.01 | 1.37 | 100 % (15.57 s) |
+
+The task's three named groups are roll-ups of those rows. Ingest (OCCT
+tessellation + mint/weld + Manifold ingest) goes 2.18 s → 9.02 s of CPU, local
+exponent 1.02, and carries 2 % of the excess. batch_difference (the four
+boolean rows) goes 3.00 s → 27.90 s, exponent 1.61, and carries 102 % of the
+excess (15.91 s); inside it, the re-triangulation row alone goes 0.55 s →
+20.82 s while the other three boolean rows together go 2.46 s → 7.08 s,
+exponent 0.76. Export is two main-thread samples inside the blocking
+`std::fs::write` of the 25 MB file and no CPU sample at either rung. Attribute
+propagation, which runs `to_meshgl64`, `correlate_facets` and one
+`record_result_face` per result facet, got one sample at 4,608 holes, about
+0.14 s. OCCT construction is inside the measured window and is not the
+above-linear part, though its 5- and 14-stack counts cannot fix its exponent
+better than between about 0.2 and 2.4 (95 % Poisson limits). The rows other than re-triangulation sum to
+−3.07 s of excess, which is a mix of sampling noise and fixed costs: a cost
+that does not grow with the hole count contributes −3c to t(4,608) − 4·t(1,152)
+(the frontend row alone is −1.36 s). With re-triangulation removed, the rest of
+the route goes 5.31 s → 18.19 s of CPU, exponent 0.89.
+
+**The hot function.** Every one of the 64 main-thread samples that sit in the
+boolean at 4,608 holes (and all 17 at 1,152) has the same outer frames:
+`ManifoldKernel::propagate_attributes` → `manifold_csg::Manifold::is_empty` →
+`manifold::Manifold::IsEmpty` → `GetCsgLeafNode` → `CsgOpNode::ToLeafNode` →
+`SimpleBoolean` → `Boolean3::Result`. So the lazy CSG tree built by
+`batch_difference` is forced by the attribute hook's `is_empty()`, not by the
+`batch_difference` call and not by the export, and a profile that booked time
+by Rust call site would have charged the boolean to attribute propagation.
+Inside it, 44 of the 64 sit in `Manifold::Impl::Face2Tri`, which runs a TBB
+`for_each` over the result's faces, one task per face
+(`TriangulateIdxHalfedges`), 10 sit in simplification (`DedupeEdges`,
+`CollapseEdge`; one of them under `BatchUnion`), 7 are in the rest of
+`Boolean3::Result`, and only 3 are in the `Boolean3` constructor (the
+intersection). Of the
+150 running thread-stacks in the re-triangulation bucket at 4,608 holes, the
+innermost frame is `EarClip::Triangulate` in 84 (reached from
+`TriangulateIdxHalfedges`, with its helpers inlined), the `QueryTwoDTree` ear
+test of `EarClip::Vert::EarCost`, called from `EarClip::ProcessEar`, in 39,
+`EarClip::ProcessEar` itself in 4, `AssembleHalfedges` in 2, and glibc
+`malloc` / `free` internals (`malloc_consolidate`, `_int_malloc`,
+`unlink_chunk`, `_int_free`) in about 17. So the above-linear time is Manifold's
+ear-clipping triangulation of the polygon faces that the boolean produces. That
+the faces concerned are the plate's two large faces, each crossed by thousands
+of hole loops, and that hole-loop bridging is what makes ear clipping
+super-linear, are the expected reading of the construction but were not
+measured here: the stacks show function names, not per-face hole counts.
+
+**Noise.** The re-triangulation share of running thread-stacks varies by run: at
+4,608 holes 61.6 %, 65.3 % and 31.0 % (the third run's load average rose from
+151 to 238 while it ran), and at 1,152 holes 0 %, 22.7 %, 9.5 %, 8.3 % and 0 %.
+Resampling the samples 4,000 times, which treats them as independent and so
+gives intervals that are too narrow, puts the re-triangulation CPU exponent at
+2.67 with a 90 % interval of 2.09–3.69, its share of the excess at 121 %
+(87–151 %), the same exponent from main-thread wall shares at 2.07
+(1.58–3.00), and the CPU exponent of everything else at 0.88 (0.68–1.07). The
+unsampled CPU spread is 37.7–41.3 s at 4,608 holes and 4.8–6.1 s at 1,152.
+CPU shares count a thread as running when gdb finds it in user code, and on an
+oversubscribed host a thread may be waiting for a core, so the parallel boolean
+phases are over-counted relative to the single-threaded OCCT phases; the
+main-thread wall shares, which do not have that bias, put re-triangulation at
+28.8 % of the 4,608-hole run and give the same exponent of about 2. The
+sampled-attribution scripts, sieves and raw samples are scratch files under
+`/tmp`, not committed.
