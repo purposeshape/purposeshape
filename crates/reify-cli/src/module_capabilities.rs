@@ -273,9 +273,12 @@ fn manifold_exports(format: reify_ir::ExportFormat) -> bool {
 ///   cannot consume;
 /// * **G4** every geometry operand of every op is a `GeomRef::Step`. Hazard:
 ///   a cross-realization operand could carry a Manifold handle into another
-///   realization's ops. G6 and G7 subsume it within the module: a `Sub` or
-///   `InstanceMember` operand reads a second template that holds
-///   realizations, which G7 refuses. It is kept as defence in depth;
+///   realization's ops. Within ONE template, a geometry let that another op
+///   reads lowers to `GeomRef::Sub(<let name>)` (task #4668's sibling
+///   realization ref): `let moved = translate(plate, ..)` over the batch
+///   `plate`, or `linear_pattern(hole, ..)` over `let hole = ..`. G4 is the
+///   only clause that refuses such a module; a `Sub` or `InstanceMember`
+///   operand naming a second template is refused by G7 as well;
 /// * **G5** no expression root of any template (every one
 ///   `template_expression_roots` lists) reads a realization holding a
 ///   `BatchDifference`. Hazard: a post-process geometry query would resolve
@@ -1176,10 +1179,10 @@ mod batch_difference_gate_tests {
     /// G4: an operand read from another realization could hand a Manifold
     /// handle across realizations.
     ///
-    /// This test cannot isolate G4. A `Sub` or `InstanceMember` operand reads
-    /// a second template that holds realizations (here `Blank`), so each
-    /// fixture also fails G7: G6 and G7 subsume G4 within the module. The test
-    /// pins the operand shape G4 refuses and that G7 refuses the same module.
+    /// These two-template fixtures read a second template that holds
+    /// realizations (here `Blank`), so G7 refuses them too. The single-template
+    /// cases G4 alone refuses are
+    /// `a_sibling_realization_operand_does_not_route`.
     #[test]
     fn a_cross_realization_operand_does_not_route() {
         let blank = "structure def Blank {\n    let body = box(40mm, 40mm, 4mm)\n}\n";
@@ -1213,10 +1216,54 @@ mod batch_difference_gate_tests {
                 !module_routes_batch_difference_to_manifold(&module),
                 "{case}"
             );
+        }
+    }
+
+    /// G4 in isolation: within one template, a geometry let that another op
+    /// reads lowers to `GeomRef::Sub(<let name>)` (task #4668's sibling
+    /// realization ref). Each fixture has one template, no sub, no plain
+    /// Boolean, a terminal batch op and no expression read, so G1, G2, G3,
+    /// G5, G6 and G7 all pass and only G4 refuses it.
+    #[test]
+    fn a_sibling_realization_operand_does_not_route() {
+        let cases: [(&str, String); 2] = [
+            (
+                "a Transform over the batch realization",
+                format!(
+                    "structure def S {{\n    let plate = difference(box(40mm, 40mm, 4mm), \
+                     linear_pattern({HOLE}, dir(1, 0, 0), 3, 10mm))\n    \
+                     let moved = translate(plate, 100mm, 0mm, 0mm)\n}}\n"
+                ),
+            ),
+            (
+                "a batch tool pattern over a sibling let",
+                format!(
+                    "structure def S {{\n    let hole = {HOLE}\n    \
+                     let plate = difference(box(40mm, 40mm, 4mm), \
+                     linear_pattern(hole, dir(1, 0, 0), 3, 10mm))\n}}\n"
+                ),
+            ),
+        ];
+        for (case, source) in cases {
+            let module = compile(&source);
+            assert_has_batch_difference(&module);
             assert!(
-                !super::batch_body_is_the_only_export(&module, &HashSet::from(["S"])),
-                "{case}: G7 refuses it too (Blank holds a realization), which is why \
-                 this test cannot isolate G4"
+                all_ops(&module).any(|op| match op {
+                    CompiledGeometryOp::Transform { target, .. }
+                    | CompiledGeometryOp::Pattern { target, .. } =>
+                        matches!(target, GeomRef::Sub(_)),
+                    _ => false,
+                }),
+                "{case}: some op operand must be a GeomRef::Sub; ops {:?}",
+                all_ops(&module).collect::<Vec<_>>()
+            );
+            assert!(
+                super::batch_body_is_the_only_export(&module, &HashSet::from(["S"])),
+                "{case}: G6 and G7 must pass, so only G4 can refuse it"
+            );
+            assert!(
+                !module_routes_batch_difference_to_manifold(&module),
+                "{case}: G4 refuses it"
             );
         }
     }
