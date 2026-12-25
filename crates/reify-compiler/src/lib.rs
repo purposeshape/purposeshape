@@ -114,6 +114,7 @@ mod type_test_fixtures;
 mod type_unification;
 mod types;
 mod units;
+mod use_site_type_args;
 mod unresolved_function;
 mod variant_construct;
 mod written_types;
@@ -619,11 +620,13 @@ fn compile_module_body(
     // resolved candidate rather than the synthetic `__auto_<bound>` placeholder.
     // The `checker` is threaded in from the caller; default entry points pass
     // `&CompileTimeIndeterminateChecker` (via the non-`_checked` wrappers).
-    compile_builder::auto_type_param_phase::phase_auto_type_param_resolution(
-        &mut compile_ctx,
-        prelude_refs,
-        checker,
-    );
+    // Each monomorph's origin is handed to the bound-check pass below.
+    let monomorph_origins =
+        compile_builder::auto_type_param_phase::phase_auto_type_param_resolution(
+            &mut compile_ctx,
+            prelude_refs,
+            checker,
+        );
 
     // Resolve deferred sub-instance-override `auto` / `auto(free)` cells raised
     // for forward-declared child structures (task 3806, step 10).  Runs after
@@ -638,7 +641,11 @@ fn compile_module_body(
     // `phase_pending_bound_checks`.
     compile_builder::entities_phase::phase_connect_auto_params(&mut compile_ctx, prelude_refs);
 
-    compile_builder::entities_phase::phase_pending_bound_checks(&mut compile_ctx, prelude_refs);
+    compile_builder::entities_phase::phase_pending_bound_checks(
+        &mut compile_ctx,
+        prelude_refs,
+        &monomorph_origins,
+    );
 
     // Definition-site validation guard for pub parametric type aliases (task #4796).
     // Runs immediately after phase_pending_bound_checks so that alias_registry,

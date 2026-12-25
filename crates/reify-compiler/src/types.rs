@@ -1267,13 +1267,24 @@ pub struct SubComponentDecl {
 }
 
 impl SubComponentDecl {
+    /// The structure this sub's first type argument names: a
+    /// `Type::StructureRef`'s name, or the head of an applied structure
+    /// (`Wrap` for `Wrap<Widget>`). `None` for any other first argument, or
+    /// none at all.
+    fn first_type_arg_structure(&self) -> Option<&str> {
+        match self.type_args.first() {
+            Some(Type::StructureRef(name) | Type::Applied { name, .. }) => Some(name),
+            _ => None,
+        }
+    }
+
     /// The structure each instance of this sub is: a keyed sub's element
-    /// structure from `type_args[0]` (its `structure_name` is the `Keyed`
-    /// wrapper), otherwise `structure_name`. A `List<T>` sub already holds
-    /// `T` in `structure_name`.
+    /// structure from its first type argument (its `structure_name` is the
+    /// `Keyed` wrapper), otherwise `structure_name`. A `List<T>` sub already
+    /// holds `T` in `structure_name`.
     pub fn element_structure_name(&self) -> &str {
-        match (self.keyed_members.is_empty(), self.type_args.first()) {
-            (false, Some(Type::StructureRef(name))) => name,
+        match self.first_type_arg_structure() {
+            Some(name) if !self.keyed_members.is_empty() => name,
             _ => &self.structure_name,
         }
     }

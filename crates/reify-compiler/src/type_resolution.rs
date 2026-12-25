@@ -4288,48 +4288,61 @@ pub(crate) fn provisional_type_params(
 /// `f` is called for the outer `Applied` node first, then for any `Applied`
 /// nodes inside its `args` (depth-first pre-order).
 ///
-/// Used by `phase_pending_bound_checks` (entities_phase.rs) to sweep each
-/// structure template's `value_cell.cell_type` for applied-structure nodes
-/// that need arity and bound validation.
+/// Used by [`check_applied_nodes_in`] and [`check_substituted_applied_nodes`]
+/// to find the applied-structure nodes of a type that need arity and bound
+/// validation.
 pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str, &'a [Type])) {
+    walk_type_for_applied_where(ty, &|_, _, _| false, f);
+}
+
+/// [`walk_type_for_applied`], except that it does not descend into an
+/// argument for which `skip(head, position, arg)` holds (the node itself is
+/// still passed to `f`).
+fn walk_type_for_applied_where<'a>(
+    ty: &'a Type,
+    skip: &impl Fn(&str, usize, &Type) -> bool,
+    f: &mut impl FnMut(&'a str, &'a [Type]),
+) {
     match ty {
         Type::Applied { name, args } => {
             f(name, args);
-            for arg in args {
-                walk_type_for_applied(arg, f);
+            for (position, arg) in args.iter().enumerate() {
+                if !skip(name, position, arg) {
+                    walk_type_for_applied_where(arg, skip, f);
+                }
             }
         }
         Type::List(inner) | Type::Set(inner) | Type::Option(inner) | Type::Keyed(inner)
         | Type::Range(inner) | Type::Complex(inner) => {
-            walk_type_for_applied(inner, f);
+            walk_type_for_applied_where(inner, skip, f);
         }
         Type::Map(key, val) => {
-            walk_type_for_applied(key, f);
-            walk_type_for_applied(val, f);
+            walk_type_for_applied_where(key, skip, f);
+            walk_type_for_applied_where(val, skip, f);
         }
         Type::Field { domain, codomain } => {
-            walk_type_for_applied(domain, f);
-            walk_type_for_applied(codomain, f);
+            walk_type_for_applied_where(domain, skip, f);
+            walk_type_for_applied_where(codomain, skip, f);
         }
         Type::Point { quantity, .. }
         | Type::Vector { quantity, .. }
         | Type::Tensor { quantity, .. }
         | Type::Matrix { quantity, .. } => {
-            walk_type_for_applied(quantity, f);
+            walk_type_for_applied_where(quantity, skip, f);
         }
         Type::Union(variants) => {
             for v in variants {
-                walk_type_for_applied(v, f);
+                walk_type_for_applied_where(v, skip, f);
             }
         }
         Type::Function { params, return_type } => {
             for p in params {
-                walk_type_for_applied(p, f);
+                walk_type_for_applied_where(p, skip, f);
             }
-            walk_type_for_applied(return_type, f);
+            walk_type_for_applied_where(return_type, skip, f);
         }
         Type::Projection { base, .. } => {
-            walk_type_for_applied(base, f);
+            walk_type_for_applied_where(base, skip, f);
         }
         // Leaf types — no inner types to recurse into.
         Type::Bool
@@ -4400,35 +4413,171 @@ pub(crate) fn check_applied_type_arg_bounds(
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
-    let target = match registries.templates.get(name) {
-        Some(t) => t,
-        None => return, // External / unknown structure — skip without error.
-    };
+    match judge_applied_type_args(name, args, |_| true, binding, registries, span) {
+        Ok(violations) => diagnostics.extend(violations),
+        Err(arity) => diagnostics.push(arity),
+    }
+}
 
+/// Bind `args` to `name`'s type parameters and judge, with
+/// `type_arg_bound_violations`, each bound argument whose position `judged`
+/// selects: the one home of the `DiagnosticCode::TypeArgBound` coding.
+///
+/// `Err` carries the arity diagnostic when the arguments do not bind; an
+/// unknown (external) `name` judges nothing.
+fn judge_applied_type_args(
+    name: &str,
+    args: &[Type],
+    judged: impl Fn(usize) -> bool,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    span: SourceSpan,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let Some(target) = registries.templates.get(name) else {
+        return Ok(Vec::new()); // External / unknown structure — skip without error.
+    };
     let ctor = TypeCtor {
         kind: TypeCtorKind::Structure,
         name,
     };
-    let sigma = match bind_type_args(
+    let sigma = bind_type_args(
         TypeArity::Declared(&target.type_params),
         args.to_vec(),
         ctor,
         span,
-    ) {
-        Ok(sigma) => sigma,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
+    )?;
+    Ok(sigma
+        .args()
+        .iter()
+        .zip(&target.type_params)
+        .enumerate()
+        .filter(|(position, _)| judged(*position))
+        .flat_map(|(_, (arg, tp))| {
+            type_arg_bound_violations(arg, tp, name, binding, registries, span)
+        })
+        .map(|d| d.with_code(DiagnosticCode::TypeArgBound))
+        .collect())
+}
+
+/// Check every `Type::Applied` node in `ty`, at any depth, with
+/// [`check_applied_type_arg_bounds`]: the one walk-and-check over a type's
+/// applied structures.
+///
+/// `phase_pending_bound_checks` (entities_phase.rs) runs it over each
+/// structure value-cell type and over each type argument written at a sub or
+/// trait-bound use site, so `Box<Pair<Widget>>()` has its inner `Pair<Widget>`
+/// checked against `Pair`'s own bounds. A resolver-built `Applied` is already
+/// arity-bound, and one whose arity failed resolved to `Type::Error`, which
+/// holds no node to walk, so no arity error is reported twice.
+///
+/// ## Where each applied node's verdict lives
+///
+/// The one statement of this rule; the other bound-check items point here.
+/// Each applied node is judged in exactly one home:
+///
+/// - **Use-site walk** (this function, over a value-cell type or a sub or
+///   trait-bound type argument): every node written there, with the use's
+///   span, except inside a position that holds its head's concrete declared
+///   default ([`is_concrete_declared_default`]: the default carries no type
+///   parameter). The argument in that position is still judged against its
+///   own parameter's bounds by the node's check. A default that forwards a
+///   parameter (`B = Pair<A>`) changes verdict per use, so it is never
+///   skipped: where the resolver pads it into a use (#9358,
+///   `param c : H4<Widget>` for `H4<X, B = Pair<X>>`), this walk judges it,
+///   per use.
+/// - **Generic sweep**: a generic's own value cells take the use-site walk.
+///   A forwarded argument (`T`, or a projection over one) is unjudged there.
+/// - **Monomorph forwarded positions**: a monomorph's value cell goes to
+///   [`check_substituted_applied_nodes`] instead, which judges only the
+///   arguments the generic wrote as a forwarded parameter, now substituted.
+///   Nothing else in the cell changes verdict under the substitution: a
+///   concrete argument and an applied one (judged by its head) were judged
+///   by the generic sweep, which also reported any arity error, and a node
+///   inside a substituted value was judged at the use site that wrote it or
+///   at a default's declaration (that function walks the written type, where
+///   the value is a type-parameter leaf).
+///   That rests on a seeded value being concrete: one that still carries a
+///   type parameter is never seeded (`classify_non_auto_type_args`, #6854).
+/// - **Concrete default at its declaration**:
+///   `PendingBoundCheck::TypeParamDefault` judges a declared default's nodes
+///   once, at the type parameter's declaration, whether a use omits the
+///   argument, the resolver pads it in (`H2<Bolt>` for
+///   `H2<A, B = Pair<Widget>>`), it is seeded into an `auto:` monomorph, or
+///   it is never used. An explicitly written argument equal to the concrete
+///   default is skipped by the use-site walk too: its verdicts are the
+///   declaration's, reported once.
+///
+/// Not covered: a sub use site does not pad its type arguments, so a
+/// forwarding default it omits has its effective value judged nowhere
+/// (`sub b = B5<Widget>()` for `B5<A, T = Pair<A>>` never judges
+/// `Pair<Widget>`).
+pub(crate) fn check_applied_nodes_in(
+    ty: &Type,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+    span: SourceSpan,
+) {
+    let skip = |head: &str, position: usize, arg: &Type| {
+        is_concrete_declared_default(head, position, arg, registries)
+    };
+    walk_type_for_applied_where(ty, &skip, &mut |name, args| {
+        check_applied_type_arg_bounds(name, args, binding, registries, diagnostics, span);
+    });
+}
+
+/// Whether `arg`, at `position` of an applied `head`, is `head`'s declared
+/// default for that position and that default carries no type parameter
+/// (the skip of [`check_applied_nodes_in`]'s use-site walk).
+fn is_concrete_declared_default(
+    head: &str,
+    position: usize,
+    arg: &Type,
+    registries: TypeArgBoundRegistries<'_>,
+) -> bool {
+    registries
+        .templates
+        .get(head)
+        .and_then(|template| template.type_params.get(position))
+        .and_then(|tp| tp.default.as_ref())
+        .is_some_and(|default| {
+            default == arg && !default.any_descendant(&|t| matches!(t, Type::TypeParam(_)))
+        })
+}
+
+/// Judge, in a monomorph's value cell, only the arguments its generic wrote
+/// as a forwarded type parameter (`T`, or a projection over one) that
+/// `substitution` replaces, each as its substituted value (`Widget` for
+/// `Pair` in `param px : Pair<T>`, `T := Widget`): the "monomorph forwarded
+/// positions" home of [`check_applied_nodes_in`]'s rule.
+pub(crate) fn check_substituted_applied_nodes(
+    written: &Type,
+    substitution: &HashMap<String, Type>,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+    span: SourceSpan,
+) {
+    walk_type_for_applied(written, &mut |name, args| {
+        let substituted: Vec<Type> = args
+            .iter()
+            .map(|arg| substitute_type_params(arg, substitution))
+            .collect();
+        let rejudged = |position: usize| {
+            args.get(position).is_some_and(|written_arg| {
+                matches!(written_arg, Type::TypeParam(_) | Type::Projection { .. })
+                    && substituted[position] != *written_arg
+            })
+        };
+        if !(0..args.len()).any(rejudged) {
             return;
         }
-    };
-
-    for (arg, tp) in sigma.args().iter().zip(&target.type_params) {
-        diagnostics.extend(
-            type_arg_bound_violations(arg, tp, name, binding, registries, span)
-                .into_iter()
-                .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
-        );
-    }
+        if let Ok(violations) =
+            judge_applied_type_args(name, &substituted, rejudged, binding, registries, span)
+        {
+            diagnostics.extend(violations);
+        }
+    });
 }
 
 // ─── task 4796 — def-site validation guard for pub parametric aliases ─────────
@@ -7412,6 +7561,114 @@ mod tests {
         assert_eq!(
             resolved[1],
             provisional_type_params(&trailing, &rctx)[1].default
+        );
+    }
+
+    // ── task 7839: the use-site walk's concrete-default skip ─────────────────
+
+    /// A structure template `name` with `type_params` and nothing else.
+    fn template_with_type_params(
+        name: &str,
+        type_params: Vec<reify_ir::TypeParam>,
+    ) -> TopologyTemplate {
+        TopologyTemplate {
+            name: name.to_string(),
+            doc: None,
+            entity_kind: crate::types::EntityKind::Structure,
+            visibility: crate::types::Visibility::Public,
+            type_params,
+            trait_bounds: vec![],
+            value_cells: vec![],
+            constraints: vec![],
+            realizations: vec![],
+            sub_components: vec![],
+            relations: vec![],
+            ports: vec![],
+            connections: vec![],
+            guarded_groups: vec![],
+            structure_controlling: HashSet::new(),
+            objective: None,
+            meta: HashMap::new(),
+            content_hash: ContentHash(0),
+            is_recursive: false,
+            annotations: vec![],
+            pragmas: vec![],
+            match_arm_groups: vec![],
+            forall_templates: vec![],
+            assoc_fns: vec![],
+            assoc_types: vec![],
+        }
+    }
+
+    /// An unbounded type parameter `name` with `default`.
+    fn defaulted_param(name: &str, default: Option<Type>) -> reify_ir::TypeParam {
+        reify_ir::TypeParam {
+            name: name.to_string(),
+            bounds: vec![],
+            default,
+        }
+    }
+
+    /// `Pair<arg>` as the resolver builds it.
+    fn pair_of(arg: Type) -> Type {
+        Type::Applied {
+            name: "Pair".to_string(),
+            args: vec![arg],
+        }
+    }
+
+    /// `is_concrete_declared_default` holds only for a position whose declared
+    /// default carries no type parameter and equals the argument there:
+    /// `H2<A, B = Pair<Widget>>` skips `Pair<Widget>` at position 1 (padded or
+    /// written explicitly, the argument is the same), while `H4<X, B = Pair<X>>`
+    /// never skips its forwarding default, and a position with no default or
+    /// holding a different argument is never skipped.
+    #[test]
+    fn concrete_declared_default_is_the_only_skipped_position() {
+        let widget = Type::StructureRef("Widget".to_string());
+        let h2 = template_with_type_params(
+            "H2",
+            vec![
+                defaulted_param("A", None),
+                defaulted_param("B", Some(pair_of(widget.clone()))),
+            ],
+        );
+        let x = Type::TypeParam("X".to_string());
+        let h4 = template_with_type_params(
+            "H4",
+            vec![
+                defaulted_param("X", None),
+                defaulted_param("B", Some(pair_of(x.clone()))),
+            ],
+        );
+        let templates: HashMap<String, &TopologyTemplate> =
+            [("H2".to_string(), &h2), ("H4".to_string(), &h4)]
+                .into_iter()
+                .collect();
+        let traits: HashMap<String, &CompiledTrait> = HashMap::new();
+        let registries = TypeArgBoundRegistries {
+            templates: &templates,
+            traits: &traits,
+        };
+        let skipped = |head: &str, position: usize, arg: &Type| {
+            is_concrete_declared_default(head, position, arg, registries)
+        };
+
+        assert!(
+            skipped("H2", 1, &pair_of(widget.clone())),
+            "H2's concrete default Pair<Widget> at position 1 must be skipped"
+        );
+        assert!(
+            !skipped("H4", 1, &pair_of(x)),
+            "H4's forwarding default Pair<X> must never be skipped"
+        );
+        assert!(
+            !skipped("H2", 0, &Type::StructureRef("Bolt".to_string())),
+            "H2's position 0 declares no default, so it is never skipped"
+        );
+        assert!(
+            !skipped("H2", 1, &pair_of(Type::StructureRef("Bolt".to_string()))),
+            "an argument other than the default at a defaulted position is not skipped"
         );
     }
 }

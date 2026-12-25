@@ -48,7 +48,7 @@ use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
     ResolutionCtx, lower_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
-    resolve_type_expr, resolve_type_name,
+    resolve_type_expr,
 };
 use crate::types::{
     AutoPoseSpec, CompiledAssocFn, CompiledAssocType, CompiledConnection, CompiledConstraint,
@@ -59,16 +59,10 @@ use crate::types::{
     ValueCellKind, Visibility, resolve_sub_target_template,
 };
 use crate::units::UnitRegistry;
-
-/// Reserved prefix used to mint the synthetic `Type::TypeParam` placeholder
-/// for an `auto:` / `auto(free):` type-argument slot (see the two
-/// `MemberDecl::Sub` lowering arms below). The placeholder lives in the same
-/// `Type::TypeParam(_)` namespace as user-declared type-params and is
-/// transparently skipped by `check_type_param_bounds`, so a user-declared
-/// type-param sharing this prefix could mask the bound-check at the wrong
-/// site. `compile_entity` rejects this prefix at the declaration site (see
-/// `AutoTypeParamReservedPrefix` diagnostic) so the namespaces stay disjoint.
-pub(crate) const AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX: &str = "__auto_";
+use crate::use_site_type_args::{
+    AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX, AutoClause, LoweredSubTypeArgs, lower_sub_type_args,
+    lower_written_type_arg,
+};
 
 /// Emit the duplicate-match-arm-cluster diagnostic.
 ///
@@ -1631,29 +1625,7 @@ pub(crate) fn compile_entity(
                 let resolved_args: Vec<Type> = trait_bound
                     .type_args
                     .iter()
-                    .map(|ta| {
-                        if let reify_ast::TypeExprKind::Named { name, .. } = &ta.kind {
-                            resolve_type_name(name).unwrap_or_else(|| {
-                                if type_param_names.contains(name) {
-                                    Type::TypeParam(name.clone())
-                                } else {
-                                    Type::StructureRef(name.clone())
-                                }
-                            })
-                        } else {
-                            diagnostics.push(
-                                Diagnostic::error(format!(
-                                    "unexpected dimensional expression in type argument: {}",
-                                    ta
-                                ))
-                                .with_label(DiagnosticLabel::new(
-                                    ta.span,
-                                    "unexpected dimensional expression in type argument",
-                                )),
-                            );
-                            Type::Error
-                        }
-                    })
+                    .map(|ta| lower_written_type_arg(ta, &entity_ctx, diagnostics))
                     .collect();
                 // TraitConformance: type_params are known now from the compiled
                 // trait, so they're carried directly in the enum variant.
@@ -2142,52 +2114,12 @@ pub(crate) fn compile_entity(
                     .collect();
 
                 // Resolve type arguments to Type values. `auto:` / `auto(free):`
-                // slots are lowered to a synthetic `Type::TypeParam("__auto_<bound>")`
-                // placeholder (skipped by `check_type_param_bounds`) and recorded
-                // as an `AutoClause`; the deferred `phase_auto_type_param_resolution`
-                // rewrites the slot to a concrete `Type::StructureRef` once the
-                // target template is reachable (task 3558).
-                let mut auto_clauses: Vec<AutoClause> = Vec::new();
-                let resolved_type_args: Vec<Type> = sub
-                    .type_args
-                    .iter()
-                    .enumerate()
-                    .map(|(position, ta)| match &ta.kind {
-                        reify_ast::TypeExprKind::Named { name, .. } => resolve_type_name(name)
-                            .unwrap_or_else(|| {
-                                if type_param_names.contains(name) {
-                                    Type::TypeParam(name.clone())
-                                } else {
-                                    Type::StructureRef(name.clone())
-                                }
-                            }),
-                        reify_ast::TypeExprKind::Auto { free, bound } => {
-                            auto_clauses.push(AutoClause {
-                                position,
-                                free: *free,
-                                bound: bound.clone(),
-                                span: ta.span,
-                            });
-                            Type::TypeParam(format!(
-                                "{}{}",
-                                AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX, bound
-                            ))
-                        }
-                        _ => {
-                            diagnostics.push(
-                                Diagnostic::error(format!(
-                                    "unexpected dimensional expression in type argument: {}",
-                                    ta
-                                ))
-                                .with_label(DiagnosticLabel::new(
-                                    ta.span,
-                                    "unexpected dimensional expression in type argument",
-                                )),
-                            );
-                            Type::Error
-                        }
-                    })
-                    .collect();
+                // slots become placeholders plus `AutoClause`s for the deferred
+                // `phase_auto_type_param_resolution` (see `lower_sub_type_args`).
+                let LoweredSubTypeArgs {
+                    types: resolved_type_args,
+                    auto_clauses,
+                } = lower_sub_type_args(&sub.type_args, &entity_ctx, diagnostics);
 
                 // Defer `auto:` resolution to the post-pass: one request per Sub
                 // carrying every auto-clause, located by owner + sub-index so
@@ -3327,7 +3259,7 @@ pub(crate) fn compile_entity(
                     &mut sub_components,
                     pending_bound_checks,
                     pending_auto_resolutions,
-                    &type_param_names,
+                    &entity_ctx,
                     &clusters_with_outside_collision,
                     compiled_templates,
                     prelude,
@@ -3956,6 +3888,16 @@ pub(crate) fn compile_entity(
     // Lower the written type parameters; a default is reported once, by the
     // type_param_defaults phase.
     let type_params = lower_type_params(structure.type_params, rctx, &mut Vec::new());
+    // Each default's applied nodes are bound-checked once, here at their
+    // declaration: a monomorph seeded with the default never judges them.
+    for (decl, param) in structure.type_params.iter().zip(&type_params) {
+        if let Some(default) = &param.default {
+            pending_bound_checks.push(PendingBoundCheck::TypeParamDefault {
+                default: default.clone(),
+                span: decl.span,
+            });
+        }
+    }
 
     let trait_bounds: Vec<String> = structure
         .trait_bounds
@@ -4121,7 +4063,7 @@ fn compile_match_arm_decl_group(
     sub_components: &mut Vec<SubComponentDecl>,
     pending_bound_checks: &mut Vec<PendingBoundCheck>,
     pending_auto_resolutions: &mut Vec<AutoResolutionRequest>,
-    type_param_names: &HashSet<String>,
+    rctx: &ResolutionCtx<'_>,
     clusters_with_outside_collision: &HashSet<String>,
     compiled_templates: &[TopologyTemplate],
     // task 5867: the prelude-derived lookup tables; paired with
@@ -4335,51 +4277,14 @@ fn compile_match_arm_decl_group(
                 })
                 .collect();
 
-            // suggestion 3: use .map() (not .filter_map()) so non-Named type-arg
-            // entries emit a diagnostic and yield Type::Error (poison sentinel), preserving positional
-            // alignment for subsequent bound checks. `auto:` / `auto(free):` slots
-            // mirror the non-arm Sub path (entity.rs): lowered to a synthetic
-            // `Type::TypeParam("__auto_<bound>")` placeholder and recorded as an
-            // `AutoClause` for the deferred `phase_auto_type_param_resolution`
-            // (task 3558).
-            let mut auto_clauses: Vec<AutoClause> = Vec::new();
-            let resolved_type_args: Vec<Type> = sub
-                .type_args
-                .iter()
-                .enumerate()
-                .map(|(position, ta)| match &ta.kind {
-                    reify_ast::TypeExprKind::Named { name, .. } => resolve_type_name(name)
-                        .unwrap_or_else(|| {
-                            if type_param_names.contains(name) {
-                                Type::TypeParam(name.clone())
-                            } else {
-                                Type::StructureRef(name.clone())
-                            }
-                        }),
-                    reify_ast::TypeExprKind::Auto { free, bound } => {
-                        auto_clauses.push(AutoClause {
-                            position,
-                            free: *free,
-                            bound: bound.clone(),
-                            span: ta.span,
-                        });
-                        Type::TypeParam(format!("{}{}", AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX, bound))
-                    }
-                    _ => {
-                        diagnostics.push(
-                            Diagnostic::error(format!(
-                                "unexpected dimensional expression in type argument: {}",
-                                ta
-                            ))
-                            .with_label(DiagnosticLabel::new(
-                                ta.span,
-                                "unexpected dimensional expression in type argument",
-                            )),
-                        );
-                        Type::Error
-                    }
-                })
-                .collect();
+            // The same lowering as the non-arm Sub path (`lower_sub_type_args`):
+            // a non-Named entry is reported and yields Type::Error (poison
+            // sentinel), preserving positional alignment for the bound checks,
+            // and an `auto:` slot becomes a placeholder plus an `AutoClause`.
+            let LoweredSubTypeArgs {
+                types: resolved_type_args,
+                auto_clauses,
+            } = lower_sub_type_args(&sub.type_args, rctx, diagnostics);
 
             // Defer `auto:` resolution: one request per match-arm Sub, located
             // by owner + sub-index. Match-arm clusters reuse `sub_name`
@@ -4832,24 +4737,6 @@ pub(crate) struct AutoResolutionRequest {
     /// — so the index unambiguously identifies the matching entry even when
     /// arm clusters reuse names across multiple `SubComponentDecl`s.
     pub(crate) sub_index: usize,
-}
-
-/// A single `auto:` / `auto(free):` type-argument clause within a
-/// sub-component instantiation's `type_args` list.
-///
-/// `position` is the index into the target template's `type_params` (and the
-/// matching `SubComponentDecl.type_args` placeholder slot). `bound` is the
-/// trait name the candidate must satisfy (e.g. `"Seal"`); `free` distinguishes
-/// strict `auto:` (`false`) from `auto(free):` (`true`).
-pub(crate) struct AutoClause {
-    /// Index into the target's `type_params` / the sub's `type_args` slots.
-    pub(crate) position: usize,
-    /// Strict (`false`) vs. free (`true`) resolution flag.
-    pub(crate) free: bool,
-    /// The required trait bound the resolved candidate must satisfy.
-    pub(crate) bound: String,
-    /// Span of the `auto:` clause, used for per-param diagnostic labels.
-    pub(crate) span: SourceSpan,
 }
 
 /// A deferred sub-instance-override `auto` / `auto(free)` registration raised

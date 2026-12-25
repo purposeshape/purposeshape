@@ -132,7 +132,6 @@ fn unjudged_args_get_no_verdict_under_either_binding() {
         Type::TypeParam("U".to_string()),
         Type::Error,
         Type::Geometry,
-        Type::applied("Plain", vec![Type::Bool]),
         Type::Union(vec![Type::Bool, Type::Int]),
     ];
     for arg in &unjudged {
@@ -187,6 +186,30 @@ fn a_nominal_arg_fails_each_bound_it_does_not_declare_under_either_binding() {
         );
         assert_eq!(
             fixture.violations(&Type::StructureRef("SealA".to_string()), &tp, binding),
+            ["'SealA' does not implement 'Gasket'"],
+            "{binding:?}"
+        );
+    }
+}
+
+/// An applied structure is judged by its head template's declared conformance,
+/// whatever its own arguments are, so a builtin inside it does not make it a
+/// placeholder.
+#[test]
+fn an_applied_arg_is_judged_by_its_head_under_either_binding() {
+    let fixture = Fixture::new();
+    let tp = type_param("T", &["Seal", "Gasket"]);
+    for binding in BOTH_BINDINGS {
+        assert_eq!(
+            fixture.violations(&Type::applied("Plain", vec![Type::Bool]), &tp, binding),
+            [
+                "'Plain' does not implement 'Seal'",
+                "'Plain' does not implement 'Gasket'"
+            ],
+            "{binding:?}"
+        );
+        assert_eq!(
+            fixture.violations(&Type::applied("SealA", vec![Type::Bool]), &tp, binding),
             ["'SealA' does not implement 'Gasket'"],
             "{binding:?}"
         );
