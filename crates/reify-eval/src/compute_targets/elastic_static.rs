@@ -6005,6 +6005,120 @@ mod tests {
         );
     }
 
+    /// A root-clamped `[L, W, H]` body with one radius-0 PointSupport at
+    /// `point`, under one PointLoad of `force_n`, solved on the tet route
+    /// (`deterministic: true`, `ShellForce.Off`) through the trampoline: the
+    /// outcome's diagnostic severities coded `FeaSyntheticGridCapped`, and
+    /// the element counts per axis of its displacement grid, which
+    /// `seed_grid` takes from the mesh the solve ran on.
+    fn coordinate_scene_solve(
+        [l, w, h]: [f64; 3],
+        point: [f64; 3],
+        force_n: f64,
+    ) -> (Vec<reify_core::Severity>, Vec<usize>) {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            fixed_support, named_target, point_support,
+        };
+        let value_inputs = [
+            shell9_make_isotropic_material(205e9, 0.29),
+            shell9_make_len(l),
+            shell9_make_len(w),
+            shell9_make_len(h),
+            shell9_make_point_loads(force_n),
+            Value::List(vec![
+                fixed_support(named_target(SYNTHETIC_CLAMP_FACE)),
+                point_support(point, 0.0),
+            ]),
+            elastic_options_with(&[
+                ("deterministic", Value::Bool(true)),
+                ("shell_force", Value::enum_unit("ShellForce", "Off")),
+            ]),
+        ];
+
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Completed {
+            diagnostics,
+            result,
+            ..
+        } = &outcome
+        else {
+            panic!("a clamped body with an on-body point support completes, got {outcome:?}");
+        };
+        let capped = diagnostics
+            .iter()
+            .filter(|d| d.code == Some(DiagnosticCode::FeaSyntheticGridCapped))
+            .map(|d| d.severity)
+            .collect();
+        let Value::StructureInstance(record) = result else {
+            panic!("the trampoline returns an ElasticResult, got {result:?}");
+        };
+        let displacement = result_sampled_field(&record.fields, "displacement");
+        let elements = displacement
+            .axis_grids
+            .iter()
+            .map(|axis| axis.len() - 1)
+            .collect();
+        (capped, elements)
+    }
+
+    /// The (nx, ny, nz) of a SyntheticGrid's counts, as a per-axis list.
+    fn counts_list((nx, ny, nz): (usize, usize, usize)) -> Vec<usize> {
+        vec![nx, ny, nz]
+    }
+
+    /// The static route warns about, validates on AND solves on one grid: on
+    /// a body whose coordinate grid caps (1.0 × 2.1 × 0.2 m, requested
+    /// 30 × 63 × 6 over the ceiling), the Completed solve carries one
+    /// `FeaSyntheticGridCapped` Warning and its displacement grid has the
+    /// CAPPED counts, never the requested ones. A 0 N load keeps the ~39k-DOF
+    /// solve to assembly and recovery: CG returns at once on a zero
+    /// right-hand side.
+    #[test]
+    fn a_capped_coordinate_grid_is_the_grid_the_static_solve_meshes() {
+        use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+        use reify_solver_elastic::ElementOrder;
+        let dims = [1.0, 2.1, 0.2];
+        let grid = synthetic_grid(dims, true, ElementOrder::P1, SyntheticSolve::ElasticStatic);
+        let Some(requested) = grid.capped_from else {
+            panic!("premise: this body's coordinate grid caps, got {grid:?}");
+        };
+        assert_eq!(
+            (grid.counts, requested),
+            ((29, 61, 6), (30, 63, 6)),
+            "premise: the capped and requested grids"
+        );
+
+        let (capped, elements) = coordinate_scene_solve(dims, [0.5, 1.05, 0.1], 0.0);
+
+        assert_eq!(capped, vec![reify_core::Severity::Warning]);
+        assert_eq!(elements, counts_list(grid.counts));
+        assert_ne!(elements, counts_list(requested));
+    }
+
+    /// The uncapped companion: a 40 × 20 × 10 mm body with a point support
+    /// solves on its coordinate grid (24, 12, 6) and warns of no cap.
+    #[test]
+    fn an_uncapped_coordinate_grid_is_the_grid_the_static_solve_meshes() {
+        use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+        use reify_solver_elastic::ElementOrder;
+        let dims = [0.04, 0.02, 0.01];
+        let grid = synthetic_grid(dims, true, ElementOrder::P1, SyntheticSolve::ElasticStatic);
+        assert_eq!(grid.capped_from, None, "premise: this grid is uncapped");
+
+        let (capped, elements) = coordinate_scene_solve(dims, [0.02, 0.01, 0.005], 1000.0);
+
+        assert_eq!(capped, Vec::<reify_core::Severity>::new());
+        assert_eq!(elements, vec![24, 12, 6]);
+        assert_eq!(elements, counts_list(grid.counts));
+    }
+
     #[test]
     fn default_bcs_keep_the_legacy_root_dirichlet_set() {
         let mesh = point_beam_mesh();
