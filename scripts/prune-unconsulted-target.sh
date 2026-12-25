@@ -55,9 +55,13 @@
 # still needs its own fingerprint dir in PROFILE_DIR), and is read stat-only
 # (find -printf), so reading it moves no atime. It is best-effort: an absent
 # target or profile, an unreadable .fingerprint, or a file a racing build
-# removes loses only that target's evidence and never fails the prune. So
-# evidence can only keep more, never delete more, in the age and eviction
-# passes alike.
+# removes loses only that target's evidence and never fails the prune.
+# Evidence only ever raises a unit's last_use. So in the age pass it can only
+# shrink the victim set. The eviction pass still never evicts a unit that this
+# profile or any evidence target consulted within H hours of the anchor, but
+# it does not only shrink: a unit evidence lifts out of the ranking, or moves
+# later in it, leaves the deficit to the units after it, which can be other
+# units and more bytes.
 #
 # Eviction, under --free-floor-gib G --protect-hours H only, after the age pass
 # above has run on every profile. For each PROFILE_DIR in argument order:
@@ -134,9 +138,10 @@
 # records and dwo count the deleted fingerprint dirs and shards, and are 0
 # without --prune-dead-unit-records. With at least one --evidence-target, each
 # pass that reads a profile also writes
-#   evidence deps=<deps dir> targets=N with_records=R failed=F
-# N targets given, R of them holding that profile's .fingerprint, and F of
-# those R whose read failed (their rows read before the failure still count).
+#   evidence deps=<deps dir> targets=N with_records=R failed=F elapsed_s=S
+# N targets given, R of them holding that profile's .fingerprint, F of those R
+# whose read failed (their rows read before the failure still count), and S the
+# whole seconds the evidence read took.
 #
 # Exit: 0 pruned, skipped, or a --lock held elsewhere; 1 failure (a --lock
 # that cannot be taken, victim selection failed, or a deps, shard or record
@@ -277,16 +282,19 @@ _mount_tracks_atime() {
 #   S <hash> <shard file name>        one depth-1 .dwo shard (prune_records only)
 #   B <hash>                          one build/ dir         (prune_records only)
 
-# _scan_evidence <profile_dir> <out>: every --evidence-target's fingerprint
-# files for this profile, one `E<TAB>atime<TAB>mtime<TAB><unit dir>/<file>` row
-# each, into <out>, read stat-only. Best-effort: a target with no such
-# .fingerprint adds nothing, and a find that fails (unreadable, or a file a
-# racing build removed) keeps the rows it printed and is counted, never fatal.
+# _scan_evidence <profile_dir>: every --evidence-target's fingerprint files for
+# this profile, one `E<TAB>atime<TAB>mtime<TAB><unit dir>/<file>` row each, on
+# stdout, read stat-only. The rows stream straight into _scan_units's awk, which
+# keeps at most one time per primary unit hash, so no temp file holds a row per
+# evidence file. Best-effort: a target with no such .fingerprint adds nothing,
+# and a find that fails (unreadable, or a file a racing build removed) keeps the
+# rows it printed and is counted, never fatal. elapsed_s is the read's wall
+# time in whole seconds, the awk's consumption of the rows included.
 _scan_evidence() {
-    local profile="$1" out="$2" base target fp
+    local profile="$1" base target fp started
     local targets=0 with_records=0 failed=0
-    : > "$out" || return 1
     [ "${#EVIDENCE_TARGETS[@]}" -ge 1 ] || return 0
+    started="$(date +%s)"
     base="$(basename "$profile")"
     for target in "${EVIDENCE_TARGETS[@]}"; do
         targets=$(( targets + 1 ))
@@ -294,22 +302,22 @@ _scan_evidence() {
         [ -d "$fp" ] || continue
         with_records=$(( with_records + 1 ))
         find "$fp" -mindepth 2 -maxdepth 2 -type f -printf 'E\t%A@\t%T@\t%P\n' \
-            >> "$out" 2>/dev/null || failed=$(( failed + 1 ))
+            2>/dev/null || failed=$(( failed + 1 ))
     done
-    info "evidence deps=$profile/deps targets=$targets with_records=$with_records failed=$failed"
+    info "evidence deps=$profile/deps targets=$targets with_records=$with_records failed=$failed elapsed_s=$(( $(date +%s) - started ))"
 }
 
-# _scan_units <profile_dir> <prune_records> <evidence rows>: the scan table on
-# stdout. The evidence rows follow every primary row, so an E row is folded in
-# only for a hash the primary F rows already hold.
+# _scan_units <profile_dir> <prune_records>: the scan table on stdout. The
+# evidence rows follow every primary row, so an E row is folded in only for a
+# hash the primary F rows already hold.
 _scan_units() {
-    local profile="$1" prune_records="$2" evidence="$3"
+    local profile="$1" prune_records="$2"
     { find "$profile/.fingerprint" -mindepth 2 -maxdepth 2 -type f -printf 'F\t%A@\t%T@\t%P\n'
       find "$profile/deps" -maxdepth 1 -type f -printf 'D\t%s\t%f\n'
       if [ "$prune_records" = 1 ] && [ -d "$profile/build" ]; then
           find "$profile/build" -mindepth 1 -maxdepth 1 -type d -printf 'B\t%f\n'
       fi
-      cat -- "$evidence"
+      _scan_evidence "$profile"
     } | awk -F'\t' -v now="$(date +%s)" -v prune_records="$prune_records" '
         BEGIN {
             # The ONE copy of the unit-hash grammar: <stem>-<16 lowercase hex>.
@@ -523,8 +531,7 @@ _prune_profile() {
     fi
     _WORK_DIR="$(mktemp -d)"
     : > "$_WORK_DIR/deps"; : > "$_WORK_DIR/dwo"; : > "$_WORK_DIR/records"
-    if ! _scan_evidence "$profile" "$_WORK_DIR/evidence" \
-            || ! _scan_units "$profile" "$PRUNE_RECORDS" "$_WORK_DIR/evidence" > "$_WORK_DIR/scan" \
+    if ! _scan_units "$profile" "$PRUNE_RECORDS" > "$_WORK_DIR/scan" \
             || ! "$@" "$_WORK_DIR/scan" > "$_WORK_DIR/chosen" \
             || ! _emit_victims "$_WORK_DIR/scan" "$_WORK_DIR/chosen" "$PRUNE_RECORDS" "$_WORK_DIR"; then
         err "victim selection for $profile failed; nothing deleted."

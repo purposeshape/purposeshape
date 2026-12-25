@@ -648,7 +648,8 @@ class ConsultEvidence(PruneHarness):
         for profile, records, failed in ((self.debug, 2, 1), (self.release, 1, 0)):
             deps = re.escape(str(profile / "deps"))
             self.assertRegex(result.stderr, re.compile(
-                rf"evidence deps={deps} targets=3 with_records={records} failed={failed}$",
+                rf"evidence deps={deps} targets=3 with_records={records} failed={failed}"
+                r" elapsed_s=\d+$",
                 re.M))
         self.assertEqual(len(self.evidence_lines(result.stderr)), 2, result.stderr)
 
