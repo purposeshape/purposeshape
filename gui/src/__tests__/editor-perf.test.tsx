@@ -120,7 +120,8 @@ describe('Editor per-keystroke invariants', () => {
     const view = getEditorView(container);
 
     // 100 rapid keystrokes under fake timers
-    for (let i = 0; i < 100; i++) {
+    const KEYSTROKES = 100;
+    for (let i = 0; i < KEYSTROKES; i++) {
       view.dispatch({ changes: { from: 0, insert: 'x' } });
     }
 
@@ -130,7 +131,7 @@ describe('Editor per-keystroke invariants', () => {
     // (b) All 100 keystrokes coalesce into exactly one debounced call after 300ms
     vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
     expect(updateSourceSpy).toHaveBeenCalledTimes(1);
-    expect(updateSourceSpy).toHaveBeenCalledWith(SMALL_FILE.path, 'x'.repeat(100) + SMALL_FILE.content);
+    expect(updateSourceSpy).toHaveBeenCalledWith(SMALL_FILE.path, 'x'.repeat(KEYSTROKES) + SMALL_FILE.content);
   });
 });
 
