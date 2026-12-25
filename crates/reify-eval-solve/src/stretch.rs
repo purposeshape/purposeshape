@@ -420,12 +420,21 @@ mod tests {
                 .map(|(value, _)| value.clone())
                 .collect(),
         };
-        let mut finder = StretchFinder::new(listed, &left);
+        drive(StretchFinder::new(listed, &left), si, fits)
+    }
+
+    /// What `finder` answers, each trial it asks for read by `read` and
+    /// told the verdict `fits` gives, and each number it asked to try.
+    fn drive(
+        mut finder: StretchFinder,
+        read: impl Fn(&Value) -> f64,
+        fits: impl Fn(f64) -> bool,
+    ) -> (StretchAnswer, Vec<f64>) {
         let mut tried = Vec::new();
         loop {
             match finder.next() {
                 Next::Try(value) => {
-                    let at = si(&value);
+                    let at = read(&value);
                     tried.push(at);
                     finder.tell(fits(at));
                 }
@@ -636,5 +645,42 @@ mod tests {
         let listed = [5.0, 10.0, 25.0, 85.0, 100.0, 105.0];
         let (answer, _) = found(&listed, Some(&[25.0, 85.0]), asm_k);
         assert_eq!(answer, StretchAnswer::NotUnique([mm(25.0), mm(85.0)]));
+    }
+
+    // Reproduces followup:11846:stretch177-default-panic.
+    /// `Rivet` of `objective-reading-an-unknown-decided-below-beside-its-own-warns-rivet`:
+    /// a real `n` in 10 to 100, listed 5, 10, 55, 100 and 105 as integers,
+    /// every fitting one left. They are numbers to the finder like any
+    /// other, so the default is the midpoint 55 of the stretch 10 to 100,
+    /// each a dimensionless real.
+    #[test]
+    fn integral_listed_values_of_a_real_unknown_are_numbers_to_the_finder() {
+        let rivet = |at: f64| (10.0..=100.0).contains(&at);
+        let listed: Vec<(Value, bool)> = [5, 10, 55, 100, 105]
+            .into_iter()
+            .map(|n: i64| (Value::Int(n), rivet(n as f64)))
+            .collect();
+        let left = [Value::Int(10), Value::Int(55), Value::Int(100)];
+        let real = |value: &Value| match value {
+            Value::Real(at) => *at,
+            other => panic!("a dimensionless real, not {other:?}"),
+        };
+        let (answer, _) = drive(StretchFinder::new(listed, &left), real, rivet);
+        let (value, stretch) = midpoint(answer);
+        let near = |value: &Value, number: f64| {
+            let tolerance = stated_tolerance(value).expect("a real");
+            (real(value) - number).abs() <= tolerance
+        };
+        assert!(near(&value, 55.0), "{value:?} is not 55");
+        assert!(
+            near(&stretch.low, 10.0),
+            "low end {:?} is not 10",
+            stretch.low
+        );
+        assert!(
+            near(&stretch.high, 100.0),
+            "high end {:?} is not 100",
+            stretch.high
+        );
     }
 }
