@@ -773,7 +773,9 @@ pub(crate) fn route_capability(
 /// topology-attribute table (so a role-keyword `Named` leaf or a `ByRole` leaf
 /// reads the body's recorded construction history, as the geometry coercion
 /// does), builds a per-handle [`crate::feature_datum::FeatureDatumBundle`] for
-/// each, unions the four groups across all handles, re-dedups the union at
+/// each, unions the four groups and the refused forms across all handles
+/// ([`FeatureDatumBundle::absorb`](crate::feature_datum::FeatureDatumBundle::absorb)),
+/// re-dedups the union at
 /// the confusion-floor tolerance (so coaxial/coplanar/coincident datums from
 /// different sub-handles collapse to one), and finally projects via
 /// [`crate::feature_datum::feature_datum_projection`] — the same
@@ -816,15 +818,15 @@ fn eval_selector_feature_datum(
         }
     };
 
-    // (b) Union per-handle FeatureDatumBundles into one combined bundle.
+    // (b) Union per-handle FeatureDatumBundles into one combined bundle: the
+    // four groups and the refused forms.
     let mut combined = crate::feature_datum::FeatureDatumBundle::default();
     for id in ids {
-        let b =
-            crate::feature_datum::feature_datum_bundle(id, kernel, world.swept_kinds.lookup(id));
-        combined.axes.extend(b.axes);
-        combined.planes.extend(b.planes);
-        combined.points.extend(b.points);
-        combined.directions.extend(b.directions);
+        combined.absorb(crate::feature_datum::feature_datum_bundle(
+            id,
+            kernel,
+            world.swept_kinds.lookup(id),
+        ));
     }
 
     // (c) Re-dedup each group at the confusion-floor tolerance so N coaxial /
@@ -845,11 +847,7 @@ fn eval_selector_feature_datum(
     // fold the max of per-handle bundle lin_tols) would fix it at the cost of
     // a `FeatureDatumBundle::lin_tol` field — left to a follow-up if coarse
     // models are encountered in practice.
-    let tol = crate::feature_datum::dedup_tolerance(0.0, 0.0);
-    combined.axes = crate::feature_datum::dedup_datums(combined.axes, tol);
-    combined.planes = crate::feature_datum::dedup_datums(combined.planes, tol);
-    combined.points = crate::feature_datum::dedup_datums(combined.points, tol);
-    combined.directions = crate::feature_datum::dedup_datums(combined.directions, tol);
+    let combined = combined.dedup(crate::feature_datum::dedup_tolerance(0.0, 0.0));
 
     // (d) Project: unique → datum Value; zero/many → FeatureDatumAmbiguous + Undef.
     let value = crate::feature_datum::feature_datum_projection(&combined, member, diagnostics);

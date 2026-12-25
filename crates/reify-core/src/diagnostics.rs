@@ -566,6 +566,8 @@ pub enum DiagnosticCode {
     TypeNotConformingToVector,
     /// Error: a feature's datum projection cannot refine to a single datum.
     FeatureDatumAmbiguous,
+    /// Warning: a feature's sub-shape has a surface or curve form with no analytic datum.
+    DatumAttributeUnavailable,
 
     /// Error: an override-path op reads a member that awaits a realized world.
     AwaitingRealization,
@@ -1264,6 +1266,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::FeatureDatumAmbiguous,
             "E_FEATURE_DATUM_AMBIGUOUS",
+        ),
+        (
+            DiagnosticCode::DatumAttributeUnavailable,
+            "W_DATUM_ATTRIBUTE_UNAVAILABLE",
         ),
         (DiagnosticCode::JointDofMismatch, "E_JOINT_DOF_MISMATCH"),
         (

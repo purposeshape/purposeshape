@@ -36,8 +36,8 @@ use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::kernel_calls;
 use reify_ir::{
-    AnalyticDatum, DatumAttrs, EdgeCurveKind, GeometryHandleId, GeometryKernel, GeometryQuery,
-    UnitVec3, Value,
+    AnalyticDatum, DatumAttrs, DatumForm, EdgeCurveKind, GeometryHandleId, GeometryKernel,
+    GeometryQuery, UnitVec3, Value,
 };
 
 /// SI-metre fallback length scale used to convert the linear dedup tolerance
@@ -379,6 +379,61 @@ pub struct FeatureDatumBundle {
     pub points: Vec<Datum>,
     /// Direction datums (extrusion direction) → `feature.dir`.
     pub directions: Vec<Datum>,
+    /// The forms of the feature's sub-shapes that have no datum in the lattice
+    /// (a torus, an unparameterized surface or curve), each listed once. A
+    /// non-unique projection names them (`W_DATUM_ATTRIBUTE_UNAVAILABLE`).
+    pub refused: Vec<DatumForm>,
+}
+
+impl FeatureDatumBundle {
+    /// The group `member` projects from.
+    fn group(&self, member: FeatureDatumMember) -> &[Datum] {
+        match member {
+            FeatureDatumMember::Axis => &self.axes,
+            FeatureDatumMember::Plane => &self.planes,
+            FeatureDatumMember::Point => &self.points,
+            FeatureDatumMember::Dir => &self.directions,
+        }
+    }
+
+    /// The feature's unambiguous datum for `member`: the group's only member
+    /// when it has exactly one, else `None`.
+    pub fn unique(&self, member: FeatureDatumMember) -> Option<&Datum> {
+        match self.group(member) {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Append `other`'s four groups and its refused forms (each form kept once).
+    /// The groups are not re-deduplicated; see [`FeatureDatumBundle::dedup`].
+    pub fn absorb(&mut self, other: FeatureDatumBundle) {
+        self.axes.extend(other.axes);
+        self.planes.extend(other.planes);
+        self.points.extend(other.points);
+        self.directions.extend(other.directions);
+        for form in other.refused {
+            self.refuse(form);
+        }
+    }
+
+    /// Each group deduplicated by [`dedup_datums`] at `lin_tol`.
+    pub fn dedup(self, lin_tol: f64) -> Self {
+        FeatureDatumBundle {
+            axes: dedup_datums(self.axes, lin_tol),
+            planes: dedup_datums(self.planes, lin_tol),
+            points: dedup_datums(self.points, lin_tol),
+            directions: dedup_datums(self.directions, lin_tol),
+            refused: self.refused,
+        }
+    }
+
+    /// Record `form` as refused, once.
+    fn refuse(&mut self, form: DatumForm) {
+        if !self.refused.contains(&form) {
+            self.refused.push(form);
+        }
+    }
 }
 
 /// Build a realized feature's deduplicated datum bundle from the **union** of
@@ -389,8 +444,9 @@ pub struct FeatureDatumBundle {
 ///     [`FaceAnalyticDatum`] / [`EdgeAnalyticDatum`] queries, and map the
 ///     decoded [`AnalyticDatum`] onto the datum lattice with its attributes
 ///     ([`datum_from_analytic`]). A form with no lattice datum — a torus, or a
-///     `GeomAbs_SurfaceOfRevolution` revolved side face — contributes no
-///     candidate, and neither does a query or decode error.
+///     `GeomAbs_SurfaceOfRevolution` face — contributes no candidate and is
+///     recorded in [`FeatureDatumBundle::refused`]; a query or decode error
+///     contributes nothing.
 ///  2. **construction history** — the recovered [`SweptKind`] contributes the
 ///     revolution **Axis** (`Revolve`) or extrusion **Direction** (`Extrude`),
 ///     restoring robustness for the non-analytic tail (PRD §7.2: "analytic ∪
@@ -423,6 +479,7 @@ pub fn feature_datum_bundle(
     history: Option<&SweptKind>,
 ) -> FeatureDatumBundle {
     let mut candidates: Vec<Datum> = Vec::new();
+    let mut refused: Vec<DatumForm> = Vec::new();
     // Bundle-wide linear tolerance, folded from each queried sub-shape's local
     // modelling tolerance; seeded at the confusion floor.
     let mut lin_tol = dedup_tolerance(0.0, 0.0);
@@ -432,9 +489,11 @@ pub fn feature_datum_bundle(
         for f in faces {
             if let Ok(v) = kernel.query(&GeometryQuery::FaceAnalyticDatum(f))
                 && let Ok(a) = AnalyticDatum::from_wire(&v)
-                && let Some(d) = datum_from_analytic(&a)
             {
-                candidates.push(d);
+                match datum_from_analytic(&a) {
+                    Some(d) => candidates.push(d),
+                    None => refused.push(a.form()),
+                }
             }
             if let Ok(t) = kernel.query(&GeometryQuery::ShapeLocalTolerance(f))
                 && let Some(tol) = t.as_f64()
@@ -462,9 +521,11 @@ pub fn feature_datum_bundle(
             }
             if let Ok(v) = kernel.query(&GeometryQuery::EdgeAnalyticDatum(e))
                 && let Ok(a) = AnalyticDatum::from_wire(&v)
-                && let Some(d) = datum_from_analytic(&a)
             {
-                candidates.push(d);
+                match datum_from_analytic(&a) {
+                    Some(d) => candidates.push(d),
+                    None => refused.push(a.form()),
+                }
             }
             if let Ok(t) = kernel.query(&GeometryQuery::ShapeLocalTolerance(e))
                 && let Some(tol) = t.as_f64()
@@ -486,6 +547,9 @@ pub fn feature_datum_bundle(
             Datum::Direction { .. } => bundle.directions.push(d),
         }
     }
+    for form in refused {
+        bundle.refuse(form);
+    }
     bundle
 }
 
@@ -494,7 +558,8 @@ pub fn feature_datum_bundle(
 /// eval performs (geometric-relations ε, design §7.2).
 ///
 /// Each bundle group is already canonicalized by geometric equivalence
-/// ([`dedup_datums`]), so the group's length is the refinement's discriminant:
+/// ([`dedup_datums`]), so the group's length is the refinement's discriminant
+/// ([`FeatureDatumBundle::unique`]):
 ///
 ///   * **exactly one** candidate ⇒ the feature's unambiguous datum for that
 ///     projection, returned as its runtime [`Value`] carrier (`Value::Axis` /
@@ -504,36 +569,58 @@ pub fn feature_datum_bundle(
 ///     [`DiagnosticCode::FeatureDatumAmbiguous`] `Severity::Error`
 ///     select-a-subfeature diagnostic is pushed and the projection evaluates to
 ///     [`Value::Undef`] (the runtime analogue of β's compile-time poison literal).
+///     Each of the bundle's [`refused`](FeatureDatumBundle::refused) forms then
+///     adds one [`DiagnosticCode::DatumAttributeUnavailable`] warning naming it.
 pub fn feature_datum_projection(
     bundle: &FeatureDatumBundle,
     member: FeatureDatumMember,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Value {
-    let group: &[Datum] = match member {
-        FeatureDatumMember::Axis => &bundle.axes,
-        FeatureDatumMember::Plane => &bundle.planes,
-        FeatureDatumMember::Point => &bundle.points,
-        FeatureDatumMember::Dir => &bundle.directions,
-    };
+    if let Some(only) = bundle.unique(member) {
+        return datum_to_value(only);
+    }
+    let group = bundle.group(member);
     let name = member.as_str();
+    let detail = if group.is_empty() {
+        format!("no {name} datum")
+    } else {
+        format!("{} candidate {name} datums", group.len())
+    };
+    diagnostics.push(
+        Diagnostic::error(format!(
+            "ambiguous feature datum projection '.{name}': the feature carries \
+             {detail} — select a sub-feature to disambiguate"
+        ))
+        .with_code(DiagnosticCode::FeatureDatumAmbiguous),
+    );
+    push_refused_forms(bundle, name, diagnostics);
+    Value::Undef
+}
 
-    match group {
-        [only] => datum_to_value(only),
-        _ => {
-            let detail = if group.is_empty() {
-                format!("no {name} datum")
-            } else {
-                format!("{} candidate {name} datums", group.len())
-            };
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "ambiguous feature datum projection '.{name}': the feature carries \
-                     {detail} — select a sub-feature to disambiguate"
-                ))
-                .with_code(DiagnosticCode::FeatureDatumAmbiguous),
-            );
-            Value::Undef
-        }
+/// One coded `W_DATUM_ATTRIBUTE_UNAVAILABLE` warning per refused form of
+/// `bundle`, naming the projection `member` and the form: why a non-unique
+/// projection may lack the datum the user expected.
+fn push_refused_forms(
+    bundle: &FeatureDatumBundle,
+    member: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let code = DiagnosticCode::DatumAttributeUnavailable;
+    let mnemonic = code
+        .mnemonic()
+        .expect("DatumAttributeUnavailable carries a mnemonic");
+    for form in &bundle.refused {
+        let kind = match form {
+            DatumForm::Surface(_) => "surface",
+            DatumForm::Curve(_) => "curve",
+        };
+        diagnostics.push(
+            Diagnostic::warning(format!(
+                "{mnemonic}: `.{member}`: the feature's {form} {kind} has no datum in the \
+                 analytic datum lattice"
+            ))
+            .with_code(code),
+        );
     }
 }
 
