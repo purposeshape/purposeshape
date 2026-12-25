@@ -1415,8 +1415,6 @@ scripts/check-compute-trampoline-registration.sh :: gui/src-tauri/src/engine.rs:
 scripts/lib_portable.sh :: scripts/tree-sitter-generate.sh:95
 scripts/lib_portable.sh :: scripts/verify.sh:122
 scripts/lib_slot_acquire.sh :: lib_clock_stop.sh:140
-scripts/lib_test_semaphore.sh :: cargo-test-occt-gated.sh:100
-scripts/lib_test_semaphore.sh :: cargo-test-occt-gated.sh:43
 scripts/prd-gate-substrate-guard.sh :: tests/infra/test_prd_capability_check.sh:50
 scripts/reify-audit-freshness.sh :: crates/reify-audit/src/jcodemunch_index.rs:522
 scripts/reify-audit-freshness.sh :: crates/reify-audit/src/jcodemunch_index.rs:592
@@ -1424,9 +1422,6 @@ scripts/reify-audit-predone-wrapper.sh :: pre_done_hook.py:25
 scripts/release-scope-lib.sh :: diagnostics.rs:511
 scripts/release-scope-lib.sh :: scripts/verify.sh:986
 scripts/sample-test-binary-concurrency.sh :: tests/infra/run_all.sh:1722
-scripts/seed-warm-lane.sh :: git-rerere-guard.sh:735
-scripts/seed-warm-lane.sh :: scripts/warm-lane-gc.sh:648
-scripts/seed-warm-lane.sh :: warm-lane-gc.sh:648
 scripts/spec-anchor-lint.sh :: scripts/check_event_inventory.sh:135
 tests/infra/govtest_slice_reaper_lib.sh :: verify.py:3492
 tests/infra/govtest_slice_reaper_lib.sh :: verify.py:3503
