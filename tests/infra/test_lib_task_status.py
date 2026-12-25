@@ -319,8 +319,9 @@ def fields(line):
 class ThreeCliAgreement(unittest.TestCase):
     """One assigned, idle lane on a degenerate task/4242, read by all three CLIs.
 
-    MOUNT/base/target is non-empty with empty .invocation / .rustflags stamps
-    and RUSTFLAGS='', and PATH stubs `mountpoint` and `cp` exit 0, so preflight
+    MOUNT/base/target is non-empty, its build-config stamp
+    MOUNT/base/target.buildconfig holds empty RUSTFLAGS= and INVOCATION=
+    lines, RUSTFLAGS='', and PATH stubs `mountpoint` and `cp` exit 0, so preflight
     reaches Check 6. MOUNT/worktrees/_lane-1 is checked out on task/4242 with no
     commit of its own (so the ref is degenerate), and its lane-state record
     says assigned to 4242 with no lock file beside it (so the audit pins it).

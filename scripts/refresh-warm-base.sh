@@ -160,16 +160,21 @@
 #      the EXISTING lock (item 4b) without creating it. (Separates dir-entry
 #      refcount from XFS extent-refcount, which are orthogonal.) A gen kept for a
 #      reader keeps its sidecars and its pin.
-#   7. Write self-description stamps: <base_dir>.rustflags, <base_dir>.invocation
+#   7. Remove the legacy base-level stamps a pre-stamp refresh left,
+#      <base_dir>.rustflags and <base_dir>.invocation; the per-gen build-config
+#      stamp (item 4b) replaces them. Only after the swap (item 5): until the
+#      stamped gen is live, seed-warm-lane.sh's migration grandfather still reads
+#      them for the old unstamped gen, and their removal ends it. A failed rm is
+#      warned about, never fatal.
 #
 # In-flight clone independence (B6 + D10): the atomic symlink swap means readers
 # that have already resolved the symlink to a concrete gen dir remain coherent for
 # that gen. The reader-refcount flock defers dir-entry removal until the clone walk
 # completes — an rm while a reader holds flock -s would ENOENT the clone mid-walk.
 #
-# Sidecar stamp convention: <base_dir>.rustflags, <base_dir>.invocation, and
-# per-gen <base_dir>.gen.<N>.basecommit / .buildroot / .buildconfig / .lock are
-# adjacent to the base dir (sibling files, NOT inside the dir).
+# Sidecar stamp convention: the per-gen <base_dir>.gen.<N>.basecommit /
+# .buildroot / .buildconfig / .lock are adjacent to the base dir (sibling
+# files, NOT inside the dir). No base-level stamp is written (item 7).
 # warm-lane-preflight.sh Checks 4/5 read the live gen's .buildconfig;
 # seed-warm-lane.sh reads the gen's .buildconfig for its build-config guards,
 # .basecommit (authoritative) for delta-touch provenance, and .buildroot to
@@ -855,8 +860,14 @@ for _gc_n in "${!_gc_gens[@]}"; do
     _gc_reap_gen "$_gc_n"
 done
 
-# Step 7: self-description stamps (sibling files adjacent to the symlink, as before)
-printf '%s' "$RUSTFLAGS_VAL" > "$BASE_DIR.rustflags"
-printf '%s' "$INVOCATION_VAL" > "$BASE_DIR.invocation"
+# Step 7: remove the legacy base-level stamps a pre-stamp refresh left (header
+# item 7). The per-gen build-config stamp (Step 4b) replaced them, and removing
+# them ends seed-warm-lane.sh's migration grandfather (_legacy_build_config).
+# Only now, after the Step 5 swap: until the stamped gen is live, a seed of the
+# old unstamped gen still needs them. A failed rm is warned about, not fatal:
+# the base is already swapped, the new gen's stamp outranks them, and the
+# grandfather stays correct for the old gen while they exist.
+rm -f "$BASE_DIR.rustflags" "$BASE_DIR.invocation" \
+    || warn "could not remove the legacy $BASE_DIR.rustflags / $BASE_DIR.invocation; the next refresh retries it"
 
 ok "Base refreshed at $BASE_DIR (gen ${_next_gen})"
