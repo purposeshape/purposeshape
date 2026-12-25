@@ -59,6 +59,7 @@ from reify_verify import (  # noqa: E402
     environment,
     gatepaths,
     jsondata,
+    knobs,
     narrowing,
     nextest,
     policy,
@@ -81,7 +82,6 @@ from reify_verify.nextest import (  # noqa: E402
     TestRunner,
 )
 from reify_verify.phase import Phase  # noqa: E402
-from reify_verify import plan as plan_records  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
     CONFIRM_RECORDER,
     COUNTED_COMMANDS,
@@ -95,6 +95,7 @@ from reify_verify.plan import (  # noqa: E402
     InfraLeafLoop,
     Launcher,
     Marker,
+    NextestBuild,
     NextestFlags,
     NextestRun,
     NodeLaneJoin,
@@ -907,7 +908,7 @@ class TestSlotFdClosed(unittest.TestCase):
 def nextest_build(**overrides):
     fields = dict(selector=Workspace(), release=False, features=(), wall="60m", prio="", config_file="c.toml")
     fields.update(overrides)
-    return plan_records.NextestBuild(**fields)
+    return NextestBuild(**fields)
 
 
 def debug_spec(**overrides) -> PassSpec:
@@ -995,6 +996,44 @@ class TestDebugPassBuild(unittest.TestCase):
         with self.assertRaises(ValueError) as raised:
             PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", build_wall="45m")
         self.assertIn("gui-feature", str(raised.exception))
+
+    def test_a_profile_without_a_build_phase_takes_no_build_wall(self):
+        self.assertIsNone(policy.PROFILE_TABLE[Profile.RELEASE].build_phase, "premise: release has none")
+        with self.assertRaises(ValueError) as raised:
+            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m", build_wall="60m")
+        message = str(raised.exception)
+        for part in ("release", "build phase", "'60m'"):
+            self.assertIn(part, message)
+
+    def test_the_build_logs_under_its_profiles_build_phase(self):
+        step = nextest.emit_build(debug_spec(), recording_runner(confirm=None, no_fail_fast=False))
+        self.assertEqual(step.phase, policy.PROFILE_TABLE[Profile.DEBUG].build_phase)
+
+    def test_a_profile_sets_its_build_wall_knob_and_build_phase_together(self):
+        release = policy.PROFILE_TABLE[Profile.RELEASE]
+        cases = (
+            ("a knob without a phase", {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT}, "together"),
+            ("a phase without a knob", {"build_phase": Phase.DEBUG_NEXTEST_BUILD}, "together"),
+            (
+                "a nextest phase",
+                {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT, "build_phase": Phase.RELEASE_NEXTEST},
+                "no nextest phase",
+            ),
+            (
+                "a phase bearing no cargo",
+                {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT, "build_phase": Phase.POSTFLIGHT},
+                "bears cargo",
+            ),
+        )
+        for label, cells, part in cases:
+            with self.subTest(label):
+                with self.assertRaises(ValueError) as raised:
+                    dataclasses.replace(release, **cells)
+                self.assertIn(part, str(raised.exception))
+        opted_in = dataclasses.replace(
+            release, build_wall_knob=knobs.TEST_BUILD_TIMEOUT, build_phase=Phase.DEBUG_NEXTEST_BUILD
+        )
+        self.assertEqual(opted_in.build_phase, Phase.DEBUG_NEXTEST_BUILD)
 
     def test_a_build_without_a_config_is_refused(self):
         runner = recording_runner(config=None, confirm=None, no_fail_fast=False)
@@ -1640,6 +1679,15 @@ class TestCountedByInvariant(unittest.TestCase):
                     message = str(raised.exception)
                     for part in ("Step", counted_by.value, type(command).__name__):
                         self.assertIn(part, message)
+
+    def test_a_build_is_never_counted_by_a_junit_report(self):
+        build_step = (StepKind.CARGO, Phase.DEBUG_NEXTEST_BUILD, SlotFdClosed(nextest_build()), None, None)
+        self.assertIsNone(Step(*build_step).counted_by, "premise: an uncounted build step stands")
+        with self.assertRaises(ValueError) as raised:
+            Step(*build_step, counted_by=CountedBy.NEXTEST_JUNIT)
+        message = str(raised.exception)
+        for part in ("Step", CountedBy.NEXTEST_JUNIT.value, "runs tests", "NextestBuild"):
+            self.assertIn(part, message)
 
     def test_an_uncounted_step_holds_any_command_its_kind_allows(self):
         for kind, phase, command in command_samples():

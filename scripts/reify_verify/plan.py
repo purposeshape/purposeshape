@@ -488,8 +488,12 @@ COUNTED_COMMANDS = MappingProxyType(
     }
 )
 
-# The commands whose step may defer its failure: a test pass, and the node lane's projects and join; no later
-# step depends on any of them (PRD D10).
+# The commands whose step may defer its failure: a test pass or its build, and the node lane's projects and
+# join. No later step depends on a test pass or a node lane step (PRD D10). The pass after a build does: it
+# builds again, so on a role that does not fail fast a failed build is followed by its pass, which fails on
+# the same compile error (a second FAILED line), or after a build killed at its wall builds for up to its own
+# wall more. The build defers all the same (task 12901), so a debug compile error still lets the release pass
+# run, as it did while the debug build ran inside the debug pass; the run exits with the build's status.
 DEFERRING_COMMANDS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin)
 
 
@@ -517,6 +521,15 @@ class Step:
                 f"a {self.kind.value} step counted by {self.counted_by.value}",
                 COUNTED_COMMANDS[self.counted_by],
                 self.command,
+            )
+        if (
+            self.counted_by is CountedBy.NEXTEST_JUNIT
+            and isinstance(self.command, SlotFdClosed)
+            and isinstance(self.command.body, NextestBuild)
+        ):
+            raise ValueError(
+                f"Step: a step counted by its JUnit report ({CountedBy.NEXTEST_JUNIT.value}) runs tests, and a "
+                f"test-pass build runs none (body {self.command.body!r})"
             )
         if self.phase.cargo_bearing != (self.kind is StepKind.CARGO):
             raise ValueError(

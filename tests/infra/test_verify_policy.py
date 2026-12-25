@@ -519,6 +519,7 @@ D4_FIELDS = (
     "cargo_release_flag",
     "wall_knob",
     "build_wall_knob",
+    "build_phase",
     "narrowable",
     "confirm_manifest",
     "confirm_sidecar",
@@ -526,12 +527,12 @@ D4_FIELDS = (
     "confirm_id_suffix",
 )
 D4_KNOB_FIELDS = ("wall_knob", "build_wall_knob", "confirm_manifest", "confirm_sidecar", "retry_filter_env")
-# The debug pass's build has its own wall; the release pass keeps one wall over build and run.
+# The debug pass's build has its own wall and ledger phase; the release pass keeps one wall over build and run.
 D4_ROWS = {
-    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", "REIFY_VERIFY_TEST_BUILD_TIMEOUT", T,
+    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", "REIFY_VERIFY_TEST_BUILD_TIMEOUT", "debug_nextest_build", T,
               "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG", "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG",
               "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG", " (debug profile)"),
-    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", None, F,
+    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", None, None, F,
                 "REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE", "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE",
                 "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE", ""),
 }

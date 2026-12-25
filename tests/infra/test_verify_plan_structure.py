@@ -43,6 +43,8 @@ from executor_harness import (  # noqa: E402
     json_plan,
     kill_pids,
     launch,
+    nextest_builds,
+    nextest_test_runs,
     open_fifo,
     plan_steps,
     run_both,
@@ -915,9 +917,8 @@ class TestStepEnvironment(unittest.TestCase):
         """A pass's run carries it; the debug pass's `--no-run` build (task 12901) runs no test and carries none."""
         for side, run in self.runs.items():
             with self.subTest(side=side):
-                calls = nextest_runs(run)
-                passes = [argv for argv in calls if "--no-run" not in argv]
-                builds = [argv for argv in calls if "--no-run" in argv]
+                passes = [line.split()[1:] for line in nextest_test_runs(run.stub_log)]
+                builds = [line.split()[1:] for line in nextest_builds(run.stub_log)]
                 self.assertTrue(passes, "non-vacuity: a nextest pass ran")
                 self.assertTrue(builds, "non-vacuity: the debug pass's build ran")
                 for argv in passes:
