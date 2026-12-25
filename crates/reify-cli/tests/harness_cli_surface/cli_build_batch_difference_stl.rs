@@ -4,11 +4,35 @@
 //! Manifold and subtracts both hole grids from the plate in one
 //! `batch_difference` pass. The STEP build of the same file stays on OCCT.
 
-use crate::common;
+use std::process::{Command, ExitStatus, Stdio};
 
 use reify_test_support::stl_bytes::{
     binary_stl_aabb, binary_stl_edge_topology, binary_stl_enclosed_volume,
 };
+
+/// The tracked `examples/perforated_plate.ri`, as an absolute path.
+fn perforated_plate_path() -> String {
+    reify_test_support::examples_corpus::examples_dir()
+        .join("perforated_plate.ri")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Run the cargo-built `reify` with `args`; returns `(status, stdout, stderr)`.
+fn run_reify(args: &[&str]) -> (ExitStatus, String, String) {
+    let output = Command::new(reify_test_support::test_package::bin_exe("reify"))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("failed to execute the cargo-built reify binary");
+    (
+        output.status,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
 
 /// The `--verbose` provenance line for the plate's realization, e.g.
 /// `  PerforatedPlate#realization[0]: kernel: occt, repr: BRep`.
@@ -23,8 +47,8 @@ fn plate_provenance_line(stdout: &str) -> &str {
 /// asserting it exits 0 and writes the file; returns stdout and the file path.
 fn build_plate(dir: &std::path::Path, file: &str) -> (String, std::path::PathBuf) {
     let output_path = dir.join(file);
-    let example = common::example_path("perforated_plate.ri");
-    let (status, stdout, stderr) = common::run_with_args(&[
+    let example = perforated_plate_path();
+    let (status, stdout, stderr) = run_reify(&[
         "build",
         &example,
         "-o",
@@ -141,8 +165,8 @@ fn build_perforated_plate_3mf_routes_the_batch_difference_to_manifold() {
 fn build_perforated_plate_obj_does_not_route_to_manifold() {
     let dir = tempfile::tempdir().expect("failed to create temp dir");
     let output_path = dir.path().join("plate.obj");
-    let example = common::example_path("perforated_plate.ri");
-    let (status, stdout, stderr) = common::run_with_args(&[
+    let example = perforated_plate_path();
+    let (status, stdout, stderr) = run_reify(&[
         "build",
         &example,
         "-o",
@@ -183,7 +207,7 @@ fn a_posed_assembly_of_the_batch_plate_never_leaves_a_partial_stl() {
     let source_path = dir.path().join("assy.ri");
     std::fs::write(&source_path, POSED_ASSEMBLY).expect("failed to write assy.ri");
     let stl_path = dir.path().join("assy.stl");
-    let (status, stdout, stderr) = common::run_with_args(&[
+    let (status, stdout, stderr) = run_reify(&[
         "build",
         source_path.to_str().expect("temp path is not valid UTF-8"),
         "-o",
