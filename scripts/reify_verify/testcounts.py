@@ -39,7 +39,7 @@ from pathlib import Path
 
 from verify_events_lib import first_run, read_events
 
-from reify_verify import attestation, knobs
+from reify_verify import attestation
 from reify_verify.attestation import TestCounts
 from reify_verify.diagnostics import WARNING, emit
 from reify_verify.journal import TIMING_OUT
