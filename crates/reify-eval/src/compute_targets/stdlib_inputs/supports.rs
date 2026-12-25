@@ -78,14 +78,14 @@ pub(crate) enum SupportSpec {
 
 /// A decoded supports list split by placement, each half in list order.
 ///
-/// `point_indices[k]` is `points[k]`'s 0-based position in the WHOLE list:
-/// the `PointSupport #<i>` its diagnostics name (ζ #8252). Both are filled
-/// in one loop, so they cannot misalign.
+/// Each point travels with its 0-based position in the WHOLE list, as
+/// `(index, target)`: the `PointSupport #<index>` its diagnostics name
+/// (ζ #8252), so a consumer that filters or reorders `points` keeps every
+/// label with its target.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct PartitionedSupports {
     pub faces: Vec<FaceSupportSpec>,
-    pub points: Vec<PointTarget>,
-    pub point_indices: Vec<usize>,
+    pub points: Vec<(usize, PointTarget)>,
 }
 
 /// `specs` split into its face and point supports, each in list order.
@@ -94,10 +94,7 @@ pub(crate) fn partition_supports(specs: Vec<SupportSpec>) -> PartitionedSupports
     for (index, spec) in specs.into_iter().enumerate() {
         match spec {
             SupportSpec::Face(face) => partitioned.faces.push(face),
-            SupportSpec::Point(point) => {
-                partitioned.points.push(point);
-                partitioned.point_indices.push(index);
-            }
+            SupportSpec::Point(point) => partitioned.points.push((index, point)),
         }
     }
     partitioned
@@ -231,7 +228,7 @@ mod tests {
             pinned_support(named_target("x_max")),
         ])
         .expect("a well-formed mixed list decodes");
-        let PartitionedSupports { faces, points, .. } = partition_supports(specs);
+        let PartitionedSupports { faces, points } = partition_supports(specs);
         assert_eq!(
             faces,
             vec![
@@ -248,16 +245,22 @@ mod tests {
         assert_eq!(
             points,
             vec![
-                PointTarget {
-                    at: [0.0, 0.0, 0.0],
-                    radius: 0.0,
-                    span: None,
-                },
-                PointTarget {
-                    at: [1.0, 0.0, 0.0],
-                    radius: 0.5,
-                    span: None,
-                },
+                (
+                    0,
+                    PointTarget {
+                        at: [0.0, 0.0, 0.0],
+                        radius: 0.0,
+                        span: None,
+                    }
+                ),
+                (
+                    2,
+                    PointTarget {
+                        at: [1.0, 0.0, 0.0],
+                        radius: 0.5,
+                        span: None,
+                    }
+                ),
             ]
         );
     }

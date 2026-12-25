@@ -79,15 +79,12 @@ pub fn fea_structured_detail(failure: &FeaFailure) -> Option<FeaDetail> {
     failure.structured_detail().and_then(fea_detail_from_solver)
 }
 
-/// Map a solver-side structured detail that no [`FeaFailure`] carries (the
-/// Info-level `PointTargetResolved` a modal solve emits) onto the contract
-/// payload, under the same narrowing policy as [`fea_structured_detail`]:
-/// `None` when a count does not fit the contract's u32.
-pub(crate) fn fea_detail_of(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
-    fea_detail_from_solver(detail)
-}
-
-fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
+/// Map any solver-side structured detail onto the contract-owned
+/// [`FeaDetail`] payload: a [`FeaFailure`]'s overlay (through
+/// [`fea_structured_detail`]) or the Info-level `PointTargetResolved` a modal
+/// solve emits. `None` when an id or count does not fit the contract's u32:
+/// the overlay is dropped whole rather than pointing at something else.
+pub(crate) fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
     match detail {
         FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => Some(FeaDetail::Unconstrained {
             rigid_body_modes: rigid_body_modes
@@ -430,9 +427,9 @@ mod tests {
         );
     }
 
-    // ── fea_detail_of: PointTargetResolved (coordinate-target-fea ζ #8252) ──
+    // ── fea_detail_from_solver: PointTargetResolved (ζ #8252) ──────────────
 
-    use super::fea_detail_of;
+    use super::fea_detail_from_solver;
     use reify_compute_contract::PointTargetKind;
     use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind as SolverPointTargetKind};
 
@@ -450,9 +447,9 @@ mod tests {
     }
 
     #[test]
-    fn fea_detail_of_maps_point_target_resolved_to_the_contract_payload() {
+    fn fea_detail_from_solver_maps_point_target_resolved_to_the_contract_payload() {
         let centroid = [0.1, 0.148, 0.006];
-        match fea_detail_of(point_target_resolved(SolverPointTargetKind::Support, 2, 1)) {
+        match fea_detail_from_solver(point_target_resolved(SolverPointTargetKind::Support, 2, 1)) {
             Some(FeaDetail::PointTargetResolved {
                 kind,
                 index,
@@ -473,13 +470,13 @@ mod tests {
     }
 
     #[test]
-    fn fea_detail_of_maps_every_point_target_kind() {
+    fn fea_detail_from_solver_maps_every_point_target_kind() {
         for (solver, contract) in [
             (SolverPointTargetKind::Support, PointTargetKind::Support),
             (SolverPointTargetKind::Force, PointTargetKind::Force),
             (SolverPointTargetKind::Mass, PointTargetKind::Mass),
         ] {
-            match fea_detail_of(point_target_resolved(solver, 0, 1)) {
+            match fea_detail_from_solver(point_target_resolved(solver, 0, 1)) {
                 Some(FeaDetail::PointTargetResolved { kind, .. }) => {
                     assert_eq!(kind, contract, "for solver kind {solver:?}")
                 }
@@ -490,10 +487,10 @@ mod tests {
 
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn fea_detail_of_drops_a_point_target_count_beyond_u32() {
+    fn fea_detail_from_solver_drops_a_point_target_count_beyond_u32() {
         let largest = u32::MAX as usize;
         assert!(
-            fea_detail_of(point_target_resolved(
+            fea_detail_from_solver(point_target_resolved(
                 SolverPointTargetKind::Support,
                 largest,
                 largest
@@ -502,7 +499,7 @@ mod tests {
             "non-vacuity: the largest u32 index and node count must map"
         );
         assert_eq!(
-            fea_detail_of(point_target_resolved(
+            fea_detail_from_solver(point_target_resolved(
                 SolverPointTargetKind::Support,
                 largest + 1,
                 1
@@ -511,7 +508,7 @@ mod tests {
             "an index beyond u32 must drop the overlay, never wrap"
         );
         assert_eq!(
-            fea_detail_of(point_target_resolved(
+            fea_detail_from_solver(point_target_resolved(
                 SolverPointTargetKind::Support,
                 0,
                 largest + 1

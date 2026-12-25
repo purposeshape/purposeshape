@@ -152,7 +152,8 @@ coordinates, the nearest-node distance, and `h_max`.
 - A Completed modal solve reports where each point resolved (ζ #8252,
   coordinate-target-fea §11): one `FeaPointTargetResolved` Info per point,
   naming `PointSupport #<i>` (its 0-based position in `boundary_conditions`),
-  its `at`, the patch's node count and centroid, with the same facts as a
+  its `at`, the patch's node count and centroid (both points printed in mm
+  to 3 decimals), with the same facts at full SI precision as a
   structured `FeaDetail::PointTargetResolved` payload the GUI lists. The
   patch is resolved over the order-correct node set (P2 midside nodes
   included). A refused or failed solve reports none. The static solve does

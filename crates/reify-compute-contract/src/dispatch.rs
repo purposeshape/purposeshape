@@ -80,12 +80,17 @@ pub enum ComputeOutcome {
         /// Intended for cache-eviction heuristics; `None` means "unknown".
         cost_per_byte: Option<f64>,
         /// Non-fatal diagnostics generated during computation.  Never a
-        /// `Severity::Error`, debug-asserted by [`ComputeOutcome::completed`]:
-        /// an Error means the outcome is [`ComputeOutcome::Failed`].
+        /// `Severity::Error`, debug-asserted by every Completed constructor
+        /// ([`ComputeOutcome::completed`], [`ComputeOutcome::completed_with_warm_state`],
+        /// [`ComputeOutcome::completed_with_detail`]); a hand-built literal is
+        /// not asserted.  An Error means the outcome is [`ComputeOutcome::Failed`].
         diagnostics: Vec<Diagnostic>,
-        /// Typed structured-detail overlays (R3b-1/#4802).  Empty on all
-        /// targets except FEA-elastic-static (where Unconstrained carries the
-        /// 6-mode payload on the warned-but-Completed outcome).
+        /// Typed structured-detail overlays (R3b-1/#4802).  Two targets emit
+        /// them on a Completed outcome: FEA-elastic-static (Unconstrained
+        /// carries the 6-mode payload on the warned-but-Completed outcome) and
+        /// `modal_analysis` (one Info-level `FeaDetail::PointTargetResolved`
+        /// per `PointSupport`, coordinate-target-fea ζ #8252).  Empty on every
+        /// other target.
         structured_detail: Vec<StructuredComputeDetail>,
     },
     /// The computation was cancelled via the [`CancellationHandle`].
@@ -136,6 +141,27 @@ impl ComputeOutcome {
             cost_per_byte,
             diagnostics,
             structured_detail: Vec::new(),
+        }
+    }
+
+    /// A [`ComputeOutcome::Completed`] carrying typed `structured_detail`
+    /// overlays beside its diagnostics, donating `new_warm_state` when it is
+    /// `Some`.  Like every Completed constructor it debug-asserts that no
+    /// diagnostic is a `Severity::Error`, which a hand-built literal would not.
+    pub fn completed_with_detail(
+        result: Value,
+        diagnostics: Vec<Diagnostic>,
+        new_warm_state: Option<OpaqueState>,
+        cost_per_byte: Option<f64>,
+        structured_detail: Vec<StructuredComputeDetail>,
+    ) -> Self {
+        debug_assert_completed_diagnostics_carry_no_error(&diagnostics);
+        Self::Completed {
+            result,
+            new_warm_state,
+            cost_per_byte,
+            diagnostics,
+            structured_detail,
         }
     }
 
@@ -283,6 +309,64 @@ mod tests {
             vec![Diagnostic::error("E_Probe: failure")],
             OpaqueState::new(7_u32, 4),
             None,
+        );
+    }
+
+    #[test]
+    fn completed_with_detail_carries_its_overlays_state_and_cost() {
+        use crate::fea_detail::{FeaDetail, PointTargetKind};
+
+        use super::StructuredComputeDetail;
+
+        let overlay = StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
+            kind: PointTargetKind::Support,
+            index: 1,
+            node_count: 1,
+            centroid: [0.25, 0.5, 0.0],
+        });
+        let outcome = ComputeOutcome::completed_with_detail(
+            Value::Real(1.5),
+            vec![Diagnostic::info("I_Probe: resolved")],
+            Some(OpaqueState::new(7_u32, 4)),
+            Some(0.25),
+            vec![overlay.clone()],
+        );
+        let ComputeOutcome::Completed {
+            result,
+            new_warm_state,
+            cost_per_byte,
+            diagnostics,
+            structured_detail,
+        } = outcome
+        else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        assert_eq!(result, Value::Real(1.5));
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, Severity::Info);
+        let state = new_warm_state.expect("the warm state is donated");
+        assert_eq!(state.downcast_ref::<u32>(), Some(&7));
+        assert_eq!(cost_per_byte, Some(0.25));
+        assert_eq!(structured_detail, vec![overlay]);
+
+        let ComputeOutcome::Completed { new_warm_state, .. } =
+            ComputeOutcome::completed_with_detail(Value::Undef, vec![], None, None, vec![])
+        else {
+            panic!("completed_with_detail always builds a Completed outcome");
+        };
+        assert!(new_warm_state.is_none(), "`None` donates nothing");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Severity::Error")]
+    fn completed_with_detail_refuses_an_error_diagnostic() {
+        let _ = ComputeOutcome::completed_with_detail(
+            Value::Undef,
+            vec![Diagnostic::error("E_Probe: failure")],
+            None,
+            None,
+            Vec::new(),
         );
     }
 

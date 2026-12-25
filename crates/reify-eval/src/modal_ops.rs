@@ -55,7 +55,7 @@ use crate::arg_acceptance::{
     angle_spec, dimensionless_spec, force_spec, frequency_spec, impulse_spec, length_spec,
     time_spec,
 };
-use crate::compute_targets::fea_diagnostics::fea_detail_of;
+use crate::compute_targets::fea_diagnostics::fea_detail_from_solver;
 use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
@@ -1483,9 +1483,14 @@ pub(crate) fn run_modal_analysis(
     // Partitioned BEFORE the mesh build: a point support selects the C8 grid.
     let PartitionedSupports {
         faces,
-        points,
-        point_indices,
+        points: listed_points,
     } = partition_supports(options.boundary_conditions);
+    // The targets alone, for the realization and the off-body check; the
+    // `(index, target)` pairs stay whole for the resolution reports below.
+    let points: Vec<PointTarget> = listed_points
+        .iter()
+        .map(|(_, target)| target.clone())
+        .collect();
     let element_order = options.element_order;
     // The one grid this solve meshes (C8, ζ #8252): legacy without a point,
     // y resolved (or the thin-P2 quadratic rule) with one. Build the beam mesh
@@ -1556,10 +1561,7 @@ pub(crate) fn run_modal_analysis(
     // over the SAME order-correct node set the Dirichlet BCs just used. Built
     // here, while `modal_mesh` is still borrowed (the assembly below consumes
     // it), but emitted at (9) on a Completed solve only.
-    let resolutions = point_support::resolution_reports(
-        point_indices.iter().copied().zip(&points),
-        modal_mesh.nodes(),
-    );
+    let resolutions = point_support::resolution_reports(&listed_points, modal_mesh.nodes());
     let eigen_opts = EigenSolverOptions {
         n_modes: options.n_modes,
         tol: options.tol,
@@ -1721,18 +1723,15 @@ pub(crate) fn run_modal_analysis(
     let mut structured_detail = Vec::with_capacity(resolutions.len());
     for (info, detail) in resolutions {
         diagnostics.push(info);
-        structured_detail.extend(fea_detail_of(detail).map(StructuredComputeDetail::Fea));
+        structured_detail.extend(fea_detail_from_solver(detail).map(StructuredComputeDetail::Fea));
     }
-    // A literal, not `completed_with_warm_state`, so the payload rides along
-    // (the `elastic_static::tet_completed` idiom); no note above is an Error,
-    // because an Error-carrying eigensolve returned through `modal_failure`.
-    let outcome = ComputeOutcome::Completed {
+    let outcome = ComputeOutcome::completed_with_detail(
         result,
-        new_warm_state: Some(state),
-        cost_per_byte,
         diagnostics,
+        Some(state),
+        cost_per_byte,
         structured_detail,
-    };
+    );
     ModalTrampolineRun {
         outcome,
         reused_assembly,
@@ -4196,7 +4195,7 @@ mod tests {
     use crate::compute_targets::modal_result::{
         FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
         MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
-        ModalResultParts, ModeParts, build_modal_result, build_mode,
+        ModalResultParts, ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
     };
     use crate::compute_targets::node_patch::PointTarget;
     use crate::{CancellationHandle, ComputeOutcome};
@@ -4976,24 +4975,9 @@ mod tests {
                 .0
         };
         let frequencies = |run: &ModalTrampolineRun| -> Vec<f64> {
-            let ComputeOutcome::Completed { result, .. } = &run.outcome else {
-                panic!("the modal solve must Complete, got {:?}", run.outcome);
-            };
-            let Value::StructureInstance(data) = result else {
-                panic!("expected a ModalResult, got {result:?}");
-            };
-            let Some(Value::List(modes)) = data.fields.get("modes") else {
-                panic!("ModalResult.modes must be a List: {data:?}");
-            };
-            modes
+            decoded_modes(&run.outcome)
                 .iter()
-                .map(|mode| match mode {
-                    Value::StructureInstance(m) => match m.fields.get("frequency") {
-                        Some(Value::Scalar { si_value, .. }) => *si_value,
-                        other => panic!("Mode.frequency must be a Scalar, got {other:?}"),
-                    },
-                    other => panic!("a mode must be a Mode StructureInstance, got {other:?}"),
-                })
+                .map(|mode| mode.frequency_hz)
                 .collect()
         };
 
@@ -8574,27 +8558,26 @@ mod tests {
         inputs
     }
 
-    /// The per-node entry count of every returned `Mode.shape` of a Completed
-    /// modal solve: the solved mesh's node count.
-    fn mode_shape_lengths(outcome: &ComputeOutcome) -> Vec<usize> {
+    /// The modes of a Completed modal solve, read through the production
+    /// decoder [`decode_modal_result_modes`] (which refuses an empty list), so
+    /// no test spells the `ModalResult` field layout by hand.
+    fn decoded_modes(outcome: &ComputeOutcome) -> Vec<ModeParts> {
         let ComputeOutcome::Completed { result, .. } = outcome else {
             panic!("the modal solve must complete, got {outcome:?}");
         };
-        let Value::StructureInstance(data) = result else {
-            panic!("expected a ModalResult StructureInstance, got {result:?}");
-        };
-        let Some(Value::List(modes)) = data.fields.get("modes") else {
-            panic!("ModalResult.modes must be a List: {data:?}");
-        };
-        assert!(!modes.is_empty(), "the solve must return modes");
-        modes
-            .iter()
-            .map(|mode| match mode {
-                Value::StructureInstance(m) => match m.fields.get("shape") {
-                    Some(Value::List(nodes)) => nodes.len(),
-                    other => panic!("Mode.shape must be a List, got {other:?}"),
-                },
-                other => panic!("a mode must be a Mode StructureInstance, got {other:?}"),
+        decode_modal_result_modes(result)
+            .unwrap_or_else(|err| panic!("a Completed solve returns a ModalResult: {err}"))
+    }
+
+    /// The per-node entry count of every returned `Mode.shape` of a Completed
+    /// modal solve: the solved mesh's node count.
+    fn mode_shape_lengths(outcome: &ComputeOutcome) -> Vec<usize> {
+        decoded_modes(outcome)
+            .into_iter()
+            .map(|mode| {
+                mode.shape
+                    .expect("a solid modal solve writes every Mode.shape")
+                    .len()
             })
             .collect()
     }

@@ -740,7 +740,10 @@ fn decode_elastic_inputs<'a>(
     } = collect_loads(&loads, density);
     let supports = decode_supports(&value_inputs[5]).map_err(decode_failed)?;
     let support_count = supports.len();
-    let PartitionedSupports { faces, points, .. } = partition_supports(supports);
+    let PartitionedSupports { faces, points } = partition_supports(supports);
+    // The static path names no point by its list position (only modal
+    // reports resolutions, ζ #8252), so it keeps the targets alone.
+    let points: Vec<PointTarget> = points.into_iter().map(|(_, target)| target).collect();
 
     // ── (3a) Point supports (task 7189) ──────────────────────────────────────
     //
@@ -1417,13 +1420,13 @@ fn tet_completed(
         warm_started: reported.warm_started,
         aposteriori,
     });
-    ComputeOutcome::Completed {
+    ComputeOutcome::completed_with_detail(
         result,
+        route_diagnostics,
         new_warm_state,
         cost_per_byte,
-        diagnostics: route_diagnostics,
         structured_detail,
-    }
+    )
 }
 
 /// The tet/solid route: its boundary conditions and the pre-solve refusal,
