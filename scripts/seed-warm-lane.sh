@@ -130,6 +130,10 @@
 #          fingerprint.  Mismatch → actionable stderr naming both values, FAILED,
 #          nothing on stdout, no cp invoked.  An absent stamp, or a stamp without
 #          one of the two keys, → FAILED the same way ("no build-config stamp").
+#          One bounded migration exception (_legacy_build_config): an unstamped
+#          <base>.gen.<digits> beside BOTH legacy <base>.rustflags and
+#          <base>.invocation of a pre-stamp refresh is checked against those,
+#          with a [warn]; refresh removes them after its next swap.
 #
 # Clone (S2):
 #   cp -a --reflink=always <base_target_dir> <lane_dir>/target
@@ -626,6 +630,31 @@ _build_config_value() {
     local line
     line="$(grep -m1 -- "^$2=" "$1" 2>/dev/null)" || return 1
     printf '%s\n' "${line#"$2"=}"
+}
+
+# _legacy_build_config <gen_dir>: the bounded MIGRATION grandfather of a
+# pre-stamp base (task 9317). When <gen_dir> is a concrete <base>.gen.<digits>
+# and BOTH legacy base-level files <base>.rustflags and <base>.invocation a
+# pre-stamp refresh-warm-base.sh wrote exist, set RECORDED_RUSTFLAGS and
+# RECORDED_INVOCATION from them and warn; else return 1 and set nothing. Called
+# only when <gen_dir>.buildconfig is absent. Self-closing: refresh no longer
+# writes those files and removes any it finds after its swap, so once the first
+# stamped gen is live this branch is unreachable, and a follow-up deletes this
+# function whole.
+_legacy_build_config() {
+    local gen_dir="$1" legacy
+    case "$(basename "$gen_dir")" in
+        *.gen.*) ;;
+        *) return 1 ;;
+    esac
+    case "${gen_dir##*.gen.}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    legacy="${gen_dir%.gen.*}"
+    [ -f "${legacy}.rustflags" ] && [ -f "${legacy}.invocation" ] || return 1
+    RECORDED_RUSTFLAGS="$(cat "${legacy}.rustflags")"
+    RECORDED_INVOCATION="$(cat "${legacy}.invocation")"
+    warn "no build-config stamp for $gen_dir: its build config is taken from ${legacy}.rustflags and ${legacy}.invocation, written by a pre-stamp scripts/refresh-warm-base.sh; the next refresh writes the stamp and removes them (migration grandfather, task 9317)."
 }
 
 # Read the authoritative per-gen landed-commit stamp written by refresh-warm-base.sh.
@@ -1277,26 +1306,33 @@ fi
 # derivation as _read_basecommit_stamp and reads THIS gen's own build config.
 BUILD_CONFIG_STAMP="${BASE_TARGET_DIR}.buildconfig"
 if [ ! -f "$BUILD_CONFIG_STAMP" ]; then
-    err "no build-config stamp: $BUILD_CONFIG_STAMP is absent, so the base's RUSTFLAGS and invocation fingerprint are unknown."
-    err "scripts/refresh-warm-base.sh writes it beside every gen it promotes; re-promote the base with it."
-    err "A caller that passes the <base> symlink instead of its concrete <base>.gen.<N> breaks the D8 resolve convention: the stamp sits beside the gen, not the link."
-    exit "$RC_FAILED"
-fi
-if ! RECORDED_RUSTFLAGS="$(_build_config_value "$BUILD_CONFIG_STAMP" RUSTFLAGS)"; then
-    err "Build-config stamp has no RUSTFLAGS= line: $BUILD_CONFIG_STAMP"
-    err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
-    exit "$RC_FAILED"
-fi
-if ! RECORDED_INVOCATION="$(_build_config_value "$BUILD_CONFIG_STAMP" INVOCATION)"; then
-    err "Build-config stamp has no INVOCATION= line: $BUILD_CONFIG_STAMP"
-    err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
-    exit "$RC_FAILED"
+    # The one exception, a bounded migration: an unstamped gen of a pre-stamp
+    # refresh, beside both of that refresh's legacy files.
+    if ! _legacy_build_config "$BASE_TARGET_DIR"; then
+        err "no build-config stamp: $BUILD_CONFIG_STAMP is absent, so the base's RUSTFLAGS and invocation fingerprint are unknown."
+        err "scripts/refresh-warm-base.sh writes it beside every gen it promotes; re-promote the base with it."
+        err "A caller that passes the <base> symlink instead of its concrete <base>.gen.<N> breaks the D8 resolve convention: the stamp sits beside the gen, not the link."
+        exit "$RC_FAILED"
+    fi
+    BUILD_CONFIG_SOURCE="the legacy ${BASE_TARGET_DIR%.gen.*}.rustflags / .invocation of a pre-stamp base"
+else
+    BUILD_CONFIG_SOURCE="the base gen's build-config stamp $BUILD_CONFIG_STAMP"
+    if ! RECORDED_RUSTFLAGS="$(_build_config_value "$BUILD_CONFIG_STAMP" RUSTFLAGS)"; then
+        err "Build-config stamp has no RUSTFLAGS= line: $BUILD_CONFIG_STAMP"
+        err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
+        exit "$RC_FAILED"
+    fi
+    if ! RECORDED_INVOCATION="$(_build_config_value "$BUILD_CONFIG_STAMP" INVOCATION)"; then
+        err "Build-config stamp has no INVOCATION= line: $BUILD_CONFIG_STAMP"
+        err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
+        exit "$RC_FAILED"
+    fi
 fi
 
 # ── B5/D4: RUSTFLAGS guard (fail-closed, before any work) ────────────────────
 ENV_RUSTFLAGS="${RUSTFLAGS:-}"
 if [ "$ENV_RUSTFLAGS" != "$RECORDED_RUSTFLAGS" ]; then
-    err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but the base gen's build-config stamp records RUSTFLAGS=${RECORDED_RUSTFLAGS@Q} ($BUILD_CONFIG_STAMP)"
+    err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but ${BUILD_CONFIG_SOURCE} records RUSTFLAGS=${RECORDED_RUSTFLAGS@Q}"
     err "The base artifact was built with different RUSTFLAGS — seeding would produce a cold rebuild."
     err "Re-promote the base with scripts/refresh-warm-base.sh under the RUSTFLAGS the lanes use, or seed under the recorded one."
     exit "$RC_FAILED"
@@ -1305,7 +1341,7 @@ fi
 # ── S1: invocation fingerprint guard (fail-closed, before any work) ──────────
 ENV_INVOCATION="${REIFY_WARM_LANE_INVOCATION:-}"
 if [ "$ENV_INVOCATION" != "$RECORDED_INVOCATION" ]; then
-    err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but the base gen's build-config stamp records INVOCATION=${RECORDED_INVOCATION@Q} ($BUILD_CONFIG_STAMP)"
+    err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but ${BUILD_CONFIG_SOURCE} records INVOCATION=${RECORDED_INVOCATION@Q}"
     err "The base artifact was built with a different invocation fingerprint — seeding would produce a cold rebuild."
     err "Re-promote the base with scripts/refresh-warm-base.sh under the fingerprint the lanes use, or seed under the recorded one."
     exit "$RC_FAILED"
