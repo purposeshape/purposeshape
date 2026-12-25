@@ -125,7 +125,8 @@ impl<'a> TrialModel<'a> {
 /// If `x.len() != model.auto_params.len()`. The mapping is positional, so an
 /// `x` of any other length names no point at all; silently truncating it would
 /// stand the solve at a point it never named.
-pub(crate) fn build_trial_values(model: &TrialModel<'_>, x: &[f64]) -> ValueMap {
+// G-allow: solve-on-the-core κ₁'s flat-problem arithmetic, reached by scenario V6 (reify-eval-instances corpus runner) until the real search's own arithmetic calls it: ο #11855
+pub fn build_trial_values(model: &TrialModel<'_>, x: &[f64]) -> ValueMap {
     assert_eq!(
         model.auto_params.len(),
         x.len(),
@@ -255,7 +256,8 @@ pub(crate) fn build_trial_values(model: &TrialModel<'_>, x: &[f64]) -> ValueMap 
 ///   `debug_assert!` unwinds, and `values` is a `&mut` borrow the caller drops
 ///   on unwind, so no partially-folded map can escape.
 #[inline]
-pub(crate) fn fold_dependent_cells<'c>(
+// G-allow: solve-on-the-core κ₁'s flat-problem arithmetic, reached by scenario V6 (reify-eval-instances corpus runner) until the real search's own arithmetic calls it: ο #11855
+pub fn fold_dependent_cells<'c>(
     values: &mut ValueMap,
     dependent_cells: impl IntoIterator<Item = &'c (ValueCellId, CompiledExpr)>,
     functions: &[CompiledFunction],

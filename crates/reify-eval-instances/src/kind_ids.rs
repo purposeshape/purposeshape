@@ -28,3 +28,4 @@ pub(crate) const TOLERANCE_CLASS: KindId = KindId("instances.tolerance-class");
 pub(crate) const BODIES: KindId = KindId("instances.bodies");
 pub(crate) const DISPLAY_LIST: KindId = KindId("instances.display-list");
 pub(crate) const EXPORT_SET: KindId = KindId("instances.export-set");
+pub(crate) const UNIT: KindId = KindId("instances.unit");

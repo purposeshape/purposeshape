@@ -18,6 +18,7 @@ use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
 use crate::declarations::CollectionAt;
+use crate::formulas::Formulas;
 use crate::guards::GuardTest;
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -41,6 +42,10 @@ pub(crate) struct Problem {
     /// trial to split a group by its absent links
     /// ([`crate::before_trial::link_presence`]).
     pub(crate) links: Vec<LinkGuards>,
+    /// How its instance computes each member and each constraint: the unit
+    /// each runs and where its names are read, or why it runs none (PRD
+    /// solve-on-the-core 15 point 7), which the flat problem reads.
+    pub(crate) formulas: Formulas,
 }
 
 /// A constraint of the problem's own listed under guards, and the unknowns
@@ -124,7 +129,13 @@ pub(crate) struct ProblemUnknown {
     /// For a sub's placement written `at auto`, how that `auto` is written;
     /// `None` for every other unknown.
     pub(crate) placement: Option<PlacementAuto>,
-    /// What it is solved as, from its declared type.
+    /// Its declared value type: a named unknown's declared value type, an
+    /// argument `auto`'s (a sub's or a constructor call's) receiving
+    /// parameter's type; `None` for a placement and an unknown declared
+    /// otherwise. What a flat problem types it as.
+    pub(crate) value_type: Option<Type>,
+    /// What it is solved as, from its declared value type
+    /// ([`UnknownSort::of_value_type`]).
     pub(crate) sort: UnknownSort,
 }
 
@@ -153,21 +164,20 @@ impl UnknownSort {
         }
     }
 
-    /// The sort of an `auto` written as an argument, a sub's or a
-    /// constructor call's, whose receiving parameter is declared of type
-    /// `parameter_type`: by that type, other where it is not known. The one
-    /// rule for both kinds of argument `auto`.
-    pub(crate) fn received_as(parameter_type: Option<&Type>) -> Self {
-        parameter_type.map_or(UnknownSort::Other, UnknownSort::of)
+    /// The sort of an unknown whose declared value type is `value_type`:
+    /// by that type, other where it has none. The one rule: every unknown's
+    /// sort is computed from the value type it records.
+    pub(crate) fn of_value_type(value_type: Option<&Type>) -> Self {
+        value_type.map_or(UnknownSort::Other, UnknownSort::of)
     }
+}
 
-    /// The sort of an unknown declared as `declared`: a value's by its
-    /// type, anything else other.
-    pub(crate) fn declared(declared: &DeclaredType) -> Self {
-        match declared {
-            DeclaredType::Value(ty) => UnknownSort::of(ty),
-            _ => UnknownSort::Other,
-        }
+/// The declared value type of an unknown declared as `declared`: a value's
+/// type, none for anything else.
+pub(crate) fn declared_value_type(declared: &DeclaredType) -> Option<&Type> {
+    match declared {
+        DeclaredType::Value(ty) => Some(ty),
+        _ => None,
     }
 }
 

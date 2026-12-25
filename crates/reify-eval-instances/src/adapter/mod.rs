@@ -12,7 +12,9 @@ mod state_tests;
 mod round_reads;
 mod unbuilt;
 
-// The placed reads' tests reach a placement as the adapter does; the
-// adapter hands `walked` to `crate::placed_read` itself.
-#[cfg(test)]
-pub(crate) use reader::walked;
+// The one map from a unit's reference to the core ref it reads, relative
+// to its node's bindings: the flat problem (solve-on-the-core κ₁ #11846)
+// places each reference by it, and asks `crate::placed_read` which reads
+// are placed with `walked`, as the adapter hands it in itself; the placed
+// reads' tests reach a placement the same way.
+pub(crate) use reader::{core_ref, walked};

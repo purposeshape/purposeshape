@@ -804,6 +804,13 @@ pub(crate) fn measure(subjects: &SubjectNames) -> Declaration {
     subject_bindings::pass_on(declaration, subjects)
 }
 
+/// The node that passes on the unit at `key`: a child a solve declares to
+/// read a unit by its key (solve-on-the-core κ₁ #11846,
+/// [`crate::unit_node`]).
+pub(crate) fn unit_input(key: &InputKey) -> Declaration {
+    Declaration::new(kind_ids::UNIT).bind(UNIT, Binding::Input(key.clone()))
+}
+
 /// `declaration` evaluating `unit`, its names read at its declarer.
 fn own_unit(declaration: Declaration, unit: &InputKey) -> Declaration {
     declaration
@@ -904,8 +911,9 @@ pub(crate) fn port(port: &WrittenPort, place: &UnitPlace<'_>) -> Declaration {
 /// What its declarer tells a solve: passed the declarer's table,
 /// definition, and the arguments and braces it was given, which a root,
 /// and a list's element, was not, each as the declarer's declaration at
-/// `position` binds it; or the arguments it was made with. It reads
-/// nothing evaluated.
+/// `position` binds it; or the arguments it was made with; and the table of
+/// member kinds the declarer declares its members by, from which it records
+/// each member's and constraint's formula. It reads nothing evaluated.
 pub(crate) fn problem(position: Position) -> Declaration {
     let chosen = |name: &str| Binding::Passed(Ref::binding(at_position(name, position)));
     Declaration::new(kind_ids::PROBLEM)
@@ -917,6 +925,7 @@ pub(crate) fn problem(position: Position) -> Declaration {
             MADE_ARGUMENTS,
             Binding::Passed(Ref::binding(MADE_ARGUMENTS)),
         )
+        .bind(MEMBER_KINDS, Binding::Passed(Ref::binding(MEMBER_KINDS)))
 }
 
 /// Whether the member `subject` of the declaring instance is constrained:

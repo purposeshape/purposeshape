@@ -32,7 +32,7 @@ const _: () = assert!(
 /// even where the checker evaluates its comparison true (`x != 1mm` at
 /// x = NaN).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum LeafVerdict {
+pub enum LeafVerdict {
     /// The leaf holds. `residual` is `|l − r|` for an `==` leaf, which holds
     /// within the toleranced `==` verdict, and 0 for every other leaf: what
     /// convergence is judged on, never acceptance.
@@ -104,7 +104,8 @@ impl LeafVerdict {
 /// The verdict on the comparison `lv op rv`: THE comparison table, the
 /// checker's own (`reify_expr::eval_comparison`). A NaN operand has no
 /// verdict, and neither has a non-comparison `op`.
-pub(super) fn comparison_verdict(op: BinOp, lv: &Value, rv: &Value) -> LeafVerdict {
+// G-allow: solve-on-the-core κ₁'s flat-problem arithmetic, reached by scenario V6 (reify-eval-instances corpus runner) until the real search's own arithmetic calls it: ο #11855
+pub fn comparison_verdict(op: BinOp, lv: &Value, rv: &Value) -> LeafVerdict {
     let numeric = lv.as_f64().zip(rv.as_f64());
     if numeric.is_some_and(|(l, r)| l.is_nan() || r.is_nan()) {
         return LeafVerdict::Undecidable;
@@ -158,7 +159,8 @@ fn leaf_verdict(expr: &CompiledExpr, ctx: &EvalContext) -> LeafVerdict {
 
 /// One verdict per top-level leaf conjunct of `constraints`, in order: the
 /// solver's acceptance predicate.
-pub(super) fn leaf_verdicts(
+// G-allow: solve-on-the-core κ₁'s flat-problem arithmetic, reached by scenario V6 (reify-eval-instances corpus runner) until the real search's own arithmetic calls it: ο #11855
+pub fn leaf_verdicts(
     constraints: &[(ConstraintNodeId, CompiledExpr)],
     values: &ValueMap,
     functions: &[CompiledFunction],
@@ -175,7 +177,7 @@ pub(super) fn leaf_verdicts(
 /// A constraint set's leaf verdicts, summarised for acceptance and
 /// convergence.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct ConstraintSetVerdict {
+pub struct ConstraintSetVerdict {
     /// The worst residual among the satisfied leaves: what convergence is
     /// judged on.
     worst_satisfied_residual: f64,
@@ -183,7 +185,7 @@ pub(super) struct ConstraintSetVerdict {
     /// satisfied: what an Infeasible report quotes. Never zero, since no
     /// Violated leaf misses by zero, and NaN when any leaf is Undecidable: a
     /// NaN is kept, never folded away.
-    pub(super) rejected: Option<f64>,
+    pub rejected: Option<f64>,
 }
 
 impl ConstraintSetVerdict {
@@ -213,12 +215,14 @@ impl ConstraintSetVerdict {
         }
     }
 
-    pub(super) fn is_accepted(&self) -> bool {
+    // G-allow: solve-on-the-core κ₁ made it public for the real search's own arithmetic; no caller outside the crate until ο #11855
+    pub fn is_accepted(&self) -> bool {
         self.rejected.is_none()
     }
 
     /// Accepted, with every satisfied residual within [`FEASIBILITY_THRESHOLD`].
-    pub(super) fn is_converged(&self) -> bool {
+    // G-allow: solve-on-the-core κ₁ made it public for the real search's own arithmetic; no caller outside the crate until ο #11855
+    pub fn is_converged(&self) -> bool {
         self.is_accepted() && self.worst_satisfied_residual <= FEASIBILITY_THRESHOLD
     }
 }
@@ -236,7 +240,8 @@ impl ConstraintSetVerdict {
 /// - Any other satisfied leaf costs 0.
 /// - A violated numeric order leaf costs `(magnitude + 1e-12)²`, and any
 ///   other violated leaf (`!=`, non-numeric operands) a fixed 1.0.
-fn comparison_violation(
+// G-allow: solve-on-the-core κ₁ made it public for the real search's own arithmetic; no caller outside the crate until ο #11855
+pub fn comparison_violation(
     op: BinOp,
     left: &CompiledExpr,
     right: &CompiledExpr,
@@ -400,7 +405,8 @@ fn truth_violation(
 
 /// The constraint set's [`leaf_verdicts`] at `values`, summarised: the set is
 /// accepted only when every leaf is Satisfied.
-pub(super) fn judge_constraints(
+// G-allow: solve-on-the-core κ₁ made it public for the real search's own arithmetic; no caller outside the crate until ο #11855
+pub fn judge_constraints(
     constraints: &[(ConstraintNodeId, CompiledExpr)],
     values: &ValueMap,
     functions: &[CompiledFunction],
@@ -413,7 +419,8 @@ pub(super) fn judge_constraints(
 ///
 /// Returns the sum of squared violations. Zero means all constraints
 /// are satisfied.
-pub(super) fn compute_total_violation(
+// G-allow: solve-on-the-core κ₁ made it public for the real search's own arithmetic; no caller outside the crate until ο #11855
+pub fn compute_total_violation(
     constraints: &[(ConstraintNodeId, CompiledExpr)],
     values: &ValueMap,
     functions: &[CompiledFunction],
@@ -430,7 +437,8 @@ pub(super) fn compute_total_violation(
 /// negative when violated. `Eq`, `Ne`, `Or` and other ops have no well-defined
 /// signed interior slack and contribute nothing. The orientation is
 /// [`InequalityLeaf::of`](crate::inequality::InequalityLeaf::of)'s.
-pub(super) fn collect_slack_terms(expr: &CompiledExpr, slacks: &mut Vec<CompiledExpr>) {
+// G-allow: solve-on-the-core κ₁ made it public for the real search's own arithmetic; no caller outside the crate until ο #11855
+pub fn collect_slack_terms(expr: &CompiledExpr, slacks: &mut Vec<CompiledExpr>) {
     for_each_inequality_leaf(expr, |leaf| slacks.push(leaf.slack()));
 }
 

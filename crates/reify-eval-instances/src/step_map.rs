@@ -15,7 +15,7 @@ use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
     InstancePath, PathElement, PathKey, PathName, PathStep,
 };
-use reify_eval_core::{Link, Root, Space, Step, StepKey};
+use reify_eval_core::{InputKey, Link, Root, Space, Step, StepKey};
 use reify_eval_source::InstanceQuery;
 
 const MEMBER: Space = Space::Named("member");
@@ -43,6 +43,7 @@ const SOLVE_AUTO: Space = Space::Named("solve-auto");
 const REPORT_AUTO: Space = Space::Named("report-auto");
 const TERM: Space = Space::Named("term");
 const CALL: Space = Space::Named("call");
+const UNIT: Space = Space::Named("unit");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -222,6 +223,21 @@ pub(crate) fn mesh() -> Step {
 /// keyed by its chain as a made instance is (geometry leaf γ, #12296).
 pub(crate) fn call(chain: &CallChain) -> Step {
     Step::chain(CALL, links(chain))
+}
+
+/// The child a solve declares to read the unit at `key` (solve-on-the-core
+/// κ₁ #11846, [`crate::unit_node`]), in a space of its own that no typed
+/// step names.
+///
+/// # Panics
+///
+/// Where `key` is not a named input, which no unit's key is
+/// ([`crate::unit_key::of`]).
+pub(crate) fn unit(key: &InputKey) -> Step {
+    let InputKey::Named(name) = key else {
+        panic!("a unit's key is a named input, not {key:?}");
+    };
+    Step::new(UNIT, StepKey::Name(name.clone()))
 }
 
 /// An instance's tolerance class, `/tolerance`, its fixed child.

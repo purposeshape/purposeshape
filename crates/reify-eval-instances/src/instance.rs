@@ -7,10 +7,8 @@
 //! evaluated, states that in its own doc.
 
 use reify_core::{AutoSite, DefinitionName, PathName};
-use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{
-    CollectionMember, InstanceQuery, Member, MemberKind, MemberTable, SearchReads,
-};
+use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
+use reify_eval_source::{CollectionMember, InstanceQuery, Member, MemberKind, MemberTable};
 
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
@@ -18,14 +16,13 @@ use crate::at_cells::{self, DeclaredAt};
 use crate::auto_sites::AutosAt;
 use crate::bodies;
 use crate::connectors::{self, DeclaredConnector};
-use crate::constraint_form::{ConstraintForm, collection_at};
+use crate::constraint_evaluation::{DeclaredConstraint, declared_constraints};
 use crate::content::content_of;
 use crate::core_seam;
 use crate::declaration_choice;
 use crate::declarations::{
-    self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, CollectionAt,
-    ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, MADE_ARGUMENTS, MEMBER_KINDS,
-    Position, SummaryReads, TABLE, UnitPlace,
+    self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, DEFINITION, GIVEN_SOLVES,
+    Given, GivenSolves, MADE_ARGUMENTS, MEMBER_KINDS, Position, SummaryReads, TABLE, UnitPlace,
 };
 use crate::display_list;
 use crate::drawn_members;
@@ -101,13 +98,6 @@ struct Declared {
     writes_unknown_or_objective: bool,
 }
 
-/// A constraint, and the guard cells it is declared under.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct DeclaredConstraint {
-    evaluated_by: ConstraintEvaluation,
-    guards: Vec<GuardTest>,
-}
-
 /// The count cell of the list collection `collection`, how it is
 /// evaluated, and the guard cells it is declared under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -124,27 +114,6 @@ struct DeclaredGuard {
     k: u64,
     evaluated_by: Evaluation,
     guards: Vec<GuardTest>,
-}
-
-/// How a constraint is evaluated.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum ConstraintEvaluation {
-    /// By the constraint kind, from `source`.
-    Constraint(ConstraintSource),
-    /// By the forall-block kind, from the body `body` names, over the
-    /// collection at `over`.
-    ForallBlock {
-        body: ConstraintSource,
-        over: CollectionAt,
-    },
-    /// By the forall-values kind, from the body `body` names, over the
-    /// values of the unit at `values`.
-    ForallValues {
-        body: ConstraintSource,
-        values: InputKey,
-    },
-    /// By no kind: the constraint answers this failure.
-    Failure(InstanceFailure),
 }
 
 impl Kind for InstanceKind {
@@ -453,32 +422,6 @@ fn steps_of<T>(declared: Vec<(Step, T)>) -> Vec<Step> {
     declared.into_iter().map(|(step, _)| step).collect()
 }
 
-impl ConstraintEvaluation {
-    /// Whether a constraint evaluated so is a forall block, which gives no
-    /// verdict of its own and declares a `summary`.
-    fn is_a_forall_block(&self) -> bool {
-        match self {
-            ConstraintEvaluation::ForallBlock { .. }
-            | ConstraintEvaluation::ForallValues { .. } => true,
-            ConstraintEvaluation::Constraint(_) | ConstraintEvaluation::Failure(_) => false,
-        }
-    }
-
-    /// The constraint evaluated so, declared at `place`.
-    fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
-        match self {
-            ConstraintEvaluation::Constraint(source) => declarations::constraint(source, place),
-            ConstraintEvaluation::ForallBlock { body, over } => {
-                declarations::forall_block(body, over, place)
-            }
-            ConstraintEvaluation::ForallValues { body, values } => {
-                declarations::forall_values(body, values, place)
-            }
-            ConstraintEvaluation::Failure(failure) => declarations::unsupplied(failure),
-        }
-    }
-}
-
 /// The instance the body reads, or what it answers instead: a sub none of
 /// whose declarations is chosen by its guards is not there. It reads the
 /// table, definition, arguments and braces of the declaration chosen. It is
@@ -746,83 +689,6 @@ fn argument_guards(arguments: &WrittenArguments) -> impl Iterator<Item = Declare
         },
         guards: Vec::new(),
     })
-}
-
-/// How each member of `table`, written at `site`, that gives a verdict is
-/// evaluated, in table order: the instance's `/constraint[k]`, or, written
-/// in braces, `/braces/constraint[k]` (PRD 5.3). `k` is its position among
-/// them, the members inside branches included, so the members inherited
-/// from traits come first, as the member table lists them; a forall block
-/// is numbered among them. Each is declared under its guard tests and
-/// keeps its `k` whatever it answers, so a later kind numbers nothing
-/// anew.
-fn declared_constraints(
-    table: &MemberTable,
-    member_kinds: &MemberKinds,
-    site: TableSite<'_>,
-) -> Vec<DeclaredConstraint> {
-    let mut constraints = Vec::new();
-    each_member(
-        table,
-        site,
-        &Placement::default(),
-        &mut |member, placement| {
-            if member.kind.gives_verdict() {
-                constraints.push(DeclaredConstraint {
-                    evaluated_by: constraint_evaluation(member, member_kinds, site, table.search()),
-                    guards: placement.under(site, member.guard),
-                });
-            }
-        },
-    );
-    constraints
-}
-
-/// How the constraint `member`, written at `site`, is evaluated: by the
-/// constraint kind where its row gives that kind and it
-/// has a unit; where its row gives the forall-block kind and it has a unit,
-/// by what it is written as ([`ConstraintForm`]): by that kind when it
-/// ranges over a collection path, below the instance or, written in
-/// braces, below the writer ([`collection_at`]), and by the forall-values
-/// kind when it ranges over the values of a unit, a range of `Int` or a
-/// list. Otherwise, as where its row is empty or it has no unit, it answers
-/// no-kind-supplied; but a constraint written in braces with no unit
-/// answers the failure naming what was written with none.
-fn constraint_evaluation(
-    member: &Member,
-    member_kinds: &MemberKinds,
-    site: TableSite<'_>,
-    search: &SearchReads,
-) -> ConstraintEvaluation {
-    match (member_kinds.recipe(member.kind), member.unit) {
-        (Some(kind), Some(unit)) if kind == kind_ids::CONSTRAINT => {
-            ConstraintEvaluation::Constraint(site.constraint(unit, search))
-        }
-        (Some(kind), None) if kind == kind_ids::CONSTRAINT && site.in_braces() => {
-            ConstraintEvaluation::Failure(written_with_no_unit())
-        }
-        (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => {
-            match ConstraintForm::of(member) {
-                ConstraintForm::OverValues(values) => ConstraintEvaluation::ForallValues {
-                    body: site.constraint(unit, search),
-                    values: site.unit(values),
-                },
-                ConstraintForm::OverCollection(Some((root, steps))) => {
-                    match collection_at(root, steps) {
-                        Some(over) => ConstraintEvaluation::ForallBlock {
-                            body: site.constraint(unit, search),
-                            over,
-                        },
-                        None => ConstraintEvaluation::Failure(no_kind_supplied(member)),
-                    }
-                }
-                ConstraintForm::OverCollection(None) | ConstraintForm::Verdict => {
-                    ConstraintEvaluation::Failure(no_kind_supplied(member))
-                }
-            }
-        }
-        _ => ConstraintEvaluation::Failure(no_kind_supplied(member)),
-    }
 }
 
 /// The count cell of each list collection the count constraints of
