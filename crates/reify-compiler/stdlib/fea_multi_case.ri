@@ -619,8 +619,9 @@ structure def Gravity : Load {
 //
 // Implementation: the `solver::multi_case` trampoline
 // (`crates/reify-eval/src/compute_targets/multi_case.rs`) is the only one.
-// This body runs only when no dispatcher is attached or after a failed
-// dispatch, and returns an empty `MultiCaseResult`
+// This body runs when no dispatcher answers the target (none attached, or
+// the target unregistered) or after a failed dispatch, and returns an empty
+// `MultiCaseResult`
 // (docs/prds/v0_6/builtin-registry-migration-and-interception-classifier.md
 // D10).
 //
@@ -688,9 +689,9 @@ pub fn solve_load_cases(
 // 3/4-arg body call resolves here unambiguously and existing 5/6-arg dims calls
 // are untouched.
 //
-// Body discipline: same as the dims overload — `MultiCaseResult(cases: map{})`
-// is the inline fallback; the trampoline is always registered and never runs
-// the body.
+// Body discipline: see the dims overload's "Implementation:" paragraph above;
+// this body runs under the same conditions and returns the same empty
+// `MultiCaseResult`.
 @optimized("solver::multi_case")
 pub fn solve_load_cases(
     material : ConstitutiveLaw,
