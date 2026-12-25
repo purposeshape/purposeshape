@@ -3888,6 +3888,16 @@ pub(crate) fn compile_entity(
     // Lower the written type parameters; a default is reported once, by the
     // type_param_defaults phase.
     let type_params = lower_type_params(structure.type_params, rctx, &mut Vec::new());
+    // Each default's applied nodes are bound-checked once, here at their
+    // declaration: a monomorph seeded with the default never judges them.
+    for (decl, param) in structure.type_params.iter().zip(&type_params) {
+        if let Some(default) = &param.default {
+            pending_bound_checks.push(PendingBoundCheck::TypeParamDefault {
+                default: default.clone(),
+                span: decl.span,
+            });
+        }
+    }
 
     let trait_bounds: Vec<String> = structure
         .trait_bounds

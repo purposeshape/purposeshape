@@ -65,8 +65,8 @@ pub fn substituted_template(
 /// The bound checker reads it to judge, in a monomorph cell, only the type
 /// arguments the generic wrote as a forwarded type parameter, now substituted:
 /// every other argument keeps the verdict the generic's own sweep reported,
-/// and a node inside a substituted value was written at the use site and is
-/// judged there.
+/// and a node inside a substituted value was written at the use site, or as
+/// the generic's declared type-parameter default, and is judged there.
 pub(crate) struct MonomorphOrigin {
     written_cell_types: Vec<Type>,
     substitution: HashMap<String, Type>,

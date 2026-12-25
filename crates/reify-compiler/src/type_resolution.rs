@@ -4485,9 +4485,12 @@ pub(crate) fn check_applied_nodes_in(
 /// applied one (`Holder<T>` in `Pair<Holder<T>>`) is judged by its head,
 /// which the substitution leaves unchanged. An arity error does not depend on
 /// the substitution either, so the generic reported it. A node inside a
-/// substituted value was written at the use site (`Bracket<Pair<Widget>, ..>()`)
-/// and judged there, with the use site's span; the walk never reaches it,
-/// since a type parameter is a leaf.
+/// substituted value was written either at the use site
+/// (`Bracket<Pair<Widget>, ..>()`) and judged there, with the use site's span,
+/// or as the generic's declared default (`Bracket<.., T = Pair<Widget>>`) and
+/// judged at that type parameter's declaration
+/// (`PendingBoundCheck::TypeParamDefault`); the walk never reaches it, since a
+/// type parameter is a leaf.
 pub(crate) fn check_substituted_applied_nodes(
     written: &Type,
     substitution: &HashMap<String, Type>,

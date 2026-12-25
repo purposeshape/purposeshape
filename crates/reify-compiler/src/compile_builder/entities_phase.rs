@@ -986,6 +986,10 @@ pub(crate) fn phase_pending_bound_checks(
                     span,
                 );
             }
+            PendingBoundCheck::TypeParamDefault { default, span } => {
+                let binding = BuiltinBinding::Evidence;
+                check_applied_nodes_in(&default, binding, registries, &mut ctx.diagnostics, span);
+            }
             PendingBoundCheck::TraitArgConformance {
                 target_name,
                 arg_name,

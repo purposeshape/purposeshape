@@ -1271,7 +1271,7 @@ impl SubComponentDecl {
     /// `Type::StructureRef`'s name, or the head of an applied structure
     /// (`Wrap` for `Wrap<Widget>`). `None` for any other first argument, or
     /// none at all.
-    pub fn first_type_arg_structure(&self) -> Option<&str> {
+    fn first_type_arg_structure(&self) -> Option<&str> {
         match self.type_args.first() {
             Some(Type::StructureRef(name) | Type::Applied { name, .. }) => Some(name),
             _ => None,

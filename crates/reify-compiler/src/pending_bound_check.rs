@@ -93,4 +93,11 @@ pub(crate) enum PendingBoundCheck {
         /// diagnostics' labels say.
         forall_decl: Option<SourceSpan>,
     },
+    /// Deferred check of the applied nodes in a structure's declared
+    /// type-parameter default, `structure def B<T = Pair<Widget>>`: each is
+    /// judged against its head's own bounds once, at the type parameter's
+    /// declaration, whether a use site omits the argument (taking the default,
+    /// directly or seeded into an `auto:` monomorph) or not. Queued by
+    /// `entity::compile_entity` from the lowered head.
+    TypeParamDefault { default: Type, span: SourceSpan },
 }

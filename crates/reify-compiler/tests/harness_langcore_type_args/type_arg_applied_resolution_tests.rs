@@ -433,4 +433,16 @@ fn applied_argument_bound_checked_by_its_head() {
         !bound_errors.iter().any(|m| m.contains("MotionBox")),
         "MotionBox<T> : HasMotion conforms, so no TypeArgBound error may name it; got: {bound_errors:?}"
     );
+    // Unfiltered: the control cannot pass on a fixture that stopped compiling.
+    let all_errors: Vec<&str> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        all_errors.len(),
+        1,
+        "the one TypeArgBound error must be the module's only error; got: {all_errors:?}"
+    );
 }

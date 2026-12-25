@@ -464,7 +464,7 @@ fn applied_node_seeded_into_a_monomorph_is_judged_once() {
 /// argument written concrete (`Widget`) or applied (`Holder<T>`, judged by its
 /// unchanged head) keeps the verdict the generic's own sweep already reported,
 /// even when a sibling or nested argument of the same node is substituted
-/// (review defect `review:7839:16f6092b7a88`). Each case is its own module and
+/// (review defect `review:7839:02782f4a89d2`). Each case is its own module and
 /// expects exactly one TypeArgBound error, naming the argument and the
 /// template.
 #[test]
@@ -523,6 +523,134 @@ fn monomorph_rejudges_only_forwarded_arguments() {
             1,
             "{label}: the TypeArgBound error must be the only error; got: {:?}",
             error_messages(module)
+        );
+    }
+}
+
+/// A mixed monomorph node whose forwarded argument itself fails is still
+/// judged: `Duo<T, Widget>` with `T := Widget2` reports `Widget` once (the
+/// generic's concrete argument) and `Widget2` once (the forwarded one, judged
+/// only in the monomorph). Guards the per-position filter against dropping a
+/// forwarded violation because its node also holds a concrete argument.
+#[test]
+fn monomorph_judges_a_failing_forwarded_argument_beside_a_concrete_one() {
+    let check = compile_with_fixture(
+        "trait Gasket {}
+        structure def GasketA : Gasket { param g : Real = 1.0 }
+        structure def Widget2 { param w : Real = 1.0 }
+        structure def Duo<A: Sturdy, B: Sturdy> { param n : Real = 1.0 }
+        structure def Bracket<T, U: Gasket> { param d : Duo<T, Widget>  param slot_u : U }
+        structure def Assembly { sub w = Bracket<Widget2, auto: Gasket>() }",
+    );
+    let module = check.entry();
+    let bound_errors = coded_errors(module, DiagnosticCode::TypeArgBound);
+    assert_eq!(
+        bound_errors.len(),
+        2,
+        "expected exactly two TypeArgBound errors; got: {bound_errors:?}"
+    );
+    for argument in ["'Widget'", "'Widget2'"] {
+        assert_eq!(
+            bound_errors
+                .iter()
+                .filter(|m| m.contains(argument) && m.contains("'Duo'"))
+                .count(),
+            1,
+            "exactly one TypeArgBound error must name {argument} for 'Duo'; got: {bound_errors:?}"
+        );
+    }
+    assert_eq!(
+        error_messages(module).len(),
+        2,
+        "the two TypeArgBound errors must be the only errors; got: {:?}",
+        error_messages(module)
+    );
+}
+
+/// An applied node in a declared type-parameter default
+/// (`T = Pair<Widget>`) is bound-checked exactly once, at the type
+/// parameter's declaration: whether the default is seeded into an `auto:`
+/// monomorph, taken by a plain use site, or never used. A conforming default
+/// compiles clean. Each case is its own module.
+#[test]
+fn declared_default_applied_node_is_judged_once_at_its_declaration() {
+    // (label, generic declaration, use sites, expected TypeArgBound errors)
+    let cases = [
+        (
+            "(i) default seeded into an auto: monomorph",
+            "structure def Bracket<U: Gasket, T = Pair<Widget>> { param slot_t : T  param slot_u : U }",
+            "structure def Assembly { sub w = Bracket<auto: Gasket>() }",
+            1,
+        ),
+        (
+            "(ii) default taken by a plain use site",
+            "structure def B4<T = Pair<Widget>> { param slot_t : T }",
+            "structure def Assembly { sub b = B4() }",
+            1,
+        ),
+        (
+            "(iii) default never used",
+            "structure def B4<T = Pair<Widget>> { param slot_t : T }",
+            "",
+            1,
+        ),
+        (
+            "control: conforming default seeded into an auto: monomorph",
+            "structure def Bracket<U: Gasket, T = Pair<Bolt>> { param slot_t : T  param slot_u : U }",
+            "structure def Assembly { sub w = Bracket<auto: Gasket>() }",
+            0,
+        ),
+    ];
+    for (label, generic, use_sites, expected) in cases {
+        let source = fixture_source(&format!(
+            "trait Gasket {{}}
+            structure def GasketA : Gasket {{ param g : Real = 1.0 }}
+            {generic}
+            {use_sites}"
+        ));
+        let generic_start =
+            u32::try_from(source.find(generic).expect("the generic is in the source"))
+                .expect("the source fits a u32 offset");
+        let generic_end =
+            generic_start + u32::try_from(generic.len()).expect("the generic fits a u32 length");
+        let check = check_source_as("use_site_type_arg_resolution", &source);
+        let module = check.entry();
+        let bound_errors: Vec<_> = module
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.severity == Severity::Error && d.code == Some(DiagnosticCode::TypeArgBound)
+            })
+            .collect();
+        let messages: Vec<&str> = bound_errors.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            bound_errors.len(),
+            expected,
+            "{label}: expected exactly {expected} TypeArgBound error(s); got: {messages:?}"
+        );
+        assert_eq!(
+            error_messages(module).len(),
+            expected,
+            "{label}: the TypeArgBound error(s) must be the only errors; got: {:?}",
+            error_messages(module)
+        );
+        if expected == 0 {
+            continue;
+        }
+        let error = bound_errors[0];
+        assert!(
+            error.message.contains("'Widget'") && error.message.contains("'Pair'"),
+            "{label}: the TypeArgBound error must name 'Widget' and 'Pair'; got: {:?}",
+            error.message
+        );
+        assert!(
+            !error.labels.is_empty()
+                && error
+                    .labels
+                    .iter()
+                    .all(|l| l.span.start >= generic_start && l.span.end <= generic_end),
+            "{label}: the TypeArgBound error must sit on the generic's declaration \
+             (bytes {generic_start}..{generic_end}); got: {error:?}"
         );
     }
 }
