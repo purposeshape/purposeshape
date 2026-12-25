@@ -10,6 +10,7 @@ use reify_ir::{
 
 use crate::conformance::ObligationProvenance;
 use crate::port_path::PortPath;
+use crate::type_resolution::is_dimension_kinded;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
 
@@ -266,7 +267,7 @@ pub(crate) fn default_fn_type_param_scope(
         .type_params
         .iter()
         .chain(trait_type_params)
-        .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
+        .filter(|tp| is_dimension_kinded(tp))
         .map(|tp| tp.name.clone())
         .collect();
     (names, dims)
