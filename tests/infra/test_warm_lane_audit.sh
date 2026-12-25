@@ -34,6 +34,7 @@
 #       a done step writing "commit" before "status" still anchors, a plan with
 #       no task_id shifts no field, and with python3 off the audit's PATH or the
 #       reader missing beside it the records read UNKNOWN (reader-unavailable).
+#       A warning for a record the reader refused quotes its last stderr line.
 #   Z — HEADROOM: the table line and the JSON headroom object carry the same
 #       fields in the same order with the same values, and both begin with
 #       the 19 names consumers parse today (append-never-interpose; task 8647).
@@ -3985,6 +3986,11 @@ _y_row_has() {
     printf '%s\n' "$1" | grep -qE "lane=$2 .*$3( |\$)"
 }
 
+# _y_warn_has ERR PREFIX NEEDLE — the stderr line holding PREFIX also holds NEEDLE.
+_y_warn_has() {
+    printf '%s\n' "$1" | grep -F "$2" | grep -qF "$3"
+}
+
 # ── Y1 — commit before status (the bug signal). The hand parser paired each
 # status with the FOLLOWING commit, so this shape read '-' and a stranded lane
 # dropped out of plan_stranded.
@@ -4082,10 +4088,16 @@ assert "Y3: the plan-carrying lane reports plan_sync=UNKNOWN" \
 assert "Y3: ...and stderr names the cause reader-unavailable" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-plan: plan_sync=UNKNOWN (reader-unavailable)"' \
     _ "$ERR_OUT"
+assert "Y3: ...and the warning quotes the shell's message naming python3" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-plan: plan_sync=UNKNOWN" | grep -qE "Reader stderr: \"[^\"]*python3"' \
+    _ "$ERR_OUT"
 assert "Y3: the lane with an assigned record reports assigned=UNKNOWN" \
     _y_row_has "$OUT" _lane-y-state assigned=UNKNOWN
 assert "Y3: ...and stderr names the cause reader-unavailable" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-state: assignment state unknown (reader-unavailable)"' \
+    _ "$ERR_OUT"
+assert "Y3: ...and that warning quotes a message naming python3 too" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-state: assignment state unknown" | grep -qE "Reader stderr: \"[^\"]*python3"' \
     _ "$ERR_OUT"
 assert "Y3: a lane with no record stays plan_sync=- (the reader is never consulted)" \
     _y_row_has "$OUT" _lane-y-bare 'plan_sync=-'
@@ -4121,6 +4133,40 @@ assert "Y4: the plan-carrying lane reports plan_sync=UNKNOWN" \
     _y_row_has "$OUT" _lane-y-plan plan_sync=UNKNOWN
 assert "Y4: ...with the cause reader-unavailable" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-plan: plan_sync=UNKNOWN (reader-unavailable)"' \
+    _ "$ERR_OUT"
+assert "Y4: ...and the warning quotes python3's message naming the missing reader" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-plan: plan_sync=UNKNOWN" | grep -qE "Reader stderr: \"[^\"]*warm_lane_records\.py"' \
+    _ "$ERR_OUT"
+
+# ── Y5 — the per-lane warning quotes the reader's last stderr line, so an
+# operator sees WHY a record read UNKNOWN without re-running the reader. The
+# cause column keeps its vocabulary. A record the reader parsed (exit 0) carries
+# no such clause, even when its state is unrecognized.
+Y5_MOUNT="$Y_DIR/y5"
+mkdir -p "$Y5_MOUNT"
+make_lane "$Y5_MOUNT/_lane-y-inttask" task/9046
+make_lane_state_raw "$Y5_MOUNT" _lane-y-inttask '{"state":"assigned","task_id":9046}'
+make_lane "$Y5_MOUNT/_lane-y-newstate" task/9047
+make_lane_state "$Y5_MOUNT" _lane-y-newstate some_future_state 9047
+
+run_helper --mount "$Y5_MOUNT"
+assert "Y5: exit 0" test "$RC" -eq 0
+assert "Y5: an integer task_id reads assigned=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-inttask assigned=UNKNOWN
+assert "Y5: ...and its warning keeps the cause unparseable-record" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-inttask: assignment state unknown (unparseable-record)"' \
+    _ "$ERR_OUT"
+assert "Y5: ...and quotes the reader's own message" \
+    _y_warn_has "$ERR_OUT" "lane=_lane-y-inttask: assignment state unknown" \
+    'Reader stderr: "warm_lane_records.py: '
+assert "Y5: ...which says why: task_id is an int" \
+    _y_warn_has "$ERR_OUT" "lane=_lane-y-inttask: assignment state unknown" \
+    "'task_id' is a int"
+assert "Y5: an unrecognized state still warns, with its own cause" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-newstate: assignment state unknown (unrecognized-state:some_future_state)"' \
+    _ "$ERR_OUT"
+assert "Y5: ...and, read by an exit-0 reader, quotes no reader message" \
+    bash -c '! printf "%s\n" "$1" | grep -F "lane=_lane-y-newstate:" | grep -qF "Reader stderr:"' \
     _ "$ERR_OUT"
 
 # ──────────────────────────────────────────────────────────────────────────────
