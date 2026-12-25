@@ -207,7 +207,7 @@ remembered result's list with the entries noted since'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '04f51efd7b8f269080d779650ce038c53fa05c9e'
+blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
 what = '''
 what is kept and inherited: `Indexes::inherit` (since #12070 the part of the
 source's kept set a new snapshot inherits, never its demands); since #12070 the

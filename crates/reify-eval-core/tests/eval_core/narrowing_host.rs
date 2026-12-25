@@ -1,16 +1,17 @@
 //! The host and the design that the narrowed-demand tests share
 //! (`narrowing`, `narrowing_timing`, `fingerprint`): two totals over N
 //! readers each, a source holding a live request for both, and siblings
-//! of it, each a first request for less; with the kinds those tests build
-//! their cores of, and what a fresh core answers. It holds no test, so no
+//! of it, each a first request for less; a solve under a declaring run,
+//! whose view opener back-reads what a narrowed demand lets go; with the
+//! kinds those tests build their cores of, and what a fresh core answers. It holds no test, so no
 //! test file imports from a test file.
 
 use reify_eval_core::{
-    Builder, Core, Cx, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Path, Produced,
-    Request, Snapshot, Step,
+    Binding, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind,
+    KindId, Path, Produced, Ref, Request, Snapshot, Step,
 };
 
-use crate::toy::{self, Contented, Got, Members, got};
+use crate::toy::{self, Contented, Got, Members, Part, got};
 
 /// Reads the i64 at "u", then its run declares the toy cell "c" over the
 /// constant twice u, and the toy scope "i" over the input "i.members",
@@ -54,6 +55,47 @@ pub(crate) fn builder() -> Builder {
         .kind::<Declarer>()
         .expect("the kinds of this module have ids of their own")
         .debug_mode()
+}
+
+/// Root's member e, a `Declarer` over the input "u", and the scope i its
+/// run declares: a toy solve owning x, trying 0 to 10, solved in x, whose
+/// one constraint is k = x + r - 10, r being the cell over i's binding
+/// "c", which names e/c (inherited_view_openers.rs's
+/// `under_a_run_declared_child`, i declared by e's run). The solve's
+/// trials rest on r, and through it on the children e's run declared,
+/// which they read back beside e itself: e's run declared the way down to
+/// the solve, so neither read keeps e.
+pub(crate) fn under_a_declaring_run(u: i64) -> Vec<(InputKey, Input)> {
+    let e = Declaration::new(Declarer::ID).bind("u", toy::input("u"));
+    let [members, root] = toy::root_scope("root", toy::members([("e", e)]));
+    let i_members = toy::members([
+        (
+            "solve",
+            toy::solve(
+                toy::input("problem"),
+                [toy::sibling(&["x"])],
+                [toy::sibling(&["k"])],
+            ),
+        ),
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("r", toy::cell_over([Binding::Passed(Ref::binding("c"))])),
+        (
+            "k",
+            toy::cell_over([
+                toy::sibling(&["x"]),
+                toy::sibling(&["r"]),
+                toy::constant(-10),
+            ]),
+        ),
+    ]);
+    let candidates = (0..=10).map(|value| vec![Part::Int(value)]);
+    vec![
+        members,
+        root,
+        toy::named("i.members", i_members),
+        toy::named("u", u),
+        toy::named("problem", toy::problem(candidates, 1)),
+    ]
 }
 
 /// What `paths` are told on a fresh core on a snapshot of `inputs`.

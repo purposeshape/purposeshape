@@ -96,7 +96,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '04f51efd7b8f269080d779650ce038c53fa05c9e'
+blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
 what = '''
 `Indexes::prune` and `Index::unkeep` (a settled entry survives the end of its
 request until its index is pruned); since #12070 `Indexes::let_go_kept` (the

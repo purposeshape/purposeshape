@@ -1521,3 +1521,64 @@ fn a_remembered_result_that_still_holds_for_its_source_is_part_of_the_state() {
         "the next first request for A costs them otherwise"
     );
 }
+
+/// A core whose source S, of the solve under a declaring run with u = 2,
+/// holds a live request for e, the solve and x, and whose child of S, u
+/// from 2 to 3, has opened a request for the solve and x alone and has
+/// been given no turn, so that e, back-read by the view opener, has left
+/// its index not yet confirmed (task #12070). Where `shared`, a sibling
+/// made the same first request before it and was ended and let go, so
+/// that the child took the result the sibling's race remembered on S, and
+/// holds e in that result's shared list; otherwise its own race noted e.
+fn left_unconfirmed(shared: bool) -> (Core, [Snapshot; 2], [Request; 2]) {
+    let e = toy::member("e");
+    let solve = toy::below("root", &["e", "i", "solve"]);
+    let x = toy::below("root", &["e", "i", "x"]);
+    let mut core = narrowing_host::builder().build();
+    let source = core.snapshot(narrowing_host::under_a_declaring_run(2));
+    let (live, _) = toy::evaluate_to_idle(&mut core, &source, &[&e, &solve, &x]);
+    let edit = || toy::edited(&source, [toy::named("u", 3_i64)]);
+    if shared {
+        let sibling = edit();
+        let request = core.evaluate(&sibling, toy::demand([&solve, &x]), Budget::unlimited());
+        core.end(request);
+        drop(sibling);
+        core.run();
+        core.take_events();
+    }
+    let child = edit();
+    let request = core.evaluate(&child, toy::demand([&solve, &x]), Budget::unlimited());
+    core.take_events();
+    (core, [source, child], [live, request])
+}
+
+/// Two cores in one state but for how the child holds e, the entry left
+/// not yet confirmed: noted by its own race, or in the list of a
+/// remembered result it took. Each entry of that list is a bookkeeping
+/// step as the walk takes it up (`Counters::bookkeeping_steps`), and one
+/// its race noted is not, so their next turns count otherwise and their
+/// fingerprints differ.
+#[test]
+fn an_entry_left_unconfirmed_in_a_remembered_result_s_list_is_part_of_the_state() {
+    let mut cores = [false, true].map(left_unconfirmed);
+    let fingerprints = cores.each_ref().map(|(core, ..)| core.state_fingerprint());
+    assert!(fingerprints.iter().all(Option::is_some), "{fingerprints:?}");
+    assert_ne!(fingerprints[0], fingerprints[1]);
+    let steps = cores.each_mut().map(|(core, ..)| {
+        let before = core.counters().bookkeeping_steps();
+        core.turn();
+        core.take_events();
+        core.counters().bookkeeping_steps() - before
+    });
+    assert_ne!(
+        steps[0], steps[1],
+        "their next turns count bookkeeping steps otherwise"
+    );
+    for (mut core, _snapshots, requests) in cores {
+        core.run();
+        for request in requests {
+            core.end(request);
+        }
+        core.run();
+    }
+}

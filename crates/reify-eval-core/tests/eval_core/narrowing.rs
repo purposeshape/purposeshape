@@ -4,55 +4,13 @@
 //! kept. What it keeps is confirmed, and answered again where something it
 //! read is not as it was, as a fresh core answers it.
 
-use reify_eval_core::{
-    Binding, Budget, Core, Declaration, Event, Input, InputKey, Kind, Path, Ref, Request, Snapshot,
-};
+use reify_eval_core::{Budget, Core, Event, Kind, Path, Request, Snapshot};
 
 use crate::narrowing_host::{
-    Cost, Declarer, Host, builder, fresh, no_disagreement, r, readers_of_one_input, two_totals,
+    Cost, Host, builder, fresh, no_disagreement, r, readers_of_one_input, two_totals,
+    under_a_declaring_run,
 };
-use crate::toy::{self, Got, Part, got};
-
-/// Root's member e, a `Declarer` over the input "u", and the scope i its
-/// run declares: a toy solve owning x, trying 0 to 10, solved in x, whose
-/// one constraint is k = x + r - 10, r being the cell over i's binding
-/// "c", which names e/c (inherited_view_openers.rs's
-/// `under_a_run_declared_child`, i declared by e's run). The solve's
-/// trials rest on r, and through it on the children e's run declared,
-/// which they read back beside e itself: e's run declared the way down to
-/// the solve, so neither read keeps e.
-fn under_a_declaring_run(u: i64) -> Vec<(InputKey, Input)> {
-    let e = Declaration::new(Declarer::ID).bind("u", toy::input("u"));
-    let [members, root] = toy::root_scope("root", toy::members([("e", e)]));
-    let i_members = toy::members([
-        (
-            "solve",
-            toy::solve(
-                toy::input("problem"),
-                [toy::sibling(&["x"])],
-                [toy::sibling(&["k"])],
-            ),
-        ),
-        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
-        ("r", toy::cell_over([Binding::Passed(Ref::binding("c"))])),
-        (
-            "k",
-            toy::cell_over([
-                toy::sibling(&["x"]),
-                toy::sibling(&["r"]),
-                toy::constant(-10),
-            ]),
-        ),
-    ]);
-    let candidates = (0..=10).map(|value| vec![Part::Int(value)]);
-    vec![
-        members,
-        root,
-        toy::named("i.members", i_members),
-        toy::named("u", u),
-        toy::named("problem", toy::problem(candidates, 1)),
-    ]
-}
+use crate::toy::{self, Got, got};
 
 /// A view-opener that read back the children an ancestor's run declared
 /// starts dirty on a snapshot whose first request does not keep that

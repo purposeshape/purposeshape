@@ -138,7 +138,7 @@ counts each entry of a remembered result's list a bookkeeping step'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '04f51efd7b8f269080d779650ce038c53fa05c9e'
+blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
 what = '''
 `Indexes::inherit` (since #12070 it copies the part of the source's kept set a
 new snapshot inherits, never its demands), `keep_demand`, `release_keeper`,
@@ -165,7 +165,9 @@ answered from (since #11996, in place of `failure_and_absent_contents`):
 index was answered from its key, never by its content; `Indexes::last_final`
 (since #10574), which a pending answer carries and `Core::last_final` gives;
 `impl Fingerprinted for ViewId`, for `StateId`, for `NodeKey`, for `Declared`,
-for `Index` (with its remembered result, since #12070), for `Indexes`, for
+for `Index` (with its remembered result, since #12070, and its two lists of
+entries left not yet confirmed described apart, since esc-12070-42), for
+`Indexes`, for
 `Last` and for `LastResult`: what each describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
 and by the walks, which merge ("The fingerprint"). An entry and what it read

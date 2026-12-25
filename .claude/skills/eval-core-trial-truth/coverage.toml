@@ -72,7 +72,7 @@ parent's failure down; no family's kind panics)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '04f51efd7b8f269080d779650ce038c53fa05c9e'
+blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
 what = '''
 `Indexes::open_view` (a view's index, its level, what it supposes),
 `Index::supposed`, `level`, `parent`, `opener`, `Indexes::opener_runs_in`,

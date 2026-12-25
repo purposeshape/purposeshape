@@ -1335,11 +1335,15 @@ impl Fingerprinted for Declared {
 /// A snapshot's index; a view's is open only while the run that opened it
 /// runs, which the fingerprint does not describe. The inputs and limit
 /// settings are its snapshot's, which its state names. The entries left
-/// not yet confirmed are one list, however much of it a remembered result
-/// shared. A remembered result is described by its demand where it still
-/// holds, and as nothing where it does not, since then it can never be
-/// taken; the result is what its race gives, which the index and that
-/// demand decide.
+/// not yet confirmed are two lists, described apart: those a remembered
+/// result's list gave a first request, and those noted since or by its own
+/// race; each entry of the first is a bookkeeping step as the walk takes
+/// it up (`Counters::bookkeeping_steps`), and one of the second is not, so
+/// two indexes holding one entry in either list have unlike futures. No
+/// shared list is described as an empty one, which the walk takes alike. A
+/// remembered result is described by its demand where it still holds, and
+/// as nothing where it does not, since then it can never be taken; the
+/// result is what its race gives, which the index and that demand decide.
 impl Fingerprinted for Index {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Index {
@@ -1363,9 +1367,9 @@ impl Fingerprinted for Index {
         canon.item(declared_by_run)?;
         canon.item(kept)?;
         canon.item(settled)?;
-        let remembered_left = left_remembered.iter().flat_map(|left| left.iter());
-        let left: Vec<PathId> = remembered_left.chain(left_unconfirmed).copied().collect();
-        canon.item(&left)?;
+        let remembered_left: &[PathId] = left_remembered.as_deref().unwrap_or_default();
+        canon.item(remembered_left)?;
+        canon.item(left_unconfirmed)?;
         let holding = remembered
             .as_ref()
             .filter(|held| held.holds(kept.inherited()));
