@@ -447,10 +447,11 @@ impl FeatureDatumBundle {
         }
     }
 
-    /// Classify the `sub` sub-shape (`"face"` / `"edge"`) by its analytic-datum
-    /// `query` and place the decoded answer ([`place_analytic`]); a query or
-    /// decode error is recorded in [`FeatureDatumBundle::unclassified`].
-    fn classify(&mut self, kernel: &mut dyn GeometryKernel, sub: &str, query: &GeometryQuery) {
+    /// Classify a sub-shape by its analytic-datum `query` and place the decoded
+    /// answer ([`place_analytic`]); a query or decode error is recorded in
+    /// [`FeatureDatumBundle::unclassified`], named by the query itself (which
+    /// says face or edge and carries the sub-shape's handle).
+    fn classify(&mut self, kernel: &mut dyn GeometryKernel, query: &GeometryQuery) {
         let answer = match kernel.query(query) {
             Ok(wire) => AnalyticDatum::from_wire(&wire).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -459,7 +460,7 @@ impl FeatureDatumBundle {
             Ok((Placement::Candidate(d), _)) => self.push(d),
             Ok((Placement::NotACandidate, _)) => {}
             Ok((Placement::Refused, form)) => self.refuse(form),
-            Err(e) => self.unclassified.push(format!("{sub}: {e}")),
+            Err(e) => self.unclassified.push(format!("{query:?}: {e}")),
         }
     }
 
@@ -522,14 +523,14 @@ pub fn feature_datum_bundle(
     // (1a) Analytic sub-FACE datums.
     if let Ok(faces) = kernel_calls::extract_faces(kernel, feature_handle) {
         for f in faces {
-            bundle.classify(kernel, "face", &GeometryQuery::FaceAnalyticDatum(f));
+            bundle.classify(kernel, &GeometryQuery::FaceAnalyticDatum(f));
             lin_tol = dedup_tolerance(lin_tol, local_tolerance(kernel, f));
         }
     }
     // (1b) Analytic sub-EDGE datums.
     if let Ok(edges) = kernel_calls::extract_edges(kernel, feature_handle) {
         for e in edges {
-            bundle.classify(kernel, "edge", &GeometryQuery::EdgeAnalyticDatum(e));
+            bundle.classify(kernel, &GeometryQuery::EdgeAnalyticDatum(e));
             lin_tol = dedup_tolerance(lin_tol, local_tolerance(kernel, e));
         }
     }

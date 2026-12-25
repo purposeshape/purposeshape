@@ -942,8 +942,14 @@ fn a_failed_or_undecodable_classification_is_named_by_the_ambiguous_error() {
         .with_query_result(edge, Value::String("not a datum record".into()));
     let bundle = feature_datum_bundle(feature, &mut kernel, None);
     assert_eq!(bundle.unclassified.len(), 2, "{bundle:?}");
-    assert!(bundle.unclassified[0].starts_with("face: "), "{bundle:?}");
-    assert!(bundle.unclassified[1].starts_with("edge: "), "{bundle:?}");
+    assert!(
+        bundle.unclassified[0].starts_with("FaceAnalyticDatum(GeometryHandleId(10)): "),
+        "{bundle:?}"
+    );
+    assert!(
+        bundle.unclassified[1].starts_with("EdgeAnalyticDatum(GeometryHandleId(20)): "),
+        "{bundle:?}"
+    );
 
     let mut diagnostics = Vec::new();
     let value = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
