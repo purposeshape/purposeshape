@@ -26,12 +26,16 @@
 #
 # Blocks:
 #   A — CLI guard (step-1 / step-2)
-#   B — RUSTFLAGS guard / B5 (step-3 / step-4)
+#   B — RUSTFLAGS guard / B5 against the gen's build-config stamp; no stamp, a
+#       missing key or an unresolved base symlink fails closed (task 9317)
 #   C — reflink clone + fail-closed / S2 (step-5 / step-6)
 #   D — fresh-checkout mtime / D5 (step-7 / step-8)
 #   E — reset-in-place / no bulk stamp (step-9 / step-10)
-#   F — invocation fingerprint guard / S1 (step-11 / step-12)
-#   G — --record-base writer (step-13 / step-14)
+#   F — invocation fingerprint guard / S1 against the build-config stamp (task 9317)
+#   GF — bounded grandfather: an unstamped .gen.<digits> beside BOTH legacy
+#        <base>.rustflags/.invocation takes its build config from them, with a
+#        [warn]; nothing else is grandfathered, and a failed read of either
+#        legacy file is refused, never taken as '' (task 9317 migration)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -85,8 +89,9 @@ _BGPIDS=()
 # recorder for plain run_helper (task 5609): unlike run_helper_real, whose
 # every call site passes <base> <lane> positionally with no exception,
 # run_helper has 4 flag-first call sites with no lane arg at all (--help,
-# --unknown-flag-xyz, --fresh-checkout, --record-base "$G_BASE" — note $2
-# there is a base, not a lane), so it cannot log $2 unconditionally the way
+# --unknown-flag-xyz, --fresh-checkout, --record-base "$RB_BASE" — the RB
+# probe that the removed flag is unknown (task 9317); note $2 there is a base,
+# not a lane), so it cannot log $2 unconditionally the way
 # _note_real_lane does. It instead applies a filter keyed on the shape of
 # $1/$2 (see _note_helper_lane's own comment below for the full audit) rather
 # than an enumerated allowlist of exempt sites, so it keeps classifying
@@ -109,8 +114,9 @@ _note_real_lane() {
 #
 # Audit (task 5609, exhaustive over every run_helper call site in this
 # file): exactly 4 are flag-first with no lane arg at all — --help,
-# --unknown-flag-xyz, --fresh-checkout, --record-base "$G_BASE" (there the
-# only non-flag arg is $G_BASE, a base, not a lane) — and every other call
+# --unknown-flag-xyz, --fresh-checkout, --record-base "$RB_BASE" (the RB
+# removed-flag probe, task 9317; there the only non-flag arg is $RB_BASE, a
+# base, not a lane) — and every other call
 # site passes <base_dir> <lane_dir> [flags...] positionally, sometimes with
 # a further non-flag positional AFTER the lane too (e.g. --base-commit shaX).
 # Cited here by flag text rather than line number, which does not rot as
@@ -128,8 +134,8 @@ _note_real_lane() {
 # currently used at any run_helper call site in this file, but the script's
 # own CLI already makes that shape plausible for a future call site). Verified
 # against all 44 current call sites plus both hypothetical flag-first-with-lane
-# shapes: --record-base "$G_BASE" contributes exactly ONE non-flag arg
-# ($G_BASE itself), so it never reaches the two-collected threshold and needs
+# shapes: --record-base "$RB_BASE" contributes exactly ONE non-flag arg
+# ($RB_BASE itself), so it never reaches the two-collected threshold and needs
 # no separate exclusion. Being shape-based rather than an enumerated
 # allowlist, it keeps classifying correctly as call sites are added or
 # removed, unlike a hardcoded list which would silently rot.
@@ -787,27 +793,50 @@ reset_calls
 run_helper --exc-not-a-flag
 assert "EXC-c: an unknown flag exits USAGE ($(_exc_code USAGE))" test "$RC" -eq "$(_exc_code USAGE)"
 
+# RB (task 9317): --record-base is gone. Its .warm-base-meta sidecar fed no
+# production reader once the build-config stamp refresh-warm-base.sh writes
+# replaced it, so the flag is now unknown like any other: USAGE, and nothing
+# is written beside the dir it names.
+RB_PARENT="$(_make_base RB --no-stamp)"
+RB_BASE="$RB_PARENT/target"
+mkdir -p "$RB_BASE"
+reset_calls
+RUSTFLAGS="rb-flags" REIFY_WARM_LANE_INVOCATION="rb-invocation" \
+    run_helper --record-base "$RB_BASE"
+assert "RB: --record-base exits USAGE ($(_exc_code USAGE))" test "$RC" -eq "$(_exc_code USAGE)"
+assert "RB: stderr names --record-base as an unknown flag" \
+    bash -c 'printf "%s\n" "$1" | grep -F "Unknown flag" | grep -qF -- "--record-base"' _ "$ERR_OUT"
+assert "RB: no .warm-base-meta is written beside the named dir" \
+    test ! -e "$RB_PARENT/.warm-base-meta"
+assert "RB: STDOUT is empty" bash -c '[ -z "$1" ]' _ "$OUT"
+
 # ─────────────────────────────────────────────────────────────────────────────
-# Block B — RUSTFLAGS guard (B5 / D4)
+# Block B — RUSTFLAGS guard (B5 / D4) against the gen's build-config stamp
+#
+# The guard compares against the one build-config stamp refresh-warm-base.sh
+# writes beside every gen it promotes, <base_target_dir>.buildconfig (task
+# 9317), and fails closed when that stamp, or a key in it, is absent.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block B: RUSTFLAGS guard (B5) ---"
 
-# Fixture: a base dir with a sidecar recording RUSTFLAGS
-# Write sidecar with recorded RUSTFLAGS=old-flags
+# Fixture: a base whose stamp $B_BASE.buildconfig records RUSTFLAGS=old-flags.
+# Its .warm-base-meta is overwritten with a decoy: the stamp, not that legacy
+# sidecar, is what the guards read.
 B_BASE_PARENT="$(_make_base B RUSTFLAGS=old-flags INVOCATION=)"
 B_BASE="$B_BASE_PARENT/target"
 B_LANE="$(make_isolated_lane B-lane)"
 mkdir -p "$B_BASE"
+printf '%s\n' RUSTFLAGS=decoy-meta-flags INVOCATION=decoy-meta-invocation > "$B_BASE_PARENT/.warm-base-meta"
 
 # B1: RUSTFLAGS mismatch → non-zero exit
 reset_calls
 RUSTFLAGS="new-flags" run_helper "$B_BASE" "$B_LANE" --fresh-checkout
 assert "B1: RUSTFLAGS mismatch exits non-zero" test "$RC" -ne 0
 
-# B2: stderr names the RUSTFLAGS mismatch (actionable message)
-assert "B2: stderr names RUSTFLAGS mismatch" \
-    bash -c 'printf "%s\n" "$1" | grep -qi "RUSTFLAGS"' _ "$ERR_OUT"
+# B2: stderr names the mismatch with BOTH values: the env's and the stamp's
+assert "B2: stderr names RUSTFLAGS, the env value new-flags and the stamp's old-flags" \
+    bash -c 'printf "%s\n" "$1" | grep -i "RUSTFLAGS" | grep -F "new-flags" | grep -qF "old-flags"' _ "$ERR_OUT"
 
 # B3: STDOUT is EMPTY on mismatch (fail-closed: no path emitted)
 assert "B3: STDOUT is EMPTY on RUSTFLAGS mismatch (fail-closed)" \
@@ -817,25 +846,63 @@ assert "B3: STDOUT is EMPTY on RUSTFLAGS mismatch (fail-closed)" \
 assert "B4: cp NEVER invoked on RUSTFLAGS mismatch" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# B5: matching RUSTFLAGS (recorded "old-flags" == env "old-flags") → guard passes → cp IS called
+# B5: matching RUSTFLAGS (stamp "old-flags" == env "old-flags") → guard passes → cp IS called
 B_LANE2="$(make_isolated_lane B-lane2)"
 reset_calls
 RUSTFLAGS="old-flags" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$B_BASE" "$B_LANE2" --fresh-checkout
-assert "B5: matching RUSTFLAGS passes guard → cp invoked" \
+assert "B5: RUSTFLAGS matching the stamp passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# B6: also test: no sidecar → recorded RUSTFLAGS defaults to "" → empty-env RUSTFLAGS matches
-B_BASE2_PARENT="$(_make_base B2 --no-sidecar)"
+# B6: no build-config stamp → REFUSED (no '' default): fail-closed before any work
+B_BASE2_PARENT="$(_make_base B2 --no-stamp)"
 B_BASE2="$B_BASE2_PARENT/target"
 B_LANE3="$(make_isolated_lane B-lane3)"
 mkdir -p "$B_BASE2"
-# No sidecar: recorded defaults to ""
 reset_calls
-RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
+RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$B_BASE2" "$B_LANE3" --fresh-checkout
-assert "B6: no sidecar + empty RUSTFLAGS matches default → cp invoked" \
-    bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B6: no build-config stamp exits non-zero (fail-closed)" test "$RC" -ne 0
+assert "B6: STDOUT is EMPTY without a stamp" bash -c '[ -z "$1" ]' _ "$OUT"
+assert "B6: cp NEVER invoked without a stamp" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B6: stderr says 'no build-config stamp' and names $B_BASE2.buildconfig" \
+    bash -c 'printf "%s\n" "$1" | grep -F "no build-config stamp" | grep -qF "$2"' _ "$ERR_OUT" "$B_BASE2.buildconfig"
+
+# B7: a stamp without an INVOCATION= line → REFUSED, naming the key and the stamp
+B_BASE3_PARENT="$(_make_base B3 --no-stamp)"
+B_BASE3="$B_BASE3_PARENT/target"
+B_LANE4="$(make_isolated_lane B-lane4)"
+mkdir -p "$B_BASE3"
+_write_build_config_stamp "$B_BASE3" "RUSTFLAGS="
+reset_calls
+RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$B_BASE3" "$B_LANE4" --fresh-checkout
+assert "B7: a stamp with no INVOCATION= line exits non-zero" test "$RC" -ne 0
+assert "B7: cp NEVER invoked on a key-less stamp" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B7: stderr names the missing key INVOCATION and the stamp path" \
+    bash -c 'printf "%s\n" "$1" | grep -F "INVOCATION" | grep -qF "$2"' _ "$ERR_OUT" "$B_BASE3.buildconfig"
+
+# B8: the D8 resolve convention, fail-closed — a caller that passes the base
+# SYMLINK instead of its concrete gen finds no stamp beside the link: refused.
+# Folds in the former J5 (task 9317): the gen's .basecommit is just as
+# unreachable through the link, and the refusal comes before any base-commit
+# resolution, so no git diff runs at all.
+B_BASE4_PARENT="$(_make_base B4 --no-stamp)"
+B_BASE4="$B_BASE4_PARENT/target"
+B_LANE5="$(make_isolated_lane B-lane5)"
+mkdir -p "$B_BASE4_PARENT/target.gen.1"
+ln -s target.gen.1 "$B_BASE4"
+_write_build_config_stamp "$B_BASE4_PARENT/target.gen.1" "RUSTFLAGS=" "INVOCATION="
+printf 'shaAUTH' > "$B_BASE4_PARENT/target.gen.1.basecommit"
+reset_calls
+RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$B_BASE4" "$B_LANE5" --fresh-checkout
+assert "B8: an unresolved base symlink is refused (its stamp is on the gen)" test "$RC" -ne 0
+assert "B8: cp NEVER invoked through an unresolved symlink" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "B8: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
+assert "B8: no git diff runs through an unresolved symlink (the gen's .basecommit is never reached)" \
+    bash -c '! grep "^git" "$1" | grep -q "diff"' _ "$CALLS_FILE"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block C — reflink clone + fail-closed (S2)
@@ -1081,15 +1148,17 @@ assert "E3: STDOUT is exactly <lane_dir>/target" \
     bash -c '[ "$1" = "'"$E_LANE/target"'" ]' _ "$OUT"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Block F — invocation fingerprint guard (S1)
+# Block F — invocation fingerprint guard (S1) against the gen's build-config stamp
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block F: invocation fingerprint guard (S1) ---"
 
-# Fixture: base with sidecar recording a specific invocation fingerprint
+# Fixture: a base whose stamp records a specific invocation fingerprint; its
+# .warm-base-meta is a decoy, as in Block B.
 F_BASE_PARENT="$(_make_base F RUSTFLAGS= INVOCATION=my-invocation-fingerprint)"
 F_BASE="$F_BASE_PARENT/target"
 mkdir -p "$F_BASE"
+printf '%s\n' RUSTFLAGS= INVOCATION=decoy-meta-invocation > "$F_BASE_PARENT/.warm-base-meta"
 
 # F1: invocation mismatch → non-zero exit
 F_LANE1="$(make_isolated_lane F-lane1)"
@@ -1098,9 +1167,9 @@ RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="wrong-invocation" \
     run_helper "$F_BASE" "$F_LANE1" --fresh-checkout
 assert "F1: invocation mismatch exits non-zero" test "$RC" -ne 0
 
-# F2: stderr names the invocation mismatch (actionable)
-assert "F2: stderr names invocation mismatch" \
-    bash -c 'printf "%s\n" "$1" | grep -qi "invocation"' _ "$ERR_OUT"
+# F2: stderr names the mismatch with BOTH fingerprints: the env's and the stamp's
+assert "F2: stderr names invocation, wrong-invocation and my-invocation-fingerprint" \
+    bash -c 'printf "%s\n" "$1" | grep -i "invocation" | grep -F "wrong-invocation" | grep -qF "my-invocation-fingerprint"' _ "$ERR_OUT"
 
 # F3: STDOUT is EMPTY on mismatch (fail-closed)
 assert "F3: STDOUT is EMPTY on invocation mismatch" \
@@ -1110,76 +1179,152 @@ assert "F3: STDOUT is EMPTY on invocation mismatch" \
 assert "F4: cp NEVER invoked on invocation mismatch" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# F5: matching invocation → guard passes → cp IS called
+# F5: invocation matching the stamp → guard passes → cp IS called
 F_LANE2="$(make_isolated_lane F-lane2)"
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="my-invocation-fingerprint" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$F_BASE" "$F_LANE2" --fresh-checkout
-assert "F5: matching invocation passes guard → cp invoked" \
+assert "F5: invocation matching the stamp passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-# F6: no sidecar recorded invocation → defaults "" → empty env matches
-F_BASE2_PARENT="$(_make_base F2 --no-sidecar)"
+# F6: no build-config stamp → REFUSED even under an empty invocation: the old
+# '' default is gone
+F_BASE2_PARENT="$(_make_base F2 --no-stamp)"
 F_BASE2="$F_BASE2_PARENT/target"
 F_LANE3="$(make_isolated_lane F-lane3)"
 mkdir -p "$F_BASE2"
-# No sidecar → recorded invocation defaults to ""
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$F_BASE2" "$F_LANE3" --fresh-checkout
-assert "F6: no sidecar + empty invocation matches default → cp invoked" \
-    bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "F6: no stamp + empty invocation is refused (no '' default)" test "$RC" -ne 0
+assert "F6: cp NEVER invoked without a stamp" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "F6: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Block G — --record-base writer
+# Block GF — bounded grandfather of a pre-stamp base (task 9317 migration)
+#
+# A concrete <base>.gen.<digits> with no build-config stamp, beside BOTH legacy
+# base-level files <base>.rustflags and <base>.invocation that a pre-stamp
+# refresh-warm-base.sh wrote, takes its build config from them with a [warn].
+# Nothing else is grandfathered: one legacy file alone, a non-gen base, or a gen
+# that HAS a stamp all keep the fail-closed stamp rules of Blocks B/F. The
+# bound closes itself once refresh removes the legacy files after its swap.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
-echo "--- Block G: --record-base writer ---"
+echo "--- Block GF: bounded grandfather of a pre-stamp base ---"
 
-# Fixture: a base_target_dir to record provenance for
-G_BASE_PARENT="$(_make_base G --no-sidecar)"
-G_BASE="$G_BASE_PARENT/target"
-mkdir -p "$G_BASE"
+# _gf_case <tag>: a fresh base parent with an unstamped gen dir. Sets GF_P and GF_GEN.
+_gf_case() {
+    GF_P="$(_make_base "$1" --no-stamp)"
+    GF_GEN="$GF_P/target.gen.7"
+    mkdir -p "$GF_GEN"
+}
 
-EXPECTED_SIDECAR="$G_BASE_PARENT/.warm-base-meta"
-
-# G1: --record-base exits 0
+# GF1: both legacy files, matching RUSTFLAGS → proceeds, with a [warn] naming them
+_gf_case GF1
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+printf '%s' "" > "$GF_P/target.invocation"
+GF_LANE1="$(make_isolated_lane GF-lane1)"
 reset_calls
-RUSTFLAGS="my-rustflags" REIFY_WARM_LANE_INVOCATION="my-invocation" \
-    run_helper --record-base "$G_BASE"
-assert "G1: --record-base exits 0" test "$RC" -eq 0
-
-# G2: sidecar file was created beside the base target dir
-assert "G2: sidecar created at $(dirname $G_BASE)/.warm-base-meta" \
-    test -f "$EXPECTED_SIDECAR"
-
-# G3: sidecar records RUSTFLAGS
-assert "G3: sidecar records RUSTFLAGS=my-rustflags" \
-    bash -c 'grep -q "^RUSTFLAGS=my-rustflags$" "$1"' _ "$EXPECTED_SIDECAR"
-
-# G4: sidecar records INVOCATION
-assert "G4: sidecar records INVOCATION=my-invocation" \
-    bash -c 'grep -q "^INVOCATION=my-invocation$" "$1"' _ "$EXPECTED_SIDECAR"
-
-# G5: STDOUT is the sidecar path (exactly)
-assert "G5: STDOUT is exactly the sidecar path" \
-    bash -c '[ "$1" = "'"$EXPECTED_SIDECAR"'" ]' _ "$OUT"
-
-# G6: round-trip — a subsequent seed against the recorded base passes the guards
-G_LANE="$(make_isolated_lane G-lane)"
-reset_calls
-RUSTFLAGS="my-rustflags" REIFY_WARM_LANE_INVOCATION="my-invocation" REIFY_TEST_REFLINK_OK=1 \
-    run_helper "$G_BASE" "$G_LANE" --fresh-checkout
-assert "G6: round-trip: matching env passes both guards → cp invoked" \
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE1" --fresh-checkout
+assert "GF1: an unstamped gen with both legacy files and matching RUSTFLAGS passes the guards → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF1: a [warn] line names $GF_P/target.rustflags and says the gen has no build-config stamp" \
+    bash -c 'printf "%s\n" "$1" | grep -F "[warn]" | grep -F "no build-config stamp" | grep -qF "$2"' \
+        _ "$ERR_OUT" "$GF_P/target.rustflags"
 
-# G7: round-trip mismatch — different RUSTFLAGS is still refused after record-base
-G_LANE2="$(make_isolated_lane G-lane2)"
+# GF2: the same fixture under other RUSTFLAGS → refused, naming both values
+GF_LANE2="$(make_isolated_lane GF-lane2)"
 reset_calls
-RUSTFLAGS="wrong-flags" REIFY_WARM_LANE_INVOCATION="my-invocation" REIFY_TEST_REFLINK_OK=1 \
-    run_helper "$G_BASE" "$G_LANE2" --fresh-checkout
-assert "G7: round-trip: mismatched RUSTFLAGS still refused after record-base" \
+RUSTFLAGS="-C other" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE2" --fresh-checkout
+assert "GF2: grandfathered RUSTFLAGS mismatch exits non-zero" test "$RC" -ne 0
+assert "GF2: cp NEVER invoked on a grandfathered mismatch" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF2: stderr names both '-C legacy' and '-C other'" \
+    bash -c 'printf "%s\n" "$1" | grep -F "RUSTFLAGS" | grep -F -- "-C legacy" | grep -qF -- "-C other"' _ "$ERR_OUT"
+
+# GF3: only the legacy .rustflags (no .invocation) → no grandfather: refused
+_gf_case GF3
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+GF_LANE3="$(make_isolated_lane GF-lane3)"
+reset_calls
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE3" --fresh-checkout
+assert "GF3: one legacy file alone is not grandfathered → exits non-zero" test "$RC" -ne 0
+assert "GF3: cp NEVER invoked" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF3: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
+
+# GF4: legacy files beside a NON-gen base (a real <base> dir, not .gen.<digits>) → refused
+_gf_case GF4
+mkdir -p "$GF_P/target"
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+printf '%s' "" > "$GF_P/target.invocation"
+GF_LANE4="$(make_isolated_lane GF-lane4)"
+reset_calls
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_P/target" "$GF_LANE4" --fresh-checkout
+assert "GF4: the grandfather applies only to a concrete .gen.<digits> → a real-dir base exits non-zero" \
     test "$RC" -ne 0
+assert "GF4: cp NEVER invoked" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+assert "GF4: stderr says 'no build-config stamp'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp"' _ "$ERR_OUT"
+
+# GF5: a gen WITH a stamp ignores the legacy files
+_gf_case GF5
+_write_build_config_stamp "$GF_GEN" "RUSTFLAGS=stamped" "INVOCATION="
+printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+printf '%s' "" > "$GF_P/target.invocation"
+GF_LANE5="$(make_isolated_lane GF-lane5)"
+reset_calls
+RUSTFLAGS="stamped" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE5" --fresh-checkout
+assert "GF5: a stamped gen passes under the stamp's RUSTFLAGS → cp invoked" \
+    bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
+GF_LANE6="$(make_isolated_lane GF-lane6)"
+reset_calls
+RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$GF_GEN" "$GF_LANE6" --fresh-checkout
+assert "GF5: ... and refuses the legacy file's RUSTFLAGS" test "$RC" -ne 0
+assert "GF5: cp NEVER invoked under the legacy RUSTFLAGS" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+
+# GF6: both legacy files exist but .rustflags cannot be read → refused, never
+# grandfathered against ''. The seed calls _legacy_build_config under `if !`,
+# which turns errexit off inside it, so only the function's own `|| return 1`
+# on each read stops a failed cat from accepting the empty value. The env
+# RUSTFLAGS is '' here on purpose: that is the value a fail-open read would
+# record, so a regression would MATCH and invoke cp. Mode 000 is no barrier for
+# root, so the case is skipped there; the mode is restored before any assert so
+# an aborting assert cannot leave cleanup() an unreadable file.
+if [ "$(id -u)" -ne 0 ]; then
+    _gf_case GF6
+    printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+    printf '%s' "" > "$GF_P/target.invocation"
+    chmod 000 "$GF_P/target.rustflags"
+    GF6_WAS_UNREADABLE=""
+    if [ -f "$GF_P/target.rustflags" ] && [ ! -r "$GF_P/target.rustflags" ]; then GF6_WAS_UNREADABLE=1; fi
+    GF_LANE7="$(make_isolated_lane GF-lane7)"
+    reset_calls
+    RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+        run_helper "$GF_GEN" "$GF_LANE7" --fresh-checkout
+    chmod 0644 "$GF_P/target.rustflags" || true
+    assert "GF6: NON-VACUITY — the legacy .rustflags existed and was unreadable during the seed" \
+        test -n "$GF6_WAS_UNREADABLE"
+    assert "GF6: an unreadable legacy .rustflags is not grandfathered → exits non-zero" test "$RC" -ne 0
+    assert "GF6: cp NEVER invoked when a legacy read fails" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+    # The refusal's own wording, not just "no build-config stamp": the
+    # grandfather's [warn] also opens "no build-config stamp for <gen>", so the
+    # bare phrase would pass on a fail-open regression too (measured).
+    assert "GF6: stderr carries the refusal 'no build-config stamp: <gen>.buildconfig is absent'" \
+        bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp: $2.buildconfig is absent"' \
+            _ "$ERR_OUT" "$GF_GEN"
+    assert "GF6: no grandfather [warn] is printed for a failed read" \
+        bash -c '! printf "%s\n" "$1" | grep -F "[warn]" | grep -qF "migration grandfather"' _ "$ERR_OUT"
+else
+    echo "  SKIP: GF6 (running as root — mode 000 does not make a file unreadable)"
+fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block H — build-script output-dir invalidation (non-relocatable absolute paths)
@@ -1505,7 +1650,7 @@ assert "I10b: outside-mount: stderr names mount/misuse" \
 I_SC_BASE_PARENT="$(make_isolated_lane I-sc-parent)"
 I_SC_BASE="$I_SC_BASE_PARENT/target"
 mkdir -p "$I_SC_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_SC_BASE_PARENT/.warm-base-meta"
+_write_build_config_stamp "$I_SC_BASE"
 # LANE_DIR = I_SC_BASE_PARENT → LANE_TARGET = I_SC_BASE_PARENT/target = I_SC_BASE = BASE_TARGET_DIR
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -1773,8 +1918,11 @@ assert "M1c: target/debug/base_artifact.a survived git clean (-e target preserve
 # ─────────────────────────────────────────────────────────────────────────────
 # Block J — authoritative base-commit resolution (esc-3468-75)
 # Priority: CLI --base-commit > <base_target_dir>.basecommit (authoritative,
-#   refresh-written, gen-bound) > .warm-base-meta BASE_COMMIT (legacy/fallback).
-# Uses run_helper (stubbed git so CALLS_FILE records the SHA passed to diff).
+#   refresh-written, gen-bound). There are exactly these two tiers: the former
+#   third, .warm-base-meta BASE_COMMIT, is deleted (task 9317), and J2/J4 pin
+#   that a leftover .warm-base-meta resolves nothing.
+# Uses run_helper (stubbed git so CALLS_FILE records the SHA passed to diff);
+# J4 uses run_helper_real, because inv.13's refusal needs a real find.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block J: authoritative base-commit resolution ---"
@@ -1787,9 +1935,8 @@ J_LANE="$(make_isolated_lane J-lane)"
 mkdir -p "$J_LANE/src"
 echo 'fn main() {}' > "$J_LANE/src/diag.rs"
 
-# ── J1: .basecommit present, no .warm-base-meta BASE_COMMIT, no CLI --base-commit ──
+# ── J1: .basecommit present, no CLI --base-commit ──
 # seed must use .basecommit (shaAUTH) for the git diff call.
-# Sidecar has no BASE_COMMIT entry (only guards)
 J1_BASE_PARENT="$(_make_base J1)"
 J1_BASE="$J1_BASE_PARENT/target"
 mkdir -p "$J1_BASE"
@@ -1805,12 +1952,14 @@ assert "J1: git diff called with shaAUTH (authoritative .basecommit used)" \
 assert "J1: touch stub called for diff file (delta-touch ran)" \
     bash -c 'grep "^touch" "$1" | grep -q "src/diag.rs"' _ "$CALLS_FILE"
 
-# ── J2: PRIORITY — .basecommit=shaAUTH beats .warm-base-meta BASE_COMMIT=shaMETA ──
-# Sidecar records a DIVERGENT BASE_COMMIT=shaMETA (legacy, should lose priority)
-J2_BASE_PARENT="$(_make_base J2 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaMETA)"
+# ── J2: .basecommit=shaAUTH is used; a leftover .warm-base-meta BASE_COMMIT=shaMETA is not ──
+# A DIVERGENT legacy sidecar, written by hand as the deleted --record-base wrote
+# it, sits beside the base. It is no tier at all now (task 9317).
+J2_BASE_PARENT="$(_make_base J2)"
 J2_BASE="$J2_BASE_PARENT/target"
 J2_LANE="$(make_isolated_lane J2-lane)"
 mkdir -p "$J2_BASE"
+printf '%s\n' RUSTFLAGS= INVOCATION= BASE_COMMIT=shaMETA > "$J2_BASE_PARENT/.warm-base-meta"
 # Authoritative stamp: shaAUTH (must win)
 printf 'shaAUTH' > "${J2_BASE}.basecommit"
 
@@ -1818,9 +1967,9 @@ reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$J2_BASE" "$J2_LANE" --fresh-checkout
 assert "J2: seed exits 0" test "$RC" -eq 0
-assert "J2: git diff used shaAUTH NOT shaMETA (.basecommit beats .warm-base-meta)" \
+assert "J2: git diff used shaAUTH (.basecommit)" \
     bash -c 'grep "^git" "$1" | grep "diff" | grep -q "shaAUTH"' _ "$CALLS_FILE"
-assert "J2: git diff did NOT use shaMETA (legacy sidecar ignored)" \
+assert "J2: git diff did NOT use shaMETA (the legacy sidecar is not read)" \
     bash -c '! grep "^git" "$1" | grep "diff" | grep -q "shaMETA"' _ "$CALLS_FILE"
 
 # ── J3: CLI --base-commit shaCLI beats .basecommit (highest priority) ──
@@ -1840,47 +1989,39 @@ assert "J3: git diff used shaCLI (CLI --base-commit highest priority)" \
 assert "J3: git diff did NOT use shaAUTH (CLI beats .basecommit)" \
     bash -c '! grep "^git" "$1" | grep "diff" | grep -q "shaAUTH"' _ "$CALLS_FILE"
 
-# ── J4: legacy fallback — no .basecommit, .warm-base-meta has BASE_COMMIT=shaLEGACY ──
-J4_BASE_PARENT="$(_make_base J4 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaLEGACY)"
+# ── J4: no .basecommit and a leftover .warm-base-meta BASE_COMMIT=shaLEGACY ⇒ NO base ──
+# The legacy sidecar was tier 3 until task 9317 deleted it. With .basecommit
+# absent and no --base-commit, seed now resolves no base at all, and the clone
+# below records a prior compilation (.fingerprint), so inv.13 refuses. The
+# attribution names exactly the two tiers and never the legacy sha.
+J4_BASE_PARENT="$(_make_base J4)"
 J4_BASE="$J4_BASE_PARENT/target"
 J4_LANE="$(make_isolated_lane J4-lane)"
-mkdir -p "$J4_BASE"
-# No .basecommit file: fallback to .warm-base-meta
+mkdir -p "$J4_BASE/debug/.fingerprint/somepkg-1111"
+echo "artifact" > "$J4_BASE/debug/artifact.a"
+echo "fp" > "$J4_BASE/debug/.fingerprint/somepkg-1111/lib-somepkg"
+mkdir -p "$J4_LANE/src"
+echo 'pub fn tracked() {}' > "$J4_LANE/src/tracked.rs"
+printf '%s\n' RUSTFLAGS= INVOCATION= BASE_COMMIT=shaLEGACY > "$J4_BASE_PARENT/.warm-base-meta"
+# No .basecommit file.
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
-    run_helper "$J4_BASE" "$J4_LANE" --fresh-checkout
-assert "J4: seed exits 0" test "$RC" -eq 0
-assert "J4: git diff used shaLEGACY (legacy .warm-base-meta fallback)" \
-    bash -c 'grep "^git" "$1" | grep "diff" | grep -q "shaLEGACY"' _ "$CALLS_FILE"
+    run_helper_real "$J4_BASE" "$J4_LANE" --fresh-checkout
+assert "J4: a leftover .warm-base-meta BASE_COMMIT resolves no base ⇒ seed refuses (inv.13)" \
+    test "$RC" -ne 0
+assert "J4: STDOUT is EMPTY on the refusal" bash -c '[ -z "$1" ]' _ "$OUT"
+assert "J4: inv.13's [error] attributes exactly the two tiers: (--base-commit absent, ${J4_BASE}.basecommit absent)" \
+    bash -c 'printf "%s\n" "$1" | grep "\[error\]" | grep -qF "$2"' \
+        _ "$ERR_OUT" "(--base-commit absent, ${J4_BASE}.basecommit absent)"
+assert "J4: stderr never mentions shaLEGACY" \
+    bash -c '! printf "%s\n" "$1" | grep -qF shaLEGACY' _ "$ERR_OUT"
+assert "J4: git diff never received shaLEGACY" \
+    bash -c '! grep "^git" "$1" | grep "diff" | grep -qF shaLEGACY' _ "$CALLS_FILE"
 
-# ── J5: SYMLINK case — BASE_TARGET_DIR is a symlink to the concrete gen dir ──
-# Pins the D8 "caller must resolve" contract: _read_basecommit_stamp looks for
-# ${BASE_TARGET_DIR}.basecommit; when BASE_TARGET_DIR is a symlink the stamp
-# file is beside the CONCRETE gen dir (not beside the symlink), so it is NOT
-# found.  Seed silently falls back to legacy sidecar and emits a diagnosable
-# warn — the exact signal that surfaced a mis-wired D8 caller produces.
-# Legacy sidecar beside the symlink's parent (dirname J5_SYMLINK = J5_PARENT)
-J5_PARENT="$(_make_base J5 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaLEGACY)"
-J5_GEN="$J5_PARENT/target.gen.1"
-J5_SYMLINK="$J5_PARENT/target"   # symlink → target.gen.1
-J5_LANE="$(make_isolated_lane J5-lane)"
-mkdir -p "$J5_GEN"
-ln -s target.gen.1 "$J5_SYMLINK"
-# Authoritative stamp is on the CONCRETE gen sibling — NOT reachable via symlink
-printf 'shaAUTH' > "${J5_GEN}.basecommit"
-
-reset_calls
-RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
-    run_helper "$J5_SYMLINK" "$J5_LANE" --fresh-checkout
-assert "J5: seed exits 0 (degrades to legacy fallback when symlink passed)" \
-    test "$RC" -eq 0
-assert "J5: git diff used shaLEGACY (legacy sidecar, .basecommit not found via symlink)" \
-    bash -c 'grep "^git" "$1" | grep "diff" | grep -q "shaLEGACY"' _ "$CALLS_FILE"
-assert "J5: git diff did NOT use shaAUTH (authoritative stamp unreachable via symlink)" \
-    bash -c '! grep "^git" "$1" | grep "diff" | grep -q "shaAUTH"' _ "$CALLS_FILE"
-assert "J5: warn emitted noting authoritative stamp absent (D8 mis-wiring diagnosable)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "authoritative stamp absent"' _ "$ERR_OUT"
+# (The former J5, an unresolved base symlink whose gen's .basecommit is
+# unreachable through the link, is folded into Block B's B8: the build-config
+# guard now refuses that symlink before any base-commit resolution, task 9317.)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block K — fail-closed delta-touch (esc-3468-75)
@@ -2303,7 +2444,7 @@ O_GONE_PARENT="$O_GONE_ROOT/base-parent-never-created"    # parent (+ sidecar) n
 O_GONE_BASE="$O_GONE_PARENT/target"                        # never created
 O_GONE_LANE="$(make_isolated_lane O-gone-lane)"
 _TMPDIRS+=("$O_GONE_ROOT")
-# Deliberately no .warm-base-meta sidecar anywhere — simulates the base's entire
+# Deliberately no build-config stamp anywhere — simulates the base's entire
 # parent directory having been torn down, not just the target dir.
 
 reset_calls
@@ -2599,8 +2740,8 @@ assert "P3c: build/cxx-AAAA/output WAS relocated in this same run (guards non-va
 #         (a), 75 without it (b, the COMPAT PIN and (a)'s differential
 #         partner: same fixture, same held lock, the flag the only
 #         difference), plus the paths where the flag must be inert — success
-#         (c), --assume-lane-lock-held (d), --record-base (e),
-#         WAIT=unlimited (f).
+#         (c), --assume-lane-lock-held (d), WAIT=unlimited (f). (e), the
+#         --record-base mode, went with that mode (task 9317).
 #   Q12 — the SAME rc contract on the flock -w N queue-timeout arm, with its
 #         own compat pin: both arms share ONE rc (one cause, one remediation).
 #   Q13 — the LANE_LOCK_CONTENDED stderr token on both arms, UNCONDITIONAL
@@ -3424,10 +3565,10 @@ assert "Q11c: flag + lock FREE → clone from base actually ran" \
 assert "Q11c: NON-VACUITY for Q13 — the $Q_CONTENDED_TOKEN token is ABSENT on the success path (a detector, not a constant)" \
     bash -c '! printf "%s\n" "$2" | grep -q "$1"' _ "$Q_CONTENDED_TOKEN" "$ERR_OUT"
 
-# Q11d/Q11e/Q11f: the flag is ACCEPTED-BUT-INERT — never a usage error —
+# Q11d/Q11f: the flag is ACCEPTED-BUT-INERT — never a usage error —
 # wherever seed acquires no lock and no refusal arm is reachable. The usage
 # text and §9.5 inv.11 both invite dark-factory to pass it UNCONDITIONALLY
-# rather than replicating seed's internal mode logic; these three cases pin
+# rather than replicating seed's internal mode logic; these two cases pin
 # each path that promise covers, so a future tightening cannot silently turn a
 # DF invocation into a hard exit-2 fault.
 #
@@ -3452,21 +3593,6 @@ assert "Q11d: flag + --assume-lane-lock-held → STDOUT is exactly <lane_dir>/ta
 assert "Q11d: flag + --assume-lane-lock-held → stderr carries NO unknown-argument complaint" \
     bash -c '! printf "%s\n" "$1" | grep -qiE "unknown|unrecognized"' _ "$ERR_OUT"
 _q_release_lane_lock
-
-# Q11e: in --record-base mode, which has its OWN validation block rejecting
-# positionals and the seed mode flags (exit 2). The riskiest of the inert
-# paths: a future "record-base mode: seed-only flags are invalid here"
-# tightening would convert an unconditional DF invocation into a hard fault.
-Q11E_PARENT="$(_make_base Q-q11e --no-sidecar)"
-mkdir -p "$Q11E_PARENT/target"
-
-reset_calls
-RUSTFLAGS="" run_helper --record-base "$Q11E_PARENT/target" "$Q11_FLAG"
-
-assert "Q11e: --record-base + the flag → exit 0 (inert, NOT a record-base usage error)" \
-    test "$RC" -eq 0
-assert "Q11e: --record-base + the flag → STDOUT is exactly the sidecar path" \
-    bash -c '[ "$1" = "'"$Q11E_PARENT/.warm-base-meta"'" ]' _ "$OUT"
 
 # Q11f: under REIFY_WARM_LANE_LANE_LOCK_WAIT=unlimited, where seed blocks until
 # acquired and neither refusal arm exists — so $LANE_LOCK_REFUSAL_RC is
@@ -3808,9 +3934,9 @@ assert "S2f: sub-second abort names BOTH the output and the delta path on [error
              printf "%s\n" "$e" | grep -qF "$2" && printf "%s\n" "$e" | grep -qF "$3"' \
     _ "$ERR_OUT" "$S2S_OUTPUT" "$S2S_DELTA"
 
-# ── S3: a --fresh-checkout that resolves NO delta-touch base must SAY SO. All
-# three tiers of the resolution (--base-commit / <base>.basecommit /
-# .warm-base-meta BASE_COMMIT) coming back empty means nothing is delta-touched,
+# ── S3: a --fresh-checkout that resolves NO delta-touch base must SAY SO. Both
+# tiers of the resolution (--base-commit / <base>.basecommit; task 9317 deleted
+# the third, .warm-base-meta BASE_COMMIT) coming back empty means nothing is delta-touched,
 # so every tracked source keeps the 2020-01-01 bulk stamp and cannot out-date
 # any cloned build artifact — the same freshness inversion S1/S2 target, reached
 # by a different route. Today that condition is COMPLETELY SILENT: the
@@ -3824,9 +3950,8 @@ assert "S2f: sub-second abort names BOTH the output and the delta path on [error
 # gate and keeps asserting the accept path unchanged. That makes S3a/S3b the
 # below-threshold CONTROL for Block U's U1; see Block U for the refusal arms.
 # ─────────────────────────────────────────────────────────────────────────────
-# Sidecar deliberately carries NO BASE_COMMIT line; no ${S3_BASE}.basecommit
-# stamp is written; and no --base-commit flag is passed below. All three tiers
-# resolve empty.
+# No ${S3_BASE}.basecommit stamp is written and no --base-commit flag is
+# passed below. Both tiers resolve empty.
 S3_BASE_PARENT="$(_make_base S3)"
 S3_BASE="$S3_BASE_PARENT/target"
 S3_LANE="$(make_isolated_lane S3-lane)"
@@ -3887,7 +4012,7 @@ echo ""
 echo "--- Block T: run_helper_real stub-dir lifetime guard (task #5633) ---"
 
 # Fixture: direct copy of I14's recipe (L1199-1221) — a base with a real
-# artifact + .warm-base-meta, and a lane with a NON-EMPTY target so seed
+# artifact + its build-config stamp, and a lane with a NON-EMPTY target so seed
 # takes the rename-to-trash path and REIFY_TEST_PIN_RESEED_TRASH has
 # something to pin.
 T_BASE_PARENT="$(_make_base T)"
@@ -4086,7 +4211,7 @@ assert "T4b: counterfactual control — the SAME detached grandchild whose stub 
 # an unreadable subdirectory); U1c/U1d straddle the -maxdepth 3 probe bound;
 # U2/U2b straddle what the guard keys on (base resolution — NOT an empty delta
 # set, and NOT an explicit --touch list); U3/U3b/U3c straddle the opt-out
-# knob's exact-"1" contract; U4/U4b/U4c straddle `absent` vs `present but
+# knob's exact-"1" contract; U4/U4b straddle `absent` vs `present but
 # empty` in the refusal's per-tier attribution, with U4b/U4d straddling the
 # .basecommit trailing-whitespace trim that the same distinction rests on.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -4109,10 +4234,9 @@ _u_make_fixture() {
     # drive the guard's -maxdepth 3 bound from both sides; nothing else should
     # need it.
     local prefix="$1" with_fingerprint="$2" fp_parent="${3:-debug}" parent base lane
-    # All three base-resolution tiers deliberately empty: _make_base's default
-    # sidecar carries NO BASE_COMMIT line, no ${base}.basecommit stamp is
-    # written, and no --base-commit flag is passed (except by U2, which is the
-    # discriminator).
+    # Both base-resolution tiers deliberately empty: no ${base}.basecommit
+    # stamp is written, and no --base-commit flag is passed (except by U2,
+    # which is the discriminator).
     parent="$(_make_base "$prefix")"
     base="$parent/target"
     lane="$(make_isolated_lane "$prefix-lane")"
@@ -4409,12 +4533,14 @@ assert "U3c: REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT=yes does NOT downgrade the gua
 assert "U3c: =yes abort still leaves STDOUT empty" \
     bash -c '[ -z "$1" ]' _ "$OUT"
 
-# ── U4/U4b/U4c/U4d: the no-base diagnostic's PER-TIER ATTRIBUTION and the
+# ── U4/U4b/U4d: the no-base diagnostic's PER-TIER ATTRIBUTION and the
 # .basecommit trailing-whitespace trim. Both are what an operator READS and ACTS
 # ON when a lane refuses to seed, so "absent" (go hunt for a missing file) vs
 # "present but empty" (go inspect the file's content) is the difference between
-# the right next action and the wrong one. All four reuse _u_make_fixture WITH
-# .fingerprint so inv.13's guard is live, and vary ONLY the stamp/sidecar state.
+# the right next action and the wrong one. All three reuse _u_make_fixture WITH
+# .fingerprint so inv.13's guard is live, and vary ONLY the .basecommit state.
+# The attribution names exactly the two resolution tiers; U4c, which pinned a
+# third (.warm-base-meta BASE_COMMIT), went with that tier (task 9317).
 #
 # The attribution is built ONCE at the resolve site and consumed by BOTH the
 # retained no-base [warn] and inv.13's [error]. Each arm asserts the SAME
@@ -4438,19 +4564,19 @@ _u4_assert_attribution() {
         bash -c 'printf "%s\n" "$1" | grep "\[error\]" | grep -qF "$2"' _ "$ERR_OUT" "$frag"
 }
 
-# U4: the BASELINE attribution — nothing present at either file-backed tier.
-# Both must read `absent`, which is what makes U4b/U4c's `present but empty`
-# a distinction rather than the only thing the diagnostic ever says.
+# U4: the BASELINE attribution — no --base-commit and no .basecommit file. The
+# whole two-tier string is asserted, parentheses included, so a third tier
+# reappearing in it goes red. Tier 2 reads `absent`, which is what makes U4b's
+# `present but empty` a distinction rather than the only thing it ever says.
 IFS='|' read -r U4_BASE U4_LANE <<< "$(_u_make_fixture U4 1)"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$U4_BASE" "$U4_LANE" --fresh-checkout
 
-assert "U4: no .basecommit file and no BASE_COMMIT= line ⇒ seed refuses" \
+assert "U4: no --base-commit and no .basecommit file ⇒ seed refuses" \
     test "$RC" -ne 0
-_u4_assert_attribution "U4" "${U4_BASE}.basecommit absent"
-_u4_assert_attribution "U4" ".warm-base-meta BASE_COMMIT absent"
+_u4_assert_attribution "U4" "(--base-commit absent, ${U4_BASE}.basecommit absent)"
 
 # U4b: tier 2 PRESENT BUT EMPTY — the shape a refresh-warm-base.sh Step-4b write
 # truncated mid-`printf` leaves behind. Two things are pinned at once: the stamp
@@ -4469,25 +4595,9 @@ assert "U4b: a whitespace-only .basecommit resolves NO base ⇒ seed still refus
     test "$RC" -ne 0
 assert "U4b: whitespace-only-stamp abort still leaves STDOUT empty" \
     bash -c '[ -z "$1" ]' _ "$OUT"
-_u4_assert_attribution "U4b" "${U4B_BASE}.basecommit present but empty"
+_u4_assert_attribution "U4b" "(--base-commit absent, ${U4B_BASE}.basecommit present but empty)"
 assert "U4b: the file EXISTS, so the diagnostic must NOT call tier 2 'absent'" \
     bash -c '! printf "%s\n" "$1" | grep -qF "$2"' _ "$ERR_OUT" "${U4B_BASE}.basecommit absent"
-_u4_assert_attribution "U4b" ".warm-base-meta BASE_COMMIT absent"
-
-# U4c: tier 3 PRESENT BUT EMPTY — the sidecar carries the BASE_COMMIT key with
-# no value. Same presence-vs-empty distinction, one tier down; without it the
-# attribution could be keyed on tier 2 alone and stay green on U4/U4b.
-IFS='|' read -r U4C_BASE U4C_LANE <<< "$(_u_make_fixture U4c 1)"
-printf 'RUSTFLAGS=\nINVOCATION=\nBASE_COMMIT=\n' > "$(dirname "$U4C_BASE")/.warm-base-meta"
-
-reset_calls
-RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
-    run_helper_real "$U4C_BASE" "$U4C_LANE" --fresh-checkout
-
-assert "U4c: a valueless BASE_COMMIT= line resolves NO base ⇒ seed still refuses" \
-    test "$RC" -ne 0
-_u4_assert_attribution "U4c" ".warm-base-meta BASE_COMMIT present but empty"
-_u4_assert_attribution "U4c" "${U4C_BASE}.basecommit absent"
 
 # U4d: the trim's POSITIVE direction — a real sha must survive it intact and
 # still resolve. The trailing character is a SPACE, not a newline: `$(cat)`
@@ -4616,7 +4726,7 @@ echo ""
 echo "--- Block V: detached trash-rm holds no caller FD (task #6219) ---"
 
 # Fixture: direct copy of the I14/Block T recipe (:3627-3643) — a base with a
-# real artifact + .warm-base-meta (RUSTFLAGS="" to match the sidecar), and a
+# real artifact + its build-config stamp (RUSTFLAGS="" to match it), and a
 # lane with a NON-EMPTY target so seed takes the rename-to-trash path. No
 # .fingerprint/ dir anywhere in the base, so inv.13's delta-touch-base guard
 # takes its vacuous skip (scripts/seed-warm-lane.sh:597-606) and neither

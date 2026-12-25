@@ -126,6 +126,32 @@ reset_calls() {
     > "$CALLS_FILE"
 }
 
+# _stamp_value <stamp> <KEY>: print the rest of the first `KEY=` line of the
+# build-config stamp refresh-warm-base.sh writes beside each gen
+# (<base>.gen.<N>.buildconfig); return 1 when the stamp or the line is absent.
+_stamp_value() {
+    local line
+    line="$(grep -m1 -- "^$2=" "$1")" || return 1
+    printf '%s\n' "${line#"$2"=}"
+}
+
+# _gen_stamp_is <base> <KEY> <expected>: the build-config stamp of the gen
+# <base> resolves to has a KEY line holding exactly <expected>.
+_gen_stamp_is() {
+    local gen got
+    gen="$(readlink -f "$1")" || { echo "cannot resolve $1"; return 1; }
+    got="$(_stamp_value "${gen}.buildconfig" "$2")" || { echo "no $2= line in ${gen}.buildconfig"; return 1; }
+    [ "$got" = "$3" ] || { echo "${gen}.buildconfig: $2='$got', expected '$3'"; return 1; }
+}
+
+# _no_gen_stamp <base>: no <base>.gen.*.buildconfig exists.
+_no_gen_stamp() {
+    local s
+    for s in "$1".gen.*.buildconfig; do
+        if [ -e "$s" ] || [ -L "$s" ]; then echo "present: $s"; return 1; fi
+    done
+}
+
 # mk_git_advancing <parent_dir>
 # Creates a hermetic git worktree at <parent_dir>/lane with:
 #   - a committed .placeholder (so `git status --untracked-files=no` is clean)
@@ -257,13 +283,14 @@ assert "B-seed-4: <base-dir> is non-empty (has build content)" \
 assert "B-seed-4: target/rustc visible through the base symlink" \
     test -f "$BS_BASE/rustc"
 
-# B-seed-5: sidecar stamps exist
-assert "B-seed-5: <base-dir>.rustflags stamp exists" \
-    test -f "${BS_BASE}.rustflags"
-assert "B-seed-5: <base-dir>.invocation stamp exists" \
-    test -f "${BS_BASE}.invocation"
-assert "B-seed-5: invocation stamp matches --invocation value" \
-    bash -c '[ "$(cat "$1.invocation")" = "sha256:bseed-test" ]' _ "$BS_BASE"
+# B-seed-5: the build-config stamp of the gen <base-dir> resolves to records
+# the --rustflags / --invocation values
+assert "B-seed-5: the live gen's build-config stamp exists" \
+    bash -c 'test -f "$(readlink -f "$1").buildconfig"' _ "$BS_BASE"
+assert "B-seed-5: the stamp's INVOCATION matches --invocation" \
+    _gen_stamp_is "$BS_BASE" INVOCATION "sha256:bseed-test"
+assert "B-seed-5: the stamp's RUSTFLAGS matches --rustflags (empty)" \
+    _gen_stamp_is "$BS_BASE" RUSTFLAGS ""
 
 # B-seed-6: wrong --landed-commit causes non-zero exit (refresh inv.9 provenance guard propagated)
 BS2_TMP="$(mktemp -d /tmp/test-seed-warm-base-bseed2-XXXXXX)"
@@ -323,8 +350,8 @@ assert "C1: no base seeded (no symlink, no gen dir)" \
     test ! -L "$C_BASE"
 assert "C1: no <base>.gen.* dir created (refresh not reached)" \
     bash -c '_n=0; for _g in "${1}".gen.*; do [ -e "$_g" ] && _n=$((_n+1)); done; [ "$_n" -eq 0 ]' _ "$C_BASE"
-assert "C1: no <base>.rustflags stamp (refresh not reached)" \
-    test ! -f "${C_BASE}.rustflags"
+assert "C1: no <base>.gen.*.buildconfig stamp (refresh not reached)" \
+    _no_gen_stamp "$C_BASE"
 
 # C2: build succeeds but leaves target/ empty → script exits non-zero,
 #     no base seeded (empty-target guard before refresh)
@@ -504,14 +531,13 @@ assert "G1: RUSTFLAGS-divergence run exits 0" test "$RC" -eq 0
 assert "G2: build compiled with --rustflags value (not ambient sentinel)" \
     bash -c '[ "$(cat "$1/target/rustflags-seen")" = "-Cdebuginfo=2" ]' _ "$G_LANE"
 
-# G3: the base stamp contains the requested flags
-assert "G3: <base-dir>.rustflags stamp contains requested flags" \
-    bash -c '[ "$(cat "${1}.rustflags")" = "-Cdebuginfo=2" ]' _ "$G_BASE"
+# G3: the live gen's build-config stamp contains the requested flags
+assert "G3: the live gen's build-config stamp records RUSTFLAGS=-Cdebuginfo=2" \
+    _gen_stamp_is "$G_BASE" RUSTFLAGS "-Cdebuginfo=2"
 
 # G4: provenance coherence — stamp matches what build actually compiled with
-assert "G4: rustflags stamp == rustflags-seen (provenance coherence inv.9/D4)" \
-    bash -c '[ "$(cat "${1}.rustflags")" = "$(cat "${2}/target/rustflags-seen")" ]' \
-    _ "$G_BASE" "$G_LANE"
+assert "G4: the stamp's RUSTFLAGS == rustflags-seen (provenance coherence inv.9/D4)" \
+    _gen_stamp_is "$G_BASE" RUSTFLAGS "$(cat "$G_LANE/target/rustflags-seen" 2>/dev/null || echo '<no rustflags-seen>')"
 
 # G5: preflight Check 5 matched despite ambient divergence → all checks passed
 assert "G5: 'warm-lane-preflight: all checks passed' on stderr (Check 5 matched)" \
@@ -576,7 +602,7 @@ assert "H2: sidecar survived the cold build" test -f "$H_SIDECAR"
 assert "H3: no base seeded (no symlink)" test ! -L "$H_BASE"
 assert "H3: no <base>.gen.* dir created" \
     bash -c '_n=0; for _g in "${1}".gen.*; do [ -e "$_g" ] && _n=$((_n+1)); done; [ "$_n" -eq 0 ]' _ "$H_BASE"
-assert "H3: no <base>.rustflags stamp" test ! -f "${H_BASE}.rustflags"
+assert "H3: no <base>.gen.*.buildconfig stamp" _no_gen_stamp "$H_BASE"
 
 # H4: refresh's own refusal is on stderr, above the seed's context
 assert "H4: stderr carries refresh's built-tree refusal" \
