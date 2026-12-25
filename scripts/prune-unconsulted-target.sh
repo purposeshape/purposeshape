@@ -25,10 +25,17 @@
 #   in `-<16 lowercase hex>` belongs to that cargo unit hash. It is deleted iff
 #   the hash has a <profile>/.fingerprint/<pkg>-<hash> dir AND
 #   last_use < anchor - window, where
-#     last_use = max(atime, mtime) over that dir's files: cargo reads them on
-#                every build whose graph holds the unit, and a rebuild rewrites
-#                them, so a unit still being built is consulted continuously
-#                whatever its artefact mtime;
+#     last_use = the newest of every file's mtime in that dir and the atime
+#                of its hash files (names with no '.' that do not begin with
+#                'dep-': lib-<crate>, run-build-script-build-script-build, ...).
+#                Cargo reads the hash file on every freshness check of a build
+#                whose graph holds the unit, and a rebuild rewrites the dir's
+#                files, so a unit still being built is consulted continuously
+#                whatever its artefact mtime. No other atime counts:
+#                refresh-warm-base.sh Step 3c (evict-dirty-target-units.py)
+#                reads every *.json of the staging copy, whose times every
+#                seeded lane inherits, and relocate-depinfo-paths.py reads
+#                every lane dep-*, so their atime is no consult;
 #     anchor   = the newest last_use in THIS profile that is not in the future.
 #                Anchoring on the tree, not on wall clock, means an idle target
 #                ages nothing; anchoring per profile keeps a rarely built
@@ -265,7 +272,15 @@ _scan_units() {
         function unit_hash(stem) {
             return (stem ~ hash_re) ? substr(stem, length(stem) - hash_len + 1) : ""
         }
-        # F: one file of a unit dir. last_use[hash] is the newest atime-or-mtime seen.
+        # The ONE copy of the consult-witness grammar: is <name>, a file of a
+        # unit dir, a cargo fingerprint hash file (lib-<crate>,
+        # run-build-script-build-script-build, ...)? Those hold no "." and do
+        # not begin with "dep-"; only their atime is a consult.
+        function is_hash_file(name) {
+            return index(name, ".") == 0 && substr(name, 1, 4) != "dep-"
+        }
+        # F: one file of a unit dir. last_use[hash] is the newest consult seen:
+        # the mtime of the file, or for a hash file the newer of atime and mtime.
         $1 == "F" {
             split($4, parts, "/")
             h = unit_hash(parts[1])
@@ -275,7 +290,7 @@ _scan_units() {
                 printf "R\t%s\t%s\n", h, parts[1]
             }
             atime = $2 + 0; mtime = $3 + 0
-            t = (atime > mtime) ? atime : mtime
+            t = (is_hash_file(parts[2]) && atime > mtime) ? atime : mtime
             if (!(h in last_use) || t > last_use[h]) last_use[h] = t
             # A future-dated consult still counts for its own unit but must not
             # become the anchor, or every live unit would age out against it.
