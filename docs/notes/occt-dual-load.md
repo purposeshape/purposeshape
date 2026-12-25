@@ -192,20 +192,125 @@ went idle, the `design-main` viewport held one mesh
 processes mapped exactly one libTKernel, the scratch `libTKernel.so.8.0.2`,
 and `libtbb.so.12.20`.
 
-## STEP on 7.9.3
+## STEP on 8.0.2
+
+Measured 2026-12-24 by #12857, against the scratch 8.0.2 prefix.
 
 - A real export (`reify build examples/bracket.ri -o bracket.step`) carries
-  `FILE_NAME(…,'Open CASCADE STEP processor 7.9','Open CASCADE 7.9',…)`.
+  `FILE_NAME(…,'Open CASCADE STEP processor 8.0','Open CASCADE 8.0',…)`.
+  Against the 7.9.3 build of the base commit, the file's 350 entities differ
+  only in one `PRODUCT`.
 - The wrapper's `Interface_Static` parameters (`write.step.schema`,
   `step.angleunit.mode`, `xstep.cascade.unit`) and its unit-context walk
-  still drive 7.9.3's `DESTEP_Parameters`-based writer with no code change:
-  every reify-kernel-occt STEP test passed. A future OCCT (8.0) may stop
-  honouring the statics; that is B2's concern.
-- The `StepRepr_RepresentationContext` descendants and the two
-  `…GlobalUnitAssignedContext` composites `step_io.cpp` enumerates are the
-  same in the 7.9.3 headers.
-- Committed STEP fixtures that carry the 7.8 header are read inputs and were
-  left as they are.
+  still drive 8.0.2's writer with no code change. Every reify-kernel-occt
+  STEP test passed on it, including `handle_step_export` and
+  `step_plane_angle_guard_integration`, and so did reify-eval's
+  `step_schema_e2e`. `step_io.cpp` compiles unchanged against the 8.0.2
+  headers.
+- Release bench: the base commit's 7.9.3 `reify` against the branch's 8.0.2
+  `reify`. Each ran bare: no loader variables for 7.9.3, and for 8.0.2 only
+  `LD_LIBRARY_PATH` set to a tbb-only pin into the scratch prefix, the
+  host's tbb pin reproduced. `ldd` showed every libTK*, libgmsh, libopenvdb
+  and libtbb of the 8.0.2 binary inside the scratch prefix. Three reps,
+  variants interleaved within each rep, a fresh `REIFY_CACHE_DIR` per run,
+  `reify build <design> -o <out>.step`. The host was shared and its load
+  average ran at about 150-200, so wall clock is noise; user CPU leads.
+
+  | design | user CPU s, median [range], 7.9.3 | 8.0.2 | change | wall s, median, 7.9.3 / 8.0.2 | maxrss MiB, 7.9.3 / 8.0.2 |
+  |---|---|---|---|---|---|
+  | `examples/perforated_plate.ri` | 0.28 [0.25-0.28] | 0.26 [0.23-0.28] | -7% | 1.62 / 1.09 | 66 / 67 |
+  | `designs/litter_tray/top_deck.ri` | 407.4 [393.1-422.7] | 359.2 [358.9-368.3] | -12% | 368.9 / 359.7 | 1198 / 919 |
+  | `prj/printer_v01/printer.ri` | 52.7 [49.8-54.2] | 46.4 [45.7-49.0] | -12% | 109.2 / 114.0 | 529 / 529 |
+
+- STEP output, entity by entity, against the 7.9.3 export of the same
+  design. Every design has the same entity count and the same count per
+  entity type.
+  - perforated_plate (1442 entities) differs in 13 `DIRECTION` and 1
+    `PRODUCT`;
+  - top_deck (388572 entities) differs in 4584 `DIRECTION` and 1 `PRODUCT`;
+  - in both, every `DIRECTION` difference is a signed zero (`-0.` written as
+    `0.`), so it is numerically identical;
+  - printer (62589 entities) has, besides the signed-zero `DIRECTION`s
+    (603) and the `PRODUCT`s (105), 152 differing 2D `CARTESIAN_POINT`s.
+    All are pcurve points under a `DEFINITIONAL_REPRESENTATION`, with a
+    maximum deviation of 4.7e-11. There are also 4 `B_SPLINE_CURVE_WITH_KNOTS`
+    pcurves spanning 0..2π whose `closed_curve` flag reads `.T.` where 7.9.3
+    wrote `.F.`; their degree, knots and multiplicities are unchanged. That
+    flag is the 8.0 curve `IsClosed()` tolerance change below.
+  - No 3D point and no topology count moved.
+  #8272's 8.0.1 cross-check saw the same 4 structural B-splines and the
+  same -12% on top_deck, but a maximum deviation of 2.6e-15.
+- STL: every `-o <out>.stl` build of these three designs exits 1 on BOTH
+  builds. The error is "dispatcher named target kernel 'manifold' not
+  present in engine.geometry_kernels for a conversion plan", which is #6104,
+  pre-existing. Only printer still writes a partial STL. Both builds' STL
+  has 4980 triangles, volume 13828725.1, area 1126078.93 and bbox
+  [-400,-50.9781,-22.294]..[695,800,955]. 252 of the triangles are
+  re-triangulations of 125 planar faces, with each face's triangle count and
+  area unchanged.
+
+History, 7.9.3 (#8269): exports carried `'Open CASCADE STEP processor
+7.9','Open CASCADE 7.9'`, and the same statics drove 7.9.3's
+`DESTEP_Parameters`-based writer unchanged. The
+`StepRepr_RepresentationContext` descendants and the two
+`…GlobalUnitAssignedContext` composites `step_io.cpp` enumerates were the same
+in the 7.9.3 headers. Committed STEP fixtures that carry the 7.8 header are
+read inputs and were left as they are.
+
+## OCCT 8.0 risks checked (#12857)
+
+- **TopoDS_TShape layout.** The 8.0 upgrade guide: "`ShapeType()` is
+  non-virtual and embedded in a compact uint16_t bit-packed state field on
+  TopoDS_TShape … a binary-incompatible change". Nothing compiled against
+  7.9 headers can reach an 8.0 process:
+  - `reify-kernel-occt/build.rs` reruns on `<include>/Standard_Version.hxx`,
+    so the wrapper is rebuilt;
+  - its link directives splice the resolved SONAME (`:libTK*.so.8.0.2`);
+  - libgmsh is conda's 8.0.2 build: `gmsh 4.15.2 hc0d6055_13` depends on
+    `occt >=8.0.2,<8.0.3.0a0`, and it NEEDs only `libTK*.so.8.0`;
+  - libopenvdb NEEDs no toolkit;
+  - manifold's static libs carry no `TopoDS_`/`Standard_` symbol;
+  - the preflight's closure arm, both `*_maps_exactly_one_occt` tests and the
+    runtime binding check all passed on 8.0.2.
+  None of the 52 `libTK*.so.8.0.2` (7.9.3's 51 plus TKHelix) NEEDs libtbb.
+- **IsClosed/IsPeriodic tolerance.** The upgrade guide says curve and
+  surface `IsClosed()` "previously used gp::Resolution() (~1e-290), making
+  the check practically unusable". 8.0 compares at
+  `Precision::Computational()` instead, and trimmed curves and surfaces also
+  detect integer-period spans. reify calls neither directly. Its only calls
+  are the topological `BRep_Tool::IsClosed(edge, face)`, which is true when
+  the edge has two pcurves on the face:
+  - `cpp/shape_queries.cpp`'s `is_closed`, where a seam edge is not free;
+  - `cpp/tessellation.cpp`, which sets an edge's `Seam` kind.
+  The upgrade guide does not name `BRep_Tool`, and `BRep_Tool.hxx` documents
+  that overload identically in 7.9.3 and 8.0.2. These tests passed on 8.0.2:
+  `tessellate_with_topology_integration`'s
+  `cylinder_side_channel_types_its_seam` and
+  `sphere_side_channel_types_its_seam_and_poles`; `conformance_integration`'s
+  `box_is_closed_connected_bounded` and
+  `closed_nonmanifold_shell_distinguishes_is_closed_from_is_manifold`; and
+  reify-eval's
+  `edge_class_selectors_e2e::cylinder_rims_are_convex_and_its_seam_is_neither`.
+  The indirect dependence is visible in STEP output only. The writer now flags
+  4 printer pcurves `closed_curve=.T.` (above), with no change to their knots
+  or to any 3D entity.
+- **FreeCAD's "severe bug".** conda-forge freecad-feedstock PR #168
+  ("Rebuild for occt 8.0.0") was closed on 2026-09-21: "occt==8.0.0 having a
+  severe bug we do not want to support". conda-forge-pinning PR #8800, merged
+  2026-09-18, says: "8.0.1 includes a very important bugfix". Neither names
+  the bug, and FreeCAD issue #25496 ("Core: Adapt to OCCT 8", closed by PR
+  #25502) does not name one either.
+  - The 8.0.0p1 notes have candidates: crash fixes in
+    `BRepFill_CompatibleWires`, `BRepExtrema_DistanceSS` and allocator
+    finalization, and a thread-local `Standard_Strtod` pool against "random
+    numeric mis-parses" in parallel reads.
+  - So do the 8.0.1 notes (OCCT discussion #1415): #1374, reentrant fillet
+    reconstruction across threads; #1329, an infinite loop in
+    `Geom_BSplineCurve::PeriodicNormalization`; #1323, `ShapeFix_Face` heap
+    corruption.
+  Which bug FreeCAD meant could not be identified. 8.0.2 comes later in the
+  same linear maintenance series, so it carries the 8.0.0p1 and 8.0.1
+  fixes.
 
 ## printer.ri and the tbb pin
 
