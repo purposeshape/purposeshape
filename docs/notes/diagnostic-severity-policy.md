@@ -80,11 +80,11 @@ Two landed consequences worth knowing before you pick `Info`:
   emission; the code is a property of the *condition* and does not change when
   severity does.
 
-A code's severity is the `<Severity>` word of its variant's one-line doc,
-`/// <Severity>: <meaning>.` (the convention is stated in the `DiagnosticCode`
-type doc), not this note: severity is set where a diagnostic is built, and that
-word names the severity its emitters use. The persistent-naming de-noise pass
-landed with #5196; this note owns the written policy.
+A code's severity is set at its emitter, where the diagnostic is built; it is
+not derived from the code, and this note does not set it. The `<Severity>` word
+of the variant's one-line doc (see the `DiagnosticCode` type doc) summarises
+the severity its emitters use. The persistent-naming de-noise pass landed with
+#5196; this note owns the written policy.
 
 ---
 
@@ -107,16 +107,8 @@ sites. Coding an `Info` is welcome, not required.
 
 1. Add a PascalCase variant to `enum DiagnosticCode`
    (`crates/reify-core/src/diagnostics.rs`), following the convention stated
-   in the `DiagnosticCode` type doc:
-   - one `/// <Severity>: <meaning>.` line;
-   - a `DiagnosticCode::MNEMONICS` row if the code has a PRD-prose mnemonic;
-   - no per-variant test, because
-     `every_code_has_one_wire_name_and_attaches_at_every_severity` covers
-     every variant.
-
-   The `diagnostic-code-*` rows of `tests/infra/adoption-ratchet.manifest` red
-   an `Origin` line, an `E_`/`W_` doc token or a per-variant derive test in
-   that file. The enum is `#[non_exhaustive]`, so adding a variant is additive.
+   in the `DiagnosticCode` type doc. The enum is `#[non_exhaustive]`, so adding
+   a variant is additive.
 2. Attach it at the construction site with `Diagnostic::with_code`, which
    chains off `Diagnostic::error` or `Diagnostic::warning` (all three are
    inherent methods on `Diagnostic` in the same file).
