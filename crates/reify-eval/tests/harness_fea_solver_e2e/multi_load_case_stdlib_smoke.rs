@@ -619,6 +619,16 @@ fn get_slcf_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("SolveLoadCasesFixture.{name} not found in eval result"))
 }
 
+/// `make_simple_engine` with every production trampoline registered through
+/// INV-FEA-1's one bundler.
+fn production_engine() -> reify_eval::Engine {
+    let mut engine = make_simple_engine();
+    engine.register_production_compute_fns(reify_eval::MorphRegistration::Unavailable {
+        reason: "this harness does not depend on reify-mesh-morph",
+    });
+    engine
+}
+
 /// Panics unless `value` is a solved `ElasticResult`: a
 /// `Value::StructureInstance` named `ElasticResult` whose `stress` is a
 /// `Value::Field`. A field-less `ElasticResult` stub fails.
@@ -664,9 +674,9 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
     // ── result is a Value::Map with a "cases" key ─────────────────────────────
     // The `solver::multi_case` trampoline builds a
     // Value::Map{"cases" -> Value::Map<String, Value>}, not a
-    // Value::StructureInstance. This shape is required for compatibility with
-    // extract_cases_map in crates/reify-stdlib/src/fea.rs (used by
-    // case_names / result_for / envelope_* / linear_combine).
+    // Value::StructureInstance. case_names / result_for / envelope_* /
+    // linear_combine read its "cases" entry through reify-stdlib's
+    // `fea::cases::extract_cases_map`.
     let result_val = get_slcf_value(v, "result");
     match result_val {
         Value::Map(outer) => {
@@ -715,7 +725,7 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
     }
 
     // ── case_names(result) must return ["operating", "overload"] ─────────────
-    // Relies on extract_cases_map, which only accepts Value::Map.
+    // Reads the cases through reify-stdlib's `fea::cases::extract_cases_map`.
     let case_list = get_slcf_value(v, "case_list");
     assert_eq!(
         case_list,
@@ -1079,16 +1089,6 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
 }
 
 // ── A solve_load_cases call nested in a constraint ──────────────────────────
-
-/// `make_simple_engine` with every production trampoline registered through
-/// INV-FEA-1's one bundler.
-fn production_engine() -> reify_eval::Engine {
-    let mut engine = make_simple_engine();
-    engine.register_production_compute_fns(reify_eval::MorphRegistration::Unavailable {
-        reason: "this harness does not depend on reify-mesh-morph",
-    });
-    engine
-}
 
 /// [`SOLVE_LOAD_CASES_SOURCE`]'s two cases, solved inside two constraints
 /// rather than in a cell. The 1000 N case's peak stress is about 6 MPa, so
