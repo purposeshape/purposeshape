@@ -1693,3 +1693,4 @@ shadow_eval:
 build_canon:
   root: /opt/reify-canon/ws
   shim_dir: /home/leo/.local/share/reify-canon/bin
+  expect_canon: true
