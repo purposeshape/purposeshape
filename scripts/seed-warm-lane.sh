@@ -1829,13 +1829,13 @@ _drop_canon_invocation_files
 # own (it has exactly zero today, by design, as a CoW-clone + mtime-stamping
 # primitive); it only decides WHEN the guard runs.
 #
-# WHY HERE: .git/rr-cache is a git COMMON path, so all 254 linked worktrees of
-# this store share ONE unlocked resolution cache and one .git/config. scripts/
+# WHY HERE: .git/rr-cache is a git COMMON path, so every linked worktree of this
+# store shares ONE unlocked resolution cache and one .git/config. scripts/
 # setup-dev.sh already calls the guard, but at DEVELOPER-SETUP cadence — nothing
-# re-pins the shared config between two setup runs. Measured on the live store,
-# that window is too wide: the shared config was found ARMED twice on a single
-# day (2026-08-30 07:06:11 and 11:44:46). An ACQUIRE is the natural narrower
-# cadence, and it costs a read-only sweep in the steady state.
+# re-pins the shared config between two setup runs, and that window is too wide
+# (measured re-arms: docs/notes/git-rerere-shared-worktree-hazard.md §7, the
+# 2026-08-30 entry). An ACQUIRE is the natural narrower cadence, and it costs a
+# read-only sweep in the steady state.
 #
 # PLACEMENT: after every fail-closed post-condition above
 # (_assert_no_stale_delta_stamp and siblings) and immediately before the terminal
@@ -1845,7 +1845,7 @@ _drop_canon_invocation_files
 # EXISTENCE GATE: a checkout without the guard degrades to one stderr warning.
 #
 # FAIL-OPEN, ALWAYS: an ACQUIRE must never fail because the shared store could
-# not be pinned. 254 lanes contend for one .git/config, so a lost race on
+# not be pinned. Every lane contends for one .git/config, so a lost race on
 # .git/config.lock is a live possibility, and this defence is advisory.
 #
 # EXIT-CODE CONTRACT — normative in the guard's header; read it there before
@@ -1855,25 +1855,22 @@ _drop_canon_invocation_files
 #
 # STDOUT: the >/dev/null is structural, not defensive style. This script's stdout
 # is a single-use machine-readable channel — exactly the one echo below (see the
-# Stdout contract in the header, pinned by C5/C6/E3/H1c/I3). The guard is
-# stderr-only today; the redirect makes that a property of this call site rather
-# than a property inherited from the callee.
+# Stdout contract in the header). The redirect makes the guard's stderr-only
+# output a property of this call site rather than one inherited from the callee.
 #
 # OPT-OUT — REIFY_WARM_LANE_RERERE_ARM=0 skips this block entirely. This is an
-# operator escape hatch, not a tuning knob: the call now runs on EVERY acquire
-# across 254 linked worktrees that share ONE .git/config, so if lane-cadence
-# arming ever produced .git/config.lock contention under fleet load, the
-# alternative to a switch would be an emergency revert. It also lets the seed
-# suite exercise both directions of this branch (Block W's W5-W7).
+# operator escape hatch, not a tuning knob: the call runs on EVERY acquire, and
+# every linked worktree shares ONE .git/config, so if lane-cadence arming ever
+# produced .git/config.lock contention under fleet load, the alternative to a
+# switch would be an emergency revert.
 # Skipped when and ONLY when the value is exactly `0` (the
 # REIFY_WARM_LANE_RESEED_TRASH_SYNC / REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT exact-
 # match idiom), so unset and every other value keep the defence armed — the
 # failure direction must be "still protected", never "silently off".
 # COST, so nobody reaches for the switch reflexively: the steady state takes no
-# .git/config.lock at all. cmd_arm compares against the current --local value and
-# skips the write when that set is exactly one `false` (git-rerere-guard.sh:735-758),
-# so once the store is pinned each acquire pays only a read-only sweep — measured
-# at 0.249s from a lane on the live 254-worktree store.
+# .git/config.lock at all. git-rerere-guard.sh::cmd_arm compares against the
+# current --local value and skips the write when that set is exactly one
+# `false`, so once the store is pinned each acquire pays only a read-only sweep.
 #
 # MODE GATE — $FRESH_CHECKOUT, not a new flag. It reuses the discriminator this
 # script already switches on at the three sites above rather than inventing a
