@@ -162,15 +162,10 @@ _join_plan_entries() {
 # task_id/title/analysis/files/prerequisites/steps, with each entry carrying
 # id/type/description/status/commit).
 #
-# Two shape details are load-bearing rather than cosmetic:
-#   - a pending entry's `commit` is UNQUOTED `null`, exactly as the producer
-#     emits it. _record_scalar's required-quotes rule reads that as empty,
-#     which is the reading the anchor scan depends on -- a fixture that wrote
-#     `""` instead would never exercise it.
-#   - `prerequisites` is emitted BEFORE `steps`, because plain document order
-#     is what gives the anchor scan its prerequisites-then-steps traversal
-#     (see the R8 cases). A fixture that reordered them would silently make
-#     that traversal untestable.
+# Two shape details follow the producer: a pending entry's `commit` is
+# unquoted `null`, and `prerequisites` is emitted before `steps`. Block X pins
+# the reader on the shapes this helper does not write (commit before status,
+# steps before prerequisites, a done entry with a null commit).
 #
 # Each SPEC is  <array>:<id>:<status>:<commit>  with <array> in {prereq, step}
 # and an empty <commit> emitting `null`. Arbitrary-byte records (corrupt
