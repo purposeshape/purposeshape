@@ -250,8 +250,8 @@ If it is ever cut at 30m, measure again and re-derive; do not multiply. The wall
 **test_verify_scope.sh (task 10087).** One file of roughly 210 `--print-plan` captures (0.6-1.3s wall, about 0.3s user CPU each) over about 21 fixture builds (about 9.6s each).
 - Standalone, base 9d5b7ee6bc4 in a task lane on 32 cores: 739s, rc=0, 486 passed, loadavg 155-185. PDIAG-DRIFT alone took 112s, one capture per pdiag.rs corpus path.
 - At higher load (task 12226's debugger): 819s and 940s at loadavg 260-300, and 1612s beside a second copy of itself.
-- In the merge-tier full pool its median is 524s (`tests/infra/run-all-spawn-weights.manifest`), against run_all.sh's 1200s `REIFY_RUN_ALL_MEMBER_TIMEOUT`. A selective-leaf wall does not change that budget.
-- So it is far over the 150s rule even at ordinary load, and past the 10m wall itself. 30m (1800s) covers the worst observed run, 1612s.
+- In the merge-tier full pool its median was 524s on the workstation over 2026-W48/W49 and 121s on verify-trial over 2026-12-18..24 (each host's `data/verify-logs/verify-runs.jsonl`), against run_all.sh's 1200s `REIFY_RUN_ALL_MEMBER_TIMEOUT`. A selective-leaf wall does not change that budget.
+- So, standalone in a task lane, it is far over the 150s rule even at ordinary load, and past the 10m wall itself. 30m (1800s) covers the worst observed run, 1612s.
 
 The entry is a bridge until #9113 partitions the member over a fixture lib. By #9113's planned partitions, the 739s run split 169s staged family, 462s branch and diff-status (the long pole, at risk of passing 10m on its own at loadavg 260-300), 52s narrowing/merge, 26s VS and 20s GV. When each partition measures inside 10m with margin, remove the entry and this paragraph; #12693 owns that.
 
