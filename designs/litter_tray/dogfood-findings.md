@@ -609,7 +609,10 @@ follows below it.
 ("Early-start base: merge task 5317 (dependency) at d0c6e63d571f"), written
 2026-12-25 02:58:00Z, 44,880,792 bytes. That HEAD carries the task/5317 tip
 `d0c6e63d571` ("amend(5317): G4 is the only guard for a sibling-let operand,
-not defence in depth"), a sha that changes when that branch is rebased. A
+not defence in depth"), a sha that changes when that branch is rebased. The
+binary links manifold-csg 0.3.0 over manifold-csg-sys 3.5.101 (the `Cargo.lock`
+pins on that HEAD), which names the Manifold that was measured and, unlike the
+shas, stays meaningful after a rebase. A
 binary built before the route landed fails the sieves with the #6104
 "dispatcher named target kernel 'manifold' not present" internal error and
 prints `kernel: occt`, so the binary was rebuilt and smoke-tested first:
@@ -661,10 +664,11 @@ does not size it. So the route is linear up to about 1,000
 holes and **above-linear from 1,152 to 4,608 holes, with a local CPU exponent
 of 1.37 (1.36–1.49 per round)**. That reproduces the task-5317 figure (1.41,
 repeat 1.46) on a rebuilt binary, and it sits well above the 0.91 that
-the grid-A-only decomposition gave. The triangle counts are 108.0 per hole at
-every rung from 313 up, and match the task-5317 ladder exactly (33,816,
-124,428, 497,676); the 33-hole rung differs only because this 3 × 7 sieve is
-not the 33-hole shape used there (3,576 against 3,580).
+the grid-A-only decomposition gave. The triangle counts are exactly 108·N + 12
+at every rung, the 33-hole rung included (108 × 33 + 12 = 3,576), and from 313
+up they match the task-5317 ladder exactly (33,816, 124,428, 497,676); the
+33-hole rung differs from the 5317 figure of 3,580, probably because this
+3 × 7 sieve is not the 33-hole shape used there (that shape was not checked).
 
 **Correctness at every rung.** Each STL is one closed, consistently oriented
 body: every directed edge is used by exactly one facet and its reverse by
@@ -730,14 +734,21 @@ thread-stacks: at most 3.5 % at 1,152 holes (0.20 s) and 1.1 % at 4,608 holes
 | boolean: result assembly | 4.6 % / 2.8 % | 0.55 | 1.11 | 0.51 | −7 % |
 | boolean: simplify (DedupeEdges, CollapseEdge) | 6.5 % / 14.2 % | 1.43 | 5.55 | 0.98 | −1 % |
 | attribute propagation | 0.7 % / 0.4 % | 0 (≤ 0.20) | 0.14 | — | −4 % to +1 % |
-| export | 1.3 % / 0.0 % | 0 (≤ 0.20) | 0 (≤ 0.42) | — | 0 % |
+| export | 1.3 % / 0.0 % | 0 (≤ 0.20) | 0 (≤ 0.42) | — | −5 % to +3 % |
 | Manifold ingest | 3.9 % / 1.1 % | 0.14 | 0.42 | 0.81 | −1 % |
 | mesh mint / weld | 2.6 % / 1.4 % | 0.14 | 0.56 | 1.01 | 0 % |
 | OCCT tessellation | 38.6 % / 20.6 % | 1.91 | 8.05 | 1.04 | 3 % |
 | OCCT construction | 10.5 % / 5.0 % | 0.34 | 1.94 | 1.26 (5 and 14 stacks) | 4 % |
-| frontend (read, parse, compile) | 0.7 % / 0.0 % | 0.34 | 0 (≤ 0.42) | — (fixed cost) | −9 % |
+| frontend (read, parse, compile) | 0.7 % / 0.0 % | 0.34 | 0 (≤ 0.42) | — (fixed cost) | −9 % to −6 % |
 | engine glue, other | 0 % / 0 % | 0 | 0 | — | 0 % |
 | total | 100 % / 100 % | 5.86 | 39.01 | 1.37 | 100 % (15.57 s) |
+
+A row with no sample at a rung is not a measured zero. Its CPU cell shows 0 with
+the rule-of-three bound beside it, and its share of excess is the range that
+bound allows, taken from t(4,608) − 4·t(1,152) with each unsampled figure
+anywhere between 0 and its bound. That is why attribute propagation, export and
+the frontend row carry ranges, and the rows with samples at both rungs carry
+a point share.
 
 The task's three named groups are roll-ups of those rows. Ingest (OCCT
 tessellation + mint/weld + Manifold ingest) goes 2.18 s → 9.02 s of CPU, local
@@ -797,7 +808,8 @@ CPU shares count a thread as running when gdb finds it in user code, and on an
 oversubscribed host a thread may be waiting for a core, so the parallel boolean
 phases are over-counted relative to the single-threaded OCCT phases; the
 main-thread wall shares, which do not have that bias, put re-triangulation at
-28.8 % of the 4,608-hole run and give the same exponent of about 2. The
+28.8 % of the 4,608-hole run and also give a super-linear exponent (2.07,
+1.58–3.00; the point estimate sits about 0.6 below the CPU one). The
 sampled-attribution scripts, sieves and raw samples are scratch files under
 `/tmp`, not committed.
 
@@ -817,15 +829,25 @@ super-linear share is `batch_difference` itself, not the ingest or the export:
 inside its boolean, in the polygon triangulation, and it surfaces at the
 attribute hook's first query rather than inside the call.
 
-The lever the measurement names is on the input side and in reify: pre-refine
-or tile the base mesh before the Manifold boolean so that each input triangle
-of the plate's large faces is cut by O(1) hole loops, which keeps every
-per-face `EarClip` job small and the total linear in the hole count. It would
-live in the Manifold kernel's `BatchDifference` arm or its mesh ingest
+The measurement names the bucket (the polygon triangulation inside the
+boolean), not the cause. The lever the measured bucket points to, given the
+construction reading in the hot-function paragraph above, is on the input side
+and in reify: pre-refine or tile the base mesh before the Manifold boolean so
+that each input triangle of the plate's large faces is cut by O(1) hole loops,
+which keeps every per-face `EarClip` job small and the total linear in the hole
+count. One piece of indirect support for that reading is the triangle-count
+identity above: the output has exactly 108·N + 12 triangles at every rung,
+and its constant term of 12 is the triangle count of the box blank. That is
+what a triangulation of the plate's faces gives when they carry no vertices
+beyond their own corners and hole loops, as an unrefined base would produce,
+with each of the two large faces then one polygon with N hole loops. It is not
+a measurement of per-face hole counts. The lever would live in the Manifold
+kernel's `BatchDifference` arm or its mesh ingest
 (`crates/reify-kernel-manifold/src/kernel.rs`). A `manifold-csg-sys` pin bump
-is not named: no evidence turned up here that a newer Manifold changed the
-triangulator's hole handling (one web search found nothing, and upstream's
-history was not read), so only a new sampled run at a bumped pin could say.
+is not named: no evidence turned up here that a newer Manifold than 3.5.101
+(the measured pin, with manifold-csg 0.3.0) changed the triangulator's hole
+handling (one web search found nothing, and upstream's history was not read),
+so only a new sampled run at a bumped pin could say.
 Taking the re-triangulation row to a linear extrapolation of its 1,152-hole
 figure (0.55 s × 4 = 2.2 s) would leave about 20.4 s of CPU at 4,608 holes and
 a route exponent of about 0.90; that rests on a 1,152-hole share of 8 running
