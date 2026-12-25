@@ -29,11 +29,14 @@ A unit's name must not equal another crate's test target: two same-named integra
 
 **SUBTOPIC SPLITS.** A unit nearing the cap is split by carving a coherent subtopic into its own `harness_<topic>_<subtopic>/main.rs` (precedent: `harness_syntax_lowering`), never by cutting a numbered shard. Each resulting unit's members share one theme, and the new target name is the selector. Leo's ruling (R3, 2026-10-19): "Now, in A0, but cluster by subtopic rather than simply sharding by number (`harness_<topic>_<subtopic>`) so that each file has a coherent theme".
 
-**WHICH HARNESS.** Choose a new member's unit by topic first. reify-cli's three units have an ordered placement rule, where the first match wins:
+**WHICH HARNESS.** Choose a new member's unit by topic first. reify-cli's four units have an ordered placement rule, where the first match wins:
 
 1. A test that uses none of the shared `crates/reify-cli/tests/common/` helpers goes to `harness_cli_surface`. That is the one reify-cli unit that does not include `tests/common/`, so the helpers are never compiled into it.
 2. Else a test whose stem is `cli_check` or begins `cli_check_` goes to `harness_cli_check`.
-3. Else it goes to `harness_cli`.
+3. Else a test whose stem begins `cli_eval_` goes to `harness_cli_eval`.
+4. Else it goes to `harness_cli`.
+
+Rule 1 wins over rule 3: `cli_eval_mechanism_errors`, `cli_eval_report_json` and `cli_eval_stock_extents` use no `tests/common/` helper, so they are `harness_cli_surface` members, while `harness_cli_eval`, like `harness_cli` and `harness_cli_check`, includes `tests/common/`.
 
 Nothing enforces this rule mechanically, and two older `harness_cli` members (`corpus_no_bare_scalar`, `units_length_boundary_ledger`) use no `tests/common/` helper, so an existing member's placement is not evidence of the rule.
 
