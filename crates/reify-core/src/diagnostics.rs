@@ -279,7 +279,7 @@ pub enum DiagnosticCode {
     TopologyCorrespondenceDropped,
     /// Error: a specialization body declares a param, port or sub.
     SpecializationForbiddenDecl,
-    /// Error: an assignment in a sub's braces names a path of two or more names.
+    /// Error: the old compiler meets an assignment by path in a sub's braces.
     AssignmentPathNotSupported,
     /// Error: too many in-scope structures satisfy an auto type parameter's bound.
     AutoTypeParamPoolOverflow,
@@ -694,1448 +694,173 @@ pub enum DiagnosticCode {
     SolverOptimalityUnproven,
     /// Warning: an auto parameter is touched by no constraint.
     Underdetermined,
-    /// Origin: `crates/reify-eval/src/engine_eval.rs` —
-    ///          `detect_robustness_floor_applied` post-pass in `pub fn eval`, wired
-    ///          immediately after `detect_underdetermined`.
-    /// Severity: `Info` (set at the construction site in the post-pass).
-    ///
-    /// Emitted once per qualifying template when the DimensionalSolver synthesises
-    /// a robustness floor for a Money-dimensioned cost-minimisation objective
-    /// (`RobustnessFloorApplied` ← scope_qualifies_for_robustness_floor: objective
-    /// is Money + ≥1 inequality constraint).  The floor parks each resolved auto
-    /// value OFF the constraint boundary by a default margin
-    /// (max(REL_MARGIN × |bound|, ABS_FLOOR_SI)).
-    ///
-    /// See also: `RobustnessFloorInfeasible` (the Error counterpart emitted by the
-    /// solver when the floor makes the problem infeasible).
-    ///
-    /// The PRD-prose mnemonic for this code is `I_ROBUSTNESS_FLOOR_APPLIED`
-    /// (see `docs/prds/v0_6/continuous-cost-minimisation.md` §2.2 / §8.1).
+    /// Info: a robustness floor is applied to a cost-minimising template.
     RobustnessFloorApplied,
-    /// Origin: `crates/reify-constraints/src/solver.rs` — `DimensionalSolver`
-    ///          `solve_core_with_sd_tolerance` Infeasible path.
-    /// Severity: `Error` (set at the construction site in the solver).
-    ///
-    /// Emitted when the robustness floor added for a Money-dimensioned
-    /// cost-minimisation objective makes the constraint system infeasible, while
-    /// the un-floored constraint box is itself feasible.  The distinct code lets
-    /// downstream tooling distinguish "inherently infeasible constraints" (which
-    /// carry `ConstraintUnsatisfiable`) from "infeasible only because of the
-    /// robustness margin" (this code), so the user can either relax the design
-    /// or reduce the margin.
-    ///
-    /// See also: `RobustnessFloorApplied` (the Info counterpart emitted by eval
-    /// when the floor is applied but the problem remains feasible).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_ROBUSTNESS_FLOOR_INFEASIBLE`
-    /// (see `docs/prds/v0_6/continuous-cost-minimisation.md` §2.2 / §8.1).
+    /// Error: the robustness floor added for a cost objective makes the solve infeasible.
     RobustnessFloorInfeasible,
-    /// Origin: `crates/reify-compiler/src/entity.rs` — special-form typing for
-    ///          `minimize cost_robustness_tradeoff(cost_expr, λ)` (task γ #4791).
-    /// Severity: `Error` (set at the construction site in the compiler).
-    ///
-    /// Emitted when the first argument of a `cost_robustness_tradeoff(cost_expr, λ)`
-    /// call does not type as `Type::Scalar { dimension: MONEY }`. Independent of
-    /// (co-emittable with) `CostTradeoffInvalidLambda` — a call can fail both checks
-    /// at once (e.g. `cost_robustness_tradeoff(<length-expr>, 2.0)`).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_COST_TRADEOFF_NON_MONEY`
-    /// (see `docs/prds/v0_6/continuous-cost-minimisation.md` §2.4 / §8.1).
+    /// Error: cost_robustness_tradeoff's first argument is not Money-dimensioned.
     CostTradeoffNonMoneyArg,
-    /// Origin: `crates/reify-compiler/src/entity.rs` — special-form typing for
-    ///          `minimize cost_robustness_tradeoff(cost_expr, λ)` (task γ #4791).
-    /// Severity: `Error` (set at the construction site in the compiler).
-    ///
-    /// Emitted when the second argument (`λ`) of a `cost_robustness_tradeoff(cost_expr, λ)`
-    /// call is not a compile-time numeric literal in `[0, 1]` — v1 requires λ to be
-    /// compile-time-known for the two-anchor solve (PRD §9 Q4; runtime/auto λ is future
-    /// work). Independent of (co-emittable with) `CostTradeoffNonMoneyArg`.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_COST_TRADEOFF_INVALID_LAMBDA`
-    /// (see `docs/prds/v0_6/continuous-cost-minimisation.md` §2.4 / §8.1).
+    /// Error: cost_robustness_tradeoff's lambda argument is invalid.
     CostTradeoffInvalidLambda,
-    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — named-field
-    ///          enum-variant construction field-set check (task δ #3942).
-    /// Severity: `Error` (set at the construction site in the variant checker).
-    ///
-    /// Emitted when a brace-form variant construction `Variant { ... }`
-    /// (e.g. `Rect { width: 20mm }`) omits a field that the variant declares
-    /// in its named-field payload (`Rect` declares both `width` and `height`).
-    /// Canonical message form:
-    /// `"variant '<variant>' is missing field '<field>'"`.
-    ///
-    /// See also: `VariantUnknownField` (a supplied field not declared by the
-    /// variant) and `VariantPayloadType` (a supplied field whose value type
-    /// mismatches the declared field type).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_VARIANT_MISSING_FIELD`
-    /// (see `docs/prds/v0_6/data-carrying-enums.md` §7.3 / §11 Q1).
+    /// Error: a brace-form variant construction omits a declared field.
     VariantMissingField,
-    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — named-field
-    ///          enum-variant construction field-set check (task δ #3942).
-    /// Severity: `Error` (set at the construction site in the variant checker).
-    ///
-    /// Emitted when a brace-form variant construction `Variant { ... }` supplies
-    /// a field name that the variant does not declare. This includes supplying
-    /// any field to a bare/`Unit` variant (whose declared field set is empty),
-    /// e.g. `Point { x: 1mm }` where `Point` carries no payload, as well as a
-    /// misspelled or extraneous field on a named-field variant, e.g.
-    /// `Circle { diameter: 5mm }` where `Circle` declares `radius`.
-    /// Canonical message form:
-    /// `"variant '<variant>' has no field '<field>'"`.
-    ///
-    /// See also: `VariantMissingField` (a declared field that was not supplied)
-    /// and `VariantPayloadType` (a supplied field whose value type mismatches
-    /// the declared field type).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_VARIANT_UNKNOWN_FIELD`
-    /// (see `docs/prds/v0_6/data-carrying-enums.md` §7.3 / §11 Q1).
+    /// Error: a brace-form variant construction names a field the variant lacks.
     VariantUnknownField,
-    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — named-field
-    ///          enum-variant construction payload type check (task δ #3942).
-    /// Severity: `Error` (set at the construction site in the variant checker).
-    ///
-    /// Emitted when a brace-form variant construction supplies a declared field
-    /// whose value expression has a type incompatible with the field's declared
-    /// type, e.g. `Circle { radius: "x" }` where `radius` is declared `Length`
-    /// but the supplied value is a `String`. The field-set is correct (the
-    /// field is declared and supplied); only the value type mismatches. The
-    /// check uses `type_compat::type_compatible(declared, actual)`.
-    /// Canonical message form:
-    /// `"field '<field>' of variant '<variant>' expects type <declared>, got <actual>"`.
-    ///
-    /// See also: `VariantMissingField` and `VariantUnknownField` (the field-set
-    /// checks, which run before this type check).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_VARIANT_PAYLOAD_TYPE`
-    /// (see `docs/prds/v0_6/data-carrying-enums.md` §7.3 / §11 Q1).
+    /// Error: a variant construction's field value has the wrong type.
     VariantPayloadType,
-    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — named-field
-    ///          enum-variant construction field-set check (task δ #3942).
-    /// Severity: `Error` (set at the construction site in the variant checker).
-    ///
-    /// Emitted when a brace-form variant construction `Variant { ... }` supplies
-    /// the SAME field name more than once, e.g.
-    /// `Rect { width: 20mm, width: 10mm, height: 5mm }`. The grammar permits the
-    /// repeated key syntactically, but value assembly takes the FIRST occurrence
-    /// in declaration order and would otherwise silently drop the rest — a quiet
-    /// correctness footgun for a typo'd repeated field. One diagnostic is emitted
-    /// per extra (2nd, 3rd, …) occurrence.
-    /// Canonical message form:
-    /// `"variant '<variant>' has duplicate field '<field>'"`.
-    ///
-    /// See also: `VariantMissingField`, `VariantUnknownField`, and
-    /// `VariantPayloadType` (the other construction field-set / type checks).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_VARIANT_DUPLICATE_FIELD`
-    /// (illustrative, per `docs/prds/v0_6/data-carrying-enums.md` §11 Q1 —
-    /// codes are tactical; this one is additive to the three illustrative codes).
+    /// Error: a brace-form variant construction supplies one field twice.
     VariantDuplicateField,
-    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — brace-form
-    ///          variant-head resolution under a binding annotation (task #8879).
-    /// Severity: `Error` (set at the construction site in the variant checker).
-    ///
-    /// Emitted when a brace-form variant construction `Variant { ... }` is the
-    /// value of a binding whose annotation names an enum that does not declare
-    /// the variant, e.g. `let p : A = W { x: 1mm }` where only `B` declares
-    /// `W`. The annotation decides the enum, so the construction is rejected
-    /// rather than silently building a different enum that happens to declare
-    /// the variant. The construction is poisoned, so the binding site reports
-    /// no second type mismatch.
-    /// Canonical message form:
-    /// `"variant '<variant>' is not declared by enum '<enum>', the binding's annotated type"`.
-    ///
-    /// See also: `VariantMissingField`, `VariantUnknownField`,
-    /// `VariantPayloadType`, and `VariantDuplicateField` (the construction
-    /// field-set / type checks, which run once the head has resolved).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_VARIANT_NOT_IN_ANNOTATED_ENUM`.
+    /// Error: a variant construction names a variant the annotated enum lacks.
     VariantNotInAnnotatedEnum,
-    /// Origin: `crates/reify-compiler/src/expr.rs` — named-field enum-variant
-    ///          match pattern field-set check (task ε #3944).
-    /// Severity: `Error` (set at the match-arm site in the pattern compiler).
-    ///
-    /// Emitted when a brace-form variant match pattern `Variant { field: binder,
-    /// ... }` binds a field name that the variant does not declare. This includes
-    /// any field bound against a bare/`Unit` variant (whose declared set is empty),
-    /// as well as a misspelled or extraneous field on a named-field variant, e.g.
-    /// `Circle { diameter: d } => ...` where `Circle` declares `radius`.
-    /// Canonical message form:
-    /// `"pattern for variant '<variant>' binds unknown field '<field>'"`.
-    ///
-    /// See also: `PatternMissingField` (a declared field not bound by the pattern)
-    /// and `VariantUnknownField` (the analogous construction-side check).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_PATTERN_UNKNOWN_FIELD`
-    /// (see `docs/prds/v0_6/data-carrying-enums.md` §7.3 / §11 Q1).
+    /// Error: a brace-form match pattern binds a field the variant lacks.
     PatternUnknownField,
-    /// Origin: `crates/reify-compiler/src/expr.rs` — named-field enum-variant
-    ///          match pattern field-set check (task ε #3944).
-    /// Severity: `Error` (set at the match-arm site in the pattern compiler).
-    ///
-    /// Emitted when a brace-form variant match pattern `Variant { field: binder,
-    /// ... }` omits a field that the variant declares in its named-field payload.
-    /// For example `Rect { width: w } => ...` where `Rect` declares both `width`
-    /// and `height` — the pattern must bind every declared field (PRD §4.3 / INV-1).
-    /// Canonical message form:
-    /// `"pattern for variant '<variant>' is missing field '<field>'"`.
-    ///
-    /// See also: `PatternUnknownField` (a bound field not declared by the variant)
-    /// and `VariantMissingField` (the analogous construction-side check).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_PATTERN_MISSING_FIELD`
-    /// (see `docs/prds/v0_6/data-carrying-enums.md` §7.3 / §11 Q1).
+    /// Error: a brace-form match pattern omits a field of the variant.
     PatternMissingField,
 
-    /// Origin: `crates/reify-eval/src/engine_eval.rs` (post-eval annotation-eval
-    /// driver pass, annotation-args ε task #3556).
-    ///
-    /// Emitted as a `Severity::Error` when a `AtMaterialization` annotation arg
-    /// expression evaluation fails at structure-instance materialization time.
-    /// There are two failure modes, both replacing the instance cell with
-    /// `Value::Undef` (Determined) so downstream consumers never observe a
-    /// partially-materialized instance:
-    ///
-    /// 1. The compiled expression evaluates to `Value::Undef` — the expression
-    ///    contained an unresolved identifier or other eval-time failure.
-    ///    Canonical message form:
-    ///    `"annotation @<name> arg '<arg>' on '<cell>': materialization-time evaluation failed (eval returned Undef)"`.
-    ///
-    /// 2. The evaluated value's kind does not match the schema `ArgType` (e.g.
-    ///    the expression evaluated to `Value::Bool` but the arg expects `Real`).
-    ///    Canonical message form:
-    ///    `"annotation @<name> arg '<arg>' on '<cell>': materialization-time evaluation failed (type mismatch)"`.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_ANNOTATION_EVAL_FAILED`
-    /// (severity convention: `E_*` → Error). Registered in task #3556
-    /// (annotation-args ε, PRD §4 Phase 2 LEAF).
+    /// Error: an annotation argument fails to evaluate at materialization.
     AnnotationEvalFailed,
-    /// Origin: `crates/reify-compiler/src/annotations/schema.rs::check_allow_indeterminate_args`
-    /// (task #6793, driver-contract λ).
-    ///
-    /// Emitted when `@allow_indeterminate`, a bare marker, is written with
-    /// arguments. The arguments are ignored and the marker still applies, so
-    /// an argument such as `(false)` cannot opt out silently.
-    ///
-    /// Not yet uniform: `@solid`'s equivalent "takes no arguments" warning
-    /// (`check_solid_args`) and the `@shell` / `@display` "extra arguments will
-    /// be ignored" warnings are still uncoded, so a filter on this code misses
-    /// them.
-    ///
-    /// Canonical message: `"@allow_indeterminate takes no arguments; the
-    /// arguments are ignored and the Indeterminate tolerance applies"`.
-    ///
-    /// Severity: Warning.
+    /// Warning: a bare marker annotation is written with arguments, which are ignored.
     AnnotationArgsIgnored,
-    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — generic-variant
-    ///          construction type-argument inference (task γ #4031).
-    /// Severity: `Error` (set at the construction site in the variant checker).
-    ///
-    /// Emitted when payload-driven type-argument inference for a generic enum's
-    /// variant construction binds the same type parameter to two different
-    /// concrete types across the supplied payload fields, e.g. for
-    /// `enum Pair<T> { Both { a: T, b: T } }`, constructing
-    /// `Both { a: 1mm, b: 1N }` binds `T` to `Length` (from `a`) and to `Force`
-    /// (from `b`) at a single construction site (PRD §5 D3 / INV-3). Detected by
-    /// the reused `type_compat::unify` call returning `Err(TypeArgConflict)` —
-    /// the same conservative single-pass machinery `FnTypeArgConflict` uses for
-    /// generic function call-site inference (task 4231). When this fires, value
-    /// assembly is suppressed (anti-cascade).
-    ///
-    /// The recursive form `Node { left: Leaf{value:1mm}, right: Leaf{value:1N} }`
-    /// cannot fire this code: under D1 type erasure a constructed `Leaf{..}` has
-    /// result type `Type::Enum("Tree")` with no type-arg slot, so unifying the
-    /// declared `Tree<T>` field against it binds nothing for `T` (PRD §7.3 note).
-    /// Canonical message form:
-    /// `"type parameter '<param>' bound to both <existing> and <incoming>"`.
-    ///
-    /// See also: `VariantPayloadType` (a supplied field whose value type
-    /// mismatches its declared — possibly type-parameter-substituted — type)
-    /// and `FnTypeArgConflict` (the analogous call-site check for generic
-    /// functions).
-    ///
-    /// The PRD-prose mnemonic for this code is `E_ENUM_TYPE_ARG_CONFLICT`
-    /// (see `docs/prds/v0_6/generic-data-carrying-enums.md` §5 D3 / §7.3 / §9 G6).
+    /// Error: payload inference binds a generic enum's type parameter two ways.
     EnumTypeArgConflict,
 
-    /// Origin: `crates/reify-compiler/src/recursion_guard.rs` — the shared
-    /// depth cap enforced at both compiler expression-recursion entry points
-    /// (`compile_expr_guarded_with_expected` in `expr.rs` and
-    /// `compile_geometry_call` in `geometry.rs`, task #5337).
-    ///
-    /// Emitted as a `Severity::Error` when the live cross-function compile
-    /// recursion depth exceeds `MAX_COMPILE_RECURSION_DEPTH`, i.e. an
-    /// expression (typically deeply-nested boolean geometry such as
-    /// `difference(difference(…), …)`) nests past the cap. Rather than
-    /// recursing further — which would eventually overflow the compile
-    /// thread's stack and SIGSEGV the whole process (uncatchable by an
-    /// embedder's `catch_unwind`) — the compiler bails loudly: the expression
-    /// site is poisoned (`Type::Error`, anti-cascade) / the geometry call
-    /// returns `None`.
-    ///
-    /// Reporting cardinality: **at most one per outermost compile entry**.
-    /// A wide node at the cap boundary fails every over-deep child, but only
-    /// the first pushes this diagnostic — `recursion_guard` latches emission
-    /// and re-arms when the recursion depth returns to 0 — so the error panel
-    /// shows one error per over-deep top-level expression, not one per child.
-    ///
-    /// Canonical message form:
-    /// `"E_EXPR_NESTING_TOO_DEEP: expression nests too deeply (exceeded <N> levels); bind intermediate results with \`let\` to reduce nesting depth"`.
-    ///
-    /// PRD-prose mnemonic: `E_EXPR_NESTING_TOO_DEEP` (severity convention:
-    /// `E_*` → Error).
-    /// Minting rationale: `DiagnosticCode` is `#[non_exhaustive]` with no
-    /// exhaustive match-on-self and derives serde `Serialize`/`Deserialize`, so
-    /// adding one variant is non-breaking for downstream consumers and it
-    /// round-trips automatically (follows the `TraitRefinementChainTooDeep`
-    /// too-deep precedent).
+    /// Error: an expression nests deeper than the compiler's depth cap.
     ExpressionNestingTooDeep,
-    /// Origin: every `arg_acceptance`-backed chokepoint, on BOTH sides of the
-    /// eval/stdlib split. The original (task 5743) is
-    /// `crates/reify-eval/src/geometry_ops.rs` — `eval_named_arg_length` (every
-    /// LENGTH-semantic geometry arg: primitive/profile dimensions, pattern
-    /// spacing, mirror-plane and circular-pattern axis origins), plus the two
-    /// quiet-degrade readers `resolve_spec_arg` and `resolve_density_arg`.
-    ///
-    /// Since task 5791 the origin ALSO covers the reify-stdlib READER and FIELD
-    /// surface: `reify_ir::arg_acceptance::accept_field` (the struct-field
-    /// sibling of `accept_arg`), the reify-stdlib `diagnose` classifiers (the 8
-    /// `*_diagnose` re-exports in `crates/reify-stdlib/src/lib.rs`), and the
-    /// `ComputeOutcome::Failed { diagnostics, .. }` transport that carries them
-    /// out. That widening is not speculative: the `bbox` arm at
-    /// `crates/reify-stdlib/src/geometry.rs:1670-1681` (task 6081) has carried
-    /// this code since 2026-08-27, which is the already-shipped counter-example
-    /// proving the old eval-only line was too narrow.
-    ///
-    /// One code for one rejection REASON, across both surfaces — BINDING ruling
-    /// A7 (Leo, 2026-08-30, esc-5791-3) and PRD
-    /// `docs/prds/v0_6/dimension-checked-readers.md` §6 decision 1's
-    /// RECONCILIATION block (landed b3ba3228f5). `ArgDimensionMismatch` is
-    /// deliberately NOT minted.
-    ///
-    /// Canonical message form:
-    /// `"{builtin}: {arg_name} argument expects {expected}, got {got}; {hint}"`
-    ///
-    /// The wording is owned SOLELY by
-    /// `crates/reify-ir/src/arg_acceptance.rs`'s `ArgRejection::message` — producers
-    /// attach this code, they never re-phrase the text. That single-owner rule is
-    /// what lets the ANGLE (PRD 3) and reader (PRD 5) follow-ups inherit
-    /// byte-identical diagnostics, and it is why the migration hint (e.g.
-    /// ``"pass a dimensioned length such as `5mm`"``) lives on the `ArgSpec`
-    /// rather than at any call site.
-    ///
-    /// Emitted when a builtin argument that carries a PHYSICAL DIMENSION by
-    /// contract is given a bare/dimensionless number or a value of the wrong
-    /// dimension. The hazard is the silent 1000x one: `Value::as_f64` reads a
-    /// bare `12` as SI **metres**, so `box(12, ...)` is a 12-metre box, not a
-    /// 12mm one.
-    ///
-    /// SEVERITY-NEUTRAL: this code pins the *reason*, not the *severity*. It
-    /// rides `Severity::Error` at the op-failing chokepoint (`eval_named_arg_length`,
-    /// whose `Err` makes `compile_geometry_op` drop the op), and deliberately
-    /// keeps `Severity::Warning` at the two legacy quiet-degrade readers
-    /// (`resolve_spec_arg` / `resolve_density_arg`), which return `None` and let
-    /// the build continue. Promoting those two is a real exit-code change for
-    /// `edges_at_height` / `geo_equiv` / `faces_by_normal` / the density ladder
-    /// and is tracked as its own follow-up — do not "fix" the asymmetry by
-    /// reading this doc as a severity contract.
-    ///
-    /// The PRD-prose mnemonic for this code is `E_DIMENSIONED_ARG_REJECTED`
-    /// (see `docs/prds/v0_6/units-length-gate-completion.md`).
-    ///
-    /// Minting rationale (PRD Open Question 1, DECIDED HERE by task 5743):
-    /// - Distinct from [`DimensionMismatch`], whose documented origin is
-    ///   reify-compiler's binary-op / range-bounds sites and whose canonical form
-    ///   `"dimension mismatch in {op}: {left} vs {right}"` is an OPERATOR-level
-    ///   invariant (Add/Sub-specific), not a builtin parameter contract.
-    /// - Distinct from [`ArgTypeMismatch`], which was the closer candidate and
-    ///   was considered seriously — its own doc says its `{type_name}`
-    ///   deliberately mirrors this runtime `ArgRejection::message` wording. It is
-    ///   rejected because its documented Origin is the COMPILE layer
-    ///   (`builtin_signatures` / conformance), and PRD decision D2 keeps compile
-    ///   and eval as two first-class, independently observable layers: PRD leaf
-    ///   eta will emit `ArgTypeMismatch` at the compile layer for these very same
-    ///   argument positions, so sharing one code would make "which layer rejected
-    ///   this?" unanswerable from the code alone.
-    /// - ONE shared runtime code, not one per dimension: PRDs 3 (ANGLE) and 5
-    ///   (readers) are chartered to reuse THIS variant and must NOT mint
-    ///   per-dimension siblings.
-    ///
-    /// Cost of minting is near zero: `DiagnosticCode` is `#[non_exhaustive]`,
-    /// has no `impl` block anywhere in the workspace (no `as_str`/`Display`/
-    /// `FromStr`/exhaustive match-on-self), no exhaustiveness test, no docs
-    /// registry, no `reify-audit` check and no mirrored GUI enum — so this is a
-    /// one-variant addition that serde round-trips automatically (same
-    /// non-breaking argument as `ExpressionNestingTooDeep` above).
+    /// Error (Warning at two legacy readers): an argument has the wrong dimension.
     DimensionedArgRejected,
-    /// Origin: the `dir(...)` builtin (docs/prds/v0_6/direction-typing.md
-    /// C4/C11) when `reify_ir::direction::UnitVec3::from_vector` returns a
-    /// `DirectionFault` — a zero, sub-floor or non-finite vector has no unit
-    /// Direction.
-    ///
-    /// Runtime `Severity::Error`; the message embeds the
-    /// `E_DegenerateDirection` mnemonic because the CLI does not print codes.
-    /// Distinct from `DimensionedArgRejected` (the wrong-units fault).
+    /// Error: a zero, tiny or non-finite vector is used as a direction.
     DegenerateDirection,
-    /// Origin:
-    /// `crates/reify-eval/src/tolerance_combine.rs::unenforced_representation_bound_diagnostic`
-    /// — the single shared refusal builder, emitted from BOTH export surfaces:
-    /// `reify build -o <file>` (`cmd_build`'s `-o` arm, `crates/reify-cli/src/main.rs`)
-    /// and the occurrence-driven `Engine::build_outputs_with_result`
-    /// (`crates/reify-eval/src/engine_build.rs`).
-    ///
-    /// Emitted as a `Severity::Error` when the module declares a
-    /// `RepresentationWithin` bound that the export path cannot demonstrate it
-    /// honours. The artifact is then **REFUSED** — no bytes are written and no
-    /// pre-existing file at the destination is truncated — rather than written
-    /// and reported successful, which is the failure described in PRD
-    /// `docs/prds/v0_6/precision-nominal-representation-guarantee.md` §1.1
-    /// (task **η** / C-SURFACE (2)). `Error` severity is load-bearing, not
-    /// cosmetic: it is what `cmd_build`'s existing
-    /// `diagnostics.iter().any(|d| d.severity == Severity::Error)` gate keys
-    /// on, so the refusal exits non-zero with no new CLI exit logic
-    /// (PRD INV-SF-2: "η rides `cmd_build`'s existing gate rather than adding a
-    /// per-code bolt-on").
-    ///
-    /// The refusal is a STATIC module-shape decision taken before any deviation
-    /// is measured, so it fires for any declared bound, achievable or not.
-    /// Narrowing it to genuinely unachievable bounds is follow-on task **θ**,
-    /// which is hard-blocked on task 6085 giving the export path a real
-    /// tessellation-tolerance measurement (PRD §5 dependency table, §9 task θ).
-    ///
-    /// Canonical message form:
-    /// `"E_REPR_BOUND_UNENFORCED_ON_EXPORT: <subject>: <bound> …"` — built by
-    /// `unenforced_representation_bound_diagnostic` from
-    /// `compute_representation_bounds`' subject → tightest-bound table, so every
-    /// bounded subject is named in deterministic `BTreeMap` order.
-    ///
-    /// PRD-prose mnemonic: `E_REPR_BOUND_UNENFORCED_ON_EXPORT` (severity
-    /// convention: `E_*` → Error). Its message-embedded twin is
-    /// `reify_eval::E_REPR_BOUND_UNENFORCED_ON_EXPORT`, which exists because the
-    /// CLI integration tests observe only captured stderr TEXT and have no
-    /// access to this typed code.
-    ///
-    /// Minting rationale: `DiagnosticCode` is `#[non_exhaustive]`, has no
-    /// exhaustive match-on-self anywhere in the workspace (the only `match self`
-    /// arms in this file are on `Severity`), and derives feature-gated serde
-    /// `Serialize`/`Deserialize` with `rename_all = "PascalCase"` — so adding one
-    /// variant is non-breaking for downstream consumers and round-trips
-    /// automatically (same non-breaking argument as `ExpressionNestingTooDeep`
-    /// and `DimensionedArgRejected` above).
+    /// Error: an export refuses a geometry whose representation bound is unenforced.
     RepresentationBoundUnenforcedOnExport,
-    /// Origin: `crates/reify-eval/src/engine_eval.rs::Engine::eval_cached`
-    /// (task **5240**) — the guarded-groups fall-through at the head of that
-    /// function.
-    ///
-    /// Emitted as a `Severity::Warning` when `eval_cached` is handed a module
-    /// whose templates carry a non-empty `guarded_groups` (a `where`-block).
-    /// The incremental path cannot evaluate guarded cells, so it delegates
-    /// wholesale to the cold `eval()` — which handles them correctly — and
-    /// tags the delegation with this code.
-    ///
-    /// **This is an INTERNAL engine note, not a user fault.** Unlike every
-    /// other eval-time diagnostic (circular let-binding, param-override
-    /// mismatch, sub-component lookup failure, solver Infeasible/NoProgress),
-    /// nothing about the user's source is wrong when it fires: the values
-    /// returned are the correct cold-eval ones. It exists so a caller can tell
-    /// "the incremental cache was bypassed for this call" from "the cache
-    /// served everything" — the two are otherwise indistinguishable, because
-    /// the bypass branch's `CacheStats` hit/miss/early-cutoff counters are all
-    /// zero either way.
-    ///
-    /// Because it is not user-facing, `reify-lsp`'s eval-diagnostic merge
-    /// (`crates/reify-lsp/src/diagnostics.rs::compute_diagnostics_with_state`)
-    /// is the one consumer that deliberately DROPS it: every valid `.ri` file
-    /// using `where` — including the shipped stdlib
-    /// `crates/reify-compiler/stdlib/determinacy_purposes.ri` and
-    /// `examples/m5_guarded_enum.ri` — would otherwise show a spurious editor
-    /// warning that flickers in and out as the user types, depending on
-    /// whether that keystroke took the warm path. That filter matches on this
-    /// code, never on the message prose, so a copy-edit to the wording cannot
-    /// silently re-open the leak.
-    ///
-    /// Minting rationale: same as `RepresentationBoundUnenforcedOnExport`
-    /// above — `DiagnosticCode` is `#[non_exhaustive]` with no exhaustive
-    /// match-on-self anywhere in the workspace, so adding one variant is
-    /// non-breaking and round-trips through the feature-gated serde derives
-    /// automatically.
+    /// Warning: cached evaluation meets guarded groups and falls back.
     EvalCachedGuardedGroupsFallback,
-    /// Origin: all FOUR `@optimized`-target-not-registered emission sites, and
-    /// only those:
-    ///   - `crates/reify-eval/src/engine_eval.rs::evaluate_params_and_lets_unified` (SOFT)
-    ///   - `crates/reify-eval/src/engine_eval.rs::evaluate_let_bindings` (SOFT)
-    ///   - `crates/reify-eval/src/engine_admin.rs::dispatch_compute_node` (HARD)
-    ///   - `crates/reify-eval/src/engine_compute.rs::run_compute_dispatch` (HARD)
-    ///
-    /// Two canonical message forms, both single-sourced from
-    /// `engine_compute.rs`'s `NO_TRAMPOLINE_STEM` and built by the constructor
-    /// pair beside it (`Engine::soft_no_trampoline_diagnostic`, a method so the
-    /// empty-registry predicate below is spelled exactly once /
-    /// `hard_no_trampoline_diagnostic`):
-    /// - SOFT: `"@optimized target \"<t>\": no registered compute trampoline (falling back to body-inlining)"`
-    /// - HARD: `"@optimized target \"<t>\": no registered compute trampoline"`
-    ///
-    /// The clause is present only at the SOFT sites because body-inlining is
-    /// what those two call sites actually go on to do; the HARD sites return
-    /// `Err` and never inline, so claiming a fallback there would be false.
-    ///
-    /// SEVERITY POLICY (task 5311; RULING in
-    /// `docs/prds/v0_6/check-diagnostic-truthfulness.md` D4). At the two SOFT
-    /// sites the severity is conditioned on the engine's compute registry:
-    /// `Severity::Warning` iff the registry is entirely EMPTY, `Severity::Error`
-    /// otherwise. An empty registry means the *driver* declared a
-    /// trampoline-free posture — `reify-lsp` constructs its engine without
-    /// calling `register_compute_trampolines` — so the missing trampoline is
-    /// expected, not a defect, and reporting it as an error is a loud/silent
-    /// mismatch. A driver that registered SOME trampolines (`reify check`,
-    /// `reify eval`, `reify build`: 19 production targets) and is still missing
-    /// THIS one is a genuine defect, so the severity stays `Severity::Error`
-    /// there and keeps gating those exit codes.
-    /// At the two HARD sites the severity is UNCONDITIONALLY `Severity::Error`
-    /// — see `hard_no_trampoline_diagnostic`'s rustdoc for why the predicate is
-    /// inapplicable there on the merits.
-    ///
-    /// The CODE is PRESERVED across that severity flip, deliberately: it names
-    /// the CAUSE, while the severity reports how much the caller's posture
-    /// makes that cause matter. Downstream tooling and tests should therefore
-    /// match on this code rather than on the severity or on message substrings
-    /// (the `hex_wedge_mesh_diagnostic` precedent below does the same).
-    ///
-    /// SIDE EFFECT OF CARRYING A CODE AT ALL — worth knowing before editing
-    /// either constructor. `reify-cli`'s `dedup_diagnostics` short-circuits on
-    /// `code.is_some()`, and its `merge_build_diagnostics` keys on the code, so
-    /// a CODED entry is exempt from within-list collapsing while an UNCODED one
-    /// is not. Before this variant existed the diagnostic was uncoded, so two
-    /// byte-identical copies from two `@optimized` call sites collapsed into
-    /// ONE printed line on `cmd_check`'s realization sub-path; they now both
-    /// survive, so the line count under `check` is per CALL SITE rather than
-    /// per distinct message. Measured while `check`'s compute registry was
-    /// still empty, on `examples/anisotropic_bar.ri`: two
-    /// `solver::elastic_static` lines; on `examples/fdm_bracket.ri`: three
-    /// lines over two distinct targets. That is the behaviour
-    /// `dedup_diagnostics`' own rationale asks for — a coded entry's
-    /// multiplicity is a per-callout fact, not re-run noise — and the
-    /// coded-vs-uncoded split is pinned by `dedup_collapses_only_uncoded_entries`
-    /// and `dedup_exempts_the_coded_missing_trampoline_pair` in
-    /// `crates/reify-cli/src/check_verdict/d2_pass_ordering_tests.rs`.
-    ///
-    /// Minting rationale: `DiagnosticCode` is `#[non_exhaustive]`, carries no
-    /// `VARIANT_COUNT` backstop, and is never matched exhaustively anywhere in
-    /// the workspace, so adding one variant is purely additive and round-trips
-    /// through the feature-gated serde derives automatically.
+    /// Error or Warning: a compute node has no registered trampoline.
     NoRegisteredComputeTrampoline,
-    /// Origin: the FEA load decode,
-    /// `reify_eval::compute_targets::stdlib_inputs::loads::decode_loads`,
-    /// surfaced through `InputDecodeError::into_failed`. It refuses a load
-    /// whose kind no stdlib load declares, and a declared kind the solver path
-    /// it decodes for (`LoadPath`) does not honour yet, naming the live task
-    /// that owns honouring it there. The two kinds this code was minted for
-    /// are stdlib-declared but honoured by no solver path yet: `TractionLoad`
-    /// and `BodyForce` (`crates/reify-compiler/stdlib/fea_multi_case.ri`).
-    ///
-    /// Emitted at `Severity::Error`. Per PRD
-    /// `docs/prds/v0_6/dimension-checked-readers.md` §6 decision 6, BOTH kinds
-    /// self-identify in their own `.ri` comments as PLACEHOLDERS needing a
-    /// type-surface extension this PRD does not own, so INV-SF-3 forbids the
-    /// silent no-op and they get an explicit NAMED REJECTION rather than a
-    /// wire-up. CONSTRUCTING a `TractionLoad`/`BodyForce` value stays legal —
-    /// only passing one to a solver errors.
-    ///
-    /// Second origin, which widens the firing rule from FEA load kinds to any
-    /// stdlib-input conformer kind a trampoline does not support:
-    /// `reify_eval::compute_targets::stdlib_inputs::InputDecodeError::into_failed`,
-    /// its `UnsupportedKind` arm (trampoline-decode α, task 8674). Its first
-    /// producer is `transient_response`'s `ResolvedForcing::from_fields`
-    /// (`crates/reify-eval/src/modal_ops.rs`), on a `ForcingFunction`
-    /// conformer it has no sampler for.
-    ///
-    /// Canonical message form: `"{target}: {input}: unsupported kind '{kind}'"`
-    /// (e.g. `"transient_response: ForcingFunction: unsupported kind
-    /// 'MyForce'"`), followed, for a kind a solver path refuses, by
-    /// `" on {path}; honouring it there is owned by #{task}"`.
-    ///
-    /// PRD-prose mnemonic: `E_FeaLoadKindUnsupported` (severity convention:
-    /// `E_*` → Error).
-    ///
-    /// Minting rationale: `DiagnosticCode` is `#[non_exhaustive]` with no
-    /// `impl` block anywhere in the workspace (no `as_str`/`Display`/`FromStr`/
-    /// exhaustive match-on-self), no exhaustiveness test, no docs registry, no
-    /// `reify-audit` check and no mirrored GUI enum
-    /// (`crates/reify-lsp/src/convert.rs:435-459` is a deliberate 4-variant
-    /// representative spread, not a census) — so this is a one-variant addition
-    /// that is non-breaking for downstream consumers and round-trips through
-    /// the feature-gated serde derives automatically (same measured argument as
-    /// `DimensionedArgRejected` and `EvalCachedGuardedGroupsFallback` above).
+    /// Error: a load's kind is undeclared or unsupported by its solver path.
     FeaLoadKindUnsupported,
-    /// Origin:
-    /// `reify_eval::compute_targets::stdlib_inputs::InputDecodeError::into_failed`
-    /// (trampoline-decode α, task 8674), the one point where a compute
-    /// trampoline's stdlib-input decode error becomes `ComputeOutcome::Failed`.
-    ///
-    /// Fires when a trampoline's stdlib input is not a structure
-    /// (`NotAStructure`), lacks a declared non-`Option` field (`Missing`), or
-    /// carries a value of the wrong shape for its position (`WrongShape`: not
-    /// a list or vector, the wrong arity, a non-finite datum, a frame that
-    /// does not decode, a Rust-minted payload element of the wrong variant or
-    /// an `Undef` inside one, a zero direction, a negative count, a G-code
-    /// toolpath that does not parse or lays no bead) or a scalar positional
-    /// input that is not a number, or holds a value outside a string- or
-    /// kind-typed position's closed set (`UnknownVariant`: an unknown
-    /// `Support` type name, an unknown `PressureDirection` variant on a
-    /// hand-built `PressureLoad`, an unknown `FDMProcess.infill_pattern`
-    /// variant), naming the value and every supported spelling, or holds a
-    /// value the shared datum decoder refuses at a `Direction`- or
-    /// `Frame`-typed position (`DatumRefused`: e.g. a `Fixed` pressure
-    /// direction whose `dir` is a raw vector).
-    ///
-    /// Ctor lowering fills every declared param, so a ctor-built value of the
-    /// decoded structure never reaches the `Missing` arm. It is still
-    /// reachable from a ctor-built value in one other way: a trait-typed
-    /// position that falls back to a shape-based decoder the value does not
-    /// fit. `solve_elastic_static`'s `material : ConstitutiveLaw` is one: a
-    /// user `structure def MyLaw : ConstitutiveLaw { .. }` that is neither
-    /// named anisotropic law falls back to the `ElasticMaterial` decoder and
-    /// fails as `ElasticMaterial.youngs_modulus: missing`. Otherwise `Missing`
-    /// fires only on hand-built `Value`s.
-    ///
-    /// Emitted at `Severity::Error`.
-    ///
-    /// Canonical message form: `"{target}: {input}[.{field}]: {reason}"`.
-    ///
-    /// Distinct from `DimensionedArgRejected` (the decode error's `Rejected`
-    /// arm: every value a field's, component's or list entry's `ArgSpec`
-    /// refuses, a wrong dimension or not a number at all; esc-5791-3, one
-    /// code per reason) and from `FeaLoadKindUnsupported` (its
-    /// `UnsupportedKind` arm).
+    /// Error: a compute trampoline's stdlib input fails to decode.
     ComputeInputMalformed,
-    /// Origin: `crates/reify-compiler/src/connect.rs::resolve_chain_endpoint`
-    /// (spec §6.2 `chain` default-port inference).
-    ///
-    /// Canonical message:
-    /// `"chain element '<name>' has no port usable as '<dir>'"` /
-    /// `"chain element '<name>' has several ports usable as '<dir>' (…)"`.
-    ///
-    /// One code covers BOTH the zero- and several-candidate arms because they
-    /// are one rule — "exactly one candidate port in this role" — and a reader
-    /// acting on either takes the same remedy (name the port explicitly on
-    /// that element). Splitting them would make the code a restatement of the
-    /// message text rather than of the rule.
-    ///
-    /// PRD-prose mnemonic: `E_ChainPortNotUnique` (severity convention:
-    /// `E_*` → Error).
+    /// Error: a chain element has no port, or several, usable in the needed direction.
     ChainPortNotUnique,
-    /// Origin: `crates/reify-compiler/src/connect.rs::denotes_one_occurrence`
-    /// (spec §6.2 "a chain element must denote exactly one occurrence").
-    ///
-    /// Canonical message: `"chain element '<name>' names a whole collection,
-    /// not one occurrence; chain its elements, e.g. 'forall v in <name>: chain
-    /// v -> ...'"`.
-    ///
-    /// Distinct from `ChainPortNotUnique`: the element's port may well be
-    /// unique — the defect is that the name denotes N occurrences, so the
-    /// inferred port belongs to none of them. The remedies differ too (index
-    /// the element or go through `forall`, rather than dot a port onto it).
-    ///
-    /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
-    /// convention: `E_*` → Error).
+    /// Error: a chain element names a whole collection, not one occurrence.
     ChainElementNotAnOccurrence,
-    /// Origin: `crates/reify-compiler/src/connect.rs::check_connect_endpoints`
-    /// (a connect endpoint must denote one occurrence).
-    ///
-    /// Canonical message: `"connect endpoint '<name>' names a whole
-    /// collection, not one occurrence; connect its elements, e.g. 'forall v in
-    /// <sub>: connect v.<member> ...'"`.
-    ///
-    /// Distinct from `ChainElementNotAnOccurrence`: the same rule, but at the
-    /// `connect` entry point, where the endpoint dots a member onto the
-    /// collection (`vents.outlet`) and the remedy is a per-element `connect`.
-    /// The connect is refused, so no connection is compiled for it.
-    ///
-    /// The second output, `reify-eval-source`, refuses the same shape (a
-    /// collection with no element) as `ConnectEndNotAPort`.
-    ///
-    /// PRD-prose mnemonic: `E_ConnectEndpointNotAnOccurrence` (severity
-    /// convention: `E_*` → Error).
+    /// Error: a connect endpoint names a whole collection, not one occurrence.
     ConnectEndpointNotAnOccurrence,
-    /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
-    /// (introduced by #5419, DIC ε; INV-SF-4).
-    ///
-    /// A connect's frame alignment is refused, and not generated, only when
-    /// `reify_ir::StructuralReason::prove` proves it undefined on every run;
-    /// the proven class is stated there.
-    ///
-    /// Canonical message prefix: `"E_CONSTRAINT_INERT: the frame alignment
-    /// <label> this connect would generate can never be verified"`.
-    ///
-    /// PRD-prose mnemonic: `E_CONSTRAINT_INERT` (severity convention:
-    /// `E_*` → Error).
+    /// Error: a connect's frame alignment is proven undefined on every run.
     ConstraintInert,
-    /// Origin: `crates/reify-compiler/src/geometry_list.rs::push_element_cap_error`
-    /// (task #5385, geometry-list lets). One code for both emitters of the cap:
-    /// the declaring geometry-list let, and an inline list passed straight to
-    /// `union_all`/`intersection_all` — same condition, two places.
-    ///
-    /// Emitted at COMPILE time when a geometry list literal or a
-    /// `generate(n, |i| <geometry>)` would unroll to more than
-    /// `GEOMETRY_LIST_MAX_ELEMENTS` (256) elements. Each element becomes its own
-    /// `RealizationDecl`, so the cap bounds the kernel work one list can mint.
-    ///
-    /// Canonical message:
-    /// `"<subject> is limited to 256 geometry elements, but this one has <count>"`,
-    /// where `<subject>` is `"a geometry list literal"` or
-    /// `"generate() with a geometry-producing lambda"`.
-    ///
-    /// Severity: Error.
-    ///
-    /// Minting rationale (for this variant and the five `GeometryList*`
-    /// variants below it): `DiagnosticCode` is `#[non_exhaustive]` with no
-    /// exhaustive match-on-self, so adding variants is non-breaking for
-    /// downstream consumers (follows the `GenerateNegativeCount` precedent). The
-    /// six are separate codes because they are separate conditions with
-    /// separate remedies; collapsing any of them would push a consumer that
-    /// must tell them apart back onto message text.
+    /// Error: a geometry list exceeds the element cap.
     GeometryListTooManyElements,
-    /// Origin: `crates/reify-compiler/src/geometry_list.rs::diagnose_unsupported_geometry_list`
-    /// (task #5385).
-    ///
-    /// Emitted at COMPILE time for a let bound to `generate(<count>, |i|
-    /// <geometry>)` whose count is not a non-negative `Int` LITERAL: each
-    /// element becomes its own compile-time `RealizationDecl`, so the element
-    /// count must be known when compiling. Distinct from
-    /// `GenerateNegativeCount`, which is an EVAL-time check on a negative count
-    /// VALUE for any `generate`, and fires only for a geometry-producing lambda
-    /// — a scalar `generate` keeps accepting a computed count.
-    ///
-    /// Canonical message: `"generate() with a geometry-producing lambda
-    /// requires a literal non-negative Int count"`.
-    ///
-    /// Severity: Error.
+    /// Error: a generated geometry list's count is not a non-negative Int literal.
     GeometryListNonLiteralCount,
-    /// Origin: `crates/reify-compiler/src/geometry_list.rs::diagnose_unsupported_geometry_list`
-    /// (task #5385).
-    ///
-    /// Emitted at COMPILE time for a let bound to a list literal whose elements
-    /// mix geometry and non-geometry expressions; the label anchors the first
-    /// non-geometry element. Distinct from `CollectionLiteralKindMismatch`,
-    /// which compares a literal's collection KIND (list/set/map) against an
-    /// annotation rather than the kinds of its elements.
-    ///
-    /// Canonical message: `"list literal mixes geometry and non-geometry
-    /// elements; a geometry list must contain only geometry expressions"`.
-    ///
-    /// Severity: Error.
+    /// Error: a list literal mixes geometry and non-geometry elements.
     GeometryListMixedElements,
-    /// Origin: `crates/reify-compiler/src/geometry_boolean.rs::compile_boolean_op`
-    /// (task #5385), the single-argument `union_all`/`intersection_all` fold.
-    ///
-    /// Emitted at COMPILE time when the fold's sole argument is a geometry list
-    /// that unrolls to ZERO elements, so there is no operand to fold.
-    ///
-    /// Canonical message: `"<op>() over an empty geometry list has nothing to
-    /// fold; it needs at least one element"`.
-    ///
-    /// Severity: Error.
+    /// Error: a geometry fold's sole list argument unrolls to zero elements.
     GeometryListFoldEmpty,
-    /// Origin: `crates/reify-compiler/src/geometry_boolean.rs::compile_boolean_op`
-    /// (task #5385), the single-argument `union_all`/`intersection_all` fold.
-    ///
-    /// Emitted at COMPILE time when the fold's sole argument IS a collection,
-    /// but not a statically unrollable geometry list — its elements are not
-    /// geometry, or it cannot be unrolled at compile time. A single argument
-    /// that is not a collection at all is NOT this code: it keeps the ordinary
-    /// "expects at least 2 arguments" arity error.
-    ///
-    /// Canonical message: `"<op>()'s single argument must be a geometry list
-    /// (a list literal of geometry, or generate(<literal>, |i| <geometry>))"`.
-    ///
-    /// Severity: Error.
+    /// Error: a geometry fold's sole argument is a collection but no geometry list.
     GeometryListFoldArgNotGeometry,
-    /// Origin: `crates/reify-compiler/src/geometry_boolean.rs::compile_boolean_op`
-    /// (task #5385), the multi-argument `union_all`/`intersection_all` form.
-    ///
-    /// Emitted at COMPILE time when a geometry list is passed ALONGSIDE other
-    /// arguments. A geometry list is folded only as the sole argument, so the
-    /// mixed call is rejected rather than treating the list as one operand.
-    ///
-    /// Canonical message: `"<op>() takes a geometry list only as its SOLE
-    /// argument; fold this list on its own, or write out its elements alongside
-    /// the other arguments"`.
-    ///
-    /// Severity: Error.
+    /// Error: a geometry list is passed to a fold alongside other arguments.
     GeometryListFoldMixedArgs,
-    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
-    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2), rendered for
-    /// both geometry-position consumers: boolean operands
-    /// (`geometry_boolean.rs`) and the geometry slots of every other geometry
-    /// op (`geometry.rs`).
-    ///
-    /// Emitted at COMPILE time when an operand in a geometry position is
-    /// statically NOT `Geometry`. When the operand is a structure instance the
-    /// diagnostic's `candidates` list that structure's Geometry-typed members.
-    ///
-    /// Canonical message: `"<op>() argument <n> must be a geometry
-    /// expression, found <Type>"`; a role-labelled slot names its role,
-    /// `"<op>() <role> (argument <n>) must be a geometry expression, found
-    /// <Type>"`. An operand whose type is not statically known is
-    /// `GeometryOperandUntyped` instead.
-    ///
-    /// Severity: Error.
+    /// Error: an operand in a geometry position is not geometry.
     GeometryOperandNotGeometry,
-    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
-    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2), rendered for
-    /// both geometry-position consumers, like `GeometryOperandNotGeometry`.
-    ///
-    /// Emitted at COMPILE time when an operand in a geometry position has no
-    /// static type verdict (an unknown callee, a trait-typed value, a path the
-    /// member resolver cannot type), did not lower as geometry, and no other
-    /// reporter said why. A poisoned operand never draws it: its poisoner
-    /// already reported the defect. Distinct from `GeometryOperandNotGeometry`: no type
-    /// was found, so none is named; a `Geometry`-typed operand never draws it.
-    ///
-    /// Canonical message: `"<op>() argument <n> must be a geometry
-    /// expression"`; a role-labelled slot names its role, as above.
-    ///
-    /// Severity: Error.
+    /// Error: an operand in a geometry position has no static type and did not lower.
     GeometryOperandUntyped,
-    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
-    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2).
-    ///
-    /// Emitted at COMPILE time when an operand in a geometry position IS
-    /// `Geometry`-typed but has no geometry-position lowering yet: a geometry
-    /// member reached through nested subs, a call to a user function returning
-    /// `Geometry`, or a `Geometry`-typed value with no realization behind it.
-    /// Distinct from `GeometryOperandNotGeometry`: the operand's type is right.
-    ///
-    /// Canonical message: `"<op>() argument <n>: <what> cannot be used in a
-    /// geometry position yet"`.
-    ///
-    /// Severity: Error.
+    /// Error: a geometry-typed operand has no geometry-position lowering.
     GeometryOperandUnsupported,
-    /// Origin: `crates/reify-compiler/src/module_dag.rs::ModuleDag::compile_module`
-    /// (task #5516, PRD resolution-unification I2).
-    ///
-    /// Emitted when a DAG-walked (imported) module fails to parse; one per
-    /// parse error. The entry still compiles, so the failure surfaces on the
-    /// importing entry, attributed to the imported file.
-    ///
-    /// Canonical message: `"parse error in imported module '<key>' at
-    /// <path>:<line>:<col>: <message>"`.
-    ///
-    /// Severity: Error.
+    /// Error: an imported module fails to parse.
     ImportedModuleParseError,
-    /// Origin: `crates/reify-compiler/src/expr.rs::later_declared_structure_error`
-    /// (task #5494, PRD stdlib-namespace D-8).
-    ///
-    /// Emitted at COMPILE time when a free fn's body or param default uses the
-    /// template of a module-local `structure def` that is declared BELOW the fn
-    /// — by constructing it (`Foo()`) or by member access on a param typed as it
-    /// (`m.x`). Fn bodies compile in source order, interleaved with structure
-    /// templates, so a fn may use a same-module structure's template only if the
-    /// `structure def` is declared above the fn. The fix-it is to move it.
-    ///
-    /// Canonical message: `"structure '<Name>' is declared after this function;
-    /// move `structure def <Name>` above it"`.
-    ///
-    /// Severity: Error.
+    /// Error: a free fn uses a module-local structure declared below it.
     StructureDeclaredAfterFunction,
-    /// Origin: `crates/reify-compiler/src/expr.rs::pending_default_error`
-    /// (task #5494, PRD stdlib-namespace D-8).
-    ///
-    /// Emitted at COMPILE time when a call omits a defaulted arg of a
-    /// same-module fn overload whose default uses a same-module structure, from
-    /// a site that compiles before that fn's slot in the source-order pass (a
-    /// field, a trait-static fn body, an ambient default, or a structure
-    /// declared above the fn). Such a default only exists once the structure's
-    /// template does, so only free fns and structures declared below the fn may
-    /// omit it; fields, trait-static fns and ambient defaults never can.
-    ///
-    /// Canonical message: `"function '<fn>' param '<param>' default is not
-    /// available here: it uses a same-module structure, so only free fns and
-    /// structures declared below `fn <fn>` may omit it; fields, trait-static
-    /// fns and ambient defaults must pass it explicitly"`.
-    ///
-    /// Severity: Error.
+    /// Error: a call omits a defaulted argument whose default is not compiled yet.
     FnDefaultNotYetAvailable,
-    /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs::fn_tables_misaligned`
-    /// (task #5494).
-    ///
-    /// INTERNAL COMPILER ERROR. The unified source-order pass found a `fn`
-    /// declaration whose per-fn records (resolved signature, param-default
-    /// outcome, or call-table signature stub, all indexed by declaration order)
-    /// describe a different fn. Reported instead of silently skipping the fn's
-    /// body or swapping the wrong call-table slot.
-    ///
-    /// Canonical message: `"internal compiler error: fn '<fn>' (fn declaration
-    /// #<i>) does not match <record>; <consequence>"`.
-    ///
-    /// Severity: Error.
+    /// Error: an internal compiler error left a fn's per-declaration records misaligned.
     FnDeclTablesMisaligned,
-    /// Origin: `gui/src-tauri/src/engine.rs::unanchored_import_warning`, the GUI's
-    /// buffer-only compile (task #5519, PRD resolution-unification D-10).
-    ///
-    /// Emitted when a compile with no file anchor (GUI `load_from_source`, or
-    /// `update_source` before any `load_file`) contains imports a file-backed
-    /// compile would follow, which it therefore cannot resolve. One per buffer,
-    /// naming every such import, located at the first.
-    ///
-    /// Canonical message: `"import \"<a>\", \"<b>\" not resolved: imports
-    /// require a file-backed buffer — open the .ri file to resolve them"`.
-    ///
-    /// Severity: Warning.
+    /// Warning: a compile with no file anchor contains imports.
     ImportRequiresFileBackedBuffer,
-    /// Origin: `crates/reify-stdlib/src/trajectory/trampoline.rs::ShapeInputFault::to_error`
-    /// (the `UncoveredJoint` arm), task #6941.
-    ///
-    /// Emitted when a TOTS-arm profile joint has no `actuator_limits`
-    /// `JointLimit` bounding it: the field is absent, the list is empty, or the
-    /// only limits are on other joints. The solver never substitutes a default
-    /// bound.
-    ///
-    /// Canonical message: `"<builtin>: actuator_limits has no entry for profile
-    /// joint <j>; a TOTS shaper solves only the joints an actuator limit
-    /// bounds"`.
-    ///
-    /// Severity: Error.
-    ///
-    /// Distinct from [`Self::DimensionedArgRejected`]: a missing bound, not a
-    /// wrong-dimension field (one code per rejection reason).
+    /// Error: a TOTS-arm profile joint has no actuator limit bounding it.
     TotsJointUncovered,
-    /// Origins: `crates/reify-compiler/src/conformance/sub_component_validation.rs`
-    /// at check time and the `reify-eval` evaluation-graph build at eval time
-    /// (task #5523, PRD resolution-unification boundary #15; PRD prose
-    /// `E_UNKNOWN_SUB_STRUCTURE`). Both build it through
-    /// `SubComponentDecl::unknown_structure_diagnostic`.
-    ///
-    /// Emitted when a `sub`'s structure (a keyed sub's element structure) names
-    /// no template the declaring module's definition environment can see: its
-    /// own, a direct import's `pub` ones, or the stdlib's.
-    ///
-    /// Canonical message: `"sub-component \"<sub>\" references unknown
-    /// structure \"<structure>\""`.
-    ///
-    /// Severity: Error.
+    /// Error: a sub names a structure that does not exist.
     UnknownSubStructure,
-    /// Origin: `crates/reify-compiler/src/compile_builder/pre_pass.rs::module_path_decl_diag`
-    /// (task #6953, PRD resolution-unification ξ, boundary #16; spec §7.1; PRD
-    /// prose `E_MODULE_PATH_MISMATCH`).
-    ///
-    /// Emitted when a module's top-of-file `module` declaration names a path
-    /// other than the one its location gives it, for every module a program or
-    /// DAG compiles: the entry, each import unit (re-homed onto the entry,
-    /// prefixed with the imported file's path) and the stdlib build. The
-    /// message names the declaration that fixes it.
-    ///
-    /// Canonical message: ``"E_MODULE_PATH_MISMATCH: declared module path
-    /// '<declared>' does not match expected path '<expected>' (<origin>);
-    /// declare `module <expected>` instead (spec §7.1)"``.
-    ///
-    /// Severity: Error.
+    /// Error: a module declaration names a path other than its location's.
     ModulePathMismatch,
-    /// Origin: `crates/reify-compiler/src/compile_builder/pre_pass.rs::module_path_decl_diag`
-    /// (task #6953, PRD resolution-unification ξ, boundary #16; spec §7.1; PRD
-    /// prose `W_MODULE_DECL_MISSING`).
-    ///
-    /// Emitted when a module has no top-of-file `module` declaration, for
-    /// every module a program or DAG compiles: the entry, each import unit
-    /// (re-homed onto the entry, prefixed with the imported file's path) and
-    /// the stdlib build. The message names the declaration to add.
-    ///
-    /// Canonical message: ``"W_MODULE_DECL_MISSING: file has no top-of-file
-    /// `module` declaration; expected `module <expected>` (spec §7.1)"``.
-    ///
-    /// Severity: Warning.
+    /// Warning: a module has no top-of-file module declaration.
     ModuleDeclMissing,
-    /// Origin: the existing compile, `reify-compiler`, at a `purpose Name(args)`
-    /// member line (docs/prds/instances-on-the-core.md, decision D5).
-    ///
-    /// Emitted when a source applies a purpose. The parser is shared, so the
-    /// line parses for the existing compile too, which does not check it; an
-    /// error, not a warning, so a file that applies a purpose cannot pass
-    /// `check` with the purpose unchecked.
-    ///
-    /// Canonical message: ``"applying purpose `<name>` needs the new evaluation
-    /// engine, and this compile does not check it"``.
-    ///
-    /// Severity: Error.
+    /// Error: a source applies a purpose, which this engine does not check.
     PurposeApplicationNeedsNewEngine,
-    /// Origin: the existing compile, `reify-compiler`, at a statement-form
-    /// `forall` block (`crates/reify-compiler/src/forall_elaborate.rs`).
-    ///
-    /// Emitted when a `forall` block, with a constraint or a connect body,
-    /// ranges over a set, which this engine does not elaborate per element
-    /// yet; an error, not a warning, so a file with such a block cannot pass
-    /// `check` with the block unchecked.
-    ///
-    /// Canonical message: ``"`forall <var>` in `<structure>` ranges over a
-    /// set, and this engine does not evaluate a `forall` block over a set yet,
-    /// so <consequence>"``, where a constraint block adds ``"; write it as
-    /// `constraint forall <var> in <set>: <condition>`, which this engine does
-    /// evaluate"``.
-    ///
-    /// Severity: Error.
+    /// Error: a forall block over a set is not elaborated by this engine.
     ForallBlockOverSetNeedsNewEngine,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7).
-    ///
-    /// Emitted when a `minimize` or `maximize` is written inside a purpose's
-    /// body: a purpose decides nothing.
-    ///
-    /// Canonical message: ``"an objective inside purpose `<purpose>`; write it in
-    /// the definition"``.
-    ///
-    /// Severity: Error.
+    /// Error: a minimize or maximize is written inside a purpose's body.
     ObjectiveInPurpose,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D13 item 22).
-    ///
-    /// Emitted when an `auto` is written inside a purpose's body: like an
-    /// objective, it would make the purpose decide something.
-    ///
-    /// Canonical message: ``"`auto` inside purpose `<purpose>`; write it in the
-    /// definition"``.
-    ///
-    /// Severity: Error.
+    /// Error: an auto is written inside a purpose's body.
     AutoInPurpose,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; design 15.2).
-    ///
-    /// Emitted at a purpose's declaration for a parameter of kind Constraint
-    /// or Field.
-    ///
-    /// Canonical message: ``"a purpose's parameter may not be of kind <kind>"``.
-    ///
-    /// Severity: Error.
+    /// Error: a purpose declares a parameter of kind Constraint or Field.
     PurposeParameterKindRefused,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decisions D2 and D10(e)).
-    ///
-    /// Emitted when the argument to a purpose's subject parameter does not
-    /// name an instance: a value held in a cell, a whole collection, or an
-    /// element whose index or key is not a literal. A subject that is not
-    /// there to be named is `StructureMemberNotFound`.
-    ///
-    /// Canonical message: ``"a purpose's subject must name an instance (`self`,
-    /// or a sub or element below it), not a value held in a cell; write `sub
-    /// <name> : <Structure>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a purpose's subject argument does not name an instance.
     PurposeSubjectNotAnInstance,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D2; decision D13 item 23).
-    ///
-    /// Emitted when a `purpose Name(args)` line is written in a sub's braces,
-    /// in a purpose's body or in a trait. In the braces `self` is the parent,
-    /// so nothing there names the sub's instance; the message says to write
-    /// the line in the parent with the sub as its subject.
-    ///
-    /// Canonical message: ``"a purpose applied in the braces of `<sub>`; write
-    /// `purpose <name>(self.<sub>)` in `<Parent>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a purpose line is written in a sub's braces, a purpose body or a trait.
     PurposeApplicationMisplaced,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D9).
-    ///
-    /// Emitted when a `purpose Name(args)` line names no purpose in scope. A
-    /// subject that is not there to be named is `StructureMemberNotFound`.
-    ///
-    /// Canonical message: ``"unknown purpose `<name>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a purpose line names no purpose in scope.
     UnknownPurpose,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D9).
-    ///
-    /// Emitted when a `purpose Name(args)` line gives no argument for a
-    /// parameter of the purpose that has no default. A subject that is not
-    /// there to be named is `StructureMemberNotFound`.
-    ///
-    /// Canonical message: ``"purpose `<name>` is applied without its parameter
-    /// `<parameter>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a purpose line gives no argument for a parameter without a default.
     PurposeArgumentMissing,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D9).
-    ///
-    /// Emitted when a `purpose Name(args)` line gives an argument the purpose
-    /// has no parameter for. A subject that is not there to be named is
-    /// `StructureMemberNotFound`.
-    ///
-    /// Canonical message: ``"purpose `<name>` has no parameter `<parameter>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a purpose line gives an argument the purpose has no parameter for.
     PurposeArgumentUnknown,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; design decision 9).
-    ///
-    /// Emitted when an end of a `connect` is not a place: a value held in a
-    /// cell rather than a port of this instance or of one of its subs or
-    /// elements.
-    ///
-    /// Canonical message: ``"a connect end must be a port of this instance or of
-    /// one of its subs or elements; `<end>` is a value held in a cell, write it
-    /// as a sub"``.
-    ///
-    /// Severity: Error.
+    /// Error: an end of a connect is not a place.
     ConnectEndNotAPlace,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.2; section 15 item 7).
-    ///
-    /// Emitted when an end of a `connect` written in a sub's braces is
-    /// reached through the writer, `self`: it is then a port of a sibling of
-    /// the sub or of the writer, not of the sub's instance or of one of its
-    /// subs or elements.
-    ///
-    /// Canonical message: ``"a connect written in the braces of `<sub>` must
-    /// join ports of `<sub>` or of its subs or elements; `<end>` is reached
-    /// through `self`; write the connect in `<Parent>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a connect end in a sub's braces is reached through self.
     ConnectEndOutsideDeclarer,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.2; design decision 9).
-    ///
-    /// Emitted when an end of a `connect` names a place, or a member of one,
-    /// that is not a port: a sub or element written without its port, a
-    /// member of a port, or a member of a sub's definition that is not a
-    /// port. An end rooted at a value held in a cell is
-    /// `ConnectEndNotAPlace`.
-    ///
-    /// Canonical message: ``"a connect end must be a port of this instance or of
-    /// one of its subs or elements; `<end>` is <what it is>, not a port"``.
-    ///
-    /// Severity: Error.
+    /// Error: an end of a connect names a place that is not a port.
     ConnectEndNotAPort,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7).
-    ///
-    /// Emitted when a guard's condition reads the very member it guards. A
-    /// guard that reads some other guarded member compiles (decision D13
-    /// item 5).
-    ///
-    /// Canonical message: ``"the guard of `<member>` reads `<member>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a guard's condition reads the member it guards.
     GuardReadsGuardedMember,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D13 item 13).
-    ///
-    /// Emitted for a single sub that has no guard of its own and none
-    /// enclosing it, and whose definition reaches its declarer through sub
-    /// edges: recursion with no guard never ends.
-    ///
-    /// Canonical message: ``"recursive sub `<sub>` has no termination
-    /// condition: add a where clause (e.g., `where n > 0`)"``.
-    ///
-    /// Severity: Error.
+    /// Error: an unguarded single sub reaches its declarer through sub edges.
     RecursiveSubWithoutGuard,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; rule E; decision D13
-    /// item 6).
-    ///
-    /// Emitted when one name is declared, under different guards, as
-    /// different kinds of member: a collection and a single sub, or a `let`
-    /// and a sub. Two declarations of one kind present at once are a failure
-    /// at run time, not this error.
-    ///
-    /// Canonical message: ``"`<name>` is declared as a <kind> and as a <kind>;
-    /// declarations of one name must give the same kind of member"``.
-    ///
-    /// Severity: Error.
+    /// Error: one name is declared as different kinds of member under different guards.
     OneNameDifferentMemberKinds,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; rule E; Leo's ruling
-    /// esc-10648-3).
-    ///
-    /// Emitted when one name is declared twice in the same context: in one
-    /// guarded block, under guards whose conditions are the same expression
-    /// once compiled (for nested guards, the whole chain), or with no guard.
-    /// Declarations under different conditions compile, and rule E answers
-    /// which is present at run time.
-    ///
-    /// Canonical message: ``"`<name>` is declared twice under the same guards;
-    /// declare it once, or under guards whose conditions differ"``.
-    ///
-    /// Severity: Error.
+    /// Error: one name is declared twice in the same context.
     OneNameDeclaredTwiceInOneContext,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; design decision 10).
-    ///
-    /// Emitted when a collection's count reads the collection's own elements,
-    /// which exist only once the count is known.
-    ///
-    /// Canonical message: ``"the count of `<collection>` reads its own elements;
-    /// write `let proto = <Structure>()` and read `proto.<member>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a collection's count reads the collection's own elements.
     CollectionCountReadsOwnElements,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; design 6.3 and
-    /// design decision 5).
-    ///
-    /// Emitted when an `auto` is written where it is not evaluated exactly
-    /// once: in an arm of an `if` or a `match`, a lambda, a function body or a
-    /// quantifier's body. An `auto` passed as a function-call argument is
-    /// `AutoNotAtBindingSite`.
-    ///
-    /// Canonical message: ``"`auto` inside <place>; <fix>"``, e.g. ``"`auto`
-    /// inside a function body; write `let u : Length = auto` outside it and
-    /// pass `u` in"``.
-    ///
-    /// Severity: Error.
+    /// Error: an auto is written where it is not evaluated exactly once.
     AutoNotEvaluatedOnce,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; decision D13 item 21).
-    ///
-    /// Emitted for `let x : T = auto` written in a sub's braces, and for an
-    /// `auto` as a constructor argument in a member written there. The `auto`
-    /// is in the parent's text and the member would be the sub's, so it has
-    /// no single owner.
-    ///
-    /// Canonical message: ``"`auto` in a `let` in the braces of `<sub>`; write
-    /// `let <name> : <Type> = auto` in `<Parent>` and pass it"``.
-    ///
-    /// Severity: Error.
+    /// Error: an auto is written as a let or constructor argument in a sub's braces.
     AutoInSubBraces,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7, the table of what a
-    /// sub's braces may hold).
-    ///
-    /// Emitted for a `fn`, a `meta`, a `match` with declarations or a
-    /// `sketch` written in a sub's braces. A `param`, `port` or `sub` there is
-    /// `SpecializationForbiddenDecl`, which covers only those three.
-    ///
-    /// Canonical message: ``"a `<form>` cannot be written in the braces of
-    /// `<sub>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a fn, meta, declaring match or sketch is written in a sub's braces.
     MemberFormForbiddenInBraces,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D10(f)).
-    ///
-    /// Emitted when a `let` written in a sub's braces is read from anywhere
-    /// but the other members written in those braces.
-    ///
-    /// Canonical message: ``"`<name>` is a `let` written in the braces of
-    /// `<sub>` and can be read only there; write the `let` in `<Parent>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a let in a sub's braces is read from outside those braces.
     BracesLetReadFromOutside,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D10(f)).
-    ///
-    /// Emitted when a `let` written in a sub's braces repeats the name of a
-    /// member of the sub's definition. The message names both declarations.
-    ///
-    /// Canonical message: ``"`<name>` is declared twice for `<sub>`, by
-    /// `<Structure>` and in the braces of `<sub>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a let in a sub's braces repeats a member name of the sub's definition.
     BracesLetRepeatsDefinitionMember,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7; decision D13 item 14).
-    ///
-    /// Emitted when a `let` that is not `pub` is read from another
-    /// definition's text: through a sub, through a value, from a sub's braces
-    /// or from a purpose's body, which are all another definition's text.
-    ///
-    /// Canonical message: ``"`<reader>` reads `<name>`, a `let` of
-    /// `<Structure>` that is not `pub`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a let that is not pub is read from another definition's text.
     PrivateLetReadFromAnotherDefinition,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D13 item 2).
-    ///
-    /// Emitted when no count constraint (`xs.count == n`) gives a
-    /// collection's count.
-    ///
-    /// Canonical message: ``"nothing gives the count of `<collection>`; write
-    /// `constraint self.<collection>.count == <n>`"``.
-    ///
-    /// Severity: Error.
+    /// Error: no count constraint gives a collection's count.
     CollectionCountHasNoSource,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, decision D13 item 2).
-    ///
-    /// Emitted when more than one count constraint (`xs.count == n`) present
-    /// at once gives a collection's count.
-    ///
-    /// Canonical message: ``"the count of `<collection>` is given by more than
-    /// one count constraint; keep one"``.
-    ///
-    /// Severity: Error.
+    /// Error: several count constraints give one collection's count.
     CollectionCountHasSeveralSources,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, design 6.3).
-    ///
-    /// Emitted for `let x = auto` with no declared type. The existing compile
-    /// reports the same error with no code, in
-    /// `crates/reify-compiler/src/member_cell_decls.rs::resolve_auto_let_cell_type`,
-    /// and that site is not changed.
-    ///
-    /// Canonical message: ``"`let <name> = auto` needs a type, as in `let
-    /// <name> : Length = auto`"``.
-    ///
-    /// Severity: Error.
+    /// Error: a let bound to auto has no declared type.
     UntypedAutoLet,
-    /// Origin: `crates/reify-compiler/src/expr.rs`, `compile_expr`'s
-    /// geometry-query arm, through
-    /// `crates/reify-compiler/src/geometry_query_hoist.rs::unhoisted_query_error`.
-    ///
-    /// Emitted, in the existing compile mode only, for a whole-handle geometry
-    /// query (`volume`/`area`/`centroid`/`bounding_box`) whose argument is an
-    /// inline geometry-constructing call the entity's hoist could not lift
-    /// into a realized `let`. The hoist lifts only from the `let` values,
-    /// `param` defaults and `constraint` predicates of a structure's body and
-    /// of its guarded groups, and from its top-level constraint-def
-    /// instantiations, outside binder scopes
-    /// (`crates/reify-compiler/src/geometry_query_hoist.rs::hoist_scan_expr`).
-    /// Every other position is refused: a binder-scoped position, a `forall`
-    /// body, a purpose body, and any other expression of a structure's body,
-    /// such as a `minimize`/`maximize` objective, a `sub` argument, a group
-    /// guard or a member's `where` condition. Within the lifted slots too, an
-    /// inline argument that reads a conditionally declared name, as
-    /// `crates/reify-compiler/src/geometry_query_hoist.rs::conditionally_declared_names`
-    /// defines one, is never lifted, because the lifted `let` is
-    /// unconditional. Such a query could only ever evaluate Indeterminate. A
-    /// query over a named geometry (a `let`, a subject path) is never refused.
-    ///
-    /// Canonical message: ``"the inline geometry argument of `<query>` is
-    /// never realized in this position, so `<query>` can never be evaluated
-    /// here …; declare the geometry as a `let` of the structure, outside any
-    /// guarded group or `where` clause and reading only unconditionally
-    /// declared names, and query that name"``.
-    ///
-    /// Severity: Error.
+    /// Error: a whole-handle geometry query is written inline and not hoisted.
     InlineGeometryQueryNotHoisted,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.2).
-    ///
-    /// Emitted when a structure or occurrence definition repeats the name of
-    /// an earlier one in the same module. The earlier definition is listed and
-    /// the repeat is not.
-    ///
-    /// Canonical message: ``"`<Name>` is defined more than once in this
-    /// module"``, with a label at the repeat ("defined again here") and one at
-    /// the first definition ("first defined here").
-    ///
-    /// Severity: Error.
+    /// Error: a structure or occurrence definition repeats an earlier name in its module.
     DuplicateDefinition,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.2).
-    ///
-    /// Emitted when a constraint's expression is typed neither `Bool` nor the
-    /// poison `Error`, unless the expression is itself a call the expression
-    /// compiler typed by guess and reported; `UnitScope::verdict` in
-    /// `reify-eval-source` (`src/unit.rs`) holds the rule. The constraint has
-    /// no unit.
-    ///
-    /// Canonical message: ``"a constraint must be a `Bool`, but this
-    /// expression is a `<type>`"``, labelled at the expression.
-    ///
-    /// Severity: Error.
+    /// Error: a constraint's expression is not typed Bool.
     ConstraintExpressionNotBool,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/solve-on-the-core.md, section 5.7 and decision D14).
-    ///
-    /// Emitted for `auto(free)` written for a value: a `param` default, a
-    /// `let`'s value, an assignment in a sub's braces or a keyed entry's, a
-    /// named argument of a call or of a sub, or a connect parameter. A type
-    /// argument written `auto(free)` and a placement `at auto(free)` are not
-    /// refused. An `auto(free)` inside a purpose's body is not given this
-    /// code: the purpose rules refuse every `auto` there (`AutoInPurpose`).
-    /// The existing compile accepts the form, and it is not changed.
-    ///
-    /// Canonical message: ``"`auto(free)` is not accepted for a value; write
-    /// `auto`, and where several values are equally good, add a constraint or
-    /// an objective that leaves one"``, labelled at the `auto(free)`.
-    ///
-    /// Severity: Error.
+    /// Error: `auto(free)` is written for a value.
     FreeAutoOnValue,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/solve-on-the-core.md, section 5.7 and decision D14).
-    ///
-    /// Emitted for a `minimize` or `maximize` whose expression is a call of
-    /// `cost_robustness_tradeoff`, recognised by name: a cost objective is an
-    /// objective like any other, and a margin is written as a constraint
-    /// where it is wanted. An objective inside a purpose's body is not given
-    /// this code: the purpose rules refuse every objective there
-    /// (`ObjectiveInPurpose`). The existing compile still accepts the form
-    /// under `minimize`, and it is not changed.
-    ///
-    /// Canonical message: ``"`cost_robustness_tradeoff` is not accepted;
-    /// write the cost itself as the objective, and any margin as a constraint
-    /// where it is wanted"``, labelled at the objective.
-    ///
-    /// Severity: Error.
+    /// Error: an objective calls cost_robustness_tradeoff, which is not accepted.
     CostRobustnessTradeoffNotAccepted,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/instances-on-the-core.md, section 5.7, the table of what a
-    /// sub's braces may hold, row `name = expr`; decision D10(g) for the call
-    /// form).
-    ///
-    /// Emitted for each argument a single sub or a keyed entry writes, in a
-    /// sub's call form or in the braces, guarded or not, that names no
-    /// parameter of the instance's definition: a name the definition does not
-    /// declare, or one it declares as a member that is no `param` (a `let`, a
-    /// typed `let` written `auto` included, a sub, a port). A parameter
-    /// declared under a guard is a parameter: an argument to it where it is
-    /// absent is the verdict on arguments' to answer (D10(a)). An unknown
-    /// named argument of a constructor call is `CtorUnknownField`, and of a
-    /// purpose line `PurposeArgumentUnknown`.
-    ///
-    /// Canonical message: ``"the sub `<sub>` gives an argument to `<name>`,
-    /// which is not a parameter of `<Definition>`"``, labelled at the
-    /// argument's value.
-    ///
-    /// Severity: Error.
+    /// Error: a sub's argument names no parameter of its definition.
     SubArgumentNamesNoParameter,
-    /// Origin: the second output, `reify-eval-source`
-    /// (docs/prds/solve-on-the-core.md leaf ψ₂; the path argument is leaf
-    /// ψ₃, #12085).
-    ///
-    /// Emitted for an assignment in a sub's braces, or in a keyed entry's,
-    /// whose name is a path of two or more names (`sub m : Mid { leaf.t =
-    /// auto }`). No argument is listed for it, neither the path nor any hop
-    /// of it.
-    ///
-    /// Canonical message: ``"`<path>` in the braces of `<sub>`: an argument
-    /// written by path is not built yet (#12085)"``, labelled at the path.
-    ///
-    /// Severity: Error.
+    /// Error: the new engine meets an assignment by path in a sub's braces.
     PathArgumentNotBuilt,
-    /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
-    /// lowering reported with no more specific kind.
+    /// Error: a parse error with no more specific kind.
     ParseSyntaxError,
-    /// Origin: `reify_ast::ParseErrorKind::MemberContinuationAmbiguity` (task #8742). A
-    /// member-list line the grammar joined onto the previous member's expression.
+    /// Error: the grammar joined a member-list line onto the previous member.
     MemberContinuationAmbiguity,
-    /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
-    /// lowering error touched, reported by the module-level backstop.
+    /// Error: a syntax fault no lowering error touched.
     UnattributedParseFault,
-    /// Origin: `reify_meshing::MeshError::BudgetExceeded`, answered by
-    /// `reify_kernel_gmsh::run_mesh_topological`'s element-budget check
-    /// (docs/prds/fea-on-the-core.md P18; PRD prose `E_MESH_BUDGET_EXCEEDED`).
-    ///
-    /// Emitted when a mesh request's estimated tetrahedron count, taken from
-    /// the generated surface mesh before the volume is generated, exceeds the
-    /// host's element budget. The request is refused at once, with no
-    /// regeneration. The stored failure that carries this code is made by the
-    /// gmsh-pool leaf (#12320).
-    ///
-    /// Canonical message: ``"the mesh would hold an estimated <estimated>
-    /// tetrahedra, over the budget of <budget>"``.
-    ///
-    /// Severity: Error.
+    /// Error: a mesh request's estimated element count exceeds its budget.
     MeshBudgetExceeded,
-    /// Origin: a user-function call whose callee (module, name and parameter
-    /// types) is not in the evaluated function table, pushed as
-    /// `UndefCause::OpContractFailed` by `reify_expr::making::function_not_called`
-    /// under the old engine's reader (PRD cross-module-lexical-scoping C-I8);
-    /// also the compile Error of a trait-instance call whose callee module the
-    /// compiler cannot name (`reify-compiler/src/expr.rs`, instance-call arm).
+    /// Error: a user-function call's callee is not in the evaluated function table.
     UnboundCallee,
 }
 
