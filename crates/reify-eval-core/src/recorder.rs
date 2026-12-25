@@ -6,7 +6,8 @@
 use crate::content::Content;
 use crate::dependence::Dependence;
 use crate::engine::EngineUse;
-use crate::index::{Entry, Index, Indexes, NodeKey, StateId};
+use crate::entry::Entry;
+use crate::index::{Index, Indexes, NodeKey, StateId};
 use crate::input::InputKey;
 use crate::kinds::Kinds;
 use crate::outcome::Outcome;

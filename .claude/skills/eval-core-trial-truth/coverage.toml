@@ -11,7 +11,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/cx.rs'
-blob = '784a2016ab2db2d987b5738836221e77809895ed'
+blob = 'e57bd0732e060b9307bf8b12855ff33765c44422'
 what = '''
 `Cx::suppose`; `Cx::exclusive`'s doc (since #12077: the request puts the engine
 its resource states into the body's key), which gives no level'''
@@ -30,7 +30,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/serve/view_read.rs'
-blob = 'd59e838db57016a59c7e2f291c652abd91b3aeae'
+blob = '726259f56eb2b4ab66c3f8d6ea7848a9e9d4b905'
 what = '''
 `opens` (a body under a view opens its view inside it or defers), `open`
 (what a substitution's refs name; what is not supposable), `serve`,
@@ -57,14 +57,14 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/record.rs'
-blob = '54f0d56b2c44a84344af37b852868c111a9cbd59'
+blob = '544c37c512c84904b97a59c3b80672586e393fbb'
 what = '''
 `Reading::settled`, `awaits`, `reply`; `Answers::depended`, `dependence`,
 `into_viewed`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resolve.rs'
-blob = '675508bea7cba6d1f847c2167eaaff4f70b3509c'
+blob = '4a040df1e7e5c0ac70176c38b13af7025cf0a26c'
 what = '''
 `target`, `declared_below` (a path's declaration has the level of its parent's
 answer), `recorded`, `declaration_of` (which since #12076 gives the path
@@ -73,18 +73,25 @@ parent's failure down; no family's kind panics)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = 'c78a884bddf4e539b5e78762b9ac2809c5aef4cf'
+blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
 what = '''
 `Indexes::open_view` (a view's index, its level, what it supposes),
-`Index::supposed`, `level`, `parent`, `opener`, `Entry::supposed`,
-`Indexes::opener_runs_in`, `file_declared_by_run`; `Entry::outside`, what an
-inherited opener's views read outside them, kept since #10576 beside the
-members of its record in a `Trials` (`Views::Opened`); `Entry::engines` (since
-#12077), which gives no level'''
+`Index::supposed`, `level`, `parent`, `opener`, `Indexes::opener_runs_in`,
+`file_declared_by_run`; `Entry::supposed` and `Entry::outside` moved to
+`entry.rs` with #12070'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/entry.rs'
+blob = '2abdbdae9d739b88c9a2c3bc664c6907a534c499'
+what = '''
+since #12070, out of `index.rs`: `Entry::supposed` (`Supposed`);
+`Entry::outside`, what an inherited opener's views read outside them, kept
+since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
+`Entry::engines` (since #12077), which gives no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'c4bcf9bc14f6f834b11b62a33fae893ad34edaf4'
+blob = 'd198ab40f330ad3b1093122d424be27e1033329c'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -102,7 +109,7 @@ as at a read request (a miss where its core states no engine), and the
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '72fc6c0feaf23334110fccbc8880eacd145e1e6a'
+blob = 'f9bcd8945765a433ed8bc6abd41b11277a5625fc'
 what = '''
 `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
 `finish`; since #12077 `Task::ran_section` (its chain's step, or past its first
@@ -110,7 +117,7 @@ read through a view the engine in its recording), which changes no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = 'e0fdc11d9718c6c07bb38bdd83625c8049ea25d3'
+blob = '93e0054ee9afb657ab1cfd003ace8fec7513a458'
 what = '''
 `Lookup::new`, `advance`, `found`, `dependence` (a result found in the store
 gets the level of the lookup that found it; the store holds no level); since
@@ -134,13 +141,13 @@ reads it)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/cycle.rs'
-blob = 'a80efc2e70679852023e73130956651823003618'
+blob = '87065539fe596cab856c838fa730ffedd56e8a51'
 what = '''
 `cycle::entry`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = 'd1d99f5d53d08fb85d42890fd960a54b9138e6d8'
+blob = '98ca3a44b5c081a210cfccd6689671c71ded56d5'
 what = '''
 `finish::filed` (the level of a finished answer, which the failure
 `Failure::FunctionPanicked` it gives in place of a held result whose `content`

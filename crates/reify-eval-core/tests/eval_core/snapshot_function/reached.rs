@@ -38,6 +38,20 @@ pub enum Count {
     UnfinishedSource,
     /// Of those, each whose source's own source was such a source too.
     ThreeUnfinishedGenerations,
+    /// Requests that inherited, the first on their snapshot, whose demand
+    /// leaves out a root of what the live demands on their source keep: a
+    /// path those demands name that no path a fresh reference of the
+    /// source answers for them reads, as a node or through a declarer. The
+    /// new index keeps only part of what its source kept (task #12070).
+    NarrowedFirstRequest,
+    /// Of those, each on an edit of a source whose last such request had
+    /// the same demand, where no request on the source was opened, told an
+    /// answer, ended or had its demand replaced since: what the last one
+    /// worked out, remembered on the source, can be taken.
+    NarrowedAgainOnAnUnchangedSource,
+    /// The same, where a request on the source was opened, told an answer,
+    /// ended or had its demand replaced since.
+    NarrowedAgainOnAChangedSource,
     /// Requests that inherited while the last `Turn` or `Wait` had
     /// returned that sections are running.
     SourceWithSectionInFlight,
@@ -170,7 +184,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 53] = [
+    pub const ALL: [Count; 56] = [
         Count::Sessions,
         Count::StatesMerged,
         Count::Moves,
@@ -179,6 +193,9 @@ impl Count {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
+        Count::NarrowedFirstRequest,
+        Count::NarrowedAgainOnAnUnchangedSource,
+        Count::NarrowedAgainOnAChangedSource,
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
         Count::PausedConfirmationResumed,
@@ -238,6 +255,15 @@ impl fmt::Display for Count {
             Count::ToldFromWhatWasInherited => "told from what was inherited",
             Count::UnfinishedSource => "an unfinished source",
             Count::ThreeUnfinishedGenerations => "three unfinished generations",
+            Count::NarrowedFirstRequest => {
+                "a first request whose demand leaves out a root of what its source kept"
+            }
+            Count::NarrowedAgainOnAnUnchangedSource => {
+                "a narrowed demand asked again on an edit of a source unchanged since"
+            }
+            Count::NarrowedAgainOnAChangedSource => {
+                "a narrowed demand asked again on an edit of a source changed since"
+            }
             Count::SourceWithSectionInFlight => "a source with a section in flight",
             Count::EndThatMattered => "an end that mattered",
             Count::PausedConfirmationResumed => "a paused confirmation resumed",
@@ -521,11 +547,23 @@ impl Inheritance {
     }
 }
 
+/// The demand of the last first request that inherited from a source and
+/// left out a root of what it kept, which the core remembers on that
+/// source with what it worked out (task #12070), and whether a request on
+/// the source was opened, told an answer, ended or had its demand replaced
+/// since.
+struct Narrowed {
+    demand: BTreeSet<ModelPath>,
+    source_moved: bool,
+}
+
 /// One session's counting.
 #[derive(Default)]
 pub struct Census {
     told_on: BTreeMap<SnapshotNo, BTreeSet<ModelPath>>,
     inherited: BTreeMap<SnapshotNo, Inheritance>,
+    /// By source, its last narrowed demand.
+    narrowed: BTreeMap<SnapshotNo, Narrowed>,
     /// The requests ended, by the host or the core, before they were
     /// answered in full.
     ended_unanswered: BTreeSet<RequestNo>,
@@ -647,6 +685,7 @@ impl Census {
         if let Step::Move(Move::End { request }) = played.step {
             counting.ended_by_host(request);
         }
+        counting.sources_moved();
         let trimmed = played.after.trimmed > played.before.trimmed;
         let trim = matches!(played.step, Step::Move(Move::Trim));
         counting.reached.add_if(Count::Trimmed, trim && trimmed);
@@ -755,11 +794,16 @@ impl Counting<'_, '_> {
             told || source.is_some_and(|source| source.kept.contains(*path))
         };
         let on_source = self.played.live.iter().filter(|live| live.on == from);
-        let demanded = on_source.flat_map(|live| family.paths(live.asks));
-        let kept = self
-            .meaning
-            .answered_for(driver.inputs(from), demanded.filter(has_an_entry))
+        let demanded: BTreeSet<&ModelPath> =
+            on_source.flat_map(|live| family.paths(live.asks)).collect();
+        let with_an_entry = || demanded.iter().copied().filter(has_an_entry);
+        let kept = (self.meaning)
+            .answered_for(driver.inputs(from), with_an_entry())
             .clone();
+        let read = (self.meaning).read_by_answered(driver.inputs(from), with_an_entry());
+        let mut roots = demanded.iter().filter(|path| !read.contains(**path));
+        let asks = family.paths(driver.request(opened.request).asks);
+        let narrowed = roots.any(|root| !asks.contains(root));
         let unfinished_generations = match source {
             Some(source) if source.is_unfinished(driver) => source.unfinished_generations + 1,
             _ => 0,
@@ -781,6 +825,56 @@ impl Counting<'_, '_> {
             requests: vec![opened.request],
         };
         self.census.inherited.insert(opened.on, inheritance);
+        self.narrowed(from, narrowed, asks.iter().cloned().collect());
+    }
+
+    /// Counts the first request that inherited from `from` with the demand
+    /// `demand`, where it is `narrowed`, leaving out a root of what the
+    /// source kept, and follows the last narrowed demand on the source. A
+    /// demand that leaves out no root changes nothing the census follows:
+    /// the core remembers nothing for it.
+    fn narrowed(&mut self, from: SnapshotNo, narrowed: bool, demand: BTreeSet<ModelPath>) {
+        if !narrowed {
+            return;
+        }
+        let reached = &mut *self.reached;
+        reached.add(Count::NarrowedFirstRequest, 1);
+        let last = self.census.narrowed.get(&from);
+        if let Some(last) = last.filter(|last| last.demand == demand) {
+            let moved = last.source_moved;
+            reached.add_if(Count::NarrowedAgainOnAnUnchangedSource, !moved);
+            reached.add_if(Count::NarrowedAgainOnAChangedSource, moved);
+        }
+        let source_moved = false;
+        let narrowed = Narrowed {
+            demand,
+            source_moved,
+        };
+        self.census.narrowed.insert(from, narrowed);
+    }
+
+    /// Notes each source of a narrowed demand on which the step opened a
+    /// request, told one an answer, ended one or replaced one's demand.
+    fn sources_moved(&mut self) {
+        let driver = self.driver;
+        let on = |request: RequestNo| driver.request(request).on;
+        let mut moved: BTreeSet<SnapshotNo> = BTreeSet::new();
+        moved.extend(self.played.opened.map(|opened| opened.on));
+        for told in &self.played.told {
+            match told {
+                Told::Answered { request, .. } | Told::Ended { request, .. } => {
+                    moved.insert(on(*request));
+                }
+                Told::Shown { .. } => {}
+            }
+        }
+        if let Step::Move(Move::End { request } | Move::Replace { request, .. }) = self.played.step
+        {
+            moved.insert(on(request));
+        }
+        for (source, narrowed) in &mut self.census.narrowed {
+            narrowed.source_moved |= moved.contains(source);
+        }
     }
 
     /// Counts a request `opened` beside earlier ones on a snapshot whose

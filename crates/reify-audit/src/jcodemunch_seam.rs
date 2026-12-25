@@ -1,9 +1,9 @@
 //! The jcodemunch seam a run binds — a live session or the inert stub — and,
-//! when a run that needs jcodemunch binds the stub, why. The binary decides
-//! which; this module names the outcomes and renders the reason that both the
-//! run's stderr breadcrumb and its run-level unexamined findings carry.
+//! when a run that needs jcodemunch binds the stub, why. The CLI (`cli`)
+//! decides which; this module names the outcomes and renders the reason that
+//! both the run's stderr breadcrumb and its run-level unexamined findings
+//! carry.
 
-use crate::jcodemunch_client::RealJCodemunchOps;
 use crate::mcp_session::McpError;
 use crate::{JCodemunchOps, NoopJCodemunchOps};
 
@@ -52,7 +52,7 @@ impl std::fmt::Display for SeamUnavailable {
 
 /// The jcodemunch seam a run binds, and why.
 pub enum Seam {
-    Live(RealJCodemunchOps),
+    Live(Box<dyn JCodemunchOps>),
     /// No selected detector queries jcodemunch, or the run is `--pre-done`.
     NotNeeded,
     /// `--no-jcodemunch`: a declared scope reduction.
@@ -64,7 +64,7 @@ impl Seam {
     /// The ops every detector queries: the live session, or the inert stub.
     pub fn ops(&self) -> &dyn JCodemunchOps {
         match self {
-            Seam::Live(ops) => ops,
+            Seam::Live(ops) => ops.as_ref(),
             Seam::NotNeeded | Seam::OptedOut | Seam::Unavailable(_) => &NoopJCodemunchOps,
         }
     }

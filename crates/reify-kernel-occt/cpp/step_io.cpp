@@ -1570,8 +1570,9 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
     if (want_ap242) {
         // Honest AP242 degradation: if the linked OCCT rejected AP242DIS
         // (SetCVal failed, or the static did not actually take the value),
-        // fall back to AP214DIS and report it. The linked OCCT (7.9.3 since
-        // #8269, as 7.8.1 before it) DOES support AP242DIS, so this branch is a guard for
+        // fall back to AP214DIS and report it. The linked OCCT (8.0.2 since
+        // #12857, as 7.9.3 from #8269 and 7.8.1 before it) DOES support
+        // AP242DIS (step_schema_e2e passes on it), so this branch is a guard for
         // builds that don't — it is intentionally not exercised in-tree.
         const char* current = Interface_Static::CVal("write.step.schema");
         bool accepted = set_ok && current != nullptr &&
@@ -1726,13 +1727,13 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
     //
     // WHICH OCCT. This log was measured on SYSTEM OCCT 7.8 from
     // /usr/lib/x86_64-linux-gnu, which reify linked until #8269. Since #8269
-    // the writer is the deps tree's OCCT 7.9.3 in /opt/reify-deps (the occt
-    // row of crates/reify-build-utils/native-deps.toml leads with it; it is
-    // the one OCCT in the process), and exported files carry
-    // 'Open CASCADE STEP processor 7.9'. The statics above
-    // (write.step.schema, step.angleunit.mode, xstep.cascade.unit) still drive
-    // 7.9.3's DESTEP_Parameters-based writer: the handle_step_export and
-    // step_plane_angle_guard tests pass on it unchanged. The instance numbers
+    // the writer is the deps tree's OCCT in /opt/reify-deps (the occt row of
+    // crates/reify-build-utils/native-deps.toml leads with it; it is the one
+    // OCCT in the process): 7.9.3 from #8269, 8.0.2 since #12857, whose
+    // exported files carry 'Open CASCADE STEP processor 8.0'. The statics
+    // above (write.step.schema, step.angleunit.mode, xstep.cascade.unit) still
+    // drive 8.0.2's writer: the handle_step_export and step_plane_angle_guard
+    // tests pass on it unchanged, as they did on 7.9.3. The instance numbers
     // below are 7.8's and were not re-measured.
     //
     // NO-ANGLE-KNOB SWEEP. Checked in the 7.8 headers, and additionally in

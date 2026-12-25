@@ -530,3 +530,333 @@ at 0.5 m, so parts under ~150 mm cannot be framed (→ combined into #6965), and
   always `get_task` after `resolve_ticket` and rewrite the whole record if needed.
 - A fused-memory `update_task` that times out may or may not have landed (the #6648
   amendment did NOT; the #7065 one did) — read back before resending.
+
+## Addendum — task 5317: the Manifold batch-difference route on the release CLI (2026-12-24)
+
+**What changed.** `difference(x, union_all(..))` (inline, or through one geometry
+let) and `difference(x, <pattern>)` now compile to ONE
+`CompiledGeometryOp::BatchDifference`, which every BooleanDifference kernel
+executes as one op: Manifold in one `batch_difference` call, OCCT as one n-ary
+fuse of the tools plus one cut, OpenVDB and Fidget as one difference per tool.
+`reify build -o x.stl|3mf` acquires Manifold for it, so
+the cut runs as `manifold::batch_difference` (not `-o x.obj`: Manifold has no OBJ
+exporter, so an OBJ build keeps main's route). OCCT keeps its BRep cut for STEP.
+
+**Scope.** Only modules that pass `module_routes_batch_difference_to_manifold`
+(reify-cli `module_capabilities.rs`) take the Manifold route. A module passes when
+its batch difference is the last op of its realization, the module holds no plain
+boolean, every operand is in-realization, and nothing queries the batch
+realization. The batch difference's template must also be the module's only
+geometry-bearing template, and it must never be instanced as a `sub`: export
+places sub bodies and compounds several bodies on the owning kernel, which
+Manifold cannot do. So assemblies and multi-part files holding a perforated part
+stay on OCCT. Every other module, every STEP build, Mode (B) `: Output` exports,
+`reify check` / `eval` and the GUI stay on OCCT. The general mesh-boolean route
+is still #5220.
+
+**Method.** The release CLI was built from the task/5317 branch tip
+`71450749b491` ("feat(cli): reify build acquires Manifold for a gated
+batch-difference module (step-10, GREEN)"); that sha changes when the branch is
+rebased. The scratch sieves were flat plates minus `union_all` of two interleaved
+`linear_pattern_2d` grids of Ø4 mm through-holes on a 10 mm pitch (a×b + (a−1)×(b−1)
+holes), so every rung passes the gate. Each rung was timed with `/usr/bin/time -v`,
+once per route: `-o out.stl --verbose`, which printed `kernel: manifold, repr:
+Mesh` at every rung, and `-o out.step`, the OCCT batch-cut arm, which printed
+`kernel: occt`. OCCT's own STL path is unreachable in the shipped CLI (#6104),
+so STEP is the honest OCCT baseline for the cut. Host: 32 cores, load average
+137 at the start falling to 77 by the last rung (2026-12-24 16:21–16:24Z). CPU
+is user+sys.
+
+| holes | STL (Manifold) wall | STL CPU | STL triangles | STEP (OCCT) wall | STEP CPU | STEP CYLINDRICAL_SURFACE |
+|---|---|---|---|---|---|---|
+| 33    | 0.45s  | 0.48s  | 3,580   | 0.57s   | 0.84s   | 33 |
+| 313   | 1.77s  | 1.90s  | 33,816  | 2.54s   | 3.11s   | 313 |
+| 1,152 | 5.47s  | 5.97s  | 124,428 | 11.65s  | 13.27s  | 1,152 |
+| 4,608 | 25.23s | 42.34s | 497,676 | 103.93s | 167.17s | 4,608 |
+
+A repeat of the top two STL rungs at load ≈71 gave 4.12s / 6.33s CPU (1,152) and
+27.15s / 48.17s CPU (4,608).
+
+**Correctness at every rung.** Each STL is one closed, consistently oriented body
+(every edge is shared by exactly two facets in opposite directions) whose extent
+is the plate's. Its enclosed volume is +0.14 %, +0.24 %, +0.28 % and +0.30 % over
+the exact plate-minus-holes volume, the expected sign and size for inscribed hole
+polygons. Each STEP carries exactly one cylindrical face per hole.
+
+**Scaling.** Between the two largest rungs (4× the holes), the OCCT STEP column
+grows with local exponent 1.58 wall / 1.83 CPU, the superlinear cut already on
+record. The Manifold STL column grows with exponent 1.10 wall / 1.41 CPU (repeat:
+1.36 / 1.46). It is 3.5–4.1× faster than OCCT at 4,608 holes, but **not clearly
+linear** above ~1,000 holes. A decomposition sample (grid A alone, no boolean, to
+STL: 600 → 2,352 holes, 1.77s → 6.17s CPU, exponent 0.91) shows that pattern
+construction, tessellation and STL writing for one grid stay linear and small.
+Grid B goes through the same stages, so the super-linear share lies in what
+follows: the Manifold ingest of the tessellated operands, `batch_difference`
+itself, or the export of the result. Which of these it is has not been measured;
+it is reported as a finding on task 5317.
+
+## Addendum — task 12856: where the Manifold STL route's above-linear time goes (2026-12-25)
+
+This section answers the open question at the end of the task-5317 addendum's
+Scaling paragraph: which of the Manifold ingest of the tessellated operands,
+`batch_difference` itself, or the export of the result carries the super-linear
+share of the STL route. The task-5317 addendum above is left as it was
+written. This first part is the unsampled timing ladder; the attribution
+follows below it.
+
+**Method.** The measured binary is `target/release/reify`, built with
+`cargo build --release -p reify-cli` (8m05s) from branch HEAD `3a263bcbe34`
+("Early-start base: merge task 5317 (dependency) at d0c6e63d571f"), written
+2026-12-25 02:58:00Z, 44,880,792 bytes. That HEAD carries the task/5317 tip
+`d0c6e63d571` ("amend(5317): G4 is the only guard for a sibling-let operand,
+not defence in depth"), a sha that changes when that branch is rebased. The
+binary links manifold-csg 0.3.0 over manifold-csg-sys 3.5.101 (the `Cargo.lock`
+pins on that HEAD), which names the Manifold that was measured and, unlike the
+shas, stays meaningful after a rebase. A
+binary built before the route landed fails the sieves with the #6104
+"dispatcher named target kernel 'manifold' not present" internal error and
+prints `kernel: occt`, so the binary was rebuilt and smoke-tested first:
+`examples/perforated_plate.ri` printed `PerforatedPlate#realization[0]:
+kernel: manifold, repr: Mesh`. The sieves are `examples/perforated_plate.ri`
+scaled. Rung (a, b) is a plate of 10a × 10b × 4 mm minus `union_all` of two
+`linear_pattern_2d` grids of Ø4 mm through-holes (cylinder radius 2 mm, height
+12 mm, shifted down 6 mm) on a 10 mm pitch: grid A is a × b holes with its
+base instance at (−5(a−1), −5(b−1)) mm, grid B is (a−1) × (b−1) holes offset
+5 mm in x and y, so a×b + (a−1)×(b−1) holes in all. The four rungs are
+(3, 7) = 33, (13, 13) = 313, (25, 24) = 1,152 and (49, 48) = 4,608 holes, the
+same hole counts and grid-A decompositions (25 × 24 and 49 × 48) as the
+task-5317 ladder. Each sieve is one module whose single `structure def Sieve`
+holds one inline `let plate = difference(box(..), union_all(linear_pattern_2d(..),
+linear_pattern_2d(..)))`, with integer counts and every spacing carrying a
+unit (a bare number reads as metres, #5318). All four printed `kernel:
+manifold, repr: Mesh`, so every rung passes
+`module_routes_batch_difference_to_manifold`. Each rung was timed five times
+with `/usr/bin/time -v reify build sieve_N.ri -o out.stl --verbose`, one run at
+a time, the four rungs interleaved in each of five rounds so that load drift
+falls on every rung alike. Every figure below is the median of those five
+runs. CPU is user + sys.
+
+The host is a 32-core machine that was not idle: the 1-minute load average
+read 201 when the session started, 124 when the release build ended, and
+stayed between 114 and 162 across all twenty runs. It never dropped below
+32, so no extra low-load repeat was possible. CPU time is therefore the
+scaling metric. Wall time is indicative only: at 1,152 holes the five wall
+times span 5.4 s to 18.0 s while their CPU times span 4.8 s to 6.1 s, and at
+4,608 holes the wall spans 29.6 s to 73.3 s against a CPU span of 37.7 s to
+41.3 s.
+
+| holes | (a, b) | median wall | median CPU | max RSS | triangles | load range | local CPU exponent |
+|---|---|---|---|---|---|---|---|
+| 33    | (3, 7)   | 1.25s  | 0.41s  | 70 MB  | 3,576   | 114–160 | — |
+| 313   | (13, 13) | 3.35s  | 1.57s  | 119 MB | 33,816  | 114–162 | 0.60 |
+| 1,152 | (25, 24) | 11.44s | 5.86s  | 261 MB | 124,428 | 116–162 | 1.01 |
+| 4,608 | (49, 48) | 42.60s | 39.01s | 833 MB | 497,676 | 114–160 | **1.37** |
+
+Each local CPU exponent is log(t_hi / t_lo) / log(N_hi / N_lo) against the row
+above it. The wall exponents between the same rungs are 0.44, 0.94 and 0.95,
+but the per-round wall exponent between 1,152 and 4,608 holes runs from 0.77
+to 1.48, which is load noise rather than a measurement. The per-round CPU
+exponent between 1,152 and 4,608 holes is steady: 1.43, 1.49, 1.36, 1.36,
+1.36. The 0.60 below 313 holes is a fixed per-process cost that does not
+grow with the hole count (the first gdb sample of a 313-hole run, taken while
+setting up the profile below, was inside the stdlib compile); this section
+does not size it. So the route is linear up to about 1,000
+holes and **above-linear from 1,152 to 4,608 holes, with a local CPU exponent
+of 1.37 (1.36–1.49 per round)**. That reproduces the task-5317 figure (1.41,
+repeat 1.46) on a rebuilt binary, and it sits well above the 0.91 that
+the grid-A-only decomposition gave. The triangle counts are exactly 108·N + 12
+at every rung, the 33-hole rung included (108 × 33 + 12 = 3,576), and from 313
+up they match the task-5317 ladder exactly (33,816, 124,428, 497,676); the
+33-hole rung differs from the 5317 figure of 3,580, probably because this
+3 × 7 sieve is not the 33-hole shape used there (that shape was not checked).
+
+**Correctness at every rung.** Each STL is one closed, consistently oriented
+body: every directed edge is used by exactly one facet and its reverse by
+exactly one other, no facet repeats a vertex, and the facets form a single
+edge-connected component. The extents are exactly 30 × 70 × 4, 130 × 130 × 4,
+250 × 240 × 4 and 490 × 480 × 4 mm. The enclosed volume is +0.24 %, +0.29 %,
++0.31 % and +0.32 % over the exact plate-minus-holes volume
+10a·10b·4 − N·π·2²·4 mm³, the expected sign and size for inscribed hole
+polygons, and the same sign and size as the task-5317 ladder's +0.14 % to
++0.30 %. The predicates are a
+stdlib Python reimplementation of `reify-test-support`'s `stl_bytes` helpers
+(exact f32-bit welding), run on the file each timing round wrote.
+
+**Sampling method.** `perf` cannot run for a dispatched agent on this host
+(`perf_event_paranoid` reads 4, and `sudo -n` is refused under
+no-new-privileges), so the profile is a gdb stack-sampling profile. The sieve
+build is launched with an `LD_PRELOAD` shim whose constructor calls
+`prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)`, which lets a separate
+`gdb -batch -p PID -ex 'thread apply all bt 40' -ex detach` attach to the
+unprivileged child. A driver captures the child's pid at launch and repeats
+that attach, one stack dump of every thread per sample, until the child
+exits. A gdb attach took a median of 2.5 s on the 313-hole rung (1.8–3.8 s over
+7 samples), and per-run medians of 3.2–4.8 s at 4,608 holes and 3.4–7.4 s at
+1,152, at load 122–238. That gives 43–62 samples per 4,608-hole run and 9–16
+per 1,152-hole run. Attaching stops every thread, so a sampled run's wall time
+is inflated: 215–244 s against the 42.6 s unsampled median at 4,608 holes, and
+42–77 s against 11.4 s at 1,152. A sample still lands in the same function it
+would have without the attach, so every second below is a sample share times
+the unsampled median of step 1, never a sampled run's own time. Eight sampled
+runs were taken, three at 4,608 holes and five at 1,152, one at a time, and
+all eight exited 0 and printed `kernel: manifold, repr: Mesh`; none was
+discarded. A ninth, on the 313-hole rung, only validated the tooling and is not
+counted.
+
+Each sample is classified by its stacks. The main thread's stack gives WALL
+attribution, because it parks in a TBB or OCCT wait under the frame that
+launched the work. Every thread that is not parked (frame #0 not a futex,
+`sched_yield`, `epoll` or TBB scheduler leaf) gives CPU attribution, and a
+bucket's CPU share is its share of those running thread-stacks. A stack maps
+to the first bucket that matches, with the manifold boolean frames checked
+first (`Boolean3`, `CsgOpNode`, `Face2Tri`, `EarClip`, `SimplifyTopology`), so
+the lazily forced boolean counts as boolean wherever it is forced from. A
+worker stack with no bucket-specific frame takes the main thread's bucket for
+that sample. The patterns were checked against the raw stacks of a 313-hole and
+a 1,152-hole run; at 4,608 holes none of the 153 main-thread samples is
+"other" and none is unclassified engine glue. The release binary carries
+symbols but no line tables, so frames are named at function level.
+
+**Attribution at 1,152 and 4,608 holes.** 64 main-thread samples and 86 running
+thread-stacks at 1,152 holes (runs of 14, 9, 16, 15 and 10 samples); 153 and
+281 at 4,608 holes (runs of 62, 48 and 43). CPU seconds are the bucket's share
+of running thread-stacks times the step-1 median CPU (5.86 s and 39.01 s). The
+excess is t(4,608) − 4·t(1,152) in CPU seconds: 39.01 − 4 × 5.86 = 15.57 s in
+total. The local exponent is log(t4608 / t1152) / log 4. A bucket with no
+sample at a rung carries the rule-of-three bound, 3 / N of the running
+thread-stacks: at most 3.5 % at 1,152 holes (0.20 s) and 1.1 % at 4,608 holes
+(0.42 s).
+
+| bucket | share at 4,608 (main / CPU) | CPU s at 1,152 | CPU s at 4,608 | local exponent | share of excess |
+|---|---|---|---|---|---|
+| boolean: face re-triangulation (Face2Tri / EarClip) | 28.8 % / 53.4 % | 0.55 | 20.82 | **2.63** | **120 %** (18.64 s) |
+| boolean: intersection / collider | 2.0 % / 1.1 % | 0.48 | 0.42 | −0.10 | −10 % |
+| boolean: result assembly | 4.6 % / 2.8 % | 0.55 | 1.11 | 0.51 | −7 % |
+| boolean: simplify (DedupeEdges, CollapseEdge) | 6.5 % / 14.2 % | 1.43 | 5.55 | 0.98 | −1 % |
+| attribute propagation | 0.7 % / 0.4 % | 0 (≤ 0.20) | 0.14 | — | −4 % to +1 % |
+| export | 1.3 % / 0.0 % | 0 (≤ 0.20) | 0 (≤ 0.42) | — | −5 % to +3 % |
+| Manifold ingest | 3.9 % / 1.1 % | 0.14 | 0.42 | 0.81 | −1 % |
+| mesh mint / weld | 2.6 % / 1.4 % | 0.14 | 0.56 | 1.01 | 0 % |
+| OCCT tessellation | 38.6 % / 20.6 % | 1.91 | 8.05 | 1.04 | 3 % |
+| OCCT construction | 10.5 % / 5.0 % | 0.34 | 1.94 | 1.26 (5 and 14 stacks) | 4 % |
+| frontend (read, parse, compile) | 0.7 % / 0.0 % | 0.34 | 0 (≤ 0.42) | — (fixed cost) | −9 % to −6 % |
+| engine glue, other | 0 % / 0 % | 0 | 0 | — | 0 % |
+| total | 100 % / 100 % | 5.86 | 39.01 | 1.37 | 100 % (15.57 s) |
+
+A row with no sample at a rung is not a measured zero. Its CPU cell shows 0 with
+the rule-of-three bound beside it, and its share of excess is the range that
+bound allows, taken from t(4,608) − 4·t(1,152) with each unsampled figure
+anywhere between 0 and its bound. That is why attribute propagation, export and
+the frontend row carry ranges, and the rows with samples at both rungs carry
+a point share.
+
+The task's three named groups are roll-ups of those rows. Ingest (OCCT
+tessellation + mint/weld + Manifold ingest) goes 2.18 s → 9.02 s of CPU, local
+exponent 1.02, and carries 2 % of the excess. batch_difference (the four
+boolean rows) goes 3.00 s → 27.90 s, exponent 1.61, and carries 102 % of the
+excess (15.91 s); inside it, the re-triangulation row alone goes 0.55 s →
+20.82 s while the other three boolean rows together go 2.46 s → 7.08 s,
+exponent 0.76. Export is two main-thread samples inside the blocking
+`std::fs::write` of the 25 MB file and no CPU sample at either rung. Attribute
+propagation, which runs `to_meshgl64`, `correlate_facets` and one
+`record_result_face` per result facet, got one sample at 4,608 holes, about
+0.14 s. OCCT construction is inside the measured window and is not the
+above-linear part, though its 5- and 14-stack counts cannot fix its exponent
+better than between about 0.2 and 2.4 (95 % Poisson limits). The rows other than re-triangulation sum to
+−3.07 s of excess, which is a mix of sampling noise and fixed costs: a cost
+that does not grow with the hole count contributes −3c to t(4,608) − 4·t(1,152)
+(the frontend row alone is −1.36 s). With re-triangulation removed, the rest of
+the route goes 5.31 s → 18.19 s of CPU, exponent 0.89.
+
+**The hot function.** Every one of the 64 main-thread samples that sit in the
+boolean at 4,608 holes (and all 17 at 1,152) has the same outer frames:
+`ManifoldKernel::propagate_attributes` → `manifold_csg::Manifold::is_empty` →
+`manifold::Manifold::IsEmpty` → `GetCsgLeafNode` → `CsgOpNode::ToLeafNode` →
+`SimpleBoolean` → `Boolean3::Result`. So the lazy CSG tree built by
+`batch_difference` is forced by the attribute hook's `is_empty()`, not by the
+`batch_difference` call and not by the export, and a profile that booked time
+by Rust call site would have charged the boolean to attribute propagation.
+Inside it, 44 of the 64 sit in `Manifold::Impl::Face2Tri`, which runs a TBB
+`for_each` over the result's faces, one task per face
+(`TriangulateIdxHalfedges`), 10 sit in simplification (`DedupeEdges`,
+`CollapseEdge`; one of them under `BatchUnion`), 7 are in the rest of
+`Boolean3::Result`, and only 3 are in the `Boolean3` constructor (the
+intersection). Of the
+150 running thread-stacks in the re-triangulation bucket at 4,608 holes, the
+innermost frame is `EarClip::Triangulate` in 84 (reached from
+`TriangulateIdxHalfedges`, with its helpers inlined), the `QueryTwoDTree` ear
+test of `EarClip::Vert::EarCost`, called from `EarClip::ProcessEar`, in 39,
+`EarClip::ProcessEar` itself in 4, `AssembleHalfedges` in 2, and glibc
+`malloc` / `free` internals (`malloc_consolidate`, `_int_malloc`,
+`unlink_chunk`, `_int_free`) in about 17. So the above-linear time is Manifold's
+ear-clipping triangulation of the polygon faces that the boolean produces. That
+the faces concerned are the plate's two large faces, each crossed by thousands
+of hole loops, and that hole-loop bridging is what makes ear clipping
+super-linear, are the expected reading of the construction but were not
+measured here: the stacks show function names, not per-face hole counts.
+
+**Noise.** The re-triangulation share of running thread-stacks varies by run: at
+4,608 holes 61.6 %, 65.3 % and 31.0 % (the third run's load average rose from
+151 to 238 while it ran), and at 1,152 holes 0 %, 22.7 %, 9.5 %, 8.3 % and 0 %.
+Resampling the samples 4,000 times, which treats them as independent and so
+gives intervals that are too narrow, puts the re-triangulation CPU exponent at
+2.67 with a 90 % interval of 2.09–3.69, its share of the excess at 121 %
+(87–151 %), the same exponent from main-thread wall shares at 2.07
+(1.58–3.00), and the CPU exponent of everything else at 0.88 (0.68–1.07). The
+unsampled CPU spread is 37.7–41.3 s at 4,608 holes and 4.8–6.1 s at 1,152.
+CPU shares count a thread as running when gdb finds it in user code, and on an
+oversubscribed host a thread may be waiting for a core, so the parallel boolean
+phases are over-counted relative to the single-threaded OCCT phases; the
+main-thread wall shares, which do not have that bias, put re-triangulation at
+28.8 % of the 4,608-hole run and also give a super-linear exponent (2.07,
+1.58–3.00; the point estimate sits about 0.6 below the CPU one). The
+sampled-attribution scripts, sieves and raw samples are scratch files under
+`/tmp`, not committed.
+
+**Lever.** "Near-linear" here means a local CPU exponent of 1.1 or less between
+1,152 and 4,608 holes; the route measures 1.37. The excess is carried by one
+bucket, the face re-triangulation inside Manifold's boolean
+(`Face2Tri` → `TriangulateIdxHalfedges` → `EarClip::Triangulate` and its
+`EarCost` ear test): 0.55 s → 20.82 s of CPU, local exponent 2.63 (90 %
+interval 2.09–3.69), which is 18.6 s against a total excess of 15.6 s, and
+28.8 % of the main thread's samples in the 4,608-hole run, about 12 s of its
+wall. Everything else on the route goes 5.31 s → 18.19 s, exponent 0.89
+(0.68–1.07): OCCT tessellation 1.04, mint / weld 1.01, Manifold ingest 0.81, the
+other boolean stages 0.76 together, export no CPU samples, attribute propagation
+about 0.14 s even though its `is_empty()` is the call that forces the lazy
+boolean. So, of the three candidates the 5317 addendum listed, the
+super-linear share is `batch_difference` itself, not the ingest or the export:
+inside its boolean, in the polygon triangulation, and it surfaces at the
+attribute hook's first query rather than inside the call.
+
+The measurement names the bucket (the polygon triangulation inside the
+boolean), not the cause. The lever the measured bucket points to, given the
+construction reading in the hot-function paragraph above, is on the input side
+and in reify: pre-refine or tile the base mesh before the Manifold boolean so
+that each input triangle of the plate's large faces is cut by O(1) hole loops,
+which keeps every per-face `EarClip` job small and the total linear in the hole
+count. One piece of indirect support for that reading is the triangle-count
+identity above: the output has exactly 108·N + 12 triangles at every rung,
+and its constant term of 12 is the triangle count of the box blank. That is
+what a triangulation of the plate's faces gives when they carry no vertices
+beyond their own corners and hole loops, as an unrefined base would produce,
+with each of the two large faces then one polygon with N hole loops. It is not
+a measurement of per-face hole counts. The lever would live in the Manifold
+kernel's `BatchDifference` arm or its mesh ingest
+(`crates/reify-kernel-manifold/src/kernel.rs`). A `manifold-csg-sys` pin bump
+is not named: no evidence turned up here that a newer Manifold than 3.5.101
+(the measured pin, with manifold-csg 0.3.0) changed the triangulator's hole
+handling (one web search found nothing, and upstream's history was not read),
+so only a new sampled run at a bumped pin could say.
+Taking the re-triangulation row to a linear extrapolation of its 1,152-hole
+figure (0.55 s × 4 = 2.2 s) would leave about 20.4 s of CPU at 4,608 holes and
+a route exponent of about 0.90; that rests on a 1,152-hole share of 8 running
+thread-stacks, so it is an order-of-magnitude statement, and nothing here
+tested the lever itself. It would not touch OCCT tessellation, which is
+the largest single wall share at 4,608 holes (38.6 %) and is already linear.
+It would NOT need any change to `module_routes_batch_difference_to_manifold`
+(`crates/reify-cli/src/module_capabilities.rs`), to the #5220 general
+mesh-boolean route, or to the export or attribute-propagation code.
+
+The scratch sieves, sampler, classifier and raw samples were not committed and
+can be regenerated from the sieve recipe and sampling method above.

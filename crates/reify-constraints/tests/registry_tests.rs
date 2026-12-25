@@ -1236,15 +1236,15 @@ fn sole_component_domain(problem: &ResolutionProblem) -> reify_ir::ConstraintDom
     components[0].domain
 }
 
-/// Strict Bool autos `L.<member>` under `constraints`.
-fn strict_bool_problem(members: &[&str], constraints: Vec<CompiledExpr>) -> ResolutionProblem {
+/// Bool autos `L.<member>` under `constraints`, strict unless `free`.
+fn bool_problem(free: bool, members: &[&str], constraints: Vec<CompiledExpr>) -> ResolutionProblem {
     ResolutionProblem {
         auto_params: members
             .iter()
             .map(|m| AutoParam {
                 id: vcid("L", m),
                 param_type: Type::Bool,
-                free: false,
+                free,
             })
             .collect(),
         constraints: (0u32..)
@@ -1291,7 +1291,8 @@ fn production_registry_solves_the_let_indirected_bool_balance_with_exact_bools()
 
 #[test]
 fn production_registry_routes_a_pure_bool_logical_component_to_cpsat() {
-    let problem = strict_bool_problem(
+    let problem = bool_problem(
+        false,
         &["a", "b"],
         vec![
             eq(logical_ref("a"), bool_lit(true)),
@@ -1315,13 +1316,15 @@ fn production_registry_routes_a_pure_bool_logical_component_to_cpsat() {
 }
 
 /// B4 at the registry seam only: an honest `unique: false` from one component
-/// survives the merge with a unique one. Whether a strict auto then warns or
-/// errors is the engine's policy (#6554), not the registry's.
+/// survives the merge with a unique one. The autos are free because the merge
+/// is the subject here; a STRICT multi-model component is an Error, pinned by
+/// `production_registry_reports_a_strict_multi_model_component_as_non_unique_naming_only_its_autos`.
 #[test]
 fn production_registry_keeps_a_multi_model_bool_component_non_unique_through_the_merge() {
     let c_is_true = eq(logical_ref("c"), bool_lit(true));
 
-    let two_models = strict_bool_problem(
+    let two_models = bool_problem(
+        true,
         &["a", "b", "c"],
         vec![ne(logical_ref("a"), logical_ref("b")), c_is_true.clone()],
     );
@@ -1335,7 +1338,8 @@ fn production_registry_keeps_a_multi_model_bool_component_non_unique_through_the
         other => panic!("expected Solved; got {other:?}"),
     }
 
-    let one_model = strict_bool_problem(
+    let one_model = bool_problem(
+        true,
         &["a", "b", "c"],
         vec![
             eq(logical_ref("a"), bool_lit(true)),
@@ -1349,6 +1353,50 @@ fn production_registry_keeps_a_multi_model_bool_component_non_unique_through_the
         }
         other => panic!("expected Solved; got {other:?}"),
     }
+}
+
+/// The strict half of the merge test above (P3 §3.4 on CP-SAT's feasibility
+/// arm, introduced by #6554): strict `a != b` has two models, so its component
+/// reports an Error naming both. The independent strict `c == true` component
+/// is determined, so the Error names only the a/b component's autos.
+#[test]
+fn production_registry_reports_a_strict_multi_model_component_as_non_unique_naming_only_its_autos()
+{
+    let problem = bool_problem(
+        false,
+        &["a", "b", "c"],
+        vec![
+            ne(logical_ref("a"), logical_ref("b")),
+            eq(logical_ref("c"), bool_lit(true)),
+        ],
+    );
+
+    let diagnostics = match SolverRegistry::production().solve(&problem) {
+        SolveResult::Infeasible { diagnostics } => diagnostics,
+        other => panic!("expected Infeasible; got {other:?}"),
+    };
+    let [d] = &diagnostics[..] else {
+        panic!("expected exactly one diagnostic; got {diagnostics:#?}");
+    };
+    assert_eq!(d.severity, reify_core::Severity::Error, "{d:#?}");
+    assert_eq!(
+        d.code,
+        Some(reify_core::DiagnosticCode::ConstraintNonUnique),
+        "{d:#?}"
+    );
+    for (member, value) in [("a", true), ("b", false), ("a", false), ("b", true)] {
+        let pair = format!("{} = {}", vcid("L", member), Value::Bool(value));
+        assert!(
+            d.message.contains(&pair),
+            "`{pair}` missing from {:?}",
+            d.message
+        );
+    }
+    assert!(
+        !d.message.contains("L.c"),
+        "the determined component's auto is not part of this Error: {:?}",
+        d.message
+    );
 }
 
 /// B5 at the registry seam: the objective picks WHICH balance model comes

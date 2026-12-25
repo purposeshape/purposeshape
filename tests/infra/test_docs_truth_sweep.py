@@ -47,6 +47,9 @@ SCRIPT = REPO_ROOT / "scripts" / "docs-truth-sweep.py"
 ENTRYPOINT = REPO_ROOT / "scripts" / "docs-truth-sweep.sh"
 
 FAMILY_TOKENS = ("PPRDSTATUS", "PCITE")
+# The variable the sweep reads its caller identity from. The runner's own
+# value (an orchestrator agent, a verify subprocess) must not decide a test.
+IDENTITY_ENV = "ESCALATION_IDENTITY"
 
 
 def prd_finding(path, kind="stale-status-header"):
@@ -58,8 +61,13 @@ def cite_finding(path, kind="fabricated-cite"):
 
 
 def hermetic_env():
-    """The caller's environment minus GIT_*, so no hook context leaks a repo in."""
-    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    """The caller's environment minus GIT_*, so no hook context leaks a repo in,
+    and minus ESCALATION_IDENTITY, so the runner's identity decides no test."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_") and key != IDENTITY_ENV
+    }
 
 
 class DocsTruthSweepTest(unittest.TestCase):
@@ -83,16 +91,17 @@ class DocsTruthSweepTest(unittest.TestCase):
         self.addCleanup(server.close)
         return server
 
-    def sweep(self, prd=(), cite=(), **server_kwargs):
+    def sweep(self, prd=(), cite=(), env=None, **server_kwargs):
         """One run against a fresh stub server, so its requests are this run's alone."""
         server = self.escalation_server(**server_kwargs)
         self.corpus(prd=prd, cite=cite)
-        return server, self.run_sweep(server.url)
+        return server, self.run_sweep(server.url, env=env)
 
-    def run_sweep(self, url, *extra):
-        return self.run_sweep_with("--escalation-url", url, *extra)
+    def run_sweep(self, url, *extra, env=None):
+        return self.run_sweep_with("--escalation-url", url, *extra, env=env)
 
-    def run_sweep_with(self, *endpoint_and_extra):
+    def run_sweep_with(self, *endpoint_and_extra, env=None):
+        """The real script, its environment hermetic_env() overlaid with `env`."""
         return subprocess.run(
             [
                 sys.executable,
@@ -108,7 +117,7 @@ class DocsTruthSweepTest(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=120,
-            env=hermetic_env(),
+            env={**hermetic_env(), **(env or {})},
         )
 
     def assert_one_sitting_raised(self, server, result):
@@ -126,6 +135,22 @@ class DocsTruthSweepTest(unittest.TestCase):
         [member] = server.calls_to("escalate_info")
         [promotion] = server.calls_to("promote_to_l2")
         return member, promotion, json.loads(result.stdout)
+
+    def assert_every_post_carries_identity(self, server, identity):
+        """Every request the stub received, the initialize pair and both tool
+        calls among them, carried X-Escalation-Identity `identity`."""
+        methods = server.methods()
+        self.assertEqual(methods[:2], ["initialize", "notifications/initialized"], methods)
+        self.assertEqual(
+            [call["body"]["params"]["name"] for call in server.tool_calls()],
+            ["escalate_info", "promote_to_l2"],
+            methods,
+        )
+        self.assertEqual(
+            [request["identity"] for request in server.requests],
+            [identity] * len(server.requests),
+            methods,
+        )
 
     def assert_silent(self, server, result):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -474,6 +499,45 @@ class DocsTruthSweepTest(unittest.TestCase):
         self.assertEqual(
             (record["member_id"], record["l2_id"]), (STUB_ESCALATION["id"], STUB_PROMOTION["id"])
         )
+
+    # ── Caller identity: the X-Escalation-Identity the session sends ──
+
+    def test_every_post_carries_the_interactive_identity_by_default(self):
+        server, result = self.sweep(prd=[prd_finding("docs/prds/a.md")])
+
+        self.assert_one_sitting_raised(server, result)
+        self.assert_every_post_carries_identity(server, "interactive")
+
+    def test_escalation_identity_overrides_the_default(self):
+        server, result = self.sweep(
+            prd=[prd_finding("docs/prds/a.md")], env={IDENTITY_ENV: "escalation-watcher"}
+        )
+
+        self.assert_one_sitting_raised(server, result)
+        self.assert_every_post_carries_identity(server, "escalation-watcher")
+
+    def test_an_empty_escalation_identity_falls_back_to_interactive(self):
+        server, result = self.sweep(prd=[prd_finding("docs/prds/a.md")], env={IDENTITY_ENV: ""})
+
+        self.assert_one_sitting_raised(server, result)
+        self.assert_every_post_carries_identity(server, "interactive")
+
+    def test_a_whitespace_only_escalation_identity_refuses_before_any_work(self):
+        """A blank identity is a deployment fault, so it fails every run (125),
+        like a missing endpoint. It is not a failed filing that the next run retries."""
+        state = self.seed_state()
+        for value in (" ", "\t"):
+            with self.subTest(identity=value):
+                server, result = self.sweep(
+                    prd=[prd_finding("docs/prds/a.md")], env={IDENTITY_ENV: value}
+                )
+
+                self.assertEqual(result.returncode, 125, result.stderr)
+                self.assertIn(IDENTITY_ENV, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(server.requests, [])
+                self.assertEqual(self.detector.invocations(), [])
+                self.assert_state(state)
 
 
 class DeployedEntrypointTest(unittest.TestCase):

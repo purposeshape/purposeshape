@@ -1,9 +1,15 @@
 // PointSupport static fixture (task 7189): one steel beam under self-weight,
 // three support layouts, three solves.
 //
-// Geometry L = 200 mm, W = 20 mm, H = 10 mm gives the synthetic 120 × 1 × 6
-// grid (dx = dz = 1.667 mm), so every support below sits exactly on a mesh
-// node, on the neutral axis (z = H/2) at both y edges.
+// Geometry L = 200 mm, W = 20 mm, H = 10 mm with a PointSupport gives the
+// synthetic 120 × 12 × 6 grid (coordinate-target-fea C8, ζ #8252: y resolved
+// at the x spacing, dx = dy = dz = 1.667 mm; 33,033 DOFs; before ζ it was
+// the one-element-wide 120 × 1 × 6), so every support below sits exactly on
+// a mesh node, on the neutral axis (z = H/2) at both y edges.
+//
+// Every solve sets `deterministic: true`: 33,033 DOFs exceed
+// PARALLEL_DOF_THRESHOLD (10,000), above which a static solve is bit-stable
+// across thread counts only on the deterministic path until ξ #8375.
 //
 //   inboard  — supports at a = 0.05 (x = 10, 190 mm): the span sags, the
 //              short overhangs lift.
@@ -50,13 +56,16 @@ structure PointSupportBeamStatic {
     let length_p = length * 1.0
 
     let result_inboard = solve_elastic_static(
-        material, length_i, width, height, [Gravity()], inboard, ElasticOptions()
+        material, length_i, width, height, [Gravity()], inboard,
+        ElasticOptions(deterministic: true)
     )
     let result_outboard = solve_elastic_static(
-        material, length_o, width, height, [Gravity()], outboard, ElasticOptions()
+        material, length_o, width, height, [Gravity()], outboard,
+        ElasticOptions(deterministic: true)
     )
     let result_propped = solve_elastic_static(
-        material, length_p, width, height, [Gravity()], propped, ElasticOptions()
+        material, length_p, width, height, [Gravity()], propped,
+        ElasticOptions(deterministic: true)
     )
 
     let beam = box(length, width, height)

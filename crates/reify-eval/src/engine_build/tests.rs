@@ -7253,6 +7253,22 @@ structure Assembly {
                 expected: vec![GeometryHandleId(104)],
                 label: "Surface → [grid] (voxel grid parent for isosurface)",
             },
+            // ── BatchDifference (task 5317): every operand is a parent ─────────
+            Case {
+                op: GeometryOp::BatchDifference {
+                    operands: vec![
+                        GeometryHandleId(105),
+                        GeometryHandleId(106),
+                        GeometryHandleId(107),
+                    ],
+                },
+                expected: vec![
+                    GeometryHandleId(105),
+                    GeometryHandleId(106),
+                    GeometryHandleId(107),
+                ],
+                label: "BatchDifference → base then every tool, in order",
+            },
         ];
 
         for case in &cases {
@@ -7710,6 +7726,21 @@ structure Assembly {
                     assert_eq!(guides.as_slice(), &[h(30), h(31)], "LoftGuided: guides must NOT be remapped");
                 }
                 _ => panic!("op must still be LoftGuided"),
+            }
+        }
+
+        // ── VariadicOperands (task 5317): every operand remapped ──────────────
+        {
+            let mut op = GeometryOp::BatchDifference { operands: vec![h(10), h(11), h(12)] };
+            seen.insert(GeometryOpDiscriminants::from(&op));
+            substitute_op_parents(&mut op, &make_map(&[(10, 110), (11, 111), (12, 112)]));
+            match &op {
+                GeometryOp::BatchDifference { operands } => assert_eq!(
+                    operands.as_slice(),
+                    &[h(110), h(111), h(112)],
+                    "BatchDifference: the base and every tool must be remapped"
+                ),
+                _ => panic!("op must still be BatchDifference"),
             }
         }
 
@@ -8380,6 +8411,14 @@ structure Assembly {
                 },
                 expected: Operation::Surface,
                 label: "Surface → Operation::Surface (isosurface / marching-cubes)",
+            },
+            // BatchDifference (task 5317) shares the binary difference classifier
+            Case {
+                op: GeometryOp::BatchDifference {
+                    operands: vec![h(1), h(2), h(3)],
+                },
+                expected: Operation::BooleanDifference,
+                label: "BatchDifference → BooleanDifference (shared classifier)",
             },
         ];
 
@@ -11436,4 +11475,87 @@ structure def D {
              serialization; got {:?}",
             probe.exported
         );
+    }
+
+    // ── populate_attribute_history: BatchDifference (task 5317) ──────────────
+
+    /// The batch difference's Boolean history names `operands[i]` with
+    /// `parent_index` i (the OCCT batch arm keeps only base records), so the
+    /// held populate arm maps `BatchDifference { operands }` to
+    /// `(operands[0], operands[1])` and reuses `populate_boolean_op`: a base
+    /// face's `Role::Side` attribute reaches the result face its record names.
+    #[test]
+    fn populate_attribute_history_carries_base_attributes_through_batch_difference() {
+        use reify_ir::{
+            BooleanOpHistoryRecords, FeatureId, HistoryRecord, KernelHandle, Role,
+            TopologyAttribute, TopologyAttributeTable,
+        };
+        use reify_test_support::mocks::MockGeometryKernel;
+
+        let base = GeometryHandleId(1);
+        let tool_a = GeometryHandleId(2);
+        let tool_b = GeometryHandleId(3);
+        let result = GeometryHandleId(100);
+        let base_face = GeometryHandleId(10);
+        let base_edge = GeometryHandleId(20);
+        let tool_a_face = GeometryHandleId(30);
+        let tool_a_edge = GeometryHandleId(40);
+        let result_face = GeometryHandleId(110);
+        let result_edge = GeometryHandleId(120);
+
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(base, vec![base_face])
+            .with_extracted_edges(base, vec![base_edge])
+            .with_extracted_faces(tool_a, vec![tool_a_face])
+            .with_extracted_edges(tool_a, vec![tool_a_edge])
+            .with_extracted_faces(result, vec![result_face])
+            .with_extracted_edges(result, vec![result_edge]);
+
+        let box_fid = FeatureId::realization("Box", 0);
+        let mut table = TopologyAttributeTable::default();
+        table.record(
+            KernelHandle {
+                kernel: KernelId::Occt,
+                id: base_face,
+            },
+            TopologyAttribute {
+                feature_id: box_fid.clone(),
+                role: Role::Side,
+                local_index: 0,
+                mod_history: vec![],
+            },
+        );
+
+        let history = AttributeHistory::Boolean(BooleanOpHistoryRecords {
+            face_modified: vec![HistoryRecord {
+                parent_index: 0,
+                parent_subshape_index: 0,
+                result_subshape_index: 0,
+            }],
+            ..Default::default()
+        });
+        let geom_op = GeometryOp::BatchDifference {
+            operands: vec![base, tool_a, tool_b],
+        };
+
+        populate_attribute_history(
+            &mut table,
+            KernelId::Occt,
+            &mut kernel,
+            &FeatureId::realization("Plate", 0),
+            &geom_op,
+            result,
+            &history,
+        )
+        .expect("a BatchDifference's Boolean history must populate like a binary difference");
+
+        let attr = table
+            .lookup(KernelHandle {
+                kernel: KernelId::Occt,
+                id: result_face,
+            })
+            .expect("the result face must carry the base face's attribute");
+        assert_eq!(attr.feature_id, box_fid);
+        assert_eq!(attr.role, Role::Side);
+        assert_eq!(attr.local_index, 0);
     }

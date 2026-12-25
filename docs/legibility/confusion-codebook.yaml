@@ -8787,6 +8787,15 @@ entries:
     origin_phase: unknown
     manifested_phase: verify
     note: Read was called with an invented `from` parameter alongside `offset` and `limit`, which the tool rejected with InputValidationError. This is the same family as misusing Read's range parameters. The agent was verifying a completed task's claim when it happened.
+  - date: '2026-12-24'
+    project: reify
+    session: a5f697bd-8331-44c0-b357-34a0fea73290
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read tool's offset parameter was supplied a slice-range-style string ("1, \n15") rather than a number, producing an InputValidationError. The digest shows the same offset-param slice-range mechanism the entry names.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-45/scripts/harness_layout.py", "limit": 45, "offset": "1, \n15"}) -> <tool_use_error>InputValidationError: Read failed due to the following issue:
+
+      The parameter `offset` type is expected as `number` but provided as `string`</tool_use_error>'
 - id: entry-cand-20260725-6
   title: Per-lane task-meta iterations.jsonl missing at expected path
   severity: medium
@@ -9826,6 +9835,13 @@ entries:
     manifested_phase: unknown
     note: The session shows the per-lane .task iterations.jsonl missing at the path the agent expected, which is the mechanism this entry names. The digest does not show whether the failure happened at bootstrap, so the phase is unknown.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-24'
+    project: reify
+    session: 81bbcfec-24f7-410f-a601-6194a0fffd5c
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A warm-lane session's cat of the per-lane iterations.jsonl at the expected .task path returns No such file or directory, matching the entry's missing-at-expected-path mechanism.
+    evidence_quote: '(record 37) [no such file or directory] cat: /home/leo/src/warm-lanes/worktrees/_lane-5/.task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10637,6 +10653,13 @@ entries:
     manifested_phase: unknown
     note: Read of the warm-lane .task/plan.json fails with 'File does not exist', so the lane's plan.json is absent at its expected bootstrap path.
     evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-33/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-33.'
+  - date: '2026-12-24'
+    project: reify
+    session: 27b7202c-a3d0-40f2-94b5-be374a1dd54e
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read of the warm-lane .task/plan.json returns 'does not exist' from the lane worktree cwd. The digest shows the missing plan.json, but not the bootstrap step that should have created it, so phases are unknown.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-38/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-38.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -13251,6 +13274,13 @@ entries:
     manifested_phase: unknown
     note: The Bash call runs pkill -f 'until grep -q' inside a compound command whose own text contains that pattern. The pattern matches the invoking shell's command line, so pkill kills the shell and the call exits 144.
     evidence_quote: 'Bash({"command": "RUN=/home/leo/.claude/spawn-briefs/reify-formal-verification/t3-trial-truth/mutants-run; pkill -f ''until grep -q'' ; ls $RUN/build/*.debug.status | wc -l; tail -3 $RUN/build_all.out; date ...) -> [exit 144] Exit code 144'
+  - date: '2026-12-24'
+    project: reify
+    session: ef2cecb3-d0ab-4d33-af18-cd2df52204b0/subagents/agent-af2c0a5ecf9ced99f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A `pkill -f` pattern textually matches the invoking Bash command line, which contains the same path, so the shell kills itself and exits 144.
+    evidence_quote: pkill -f /tmp/r7700/seats/rust/poll.py; pkill -f 'python3 poll.py'; cd /tmp/r7700/seats/rust; cat > times.py <<'E' -> [exit 144] Exit code 144
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -14412,6 +14442,13 @@ entries:
     manifested_phase: unknown
     note: The agent guessed a `toy/` subdirectory (only `toy.rs` exists) and probed it with stderr suppressed, so the nonexistent path surfaced only as a bare exit 2.
     evidence_quote: grep -rn 'fn holds\|Outcome::Failure' toy/solve.rs 2>/dev/null | head -20; ls toy 2>/dev/null", "de...) -> [exit 2] Exit code 2
+  - date: '2026-12-24'
+    project: reify
+    session: 182621e1-989a-4972-b116-eb9bc4acf9eb
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A guessed path (/tmp/8689-v4/SUMMARY) was probed with stderr suppressed, so the missing file surfaced only as a bare exit 1. The agent then re-ran with 2>&1 to reveal the real 'No such file' error. The exit code differs from the entry's exit 2, but the mechanism matches.
+    evidence_quote: cat /tmp/8689-v4/SUMMARY 2>/dev/null
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -37116,6 +37153,34 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 'This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command.'
+- id: cand-20261224-1
+  title: Prebuilt test binaries in warm-lane target dir fail to load on missing system shared library, and a loop over them prints exit code 0 after each failure
+  cause: The test binaries link against libopenvdb.so.13.0, which is absent from this environment. Each binary fails in the dynamic loader before any test runs, and the loop still prints a bare '0' after each error line, which reads like a result. The agent cannot tell a loader failure from a clean run without parsing stderr.
+  area: build-environment / warm-lane test execution
+  first_seen: '2026-12-24'
+  disposition: pending
+  sightings:
+  - date: '2026-12-24'
+    project: reify
+    session: ef2cecb3-d0ab-4d33-af18-cd2df52204b0/subagents/agent-afe72994615ae4ff1
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: '/home/leo/src/warm-lanes/base/target.gen.672/debug/deps/harness_syntax_grammar-3a74b17b3c6f14d9: error while loading shared libraries: libopenvdb.so.13.0: cannot open shared object file: No such file or directory
+
+      0'
+- id: cand-20261224-2
+  title: Plan-asserted test coverage copied into commit messages without verification, later found to be inaccurate
+  cause: The plan stated that two tests verify the function index runs against the real file. Only one does, and the step-10 commit message repeated the unverified claim. The inaccurate coverage claim propagated into commits and a plan deviation record, so a later agent reading them would wrongly believe the index is verified by two tests.
+  area: plans/test-coverage-claims
+  first_seen: '2026-12-24'
+  disposition: pending
+  sightings:
+  - date: '2026-12-24'
+    project: reify
+    session: 27354031-5882-42a3-a20b-651ca90e31dc
+    origin_phase: unknown
+    manifested_phase: implement
+    evidence_quote: 'the plan said two other tests make sure the function index really runs against the real file, and my step-10 commit message repeated that. Only one does: `the_private_emit_sweep_fires_on_the_real_file_when_mutated`. The other test it named counts a different list and never uses that index.'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:

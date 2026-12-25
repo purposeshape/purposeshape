@@ -7,8 +7,9 @@ use crate::cx::Cx;
 use crate::declaration::Declaration;
 use crate::hash::Hash128;
 use crate::kind_id::KindId;
-use crate::outcome::Value;
+use crate::outcome::{Outcome, Value};
 use crate::produced::Produced;
+use crate::read_answers::ReadAnswers;
 use crate::step::Step;
 
 pub trait Kind: 'static {
@@ -63,4 +64,19 @@ pub trait Kind: 'static {
     /// panic in it is contained and reported as one in `content` is; the
     /// core calls it only on a value a run has just produced.
     fn size(out: &Self::Out) -> u64;
+
+    /// Whether `again`, a value a run returned again from last time
+    /// (contract 5.6, 5.7), is within this kind's tolerance of `cold`: what
+    /// the body gave when it was run again, given nothing from last time
+    /// and the answers that run was given, which `read` holds. The debug
+    /// mode asks it of a sample of such runs (`Builder::rerun_returned_again`).
+    /// None: the kind cannot say, and the run is counted as not judged. A
+    /// kind that keeps this states no tolerance, and is never judged.
+    fn within_tolerance(
+        _again: &Self::Out,
+        _cold: &Outcome<Self::Out>,
+        _read: &ReadAnswers<'_>,
+    ) -> Option<bool> {
+        None
+    }
 }

@@ -22,7 +22,8 @@ use super::families::{
     a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
     a_ring_that_an_input_opens, a_slow_node_read_by_a_cell, a_solve_its_solved_part_and_a_probe,
     a_solve_whose_trials_read_a_member_past_a_depth_setting, two_cells_apart,
-    two_cells_one_reading_the_other, two_solves_on_a_ring_while_g_is_present,
+    two_cells_one_reading_the_other, two_cells_one_reading_the_other_with_two_unread_edits,
+    two_solves_on_a_ring_while_g_is_present,
 };
 use super::family::Rule;
 use super::gate_walk::{FIRST, GATE_MERGING, GateWalk, demands, gate_walk_list, open};
@@ -335,6 +336,50 @@ pub(crate) fn two_cells_one_reading_the_other_branching() -> GateWalk {
         Count::FoundAgainWithoutInheriting,
         Count::TickFromAnInheritingSource,
         Count::ReadersChecked,
+    ];
+    GateWalk::of_the_gate(walk, &required)
+}
+
+/// After a request for [y] run to rest and one for [y] on the edit a := 2,
+/// left unfinished: up to four more moves, each request for [x] or [y],
+/// on the latest snapshot or on an edit a := 2, u := 1 or v := 1 of any
+/// held snapshot; any request ended, four live at most. No value dropped,
+/// no section, no budget. y reads x, so a source whose live demands name
+/// y keeps x for y's read alone, and [x] on an edit of it leaves out a
+/// root of what it kept (task #12070); [x] on the source's other edit
+/// meets what the first worked out, remembered on the source, with the
+/// source unchanged since, or changed by its own request's answers, which
+/// answer x and y again for a := 2.
+pub(crate) fn two_cells_one_reading_the_other_narrowed_on_siblings() -> GateWalk {
+    let family = two_cells_one_reading_the_other_with_two_unread_edits();
+    let y = family.demand_labelled("[y]");
+    let on_a = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("a := 2"),
+    };
+    let edits = ["a := 2", "u := 1", "v := 1"];
+    let alphabet = Alphabet {
+        name: "branches, siblings, four live",
+        edits: edits.map(|edit| family.edit_labelled(edit)).to_vec(),
+        demands: demands(&family, &["[x]", "[y]"]),
+        forget: false,
+        most_live: 4,
+        ..Alphabet::branches(&family)
+    };
+    let walk = Walk {
+        family,
+        alphabet,
+        setup: vec![open(On::Held(FIRST), y), Move::Run, open(on_a, y)],
+        longest: 4,
+        merging: GATE_MERGING,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::NarrowedFirstRequest,
+        Count::NarrowedAgainOnAnUnchangedSource,
+        Count::NarrowedAgainOnAChangedSource,
     ];
     GateWalk::of_the_gate(walk, &required)
 }
@@ -1060,6 +1105,8 @@ macro_rules! gate_walks {
                 => two_cells_one_reading_the_other_branching;
             two_cells_one_reading_the_other_walked_with_edits_alone
                 => two_cells_one_reading_the_other_edited_alone;
+            two_cells_one_reading_the_other_walked_narrowed_on_siblings
+                => two_cells_one_reading_the_other_narrowed_on_siblings;
             a_reader_deferred_behind_an_earlier_read_walked_as_a_chain
                 => a_reader_deferred_behind_an_earlier_read_as_a_chain;
             a_measure_over_a_shape_walked_as_a_chain

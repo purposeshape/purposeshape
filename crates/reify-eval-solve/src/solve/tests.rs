@@ -148,7 +148,7 @@ fn a_real_unknown_several_listed_values_fit_is_the_defaults_to_choose() {
         &[("A.x", mms(&[2.0, 4.0, 6.0, 10.0]))],
         &["A/solves.x"],
     );
-    assert_default(&answered[0], 6.0, (3.0, 9.0));
+    assert_default(&answered[0], mm(6.0), (mm(3.0), mm(9.0)));
 }
 
 /// A written objective over a listed unknown is no longer "not built yet":
@@ -861,19 +861,21 @@ fn decision_at(unknown: &str) -> String {
         .to_string()
 }
 
-/// Whether `value`, a length, is within its stated tolerance of
-/// `millimetres`.
-fn near(value: &Value, millimetres: f64) -> bool {
-    let tolerance = crate::stated_tolerance(value).expect("a length");
-    match value {
-        Value::Scalar { si_value, .. } => (si_value - millimetres / 1000.0).abs() <= tolerance,
-        _ => false,
-    }
+/// Whether `value` is a value of `expected`'s kind and dimension, within
+/// `expected`'s stated tolerance of it.
+fn near(value: &Value, expected: &Value) -> bool {
+    let tolerance = crate::stated_tolerance(expected).expect("a real value");
+    std::mem::discriminant(value) == std::mem::discriminant(expected)
+        && value.dimension() == expected.dimension()
+        && value
+            .as_f64()
+            .zip(expected.as_f64())
+            .is_some_and(|(value, expected)| (value - expected).abs() <= tolerance)
 }
 
-/// `answer` decides near `value` mm, settled by the default with a stretch
+/// `answer` decides near `value`, settled by the default with a stretch
 /// whose ends are near `stretch`'s.
-fn assert_default(answer: &HostAnswer, value: f64, stretch: (f64, f64)) {
+fn assert_default(answer: &HostAnswer, value: Value, stretch: (Value, Value)) {
     let HostAnswer::Decision(DecisionAnswer::Decided {
         value: decided,
         notes,
@@ -882,17 +884,17 @@ fn assert_default(answer: &HostAnswer, value: f64, stretch: (f64, f64)) {
     else {
         panic!("decided by the default, not {answer:?}");
     };
-    assert!(near(decided, value), "{decided:?} is not {value} mm");
+    assert!(near(decided, &value), "{decided:?} is not {value:?}");
     assert!(notes.is_empty(), "no note: {notes:?}");
     assert!(
-        near(&found.low, stretch.0),
-        "{:?} is not {} mm",
+        near(&found.low, &stretch.0),
+        "{:?} is not {:?}",
         found.low,
         stretch.0
     );
     assert!(
-        near(&found.high, stretch.1),
-        "{:?} is not {} mm",
+        near(&found.high, &stretch.1),
+        "{:?} is not {:?}",
         found.high,
         stretch.1
     );
@@ -916,7 +918,7 @@ fn a_constructor_auto_is_solved_as_the_type_of_the_parameter_it_fills() {
     let lists = [(unknown, mms(&[2.0, 4.0, 6.0, 10.0]))];
     let answered = solves(model, "Asm", &lists, &[unknown]);
     let decision = solve_of(&answered[0]).decisions[0].1.clone();
-    assert_default(&HostAnswer::Decision(decision), 6.0, (3.0, 9.0));
+    assert_default(&HostAnswer::Decision(decision), mm(6.0), (mm(3.0), mm(9.0)));
     let discrete = answers(
         "structure def Plate { param n : Int   constraint n >= 3 }\n\
          structure def Asm { let d = Plate(n: auto)   constraint d.n <= 9 }\n",
@@ -1152,7 +1154,7 @@ fn the_default_is_the_midpoint_of_the_stretch_that_fits() {
         &[("Plain.t", mms(&[2.0, 3.0, 7.5, 12.0, 13.0]))],
         &["Plain/solves.t"],
     );
-    assert_default(&answered[0], 7.5, (3.0, 12.0));
+    assert_default(&answered[0], mm(7.5), (mm(3.0), mm(12.0)));
 }
 
 /// (e) A run of fitting values that reaches the last listed value has no
@@ -1195,6 +1197,65 @@ fn two_roots_of_an_equality_are_not_unique() {
             shown: Box::new([Value::Real(-1.0), Value::Real(1.0)]),
         })]
     );
+}
+
+// Reproduces followup:11846:stretch177-default-panic.
+/// (f) The same entry's `Unit` and `UnitBounded` as the corpus lists them:
+/// `side` is real and listed -2 to 2 as integers, which are numbers to the
+/// default like any other, so -1 and 1 are not unique, as listed as reals.
+#[test]
+fn two_roots_of_an_equality_listed_as_integers_are_not_unique() {
+    let source = "structure def Unit        { param side : Real = auto   constraint side * side == 1 }\n\
+                  structure def UnitBounded { param side : Real = auto   constraint side * side == 1   \
+                  constraint side >= -5   constraint side <= 10 }\n";
+    for root in ["Unit", "UnitBounded"] {
+        let unknown = format!("{root}.side");
+        let decision = format!("{root}/solves.side");
+        let answered = answers(
+            source,
+            root,
+            &[(unknown.as_str(), ints(&[-2, -1, 0, 1, 2]))],
+            &[decision.as_str()],
+        );
+        assert_eq!(
+            answered,
+            vec![not_decided(ReasonAnswer::NotUnique {
+                shown: Box::new([Value::Real(-1.0), Value::Real(1.0)]),
+            })],
+            "{root}"
+        );
+    }
+}
+
+// Reproduces followup:11846:stretch177-default-panic.
+/// `objective-reading-an-unknown-decided-below-beside-its-own-warns-rivet`:
+/// `Rivet`'s real `n`, listed 5 to 105 as integers, is decided by its own
+/// part: 55, the default's midpoint of the stretch 10 to 100, and the
+/// unknown's value is that decision's.
+#[test]
+fn a_real_unknown_listed_as_integers_is_the_defaults_to_choose() {
+    let source = "structure def Rivet  { param n : Real = auto   constraint n >= 10   \
+                  constraint n <= 100   pub let cost = 0.5 * n }\n\
+                  structure def Panel2 { sub r : Rivet   param w : Real = auto   constraint w >= 1   \
+                  constraint w <= 2\n                       minimize self.r.cost * w }\n";
+    let answered = answers(
+        source,
+        "Panel2",
+        &[("Panel2.r.n", ints(&[5, 10, 55, 100, 105]))],
+        &["Panel2.r/solves.n", "Panel2.r.n"],
+    );
+    let [decision, value] = answered.as_slice() else {
+        panic!("two answers, not {answered:?}");
+    };
+    assert_default(
+        decision,
+        Value::Real(55.0),
+        (Value::Real(10.0), Value::Real(100.0)),
+    );
+    let HostAnswer::Decision(DecisionAnswer::Decided { value: decided, .. }) = decision else {
+        unreachable!("assert_default passed");
+    };
+    assert_eq!(value, &HostAnswer::Value(decided.clone()));
 }
 
 /// (f) The default never ranks candidates that differ in an integer: `n`

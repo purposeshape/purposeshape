@@ -125,8 +125,14 @@ test_compiler_namespace_ratchet.sh pool
 test_compute_trampoline_registration_wired.sh pool
 test_copy_list_preflight.sh pool
 test_cpu_admit.sh pool
+# pool: sources cpu_gov_cycle_lib.sh in scrubbed bash subprocesses with a logging systemctl stub; no real unit, no CPU burn.
+test_cpu_gov_cycle_lib.sh pool
+# pool: stdlib unittest of cpu_gov_instrument.py over tempfile fixtures; no live PSI/cgroup read, no CPU burn.
+test_cpu_gov_instrument.sh pool
 test_cpu_governance_config.sh pool
 test_cpu_governed_exec.sh pool
+# pool: reads run-all-classification.manifest only, asserting test_cpu_load_governance.sh's bucket by name.
+test_cpu_load_governance_classify.sh pool
 # pool: static reads of gui/src-tauri/src plus one --print-plan capture with cargo stubbed; no cargo, no build.
 test_debug_server_gating_boundary.sh pool
 test_delivered_check_drift.sh pool
@@ -182,6 +188,7 @@ test_lane_x_flock.sh pool
 test_lean_debuginfo_profile.sh pool
 test_lib_lane_seed.sh pool
 test_lib_task_citation.sh pool
+test_lib_task_status.sh pool
 test_linker_config.sh pool
 test_load_tolerance_lib.sh pool
 test_lock_charter_decompose_guard.sh pool
@@ -280,8 +287,10 @@ test_run_all_classification.sh pool
 test_run_all.sh pool
 test_run_all_clock_marker_sanitize.sh pool
 test_run_all_content_skip.sh pool
+test_run_all_content_skip_lib.sh pool
 # pool: temp fixtures with private pool locks and a per-test FLAKY ledger in the fixture's temp dir; no real CPU burn, no cgroups.
 test_run_all_flaky.sh pool
+test_run_all_flaky_ledger_lib.sh pool
 # pool: temp fixtures with a private REIFY_LANE_X_FLOCK_LOCK and private pool locks; no real CPU burn, no cgroups.
 test_run_all_host_infra.sh pool
 test_run_all_ledger_paths.sh pool
@@ -289,6 +298,7 @@ test_run_all_ledger_paths.sh pool
 test_run_all_markers.sh pool
 test_run_all_member_lifetime.sh pool
 test_run_all_member_tmpdir.sh pool
+test_run_all_output_lib.sh pool
 test_run_all_phase_log.sh pool
 # pool: temp fixtures with private pool locks, PSI disabled or read from a fake file; no real CPU burn, no cgroups.
 test_run_all_pool.sh pool

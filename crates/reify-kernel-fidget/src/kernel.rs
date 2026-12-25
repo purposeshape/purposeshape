@@ -145,17 +145,18 @@ impl FidgetKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(Tree, Tree), GeometryError> {
-        let a = self
-            .trees
-            .get(&left)
-            .ok_or(GeometryError::InvalidReference(left))?
-            .clone();
-        let b = self
-            .trees
-            .get(&right)
-            .ok_or(GeometryError::InvalidReference(right))?
-            .clone();
+        let a = self.lookup(left)?;
+        let b = self.lookup(right)?;
         Ok((a, b))
+    }
+
+    /// Look up one handle, cloning its Tree; `InvalidReference(id)` when it
+    /// is not stored.
+    fn lookup(&self, id: GeometryHandleId) -> Result<Tree, GeometryError> {
+        self.trees
+            .get(&id)
+            .cloned()
+            .ok_or(GeometryError::InvalidReference(id))
     }
 
     /// Build the SDF of a sphere of radius `r` centred at the origin:
@@ -480,6 +481,16 @@ impl GeometryKernel for FidgetKernel {
                 let tree = a.max(b.neg());
                 Ok(self.insert_tree(tree))
             }
+            GeometryOp::BatchDifference { operands } => {
+                // `operands[0]` minus every later operand: the Difference
+                // arm's `max(a, neg(b))`, folded over the tools in order.
+                let (base, tools) = reify_ir::geometry::split_batch_difference_operands(operands)?;
+                let mut tree = self.lookup(base)?;
+                for &tool in tools {
+                    tree = tree.max(self.lookup(tool)?.neg());
+                }
+                Ok(self.insert_tree(tree))
+            }
             other => Err(unsupported_op(other, KernelId::Fidget)),
         }
     }
@@ -663,6 +674,81 @@ mod tests {
         assert_ne!(diff.id, GeometryHandleId::INVALID);
         assert_ne!(diff.id, left);
         assert_ne!(diff.id, right);
+    }
+
+    fn sphere_of_radius(kernel: &mut FidgetKernel, radius: f64) -> GeometryHandleId {
+        kernel
+            .execute(&GeometryOp::Sphere {
+                radius: Value::Real(radius),
+            })
+            .expect("Sphere build")
+            .id
+    }
+
+    /// `BatchDifference` (task 5317) shares the `BooleanDifference`
+    /// classifier, so this kernel executes it: on concentric spheres
+    /// a (r = 3) minus b (r = 1) minus c (r = 2) is the shell 2 < r < 3, and
+    /// it answers inside/outside exactly like the nested binary
+    /// `Difference(Difference(a, b), c)`.
+    #[test]
+    fn fidget_kernel_execute_batch_difference_matches_nested_difference() {
+        let mut kernel = FidgetKernel::new();
+        let a = sphere_of_radius(&mut kernel, 3.0);
+        let b = sphere_of_radius(&mut kernel, 1.0);
+        let c = sphere_of_radius(&mut kernel, 2.0);
+        let batched = kernel
+            .execute(&GeometryOp::BatchDifference {
+                operands: vec![a, b, c],
+            })
+            .expect("BatchDifference must succeed on FidgetKernel");
+        assert!(batched.repr.is_none());
+        assert_ne!(batched.id, GeometryHandleId::INVALID);
+        for operand in [a, b, c] {
+            assert_ne!(batched.id, operand, "the batch result is a fresh handle");
+        }
+
+        let a_minus_b = kernel
+            .execute(&GeometryOp::Difference { left: a, right: b })
+            .expect("Difference must succeed")
+            .id;
+        let nested = kernel
+            .execute(&GeometryOp::Difference {
+                left: a_minus_b,
+                right: c,
+            })
+            .expect("Difference must succeed")
+            .id;
+
+        // (label, sample point on +x, inside a∖b∖c?)
+        let samples: [(&str, f32, bool); 4] = [
+            ("inside a only", 2.5, true),
+            ("inside b (and c)", 0.5, false),
+            ("inside c only", 1.5, false),
+            ("outside all", 4.0, false),
+        ];
+        for (label, x, inside) in samples {
+            let got = kernel.evaluate_sdf_at(batched.id, x, 0.0, 0.0).expect("eval batch");
+            let want = kernel.evaluate_sdf_at(nested, x, 0.0, 0.0).expect("eval nested");
+            assert_eq!(
+                got < 0.0,
+                want < 0.0,
+                "{label}: batch SDF {got} and nested SDF {want} must agree on inside/outside"
+            );
+            assert_eq!(got < 0.0, inside, "{label}: batch SDF {got}");
+        }
+    }
+
+    #[test]
+    fn fidget_kernel_execute_batch_difference_rejects_a_lone_operand() {
+        let mut kernel = FidgetKernel::new();
+        let a = sphere_of_radius(&mut kernel, 1.0);
+        match kernel.execute(&GeometryOp::BatchDifference { operands: vec![a] }) {
+            Err(GeometryError::OperationFailed(msg)) => assert!(
+                msg.contains("a base and at least one tool"),
+                "the refusal must name the operand invariant, got {msg:?}"
+            ),
+            other => panic!("a one-operand BatchDifference must be OperationFailed, got {other:?}"),
+        }
     }
 
     #[test]

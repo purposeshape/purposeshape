@@ -38,15 +38,15 @@
 #    interrogating a path nothing writes.
 #
 # 2. THE SUCCESSOR KEY IS `"git_root_identity": false` — NOT
-#    `"identity_mode": "local"`. Two line numbers, because a bumper needs both:
-#      * `config.py:384` is the shipped DEFAULT that actually has to be flipped
-#        (`"git_root_identity": True`);
-#      * `config.py:474` is its CONFIG_TYPES entry (`"git_root_identity": bool`)
+#    `"identity_mode": "local"`. Two symbols, because a bumper needs both:
+#      * `jcodemunch-mcp@1.108.54 config.py::DEFAULTS` is the shipped DEFAULT that actually has to
+#        be flipped (`"git_root_identity": True`);
+#      * `config.py::CONFIG_TYPES` is its type entry (`"git_root_identity": bool`)
 #        — the map a key must appear in to survive the load at all.
-#    Following :474 alone lands a reader on a type table, not on the lever.
+#    Following CONFIG_TYPES alone lands a reader on a type table, not on the lever.
 #
 # 3. `"identity_mode"` IS A TRAP worth naming rather than merely omitting. The
-#    shipped config template ADVERTISES it (config.py:1872-1896, even presenting
+#    shipped config template ADVERTISES it (`config.py::generate_template`, even presenting
 #    it as the PREFERRED spelling and `git_root_identity` as its deprecated
 #    alias), yet at 1.108.54 it appears in neither DEFAULTS nor CONFIG_TYPES. A
 #    bump that reached for the advertised key would look configured while the
@@ -54,10 +54,10 @@
 #
 # 4. IT FAILS CLOSED, BUT NOT INVISIBLY — and one half of that is a cheap check:
 #      * on the LOAD path an unknown key is dropped with no error and no log
-#        line (config.py:708, `# Ignore unknown keys silently`);
+#        line (`config.py::load_config`, `# Ignore unknown keys silently`);
 #      * `validate_config` DOES flag it: "Config key 'identity_mode' is not
-#        recognized (unknown key)" (config.py:1194), reachable from the CLI as
-#        `jcodemunch-mcp config --check` (server.py:6042).
+#        recognized (unknown key)" (`config.py::validate_config`), reachable from the CLI as
+#        `jcodemunch-mcp config --check` (`server.py::_run_config`).
 #    So RUN `jcodemunch-mcp config --check` against any config.jsonc a bump
 #    introduces. It is the only signal upstream gives here.
 #
@@ -116,7 +116,7 @@ JC_PIN="jcodemunch-mcp==1.108.54"
 
 # ── The interpreter ──────────────────────────────────────────────────────────
 #
-# THE INTERPRETER IS PART OF THE PIN (esc-6107-4). `--from jcodemunch-mcp==…`
+# THE INTERPRETER IS PART OF THE PIN (#6107). `--from jcodemunch-mcp==…`
 # alone is only HALF a pin: it fixes the package and leaves the interpreter
 # floating, and uvx defaults to the newest interpreter uv manages — on this host
 # cpython-3.14.0+freethreaded. Measured 2026-08-13, the bare form fails outright:
@@ -164,7 +164,7 @@ JC_PYTHON="3.13"
 # ── The identity lever ───────────────────────────────────────────────────────
 #
 # `local/<basename>-<sha1>` is NOT what jcodemunch resolves by default. At the
-# pinned 1.108.54 `config.py:384` ships `"git_root_identity": True`, so
+# pinned 1.108.54 `config.py::DEFAULTS` ships `"git_root_identity": True`, so
 # `git_root.py::_configured_identity_mode` answers "git" and
 # `resolve_index_identity(mode="config")` takes the git branch for ANY checkout
 # with a `.git` and a parseable `origin`. /home/leo/src/reify has

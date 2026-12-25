@@ -204,7 +204,7 @@ enum_with_all! {
         ///
         /// Advisory / Medium severity — the same posture as PTODO/malformed-cite.
         /// Joins the no-`--pattern` default `/audit` sweep: its `DETECTORS` row
-        /// in `src/bin/reify-audit.rs` has `in_default_sweep: true`. Structural:
+        /// in `src/cli/detectors.rs` has `in_default_sweep: true`. Structural:
         /// reads the working tree via `ls_files()` + `std::fs`, never contacts
         /// jcodemunch.
         ///
@@ -228,7 +228,7 @@ enum_with_all! {
         /// the hard gate PRD §8 boundary row 8 requires. Under-count and
         /// orphan-row advisories are Medium and exit-neutral, so an
         /// opportunistic fix never turns a diff RED. OPT-IN — its `DETECTORS`
-        /// row in `src/bin/reify-audit.rs` has `in_default_sweep: false` — NOT a
+        /// row in `src/cli/detectors.rs` has `in_default_sweep: false` — NOT a
         /// member of the no-`--pattern` default sweep: because its verdicts move
         /// the exit code, joining that sweep would make every consumer which
         /// omits `--pattern` go RED the moment this ratchet drifted. Structural:
@@ -296,7 +296,7 @@ enum_with_all! {
         /// [`EvidenceRef`](crate::EvidenceRef), not as a third and fourth kind.
         ///
         /// **Opt-in only**, like PDIAG/PDOCCOVER (its `DETECTORS` row in
-        /// `src/bin/reify-audit.rs` has `in_default_sweep: false`): the High
+        /// `src/cli/detectors.rs` has `in_default_sweep: false`): the High
         /// kind moves the process exit code, which is the High-severity count.
         /// Reads the tracked-file listing, the task corpus's
         /// `metadata.delivered_checks`, task statuses through the run's

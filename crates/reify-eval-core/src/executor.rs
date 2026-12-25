@@ -9,7 +9,6 @@ mod openers;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
-use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
@@ -28,12 +27,13 @@ use crate::demand::Demand;
 use crate::dependence::Dependence;
 use crate::display;
 use crate::engine::{EngineUse, OutsideEngine};
+use crate::entry::{self, Entry};
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
 use crate::fingerprint::{self, Fingerprint};
 use crate::in_progress::InProgress;
-use crate::index::{self, Declared, Entry, Indexes, NodeKey, StateId};
+use crate::index::{self, Declared, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
 use crate::intermediate::Intermediates;
 use crate::job::Report;
@@ -57,7 +57,7 @@ use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
 use crate::requests::{Request, Requests};
-use crate::rerun::{First, Reruns, Sections, Told};
+use crate::rerun::{First, Reruns, Sampling, Sections, Told};
 use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
@@ -70,7 +70,7 @@ use crate::snapshot::{Edited, Snapshot, SnapshotId, SnapshotTokens};
 use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::{self, Task};
-use crate::trim::{self, Keepers};
+use crate::trim;
 use crate::waits::{Mark, Waits};
 use crate::wanted::Wanted;
 use openers::Openers;
@@ -125,8 +125,10 @@ pub(crate) struct Executor {
     nonces: Nonces,
     /// Whether each final answer told is re-derived (`Builder::debug_mode`).
     debug_mode: bool,
-    /// The runs sampled to check a claim of determinism, and their re-runs
-    /// (`Builder::rerun_claims`).
+    /// Which runs record a transcript, the debug mode's samples of the
+    /// runs that claimed determinism (`Builder::rerun_claims`) and of those
+    /// that returned a result again (`Builder::rerun_returned_again`), and
+    /// their re-runs.
     reruns: Reruns,
     /// The nodes following the store for a result filed for them.
     lookups: BTreeMap<NodeKey, Lookup>,
@@ -183,7 +185,7 @@ impl Executor {
         kinds: Kinds,
         mut store: Store,
         debug_mode: bool,
-        rerun_claims: Option<NonZeroU64>,
+        sampling: Sampling,
     ) -> Self {
         let core = CoreId::fresh();
         store.recount();
@@ -197,7 +199,7 @@ impl Executor {
             store,
             nonces: Nonces::of(core),
             debug_mode,
-            reruns: Reruns::new(rerun_claims),
+            reruns: Reruns::new(sampling),
             lookups: BTreeMap::new(),
             confirming: Confirming::new(counters.bookkeeping()),
             tasks: BTreeMap::new(),
@@ -249,20 +251,27 @@ impl Executor {
         }
         let request = self.requests.open(snapshot.id(), budget);
         let demanded = self.node_keys(state, demand);
+        let mut newly = Vec::new();
         for key in &demanded {
             if self.requests.demand(request.id(), *key) {
-                self.indexes.keep_demand(*key, &self.paths);
+                newly.push(key.path);
             }
         }
-        if inheriting.is_some() {
-            self.confirming.start(
+        match inheriting {
+            Some(_) => self.confirming.start(
                 snapshot,
-                &self.requests,
+                &newly,
                 &mut self.indexes,
                 &self.paths,
                 &self.kinds,
                 &mut self.counters,
-            );
+            ),
+            None => {
+                for path in newly {
+                    self.indexes
+                        .keep_demand(NodeKey { state, path }, &self.paths);
+                }
+            }
         }
         self.keep_store_within_budgets();
         for key in demanded {
@@ -303,9 +312,12 @@ impl Executor {
     /// waits on, then prunes the snapshots no longer live.
     pub fn end(&mut self, request: Request) {
         self.core.refuse_foreign(request.id().core, "a request");
+        let snapshot = self.requests.snapshot_of(request.id());
         let (demanded, loosened) = self.requests.end(request, &mut self.waits);
         self.hand_in(loosened);
-        self.release(demanded);
+        if let Some(snapshot) = snapshot {
+            self.let_go_ended(snapshot, demanded);
+        }
         self.drop_unawaited_work();
         self.prune();
     }
@@ -337,6 +349,31 @@ impl Executor {
         }
         self.drop_unawaited_work();
         self.prune();
+    }
+
+    /// Lets go what `demanded`, the demand of a request on `snapshot` that
+    /// has just ended, kept (contract 4.4). Where it was the last live
+    /// request on its snapshot, and that snapshot's index is open and its
+    /// walk has ended, the index's kept set, with its remembered result, is
+    /// emptied in one step (`Indexes::let_go_kept`), which leaves it as
+    /// letting go each demanded path would: every entry is settled, so
+    /// none leaves the index, and nothing else keeps anything. Otherwise
+    /// each demanded path is let go in turn (`release`), so an end in
+    /// mid-walk lets go entry by entry. No counter counts an end, in
+    /// either form.
+    fn let_go_ended(&mut self, snapshot: SnapshotId, demanded: BTreeSet<NodeKey>) {
+        let state = StateId::of(snapshot);
+        let open = self.indexes.is_open(state);
+        if self.requests.any_on(snapshot) || !open || self.indexes.of(state).is_confirming() {
+            return self.release(demanded);
+        }
+        debug_assert!(
+            self.indexes.kept_only_by(state, &paths_of(&demanded)),
+            "a snapshot's last request ends in one step only where its index keeps what that \
+             request alone demanded, one demand at each path, and no entry is unsettled: \
+             {demanded:?}"
+        );
+        self.indexes.let_go_kept(state);
     }
 
     /// Takes the keeper a request's demand was from each node in
@@ -504,7 +541,7 @@ impl Executor {
     /// only they held is trimmed too, and counts the results it trims.
     pub fn trim(&mut self) {
         self.prune();
-        let keepers = Keepers::of(self.indexes.failure_and_absent_keys());
+        let keepers = self.indexes.trim_keepers();
         let trimmed = trim::unkept(&mut self.store, &keepers);
         self.counters.count_results_trimmed(trimmed);
     }
@@ -836,6 +873,7 @@ impl Executor {
                         waiting,
                     );
                     self.counters.count_index_entries_touched(answered.touched);
+                    self.counters.count_bookkeeping_steps(answered.bookkeeping);
                     self.confirming
                         .settled(key, &change, &self.indexes, &mut self.paths);
                     self.pass_on(key, answer, answered, &mut queue);
@@ -843,8 +881,9 @@ impl Executor {
                 Work::Confirmed(key, entry) => {
                     self.intermediates.forget(key);
                     let answer = Answer::Final(entry.outcome.clone());
-                    let touched = self.indexes.confirm(key, entry, &self.paths);
-                    self.counters.count_index_entries_touched(touched);
+                    let filed = self.indexes.confirm(key, entry, &self.paths);
+                    self.counters.count_index_entries_touched(filed.touched);
+                    self.counters.count_bookkeeping_steps(filed.bookkeeping);
                     let waiting = finish::Waiting {
                         resolving: &mut self.resolving,
                         deferring: &mut self.deferring,
@@ -997,7 +1036,7 @@ impl Executor {
             Outcome::Absent => (Content::absent(), Outcome::Absent),
         };
         let entry = Entry {
-            reads: index::own_declaration(declared.read),
+            reads: entry::own_declaration(declared.read),
             run_declarers: declared.run_declarers,
             ..Entry::settled(outcome, content, declared.dependence)
         };
@@ -1247,7 +1286,7 @@ impl Executor {
             });
             let (demanded, loosened) = self.requests.end_id(request, &mut self.waits);
             self.hand_in(loosened);
-            self.release(demanded);
+            self.let_go_ended(snapshot, demanded);
         }
         self.drop_unawaited_work();
     }
@@ -1269,9 +1308,8 @@ impl Executor {
             if self.store.size() <= budget {
                 return;
             }
-            let indexes = &self.indexes;
-            let kept =
-                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_keys()));
+            let indexes = &mut self.indexes;
+            let kept = keepers.get_or_insert_with(|| indexes.trim_keepers());
             if self.store.size() - trim::droppable(&self.store, kept) <= budget {
                 let trimmed = trim::within(&mut self.store, kept, budget);
                 self.counters.count_results_trimmed(trimmed);
@@ -1434,7 +1472,11 @@ impl Executor {
         self.counters.count_body_run(kind_id);
         self.in_progress.stands(key, reached);
         let previous = self.indexes.previous(key);
-        let task = Task::start(kind, declared, previous, self.reruns.sample());
+        let handed_a_value = previous
+            .as_ref()
+            .is_some_and(|last| matches!(last.result.given.outcome, Outcome::Value(_)));
+        let transcript = self.reruns.record(handed_a_value);
+        let task = Task::start(kind, declared, previous, transcript);
         self.tasks.insert(key, task);
         self.note_started(key);
         self.queue(key);
@@ -2346,11 +2388,13 @@ impl Executor {
 
     /// Ends a node whose body produced `outcome` with `claim`, filing it in
     /// the store with the claim its run stands by (`finish::stood_by`). An
-    /// ending the core imposes makes no claim, which is the default. A run
-    /// sampled to check its claim of determinism that stands by one is
-    /// re-run first (`Reruns::rerun`). Its kind's `content` and `size` meet
-    /// `outcome` first, once (`finish::measured`); where either panics, the
-    /// run ends as a body that panics does (contract 9; esc-12076-3).
+    /// ending the core imposes makes no claim, which is the default. In the
+    /// debug mode a run that stands by a claim of determinism, or that
+    /// returned last time's value again, may be drawn into that check's
+    /// sample, and is re-run first (`Reruns::rerun`). Its kind's `content`
+    /// and `size` meet `outcome` before that, once (`finish::measured`);
+    /// where either panics, the run ends as a body that panics does, in no
+    /// sample (contract 9; esc-12076-3).
     fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
         let Some(task) = self.tasks.get(&key) else {
             return;
@@ -2377,6 +2421,7 @@ impl Executor {
             outcome: &measured.outcome,
             leaf: measured.leaf,
             claim,
+            given: finished.last.as_ref().map(|last| &last.given.outcome),
         };
         let sections = Sections {
             in_flight: &mut self.in_flight,
@@ -2716,4 +2761,9 @@ impl Drop for Executor {
         self.store.clear();
         self.events.clear();
     }
+}
+
+/// The paths of `keys`: for a check made only with debug assertions on.
+fn paths_of(keys: &BTreeSet<NodeKey>) -> BTreeSet<PathId> {
+    keys.iter().map(|key| key.path).collect()
 }

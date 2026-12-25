@@ -284,6 +284,19 @@ impl GeometryKernel for ManifoldKernel {
                 let result = l.difference(r);
                 Ok(self.store(result))
             }
+            GeometryOp::BatchDifference { operands } => {
+                // One n-ary pass: `Manifold::batch_difference` subtracts every
+                // later manifold from the first, the op's own contract. It
+                // takes an owned slice, so each stored operand is cloned in,
+                // base first.
+                let (base, tools) = reify_ir::geometry::split_batch_difference_operands(operands)?;
+                let mut manifolds = Vec::with_capacity(tools.len() + 1);
+                for id in std::iter::once(base).chain(tools.iter().copied()) {
+                    manifolds.push(self.get_manifold(id)?.clone());
+                }
+                let result = Manifold::batch_difference(&manifolds);
+                Ok(self.store(result))
+            }
             GeometryOp::Intersection { left, right } => {
                 let l = self.get_manifold(*left)?;
                 let r = self.get_manifold(*right)?;

@@ -55,6 +55,7 @@ use crate::arg_acceptance::{
     angle_spec, dimensionless_spec, force_spec, frequency_spec, impulse_spec, length_spec,
     time_spec,
 };
+use crate::compute_targets::fea_diagnostics::fea_detail_from_solver;
 use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
@@ -70,7 +71,8 @@ use crate::compute_targets::stdlib_inputs::{
     positional, read_direction, read_list, read_positional, required_direction, required_field,
     required_value, structure_fields, support_structure_name,
 };
-use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
+use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail};
 
 // ---------------------------------------------------------------------------
 // Beam mesh
@@ -87,19 +89,21 @@ pub(crate) struct BeamMesh {
     pub(crate) tets: Vec<[usize; 4]>,
 }
 
-/// Build a Freudenthal hex-split P1-tet beam mesh with shear-locking-aware `nx`
-/// scaling.
+/// Build the Freudenthal hex-split P1-tet beam mesh over `[0, L] × [0, W] ×
+/// [0, H]` at the grid counts `(nx, ny, nz)`.
 ///
-/// `nz = 6` fixed; `nx ∝ nz·(L/h)` (rounded, clamped ≥ 1) keeps the bending-plane
-/// (XZ) elements near-cubic so the P1 constant-strain tets do not lock in
-/// bending; `ny = 1` (bending is about Y). This mirrors `solve_cantilever_fea`'s
-/// meshing so the modal mesh matches the validated elastic-static pattern.
+/// The counts are the caller's: [`run_modal_analysis`] takes them from
+/// `compute_targets::synthetic_grid` (C8, ζ #8252), the rule
+/// `solve_cantilever_fea` meshes too — the legacy `nz = 6`, near-cubic
+/// `nx ∝ nz·(L/h)`, `ny = 1` box without a coordinate kind, y resolved with
+/// one. The node and tet order mirror `solve_cantilever_fea`'s mesher.
 // G-allow: modal::free_vibration ComputeFn pipeline (task #4066, done) — beam-mesh builder reached only via the fn-pointer registered in compute_targets::register_compute_fns (mod.rs:140), which the orphan audit cannot trace. Wired + tested in this file.
-pub(crate) fn build_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh {
-    let nz: usize = 6;
-    // Clamp to ≥ 1 to handle degenerate geometry (height ≈ or ≫ length).
-    let nx: usize = ((length / height * nz as f64).round() as usize).max(1);
-    let ny: usize = 1;
+pub(crate) fn build_beam_mesh(
+    length: f64,
+    width: f64,
+    height: f64,
+    (nx, ny, nz): (usize, usize, usize),
+) -> BeamMesh {
     let nx1 = nx + 1;
     let ny1 = ny + 1;
     let nz1 = nz + 1;
@@ -1475,12 +1479,32 @@ pub(crate) fn run_modal_analysis(
         Ok(dims) => dims,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
     };
-    // Build the beam mesh once and share it between the BC realization (4) and
-    // the eigensolve (5); both index DOFs against the same node numbering.
-    let mesh = build_beam_mesh(length, width, height);
-
     // ── (4) ModalOptions: eigen knobs, excitation direction, damping, BCs ────
-    let PartitionedSupports { faces, points } = partition_supports(options.boundary_conditions);
+    // Partitioned BEFORE the mesh build: a point support selects the C8 grid.
+    let PartitionedSupports {
+        faces,
+        points: listed_points,
+    } = partition_supports(options.boundary_conditions);
+    // The targets alone, for the realization and the off-body check; the
+    // `(index, target)` pairs stay whole for the resolution reports below.
+    let points: Vec<PointTarget> = listed_points
+        .iter()
+        .map(|(_, target)| target.clone())
+        .collect();
+    let element_order = options.element_order;
+    // The one grid this solve meshes (C8, ζ #8252): legacy without a point,
+    // y resolved (or the thin-P2 quadratic rule) with one. Build the beam mesh
+    // once and share it between the BC realization (4) and the eigensolve (5);
+    // both index DOFs against the same node numbering.
+    let grid = synthetic_grid(
+        [length, width, height],
+        !points.is_empty(),
+        element_order,
+        SyntheticSolve::Modal,
+    );
+    let mesh = build_beam_mesh(length, width, height, grid.counts);
+    // A capped grid's Warning leads every outcome below that carries notes.
+    let grid_diagnostics: Vec<Diagnostic> = grid.capped_warning().into_iter().collect();
     let supports = match support_targets(&faces) {
         Ok(supports) => supports,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
@@ -1488,7 +1512,6 @@ pub(crate) fn run_modal_analysis(
     // Task #6878: `plan` / `damping_diagnostics` are already resolved at (1b)
     // above — genuinely above the mesh build, not merely above the assembly —
     // because the planner's rejection arm must short-circuit before any of it.
-    let element_order = options.element_order;
     // Map the order to the cache-key discriminant from the SAME source that picks
     // the ModalMesh below, so the key and the assembled (K, M) can never disagree
     // (task 4066: P1 and P2 assemble distinct matrices and node counts).
@@ -1521,8 +1544,10 @@ pub(crate) fn run_modal_analysis(
         let h_max = node_patch::max_tet_edge_length(&mesh.nodes, &mesh.tets);
         let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
         if !off_body.is_empty() {
+            let mut diagnostics = grid_diagnostics;
+            diagnostics.extend(off_body);
             return ModalTrampolineRun {
-                outcome: modal_failure(off_body),
+                outcome: modal_failure(diagnostics),
                 reused_assembly: false,
             };
         }
@@ -1532,6 +1557,11 @@ pub(crate) fn run_modal_analysis(
     // the promoted P2 node set, whichever `modal_mesh` carries.
     let DirichletRealization { bcs, diagnostics: bc_diagnostics } =
         build_dirichlet_bcs(&supports, &points, modal_mesh.nodes(), length, width, height);
+    // Where each PointSupport resolved (ζ #8252, coordinate-target-fea §11),
+    // over the SAME order-correct node set the Dirichlet BCs just used. Built
+    // here, while `modal_mesh` is still borrowed (the assembly below consumes
+    // it), but emitted at (9) on a Completed solve only.
+    let resolutions = point_support::resolution_reports(&listed_points, modal_mesh.nodes());
     let eigen_opts = EigenSolverOptions {
         n_modes: options.n_modes,
         tol: options.tol,
@@ -1541,9 +1571,11 @@ pub(crate) fn run_modal_analysis(
 
     // ── (5) cache lookup: reuse the assembled (K, M) on a key HIT ────────────
     // The key captures EXACTLY the (K, M)-determining inputs (geometry + material
-    // + element_order); n_modes / tol / shift_frequency / max_iters /
-    // boundary_conditions / damping / reference_direction are excluded, so a
-    // call differing only in those HITs. On a miss (or no prior) assemble fresh.
+    // + element_order + the synthetic grid, ζ #8252); n_modes / tol /
+    // shift_frequency / max_iters / boundary_conditions / damping /
+    // reference_direction are excluded, so a call differing only in those HITs
+    // — unless its supports select another grid (a point support does, C8),
+    // which the key's grid catches. On a miss (or no prior) assemble fresh.
     // The cheap mesh + BCs above are rebuilt either way — a HIT still needs them
     // to realize the Dirichlet BCs by coordinate; only the expensive (K, M)
     // assembly is reused.
@@ -1555,6 +1587,9 @@ pub(crate) fn run_modal_analysis(
         material.poisson_ratio,
         density,
         element_order_disc,
+        // The SAME grid that built `mesh`, so the key and the assembly cannot
+        // disagree.
+        [grid.counts.0, grid.counts.1, grid.counts.2],
     );
     // Borrow the prior cache first, then clone the assembled (K, M) ONLY on a
     // confirmed key HIT. A deep clone copies both faer matrices (Vec-backed full
@@ -1594,7 +1629,10 @@ pub(crate) fn run_modal_analysis(
     // whereas `core.diagnostics` reports what the SOLVE then found. Ordering is
     // deterministic by construction — all three are plain appends, none depends
     // on iteration order.
-    let mut diagnostics = bc_diagnostics;
+    // The grid cap Warning, when the ceiling bound, leads them all: it says
+    // what mesh the realization ran on.
+    let mut diagnostics = grid_diagnostics;
+    diagnostics.extend(bc_diagnostics);
     diagnostics.extend(damping_diagnostics);
     diagnostics.extend(core.diagnostics);
 
@@ -1677,8 +1715,23 @@ pub(crate) fn run_modal_analysis(
     } else {
         None
     };
-    let outcome =
-        ComputeOutcome::completed_with_warm_state(result, diagnostics, state, cost_per_byte);
+
+    // ── (9) where each PointSupport resolved (ζ #8252, coordinate-target-fea
+    // §11): only a Completed solve reports it, so a refused or failed one above
+    // emits none. Each Info is appended after every note above, each payload
+    // in support-list order beside it.
+    let mut structured_detail = Vec::with_capacity(resolutions.len());
+    for (info, detail) in resolutions {
+        diagnostics.push(info);
+        structured_detail.extend(fea_detail_from_solver(detail).map(StructuredComputeDetail::Fea));
+    }
+    let outcome = ComputeOutcome::completed_with_detail(
+        result,
+        diagnostics,
+        Some(state),
+        cost_per_byte,
+        structured_detail,
+    );
     ModalTrampolineRun {
         outcome,
         reused_assembly,
@@ -4094,6 +4147,21 @@ mod tests {
 
     use std::collections::HashSet;
 
+    use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+
+    /// The modal solve's legacy beam mesh (no coordinate kind): what
+    /// `run_modal_analysis` meshes for a model without a point support.
+    fn legacy_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh {
+        let counts = synthetic_grid(
+            [length, width, height],
+            false,
+            reify_solver_elastic::ElementOrder::P1,
+            SyntheticSolve::Modal,
+        )
+        .counts;
+        build_beam_mesh(length, width, height, counts)
+    }
+
     use super::{
         BeamMesh, DENSE_FALLBACK_MAX_DIM, DampingKind, DirichletRealization, FaceCompany,
         FaceRealization,
@@ -4127,7 +4195,7 @@ mod tests {
     use crate::compute_targets::modal_result::{
         FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
         MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
-        ModalResultParts, ModeParts, build_modal_result, build_mode,
+        ModalResultParts, ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
     };
     use crate::compute_targets::node_patch::PointTarget;
     use crate::{CancellationHandle, ComputeOutcome};
@@ -4227,7 +4295,7 @@ mod tests {
         let width = 0.05_f64; // Y — width
         let height = 0.1_f64; // Z — bending axis
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, constrained_dofs) = clamp_x_min_face(&mesh.nodes);
         assert!(
             !constrained_dofs.is_empty(),
@@ -4331,7 +4399,7 @@ mod tests {
         let width = 0.05_f64; // Y — width
         let height = 0.1_f64; // Z — bending axis
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, _) = clamp_x_min_face(&mesh.nodes);
         let reference_direction = [0.0, 0.0, 1.0];
 
@@ -4538,7 +4606,7 @@ mod tests {
     #[test]
     fn free_vibration_without_supports_above_the_dense_ceiling_fails() {
         assert!(
-            3 * build_beam_mesh(0.5, 0.05, 0.05).nodes.len() > DENSE_FALLBACK_MAX_DIM,
+            3 * legacy_beam_mesh(0.5, 0.05, 0.05).nodes.len() > DENSE_FALLBACK_MAX_DIM,
             "premise: the fixture beam's free DOF count must exceed the dense-fallback ceiling"
         );
         let diagnostics = assert_failed_with_code(
@@ -4767,7 +4835,9 @@ mod tests {
             .downcast_ref::<ModalAnalysisCache>()
             .expect("donated warm state must be a ModalAnalysisCache");
         // Inputs' (K,M) key: steel (E = 205e9, ν = 0.29), P1 → discriminant 0.
-        let expected_key = ModalCacheKey::new(0.02, 0.05, 0.1, 205e9, 0.29, STEEL_DENSITY, 0);
+        // The legacy grid of 20 × 50 × 100 mm with no point support.
+        let expected_key =
+            ModalCacheKey::new(0.02, 0.05, 0.1, 205e9, 0.29, STEEL_DENSITY, 0, [1, 1, 6]);
         assert!(
             cache.key.matches(&expected_key),
             "donated cache key must match the inputs' (K,M) key",
@@ -4873,6 +4943,67 @@ mod tests {
         );
     }
 
+    /// BT12 (ζ #8252): a point support changes the grid the solve meshes
+    /// ((1, 1, 6) → (1, 3, 6) on 20 × 50 × 100 mm), so toggling one on the
+    /// same dims, material and order must MISS the cached assembly, in both
+    /// directions, and give exactly its own cold solve.
+    #[test]
+    fn run_modal_analysis_cache_key_discriminates_the_grid_a_point_support_selects() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let handle = CancellationHandle::new();
+        let dims = [0.02, 0.05, 0.1];
+        let face_only = modal_point_scene(dims, vec![fixed_support("x_min")], None);
+        let with_point = modal_point_scene(
+            dims,
+            vec![
+                fixed_support("x_min"),
+                point_support([0.01, 0.025, 0.05], 0.0),
+            ],
+            None,
+        );
+        let donated = |run: &ModalTrampolineRun| {
+            let ComputeOutcome::Completed { new_warm_state, .. } = &run.outcome else {
+                panic!("the prior call must Complete, got {:?}", run.outcome);
+            };
+            new_warm_state
+                .as_ref()
+                .expect("a Completed modal solve donates its cache")
+                .downcast_ref::<ModalAnalysisCache>()
+                .expect("the donated state is a ModalAnalysisCache")
+                .clone()
+                .into_opaque_state()
+                .0
+        };
+        let frequencies = |run: &ModalTrampolineRun| -> Vec<f64> {
+            decoded_modes(&run.outcome)
+                .iter()
+                .map(|mode| mode.frequency_hz)
+                .collect()
+        };
+
+        for (label, prior_inputs, inputs) in [
+            ("face-only prior, point call", &face_only, &with_point),
+            ("point prior, face-only call", &with_point, &face_only),
+        ] {
+            let prior = donated(&run_modal_analysis(prior_inputs, None, &handle));
+            let warm = run_modal_analysis(inputs, Some(&prior), &handle);
+            assert!(
+                !warm.reused_assembly,
+                "{label}: a different grid must re-assemble"
+            );
+            let cold = run_modal_analysis(inputs, None, &handle);
+            let (warm, cold) = (frequencies(&warm), frequencies(&cold));
+            assert_eq!(warm.len(), cold.len(), "{label}");
+            assert!(!cold.is_empty(), "{label}: the solve returns modes");
+            for (f_warm, f_cold) in warm.iter().zip(&cold) {
+                assert!(
+                    (f_warm - f_cold).abs() <= 1e-12 * f_cold.abs(),
+                    "{label}: warm {f_warm} Hz must equal cold {f_cold} Hz"
+                );
+            }
+        }
+    }
+
     /// Cooperative cancellation in
     /// `run_modal_analysis`.
     ///
@@ -4936,7 +5067,7 @@ mod tests {
         let width = 0.05_f64; // Y — width
         let height = 0.1_f64; // Z — bending axis
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
 
         // Promote once with the shared helper; the SAME promoted mesh is handed to
         // solve_modal_core (as ModalMesh::P2) AND used to build the BCs, so the BC
@@ -5050,7 +5181,7 @@ mod tests {
         let width = 0.05_f64;
         let height = 0.1_f64;
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, _constrained) = clamp_x_min_face(&mesh.nodes);
         let eigen_opts = EigenSolverOptions {
             n_modes: 3,
@@ -5120,7 +5251,7 @@ mod tests {
         // exact total Z-translational mass of the free DOFs.
         let reference_direction = [0.0_f64, 0.0, 1.0];
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, constrained_dofs) = clamp_x_min_face(&mesh.nodes);
         let n_dofs = 3 * mesh.nodes.len();
         let n_free = n_dofs - constrained_dofs.len();
@@ -5201,7 +5332,7 @@ mod tests {
         let width = 0.05_f64;
         let height = 0.1_f64;
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let n_free = 3 * mesh.nodes.len(); // empty BCs → all DOFs free
         // n_modes ≥ n_free/2 forces solve_generalized_eigen's dense regime
         // (n ≤ max(64, 2·n_modes)), avoiding the shift-invert Cholesky panic on
@@ -5258,7 +5389,7 @@ mod tests {
         let width = 0.05_f64;
         let height = 0.1_f64;
 
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, constrained) = clamp_x_min_face(&mesh.nodes);
         let n_free = 3 * mesh.nodes.len() - constrained.len();
 
@@ -5374,7 +5505,7 @@ mod tests {
         let length = 0.02_f64;
         let width = 0.05_f64;
         let height = 0.1_f64;
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         assert!(
             3 * mesh.nodes.len() > 64,
             "fixture must exceed the dense-regime threshold to exercise the guard",
@@ -5441,7 +5572,7 @@ mod tests {
     ///      regression that re-densified while still emitting the right text
     ///      would be caught here.
     fn over_ceiling_mesh() -> BeamMesh {
-        build_beam_mesh(1.0_f64, 0.05_f64, 0.1_f64)
+        legacy_beam_mesh(1.0_f64, 0.05_f64, 0.1_f64)
     }
 
     /// See [`over_ceiling_mesh`] for what this asserts and why. `label` names the
@@ -5614,7 +5745,7 @@ mod tests {
     /// unreachable. The set is bit-identical either way.
     #[test]
     fn pinned_only_single_face_does_not_panic() {
-        let mesh = build_beam_mesh(0.02_f64, 0.05_f64, 0.1_f64);
+        let mesh = legacy_beam_mesh(0.02_f64, 0.05_f64, 0.1_f64);
 
         let bcs = z_only_x_min_bcs(&mesh);
         assert!(
@@ -7070,7 +7201,7 @@ mod tests {
             let width = 0.05_f64;
             let height = 0.1_f64;
             Self {
-                mesh: build_beam_mesh(length, width, height),
+                mesh: legacy_beam_mesh(length, width, height),
                 length,
                 width,
                 height,
@@ -8399,6 +8530,272 @@ mod tests {
         );
     }
 
+    // ── task 8252 (coordinate-target-fea ζ): the C8 grid on the modal path ──
+
+    /// `run_modal_analysis` inputs for a steel box under `supports`, two modes
+    /// along +Z, at `element_order` (P1 when `None`).
+    fn modal_point_scene(
+        [length, width, height]: [f64; 3],
+        supports: Vec<Value>,
+        element_order: Option<&str>,
+    ) -> Vec<Value> {
+        let mut inputs = modal_inputs(length, width, height, STEEL_DENSITY, 2, None);
+        let mut fields = vec![
+            ("n_modes".to_string(), Value::Int(2)),
+            ("boundary_conditions".to_string(), Value::List(supports)),
+            (
+                "reference_direction".to_string(),
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+            ),
+        ];
+        if let Some(order) = element_order {
+            fields.push((
+                "element_order".to_string(),
+                Value::enum_unit("ElementOrder", order),
+            ));
+        }
+        inputs[4] = modal_options(fields);
+        inputs
+    }
+
+    /// The modes of a Completed modal solve, read through the production
+    /// decoder [`decode_modal_result_modes`] (which refuses an empty list), so
+    /// no test spells the `ModalResult` field layout by hand.
+    fn decoded_modes(outcome: &ComputeOutcome) -> Vec<ModeParts> {
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("the modal solve must complete, got {outcome:?}");
+        };
+        decode_modal_result_modes(result)
+            .unwrap_or_else(|err| panic!("a Completed solve returns a ModalResult: {err}"))
+    }
+
+    /// The per-node entry count of every returned `Mode.shape` of a Completed
+    /// modal solve: the solved mesh's node count.
+    fn mode_shape_lengths(outcome: &ComputeOutcome) -> Vec<usize> {
+        decoded_modes(outcome)
+            .into_iter()
+            .map(|mode| {
+                mode.shape
+                    .expect("a solid modal solve writes every Mode.shape")
+                    .len()
+            })
+            .collect()
+    }
+
+    /// A PointSupport selects the C8 linear grid: 20 × 50 × 100 mm meshes
+    /// (1, 3, 6), so every shape has (1+1)(3+1)(6+1) = 56 entries; the same
+    /// box clamped at x_min only keeps its legacy (1, 1, 6), 2·2·7 = 28 (BT10).
+    #[test]
+    fn run_modal_analysis_meshes_the_coordinate_grid_only_with_a_point_support() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let dims = [0.02, 0.05, 0.1];
+        let with_point = run_modal_analysis(
+            &modal_point_scene(
+                dims,
+                vec![
+                    fixed_support("x_min"),
+                    point_support([0.01, 0.025, 0.05], 0.0),
+                ],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let lengths = mode_shape_lengths(&with_point.outcome);
+        assert!(lengths.iter().all(|&n| n == 56), "{lengths:?}");
+
+        let face_only = run_modal_analysis(
+            &modal_point_scene(dims, vec![fixed_support("x_min")], None),
+            None,
+            &CancellationHandle::new(),
+        );
+        let lengths = mode_shape_lengths(&face_only.outcome);
+        assert!(lengths.iter().all(|&n| n == 28), "BT10: {lengths:?}");
+    }
+
+    /// A thin P2 plate (H / min(L, W) = 1.9 / 10 = 0.19 < 0.2) with a point
+    /// takes C8's quadratic rule: in-plane size ≤ 5H/2 = 4.75 mm gives (3, 3, 2),
+    /// promoted to a (2·3+1)(2·3+1)(2·2+1) = 245-node lattice.
+    #[test]
+    fn run_modal_analysis_meshes_a_thin_p2_plate_with_a_point_on_the_quadratic_grid() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let run = run_modal_analysis(
+            &modal_point_scene(
+                [0.01, 0.01, 0.0019],
+                vec![
+                    fixed_support("x_min"),
+                    point_support([0.005, 0.005, 0.00095], 0.0),
+                ],
+                Some("P2"),
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let lengths = mode_shape_lengths(&run.outcome);
+        assert!(lengths.iter().all(|&n| n == 245), "{lengths:?}");
+    }
+
+    /// A 1 m square, 10 mm plate with a point 5 m above it: the coordinate grid
+    /// caps, and the off-body point fails the solve before assembly, carrying
+    /// the cap Warning ahead of the `FeaPointOffBody` Error.
+    #[test]
+    fn run_modal_analysis_fails_an_off_body_point_on_a_capped_grid_with_the_cap_warning() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        let run = run_modal_analysis(
+            &modal_point_scene(
+                [1.0, 1.0, 0.01],
+                vec![fixed_support("x_min"), point_support([0.5, 0.5, 5.0], 0.0)],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        assert!(!run.reused_assembly, "a refused solve reuses no assembly");
+        let ComputeOutcome::Failed { diagnostics, .. } = &run.outcome else {
+            panic!("an off-body PointSupport must fail, got {:?}", run.outcome);
+        };
+        let coded: Vec<_> = diagnostics.iter().map(|d| (d.severity, d.code)).collect();
+        assert_eq!(
+            coded,
+            vec![
+                (
+                    Severity::Warning,
+                    Some(DiagnosticCode::FeaSyntheticGridCapped)
+                ),
+                (Severity::Error, Some(DiagnosticCode::FeaPointOffBody)),
+            ],
+            "{diagnostics:#?}"
+        );
+    }
+
+    /// coordinate-target-fea ζ #8252: every PointSupport of a Completed modal
+    /// solve reports where it resolved, as one coded Info and one
+    /// `PointTargetResolved` payload per point, in list order, indexed by its
+    /// position in the WHOLE supports list (the face support is #0).
+    #[test]
+    fn run_modal_analysis_reports_each_point_support_s_resolution_in_list_order() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        use reify_compute_contract::{FeaDetail, PointTargetKind, StructuredComputeDetail};
+
+        let dims = [0.02, 0.05, 0.1];
+        let ats = [[0.01, 0.0125, 0.03], [0.015, 0.04, 0.08]];
+        let run = run_modal_analysis(
+            &modal_point_scene(
+                dims,
+                vec![
+                    fixed_support("x_min"),
+                    point_support(ats[0], 0.0),
+                    point_support(ats[1], 0.0),
+                ],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &run.outcome
+        else {
+            panic!("the modal solve must complete, got {:?}", run.outcome);
+        };
+        let infos: Vec<&Diagnostic> = diagnostics
+            .iter()
+            .filter(|d| d.code == Some(DiagnosticCode::FeaPointTargetResolved))
+            .collect();
+        assert_eq!(infos.len(), 2, "one Info per point: {diagnostics:#?}");
+        assert!(
+            infos.iter().all(|d| d.severity == Severity::Info),
+            "{infos:#?}"
+        );
+
+        // One element of the (1, 3, 6) coordinate grid: L/nx, W/ny, H/nz.
+        let element = [dims[0] / 1.0, dims[1] / 3.0, dims[2] / 6.0];
+        assert_eq!(structured_detail.len(), 2, "{structured_detail:#?}");
+        for (detail, (expected_index, at)) in
+            structured_detail.iter().zip([(1u32, ats[0]), (2, ats[1])])
+        {
+            let StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
+                kind,
+                index,
+                node_count,
+                centroid,
+            }) = detail
+            else {
+                panic!("expected a PointTargetResolved payload, got {detail:?}");
+            };
+            assert_eq!(*kind, PointTargetKind::Support);
+            assert_eq!(*index, expected_index);
+            assert_eq!(*node_count, 1, "a radius-0 point resolves to one node");
+            for k in 0..3 {
+                assert!(
+                    (centroid[k] - at[k]).abs() <= element[k],
+                    "PointSupport #{index}: centroid {centroid:?} must lie within one \
+                     element {element:?} of its at {at:?}"
+                );
+            }
+        }
+
+        // BT10: a face-only solve reports no resolution.
+        let face_only = run_modal_analysis(
+            &modal_point_scene(dims, vec![fixed_support("x_min")], None),
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &face_only.outcome
+        else {
+            panic!(
+                "the face-only solve must complete, got {:?}",
+                face_only.outcome
+            );
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.code != Some(DiagnosticCode::FeaPointTargetResolved)),
+            "{diagnostics:#?}"
+        );
+        assert!(structured_detail.is_empty(), "{structured_detail:#?}");
+
+        // A refused (off-body) solve emits neither.
+        let refused = run_modal_analysis(
+            &modal_point_scene(
+                dims,
+                vec![
+                    fixed_support("x_min"),
+                    point_support(ats[0], 0.0),
+                    point_support([0.01, 0.025, 5.0], 0.0),
+                ],
+                None,
+            ),
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Failed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &refused.outcome
+        else {
+            panic!(
+                "an off-body PointSupport must fail, got {:?}",
+                refused.outcome
+            );
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.code != Some(DiagnosticCode::FeaPointTargetResolved)),
+            "{diagnostics:#?}"
+        );
+        assert!(structured_detail.is_empty(), "{structured_detail:#?}");
+    }
+
     /// Characterization guard: `[Pinned(x_min), Pinned(x_max)]` realizes Z on
     /// every end-face node plus exactly three neutral-axis anchors — X and Y at
     /// the x_min node, Y at the x_max node — the set that yields the
@@ -9247,7 +9644,7 @@ mod tests {
         // generalized regime, which handles the singular `K_free` without the
         // shift-invert Cholesky panic.
         let (length, width, height) = (0.02_f64, 0.05_f64, 0.1_f64);
-        let n_free = 3 * build_beam_mesh(length, width, height).nodes.len();
+        let n_free = 3 * legacy_beam_mesh(length, width, height).nodes.len();
 
         let value_inputs = vec![
             damped_material(ETA),
@@ -9613,7 +10010,7 @@ mod tests {
         };
         assert!(!modes.is_empty(), "happy-path solve must return ≥ 1 mode");
 
-        let mesh = build_beam_mesh(0.02, 0.05, 0.1);
+        let mesh = legacy_beam_mesh(0.02, 0.05, 0.1);
         let n_nodes = mesh.nodes.len();
 
         for (i, mode) in modes.iter().enumerate() {
@@ -9692,7 +10089,7 @@ mod tests {
         let height = 0.1_f64;
 
         // Oracle: direct solve_modal_core call with the same inputs the trampoline uses.
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let (bcs, _) = clamp_x_min_face(&mesh.nodes);
         let eigen_opts = EigenSolverOptions {
             n_modes: 3,
@@ -9802,7 +10199,7 @@ mod tests {
         // Expected node counts, via the SAME shared helpers the trampoline /
         // solve_modal_core use, so they track any mesh change: P1 = the beam-mesh
         // node count; P2 = the promoted (edge-midpoint-inserted) node count.
-        let mesh = build_beam_mesh(length, width, height);
+        let mesh = legacy_beam_mesh(length, width, height);
         let n_nodes_p1 = mesh.nodes.len();
         let (nodes_p2, _tets_p2) = promote_tets_to_p2(&mesh.nodes, &mesh.tets);
         let n_nodes_p2 = nodes_p2.len();

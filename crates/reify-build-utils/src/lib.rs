@@ -423,7 +423,7 @@ fn tbb_pin_lib() -> PathBuf {
 ///
 /// Mechanism A″ (task #5192) gives the binary its OWN direct NEEDED
 /// `libtbb.so.12`, resolved via this tbb-only pin dir, so the loader loads
-/// the deps `libtbb.so.12.18` (which has symbols the system `libtbb.so.12`
+/// the deps copy of `libtbb.so.12` (which has symbols the system `libtbb.so.12`
 /// lacks) first, and every later `libtbb.so.12` soname need binds that
 /// already-loaded copy. It was written for system OCCT 7.8's transitive
 /// `libTKernel` -> `libtbb` edge, which a binary's non-transitive DT_RUNPATH
@@ -494,7 +494,7 @@ const SYSTEM_LIB_DIR: &str = "/usr/lib/x86_64-linux-gnu";
 /// libgcc_s, and the glib/cairo/dbus family `reify-gui`'s GTK/WebKit stack
 /// NEEDs). Before #8269 OCCT's lib dir was the system dir, which provided
 /// this ordering by accident; since #8269 OCCT's lib dir IS the deps prefix,
-/// so the ordering is stated here. The deps-owned sonames (`libTK*.so.7.9`,
+/// so the ordering is stated here. The deps-owned sonames (`libTK*.so.8.0`,
 /// `libgmsh.so.4.15`, `libopenvdb.so.13.0`) have no copy in the system dir,
 /// so they still resolve from the deps prefix; `libtbb.so.12` is taken
 /// earlier still, by [`emit_tbb_pin_for_bins`]'s pin dir.
@@ -512,11 +512,11 @@ pub fn emit_system_lib_dir_for_bins() {
 /// Read the SONAME suffix encoded into the canonical symlink for `lib_name`
 /// at `lib_dir`. Used by `reify-kernel-occt/build.rs` to pin OCCT linkage to
 /// the exact filename that exists at the resolved `lib_dir` (e.g.
-/// `:libTKernel.so.7.9.3` in the conda `/opt/reify-deps/lib` the occt row
+/// `:libTKernel.so.8.0.2` in the conda `/opt/reify-deps/lib` the occt row
 /// leads with), so no other `-L` dir of the link can supply OCCT.
 ///
 /// Returns the trailing version segment (everything after `lib<name>.so.`):
-/// `"7.9.3"` in the conda one-hop layout `libTKernel.so → libTKernel.so.7.9.3`,
+/// `"8.0.2"` in the conda one-hop layout `libTKernel.so → libTKernel.so.8.0.2`,
 /// `"7.8"` in a Debian two-hop layout `libTKernel.so → libTKernel.so.7.8`. Returns
 /// `None` if the symlink is missing, unreadable, or has no version suffix —
 /// callers fall back to a hard-coded default.

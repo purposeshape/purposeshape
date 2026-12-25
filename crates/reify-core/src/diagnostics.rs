@@ -319,7 +319,13 @@ pub enum DiagnosticCode {
     /// or Jacobian entry was NaN or ±∞ where the solve stood, so it could judge
     /// nothing there.
     ConstraintUnsatisfiable,
-    /// Origin: three producers, all carrying the shared "not uniquely determined" phrase:
+    /// Origin: four producers, all carrying the shared "not uniquely determined" phrase:
+    /// - `crates/reify-constraints/src/cpsat/strict_auto.rs` (`StrictWitnesses::non_uniqueness_error`),
+    ///   emitted when an exact CP-SAT enumeration with no objective finds two solutions that
+    ///   disagree on a strict auto (P3 §3.4, interim). Severity::Error, one per CP-SAT
+    ///   component solve. Its message names both solutions' strict projections as
+    ///   `{<id> = <value>, ...}; {<id> = <value>, ...}`, claims no total count, and suggests
+    ///   adding a selecting constraint or declaring the parameters `auto(free)`.
     /// - `crates/reify-constraints/src/solver.rs::verify_uniqueness`, perturbation re-solve
     ///   (`Determinedness::NotDetermined`). Canonical message:
     ///   `"strict auto parameter resolution is not uniquely determined — consider using auto(free) for exploration"`.
@@ -4400,6 +4406,37 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaPointTargetFieldInvalid,
 
+    /// Origin: `crates/reify-eval/src/compute_targets/synthetic_grid.rs`
+    /// (ζ #8252; coordinate-target-fea C8/C9). `Severity::Warning`, emitted
+    /// once per static or modal solve whose synthetic box, refined for a
+    /// coordinate-addressed target, would exceed
+    /// `SYNTHETIC_GRID_DOF_CEILING`: the box is coarsened in-plane to a
+    /// common element size that fits, and the solve runs on it. The message
+    /// names the requested grid, the grid solved on and the ceiling.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `W_FEA_SYNTHETIC_GRID_CAPPED`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaSyntheticGridCapped,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`,
+    /// `resolution_reports`, emitted by the modal trampoline
+    /// (`modal_ops::run_modal_analysis`; ζ #8252; coordinate-target-fea C8/§11).
+    /// `Severity::Info` (never upgraded), emitted once per coordinate target
+    /// of a Completed solve: where the target resolved on the solved mesh.
+    /// The message names the kind and the target's 0-based list index
+    /// (`PointSupport #<i>`), its `at`, the patch's node count and the
+    /// patch centroid; the same facts travel as the structured
+    /// `FeaDetail::PointTargetResolved` payload beside it. A refused or
+    /// failed solve emits none.
+    ///
+    /// θ #8257 reuses it per adaptive iteration.
+    ///
+    /// The PRD-prose mnemonic for this code is `fea_point_target_resolved`
+    /// (lowercase, an Info notice, as for `HexWedgePromoted`; the `E_*`/`W_*`
+    /// bridge table carries no row for it).
+    FeaPointTargetResolved,
+
 
     /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
     /// (ambient-default collection pre-pass — ambient-default-material task B).
@@ -6863,6 +6900,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::FeaPointTargetFieldInvalid,
             "E_FEA_POINT_TARGET_FIELD_INVALID",
+        ),
+        (
+            DiagnosticCode::FeaSyntheticGridCapped,
+            "W_FEA_SYNTHETIC_GRID_CAPPED",
         ),
         (
             DiagnosticCode::DuplicateAmbientDefault,

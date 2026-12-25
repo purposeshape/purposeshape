@@ -173,12 +173,12 @@ fn main() {
     // `reify-gui` link with several `-L` dirs (the system multiarch dir among
     // them), and a bare `-lTKernel` would take whichever dir's `libTKernel.so`
     // comes first. Linking the OCCT-detected lib_dir's exact filename (e.g.
-    // `:libTKernel.so.7.9.3` in the conda layout) makes the link impervious to
+    // `:libTKernel.so.8.0.2` in the conda layout) makes the link impervious to
     // every other `-L`, so no other dir can supply libTK*.
     //
     // The first-level symlink target is read at build time so this adapts to
-    // whatever OCCT the row resolved. Fallback `"7.9"` is the deps tree's
-    // major.minor (`libTKernel.so.7.9` exists beside `libTKernel.so.7.9.3`
+    // whatever OCCT the row resolved. Fallback `"8.0"` is the deps tree's
+    // major.minor (`libTKernel.so.8.0` exists beside `libTKernel.so.8.0.2`
     // there).
     //
     // Since task 6343 this fallback should be UNREACHABLE under a gated
@@ -188,14 +188,14 @@ fn main() {
     // pipeline, which have no preflight in front of them.
     let so_version = read_soname_version(&lib_dir, "TKernel").unwrap_or_else(|| {
         println!(
-            "cargo:warning=Could not detect OCCT SONAME from {} — falling back to '7.9'. \
+            "cargo:warning=Could not detect OCCT SONAME from {} — falling back to '8.0'. \
              If your OCCT install uses a different version, set OCCT_LIB_DIR. \
              Under the verify pipeline this is unreachable: \
              scripts/check-manifold-deps.sh's OCCT arm rejects an undeterminable \
              SONAME, so the link would otherwise pin a version nobody verified.",
             lib_dir.display()
         );
-        "7.9".to_string()
+        "8.0".to_string()
     });
     // The one record of the linked SONAME for Rust code: `occt_soname()`.
     println!("cargo:rustc-env=REIFY_OCCT_SONAME={so_version}");

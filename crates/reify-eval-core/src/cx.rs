@@ -70,7 +70,7 @@ impl Cx {
     /// engine `R` states (proposed contract 5.1, 5.3), so a result whose
     /// run asked for it is found only on a core whose resource of type `R`
     /// states the same engine. A kind calls an outside engine only inside
-    /// such a section (proposed contract O19): an engine called outside one
+    /// such a section (proposed contract O20): an engine called outside one
     /// enters no key.
     pub async fn exclusive<R, T, F>(&self, section: F) -> T
     where

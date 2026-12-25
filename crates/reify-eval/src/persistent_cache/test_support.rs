@@ -70,7 +70,7 @@ fn set_mtime(path: &Path, mtime: std::time::SystemTime) {
 /// shares ONE list: a new variant is added here once.
 #[cfg(test)]
 pub(crate) fn all_fea_structured_detail() -> Vec<StructuredComputeDetail> {
-    use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode};
+    use reify_compute_contract::{ElementId, FeaDetail, PointTargetKind, RigidBodyMode};
     vec![
         StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
             rigid_body_modes: RigidBodyMode::ALL.into(),
@@ -80,6 +80,12 @@ pub(crate) fn all_fea_structured_detail() -> Vec<StructuredComputeDetail> {
         }),
         StructuredComputeDetail::Fea(FeaDetail::UnresolvedSelector {
             selector_path: "top".into(),
+        }),
+        StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
+            kind: PointTargetKind::Support,
+            index: 2,
+            node_count: 1,
+            centroid: [0.1, 0.148, 0.006],
         }),
     ]
 }

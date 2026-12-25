@@ -28,11 +28,11 @@ pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 ///
 /// **A tripwire, not a gate** (PRD D5 / ratified decision 4): a violation is
 /// *reported* and execution proceeds exactly as before. A fired tripwire means
-/// a hole in the eval-layer gate (`required_length_value` /
-/// `required_length_values`, `crates/reify-eval/src/geometry_ops.rs:482`/`:523`),
-/// not a kernel bug. Canonical rationale, plus the C2 corollary about
-/// `GeometryOp` construction routes, lives with the shared classifier in
-/// `crates/reify-ir/src/kernel_validation.rs`. Contract:
+/// a hole in the eval-layer gate
+/// (`reify_eval::geometry_ops::args::named::required_length_value` /
+/// `required_length_values`), not a kernel bug. Canonical rationale, plus the
+/// C2 corollary about `GeometryOp` construction routes, lives with the shared
+/// classifier in `crates/reify-ir/src/kernel_validation.rs`. Contract:
 /// `docs/prds/v0_6/units-length-gate-completion.md` C4/D5, boundary rows 13-14.
 ///
 /// It is the SECOND, INDEPENDENT detection layer: the first is the closure

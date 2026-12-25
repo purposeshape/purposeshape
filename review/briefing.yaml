@@ -243,7 +243,7 @@ subprojects:
       builtin signature registry), reify-compute-contract (the OCCT-free
       ComputeFn contract severed from reify-eval), reify-spec-conformance
       (the language-spec fixture corpus) and what remains of reify-runtime
-      (commitment / priority-promotion policy only).
+      (commitment policy plus Priority / traits_to_priority only).
 
     key_scenarios:
       - "A .ri file is parsed, compiled and evaluated: param defaults propagate, let bindings compute in dependency order, constraints report satisfied/violated/indeterminate"
@@ -273,7 +273,7 @@ subprojects:
       - decision: "Custom incremental engine instead of Salsa; immutable im-rs HAMT snapshots with O(1) clone"
         why: "docs/research/salsa-fit-gap-analysis.md — the snapshot model, two-phase resolution and topology-changing guards don't fit Salsa. NodeCache clone intentionally drops warm_state."
       - decision: "reify-runtime's async ConcurrentScheduler / ConcurrentEvalAdapter were DELETED as dead code (task 5065, 2026-07-18)"
-        why: "Zero production callers. The crate is now commitment.rs plus lib.rs's Priority / traits_to_priority, and a sequential SequentialScheduler / NodeEvaluator pair that nothing outside the crate's own unit tests uses (warm_startable_assert.rs was deleted by #9270, as PriorityPromoter / priority_promotion.rs was by #9211). Its only production consumer is reify-cli's display-only dev inspect-node, which reads commitment's override types and traits_to_priority / Priority; reify-eval uses the crate as a dev-dependency. Do not flag the missing concurrent scheduler as a regression, and do not resurrect it without a consumer. WarmStatePool lives in reify-eval; its drain_events are journaled and consumed by the GUI's EngineSession (task 3582)."
+        why: "Zero production callers. The crate is now commitment.rs plus lib.rs's Priority / traits_to_priority only (warm_startable_assert.rs was deleted by #9270, as PriorityPromoter / priority_promotion.rs was by #9211; the sequential SequentialScheduler / NodeEvaluator / Task scaffold, which nothing outside the crate's own unit tests used, was deleted for the same reason by #11163). Its only production consumer is reify-cli's display-only dev inspect-node, which reads commitment's override types and traits_to_priority / Priority; reify-eval uses the crate as a dev-dependency. Do not flag the missing concurrent scheduler as a regression, and do not resurrect it without a consumer. WarmStatePool lives in reify-eval; its drain_events are journaled and consumed by the GUI's EngineSession (task 3582)."
       - decision: "Type::Real was deleted (task 4373); Real is a resolver spelling of the dimensionless scalar"
         why: "Canonicalisation is complete, not partial — there is one dimensionless cell."
       - decision: "reify-builtins is an enum-keyed registry (BuiltinRow/BuiltinId) that holds no Value and no fn pointers, depends on reify-core only, and has migrated only the α seed"
@@ -519,8 +519,10 @@ subprojects:
       User-facing tools: the CLI (check, test, build, run/eval, report, doc,
       lsp, gui, gui-debug, explain, dev, cache), an LSP server
       with cross-file rename/references/goto-def and workspace-wide doc
-      indexing, an MCP server exposing read/write/navigation tools plus the
-      language-reference chunks that design agents read, the reify.toml
+      indexing, the reify-mcp crate providing the MCP tool registry
+      (read/write/navigation tools), the JSON-RPC envelope and the
+      language-reference chunks that design agents read, which the GUI's
+      endpoints host (reify-mcp no longer ships a server), the reify.toml
       manifest crate, and the doc generator (reify-doc / reify-doc-build).
 
     key_scenarios:
@@ -535,7 +537,7 @@ subprojects:
     what_working_means:
       - "check/test/build exit codes match the contract above; build produces non-empty STEP"
       - "LSP diagnostics carry correct spans; rename across files applies atomically"
-      - "MCP tools/list returns the advertised set; set_parameter is visible in subsequent get_parameters; tool errors use isError:true in the result body"
+      - "On the live reify-debug endpoint (gui debug_server handle_mcp, REIFY_DEBUG=1): tools/list returns the tool_defs() set; set_parameter is visible in subsequent get_parameters; tool errors use isError:true in the result body; a notification gets HTTP 202 with no body (rule: reify_mcp::jsonrpc::classify)"
       - "reify-config's `Manifest::from_toml_str` rejects a malformed reify.toml with a clear diagnostic (library-level only; no binary loads the file, so a CLI probe proves nothing — see docs/notes/reify-toml-schema.md)"
       - "Doc output is deterministic across re-runs"
       - "All tests pass for reify-lsp, reify-mcp, reify-cli, reify-config, reify-doc, reify-doc-build"

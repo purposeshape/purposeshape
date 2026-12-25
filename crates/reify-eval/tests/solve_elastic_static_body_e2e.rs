@@ -126,9 +126,9 @@ extern crate reify_kernel_gmsh as _;
 extern crate reify_kernel_occt as _;
 
 /// Grid node count of the scalar-dims **synthetic** cantilever mesh for the
-/// standard 1 m × 100 mm × 100 mm beam: `synthetic_grid_counts(1.0, 0.1)` gives
-/// `nx = round(1.0/0.1 × 6) = 60`, `ny = 1`, `nz = 6`, so nodes =
-/// `(60+1)(1+1)(6+1) = 61×2×7 = 854`. The realized-mesh path MUST differ from
+/// standard 1 m × 100 mm × 100 mm beam: its legacy `synthetic_grid` (no
+/// coordinate kind) gives `nx = round(1.0/0.1 × 6) = 60`, `ny = 1`, `nz = 6`,
+/// so nodes = `(60+1)(1+1)(6+1) = 61×2×7 = 854`. The realized-mesh path MUST differ from
 /// this (its `ny` follows the 100 mm width → `ny = 6`, not the hardcoded 1).
 const SYNTHETIC_GRID_NODES: usize = 854;
 

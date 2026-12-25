@@ -11,7 +11,8 @@ fn ids(parents: Shared<'_>) -> Vec<GeometryHandleId> {
 fn role_names_the_parent_role_of_each_shape() {
     let h = GeometryHandleId(1);
     let profiles = [GeometryHandleId(2)];
-    let cases: [(Shared<'_>, ParentRole); 6] = [
+    let operands = [GeometryHandleId(3), GeometryHandleId(4)];
+    let cases: [(Shared<'_>, ParentRole); 7] = [
         (GeometryOpParents::None, ParentRole::None),
         (
             GeometryOpParents::Pair {
@@ -35,6 +36,10 @@ fn role_names_the_parent_role_of_each_shape() {
         (
             GeometryOpParents::TopologySelector(&h),
             ParentRole::TopologySelector,
+        ),
+        (
+            GeometryOpParents::VariadicOperands(&operands),
+            ParentRole::VariadicOperands,
         ),
     ];
     for (parents, expected) in cases {
@@ -68,6 +73,11 @@ fn into_iter_yields_each_shapes_handles_in_field_order() {
     assert_eq!(
         ids(GeometryOpParents::VariadicProfiles(&[])),
         Vec::<GeometryHandleId>::new()
+    );
+    assert_eq!(
+        ids(GeometryOpParents::VariadicOperands(&profiles)),
+        vec![h1, h2, h3],
+        "VariadicOperands yields the base, then every tool, in order"
     );
 }
 

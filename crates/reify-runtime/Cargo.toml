@@ -3,7 +3,7 @@ name = "reify-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Task scheduling runtime (stub in M1)"
+description = "Node commitment policy and the scheduling Priority / traits_to_priority mapping"
 
 [dependencies]
 workspace-feature-union.workspace = true
@@ -21,7 +21,6 @@ tracing.workspace = true
 test-utils = []
 
 [dev-dependencies]
-reify-test-support.workspace = true
 reify-constraints.workspace = true
 # time feature intentionally dev-only: tests need sleep/timeout, production code should not
 tokio = { workspace = true, features = ["time"] }

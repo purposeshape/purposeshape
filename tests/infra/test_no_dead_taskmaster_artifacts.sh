@@ -87,6 +87,15 @@ assert "no .taskmaster/tasks/tasks.json reference in .claude/skills/audit/refere
 assert "no .taskmaster/tasks/tasks.json reference in crates/reify-audit/src/bin/reify-audit.rs" \
     bash -c '! grep -qF ".taskmaster/tasks/tasks.json" "$1/crates/reify-audit/src/bin/reify-audit.rs"' -- "$REPO_ROOT"
 
+# The CLI's policy, task loading included, lives in the library's `cli` module
+# (task 12463). Each assert first requires its path to exist, so a move cannot
+# turn it into a vacuous pass over a missing file.
+assert "no .taskmaster/tasks/tasks.json reference in crates/reify-audit/src/cli.rs" \
+    bash -c 'test -f "$1/crates/reify-audit/src/cli.rs" && ! grep -qF ".taskmaster/tasks/tasks.json" "$1/crates/reify-audit/src/cli.rs"' -- "$REPO_ROOT"
+
+assert "no .taskmaster/tasks/tasks.json reference under crates/reify-audit/src/cli/" \
+    bash -c 'test -d "$1/crates/reify-audit/src/cli" && ! grep -rqF ".taskmaster/tasks/tasks.json" "$1/crates/reify-audit/src/cli/"' -- "$REPO_ROOT"
+
 assert "no .taskmaster/tasks/tasks.json reference in scripts/reify-audit-predone-wrapper.sh" \
     bash -c '! grep -qF ".taskmaster/tasks/tasks.json" "$1/scripts/reify-audit-predone-wrapper.sh"' -- "$REPO_ROOT"
 

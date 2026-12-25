@@ -52,7 +52,7 @@
 # The serve is spawned under an explicit `env JCODEMUNCH_GIT_ROOT_IDENTITY=0`
 # prefix, exactly as `scripts/jcodemunch-index-reify.sh` (β) does for the
 # indexer. Without it, jcodemunch resolves a GIT identity — at the pinned
-# 1.108.54 `config.py:384` ships `"git_root_identity": True` — and answers for
+# 1.108.54 `config.py::DEFAULTS` ships `"git_root_identity": True` — and answers for
 # `leodearden/reify` (the empty husk) rather than for the per-path
 # `local/reify-4ae45bbd` that β actually indexes. Every invocation site carries
 # this obligation (PRD §4.2 / the capability manifest's note at §2: "β does; δ
@@ -257,8 +257,9 @@ fi
 # (`scripts/jcodemunch-index-reify.sh`) and to nothing else. NOTHING is ever
 # appended to this array: in particular the `index` subcommand is never used
 # (it is the only subparser accepting `--paths-from`, which DELETEs every
-# previously-indexed file absent from its list — server.py:6505,
-# index_folder.py:1505-1511, sqlite_store.py:1698), and neither is `watch`.
+# previously-indexed file absent from its list — `jcodemunch-mcp@1.108.54 server.py::main`,
+# `index_folder.py::index_folder`, `sqlite_store.py::detect_changes_with_mtimes`),
+# and neither is `watch`.
 #
 # THE PIN, THE INTERPRETER AND THE IDENTITY LEVER ALL COME FROM THE LIB.
 # `scripts/lib_jcodemunch_pin.sh`, sourced at the top of this file, defines

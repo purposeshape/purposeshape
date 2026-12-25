@@ -1,5 +1,5 @@
-# tests/infra/run-all-spawn-weights.manifest — expected durations of the heavy
-# pool members.
+# tests/infra/run-all-spawn-weights.manifest — expected durations of the
+# pool members that run 10 s or more.
 #
 # Format: `<test_basename> <seconds>` rows; comment and blank lines are
 # ignored. Parsed by run-all-spawn-order-lib.sh.
@@ -9,58 +9,74 @@
 # wall, never a verdict; but a row naming a test that is no longer a pool
 # member fails the gate (see below), so rename or drop its row with the test.
 #
-# Values: the median member duration, in rounded seconds, over the passing
-# merge test legs of 2026-W48/W49 in data/verify-logs/verify-runs.jsonl (74
-# legs; a member that landed mid-window counts only the legs it ran in), for
-# every pool member whose median was at least 60 s.
+# Values: all on ONE host's scale, verify-trial, the host that runs most
+# merges. Each row is the member's median duration, in rounded seconds, over
+# the passing merge test legs started 2026-12-18T00:00Z..2026-12-25T00:00Z in
+# that host's data/verify-logs/verify-runs.jsonl (108 legs; a member that ran
+# in only some of those legs counts only those). There is a row for every
+# pool member whose median was at least 10 s. Weights only set an order, so a
+# row measured on another host, or on a one-off local run, must not be mixed
+# in: re-derive the whole file on one host's ledger.
 #
 # Every row must be well-formed and name a `pool` member of
 # run-all-classification.manifest; test_run_all_spawn_order.sh checks both.
-# Not in that window (task 11181 pooled it after): one local run's wall at load ~125-210, until re-measured.
-test_tree_sitter_build_rs.sh 550
-test_verify_scope.sh 524
-test_verify_narrowing_selection.sh 328
-test_verify_scope_record.sh 290
-test_verify_print_gates.sh 271
-test_warm_lane_audit.sh 265
-test_tree_sitter_parse_isolation.sh 255
-# Not in that window (task 9112 added it after): one local run's wall at load ~90, until re-measured.
-test_verify_plan_cases.sh 254
-test_warm_lane_gc.sh 244
-test_run_all_ambient_isolation.sh 217
-test_seed_warm_lane.sh 212
-test_affected_crates_lib.sh 205
-test_with_jcodemunch_serve.sh 170
-# Not in that window (task 11181 pooled it after): one local run's wall at load ~185-210, until re-measured.
-test_tree_sitter_generate_stamp.sh 168
-test_proc_reaper.sh 164
-test_verify_executor_contract.sh 152
-test_compute_trampoline_registration_wired.sh 140
-test_task_branch_contamination_sweep.sh 121
-test_trampoline_decode_ratchet.sh 120
-test_verify_policy.sh 120
-test_verify_selector_copies.sh 119
-# Not in that window (task 7383 added it after): one local run's wall at load ~111, until re-measured.
-test_printer_v01_check_clean.sh 110
-# Re-measured after task 8694 deleted Sections D-G: one local run's wall at load ~190, until re-measured.
-test_slot_timeout_marker.sh 109
-test_cpu_admit.sh 98
-test_warm_lane_gc_sweep.sh 89
-test_gui_vitest_rpc_hardening.sh 86
-test_refresh_warm_base.sh 85
-test_no_prebuilt_reify_bin_spawn.sh 83
-test_git_rerere_guard.sh 82
-test_run_all_member_lifetime.sh 82
-test_run_gui_scripts.sh 80
-test_agent_cargo_shim.sh 79
-test_verify_pipeline_guard.sh 79
-test_lib_task_citation.sh 71
-# Not in that window (task 8696 split it out of test_run_all.sh): test_run_all.sh's
-# window median 207 shared out by the six split suites' standalone walls at load
-# ~125-230 (pool 373 of a 1089 sum, so 373 * 207 / 1089), until re-measured. The
-# other five scale under 60 and have no row: test_run_all.sh 41, subset 38,
-# markers 27, host_infra 21, flaky 9.
-test_run_all_pool.sh 71
-test_verify_background_sweep_ledger.sh 61
-test_cited_test_paths_resolve.sh 60
-test_tree_sitter_abi_pin.sh 60
+test_with_jcodemunch_serve.sh 147
+test_verify_scope_record.sh 137
+test_run_all_ambient_isolation.sh 121
+test_verify_scope.sh 121
+test_verify_narrowing_selection.sh 113
+test_verify_plan_cases.sh 113
+test_affected_crates_lib.sh 98
+test_cpu_admit.sh 90
+test_compute_trampoline_registration_wired.sh 85
+test_seed_warm_lane.sh 85
+test_run_all.sh 82
+test_run_all_member_lifetime.sh 73
+test_agent_cargo_shim.sh 64
+test_verify_executor_contract.sh 63
+test_verify_policy.sh 63
+test_tree_sitter_build_rs.sh 53
+test_verify_pipeline_guard.sh 52
+test_trampoline_decode_ratchet.sh 48
+test_verify_print_gates.sh 48
+test_jobserver_balancer.sh 47
+test_warm_lane_audit.sh 46
+test_warm_lane_gc.sh 42
+test_printer_v01_check_clean.sh 38
+test_verify_sandbox_inventory.sh 35
+test_proc_reaper.sh 32
+test_verify_selector_copies.sh 32
+test_run_all_pool.sh 31
+test_task_branch_contamination_sweep.sh 29
+test_tree_sitter_generate_stamp.sh 28
+test_verify_env_ambient_isolation.sh 28
+test_gui_vitest_rpc_hardening.sh 24
+test_portable_timeout.sh 24
+test_run_all_phase_log.sh 23
+test_no_prebuilt_reify_bin_spawn.sh 22
+test_run_all_member_tmpdir.sh 22
+test_verify_background_sweep_ledger.sh 22
+test_run_gui_scripts.sh 20
+test_verify_events.sh 19
+test_harness_layout.sh 17
+test_occt_flock_gate.sh 17
+test_refresh_warm_base.sh 17
+test_verify_confirm_outcome.sh 16
+test_await_merge_landing.sh 15
+test_git_rerere_guard.sh 15
+test_warm_lane_gc_sweep.sh 15
+test_find_uses_smoke_runner.sh 14
+test_release_alpha.sh 14
+test_slot_timeout_marker.sh 14
+test_verify_ledger_e2e.sh 14
+test_verify_plan_structure.sh 14
+test_docker_create_probe.sh 13
+test_verify_ledger_cli.sh 13
+test_no_bare_holder_sleep_grace.sh 12
+test_prd_decompose_verify.sh 12
+test_verify_compile_gate.sh 12
+test_verify_offline_gui_confirm.sh 12
+test_canon_cache_units.sh 11
+test_lib_task_citation.sh 11
+test_verify_offline_debug_profile.sh 11
+test_canon_run_units.sh 10

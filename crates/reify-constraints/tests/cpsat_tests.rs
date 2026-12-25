@@ -1,12 +1,19 @@
 //! Tests for the CpSatSolver — discrete/logical constraint solver.
+//!
+//! Multi-model search tests declare their autos `auto(free)` (`free: true`),
+//! because a strict multi-model solve with no objective is an Error (introduced
+//! by #6554); the strict case is pinned in the strict-auto section at the end.
 
 use reify_constraints::CpSatSolver;
 use reify_test_support::builders::*;
 use reify_test_support::values::*;
-use reify_core::{DiagnosticCode, Type};
+use reify_core::{Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
 use reify_ir::{
-    AutoParam, ConstraintSolver, NoProgressReason, ResolutionProblem, SolveResult, Value, ValueMap,
+    AutoParam, CompiledExpr, ConstraintSolver, NoProgressReason, ObjectiveSense, ObjectiveSet,
+    OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value,
+    ValueMap,
 };
+use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
 // step-1: boolean SAT with 3 Bool auto params
@@ -34,17 +41,17 @@ fn boolean_sat_3_params() {
             AutoParam {
                 id: a_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: b_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: c_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
         ],
         constraints: vec![(cnid("Part", 0), constraint_expr)],
@@ -135,12 +142,12 @@ fn implication_if_a_then_b() {
             AutoParam {
                 id: a_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: b_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
         ],
         constraints: vec![(cnid("Part", 0), constraint_expr)],
@@ -236,22 +243,22 @@ fn cardinality_at_most_2_of_4() {
             AutoParam {
                 id: a_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: b_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: c_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: d_id.clone(),
                 param_type: Type::Bool,
-                free: false,
+                free: true,
             },
         ],
         constraints: vec![
@@ -327,7 +334,7 @@ fn enum_constraint_excludes_one_variant() {
         auto_params: vec![AutoParam {
             id: x_id.clone(),
             param_type: Type::Enum("Material".into()),
-            free: false,
+            free: true,
         }],
         constraints: vec![(cnid("Part", 0), c1), (cnid("Part", 1), c2)],
         current_values: ValueMap::new(),
@@ -388,12 +395,12 @@ fn integer_constraint_sum_equals_10() {
             AutoParam {
                 id: x_id.clone(),
                 param_type: Type::Int,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: y_id.clone(),
                 param_type: Type::Int,
-                free: false,
+                free: true,
             },
         ],
         constraints: vec![
@@ -470,17 +477,17 @@ fn all_different_3_ints() {
             AutoParam {
                 id: x_id.clone(),
                 param_type: Type::Int,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: y_id.clone(),
                 param_type: Type::Int,
-                free: false,
+                free: true,
             },
             AutoParam {
                 id: z_id.clone(),
                 param_type: Type::Int,
-                free: false,
+                free: true,
             },
         ],
         constraints: [
@@ -685,7 +692,7 @@ fn engine_int_problem(constraints: Vec<reify_ir::CompiledExpr>) -> ResolutionPro
         auto_params: vec![AutoParam {
             id: vcid("Part", "n"),
             param_type: Type::Int,
-            free: false,
+            free: true,
         }],
         constraints: constraints
             .into_iter()
@@ -812,4 +819,293 @@ fn a_one_sided_int_auto_stays_non_enumerable() {
         ),
         other => panic!("expected NoProgress, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Strict-auto non-uniqueness on CP-SAT's feasibility arm (P3 §3.4, introduced
+// by #6554).
+//
+// A strict `auto` declares that the constraints determine its value. When no
+// objective is declared and two models disagree on a strict auto, `solve`
+// reports an Error naming both models' strict projections instead of returning
+// the first one. Free autos keep `Solved { unique: false }`. Under a declared
+// objective the strict declaration constrains the argmin set, which the ranked
+// path judges, so the rule does not run there.
+//
+// Messages are asserted only as `<id> = <value>` pairs built from the
+// `ValueCellId` and `Value` `Display` impls, never as prose.
+// ---------------------------------------------------------------------------
+
+/// A Bool auto `Part.<member>`, strict unless `free`.
+fn part_bool_auto(member: &str, free: bool) -> AutoParam {
+    AutoParam {
+        id: vcid("Part", member),
+        param_type: Type::Bool,
+        free,
+    }
+}
+
+fn part_bool(member: &str) -> CompiledExpr {
+    value_ref_typed("Part", member, Type::Bool)
+}
+
+/// A problem over `autos` and `constraints` (numbered in order) under an
+/// optional objective.
+fn part_problem(
+    autos: Vec<AutoParam>,
+    constraints: Vec<CompiledExpr>,
+    objective: Option<ObjectiveSet>,
+) -> ResolutionProblem {
+    ResolutionProblem {
+        dependent_cells: Vec::new(),
+        auto_params: autos,
+        constraints: (0u32..)
+            .zip(constraints)
+            .map(|(k, c)| (cnid("Part", k), c))
+            .collect(),
+        current_values: ValueMap::new(),
+        objective,
+        functions: vec![].into(),
+    }
+}
+
+/// Exactly one of `Part.a`, `Part.b` is true: `a || b` and `!(a && b)`. Two
+/// models, `(a=T, b=F)` then `(a=F, b=T)` in search order.
+fn xor_problem(free: bool, objective: Option<ObjectiveSet>) -> ResolutionProblem {
+    part_problem(
+        vec![part_bool_auto("a", free), part_bool_auto("b", free)],
+        vec![
+            or(part_bool("a"), part_bool("b")),
+            not(and(part_bool("a"), part_bool("b"))),
+        ],
+        objective,
+    )
+}
+
+/// `if Part.<member> then 1 else 0`, the integer indicator an objective folds.
+fn indicator(member: &str) -> CompiledExpr {
+    conditional_expr(
+        part_bool(member),
+        literal(Value::Int(1)),
+        literal(Value::Int(0)),
+    )
+}
+
+/// `Part.<member> = <value>`, rendered through the `Display` impls the
+/// diagnostic uses.
+fn named(member: &str, value: bool) -> String {
+    format!("{} = {}", vcid("Part", member), Value::Bool(value))
+}
+
+/// The sole diagnostic, required to be a `ConstraintNonUnique`-coded Error.
+#[track_caller]
+fn sole_non_unique_error(diagnostics: &[Diagnostic]) -> &Diagnostic {
+    let [d] = diagnostics else {
+        panic!("expected exactly one diagnostic; got {diagnostics:#?}");
+    };
+    assert_eq!(d.severity, Severity::Error, "{d:#?}");
+    assert_eq!(d.code, Some(DiagnosticCode::ConstraintNonUnique), "{d:#?}");
+    d
+}
+
+#[track_caller]
+fn infeasible(result: SolveResult) -> Vec<Diagnostic> {
+    match result {
+        SolveResult::Infeasible { diagnostics } => diagnostics,
+        other => panic!("expected SolveResult::Infeasible; got {other:?}"),
+    }
+}
+
+#[track_caller]
+fn solved(result: SolveResult) -> (HashMap<ValueCellId, Value>, bool) {
+    match result {
+        SolveResult::Solved { values, unique } => (values, unique),
+        other => panic!("expected SolveResult::Solved; got {other:?}"),
+    }
+}
+
+#[track_caller]
+fn ranked(result: RankedSolveResult) -> (Vec<RankedCandidate>, OptimalityStatus) {
+    match result {
+        RankedSolveResult::Ranked {
+            candidates,
+            optimality,
+            ..
+        } => (candidates, optimality),
+        other => panic!("expected RankedSolveResult::Ranked; got {other:?}"),
+    }
+}
+
+/// Whether any diagnostic of `result` carries `ConstraintNonUnique`.
+fn carries_non_unique(result: &SolveResult) -> bool {
+    matches!(result, SolveResult::Infeasible { diagnostics }
+        if diagnostics.iter().any(|d| d.code == Some(DiagnosticCode::ConstraintNonUnique)))
+}
+
+#[test]
+fn a_strict_auto_with_two_models_is_a_non_unique_error_naming_both() {
+    let diagnostics = infeasible(CpSatSolver.solve(&xor_problem(false, None)));
+    let d = sole_non_unique_error(&diagnostics);
+
+    for (member, value) in [("a", true), ("b", false), ("a", false), ("b", true)] {
+        let pair = named(member, value);
+        assert!(
+            d.message.contains(&pair),
+            "the Error must name both models; `{pair}` is missing from {:?}",
+            d.message,
+        );
+    }
+    assert!(
+        !d.message.contains("consider using auto(free)"),
+        "P3 BT3 retires the exploration hint: {:?}",
+        d.message,
+    );
+}
+
+#[test]
+fn solve_ranked_without_an_objective_reports_the_same_non_unique_error() {
+    let problem = xor_problem(false, None);
+    let ranked = match CpSatSolver.solve_ranked(&problem) {
+        RankedSolveResult::Infeasible { diagnostics } => diagnostics,
+        other => panic!("expected RankedSolveResult::Infeasible; got {other:?}"),
+    };
+    let plain = infeasible(CpSatSolver.solve(&problem));
+
+    let shape = |ds: &[Diagnostic]| -> Vec<(Severity, Option<DiagnosticCode>, String)> {
+        ds.iter()
+            .map(|d| (d.severity, d.code, d.message.clone()))
+            .collect()
+    };
+    sole_non_unique_error(&ranked);
+    assert_eq!(shape(&ranked), shape(&plain));
+}
+
+/// Strict `a` declared BEFORE free `b`, constraint `a || b`. The leading models
+/// `(T, T)` and `(T, F)` agree on `a`, so the walk must look past them to
+/// `(F, T)`. Only the strict auto is named.
+#[test]
+fn a_strict_auto_that_varies_beside_a_free_auto_is_named_alone() {
+    let problem = part_problem(
+        vec![part_bool_auto("a", false), part_bool_auto("b", true)],
+        vec![or(part_bool("a"), part_bool("b"))],
+        None,
+    );
+
+    let diagnostics = infeasible(CpSatSolver.solve(&problem));
+    let d = sole_non_unique_error(&diagnostics);
+
+    for value in [true, false] {
+        let pair = named("a", value);
+        assert!(
+            d.message.contains(&pair),
+            "`{pair}` is missing from {:?}",
+            d.message,
+        );
+    }
+    assert!(
+        !d.message.contains("Part.b"),
+        "a free auto is never the culprit (P3 §10 item 5): {:?}",
+        d.message,
+    );
+}
+
+#[test]
+fn free_autos_with_two_models_still_solve_non_unique() {
+    let (values, unique) = solved(CpSatSolver.solve(&xor_problem(true, None)));
+
+    assert_eq!(values.get(&vcid("Part", "a")), Some(&Value::Bool(true)));
+    assert_eq!(values.get(&vcid("Part", "b")), Some(&Value::Bool(false)));
+    assert!(!unique, "two models, so the free solve is not unique");
+}
+
+#[test]
+fn a_strict_auto_with_one_model_is_unique() {
+    let problem = part_problem(
+        vec![part_bool_auto("a", false), part_bool_auto("b", false)],
+        vec![part_bool("a"), not(and(part_bool("a"), part_bool("b")))],
+        None,
+    );
+
+    let (values, unique) = solved(CpSatSolver.solve(&problem));
+
+    assert_eq!(values.get(&vcid("Part", "a")), Some(&Value::Bool(true)));
+    assert_eq!(values.get(&vcid("Part", "b")), Some(&Value::Bool(false)));
+    assert!(unique, "exactly one model, proven by complete enumeration");
+}
+
+/// A free auto varying beside a determined strict auto is not the strict
+/// auto's non-uniqueness: only strict projections are compared.
+#[test]
+fn a_strict_auto_determined_beside_a_varying_free_auto_is_not_an_error() {
+    let problem = part_problem(
+        vec![part_bool_auto("a", false), part_bool_auto("b", true)],
+        vec![eq(part_bool("a"), literal(Value::Bool(true)))],
+        None,
+    );
+
+    let (values, unique) = solved(CpSatSolver.solve(&problem));
+
+    assert_eq!(values.get(&vcid("Part", "a")), Some(&Value::Bool(true)));
+    assert!(!unique, "free `b` still takes two values");
+}
+
+/// Under an objective the strict declaration constrains the ARGMIN set, and
+/// this one is unique, so neither entry point raises the Error.
+#[test]
+fn a_strict_unique_argmin_is_not_an_error_on_either_entry_point() {
+    let problem = xor_problem(
+        false,
+        Some(ObjectiveSet::single(
+            ObjectiveSense::Minimize,
+            indicator("a"),
+        )),
+    );
+
+    let (candidates, optimality) = ranked(CpSatSolver.solve_ranked(&problem));
+    assert!(
+        matches!(optimality, OptimalityStatus::ProvenOptimal),
+        "{optimality:?}"
+    );
+    let winner = &candidates[0];
+    assert_eq!(
+        winner.values.get(&vcid("Part", "a")),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(
+        winner.values.get(&vcid("Part", "b")),
+        Some(&Value::Bool(true))
+    );
+
+    let plain = CpSatSolver.solve(&problem);
+    assert!(
+        matches!(plain, SolveResult::Solved { .. }),
+        "the feasibility rule does not run under an objective; got {plain:?}"
+    );
+}
+
+/// The `mwaste_coupled_bool.ri` shape at the solver seam: a strict multi-model
+/// problem under an objective CP-SAT cannot score (it reads a cell that exists
+/// nowhere). A declared but unscorable objective establishes no argmin set, so
+/// P3 §3.4's `Exhaustive, n > 1` Error row does not apply and both entry points
+/// stay solved. See the #6554 note on that fixture's row in
+/// docs/prds/v0_6/material-waste-cost-minimisation.md §2.3.
+#[test]
+fn an_objective_that_scores_no_model_leaves_a_strict_multi_model_solve_solved() {
+    let ghost = value_ref_typed("Part", "ghost", Type::Int);
+    let problem = xor_problem(
+        false,
+        Some(ObjectiveSet::single(ObjectiveSense::Minimize, ghost)),
+    );
+
+    let ranked_result = CpSatSolver.solve_ranked(&problem);
+    let (_, optimality) = ranked(ranked_result);
+    assert!(
+        matches!(optimality, OptimalityStatus::FeasibilityOnly),
+        "{optimality:?}"
+    );
+
+    let plain = CpSatSolver.solve(&problem);
+    assert!(!carries_non_unique(&plain), "{plain:?}");
+    let (_, unique) = solved(plain);
+    assert!(!unique, "two models, so the solve is not unique");
 }

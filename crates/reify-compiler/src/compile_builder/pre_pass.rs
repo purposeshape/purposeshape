@@ -37,18 +37,22 @@ use crate::types::{CompiledModule, EntityKind};
 /// LIBRARY consumers that hand a parse-error-bearing `ParsedModule` straight to `compile*`.
 ///
 /// It changes no in-tree PRODUCTION behaviour. The surfaces that PUBLISH these diagnostics
-/// all gate on `parsed.errors` and return BEFORE compiling — `reify-cli`'s two entry points,
-/// `gui/src-tauri/src/engine.rs`, and the only `reify-lsp` entry the
-/// running server publishes from, `diagnostics.rs::compute_diagnostics_with_state` (called at
-/// `server.rs:196`/`238`). Those gates are LOAD-BEARING, not made redundant by this severity:
-/// each converts the parse errors itself, so removing one would start showing an editor user
-/// every parse error twice — once converted there, once again as `parse error: …` from here.
+/// all gate on parse errors and return BEFORE compiling — `reify-cli`'s two entry points,
+/// `gui/src-tauri/src/engine.rs`, and `reify_lsp::diagnostics::compute_document_diagnostics`,
+/// the `reify-lsp` entry the running server publishes from, which returns on the document's
+/// parse errors before it compiles. Those gates are LOAD-BEARING, not made redundant by this
+/// severity: each converts the parse errors itself, so removing one would start showing an
+/// editor user every parse error twice — once converted there, once again as
+/// `parse error: …` from here.
 ///
 /// One `reify-lsp` entry point compiles UNGATED, and a new caller must supply its own gate
-/// rather than assume one: `analysis.rs::AnalysisContext::from_parsed` compiles ungated and IS
-/// live — hover (`server.rs:283`) and completion (`server.rs:379`) both build a context
-/// through it. It is invisible today only because those providers read `compiled.templates` /
-/// `type_aliases` and never `compiled.diagnostics`.
+/// rather than assume one: `reify_lsp::analysis::analyse` has no parse gate, and IS live. It
+/// is invisible today only because the providers that read its compile read
+/// `compiled.templates` / `type_aliases` and never `compiled.diagnostics`: every production
+/// read of `.diagnostics` in `reify-lsp` is in its `diagnostics` module, after the parse gate.
+///
+/// This crate cannot link to `reify-lsp`, so neither name above is checked from here, and
+/// the call chain behind each is left to that entry point's own doc.
 pub(crate) fn forward_parse_errors(ctx: &mut CompilationCtx, parsed: &ParsedModule) {
     for err in &parsed.errors {
         ctx.diagnostics.push(

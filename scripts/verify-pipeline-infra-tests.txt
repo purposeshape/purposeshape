@@ -599,6 +599,12 @@ scripts/cpu-admit.sh                 tests/infra/test_cpu_admit.sh
 tests/infra/run_all.sh               tests/infra/test_run_all*.sh
 # Task 8696: the shared preamble of test_run_all.sh and its satellites.
 tests/infra/run_all_test_preamble_lib.sh    tests/infra/test_run_all*.sh
+# Task 8689: the libs run_all.sh sources (its h14 partition); every
+# test_run_all*.sh member drives the runner, and each lib's own unit test
+# matches the glob too.
+tests/infra/run_all_output_lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run_all_flaky_ledger_lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run_all_content_skip_lib.sh    tests/infra/test_run_all*.sh
 scripts/land.sh                      tests/infra/test_land_*.sh
 hooks/pre-merge-commit               tests/infra/test_hooks_call_verify.sh
 hooks/pre-commit                     tests/infra/test_hooks_call_verify.sh
@@ -1118,6 +1124,30 @@ scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc_sweep.sh
 scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_preflight.sh
 scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_pool.sh
 
+# Task 8641 (S20 L3): scripts/lib_task_status.sh owns the status-oracle consumer
+# contract; its own member, keyed here on its exact .py path too.
+scripts/lib_task_status.sh             tests/infra/test_lib_task_status.sh
+tests/infra/test_lib_task_status.py    tests/infra/test_lib_task_status.sh
+# ...each consumer's own suite runs the lib through its CLI...
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_audit.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_preflight.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_pool.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_degenerate_ref.sh
+scripts/lib_task_status.sh             tests/infra/test_warm_lane_sizing_lifecycle.sh
+# ...and an edit to any one consumer selects the case proving the three still agree.
+scripts/warm-lane-audit.sh                   tests/infra/test_lib_task_status.sh
+scripts/warm-lane-preflight.sh               tests/infra/test_lib_task_status.sh
+scripts/warm-lane-degenerate-ref-check.sh    tests/infra/test_lib_task_status.sh
+# scripts/lib_lane_entry.sh owns the lane-entry helpers; its one consumer is the
+# audit, whose suites cover it (Block U, the resident walk, the stash repo).
+scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_audit.sh
+scripts/lib_lane_entry.sh              tests/infra/test_warm_lane_sizing_lifecycle.sh
+# Task 8647 (S20 L4): the audit reads dark-factory's records through this reader.
+scripts/warm_lane_records.py           tests/infra/test_warm_lane_audit.sh
+scripts/warm_lane_records.py           tests/infra/test_warm_lane_sizing_lifecycle.sh
+# The first-party oracle, whose header now names lib_task_status.sh as the consumer contract.
+scripts/lane-task-status.sh            tests/infra/test_lane_task_status.sh
+
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
 # core.hooksPath re-pinning helper had no row anywhere in this map, so a
 # task-scope verify whose diff touched ONLY scripts/setup-main-gate-worktree-config.sh
@@ -1293,6 +1323,20 @@ tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/test_run_all_ledger_paths.py    tests/infra/test_run_all_ledger_paths.sh
 tests/infra/test_run_all_test_preamble_lib.py    tests/infra/test_run_all_test_preamble_lib.sh
+tests/infra/test_run_all_output_lib.py    tests/infra/test_run_all_output_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_output_lib.sh
+tests/infra/test_run_all_flaky_ledger_lib.py    tests/infra/test_run_all_flaky_ledger_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_flaky_ledger_lib.sh
+tests/infra/test_run_all_content_skip_lib.py    tests/infra/test_run_all_content_skip_lib.sh
+tests/infra/run_all_lib_probe.py    tests/infra/test_run_all_content_skip_lib.sh
+# Task 8707: the governance instrument and its unit tests select the instrument's wrapper.
+tests/infra/cpu_gov_instrument.py    tests/infra/test_cpu_gov_instrument.sh
+tests/infra/test_cpu_gov_instrument.py    tests/infra/test_cpu_gov_instrument.sh
+# Task 8707: the governance cycle lib and its unit tests select the lib's wrapper; Block F of
+# test_govtest_slice_reaper.sh drives the lib's lifecycle through the real governance suite.
+tests/infra/cpu_gov_cycle_lib.sh    tests/infra/test_cpu_gov_cycle_lib.sh
+tests/infra/test_cpu_gov_cycle_lib.py    tests/infra/test_cpu_gov_cycle_lib.sh
+tests/infra/cpu_gov_cycle_lib.sh    tests/infra/test_govtest_slice_reaper.sh
 scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh

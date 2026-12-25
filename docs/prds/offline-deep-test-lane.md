@@ -204,7 +204,7 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   | tier | ceiling | members |
   |---|---|---|
   | default | 1200s | everything with no more specific override |
-  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50); the eval_core gate walks, every module named `gate*` of `snapshot_function`, `trial_truth`, `store_validity` and `released_once` (`<family>::gate*`, scoped by module-name prefix, LPT tier 50) |
+  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50); the eval_core gate walks, every module named `gate*` of `snapshot_function`, `trial_truth`, `store_validity` and `released_once` (`<family>::gate*`, scoped by module-name prefix, LPT tier 50); merging's two soundness tests, `snapshot_function::merging::tests::merging_is_sound_over_*` (test-scoped by name prefix, LPT tier 50); the must_not_compile trybuild test, `must_not_compile::*` (module-scoped, LPT tier 50) |
   | heavy | 2160s (120s x 18) | every member of `REIFY_HEAVY_NEXTEST_FILTER` |
 
   `solve_elastic_static_body_e2e` was in the gate-resident tier from task 7339 until task 9910 moved it
@@ -303,6 +303,38 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   CPU of those newly in the tier; leaving it out until it is seen near 1200s would repeat the argument
   that just failed for `gate_runs`. **The 1800s ceiling's margin over the loaded runtime is unmeasured
   for these walks too.**
+
+  **Merging's soundness tests and the trybuild test joined the tier (task 12607).** Before it both ran
+  under the 1200s default. `snapshot_function::merging::tests::merging_is_sound_over_every_gate_walk`,
+  the debug test binary run directly on 2026-12-20 at loadavg1 rising from about 90 to 270, took 1237.7s
+  of wall and 129.6 CPU-seconds, past the default; its twin `_over_the_narrowed_walks` took 3.7 minutes
+  (39.5 CPU-seconds). Both runs predate #11516's dev table (`[profile.dev.package.reify-eval-core]
+  opt-level = 1`). Under the table, each alone at loadavg1 near 70 on 2026-12-23, they took 18.4 and 7.4
+  CPU-seconds, 25s of wall together (`.claude/skills/eval-core-snapshot-function/SKILL.md`, "The
+  soundness test"). The 9 to 80 times wall-to-CPU ratio recorded above for these single-threaded walks
+  puts 18.4 CPU-seconds at up to about 1470s of wall (an estimate, not a measurement), so the default
+  can still kill it on a loaded host. The two share one ceiling because they are the one soundness
+  test, split in two to keep each one's wall time down; the block scopes its `test()` clause by the
+  name prefix `merging_is_sound_over_`, so a part split from either stays in the tier while its name
+  keeps that prefix. merging.rs's two other tests, which walk nothing or one 3-move walk, are left at
+  the default. The trybuild test,
+  `must_not_compile::a_body_cannot_wait_in_a_section_or_carry_the_resource_out_but_two_loopholes_compile`,
+  hit TIMEOUT [1200.365s] in task 11846's branch verify, attempt 1 (esc-11846-4, lane `_lane-8`, log
+  under `data/verify-logs/11846`, 2026-12-25, loadavg1 122 at the start of the test leg and 117 at its
+  end). When it was killed, its nested build in `target/tests/trybuild` was still compiling
+  third-party crates: reify-eval-core depends on `workspace-feature-union`, so that build covers the
+  workspace's third-party closure, and trybuild copies the workspace's `[profile]` tables into it, so
+  since #11516 it builds the crate itself at opt-level 1 (the note above the table in `Cargo.toml`). A
+  re-run in that lane, in the debugger's session and resuming the partly built nested project, passed
+  in 513.26s of test time at loadavg1 about 116. Task 10554 had recorded the same nested build at
+  797.7s cold, at loadavg1 about 155 to 308, and 18s warm. The cost is the cold nested build, not the
+  programs it compiles. **The 1800s ceiling's margin is unmeasured for both.** The trybuild test's
+  loaded runtime is censored at about 1200s, so 1800s is under 1.5x it, short of the 3x false-kill
+  floor, as for the shards and the walks above. If one comes near the ceiling, do not raise it. For
+  merging, split `every_gate_walk`'s walks across more tests named `merging_is_sound_over_*`, without
+  shortening any walk, `LONGEST` length, bound or check (task 12391 forbade weakening them). For the
+  trybuild test, keep `target/tests/trybuild` warm in the warm-lane base, or narrow the nested
+  project's dependency closure.
 
   The wider snapshot-function walks, `snapshot_function_wider::*` (the heavy filterset's tenth atom,
   task 11502), are heavy members **measured within the tier's 3x false-kill floor** since tasks 11648
@@ -470,6 +502,13 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   change that makes a wider test slower re-estimates by CPU as above, are now the solve-beside-a-cell
   chain (594s; its 54.8 CPU-seconds of 2026-12-23 stand in for the before run) and the edits-alone
   walk (508 to 563s; 38.8).
+  Task 12070 restored its siblings walk's wider test on 2026-12-24, narrowed to end only the oldest
+  request with three live at most: 15.2 CPU-seconds by CPU from the edits-alone anchor run beside it
+  (17.45 x 38.8 / 44.64) against the 66.4 bound, and 563s x 15.2/51.92 = 164s against the 720s
+  floor, so the two slowest tests not split stay as named. Run side by side with the file built from
+  main 33b4aec90f6 in three sittings (loadavg1 91 to 251), the file scaled to 950.7, 909.1 and 897.9
+  against B_wider, 919.2 on average, and without the twin to 909.9, 894.5 and 884.1, the task's
+  changes to the core having made the other wider tests play 7.3% more sessions.
 
   The wider trial-truth walks, `trial_truth_wider::*` (the heavy filterset's eleventh atom, task
   11620), are heavy members **measured within the tier's 3x false-kill floor**. They are `#[ignore]`d,
@@ -509,7 +548,11 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   12055 tier 50 also runs the `gate_runs`, `gate_walk`, `trial_truth::gate` and `store_validity::gate`
   walks ahead of those atoms. Their alone-in-debug CPU sum is about 500 CPU-seconds or more by the
   measurement above (the two cells walks unfinished), which adds roughly 15s of queue term on the
-  32-core main host (an estimate, not a measurement). The heavy tier's 1440s
+  32-core main host (an estimate, not a measurement). Since task 12607 tier 50 also runs merging's two
+  soundness tests and the must_not_compile trybuild test ahead of those atoms. The soundness tests'
+  about 26 CPU-seconds add almost nothing to the queue term. The trybuild test holds one nextest slot,
+  but a cold nested build runs cargo's own parallel jobs inside it, so the CPU it contends for is not
+  captured by the Σ / test-threads estimate (an estimate, not a measurement). The heavy tier's 1440s
   headroom still covers that on paper, but 1078.7s was measured on the earlier schedule. Re-measure `O`
   before relying on it again, or take the structural alternative below, which reduces `O` to the build
   term.

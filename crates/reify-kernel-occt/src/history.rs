@@ -13,6 +13,7 @@
 //!
 //! Module DAG: `docs/prds/v0_6/occt-crate-internals.md` §3.
 
+use reify_ir::geometry::split_batch_difference_operands;
 use reify_ir::{
     BRepKind, BooleanOpHistoryRecords, GeometryError, GeometryHandle, GeometryHandleId,
     LocalFeatureOpHistoryRecords, LoftOpHistoryRecords, SweepOpHistoryRecords,
@@ -63,6 +64,64 @@ pub(crate) fn boolean_cut_with_history(
     };
     let handle = store.insert(result_shape, ReprPolicy::Classify)?;
     Ok((handle, records))
+}
+
+/// `base − (tools[0] ∪ tools[1] ∪ …)`: the batch difference
+/// (`GeometryOp::BatchDifference`) over its `operands = [base, tools…]`,
+/// stored under [`ReprPolicy::Classify`].
+///
+/// The operand invariant (a base and at least one tool) is checked by
+/// [`split_batch_difference_operands`], its one definition, so a short
+/// operand list errs exactly as it does in every other kernel's arm.
+///
+/// Contract: every returned record's `parent_index` i names `operands[i]`.
+///
+/// - One tool: exactly [`boolean_cut_with_history`]`(base, tools[0])`, so
+///   its records name the base (0) and the tool (1).
+/// - Several tools: one n-ary `fuse_all` pass over the tools (the fused
+///   shape is never stored), then one cut of the base by it. The cut's
+///   parent-1 records name sub-shapes of that unstored fused tool, not
+///   `operands[1]`, so they are dropped and counted into
+///   `silent_drop_count`; the base's records (parent 0) are kept.
+pub(crate) fn batch_cut_with_history(
+    store: &mut ShapeStore,
+    operands: &[GeometryHandleId],
+    port: &BooleanProgressPort,
+) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
+    let (base, tools) = split_batch_difference_operands(operands)?;
+    let (result_shape, mut records) = match tools {
+        [tool] => return boolean_cut_with_history(store, base, *tool, port),
+        _ => {
+            let base_shape = store.get(base)?;
+            let mut vec = ffi::ffi::new_shape_vec();
+            for &id in tools {
+                ffi::ffi::shape_vec_push(vec.pin_mut(), store.get(id)?);
+            }
+            let fused = ffi::ffi::fuse_all(&vec, port).map_err(FfiFault::from)?;
+            cut_shapes_with_history(base_shape, &fused, port)?
+        }
+    };
+    let dropped = retain_base_records(&mut records);
+    records.silent_drop_count = records.silent_drop_count.saturating_add(dropped);
+    let handle = store.insert(result_shape, ReprPolicy::Classify)?;
+    Ok((handle, records))
+}
+
+/// Keep only the base's (parent 0) records in every face/edge stream and
+/// answer how many were removed.
+fn retain_base_records(records: &mut BooleanOpHistoryRecords) -> u32 {
+    fn keep<T>(list: &mut Vec<T>, parent_index: impl Fn(&T) -> u8) -> usize {
+        let before = list.len();
+        list.retain(|r| parent_index(r) == 0);
+        before - list.len()
+    }
+    let removed = keep(&mut records.face_modified, |r| r.parent_index)
+        + keep(&mut records.face_generated, |r| r.parent_index)
+        + keep(&mut records.face_deleted, |r| r.parent_index)
+        + keep(&mut records.edge_modified, |r| r.parent_index)
+        + keep(&mut records.edge_generated, |r| r.parent_index)
+        + keep(&mut records.edge_deleted, |r| r.parent_index);
+    u32::try_from(removed).unwrap_or(u32::MAX)
 }
 
 /// `left − right` over two bare shapes, for a composite whose operands are not

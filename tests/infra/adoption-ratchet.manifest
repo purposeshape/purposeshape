@@ -18,17 +18,23 @@
 #   - a leaf that extracts a construct adds its row at the post-extraction
 #     count and names the row in its done-criteria.
 # Measure: python3 tests/infra/adoption_ratchet.py
+# The three run_all rows below glob tests/infra/run_all*.sh (δ #8689): the
+# runner and the libs it sources (run_all_output_lib.sh,
+# run_all_flaky_ledger_lib.sh, run_all_content_skip_lib.sh), so a construct
+# moved into one of them still counts. The glob also reaches the test-side
+# libs run_all_test_preamble_lib.sh and run_all_ambient_isolation_lib.sh,
+# which carry no hit for any of the three.
 # inline-discovery-loop: discovery's one home is classification_discovered_set,
-# so no run_all.sh code line spells a test_* glob -- a for loop, compgen -G,
-# find -name or ls alike.
-inline-discovery-loop | test_["']?[*] | tests/infra/run_all.sh | 0 | α #8678
+# so no code line in the runner or its libs spells a test_* glob -- a for
+# loop, compgen -G, find -name or ls alike.
+inline-discovery-loop | test_["']?[*] | tests/infra/run_all*.sh | 0 | α #8678
 # member-spawn-site: every run_all member spawn goes through _ra_spawn_member,
 # the one line carrying the member budget, git-env scrub, env isolation and FD
-# hygiene.
-member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all.sh | 1 | β #8681
+# hygiene; no other line in the runner or its libs spawns a member.
+member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all*.sh | 1 | β #8681
 # result-fail-recorder: a member FAIL verdict is printed only by
-# _ra_record_result.
-result-fail-recorder | RESULT: FAIL | tests/infra/run_all.sh | 1 | β #8681
+# _ra_record_result, wherever in the runner or its libs that lives.
+result-fail-recorder | RESULT: FAIL | tests/infra/run_all*.sh | 1 | β #8681
 # theta-embedded-normal-closure: the one closure is reify_path_attribution.py's.
 theta-embedded-normal-closure | def normal_closure[(] | scripts/*.sh | 0 | θ #8662
 # theta-crate-path-case-arm-{affected,occt}: path attribution lives in
@@ -251,6 +257,8 @@ compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/rei
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
 # parameterized-type-twin: a parameterized builtin type resolves through the one table-driven resolve_parameterized_builtin_type (rows in crates/reify-compiler/src/parameterized_builtins.rs); no subst twin of it or of the alias-to-dimension resolver.
 parameterized-type-twin | fn (resolve_parameterized_builtin_type_with_subst|resolve_type_alias_expr_to_dim_with_subst)[(] | crates/reify-compiler/src/**/*.rs | 0 | S8-ο #8903
+# alias-body-resolver-twin: alias bodies resolve through the one resolver, resolve_type_expr under ResolutionCtx::with_bound; there is no alias-body twin of it (generic-instantiation-and-call-binding.md §6.4).
+alias-body-resolver-twin | resolve_type_alias_expr_with_subst[(] | crates/reify-compiler/src/type_resolution.rs | 0 | δ #9364
 # builtin-arity-guard-arm: a parameterized builtin's arity is checked once, by type_args::check_type_arity at TypeArity::Fixed(row.arity()) in resolve_parameterized_builtin_type (generic-instantiation-and-call-binding.md D5); no per-type `if type_args.len() == N` guard arm.
 builtin-arity-guard-arm | " if type_args\.len\(\) == [0-9] | crates/reify-compiler/src/type_resolution.rs | 0 | α₁ #9358
 # type-arg-arity-site: a type-argument count is compared against a constructor's declared type parameters only in type_args::check_type_arity, the one rule (generic-instantiation-and-call-binding.md §6.1, INV-α1); no site compares `args.len()` with `type_params.len()` by hand. The two left are α₂'s (type_arg_bounds.rs A6, variant_construct.rs A9).
@@ -306,6 +314,24 @@ selector-resolution-attribute-table-walk | \(attr\.local_index, *kernel_handle\.
 # script, lock or not.
 lane-lock-path-construction | ([^n}0-9]|[^e]n|[^g]en|[${][0-9])[}]?[.]lock[}]?" | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
 lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
+# status-oracle-invocation / done-cancelled-arm (S20 L3 #8641, PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L3, R7 M7):
+# scripts/lib_task_status.sh is the one home of the status-oracle invocation
+# (task_status_raw) and of the done|cancelled terminal predicate
+# (task_status_bucket), so no warm-lane script pipes an oracle's answer through
+# `tr -d` itself or spells a done|cancelled case arm. Row 1 matches the quoted
+# `"$cmd" "$id" 2>/dev/null | tr -d` pipeline, bare or braced; row 2 matches the
+# arm in either order.
+status-oracle-invocation | "[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?" +"[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?" +2> */dev/null *[|] *tr -d | scripts/warm-lane-*.sh | 0 | S20 L3 #8641
+done-cancelled-arm | (done[|]cancelled|cancelled[|]done) *[)] | scripts/warm-lane-*.sh | 0 | S20 L3 #8641
+# entry-helper-def (S20 L3 #8641): scripts/lib_lane_entry.sh is the one home of
+# lane_entry_matches_glob / lane_entry_is_git_worktree, so no warm-lane script
+# defines its own _matches_glob or _is_git_worktree. The ceiling of 2 is
+# scripts/warm-lane-gc.sh's own two definitions, which the 2026-12-17 ruling
+# (esc-review-20261216T184542-5) leaves in reify's gc rollback copy while
+# dark-factory's copy runs in production. The ceiling drops to 0 only if
+# reify's gc adopts the lib.
+entry-helper-def | ^ *(function +)?(_matches_glob|_is_git_worktree) *[({] | scripts/warm-lane-*.sh | 2 | S20 L3 #8641
 # wallclock-engine-in-test: the Rust wall-clock guard's engine has one home,
 # tests/infra/wallclock_rust_guard_lib.sh, which the live gate sources; so the
 # gate file defines no detector of its own.
@@ -333,3 +359,20 @@ cli-error-severity-test | severity [!=]= (reify_core::)?Severity::Error|(reify_c
 # counts. The `^[^/]*` prefix skips `//` doc lines that quote the call.
 raw-git-command-crates | ^[^/]*Command::new[(]"git"[)] | crates/**/*.rs | 25 | #12427
 raw-git-command-gui | ^[^/]*Command::new[(]"git"[)] | gui/src-tauri/src/**/*.rs | 0 | #12427
+# bash-row-predicate: the cpu-load-governance suite's `_rowN_*` functions are
+# orchestration only, since every ROW verdict is decided by one function in
+# tests/infra/cpu_gov_instrument.py (row1_verdict .. row4_verdict). The ten
+# legitimate hits are the probes and launchers _row4_await_ready,
+# _row4_pin_coresident, _row4_worker_affinities, _row4_await_vanished,
+# _row4_collect_spinners, _row4_launch_role_burn and _row4_stop_burns; the
+# bash composer _row4_share_verdict, which turns quiet_box_met into
+# row4-verdict's --hot; and the ROW4-BYPASS harness _row4_bypass_probe and
+# _row4_bypass_floor_applies. A new hit is a new verdict predicate in bash:
+# put it in the instrument instead.
+bash-row-predicate | ^_row[0-9]_[a-z_]+\(\) | tests/infra/test_cpu_load_governance*.sh | 10 | κ #8707
+# bash-row-predicate-moved: these ROW verdict predicates live in
+# tests/infra/cpu_gov_instrument.py (measure_window, band_inconclusive,
+# probe_sample, slowdown_band, is_foreign_load, in_dilution_corridor and the
+# row verdicts). None may come back in any tests/infra shell file, a sibling lib
+# included.
+bash-row-predicate-moved | ^_row[0-9]_(stall_contended|measurement_inactive|measure_window|band_inconclusive|band_window|band_window_verdict_is|sample_usable|probe_sample|measurement_unusable|within_bound|slowdown_inconclusive|foreign_load|share_inconclusive)\(\) | tests/infra/*.sh | 0 | κ #8707

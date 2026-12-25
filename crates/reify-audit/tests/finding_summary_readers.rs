@@ -1,7 +1,7 @@
 //! The adoption ratchet for typed findings: production code reads a
 //! finding's fields (`kind()`, `subject()`, `detail()`, `line()`), never its
 //! rendered summary. The summary is read only where it is made and where it
-//! is printed: `src/model.rs`, and the bin's `print_summary`.
+//! is printed: `src/model.rs`, and the CLI's `print_summary` (`src/cli.rs`).
 //!
 //! A file's production region is the text before its `#[cfg(test)]` test
 //! module, the crate's convention; a read is attributed to the nearest `fn`
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 const RENDERER: &str = "src/model.rs";
 
 /// The one function outside the renderer allowed to read the summary.
-const PRINTER: (&str, &str) = ("src/bin/reify-audit.rs", "print_summary");
+const PRINTER: (&str, &str) = ("src/cli.rs", "print_summary");
 
 /// Every `.rs` file under `dir`, recursively.
 fn rust_files(dir: &Path) -> Vec<PathBuf> {

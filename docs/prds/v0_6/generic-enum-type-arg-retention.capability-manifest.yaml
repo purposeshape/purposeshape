@@ -29,12 +29,13 @@ tasks:
       2 type argument" (the existing arity diagnostic). Zero bare annotations in the
       tracked corpus (measured). Probe set alpha2.'
     verdict: PASS
+    # Re-anchored 2026-12-24: the probe set needs a reify binary built at HEAD in the main checkout; this is the landed test of the same rejection.
     delivered_check:
-      kind: script
-      script: scripts/prd-capability-check.py
-      args:
-      - tests/prd-gate/generic-enum-type-arg-retention-alpha2-probe-set.json
-      timeout_secs: 600
+      kind: grep
+      pattern: 'fn bare_generic_enum_is_one_arity_error_in_every_annotation_position\('
+      paths:
+      - crates/reify-compiler/tests
+      expect: present
 - label: β
   task_id: 8014
   title: 'generic-enum-type-arg-retention β: narrow overload tier 3 — headed type-param-carrying
@@ -46,12 +47,13 @@ tasks:
       = Result::Ok (debug) / undef (release). After β: check 1 "no matching overload
       for fl(". Probe set beta.'
     verdict: PASS
+    # Re-anchored 2026-12-24: the probe set needs a reify binary built at HEAD in the main checkout; this is the landed test of the same rejection.
     delivered_check:
-      kind: script
-      script: scripts/prd-capability-check.py
-      args:
-      - tests/prd-gate/generic-enum-type-arg-retention-beta-probe-set.json
-      timeout_secs: 600
+      kind: grep
+      pattern: 'fn generic_body_headed_type_param_arg_rejects_a_concrete_headed_param\('
+      paths:
+      - crates/reify-compiler/tests
+      expect: present
   - name: d4-bare-arg-pins-stay-green
     binding: overload_bare_type_param_arg_still_resolves (type_compat.rs) and bare_type_param_arg_resolves_a_non_generic_concrete_candidate
       (find_matching_compiled_function_tests.rs) unchanged.
@@ -70,12 +72,13 @@ tasks:
       W.n = 0.005 m under a Force binder. After γ: check 1 "argument ''b'' has type".
       Probe set gamma (needs a post-#5306 binary).'
     verdict: PASS
+    # Re-anchored 2026-12-24: the probe set needs a reify binary built at HEAD in the main checkout; this is the landed test of the same rejection.
     delivered_check:
-      kind: script
-      script: scripts/prd-capability-check.py
-      args:
-      - tests/prd-gate/generic-enum-type-arg-retention-gamma-probe-set.json
-      timeout_secs: 600
+      kind: grep
+      pattern: 'fn result_param_default_with_disagreeing_type_arg_is_arg_type_mismatch\('
+      paths:
+      - crates/reify-compiler/tests
+      expect: present
   - name: unify-placeholder-never-conflicts
     binding: 'or_else(Ok { value: 1mm }, Ok { value: 2mm }) stays clean after γ+δ
       (B14); user TypeParams keep the conflict rule (unify_two_distinct_erased_params_still_conflict
@@ -95,12 +98,13 @@ tasks:
       an enum" (pre-existing). After ε2: check 0. Regression guard getar_decl_match_let_construct_ok.ri
       stays 0 before and after δ. Probe set epsilon2.'
     verdict: PASS
+    # Re-anchored 2026-12-24: the probe set needs a reify binary built at HEAD in the main checkout; this is the landed test of the same acceptance.
     delivered_check:
-      kind: script
-      script: scripts/prd-capability-check.py
-      args:
-      - tests/prd-gate/generic-enum-type-arg-retention-epsilon2-probe-set.json
-      timeout_secs: 600
+      kind: grep
+      pattern: 'fn match_arm_decl_group_applied_generic_enum_param_discriminant_registers_cluster\('
+      paths:
+      - crates/reify-compiler/tests
+      expect: present
 - label: θ
   task_id: 8017
   title: 'generic-enum-type-arg-retention θ: value_type_kind_matches admits Type::Applied
@@ -129,12 +133,13 @@ tasks:
       "no matching overload for hb(" (moved from the beta set, esc-8014-3). All red
       today (4 FAIL + 1 UNPROVABLE).'
     verdict: PASS
+    # Re-anchored 2026-12-25 (Leo): the probe set needs a reify binary built at HEAD in the main checkout; the two erasure pins must flip when δ lands.
     delivered_check:
-      kind: script
-      script: scripts/prd-capability-check.py
-      args:
-      - tests/prd-gate/generic-enum-type-arg-retention-delta-probe-set.json
-      timeout_secs: 900
+      kind: grep
+      pattern: 'Type::Enum\("Result"\.to_string\(\)\)'
+      paths:
+      - crates/reify-compiler/tests/harness_result_annotation/result_prelude_enum_tests.rs
+      expect: absent
   - name: runtime-erasure-boundary-green
     binding: crates/reify-expr/tests/generic_enum_erasure_tests.rs asserts only the
       runtime Value shape and stays green (INV-1).

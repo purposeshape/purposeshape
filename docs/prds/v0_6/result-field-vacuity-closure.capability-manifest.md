@@ -106,7 +106,9 @@ is stronger than any static file list (files move; the floor doesn't).
 verified present. Checks: grep `task 4578` (both files) expect **absent** — accepted gap named in
 the yaml: forbids the malformed prose form only, canonical `#4578` mentions stay legal, so fix and
 check cannot race; grep `locate the DOF assembly` expect **absent**. Both RED today (targets
-present), verified.
+present), verified. The first pattern was re-anchored 2026-12-24 to the forms this leaf
+removed, `\(task 4578, per|cite task 4578|task 4578\)`: folding `modal_analysis_fns.ri` into
+`modal_analysis.ri` brought in one provenance mention, the false red this gap accepted.
 
 **ζ discharges** (PASS ×2): the tasks ARE the deliverables; `manual`. The owner task carries the
 #7074-precedent clause — **no PRD leaf wires an edge onto an allowlist owner** (it would invert the

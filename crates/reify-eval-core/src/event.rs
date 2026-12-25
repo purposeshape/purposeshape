@@ -63,9 +63,14 @@ pub enum Event {
     /// is shown false by the result already held at the key the run
     /// finished at, in any mode, or, in the debug mode set to re-run
     /// claims (`Builder::rerun_claims`), by its re-run, given the answers
-    /// that run was given. A false claim is a fault in the kind's
-    /// obligations (O1, O2, O8), never an answer: the answers told stand.
-    /// It concerns a run, not a request, so no request is named.
+    /// that run was given. In the debug mode set to re-run results returned
+    /// again (`Builder::rerun_returned_again`), it also tells a run that
+    /// returned last time's value again which its kind judges beyond its
+    /// tolerance of a cold re-run (`ClaimFailure::BeyondTolerance`). A
+    /// false claim of determinism is a fault in the kind's obligations O1,
+    /// O2 or O8, and a result beyond its tolerance a fault in O19
+    /// (contract 5.6); neither is an answer, so the answers told stand. It
+    /// concerns a run, not a request, so no request is named.
     ClaimFailed {
         snapshot: SnapshotId,
         path: Path,
@@ -100,10 +105,12 @@ pub enum Rederived {
     ChildConflict { step: Step },
 }
 
-/// How a run of a body that claimed its result deterministic proved the
-/// claim false (contract 5.6): its result differed from the one already
-/// held at its key, or its re-run, given the answers it was given in
-/// order, differed from it.
+/// How a run proved false what its kind owes of its result (contract 5.6).
+/// Of a run that claimed its result deterministic: its result differed
+/// from the one already held at its key, or its re-run, given the answers
+/// it was given in order, differed from it. Of a run that returned last
+/// time's value again: its kind judges that value beyond its tolerance of
+/// the outcome a cold re-run gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimFailure {
     /// Its result has another content than the result already held at the
@@ -125,6 +132,11 @@ pub enum ClaimFailure {
     EndedEarly { at: usize },
     /// Its re-run ended with a failure outside the inputs.
     EndedOutside(OutsideFailure),
+    /// The run returned last time's value again (contract 5.6, 5.7), and
+    /// its kind judges that value not within its tolerance of the outcome
+    /// its re-run gave, handed nothing from last time and given the
+    /// answers the run was given (`Kind::within_tolerance`).
+    BeyondTolerance,
 }
 
 /// Why the core ended a request. The core ends a request only when one of
