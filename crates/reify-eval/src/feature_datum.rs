@@ -630,7 +630,7 @@ fn push_refused_forms(
 ///
 /// The carrier holds geometry only: the datum's [`DatumAttrs`] ride beside it,
 /// never in the `Value` (see the [`Datum`] type note).
-fn datum_to_value(d: &Datum) -> Value {
+pub(crate) fn datum_to_value(d: &Datum) -> Value {
     match d {
         Datum::Axis {
             origin, direction, ..

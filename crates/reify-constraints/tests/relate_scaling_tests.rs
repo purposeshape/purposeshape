@@ -423,6 +423,7 @@ fn moving_unknown() -> FrameUnknown {
 fn moving(datum: Value) -> Operand {
     Operand {
         sub: Some(MOVING.to_string()),
+        attrs: None,
         datum,
     }
 }
@@ -430,12 +431,17 @@ fn moving(datum: Value) -> Operand {
 fn anchor(datum: Value) -> Operand {
     Operand {
         sub: Some("a".to_string()),
+        attrs: None,
         datum,
     }
 }
 
 fn metric(datum: Value) -> Operand {
-    Operand { sub: None, datum }
+    Operand {
+        sub: None,
+        attrs: None,
+        datum,
+    }
 }
 
 fn rel(kind: RelationKind, operands: Vec<Operand>) -> RelationInstance {

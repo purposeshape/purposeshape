@@ -104,6 +104,11 @@ pub struct Operand {
     /// The realized LOCAL datum value (`Axis`/`Plane`/`Direction`/`Point`), or a
     /// `Scalar` magnitude for the metric relations.
     pub datum: Value,
+    /// The analytic attributes of `datum`'s source surface/curve; `None` for a
+    /// metric operand or a datum with no analytic provenance (PRD
+    /// docs/prds/v0_6/geometry-algebra-solver-unification.md §7.1). No residual
+    /// reads them yet: β #6669 and γ #6670 are their consumers.
+    pub attrs: Option<reify_ir::DatumAttrs>,
 }
 
 /// A relation instance over realized datums — the partition's per-relation input.

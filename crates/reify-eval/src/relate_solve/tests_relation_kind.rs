@@ -235,11 +235,13 @@ fn a_static_relation_typed_call_with_no_relation_row_is_counted_unverifiable() {
 fn instance(kind: RelationKind, metrics: &[Value]) -> RelationInstance {
     let datum = |sub: &str| Operand {
         sub: Some(sub.to_string()),
+        attrs: None,
         datum: Value::Undef,
     };
     let mut operands = vec![datum("a"), datum("b")];
     operands.extend(metrics.iter().map(|metric| Operand {
         sub: None,
+        attrs: None,
         datum: metric.clone(),
     }));
     RelationInstance {
@@ -350,11 +352,11 @@ fn a_violated_fasten_names_its_demand() {
     );
 }
 
-/// `MateScope`'s peers plus a metric scope: `distance` takes a trailing scalar.
-fn source_with_distance_scope() -> String {
+/// `MateScope`'s peers plus a metric scope: `offset` takes a trailing scalar.
+fn source_with_offset_scope() -> String {
     format!(
-        "{SOURCE}\nstructure DistanceScope {{\n    sub peg : Peg at auto\n    sub block : Block\n\n    \
-         relate {{\n        distance(peg.rod_axis, block.rail_axis, 5mm)\n    }}\n}}\n"
+        "{SOURCE}\nstructure OffsetScope {{\n    sub peg : Peg at auto\n    sub block : Block\n\n    \
+         relate {{\n        offset(peg.seat_plane, block.top_plane, 5mm)\n    }}\n}}\n"
     )
 }
 
@@ -398,16 +400,16 @@ fn every_datum_operand_carries_its_realized_attributes() {
         ]
     );
 
-    let source = source_with_distance_scope();
-    let metric = relate_scope(&source, "DistanceScope");
+    let source = source_with_offset_scope();
+    let metric = relate_scope(&source, "OffsetScope");
     let built = build_relation_instances(&metric, &realized);
     let [instance] = built.instances.as_slice() else {
-        panic!("one distance instance expected");
+        panic!("one offset instance expected");
     };
     let attrs: Vec<Option<DatumAttrs>> = instance.operands.iter().map(|o| o.attrs).collect();
     assert_eq!(
         attrs,
-        vec![Some(cylinder(0.001)), Some(cylinder(0.0011)), None],
+        vec![Some(plane), Some(plane), None],
         "the trailing 5mm is a metric operand: {:?}",
         instance.operands
     );

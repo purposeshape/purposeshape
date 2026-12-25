@@ -1243,6 +1243,7 @@ fn line_line_distance_m(
 fn tangent_relation_instances(realized: &RealizedDatums) -> Vec<RelationInstance> {
     let datum = |sub: &str, member: &str| Operand {
         sub: Some(sub.to_string()),
+        attrs: None,
         datum: realized
             .get(sub, member)
             .unwrap_or_else(|| panic!("the realization must carry {sub}.{member}"))
@@ -1250,6 +1251,7 @@ fn tangent_relation_instances(realized: &RealizedDatums) -> Vec<RelationInstance
     };
     let radius = |r: f64| Operand {
         sub: None,
+        attrs: None,
         datum: Value::Real(r),
     };
     vec![
