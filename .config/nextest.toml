@@ -281,10 +281,10 @@ test-group = 'occt'
 #   the critical path; must start FIRST, before everything else.
 # fea_diagnostics_e2e (reify-eval-fea-tests), representation_within_assertion
 # (reify-eval), analytical_validation, determinism (reify-solver-elastic), the
-# reduce gate shards and the eval_core gate walks of snapshot_function,
-# trial_truth, store_validity and released_once (all reify-eval-core's
-# eval_core, test-scoped; their blocks sit below with the other eval_core
-# overrides):
+# reduce gate shards, the eval_core gate walks of snapshot_function,
+# trial_truth, store_validity and released_once, merging's two soundness tests
+# and the must_not_compile trybuild test (all reify-eval-core's eval_core,
+# test-scoped; their blocks sit below with the other eval_core overrides):
 # secondary tier (priority = 50) — still schedule early but yield the first
 #   slot to the straggler.
 #
@@ -495,6 +495,22 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 
 [[profile.default.overrides]]
 filter = 'package(reify-eval-core) & binary(eval_core) & test(/^released_once::gate/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# merging's two soundness tests (scoped by the name prefix
+# merging_is_sound_over_, so a part split from either stays in the tier) and the
+# must_not_compile trybuild test, whose nested build of the crate's dependency
+# closure runs cold on a fresh lane: gate-resident like the gate walks, the 1800s
+# ceiling plus LPT tier 50. Raised from the 1200s default by task 12607. The
+# evidence, and what to do if one nears the ceiling, are in DA6.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::merging::tests::merging_is_sound_over_/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^must_not_compile::/)'
 priority = 50
 slow-timeout = { period = "120s", terminate-after = 15 }
 
