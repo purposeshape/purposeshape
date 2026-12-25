@@ -1673,3 +1673,76 @@ fn make_thicken_asymmetric_of_an_offset_surface_is_a_single_solid() {
         b.zmax
     );
 }
+
+// --- analytic-datum record contract (solver-unification α) ---
+
+/// The faces of `shape` whose `face_surface_kind` is `kind`.
+fn faces_of_kind(shape: &ffi::ffi::OcctShape, kind: &str) -> Vec<cxx::UniquePtr<ffi::ffi::OcctShape>> {
+    let faces = ffi::ffi::get_faces(shape).expect("get_faces");
+    (0..ffi::ffi::shape_vec_len(&faces))
+        .map(|i| ffi::ffi::shape_vec_at(&faces, i).expect("shape_vec_at"))
+        .filter(|f| ffi::ffi::face_surface_kind(f).expect("face_surface_kind") == kind)
+        .collect()
+}
+
+fn magnitude(p: &ffi::ffi::Point3) -> f64 {
+    (p.x * p.x + p.y * p.y + p.z * p.z).sqrt()
+}
+
+/// The Sphere arm ships the sphere's unit axis direction, not a zero vector in
+/// a slot the rest of the record treats as a unit direction.
+#[test]
+fn sphere_face_analytic_datum_carries_a_unit_direction() {
+    let sphere = ffi::ffi::make_sphere(0.004).expect("make_sphere");
+    let faces = faces_of_kind(&sphere, "Sphere");
+    assert!(!faces.is_empty(), "a sphere has a spherical face");
+    for face in faces {
+        let d = ffi::ffi::face_analytic_datum(&face).expect("face_analytic_datum on a sphere");
+        assert_eq!(d.kind, reify_ir::FaceSurfaceKind::Sphere.index());
+        assert!(
+            (magnitude(&d.direction) - 1.0).abs() < 1e-12,
+            "sphere direction must be unit, got ({}, {}, {})",
+            d.direction.x,
+            d.direction.y,
+            d.direction.z
+        );
+    }
+}
+
+/// A torus face is classified, not thrown: its record carries the Torus kind
+/// byte, the major and minor radii, and a unit axis direction.
+#[test]
+fn torus_face_analytic_datum_is_classified_with_both_radii() {
+    let torus = ffi::ffi::make_torus(0.02, 0.005).expect("make_torus");
+    let faces = faces_of_kind(&torus, "Torus");
+    assert!(!faces.is_empty(), "a torus has a toroidal face");
+    for face in faces {
+        let d = ffi::ffi::face_analytic_datum(&face).expect("face_analytic_datum on a torus");
+        assert_eq!(d.kind, reify_ir::FaceSurfaceKind::Torus.index());
+        assert!((d.scalar1 - 0.02).abs() < 1e-12, "major radius {}", d.scalar1);
+        assert!((d.scalar2 - 0.005).abs() < 1e-12, "minor radius {}", d.scalar2);
+        assert!((magnitude(&d.direction) - 1.0).abs() < 1e-12, "axis must be unit");
+    }
+}
+
+/// A cone face's record carries the apex POINT. `make_cone(r1, r2, h)` stands
+/// on z = 0 along +Z, so its apex is on the Z axis at z = h·r1 / (r1 − r2).
+#[test]
+fn cone_face_analytic_datum_carries_the_apex_point() {
+    let (r1, r2, h) = (0.01, 0.005, 0.02);
+    let cone = ffi::ffi::make_cone(r1, r2, h).expect("make_cone");
+    let faces = faces_of_kind(&cone, "Cone");
+    assert!(!faces.is_empty(), "a cone has a conical face");
+    let apex_z = h * r1 / (r1 - r2);
+    for face in faces {
+        let d = ffi::ffi::face_analytic_datum(&face).expect("face_analytic_datum on a cone");
+        assert_eq!(d.kind, reify_ir::FaceSurfaceKind::Cone.index());
+        assert!(
+            d.apex.x.abs() < 1e-12 && d.apex.y.abs() < 1e-12 && (d.apex.z - apex_z).abs() < 1e-12,
+            "apex must be (0, 0, {apex_z}), got ({}, {}, {})",
+            d.apex.x,
+            d.apex.y,
+            d.apex.z
+        );
+    }
+}

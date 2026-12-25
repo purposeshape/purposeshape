@@ -29,10 +29,14 @@
 //! contract via the table that genuinely holds that geometry.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_eval::feature_datum::{Datum, feature_datum_bundle, feature_datum_projection};
+use reify_eval::feature_datum::{
+    Datum, FeatureDatumBundle, feature_datum_bundle, feature_datum_projection,
+};
 use reify_eval::{ExtrudeSpan, SweptKind};
 use reify_ir::datum_projection::FeatureDatumMember;
-use reify_ir::{GeometryHandleId, Value};
+use reify_ir::{
+    AnalyticDatum, DatumAttrs, DatumForm, EdgeCurveKind, FaceSurfaceKind, GeometryHandleId, Value,
+};
 use reify_test_support::MockGeometryKernel;
 
 /// A `Value::Direction` built through its only constructor.
@@ -602,4 +606,207 @@ fn feature_datum_axis_example_resolves_to_single_revolution_axis() {
         }
         other => panic!("Cyl.a must be a Value::Axis, got {other:?}"),
     }
+}
+
+// ── Analytic attributes: the form → datum-lattice mapping (solver-unification α) ──
+//
+// The kernel answers each sub-shape with a typed `AnalyticDatum`; the bundle
+// maps every family onto the lattice and keeps its attributes beside the datum
+// (design §2.2's trait bundle, PRD §7.1 "Attributes, not kinds").
+
+fn unit(v: [f64; 3]) -> reify_ir::UnitVec3 {
+    reify_ir::UnitVec3::from_vector(v).expect("test direction is non-degenerate")
+}
+
+/// The bundle of a feature with one face, staged with `datum`.
+fn one_face_bundle(datum: AnalyticDatum) -> FeatureDatumBundle {
+    let feature = GeometryHandleId(1);
+    let face = GeometryHandleId(10);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![face])
+        .with_extracted_edges(feature, vec![])
+        .with_face_analytic_datum_result(face, datum);
+    feature_datum_bundle(feature, &mut kernel, None)
+}
+
+/// The bundle of a feature with one edge, staged with `datum`.
+fn one_edge_bundle(datum: AnalyticDatum) -> FeatureDatumBundle {
+    let feature = GeometryHandleId(1);
+    let edge = GeometryHandleId(20);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![])
+        .with_extracted_edges(feature, vec![edge])
+        .with_edge_analytic_datum_result(edge, datum);
+    feature_datum_bundle(feature, &mut kernel, None)
+}
+
+/// The one datum of `group`, or a panic naming the bundle.
+fn only(group: &[Datum], bundle: &FeatureDatumBundle) -> Datum {
+    match group {
+        [d] => *d,
+        _ => panic!("expected exactly one datum in the group, bundle {bundle:?}"),
+    }
+}
+
+#[test]
+fn cylinder_face_maps_to_an_axis_carrying_its_radius() {
+    let bundle = one_face_bundle(AnalyticDatum::Cylinder {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        radius: 0.003,
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.003),
+            ..DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Cylinder))
+        })
+    );
+}
+
+#[test]
+fn sphere_face_maps_to_a_point_carrying_its_radius() {
+    let bundle = one_face_bundle(AnalyticDatum::Sphere {
+        centre: [0.001, 0.002, 0.003],
+        radius: 0.004,
+    });
+    let point = only(&bundle.points, &bundle);
+    assert!(
+        matches!(point, Datum::Point { position, .. } if position == [0.001, 0.002, 0.003]),
+        "{point:?}"
+    );
+    assert_eq!(
+        point.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.004),
+            ..DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Sphere))
+        })
+    );
+    assert!(bundle.axes.is_empty(), "a sphere has no axis datum: {bundle:?}");
+}
+
+#[test]
+fn cone_face_maps_to_an_axis_carrying_semi_angle_and_apex() {
+    let bundle = one_face_bundle(AnalyticDatum::Cone {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        semi_angle: 0.3,
+        apex: [0.0, 0.0, 0.02],
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            semi_angle: Some(0.3),
+            apex: Some([0.0, 0.0, 0.02]),
+            ..DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Cone))
+        })
+    );
+}
+
+#[test]
+fn circle_edge_maps_to_an_axis_carrying_its_radius() {
+    let bundle = one_edge_bundle(AnalyticDatum::Circle {
+        centre: [0.0, 0.0, 0.01],
+        axis: unit([0.0, 0.0, -1.0]),
+        radius: 0.0032,
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.0032),
+            ..DatumAttrs::of(DatumForm::Curve(EdgeCurveKind::Circle))
+        })
+    );
+}
+
+#[test]
+fn ellipse_edge_maps_to_an_axis_carrying_major_as_radius_and_minor() {
+    let bundle = one_edge_bundle(AnalyticDatum::Ellipse {
+        centre: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        major_radius: 0.009,
+        minor_radius: 0.004,
+    });
+    let axis = only(&bundle.axes, &bundle);
+    assert_eq!(
+        axis.attrs(),
+        Some(DatumAttrs {
+            radius: Some(0.009),
+            minor_radius: Some(0.004),
+            ..DatumAttrs::of(DatumForm::Curve(EdgeCurveKind::Ellipse))
+        })
+    );
+}
+
+#[test]
+fn plane_face_and_line_edge_carry_their_form_only() {
+    let planes = one_face_bundle(AnalyticDatum::Plane {
+        origin: [0.0, 0.0, 0.005],
+        normal: unit([0.0, 0.0, 1.0]),
+    });
+    let plane = only(&planes.planes, &planes);
+    assert_eq!(
+        plane.attrs(),
+        Some(DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Plane)))
+    );
+
+    let lines = one_edge_bundle(AnalyticDatum::Line {
+        origin: [0.0, 0.0, 0.0],
+        direction: unit([0.0, 0.0, 1.0]),
+    });
+    let line = only(&lines.axes, &lines);
+    assert_axis_is_z_line(&line);
+    assert_eq!(
+        line.attrs(),
+        Some(DatumAttrs::of(DatumForm::Curve(EdgeCurveKind::Line)))
+    );
+}
+
+/// The lattice has no toroidal row (design §2.2), and an unparameterized form
+/// has no geometry: neither contributes a candidate.
+#[test]
+fn torus_and_unparameterized_faces_contribute_no_candidate() {
+    let torus = one_face_bundle(AnalyticDatum::Torus {
+        origin: [0.0, 0.0, 0.0],
+        axis: unit([0.0, 0.0, 1.0]),
+        major_radius: 0.02,
+        minor_radius: 0.005,
+    });
+    let other = one_face_bundle(AnalyticDatum::Unparameterized(DatumForm::Surface(
+        FaceSurfaceKind::Other,
+    )));
+    for bundle in [torus, other] {
+        assert!(
+            bundle.axes.is_empty()
+                && bundle.planes.is_empty()
+                && bundle.points.is_empty()
+                && bundle.directions.is_empty(),
+            "a refused form contributes no datum: {bundle:?}"
+        );
+    }
+}
+
+/// A construction-history axis has no analytic source, so no attributes.
+#[test]
+fn revolve_history_axis_carries_no_attributes() {
+    let feature = GeometryHandleId(1);
+    let mut kernel = MockGeometryKernel::new()
+        .with_extracted_faces(feature, vec![])
+        .with_extracted_edges(feature, vec![]);
+    let history = SweptKind::Revolve {
+        axis_origin: [0.0, 0.0, 0.0],
+        axis_dir: [0.0, 0.0, 1.0],
+        angle_rad: std::f64::consts::PI,
+        profile: GeometryHandleId(0),
+    };
+    let bundle = feature_datum_bundle(feature, &mut kernel, Some(&history));
+    let axis = only(&bundle.axes, &bundle);
+    assert_axis_is_z_line(&axis);
+    assert_eq!(axis.attrs(), None);
 }
