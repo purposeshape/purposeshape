@@ -106,11 +106,17 @@ cargo runner). #12857 did that with `/tmp/t12857/deps-802`.
    `/opt/reify-deps` from its own `_offline-deep` worktree, starts a pass at
    every advance of main (a direct commit included) and re-observes a held red
    after `git.offline_lane_recheck_secs`. To stop its numeric leg, set
-   `git.offline_lane_legacy_numeric_enabled: false` in
-   `dark-factory-orchestrator.yaml` and run `mcp__escalation__reload_config`.
+   `git.offline_lane_legacy_numeric_enabled` to `false`. The key is absent from
+   `dark-factory-orchestrator.yaml` and defaults to `true`, so add the line
+   `offline_lane_legacy_numeric_enabled: false` under the `git:` mapping, beside
+   `offline_lane_infra_enabled`, then run `mcp__escalation__reload_config`.
    The key is green tier: read the returned `applied`, not just `reloaded`.
    Commit the edit before the reload, as CLAUDE.md "Deploying the
-   orchestrator" says. The reload stops no pass that is already running, so
+   orchestrator" says, and reload promptly after committing. That commit is
+   itself an advance of main, and the numeric leg is still enabled until the
+   reload applies, so the lane may start a pass at the new head. Read the
+   records only after the reload returns, so the wait below covers that pass
+   too. The reload stops no pass that is already running, so
    before moving the tree wait until the newest
    `data/orchestrator/offline-lane/legacy_numeric/<pass>/record.json` under
    project_root carries a non-null `effect`. Every pass writes that field
@@ -161,7 +167,8 @@ cargo runner). #12857 did that with `/tmp/t12857/deps-802`.
    until `refresh-warm-base.sh` advances the base from the `_merge-verify`
    lane.
 6. Unpause dispatch and release the queue. Set
-   `git.offline_lane_legacy_numeric_enabled` back to `true` and run
+   `git.offline_lane_legacy_numeric_enabled` back to `true`, or delete the line
+   step 1 added (the key then returns to its default, `true`), and run
    `mcp__escalation__reload_config` again, reading `applied`.
 7. Rollback: swap the two directories back
    (`sudo mv /opt/reify-deps /opt/reify-deps.occt-<new>` and
