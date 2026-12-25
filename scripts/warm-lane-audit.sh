@@ -483,12 +483,16 @@ _probe_live() {
 # ── assignment state: read the orchestrator's own durable record (A5) ─────────
 # _read_record <kind> <file>
 # Reads ONE dark-factory record through scripts/warm_lane_records.py (kind
-# lane-state or plan) and publishes two globals:
+# lane-state or plan) and publishes three globals:
 #
 #   RECORD_FIELDS  the reader's fields, read BY POSITION as ${RECORD_FIELDS[i]:-}
 #                    lane-state  0 state     1 task_id
 #                    plan        0 task_id   1 anchor_id   2 anchor_commit
 #   RECORD_CAUSE   the UNKNOWN cause; EMPTY when the record was read
+#   RECORD_DETAIL  the last non-empty line the reader (or the shell running it)
+#                  wrote on stderr when it did not exit 0; EMPTY otherwise. It
+#                  is for the per-lane WARNING, never the cause: the cause keeps
+#                  its fixed vocabulary, and this says why.
 #
 # One reader call is ONE read of the file, so every field describes one
 # snapshot of the record: see _read_lane_assignment for why a second read could
@@ -511,19 +515,41 @@ _probe_live() {
 #
 # -S skips the site import. The reader is stdlib-only, so it needs nothing site
 # adds, and no site-packages .pth file runs at each record read.
+#
+# One capture holds both streams, with no temp file: the subshell sends its own
+# stderr into the capture, the reader's stdout goes to the inner `$(...)`, and
+# the subshell then appends \001<rc>\001<stdout>. The reader refuses any field
+# holding a character below U+0020, so the LAST \001 always opens the stdout
+# part, and the one before it opens the exit code.
 RECORD_FIELDS=()
 RECORD_CAUSE=''
+RECORD_DETAIL=''
 _read_record() {
     RECORD_FIELDS=()
     RECORD_CAUSE=''
-    local out rc=0
-    out="$(python3 -I -S "$RECORDS_READER" "$1" "$2" 2>/dev/null)" || rc=$?
+    RECORD_DETAIL=''
+    local framed out rc err line
+    framed="$(
+        exec 2>&1
+        rc=0
+        out="$(python3 -I -S "$RECORDS_READER" "$1" "$2")" || rc=$?
+        printf '\001%s\001%s' "$rc" "$out"
+    )" || true
+    out="${framed##*$'\001'}"
+    framed="${framed%$'\001'*}"
+    rc="${framed##*$'\001'}"
+    err="${framed%$'\001'*}"
     case "$rc" in
         0) mapfile -t RECORD_FIELDS <<< "$out" ;;
         3) RECORD_CAUSE='unparseable-record' ;;
         4) RECORD_CAUSE='no-readable-record' ;;
         *) RECORD_CAUSE='reader-unavailable' ;;
     esac
+    if [ "$rc" != 0 ]; then
+        while IFS= read -r line; do
+            if [ -n "$line" ]; then RECORD_DETAIL="$line"; fi
+        done <<< "$err"
+    fi
     return 0
 }
 
@@ -546,13 +572,15 @@ _lane_record() {
 # _read_lane_assignment <lane>
 # Resolves EVERYTHING this script needs from <lane>'s assignment record --
 # <STATE_DIR>/<lane>.json, the pool's RESERVATION truth, wholly independent of
-# the liveness probe -- from a SINGLE read, and publishes it in three globals:
+# the liveness probe -- from a SINGLE read, and publishes it in four globals:
 #
 #   LANE_ASSIGNED_STATE  ASSIGNED|RELEASED|QUARANTINED|UNKNOWN
 #   LANE_UNKNOWN_CAUSE   why the state is UNKNOWN; EMPTY when it is not
+#   LANE_UNKNOWN_DETAIL  the reader's RECORD_DETAIL when the reader refused the
+#                        record or gave no answer; EMPTY otherwise
 #   LANE_RECORD_TASK_ID  the record's task_id ('' when absent, null, or unread)
 #
-# Globals, and one reader call, because the three values must describe ONE
+# Globals, and one reader call, because the values must describe ONE
 # observation of ONE record. The orchestrator rewrites these records on every acquire and
 # release, so a second read is a DIFFERENT INSTANT: re-deriving the cause would
 # let a record that was absent during the first read and valid during the second
@@ -597,12 +625,14 @@ _lane_record() {
 # for a record that already exists and is readable.
 LANE_ASSIGNED_STATE='UNKNOWN'
 LANE_UNKNOWN_CAUSE=''
+LANE_UNKNOWN_DETAIL=''
 LANE_RECORD_TASK_ID=''
 _read_lane_assignment() {
-    # Reset first: every lane's triple is resolved from scratch, so a lane whose
-    # record cannot be read can never inherit its predecessor's values.
+    # Reset first: every lane's values are resolved from scratch, so a lane
+    # whose record cannot be read can never inherit its predecessor's values.
     LANE_ASSIGNED_STATE='UNKNOWN'
     LANE_UNKNOWN_CAUSE=''
+    LANE_UNKNOWN_DETAIL=''
     LANE_RECORD_TASK_ID=''
 
     local record
@@ -615,6 +645,7 @@ _read_lane_assignment() {
     _read_record lane-state "$record"
     if [ -n "$RECORD_CAUSE" ]; then
         LANE_UNKNOWN_CAUSE="$RECORD_CAUSE"
+        LANE_UNKNOWN_DETAIL="$RECORD_DETAIL"
         return 0
     fi
 
@@ -762,6 +793,8 @@ _plan_record() {
 #
 #   PLAN_SYNC_STATE     OK | REWRITTEN | STRANDED | UNKNOWN | -
 #   PLAN_SYNC_CAUSE     why the state is UNKNOWN; EMPTY when it is not
+#   PLAN_SYNC_DETAIL    the reader's RECORD_DETAIL when the reader refused the
+#                       record or gave no answer; EMPTY otherwise
 #   PLAN_ANCHOR_ID      the anchor entry's id  ('' when there is no anchor)
 #   PLAN_ANCHOR_COMMIT  the anchor entry's commit ('' when there is no anchor)
 #   PLAN_TASK_ID        the plan's own top-level task_id ('' when absent)
@@ -832,6 +865,7 @@ _plan_record() {
 # returns 0, so nothing here can abort the walk under `set -euo pipefail`.
 PLAN_SYNC_STATE='-'
 PLAN_SYNC_CAUSE=''
+PLAN_SYNC_DETAIL=''
 PLAN_ANCHOR_ID=''
 PLAN_ANCHOR_COMMIT=''
 PLAN_TASK_ID=''
@@ -840,6 +874,7 @@ _read_plan_sync() {
     # cannot be read can never inherit its predecessor's anchor.
     PLAN_SYNC_STATE='-'
     PLAN_SYNC_CAUSE=''
+    PLAN_SYNC_DETAIL=''
     PLAN_ANCHOR_ID=''
     PLAN_ANCHOR_COMMIT=''
     PLAN_TASK_ID=''
@@ -857,6 +892,7 @@ _read_plan_sync() {
     if [ -n "$RECORD_CAUSE" ]; then
         PLAN_SYNC_STATE='UNKNOWN'
         PLAN_SYNC_CAUSE="$RECORD_CAUSE"
+        PLAN_SYNC_DETAIL="$RECORD_DETAIL"
         return 0
     fi
 
@@ -1263,7 +1299,7 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
                 unknown_accounting='counted free (conservative)'
             fi
             if [ "$STATE_DIR_PRESENT" -eq 1 ]; then
-                warn "lane=$name: assignment state unknown ($LANE_UNKNOWN_CAUSE) at ${STATE_DIR:-<unset>}/$name.json; ${unknown_accounting}. See HEADROOM state_unknown."
+                warn "lane=$name: assignment state unknown ($LANE_UNKNOWN_CAUSE) at ${STATE_DIR:-<unset>}/$name.json; ${unknown_accounting}.${LANE_UNKNOWN_DETAIL:+ Reader stderr: \"$LANE_UNKNOWN_DETAIL\".} See HEADROOM state_unknown."
             elif [ "$STATE_DIR_ABSENT_WARNED" -eq 0 ]; then
                 # Whole-directory absence: ONE warning for the dir, not one per
                 # lane. No accounting clause -- it differs per lane, and the
@@ -1346,7 +1382,7 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
                 # The wording avoids the token an operator greps for when
                 # triaging the OTHER verdict: this line reaches no verdict and
                 # implies none, so it must not surface in that search at all.
-                warn "lane=$name: plan_sync=UNKNOWN (${PLAN_SYNC_CAUSE:-unspecified-cause}) -- the plan record could not be evaluated; no verdict was reached and none is implied. See HEADROOM plan_unknown." ;;
+                warn "lane=$name: plan_sync=UNKNOWN (${PLAN_SYNC_CAUSE:-unspecified-cause}) -- the plan record could not be evaluated; no verdict was reached and none is implied.${PLAN_SYNC_DETAIL:+ Reader stderr: \"$PLAN_SYNC_DETAIL\".} See HEADROOM plan_unknown." ;;
         esac
 
         plan_task="$(_plan_task "$backing_id")"
