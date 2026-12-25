@@ -570,7 +570,8 @@ fn monomorph_judges_a_failing_forwarded_argument_beside_a_concrete_one() {
 /// An applied node in a declared type-parameter default
 /// (`T = Pair<Widget>`) is bound-checked exactly once, at the type
 /// parameter's declaration: whether the default is seeded into an `auto:`
-/// monomorph, taken by a plain use site, or never used. A conforming default
+/// monomorph, taken by a plain use site, padded by the resolver into an
+/// applied node at a use (`H2<Bolt>`), or never used. A conforming default
 /// compiles clean. Each case is its own module.
 #[test]
 fn declared_default_applied_node_is_judged_once_at_its_declaration() {
@@ -592,6 +593,18 @@ fn declared_default_applied_node_is_judged_once_at_its_declaration() {
             "(iii) default never used",
             "structure def B4<T = Pair<Widget>> { param slot_t : T }",
             "",
+            1,
+        ),
+        (
+            "(iv) default padded into an applied member type (esc-7839-12)",
+            "structure def H2<A, B = Pair<Widget>> { param n : Real = 1.0 }",
+            "structure def Use { param c : H2<Bolt>  param d : H2<Bolt> }",
+            1,
+        ),
+        (
+            "(v) default padded into an applied sub type argument (esc-7839-12)",
+            "structure def H2<A, B = Pair<Widget>> : Sturdy { param n : Real = 1.0 }",
+            "structure def Use { sub q = Box<H2<Bolt>>() }",
             1,
         ),
         (

@@ -4292,44 +4292,57 @@ pub(crate) fn provisional_type_params(
 /// to find the applied-structure nodes of a type that need arity and bound
 /// validation.
 pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str, &'a [Type])) {
+    walk_type_for_applied_where(ty, &|_, _, _| false, f);
+}
+
+/// [`walk_type_for_applied`], except that it does not descend into an
+/// argument for which `skip(head, position, arg)` holds (the node itself is
+/// still passed to `f`).
+fn walk_type_for_applied_where<'a>(
+    ty: &'a Type,
+    skip: &impl Fn(&str, usize, &Type) -> bool,
+    f: &mut impl FnMut(&'a str, &'a [Type]),
+) {
     match ty {
         Type::Applied { name, args } => {
             f(name, args);
-            for arg in args {
-                walk_type_for_applied(arg, f);
+            for (position, arg) in args.iter().enumerate() {
+                if !skip(name, position, arg) {
+                    walk_type_for_applied_where(arg, skip, f);
+                }
             }
         }
         Type::List(inner) | Type::Set(inner) | Type::Option(inner) | Type::Keyed(inner)
         | Type::Range(inner) | Type::Complex(inner) => {
-            walk_type_for_applied(inner, f);
+            walk_type_for_applied_where(inner, skip, f);
         }
         Type::Map(key, val) => {
-            walk_type_for_applied(key, f);
-            walk_type_for_applied(val, f);
+            walk_type_for_applied_where(key, skip, f);
+            walk_type_for_applied_where(val, skip, f);
         }
         Type::Field { domain, codomain } => {
-            walk_type_for_applied(domain, f);
-            walk_type_for_applied(codomain, f);
+            walk_type_for_applied_where(domain, skip, f);
+            walk_type_for_applied_where(codomain, skip, f);
         }
         Type::Point { quantity, .. }
         | Type::Vector { quantity, .. }
         | Type::Tensor { quantity, .. }
         | Type::Matrix { quantity, .. } => {
-            walk_type_for_applied(quantity, f);
+            walk_type_for_applied_where(quantity, skip, f);
         }
         Type::Union(variants) => {
             for v in variants {
-                walk_type_for_applied(v, f);
+                walk_type_for_applied_where(v, skip, f);
             }
         }
         Type::Function { params, return_type } => {
             for p in params {
-                walk_type_for_applied(p, f);
+                walk_type_for_applied_where(p, skip, f);
             }
-            walk_type_for_applied(return_type, f);
+            walk_type_for_applied_where(return_type, skip, f);
         }
         Type::Projection { base, .. } => {
-            walk_type_for_applied(base, f);
+            walk_type_for_applied_where(base, skip, f);
         }
         // Leaf types — no inner types to recurse into.
         Type::Bool
@@ -4460,6 +4473,19 @@ fn judge_applied_type_args(
 /// A monomorph's value cell is the exception: its type holds nodes written at
 /// the use site or in the generic, each judged there already. Such a cell goes
 /// to [`check_substituted_applied_nodes`] instead.
+///
+/// The walk does not descend into an argument that is its head's concrete
+/// declared default (see [`is_concrete_declared_default`]). The resolver pads
+/// an applied node with its head's trailing defaults (#9358), so without this
+/// rule every use of `H2<Bolt>` (`structure def H2<A, B = Pair<Widget>>`)
+/// would judge `Pair<Widget>` again, with the use's span on correct code. Such
+/// a default's nodes have exactly one home, `PendingBoundCheck::TypeParamDefault`
+/// at the type parameter's declaration. The argument itself is still judged
+/// against its own parameter's bounds by the node's check. A default that
+/// carries a type parameter (`B = Pair<A>`) is not skipped: it changes verdict
+/// per use, so the use-site walk is its only home. An argument written
+/// explicitly that equals the concrete default is skipped as well: its nodes
+/// get the same verdicts, reported once at the declaration.
 pub(crate) fn check_applied_nodes_in(
     ty: &Type,
     binding: BuiltinBinding,
@@ -4467,9 +4493,32 @@ pub(crate) fn check_applied_nodes_in(
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
-    walk_type_for_applied(ty, &mut |name, args| {
+    let skip = |head: &str, position: usize, arg: &Type| {
+        is_concrete_declared_default(head, position, arg, registries)
+    };
+    walk_type_for_applied_where(ty, &skip, &mut |name, args| {
         check_applied_type_arg_bounds(name, args, binding, registries, diagnostics, span);
     });
+}
+
+/// Whether `arg`, at `position` of an applied `head`, is `head`'s declared
+/// default for that position and that default carries no type parameter:
+/// the one shape whose applied nodes `PendingBoundCheck::TypeParamDefault`
+/// judges at the declaration, so no use-site walk must judge them again.
+fn is_concrete_declared_default(
+    head: &str,
+    position: usize,
+    arg: &Type,
+    registries: TypeArgBoundRegistries<'_>,
+) -> bool {
+    registries
+        .templates
+        .get(head)
+        .and_then(|template| template.type_params.get(position))
+        .and_then(|tp| tp.default.as_ref())
+        .is_some_and(|default| {
+            default == arg && !default.any_descendant(&|t| matches!(t, Type::TypeParam(_)))
+        })
 }
 
 /// Judge each argument whose bound verdict `substitution` can change in the
@@ -4489,8 +4538,9 @@ pub(crate) fn check_applied_nodes_in(
 /// (`Bracket<Pair<Widget>, ..>()`) and judged there, with the use site's span,
 /// or as the generic's declared default (`Bracket<.., T = Pair<Widget>>`) and
 /// judged at that type parameter's declaration
-/// (`PendingBoundCheck::TypeParamDefault`); the walk never reaches it, since a
-/// type parameter is a leaf. Both rest on a seeded value being concrete: one
+/// (`PendingBoundCheck::TypeParamDefault`, the only home of a concrete
+/// default's nodes: [`check_applied_nodes_in`] does not descend into one); the
+/// walk never reaches it, since a type parameter is a leaf. Both rest on a seeded value being concrete: one
 /// that still carries a type parameter (`T = Pair<A>`) is never seeded
 /// (`classify_non_auto_type_args`), so its verdict cannot change under the
 /// substitution.
