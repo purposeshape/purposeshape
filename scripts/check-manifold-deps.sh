@@ -202,13 +202,13 @@ fi
 #
 # Each workspace binary carries a direct NEEDED libtbb.so.12 resolved via this
 # tbb-ONLY pin dir (prepended first in the binary's own RUNPATH), so the deps
-# libtbb.so.12.18 is the copy every later libtbb.so.12 need binds. Written for
-# system OCCT 7.8's transitive libTKernel->libtbb edge, which a non-transitive
-# DT_RUNPATH could not redirect; since #8269 no OCCT toolkit NEEDs libtbb, and
-# the pin's live reason is an inherited LD_LIBRARY_PATH, which outranks every
-# RUNPATH. Measurement: docs/notes/occt-dual-load.md, "printer.ri and the tbb
-# pin". Mechanism: crates/reify-build-utils/src/lib.rs's
-# emit_tbb_pin_for_bins/_for_tests.
+# libtbb.so.12 (DEPS_LIBTBB below) is the copy every later libtbb.so.12 need
+# binds. Written for system OCCT 7.8's transitive libTKernel->libtbb edge,
+# which a non-transitive DT_RUNPATH could not redirect; since #8269 no OCCT
+# toolkit NEEDs libtbb, and the pin's live reason is an inherited
+# LD_LIBRARY_PATH, which outranks every RUNPATH. Measurement:
+# docs/notes/occt-dual-load.md, "printer.ri and the tbb pin". Mechanism:
+# crates/reify-build-utils/src/lib.rs's emit_tbb_pin_for_bins/_for_tests.
 TBB_PIN_DIR="/opt/reify-deps/tbb-pin"
 TBB_PIN_LIB="$TBB_PIN_DIR/libtbb.so.12"
 DEPS_LIBTBB="/opt/reify-deps/lib/libtbb.so.12"
@@ -302,7 +302,7 @@ esac
 # environment.linux-64.lock package scripts/setup-dev.sh installs, and
 # scripts/occt_closure.py's PROCESS_OCCT; tests/infra/test_occt_deps_preflight.sh
 # holds all four to one version (this set at major.minor) — bump them together.
-OCCT_ACCEPTED_SONAMES=(7.9)
+OCCT_ACCEPTED_SONAMES=(8.0)
 
 # occt_majmin <version> — the MAJOR.MINOR projection acceptance compares on.
 # BOTH the resolved SONAME and every OCCT_ACCEPTED_SONAMES entry go through it,

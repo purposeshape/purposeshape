@@ -133,6 +133,16 @@ fn both_edges(x: f64) -> [[f64; 3]; 2] {
     [[x, 0.0, MID_Z], [x, W, MID_Z]]
 }
 
+/// The three solves of point_support_beam_static.ri. ζ #8252 (C8) meshes
+/// them on 120 × 12 × 6 (33,033 DOFs, `deterministic: true`) instead of the
+/// pre-ζ 120 × 1 × 6; every support is still a node and the relational
+/// bounds below are unchanged. Release `reify eval`, pre-ζ → ζ:
+/// - inboard: 714 → 932 CG iterations, max von Mises 153.2 → 169.3 kPa;
+/// - outboard: 723 → 961, 126.8 → 184.8 kPa;
+/// - propped: 1310 → 1632, 187.4 → 302.3 kPa.
+///
+/// The peak stress sits at the point supports, a singularity that grows as
+/// the finer y spacing resolves it, so it is never asserted.
 fn beam_static() -> EvalResult {
     eval_source(include_str!("fixtures/point_support_beam_static.ri"))
 }
@@ -272,6 +282,9 @@ fn assert_failed_with(eval: &EvalResult, structure: &str, code: DiagnosticCode, 
     );
 }
 
+/// The nearest-node distance is read on the C8 grid (ζ #8252): 120 × 12 × 6
+/// has a node at (100, 10, 10) mm, 0.490000 m below the point. On the pre-ζ
+/// 120 × 1 × 6 grid the nearest node sat on a y edge, 0.490102 m away.
 #[test]
 fn static_off_body_point_support_is_an_error() {
     let eval = eval_source(include_str!("fixtures/point_support_off_body.ri"));
@@ -279,7 +292,7 @@ fn static_off_body_point_support_is_an_error() {
         &eval,
         "PointSupportOffBody",
         DiagnosticCode::FeaPointOffBody,
-        &["PointSupport", "[0.1, 0.01, 0.5]", "0.490102"],
+        &["PointSupport", "[0.1, 0.01, 0.5]", "0.490000"],
     );
 }
 
@@ -361,21 +374,32 @@ structure PointSupportNonFiniteAt {
 
 // ── static: the shell route never silently drops point supports ──────────────
 
-/// A thin steel plate (H / min(L, W) = 0.02 < shell_threshold 0.2, so `Auto`
-/// routes it to the MITC3 shell path, which realizes only a root-edge clamp)
-/// resting on four mid-thickness points that sit on synthetic grid nodes.
+/// A shell-classified steel plate (H / min(L, W) = 30 / 180 = 0.167 <
+/// shell_threshold 0.2, so `Auto` routes it to the MITC3 shell path, which
+/// realizes only a root-edge clamp) resting on four mid-thickness points that
+/// sit on synthetic grid nodes.
+///
+/// Re-baselined by ζ #8252. Before it the plate was 200 × 200 × 4 mm, meshed
+/// on the one-element-wide 120 × 1 × 6 box (5,082 DOFs; converged in 1481 CG
+/// iterations, max von Mises 258.9 kPa). C8 resolves y at the x spacing, so
+/// that plate would request 120 × 120 × 6 (307,461 DOFs) and cap to 42 × 42 ×
+/// 6, whose nodes miss the supports and whose ill-conditioned linear-tet
+/// solve needs 7304 CG iterations. At 180 × 180 × 30 mm the C8 grid is
+/// 36 × 36 × 6 (dx = dy = dz = 5 mm, 28,749 DOFs, uncapped), so the subject
+/// (points on a shell-classified plate fall back to tets) keeps its supports
+/// on nodes.
 fn plate_on_points_source(options: &str) -> String {
     format!(
         r#"
 structure PlateOnPoints {{
-    param length : Length = 200mm
-    let width  = 200mm
-    let height = 4mm
+    param length : Length = 180mm
+    let width  = 180mm
+    let height = 30mm
     let supports = [
-        PointSupport(at: point3(20mm, 0mm, 2mm)),
-        PointSupport(at: point3(20mm, 200mm, 2mm)),
-        PointSupport(at: point3(180mm, 0mm, 2mm)),
-        PointSupport(at: point3(180mm, 200mm, 2mm))
+        PointSupport(at: point3(20mm, 0mm, 15mm)),
+        PointSupport(at: point3(20mm, 180mm, 15mm)),
+        PointSupport(at: point3(160mm, 0mm, 15mm)),
+        PointSupport(at: point3(160mm, 180mm, 15mm))
     ]
     let result = solve_elastic_static(
         Steel_AISI_1045(), length, width, height, [Gravity()], supports, {options}
@@ -387,7 +411,9 @@ structure PlateOnPoints {{
 
 #[test]
 fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
-    let eval = eval_source(&plate_on_points_source("ElasticOptions()"));
+    let eval = eval_source(&plate_on_points_source(
+        "ElasticOptions(deterministic: true)",
+    ));
     assert_no_errors(&eval);
     let fallbacks: Vec<_> = eval
         .diagnostics
@@ -402,14 +428,16 @@ fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
     );
     assert_eq!(fallbacks[0].severity, Severity::Warning);
     let result = cell(&eval, "PlateOnPoints", "result");
+    // Release, pre-ζ 200 × 200 × 4 mm on 120 × 1 × 6: 1481 CG iterations;
+    // ζ's 180 × 180 × 30 mm on 36 × 36 × 6: 618 (max von Mises 450.5 kPa).
     assert_converged("plate", result);
-    Displacement::of(result).assert_pinned("plate", &[[0.02, 0.0, 0.002], [0.18, 0.2, 0.002]]);
+    Displacement::of(result).assert_pinned("plate", &[[0.02, 0.0, 0.015], [0.16, 0.18, 0.015]]);
 }
 
 #[test]
 fn static_point_supports_on_a_forced_shell_route_are_an_error() {
     let eval = eval_source(&plate_on_points_source(
-        "ElasticOptions(shell_force: ShellForce.On)",
+        "ElasticOptions(shell_force: ShellForce.On, deterministic: true)",
     ));
     assert!(
         errors(&eval)
@@ -489,11 +517,13 @@ structure AdaptiveOutboard {
     ]
     let result = solve_elastic_static(
         Steel_AISI_1045(), length, width, height, [Gravity()], supports,
-        ElasticOptions(adaptive: true, max_refinement_iterations: 0)
+        ElasticOptions(adaptive: true, max_refinement_iterations: 0, deterministic: true)
     )
 }
 "#;
 
+/// The single-shot solve it returns meshes ζ's 120 × 12 × 6 grid: 723 → 961
+/// CG iterations (release, pre-ζ → ζ), the outboard solve of the beam fixture.
 #[test]
 fn static_point_supports_decline_adaptive_refinement_with_a_warning() {
     let eval = eval_source(ADAPTIVE_OUTBOARD_SOURCE);
@@ -531,7 +561,14 @@ fn frequency(eval: &EvalResult, structure: &str, name: &str) -> f64 {
 /// Both members of each pair pin transverse displacement on the neutral axis
 /// and leave the bending rotation free, so Euler–Bernoulli gives them one f1;
 /// the residual is local support compliance, ≈ (H/L)³ ≈ 1e-3 of bending at
-/// L/H = 20, far inside 5%. Both share one P1 mesh, so locking cancels.
+/// L/H = 20, far inside 5%. Since ζ #8252 the point members mesh C8's
+/// 120 × 12 × 6 grid and the face members the legacy 120 × 1 × 6. P1 bending
+/// locking is set by dx/dz, equal (1.667 mm) on both meshes, and ny only
+/// refines the width, which a one-element-wide box over-stiffens; so the
+/// point members read slightly lower but locking still cancels in the ratio.
+/// Release `reify eval`, pre-ζ → ζ (face members unchanged, 621.91 and
+/// 966.59 Hz): point pinned 624.82 → 608.11 Hz (+0.47% → −2.2% of face),
+/// point propped 969.23 → 948.98 Hz (+0.27% → −1.8%).
 /// Propped / pinned = 15.418 / 9.870 = 1.56; a demoted clamp would read ≈ 1.
 #[cfg_attr(debug_assertions, ignore = "heavy modal solve; release-only")]
 #[test]
@@ -554,6 +591,90 @@ fn modal_point_supports_match_their_face_realizations() {
         "the clamp must survive beside points: propped {point_propped} Hz vs pinned \
          {point_pinned} Hz"
     );
+}
+
+/// The coordinate-target-fea ζ gate (#8252): a thin P2 plate carried by three
+/// mid-thickness PointSupports solves on the uncapped C8 grid 17 × 27 × 2
+/// (28,875 DOFs) and reports where each support resolved, as a coded Info and
+/// a `PointTargetResolved` payload, both read by identity (heuristic 12),
+/// never parsed from message text. Asserted on the first (cold) eval of a
+/// fresh engine. Fixture header: fixtures/plate_three_point_modes.ri.
+#[cfg_attr(debug_assertions, ignore = "heavy P2 modal solve; release-only")]
+#[test]
+fn modal_plate_on_three_points_reports_each_support_s_resolution() {
+    use reify_compute_contract::{FeaDetail, PointTargetKind, StructuredComputeDetail};
+
+    let eval = eval_source(include_str!("fixtures/plate_three_point_modes.ri"));
+    assert_no_errors(&eval);
+    assert!(
+        eval.diagnostics
+            .iter()
+            .all(|d| d.code != Some(DiagnosticCode::FeaSyntheticGridCapped)),
+        "the gate grid must be the uncapped C8 grid: {:#?}",
+        eval.diagnostics
+    );
+    let f1 = frequency(&eval, "PlateThreePointModes", "f1");
+    assert!(f1.is_finite() && f1 > 0.0, "first frequency {f1} Hz");
+
+    let infos: Vec<&Diagnostic> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaPointTargetResolved))
+        .collect();
+    assert_eq!(
+        infos.len(),
+        3,
+        "one Info per support: {:#?}",
+        eval.diagnostics
+    );
+    assert!(
+        infos.iter().all(|d| d.severity == Severity::Info),
+        "{infos:#?}"
+    );
+
+    let ats = [[0.100, 0.150], [0.400, 0.150], [0.250, 0.650]];
+    // C8's in-plane bound, 5H/2 = 30 mm: one element of the gate grid.
+    let element = 0.030;
+    let resolved: Vec<_> = eval
+        .structured_detail
+        .iter()
+        .filter_map(|detail| match detail {
+            StructuredComputeDetail::Fea(FeaDetail::PointTargetResolved {
+                kind,
+                index,
+                node_count,
+                centroid,
+            }) => Some((*kind, *index, *node_count, *centroid)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resolved.len(),
+        3,
+        "three PointTargetResolved payloads: {:#?}",
+        eval.structured_detail
+    );
+    let mut indices: Vec<u32> = resolved.iter().map(|r| r.1).collect();
+    indices.sort_unstable();
+    assert_eq!(indices, vec![0, 1, 2]);
+    for (kind, index, node_count, centroid) in resolved {
+        assert_eq!(kind, PointTargetKind::Support);
+        assert_eq!(
+            node_count, 1,
+            "PointSupport #{index}: radius 0 resolves one node"
+        );
+        assert!(
+            (centroid[2] - 0.006).abs() <= 1e-12,
+            "PointSupport #{index}: a node of the mid-thickness plane, got z = {}",
+            centroid[2]
+        );
+        let [x, y] = ats[index as usize];
+        assert!(
+            (centroid[0] - x).abs() <= element && (centroid[1] - y).abs() <= element,
+            "PointSupport #{index}: centroid {centroid:?} must lie within one element \
+             ({element} m) of ({x}, {y})"
+        );
+    }
 }
 
 #[test]

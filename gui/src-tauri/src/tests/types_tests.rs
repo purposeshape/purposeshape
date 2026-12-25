@@ -3809,6 +3809,50 @@ fn fea_diagnostics_from_structured_unresolved_selector_round_trips() {
     );
 }
 
+/// PointTargetResolved (coordinate-target-fea ζ #8252): the contract kind is
+/// carried as its stdlib struct name, so the frontend's row label can name
+/// `PointSupport #<index>` without a second kind table.
+#[test]
+fn fea_diagnostic_info_from_point_target_resolved_names_the_stdlib_kind() {
+    use crate::types::{FeaDiagnosticInfo, fea_diagnostics_from_structured};
+    use reify_eval::compute_targets::fea_diagnostics::PointTargetKind;
+    use reify_eval::{FeaDetail, StructuredComputeDetail};
+
+    let centroid = [0.1, 0.148, 0.006];
+    let detail = FeaDetail::PointTargetResolved {
+        kind: PointTargetKind::Support,
+        index: 2,
+        node_count: 1,
+        centroid,
+    };
+    let expected = FeaDiagnosticInfo::PointTargetResolved {
+        target_kind: "PointSupport".to_string(),
+        index: 2,
+        node_count: 1,
+        centroid,
+    };
+    assert_eq!(FeaDiagnosticInfo::from(&detail), expected);
+    assert_eq!(
+        fea_diagnostics_from_structured(&[StructuredComputeDetail::Fea(detail)]),
+        vec![expected.clone()]
+    );
+
+    let json: serde_json::Value =
+        serde_json::to_value(&expected).expect("FeaDiagnosticInfo must serialize");
+    assert_eq!(json["kind"], "PointTargetResolved", "serde tag; got {json}");
+    assert_eq!(json["target_kind"], "PointSupport", "got {json}");
+    assert_eq!(json["index"], 2, "got {json}");
+    assert_eq!(json["node_count"], 1, "got {json}");
+    assert_eq!(
+        json["centroid"],
+        serde_json::json!([0.1, 0.148, 0.006]),
+        "got {json}"
+    );
+    let back: FeaDiagnosticInfo =
+        serde_json::from_value(json).expect("FeaDiagnosticInfo must deserialize");
+    assert_eq!(back, expected, "serde round-trip must preserve value");
+}
+
 /// serde round-trip: serialize → deserialize must preserve each variant.
 #[test]
 fn fea_diagnostic_info_serde_round_trip() {

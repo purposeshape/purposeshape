@@ -83,9 +83,6 @@ crates/reify-compiler/src/builtin_signatures.rs :: ty.rs:432
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: entity.rs:1175
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: expr.rs:1530
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: lib.rs:382
-crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:196
-crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:283
-crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:379
 crates/reify-compiler/src/conformance/checker.rs :: conformance/mod.rs:53
 crates/reify-compiler/src/conformance/checker.rs :: expr.rs:388
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:3
@@ -337,8 +334,6 @@ crates/reify-compiler/tests/harness_langcore/priv_member_visibility_tests.rs :: 
 crates/reify-compiler/tests/harness_langcore/sketch_member_unsupported_tests.rs :: crates/reify-compiler/src/guards.rs:407
 crates/reify-compiler/tests/harness_langcore/sketch_member_unsupported_tests.rs :: crates/reify-compiler/src/traits.rs:987
 crates/reify-compiler/tests/harness_langcore/sketch_member_unsupported_tests.rs :: imaginary_literal_grammar_tests.rs:202
-crates/reify-compiler/tests/harness_langcore/specialization_scope_lowering_tests.rs :: decl.rs:343
-crates/reify-compiler/tests/harness_langcore/specialization_scope_validation_tests.rs :: sub_decl_specialization_tests.rs:14
 crates/reify-compiler/tests/harness_langcore/type_alias_compile_tests.rs :: reify-ast/src/decl.rs:36
 crates/reify-compiler/tests/harness_langcore/type_alias_compile_tests.rs :: src/functions.rs:64
 crates/reify-compiler/tests/harness_langcore/type_alias_compile_tests.rs :: stdlib/units.ri:132
@@ -349,6 +344,8 @@ crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: 
 crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: expr.rs:973
 crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: expr.rs:997
 crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: expr.rs:~724
+crates/reify-compiler/tests/harness_langcore_specialization_scope/specialization_scope_lowering_tests.rs :: decl.rs:343
+crates/reify-compiler/tests/harness_langcore_specialization_scope/specialization_scope_validation_tests.rs :: sub_decl_specialization_tests.rs:14
 crates/reify-compiler/tests/harness_mechanics/buckling_stdlib_compile.rs :: fea_multi_case.ri:243
 crates/reify-compiler/tests/harness_mechanics/buckling_stdlib_compile.rs :: modal_options_validation_tests.rs:1692
 crates/reify-compiler/tests/harness_mechanics/buckling_stdlib_compile.rs :: modal_options_validation_tests.rs:627

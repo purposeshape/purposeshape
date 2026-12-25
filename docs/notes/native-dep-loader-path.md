@@ -119,7 +119,7 @@ never its dependents'.
 multiarch dir before `/opt/reify-deps/lib`. RUNPATH is searched per directory,
 and the deps prefix is a conda prefix that ships its own libstdc++, libgcc_s
 and glib/cairo/dbus family; before #8269 OCCT's lib dir (the system dir)
-supplied that order by accident. The deps-owned sonames (`libTK*.so.7.9`,
+supplied that order by accident. The deps-owned sonames (`libTK*.so.8.0`,
 `libgmsh.so.4.15`, `libopenvdb.so.13.0`) have no system copy, so they still
 resolve from the deps prefix. Pinned by the
 `*_binds_system_sonames_outside_the_deps_prefix` rpath_smoke tests.
@@ -146,8 +146,8 @@ The loader searches `LD_LIBRARY_PATH` before `DT_RUNPATH` and before
 with `ls` on 2026-10-15). So `/opt/reify-deps/lib` is on no default loader
 path, and only RUNPATH or `LD_LIBRARY_PATH` can reach it.
 
-Why a reify process maps exactly one OCCT (the deps tree's 7.9.3, linked
-directly and loaded by gmsh), the guards that hold it there, and the history of
+Why a reify process maps exactly one OCCT (the deps tree's 8.0.2 since
+#12857, linked directly and loaded by gmsh), the guards that hold it there, and the history of
 the 7.8/7.9 split #8269 removed, are in `docs/notes/occt-dual-load.md`.
 
 ## Consumers

@@ -65,19 +65,37 @@ impl DofDirection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElementId(pub usize);
 
+/// Which coordinate-target kind a [`FeaDiagnosticDetail::PointTargetResolved`]
+/// reports: the stdlib's `PointSupport`, `PointForce` or `PointMass`.
+///
+/// Neutral type — no serde, no reify-core references.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PointTargetKind {
+    /// A `PointSupport`: a Dirichlet restraint at a coordinate.
+    Support,
+    /// A `PointForce`: a concentrated load at a coordinate.
+    Force,
+    /// A `PointMass`: a lumped mass at a coordinate.
+    Mass,
+}
+
 /// Typed structured overlay payload for an FEA diagnostic variant.
 ///
 /// Carries the geometry needed by the GUI overlay to render:
 /// - `Unconstrained` — rigid-body-mode arrows (which DOF directions are unconstrained)
 /// - `ProblemElements` — outline highlights around degenerate elements
 /// - `UnresolvedSelector` — ghost selector path for unmatched selectors
+/// - `PointTargetResolved` — where a coordinate target landed on the solved mesh
 ///
 /// Neutral enum — no serde, no reify-core references.
 /// Rust↔TS IPC serialization is consumer task 2966's responsibility.
 ///
 /// An existing `FeaFailure` produces its optional structured detail via
 /// `FeaFailure::structured_detail(&self) -> Option<FeaDiagnosticDetail>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `PartialEq` only, not `Eq`: `PointTargetResolved` carries an `f64`
+/// centroid.
+#[derive(Debug, Clone, PartialEq)]
 pub enum FeaDiagnosticDetail {
     /// The body is under-constrained: lists the unconstrained rigid-body DOF directions.
     ///
@@ -88,6 +106,24 @@ pub enum FeaDiagnosticDetail {
     ProblemElements { ids: Vec<ElementId> },
     /// A selector string matched no geometry nodes.
     UnresolvedSelector { selector_path: String },
+    /// An Info-level payload, not a failure: one coordinate target resolved
+    /// on the solved mesh (coordinate-target-fea ζ #8252).
+    ///
+    /// No [`FeaFailure`] produces it; the solve that resolved the target
+    /// emits it beside its coded Info diagnostic.
+    PointTargetResolved {
+        /// Which stdlib kind the target is.
+        kind: PointTargetKind,
+        /// The target's 0-based position in its solve's support (or load)
+        /// list, the `PointSupport #<i>` convention of the field-invalid
+        /// diagnostics.
+        index: usize,
+        /// How many mesh nodes the target's patch resolved to: 1 for a
+        /// radius-0 target.
+        node_count: usize,
+        /// The arithmetic mean of the patch nodes' coordinates, in SI metres.
+        centroid: [f64; 3],
+    },
 }
 
 /// The small fixed set of well-known FEA failure modes, with actionable messages.

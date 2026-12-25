@@ -66,5 +66,15 @@ function formatDiagnostic(diag: FeaDiagnosticInfo): FeaDiagnosticRow {
         label: 'Unresolved selector',
         detail: diag.selector_path,
       };
+
+    case 'PointTargetResolved': {
+      const n = diag.node_count;
+      const [x, y, z] = diag.centroid;
+      return {
+        kind: 'PointTargetResolved',
+        label: `${diag.target_kind} #${diag.index} resolved`,
+        detail: `${n} node${n === 1 ? '' : 's'}, centroid (${x}, ${y}, ${z}) m`,
+      };
+    }
   }
 }

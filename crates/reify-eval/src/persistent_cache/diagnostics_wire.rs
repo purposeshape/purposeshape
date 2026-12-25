@@ -9,7 +9,9 @@
 
 use std::io;
 
-use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode, StructuredComputeDetail};
+use reify_compute_contract::{
+    ElementId, FeaDetail, PointTargetKind, RigidBodyMode, StructuredComputeDetail,
+};
 use reify_core::persistent_cache::{severity_from_u8, severity_to_u8};
 use serde::{Deserialize, Serialize};
 
@@ -145,14 +147,20 @@ fn diagnostic_from_persisted(p: &PersistedDiagnostic) -> io::Result<reify_core::
 /// only — a reorder or an insertion needs an
 /// [`ENTRY_FORMAT_VERSION`](super::ENTRY_FORMAT_VERSION) bump. Pinned by the
 /// parent's `with_diagnostics_prefix_encoding_matches_pinned_bytes`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+///
+/// `PartialEq` only: [`PersistedFeaDetail`] carries an `f64` centroid.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 enum PersistedStructuredDetail {
     Fea(PersistedFeaDetail),
 }
 
 /// On-disk wire mirror of [`FeaDetail`]. Declaration order is the
-/// wire tag, exactly as for [`PersistedStructuredDetail`].
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+/// wire tag, exactly as for [`PersistedStructuredDetail`]: append only.
+/// `PointTargetResolved` (tag 3) was appended by coordinate-target-fea ζ
+/// #8252 with no format-version bump, since tags 0..=2 keep their bytes;
+/// pinned by the parent's
+/// `point_target_resolved_overlay_encodes_under_the_appended_tag_3`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 enum PersistedFeaDetail {
     /// Each mode encoded by [`rigid_body_mode_to_u8`].
     Unconstrained {
@@ -164,6 +172,15 @@ enum PersistedFeaDetail {
     },
     UnresolvedSelector {
         selector_path: String,
+    },
+    /// `kind` encoded by [`point_target_kind_to_u8`]; `index` and
+    /// `node_count` widened to a platform-independent `u64`, as element ids
+    /// are.
+    PointTargetResolved {
+        kind: u8,
+        index: u64,
+        node_count: u64,
+        centroid: [f64; 3],
     },
 }
 
@@ -200,6 +217,48 @@ fn rigid_body_mode_from_u8(b: u8) -> io::Result<RigidBodyMode> {
             ),
         )),
     }
+}
+
+/// Encode a [`PointTargetKind`] as its on-disk `u8` code: Support 0, Force 1,
+/// Mass 2. Explicit per variant, so the wire codes do not depend on the
+/// enum's declaration order.
+fn point_target_kind_to_u8(k: PointTargetKind) -> u8 {
+    match k {
+        PointTargetKind::Support => 0,
+        PointTargetKind::Force => 1,
+        PointTargetKind::Mass => 2,
+    }
+}
+
+/// Decode an on-disk point-target kind code, rejecting unknown values with
+/// `InvalidData`, as [`rigid_body_mode_from_u8`] does.
+fn point_target_kind_from_u8(b: u8) -> io::Result<PointTargetKind> {
+    match b {
+        0 => Ok(PointTargetKind::Support),
+        1 => Ok(PointTargetKind::Force),
+        2 => Ok(PointTargetKind::Mass),
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "PersistedFeaDetail unknown PointTargetKind code {other} \
+                 (corrupted or tampered cache entry?)"
+            ),
+        )),
+    }
+}
+
+/// Decode an on-disk point-target count (`field` names it), rejecting one the
+/// contract's u32 cannot hold rather than truncating it.
+fn point_target_count_from_u64(field: &str, n: u64) -> io::Result<u32> {
+    u32::try_from(n).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "PersistedFeaDetail point-target {field} {n} does not fit in u32 \
+                 (corrupted or tampered cache entry?)"
+            ),
+        )
+    })
 }
 
 /// Decode an on-disk element id, rejecting one the contract's u32
@@ -246,6 +305,17 @@ fn fea_detail_to_persisted(d: &FeaDetail) -> PersistedFeaDetail {
         FeaDetail::UnresolvedSelector { selector_path } => PersistedFeaDetail::UnresolvedSelector {
             selector_path: selector_path.clone(),
         },
+        FeaDetail::PointTargetResolved {
+            kind,
+            index,
+            node_count,
+            centroid,
+        } => PersistedFeaDetail::PointTargetResolved {
+            kind: point_target_kind_to_u8(*kind),
+            index: u64::from(*index),
+            node_count: u64::from(*node_count),
+            centroid: *centroid,
+        },
     }
 }
 
@@ -279,6 +349,17 @@ fn fea_detail_from_persisted(p: &PersistedFeaDetail) -> io::Result<FeaDetail> {
         PersistedFeaDetail::UnresolvedSelector { selector_path } => FeaDetail::UnresolvedSelector {
             selector_path: selector_path.clone(),
         },
+        PersistedFeaDetail::PointTargetResolved {
+            kind,
+            index,
+            node_count,
+            centroid,
+        } => FeaDetail::PointTargetResolved {
+            kind: point_target_kind_from_u8(*kind)?,
+            index: point_target_count_from_u64("index", *index)?,
+            node_count: point_target_count_from_u64("node count", *node_count)?,
+            centroid: *centroid,
+        },
     })
 }
 
@@ -307,8 +388,8 @@ pub(super) fn encode_block(
     };
     bincode::serialize(&block).expect(
         "PersistedDiagnosticsBlock holds only plain owned records (u8s, \
-         u64s, Strings and Vecs of them); bincode::serialize into a Vec \
-         cannot fail.",
+         u64s, f64s, Strings and Vecs of them); bincode::serialize into a \
+         Vec cannot fail.",
     )
 }
 

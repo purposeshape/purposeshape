@@ -9,12 +9,17 @@
 use std::collections::BTreeSet;
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
+use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind};
 
 use super::node_patch::{OffBody, PointTarget, check_on_body, distance2, patch_nodes};
 
 /// The stdlib structure a [`PointTarget`] is decoded from, as its
-/// diagnostics name it.
-pub(crate) const POINT_SUPPORT: &str = "PointSupport";
+/// diagnostics name it. Derived from the contract's
+/// [`reify_compute_contract::PointTargetKind::stdlib_name`], so the name has
+/// one home for the decoder, the diagnostics and the structured payload a
+/// front end reads.
+pub(crate) const POINT_SUPPORT: &str =
+    reify_compute_contract::PointTargetKind::Support.stdlib_name();
 
 /// The three translational DOFs of every node in the union of the targets'
 /// patches, sorted and duplicate-free (Dirichlet elimination requires both).
@@ -27,6 +32,63 @@ pub(crate) fn point_support_dofs(targets: &[PointTarget], coords: &[[f64; 3]]) -
         .into_iter()
         .flat_map(|n| [3 * n, 3 * n + 1, 3 * n + 2])
         .collect()
+}
+
+/// Where each `PointSupport` resolved on the solved mesh `coords`
+/// (coordinate-target-fea ζ #8252): one `FeaPointTargetResolved` Info, labelled
+/// at the target's span, and the matching solver-neutral
+/// [`FeaDiagnosticDetail::PointTargetResolved`] payload per `(index, target)`,
+/// in the order given. `index` is the target's 0-based position in its solve's
+/// supports list. The patch is [`patch_nodes`]'s, over the order-correct node
+/// set the Dirichlet BCs use, and the centroid is the arithmetic mean of its
+/// nodes: the resolved node itself for a radius-0 target. The Info prints
+/// both points through [`millimetres`]; the payload keeps full SI precision.
+pub(crate) fn resolution_reports(
+    points: &[(usize, PointTarget)],
+    coords: &[[f64; 3]],
+) -> Vec<(Diagnostic, FeaDiagnosticDetail)> {
+    points
+        .iter()
+        .map(|(index, target)| {
+            let index = *index;
+            let nodes = patch_nodes(target, coords);
+            let node_count = nodes.len();
+            let centroid: [f64; 3] = std::array::from_fn(|k| {
+                nodes.iter().map(|&n| coords[n][k]).sum::<f64>() / node_count as f64
+            });
+            let noun = if node_count == 1 {
+                "mesh node"
+            } else {
+                "mesh nodes"
+            };
+            let message = format!(
+                "{POINT_SUPPORT} #{index} at {at} resolved to {node_count} {noun}, \
+                 centroid {centroid}",
+                at = millimetres(target.at),
+                centroid = millimetres(centroid),
+            );
+            let info = labelled(
+                Diagnostic::info(message).with_code(DiagnosticCode::FeaPointTargetResolved),
+                target.span,
+            );
+            let detail = FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index,
+                node_count,
+                centroid,
+            };
+            (info, detail)
+        })
+        .collect()
+}
+
+/// The SI point `p` as a user reads it in a diagnostic: millimetres at a
+/// fixed 3 decimals, e.g. `[250.000, 148.148, 6.000] mm`, so a computed
+/// lattice coordinate prints without its full binary expansion. A negative
+/// zero prints as `0.000`.
+fn millimetres(p: [f64; 3]) -> String {
+    let [x, y, z] = p.map(|metres| metres * 1e3 + 0.0);
+    format!("[{x:.3}, {y:.3}, {z:.3}] mm")
 }
 
 /// One `FeaPointOffBody` Error per target provably off the body (longest
@@ -287,6 +349,134 @@ mod tests {
         assert!(
             error.labels.iter().any(|label| label.span == first),
             "the error is labelled at the first point's span: {error:?}"
+        );
+    }
+
+    // ── resolution_reports (coordinate-target-fea ζ #8252) ──────────────────
+
+    use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind};
+
+    /// The `(Info, payload)` pair's Info is coded `FeaPointTargetResolved`
+    /// and its message names every one of `needles`.
+    fn assert_coded_info(diagnostic: &Diagnostic, needles: &[&str]) {
+        assert_eq!(diagnostic.severity, Severity::Info, "{diagnostic:?}");
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::FeaPointTargetResolved),
+            "{diagnostic:?}"
+        );
+        for needle in needles {
+            assert!(
+                diagnostic.message.contains(needle),
+                "the message must name {needle:?}: {:?}",
+                diagnostic.message
+            );
+        }
+    }
+
+    #[test]
+    fn resolution_reports_are_one_coded_info_and_payload_per_target_in_order() {
+        let (row, _) = freudenthal_row(2);
+        let span = SourceSpan::new(5, 40);
+        let on_node = spanned([1.0, 0.0, 0.0], span);
+        let off_node = target([1.9, 0.9, 0.2], 0.0);
+        let reports = resolution_reports(&[(1, on_node), (3, off_node)], &row);
+        let [(first_info, first), (second_info, second)] = reports.as_slice() else {
+            panic!("expected one report per target, got {reports:?}");
+        };
+
+        assert_coded_info(
+            first_info,
+            &[
+                "PointSupport #1",
+                "[1000.000, 0.000, 0.000] mm",
+                "1 mesh node",
+            ],
+        );
+        assert!(
+            first_info.labels.iter().any(|label| label.span == span),
+            "the Info is labelled at the target's span: {first_info:?}"
+        );
+        assert_eq!(
+            *first,
+            FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index: 1,
+                node_count: 1,
+                centroid: [1.0, 0.0, 0.0],
+            }
+        );
+
+        // Radius 0 off a node: the patch is the nearest node, (2, 1, 0).
+        assert_coded_info(
+            second_info,
+            &[
+                "PointSupport #3",
+                "at [1900.000, 900.000, 200.000] mm",
+                "1 mesh node",
+                "centroid [2000.000, 1000.000, 0.000] mm",
+            ],
+        );
+        assert_eq!(
+            *second,
+            FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index: 3,
+                node_count: 1,
+                centroid: [2.0, 1.0, 0.0],
+            }
+        );
+    }
+
+    #[test]
+    fn a_radius_patch_reports_its_node_count_and_the_mean_of_its_coordinates() {
+        let (row, _) = freudenthal_row(2);
+        let patch = target([0.0, 0.0, 0.0], 1.0);
+        let expected_nodes = patch_nodes(&patch, &row);
+        assert_eq!(
+            expected_nodes,
+            vec![0, 1, 3, 6],
+            "the origin's unit-radius patch"
+        );
+        let reports = resolution_reports(&[(0, patch)], &row);
+        let [(info, detail)] = reports.as_slice() else {
+            panic!("expected one report, got {reports:?}");
+        };
+        assert_coded_info(
+            info,
+            &[
+                "PointSupport #0",
+                "4 mesh nodes",
+                "centroid [250.000, 250.000, 250.000] mm",
+            ],
+        );
+        assert_eq!(
+            *detail,
+            FeaDiagnosticDetail::PointTargetResolved {
+                kind: PointTargetKind::Support,
+                index: 0,
+                node_count: expected_nodes.len(),
+                centroid: [0.25, 0.25, 0.25],
+            }
+        );
+    }
+
+    #[test]
+    fn no_targets_report_nothing() {
+        let (row, _) = freudenthal_row(1);
+        assert!(resolution_reports(&[], &row).is_empty());
+    }
+
+    #[test]
+    fn millimetres_prints_fixed_three_decimals_and_no_negative_zero() {
+        // A P2 lattice coordinate, 0.8·5/27 m, and a negative zero.
+        assert_eq!(
+            millimetres([0.25, 0.8 * 5.0 / 27.0, -0.0]),
+            "[250.000, 148.148, 0.000] mm"
+        );
+        assert_eq!(
+            millimetres([-0.0125, 1.0, 0.006]),
+            "[-12.500, 1000.000, 6.000] mm"
         );
     }
 }

@@ -646,7 +646,9 @@ fn alias_is_not_visible_without_an_import_line() {
 }
 
 /// Capturing the body scope of mutually recursive parametric aliases ends, and
-/// using one still reports the recursion instead of hanging.
+/// using one reports the cycle at the use instead of hanging. Which of the two
+/// aliases the message names is not asserted: the alias stack reports the
+/// first ENTRY it re-enters, which for an imported chain is a body-scope copy.
 #[test]
 fn mutually_recursive_imported_parametric_aliases_still_report_recursion() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -663,12 +665,29 @@ pub type LoopB<Q: Dimension> = LoopA<Q>\n",
         "imprec",
         "module imprec\nimport rec\nstructure def App {\n    param x : LoopA<Length>\n}\n",
     );
+    let entry = program.entry();
+    let errors = errors(entry);
     assert!(
-        errors(program.entry())
+        errors
+            .iter()
+            .any(|d| d.message.contains("circular type alias")),
+        "the use must report the alias cycle; got {:?}",
+        entry.diagnostics
+    );
+    assert!(
+        !entry
+            .diagnostics
             .iter()
             .any(|d| d.message.contains("maximum instantiation depth")),
-        "got {:?}",
-        program.entry().diagnostics
+        "the cycle is the alias stack's, not a depth cap's; got {:?}",
+        entry.diagnostics
+    );
+    assert!(
+        !errors
+            .iter()
+            .any(|d| d.message.contains("unresolved type") && d.message.contains("LoopA")),
+        "a reported cycle adds no `unresolved type` cascade; got {:?}",
+        entry.diagnostics
     );
 }
 

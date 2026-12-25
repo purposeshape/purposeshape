@@ -86,11 +86,12 @@ tasks:
   - name: plan-parity-member
     binding: 'design — B1 compares bash and Python --print-plan stdout, stderr and exit code over the D13 grid (PRD §5).'
     verdict: PASS
+    # Re-anchored 2026-12-24: the parity member retired at the cutover as planned; its cases moved to this successor.
     delivered_check:
       kind: grep
-      pattern: 'class .*Parity'
+      pattern: '^class PlanCases\('
       paths:
-      - tests/infra/test_verify_plan_parity.py
+      - tests/infra/test_verify_plan_cases.py
       expect: present
 - label: γ2
   task_id: 9099

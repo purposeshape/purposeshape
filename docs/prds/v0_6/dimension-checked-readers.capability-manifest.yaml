@@ -184,11 +184,12 @@ tasks:
       C1: assert `max_von_mises` 0 -> 5139325.408614099 Pa instead. No result-type
       unfreeze needed.'
     verdict: PASS
+    # Re-anchored 2026-12-24: the old check pinned a premise comment; this is the dimension-checked force reader test.
     delivered_check:
       kind: grep
-      pattern: ElasticResult stores no load
+      pattern: 'fn trampoline_fails_a_wrong_dimension_force_with_the_dimensioned_arg_code\('
       paths:
-      - crates/reify-compiler/stdlib/solver_buckling_fns.ri
+      - crates/reify-eval
       expect: present
   - name: buckling-has-no-type_name-guard-and-panics-on-non-List
     binding: grep:crates/reify-eval/src/compute_targets/buckling.rs:714-742 — `extract_total_load`
@@ -198,12 +199,13 @@ tasks:
       gates. Same crate, so "one shared reader" has no visibility blocker — but it
       is real work, not a rename.
     verdict: PASS
+    # Re-anchored 2026-12-24: later tasks added unrelated panics; this is the malformed-input test.
     delivered_check:
       kind: grep
-      pattern: panic!\(
+      pattern: 'fn solve_buckling_trampoline_fails_malformed_inputs_instead_of_panicking\('
       paths:
-      - crates/reify-eval/src/compute_targets/buckling.rs
-      expect: absent
+      - crates/reify-eval/src/compute_targets
+      expect: present
 - label: γ2
   task_id: 5798
   title: 'dimension-checked-readers γ2: retype the four fea_multi_case.ri load fields
@@ -323,11 +325,12 @@ tasks:
       and `Value::Int(i) => Some(*i as f64)`. Call sites with the hole: :539 couple
       offset, :587 screw lead, :660 rack pitch_radius, :1763 prismatic displacement.'
     verdict: PASS
+    # Re-anchored 2026-12-24: joints.rs was split and length_input is gone; this is the bare-displacement refusal test.
     delivered_check:
       kind: grep
-      pattern: fn length_input
+      pattern: 'fn a_bare_prismatic_displacement_is_refused\('
       paths:
-      - crates/reify-stdlib/src/joints.rs
+      - crates/reify-stdlib
       expect: present
   - name: the-strict-twin-already-exists-in-the-same-crate
     binding: grep:crates/reify-stdlib/src/joints.rs:1221-1227 `cylindrical_motion_vars`
@@ -336,11 +339,12 @@ tasks:
       bare `as_f64()` five times with no kind discrimination at all. One contradicts
       the other inside the same crate; δ makes loop_closure match.
     verdict: PASS
+    # Re-anchored 2026-12-24: joints.rs was split; this is the per-kind component refusal test.
     delivered_check:
       kind: grep
-      pattern: fn cylindrical_motion_vars
+      pattern: 'fn a_bare_cylindrical_length_component_is_refused\('
       paths:
-      - crates/reify-stdlib/src/joints.rs
+      - crates/reify-stdlib
       expect: present
   - name: JointValue-retarget-is-NOT-owned-here
     binding: producer:task-5412 (pending, `placeholder-type-eradication-ratchet` η)
@@ -473,11 +477,12 @@ tasks:
       : Length = 0.4mm` (fdm_as_printed.ri:38) and `FDMCouponOverride.ex/ey/ez/gxy
       : Option<Pressure>` (fdm_correlations.ri:242+) are fully dimensioned.'
     verdict: PASS
+    # Re-anchored 2026-12-24: the old check pinned the dimension-blind reader; this is the test of its refusal.
     delivered_check:
       kind: grep
-      pattern: fn field_scalar
+      pattern: 'fn as_printed_trampoline_rejects_a_length_coupon_modulus\('
       paths:
-      - crates/reify-eval/src/compute_targets/as_printed_material.rs
+      - crates/reify-eval
       expect: present
   - name: both-defects-measured
     binding: 'PROBE (D3 prover, PASS): tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri

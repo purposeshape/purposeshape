@@ -56,7 +56,7 @@ The D3 `.ri`-fixture workflow applies to ι only (`procedural_prd_d3_verify_work
 
 | leaf | capability | binding | verdict | delivered_check |
 |---|---|---|---|---|
-| α | `core-f64-slab` | producer:α — reify_core::persistent_cache holds only the trait at main | PASS | grep `pub fn read_f64_slab` present in `crates/reify-core/src` |
+| α | `core-f64-slab` | producer:α — reify_core::persistent_cache holds only the trait at main | PASS | grep `pub fn read_(f64_)?slab\b` present in `crates/reify-core/src` (re-anchored 2026-12-24: the function became the generic `read_slab`) |
 | α | `core-severity-pair` | producer:α | PASS | grep `pub fn severity_to_u8` present in `crates/reify-core/src` |
 | α | `shell-extract-f64-copy-gone` | grep: private read_f64_slab copy in result.rs at main (drifted BE path + SAFETY text) | PASS | grep `fn read_f64_slab` absent in `crates/reify-shell-extract/src/result.rs` |
 | α | `shell-extract-severity-copy-gone` | grep: severity_to_u8 copy in result.rs at main | PASS | grep `fn severity_to_u8` absent in `crates/reify-shell-extract/src/result.rs` |

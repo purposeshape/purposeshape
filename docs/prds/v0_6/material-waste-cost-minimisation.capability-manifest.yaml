@@ -352,12 +352,13 @@ tasks:
   - name: query-bbox-switches-to-addoptimal
     binding: producer-self (§4.5) — query_bbox in crates/reify-kernel-occt/cpp/occt_wrapper.cpp calls BRepBndLib::AddOptimal(shape.shape, box, Standard_False, Standard_False). is_bounded keeps its own BRepBndLib::Add (second site, a predicate, deliberately out of scope), so the positive AddOptimal call is the check, not the removal of Add.
     verdict: PASS
+    # Re-anchored 2026-12-24: query_bbox moved to shape_queries.cpp.
     delivered_check:
       kind: grep
-      pattern: BRepBndLib::AddOptimal\(
-      expect: present
+      pattern: 'BRepBndLib::AddOptimal\('
       paths:
-      - crates/reify-kernel-occt/cpp/occt_wrapper.cpp
+      - crates/reify-kernel-occt/cpp
+      expect: present
   - name: exact-extents-on-analytic-surfaces
     binding: 'floor: B17''s two shapes. Independent scratch measurement (OCCT 7.8.1, AddOptimal(shape, box, false, false)): 40x30x10 mm box extents exact (blank = 1.1999999999999999e-5, offcut/volume = -1.41e-16); pocket difference(box, cylinder(5mm,4mm)) offcut/(pi r^2 h) - 1 = -1.27e-14; sphere, cone and cylinder extents exact. The signal to distinguish is the padding: 3.1667e-5 x volume on the box and 1.21e-3 relative offcut error on the pocket. Bounds 1e-10 (box) and 1e-9 (pocket) sit 5-6 orders above the residual and 5-6 orders below the padding signal.'
     verdict: PASS

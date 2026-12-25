@@ -160,11 +160,12 @@ tasks:
     binding: 'capability→producer (task-5342, upstream dep) — δ''s composition is
       #5342''s literal acceptance shape'
     verdict: PASS
+    # Re-anchored 2026-12-24: make_helix_wire moved to shape_construction.cpp and predates this leaf; the capstan groove is what it delivered.
     delivered_check:
       kind: grep
-      pattern: BuildCurves3d
+      pattern: 'let groove_path[[:space:]]*=[[:space:]]*helix\('
       paths:
-      - crates/reify-kernel-occt/cpp/occt_wrapper.cpp
+      - prj/printer_v01/dev_capstan.ri
       expect: present
   - name: groove-volume-formula
     binding: 'numeric floor — ΔV ≈ 0.5·π·r²·L_helix ±15%; basis = #5342 acceptance
