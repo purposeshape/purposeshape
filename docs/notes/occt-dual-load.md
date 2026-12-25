@@ -86,8 +86,12 @@ subcommand.
 
 `/opt/reify-deps` is one host-global prefix: every lane and the merge gate on
 a verify host build against it. A deps move therefore lands as one
-maintenance window per host (the workstation, then the laptop), run by a
-human. No agent writes `/opt/reify-deps`. Until the moving task lands, its own
+maintenance window per verify host, run by a human. The verify hosts are the
+workstation (the local runner) and every host in dark-factory's private
+verify-runner roster (dark-factory `SETUP.md` §12); read the roster before
+the window, because a host it omits reds every preflight it runs. #12857 cut
+over three: the laptop, verify-trial and the workstation (esc-12857-3). No
+agent writes `/opt/reify-deps`. Until the moving task lands, its own
 acceptance runs against a scratch prefix created from the new lock and
 reached through the native-deps overrides (`OCCT_*`, `GMSH_*` and
 `OPENVDB_*` `_INCLUDE_DIR`/`_LIB_DIR`, plus `REIFY_NATIVE_LD_DEPS_DIR` for the
@@ -294,6 +298,8 @@ Measured 2026-12-24 by #12857, against the scratch 8.0.2 prefix.
   - No 3D point and no topology count moved.
   #8272's 8.0.1 cross-check saw the same 4 structural B-splines and the
   same -12% on top_deck, but a maximum deviation of 2.6e-15.
+  Accepted by Leo 2026-12-25 (esc-12857-3, item 61): the signed-zero
+  `DIRECTION`s, the 4 `closed_curve` flags and the 2D moves up to 4.7e-11.
 - STL: every `-o <out>.stl` build of these three designs exits 1 on BOTH
   builds. The error is "dispatcher named target kernel 'manifold' not
   present in engine.geometry_kernels for a conversion plan", which is #6104,
@@ -348,20 +354,22 @@ read inputs and were left as they are.
   The indirect dependence is visible in STEP output only. The writer now flags
   4 printer pcurves `closed_curve=.T.` (above), with no change to their knots
   or to any 3D entity.
-- **FreeCAD's "severe bug".** conda-forge freecad-feedstock PR #168
+- **FreeCAD's "severe bug".** conda-forge PR `freecad-feedstock#168`
   ("Rebuild for occt 8.0.0") was closed on 2026-09-21: "occt==8.0.0 having a
-  severe bug we do not want to support". conda-forge-pinning PR #8800, merged
-  2026-09-18, says: "8.0.1 includes a very important bugfix". Neither names
-  the bug, and FreeCAD issue #25496 ("Core: Adapt to OCCT 8", closed by PR
-  #25502) does not name one either.
+  severe bug we do not want to support". conda-forge PR
+  `conda-forge-pinning-feedstock#8800`, merged 2026-09-18, says: "8.0.1
+  includes a very important bugfix". Neither names the bug, and FreeCAD issue
+  `FreeCAD#25496` ("Core: Adapt to OCCT 8", closed by PR `FreeCAD#25502`)
+  does not name one either.
   - The 8.0.0p1 notes have candidates: crash fixes in
     `BRepFill_CompatibleWires`, `BRepExtrema_DistanceSS` and allocator
     finalization, and a thread-local `Standard_Strtod` pool against "random
     numeric mis-parses" in parallel reads.
-  - So do the 8.0.1 notes (OCCT discussion #1415): #1374, reentrant fillet
-    reconstruction across threads; #1329, an infinite loop in
-    `Geom_BSplineCurve::PeriodicNormalization`; #1323, `ShapeFix_Face` heap
-    corruption.
+  - So do the 8.0.1 notes (OCCT discussion `Open-Cascade-SAS/OCCT#1415`):
+    `Open-Cascade-SAS/OCCT#1374`, reentrant fillet reconstruction across
+    threads; `Open-Cascade-SAS/OCCT#1329`, an infinite loop in
+    `Geom_BSplineCurve::PeriodicNormalization`; `Open-Cascade-SAS/OCCT#1323`,
+    `ShapeFix_Face` heap corruption.
   Which bug FreeCAD meant could not be identified. 8.0.2 comes later in the
   same linear maintenance series, so it carries the 8.0.0p1 and 8.0.1
   fixes.

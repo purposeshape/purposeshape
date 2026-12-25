@@ -9,7 +9,8 @@
 # To move to newer builds, deliberately, as with rust-toolchain.toml:
 #   micromamba create -y -p <scratch> -f environment.yml
 #   micromamba env export -p <scratch> --explicit > environment.linux-64.lock
-# then re-create /opt/reify-deps on every host from the new file.
+# then cut each host over by docs/notes/occt-dual-load.md "Cutting the hosts
+# over", never by re-creating /opt/reify-deps in place.
 # platform: linux-64
 @EXPLICIT
 https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_10.conda#bf4c46a4dd4a9451faa0829433aa37ca

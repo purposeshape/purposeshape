@@ -1,13 +1,13 @@
 //! Which OCCT this crate was compiled against, and which it runs on (tasks
 //! #7440, #8269).
 //!
-//! Since #8269 the reify process maps exactly one OCCT: the deps tree's (8.0.2
-//! since #12857), which this crate links and libgmsh loads too. Before #8269,
-//! the process mapped two (system 7.8 through reify's own NEEDED entries, 7.9
-//! through libgmsh), and since OCCT uses no symbol versioning one global lookup
-//! decided which copy every OCCT call bound into. This check stays the runtime
-//! guard that every call binds into the OCCT the wrapper was compiled against,
-//! whatever else a future closure or `LD_LIBRARY_PATH` maps;
+//! Since #8269 the reify process maps exactly one OCCT: the deps tree's build
+//! (8.0.2 since #12857), which this crate links and libgmsh loads too. Before
+//! #8269, the process mapped two (system 7.8 through reify's own NEEDED
+//! entries, 7.9 through libgmsh), and since OCCT uses no symbol versioning one
+//! global lookup decided which copy every OCCT call bound into. This check
+//! stays the runtime guard that every call binds into the OCCT the wrapper was
+//! compiled against, whatever else a future closure or `LD_LIBRARY_PATH` maps;
 //! docs/notes/occt-dual-load.md holds the measured state.
 //!
 //! The compile-time half is [`COMPILED_OCCT_VERSION`]: the
