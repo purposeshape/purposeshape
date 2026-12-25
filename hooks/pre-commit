@@ -61,7 +61,9 @@ fi
 # runs hooks/pre-merge-commit only for a merge commit it creates itself. A merge
 # into main runs the merge gate whichever hook git picks, so hand the commit to
 # hooks/pre-merge-commit, which runs that gate and marks the sentinel. Without
-# it, refuse: the per-commit gate is not the merge gate.
+# it, refuse: the per-commit gate is not the merge gate. NOT covered: a
+# `git merge --squash` writes SQUASH_MSG and no MERGE_HEAD, so the commit that
+# concludes it is an ordinary one-parent commit and runs the per-commit gate below.
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     if [ ! -x "$ROOT/hooks/pre-merge-commit" ]; then
         echo "pre-commit: BLOCKED — this commit concludes a merge into main, and the merge gate hooks/pre-merge-commit is missing or not executable."
