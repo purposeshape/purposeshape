@@ -1,10 +1,17 @@
 //! The module environment's inputs and identity (PRD
 //! cross-module-lexical-scoping ζ, task 11487): every definition records the
 //! module it was compiled in (C-I4), and its `DefRef` comes from that stamp
-//! (C-I5).
+//! (C-I5). Each compiled module records the modules its compile could see
+//! (C-E3).
 
-use reify_compiler::{CompiledModule, compile_with_prelude, stdlib_loader};
+use std::fs;
+
+use reify_compiler::cfg::CfgSet;
+use reify_compiler::program::{compile_program, entry_dir_resolver};
+use reify_compiler::{CompiledModule, compile, compile_with_prelude, stdlib_loader};
 use reify_core::{DefRef, ModulePath};
+use reify_ir::Satisfaction;
+use reify_test_support::mocks::MockConstraintChecker;
 
 /// One definition of every stamped kind: an enum, a structure def, an
 /// occurrence, a structure nested in a purpose, a trait, a type alias, a
@@ -195,5 +202,112 @@ fn a_std_definition_records_its_std_module() {
     assert_eq!(
         method.def_ref(),
         DefRef::new(fields.path.clone(), "InterpolationMethod")
+    );
+}
+
+fn path(dotted: &str) -> ModulePath {
+    ModulePath::from_dotted(dotted).expect("valid dotted path")
+}
+
+/// C-E3 through a program compile: each module records the modules its
+/// compile could see, in precedence order, after cfg filtering and the
+/// re-export closure.
+#[test]
+fn a_program_module_records_what_its_compile_could_see() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let main_source = "module main\nimport lib\nimport std.units\n\
+                       #cfg(target = \"wasm\")\nimport gated\n\
+                       structure def Rig { sub b = Box() }\n";
+    let files = [
+        (
+            "lib.ri",
+            "module lib\nimport deep\npub import shapes\npub structure def Box { }\n",
+        ),
+        ("deep.ri", "module deep\npub structure def Hidden { }\n"),
+        ("shapes.ri", "module shapes\npub structure def Disc { }\n"),
+        ("gated.ri", "module gated\npub structure def Gate { }\n"),
+    ];
+    for (name, source) in files {
+        fs::write(dir.join(name), source).unwrap();
+    }
+    let entry = dir.join("main.ri");
+    fs::write(&entry, main_source).unwrap();
+    let cfg = CfgSet::host_default();
+    assert_ne!(
+        cfg.target.as_deref(),
+        Some("wasm"),
+        "NON-VACUITY: the host cfg must not satisfy the gated import"
+    );
+    let program = compile_program(
+        &entry,
+        main_source,
+        &entry_dir_resolver(&entry),
+        &cfg,
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+
+    // The entry: its import tier, read back from `program.imports` so the
+    // test does not restate the closure rule.
+    let tier: Vec<ModulePath> = program
+        .imports
+        .iter()
+        .map(|unit| unit.module.path.clone())
+        .collect();
+    for expected in ["lib", "shapes", "std.units"] {
+        assert!(
+            tier.contains(&path(expected)),
+            "NON-VACUITY: the entry's tier holds {expected}, got {tier:?}"
+        );
+    }
+    assert_eq!(program.entry().compiled_against, tier);
+    assert!(
+        !program.entry().compiled_against.contains(&path("gated")),
+        "a cfg-gated-out import is not among what the entry could see"
+    );
+
+    // A user import: its private import, then its re-export, in
+    // visible_imports order. A leaf sees nothing.
+    let lib = program.modules.get(&path("lib")).expect("lib compiled");
+    assert_eq!(lib.compiled_against, [path("deep"), path("shapes")]);
+    let deep = program.modules.get(&path("deep")).expect("deep compiled");
+    assert!(
+        deep.compiled_against.is_empty(),
+        "a leaf compiled against nothing, got {:?}",
+        deep.compiled_against
+    );
+}
+
+/// C-E3 through the slice entries: the slice handed in, or nothing under
+/// `#no_prelude` and for `compile`.
+#[test]
+fn a_slice_compile_records_its_slice() {
+    let parse = |source: &str, at: &str| {
+        let parsed = reify_syntax::parse(source, path(at));
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse cleanly, got {:?}",
+            parsed.errors
+        );
+        parsed
+    };
+    let a = compile(&parse("pub structure def A { }\n", "lib.a"));
+    let b = compile(&parse("pub structure def B { }\n", "lib.b"));
+    assert!(
+        a.compiled_against.is_empty(),
+        "`compile` compiles against nothing, got {:?}",
+        a.compiled_against
+    );
+
+    let user = parse("structure def U { }\n", "user");
+    let against = compile_with_prelude(&user, &[a.clone(), b.clone()]);
+    assert_eq!(against.compiled_against, [a.path.clone(), b.path.clone()]);
+
+    let bare = parse("#no_prelude\n\nstructure def U { }\n", "bare");
+    let no_prelude = compile_with_prelude(&bare, &[a, b]);
+    assert!(
+        no_prelude.compiled_against.is_empty(),
+        "a `#no_prelude` module could see nothing, got {:?}",
+        no_prelude.compiled_against
     );
 }
