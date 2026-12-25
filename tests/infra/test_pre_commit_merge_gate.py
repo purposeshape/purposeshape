@@ -16,8 +16,10 @@ real hooks/pre-commit, project-checks, pre-merge-commit, main-gate-lib.sh and
 reference-transaction, plus a recording scripts/verify.sh stub that logs its argv
 and DF_VERIFY_ROLE to a file outside the tree and exits $VERIFY_STUB_EXIT. Only
 the commit under test runs with core.hooksPath=hooks, under
-REIFY_MAIN_GATE_ENFORCE=1. Assertions read exit codes, the recorded calls, git
-state and the main-gate log; nothing reads hook source.
+REIFY_MAIN_GATE_ENFORCE=1, except that the two refusal cases switch the
+reference-transaction tripwire's ENFORCE off so only the hook's own refusal can
+stop the commit. Assertions read exit codes, the recorded calls, git state and
+the main-gate log; nothing reads hook source.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_pre_commit_merge_gate.sh.
@@ -40,6 +42,10 @@ HOOKS = ("pre-commit", "project-checks", "pre-merge-commit", "main-gate-lib.sh",
          "reference-transaction")
 MERGE_GATE_ARGV_TAIL = ["all", "--profile", "both", "--scope", "all"]
 COMMIT_GATE_ARGV_TAIL = ["all", "--profile", "debug", "--scope", "staged", "--include-infra"]
+# An explicit non-"1" REIFY_MAIN_GATE_ENFORCE forces hooks/reference-transaction's
+# abort off (main-gate-lib.sh gate_switch_on), as in production's warn-only
+# default, so a refusal case can only be stopped by hooks/pre-commit itself.
+TRIPWIRE_OFF = {"REIFY_MAIN_GATE_ENFORCE": "0"}
 
 VERIFY_STUB = f"""#!{fx.PYTHON} -I
 import json, os, sys
@@ -169,23 +175,25 @@ class ConcludedMergeIntoMain(MergeGateFixture):
 
     def test_a_red_merge_gate_refuses_the_commit(self):
         old = self.make_conflict()
-        completed = self.hooked("commit", "--no-edit", VERIFY_STUB_EXIT="1")
+        completed = self.hooked("commit", "--no-edit", VERIFY_STUB_EXIT="1", **TRIPWIRE_OFF)
         self.assertNotEqual(completed.returncode, 0, _diag(completed))
         self.assert_one_merge_gate_call(completed)
         self.assertEqual(self.git("rev-parse", "HEAD"), old)
         self.assertTrue(self.merge_head_resolves(), "the refused commit cleared MERGE_HEAD")
         self.assertFalse((self.tree / ".git" / "reify-main-gate-ok").exists(),
                          "a red merge gate marked the main-gate sentinel")
+        self.assertNotIn("main move", self.gate_log(), _diag(completed))
 
     def test_a_missing_merge_gate_refuses_the_commit(self):
         (self.tree / "hooks" / "pre-merge-commit").unlink()
         old = self.make_conflict()
-        completed = self.hooked("commit", "--no-edit")
+        completed = self.hooked("commit", "--no-edit", **TRIPWIRE_OFF)
         self.assertNotEqual(completed.returncode, 0, _diag(completed))
         self.assertEqual(self.stub_calls(), [], _diag(completed))
         self.assertEqual(self.git("rev-parse", "HEAD"), old)
         self.assertIn("hooks/pre-merge-commit", completed.stdout + completed.stderr,
                       _diag(completed))
+        self.assertNotIn("main move", self.gate_log(), _diag(completed))
 
 
 class Controls(MergeGateFixture):
