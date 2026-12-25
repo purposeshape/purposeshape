@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Grep-the-source checks that scripts/setup-dev.sh's reify-jobserver units
 # agree with scripts/jobserver-balancer.py, and that the balancer stamps the
 # boot id verify's owner probe compares (verify's half:

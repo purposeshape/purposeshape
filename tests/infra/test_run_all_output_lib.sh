@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8689 (tests/infra/run_all_output_lib.sh:
 # everything run_all.sh prints inside one member's block, the Summary's
 # FAILED-DETAIL block, and the result tallies the verdicts record).

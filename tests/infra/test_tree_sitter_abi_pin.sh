@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9727 (GitHub issue leodearden/reify#1): both
 # tree-sitter generators -- scripts/tree-sitter-generate.sh and
 # tree-sitter-reify/build.rs -- emit a parser at the ABI the workspace's

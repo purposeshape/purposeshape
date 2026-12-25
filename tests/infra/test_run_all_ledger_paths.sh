@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11421 (tests/infra/run-all-ledger-paths-lib.sh:
 # run_all.sh keeps its flaky ledger and content-skip state in the verify host's
 # own main checkout, not at a path pinned for every host).

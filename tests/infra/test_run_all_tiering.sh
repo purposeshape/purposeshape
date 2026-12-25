@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5125.
 #
 # Drift-guard (INV-5 / INV-5′): the full tests/infra/run_all.sh pool suite must

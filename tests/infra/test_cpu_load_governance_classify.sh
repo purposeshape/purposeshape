@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: reads run-all-classification.manifest only, asserting test_cpu_load_governance.sh's bucket by name.
+#
 # Infrastructure test for task 8707 (moved out of test_cpu_load_governance.sh's
 # Cycle CLASSIFY): test_cpu_load_governance.sh is declared host-exclusive, and
 # not pool, in tests/infra/run-all-classification.manifest (task 4997 moved it

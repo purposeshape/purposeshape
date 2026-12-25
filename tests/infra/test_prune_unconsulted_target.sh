@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9246 (scripts/prune-unconsulted-target.sh, the
 # fingerprint-consult liveness trim shared by refresh-warm-base.sh and the
 # leo-laptop _merge-verify trim timer).

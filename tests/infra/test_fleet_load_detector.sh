@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_fleet_load_detector.sh
 # Hermetic tests for scripts/fleet-load-detector.sh (task 5135).
 #

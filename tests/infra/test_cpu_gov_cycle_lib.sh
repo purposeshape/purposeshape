@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: sources cpu_gov_cycle_lib.sh in scrubbed bash subprocesses with a logging systemctl stub; no real unit, no CPU burn.
+#
 # Infrastructure test for task 8707 (tests/infra/cpu_gov_cycle_lib.sh: the
 # run lifecycle and confined-quota derivation the cpu-load-governance
 # ROW cycles share).

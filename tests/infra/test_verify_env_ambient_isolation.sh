@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4966 (verify_env ambient isolation), PORTED to
 # Python by task 7430 and landed by task 7626.
 #

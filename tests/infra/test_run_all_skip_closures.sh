@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for tasks 9780 and 12224: tests/infra/skip_closures_guard.py
 # computes each content-skip member's closure from its source (what
 # run_all.sh's skip engine reads through `--print-closures`), and lints

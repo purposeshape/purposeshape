@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the single `watch --once` index primitive
 # scripts/jcodemunch-index-reify.sh (task 6107, β).
 #

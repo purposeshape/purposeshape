@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the canonical frontend-checkpoint runner
 # scripts/gui-test.sh (esc-5232-3).
 #

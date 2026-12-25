@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_provision_warm_lane_fs.sh
 # Hermetic tests for scripts/provision-warm-lane-fs.sh.
 #

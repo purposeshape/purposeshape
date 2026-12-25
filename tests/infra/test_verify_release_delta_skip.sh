@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_verify_release_delta_skip.sh
 # Infrastructure test for task 5279
 # (PRD docs/prds/merge-gate-riders.md task ε, rider 3).

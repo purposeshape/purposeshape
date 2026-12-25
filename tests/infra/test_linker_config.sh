@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4449.
 # Validates the linker-config contract (outcome-independent):
 #   (a) TARGET-SCOPING — any -fuse-ld rustflag lives ONLY under

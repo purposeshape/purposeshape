@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: temp fixtures with private pool locks, PSI disabled or read from a fake file; no real CPU burn, no cgroups.
+#
 # Tests for tests/infra/run_all.sh's H2 concurrent pool (split out of
 # test_run_all.sh by task 8696): concurrency, partition, output contract and
 # order; N observability; the PSI soft-gate; verify-pipeline full-gate routing;

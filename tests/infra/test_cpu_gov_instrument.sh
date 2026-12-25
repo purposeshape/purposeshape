@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: stdlib unittest of cpu_gov_instrument.py over tempfile fixtures; no live PSI/cgroup read, no CPU burn.
+#
 # Infrastructure test for task 8707 (tests/infra/cpu_gov_instrument.py: the
 # samplers, analyzers and CLI verbs of the cpu-load-governance gate's
 # measurement instrument).

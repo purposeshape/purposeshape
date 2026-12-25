@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 12227: the gui vitest step's confirm record.
 # scripts/vitest-confirm-record.py reduces the event stream the gui vitest
 # reporter appends, with the step's exit status, to the tree-pinned record

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10167 (seeded lanes relocate cargo dep-info input
 # paths recorded under the base build root).
 #

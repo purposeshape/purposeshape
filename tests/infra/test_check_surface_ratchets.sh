@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Check-surface construct ratchets of S12 (PRD
 # docs/prds/v0_6/check-surface-subject-and-measurement-context.md §8). This
 # wrapper is the member run_all.sh discovers (classification_discovered_set

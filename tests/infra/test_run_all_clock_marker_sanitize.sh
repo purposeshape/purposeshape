@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_run_all_clock_marker_sanitize.sh
 #
 # Regression guard for task 4998 / esc-4791-52 (the systemic root-cause fix for

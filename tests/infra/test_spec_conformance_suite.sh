@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_spec_conformance_suite.sh (task #6909): same reason — its .py provisions
+# reify-audit through reify_audit_guard rebuild-budget-safe, which may fork
+# cargo build and mutate the lane-shared CoW target/. The bucket landed in the
+# same diff as the member's wiring (esc-4914-162).
+#
 # Infrastructure test for task 6909 (spec-conformance leaf θ,
 # docs/prds/v0_6/spec-conformance-suite.md): the suite's merge-time checks
 # that no cargo test target can make — the anchor lint at branch scope

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9317 (the warm base's one build-config stamp:
 # refresh-warm-base.sh writes <base>.gen.<N>.buildconfig before its swap;
 # seed-warm-lane.sh and warm-lane-preflight.sh read it, and the seed refuses a

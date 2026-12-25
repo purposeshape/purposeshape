@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# test_tree_sitter_freshness.sh (tasks #8725, #11181): every case works on mktemp
+# fixtures through REIFY_TS_FRESHNESS_TARGET_DIR/TS_DIR and only READS the lane's
+# tracked inputs; the one case that runs `ensure` on the lane's own TS_DIR
+# (test_freshness_target_dir_override_is_a_clean_noop) points it at an empty
+# mktemp target and asserts the lane's input mtimes and target/ epoch unmoved.
 #
 # scripts/tree-sitter-freshness.sh — the out-of-build attestation of grammar.js
 # and src/scanner.c (task #5629 / esc-5392-1): its input list and fingerprint,

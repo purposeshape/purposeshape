@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9103 (S18 η1): DA6's reachability rule over
 # every verify role (docs/prds/offline-deep-test-lane.md DA6), read from
 # `python3 -I -B scripts/verify.py --print-role-policy` and .config/nextest.toml.

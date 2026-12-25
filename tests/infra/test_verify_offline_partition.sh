@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4917 (A6, PRD docs/prds/offline-deep-test-lane.md
 # §0/§8): executable drift-guard for the offline/gate heavy-test partition.
 #

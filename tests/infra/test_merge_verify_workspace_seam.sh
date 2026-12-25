@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9871 (esc-9761-1): dark-factory-orchestrator.yaml's
 # top-level `merge_verify_workspace: true`, which makes dark-factory's merge role
 # run the yaml's global verify commands verbatim, and the premise it relies on

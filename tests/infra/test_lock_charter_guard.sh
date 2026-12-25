@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_lock_charter_guard.sh — TDD harness for scripts/lock-charter-guard.sh
 #
 # Drives the lock-charter guard in isolation.  Tests the syntactic

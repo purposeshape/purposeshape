@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_slot_event_log.sh — mechanism tests for scripts/lib_slot_acquire.sh
 # and the REIFY_SLOT_EVENT_LOG opt-in event-log substrate (task T1 / #4840 foundation).
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5247.
 # Guards the review-amendment stopgap removal (capstone task 5247, undeploying
 # task 5246's override now that dark_factory:2749/2750 have landed):

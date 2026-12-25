@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_target_per_lane_independence.sh
 # Drift-guard for task #4948: makes EXECUTABLE the invariant the run_all
 # host-infra partition (H1 #4921) silently rests on -- each concurrent

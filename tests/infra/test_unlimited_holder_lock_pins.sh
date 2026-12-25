@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9995: the exclusive module_overrides carve-outs
 # from dark-factory-orchestrator.yaml's unlimited_holder_locks rule are lock
 # keys at lock_depth and pin every ancestor directory key.

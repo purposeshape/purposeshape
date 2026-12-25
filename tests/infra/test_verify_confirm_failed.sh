@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_verify_confirm_failed.sh — boundary test for task 7423,
 # implementing §9.1 (B1-B11) of docs/prds/verify-confirm-failed-self-discovery.md.
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_no_new_wallclock_upper_bounds.sh
 #
 # Regression guard (task #4848, PRD infra-test-wallclock-deflake.md T9):

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7335: reify-jobserver.service's one rendering
 # site (scripts/setup-dev.sh's sourceable library block) and
 # scripts/redeploy-jobserver-unit.sh's live-unit corroboration.

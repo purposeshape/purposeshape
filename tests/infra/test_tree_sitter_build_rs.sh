@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# test_tree_sitter_build_rs.sh (task #11181): every case builds its own
+# mk_ts_build_fixture crate in its own mktemp target. Its top `cargo fetch
+# --locked` writes only the host-shared CARGO_HOME, under cargo's own
+# package-cache lock, as the pool member test_run_gui_scripts.sh's fetch does.
+# A long pool member, weighted in run-all-spawn-weights.manifest.
+# ts_case (tree_sitter_test_lib.sh) FAILs any case that moves, rewrites or
+# replaces a lane build input.
 #
 # tree-sitter-reify/build.rs and build_support.rs — generation into $OUT_DIR/src
 # (#9896), on a hermetic fixture crate that runs the real build.rs and

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # CI gate for the F-inherit ζ passing-capability probe-set (task #4826).
 # Verifies that scripts/prd-capability-check.py returns PASS for every row in
 # tests/prd-gate/objective-inheritance-probe-set.json — confirming that the

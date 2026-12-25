@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5252.
 # Guards the MECHANICAL pre-merge/CI gate that fails verify EARLY (naming the
 # offending file) whenever a tests/infra/test_*.sh exists on the tree without a

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 6582 (Task-N conflation census of the reify
 # Graphiti graph).
 #

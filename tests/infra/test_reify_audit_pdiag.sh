@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_reify_audit_pdiag.sh (task #5405) drives `reify_audit_guard ...
+# rebuild-budget-safe`, which forks `cargo build --release -p reify-audit` on a
+# stale binary and so mutates the lane-shared CoW target/ — the identical reason
+# test_reify_audit_ptodo.sh carries this bucket. From
+# `pool` it would race other pool members over that shared build state.
+#
 # tests/infra/test_reify_audit_pdiag.sh
 #
 # Infra hard gate for the PDIAG detector (task #5405, INV-SF-6 "codes are

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9734 (docs/prds/alpha-spine.md D8, B10): the
 # v0.2-alpha migration note docs/releases/v0.2-alpha.md stays true. Every
 # before/after snippet it shows is a committed tests/prd-gate/fixtures/

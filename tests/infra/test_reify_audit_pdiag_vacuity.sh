@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# test_reify_audit_pdiag_budget_skip.sh and test_reify_audit_pdiag_vacuity.sh
+# both NEST test_reify_audit_pdiag.sh, which is intra-run-serial — but
+# neither inherits that bucket, for the same reason the four
+# test_reify_audit_ptodo_*.sh meta-tests do not inherit their own
+# nested gate's. The serial bucket exists ONLY because reify_audit_guard may
+# fork `cargo build` into the lane-shared CoW target/; every invocation in both
+# supplies REIFY_AUDIT_BIN (a private copy under its own mktemp -d) and either
+# arms REIFY_AUDIT_NO_COLD_BUILD=1 or shims `cargo` on PATH so no real build
+# ever runs, so that path is unreachable and the run touches no lane-shared
+# state.
+#
 # tests/infra/test_reify_audit_pdiag_vacuity.sh
 #
 # Meta-test for the three @@PDIAG_HARDGATE_*_PASSED@@ sentinels in

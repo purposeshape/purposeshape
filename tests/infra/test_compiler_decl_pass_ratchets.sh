@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Compiler declaration-pass construct ratchets (PRD
 # docs/prds/v0_6/compiler-declaration-passes.md §4 D12). This wrapper is the
 # member run_all.sh discovers (classification_discovered_set globs test_*.sh

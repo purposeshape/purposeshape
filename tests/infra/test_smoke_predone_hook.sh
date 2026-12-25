@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_smoke_predone_hook.sh
 #
 # Regression guard: asserts that scripts/smoke-predone-hook.sh can actually

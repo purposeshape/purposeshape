@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10264: scripts/tree-sitter-generate.sh answers a
 # current src/ without a tree-sitter CLI on PATH, and still refuses to generate.
 #

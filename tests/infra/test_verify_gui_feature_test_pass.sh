@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # verify.sh's TEST plan EXECUTES the gui-feature-gated suite.
 #
 # scripts/verify.sh's add_test_passes emits a gui-feature TEST pass,

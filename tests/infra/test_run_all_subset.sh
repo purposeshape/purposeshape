@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: temp fixtures run serially (subset branch, unclassified members) or under private pool locks; no real CPU burn, no cgroups.
+#
 # Tests for tests/infra/run_all.sh's member-subset knob and FAIL-detail
 # re-emission (split out of test_run_all.sh by task 8696): the
 # REIFY_RUN_ALL_MEMBER_SUBSET knob, clock-marker sanitization on the subset

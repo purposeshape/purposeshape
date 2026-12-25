@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_occt_deps_preflight.sh
 #
 # Guard for the NATIVE-DEP PREFLIGHT arms of scripts/check-manifold-deps.sh —

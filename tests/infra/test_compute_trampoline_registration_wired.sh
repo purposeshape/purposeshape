@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5076 (INV-FEA-1 drift guard).
 #
 # Validates scripts/check-compute-trampoline-registration.sh: that it exists and

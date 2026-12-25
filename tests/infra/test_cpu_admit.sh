@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_cpu_admit.sh — integration tests for scripts/cpu-admit.sh.
 #
 # Drives `cpu-admit.sh <mode>` in isolation with injected PSI fixtures and

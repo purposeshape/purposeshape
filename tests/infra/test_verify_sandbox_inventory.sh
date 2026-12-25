@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9108 (S18 ι): every verify sandbox is built by
 # copy_list_preflight_lib.sh's copy_verify_sandbox, and a sandbox renders the
 # checkout's own `--scope all` plan (PRD

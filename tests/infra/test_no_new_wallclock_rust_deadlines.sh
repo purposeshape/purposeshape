@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_no_new_wallclock_rust_deadlines.sh
 #
 # Regression guard (tasks #6438, #6597):

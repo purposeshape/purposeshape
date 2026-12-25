@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9303 (run-all-runner υ): the bucket pragma
 # contract of tests/infra/run-all-classification-lib.sh. Each member declares
 # its run_all.sh bucket with one `# run-all-bucket:` line in its own header;

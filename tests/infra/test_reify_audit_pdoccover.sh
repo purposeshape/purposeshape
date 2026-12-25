@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_reify_audit_pdoccover.sh (task #6931): same reason — reify_audit_guard
+# rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
+#
 # tests/infra/test_reify_audit_pdoccover.sh
 #
 # Infra hard gate for PDOCCOVER, the registry<->chunk name-drift detector

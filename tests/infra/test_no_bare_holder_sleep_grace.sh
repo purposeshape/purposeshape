@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_no_bare_holder_sleep_grace.sh
 #
 # Regression guard (task #6247, PRD infra-test-wallclock-deflake.md D4):

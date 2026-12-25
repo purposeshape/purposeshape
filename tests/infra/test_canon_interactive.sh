@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_canon_interactive.sh (task #10231) enters mount namespaces with /usr/bin/bwrap (PRD §6).
+#
 # Infrastructure test for task 10231 (canonical-build-path PRD C7, interactive
 # sessions: scripts/install-canon-trampoline.sh against a scratch HOME,
 # setup-dev.sh's wiring, and the GUI launchers through scripts/canon_run.py).

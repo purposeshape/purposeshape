@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10230 (scripts/seed-warm-lane.sh --fresh-checkout
 # against a base target carrying the canonical-build-path stamp;
 # canonical-build-path PRD boundary row 18 and C12).

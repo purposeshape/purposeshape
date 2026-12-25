@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the GUI vitest worker->host RPC hardening (task 7630).
 #
 # WHAT IS BEING PINNED. Under merge-lane host starvation the vitest worker's

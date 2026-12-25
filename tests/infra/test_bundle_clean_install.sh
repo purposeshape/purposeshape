@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# run-all-bucket: host-exclusive
+# test_bundle_clean_install.sh (task #9732) is default-SKIPPING: armed only by
+# REIFY_RUN_BUNDLE_CLEAN_INSTALL=1, when it runs a cold scripts/build-bundle.sh
+# (cargo release builds, npm, tauri bundling) plus two docker containers —
+# real CPU, disk and network burn, kept off the merge gate the same way as
+# test_seed_lane_lock_release_soak.sh.
+#
 # Infrastructure test for task 9732 (docs/prds/alpha-spine.md D6, §5.2, B7):
 # the clean-machine proof of the installer. The .deb and the AppImage each
 # install into a stock ubuntu:24.04 container (no /opt/reify-deps, no extra apt

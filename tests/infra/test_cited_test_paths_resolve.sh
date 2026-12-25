@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_cited_test_paths_resolve.sh
 #
 # Guards the CITED-TEST-PATH resolution contract (task #7095): prose that

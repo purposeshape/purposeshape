@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_reify_audit_predone_wrapper.sh
 #
 # Regression guard: asserts that the reify-audit-predone-wrapper.sh script

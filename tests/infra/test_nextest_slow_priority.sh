@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4627, broadened by task 6485.
 #
 # PURPOSE: this is the completeness-and-safety guard over EVERY slow-timeout

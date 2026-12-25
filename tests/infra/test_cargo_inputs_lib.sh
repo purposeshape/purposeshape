@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9993 (cargo_inputs_lib.sh: a verdict never
 # depends on the registry cache).
 #

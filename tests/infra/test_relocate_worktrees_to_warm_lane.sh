@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_relocate_worktrees_to_warm_lane.sh
 # Hermetic tests for scripts/relocate-worktrees-to-warm-lane.sh.
 #

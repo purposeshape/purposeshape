@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_agent_cache_redirect.sh
 # Hermetic tests for scripts/setup-agent-cache-redirect.sh (task 5729).
 #

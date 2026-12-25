@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_affected_crates_lib.sh — drift test for scripts/affected-crates-lib.sh
 #
 # Validates that affected_crates() correctly maps changed files to the

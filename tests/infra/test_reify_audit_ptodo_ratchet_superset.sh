@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_reify_audit_ptodo_ratchet_superset.sh
 #
 # Meta-test for tasks #6859 and #7001: scenario (a) of test_reify_audit_ptodo.sh

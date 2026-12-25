@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 6202 (shared Rust literal/comment lexer,
 # scripts/lib_rust_production_view.sh).
 #

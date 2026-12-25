@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9246 (leo-laptop's _merge-verify cargo-target
 # trim: deploy/systemd/reify-merge-verify-trim.{service,timer} running
 # scripts/prune-unconsulted-target.sh, and the deploy contract dark_factory's

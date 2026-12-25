@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for tasks 9098 and 9099 (S18 γ1, γ2): the Python verify
 # package's plan model, in process — the records' invariants, build_steps'
 # gate-path declarations, PlanInputs' test-region invariant,

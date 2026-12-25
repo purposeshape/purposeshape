@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # CI gate for the δ historical-false-premise regression corpus (task 4609).
 # Verifies that scripts/prd-capability-check.py returns FAIL/UNPROVABLE for
 # every row in tests/prd-gate/corpus-probe-set.json.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task #8919 (C4 outside run_all: verify.sh's
 # selective-infra leaf spawns each member with REIFY_VERIFY_EVENT_LOG unset).
 #

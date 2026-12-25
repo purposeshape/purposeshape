@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_slot_timeout_marker.sh
 #
 # Guard for task 6024 (the esc-5848-2 / esc-5893-3 infra-hold class): a

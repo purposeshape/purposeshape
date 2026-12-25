@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: temp fixtures with a private REIFY_LANE_X_FLOCK_LOCK and private pool locks; no real CPU burn, no cgroups.
+#
 # Tests for tests/infra/run_all.sh --scope host-infra (split out of
 # test_run_all.sh by task 8696): it runs exactly the host-exclusive set, with
 # its failure contract, Lane-X flock single-flight, exactly-once partition and

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9737 (docs/prds/alpha-spine.md D8, B10): the
 # migration-note helper tests/infra/migration_note.py — the note grammar, the
 # automatic-fix marker, the release-tag reader and the fixture-behaviour

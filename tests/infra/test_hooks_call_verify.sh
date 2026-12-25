@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 3766.
 # Verifies that the git hooks and dark-factory-orchestrator.yaml delegate to scripts/verify.sh
 # with the expected arguments — the structural wiring of the unification. This is

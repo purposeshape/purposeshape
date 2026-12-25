@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7383: `reify check prj/printer_v01/printer.ri`
 # runs clean, with no crash.
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure guard for gui/test/visual/run_mesh_count_parity_e2e_smoke.sh
 # (task 5367).
 #

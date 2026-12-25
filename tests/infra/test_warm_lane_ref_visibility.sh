@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_ref_visibility.sh
 # Hermetic tests for scripts/warm-lane-ref-check.sh.
 #

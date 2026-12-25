@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_degenerate_ref.sh
 # Hermetic tests for scripts/warm-lane-degenerate-ref-check.sh (task #5006).
 #

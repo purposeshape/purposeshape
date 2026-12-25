@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_govtest_slice_reaper.sh — guards the govtest slice reaper
 # library (task 5930).
 #

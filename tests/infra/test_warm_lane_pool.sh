@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: host-exclusive
 # tests/infra/test_warm_lane_pool.sh
 # End-to-end integration gate for the warm-lane CoW pool mechanism.
 # Task: #4662

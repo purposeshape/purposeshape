@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: a committed fixture workspace and a canned cargo-metadata document; no cargo runs.
+#
 # Infrastructure test for task 7192 (the reify-audit build record and its
 # source-closure predicate).
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_git_rerere_guard.sh — Tests for scripts/git-rerere-guard.sh,
 # the guard that keeps git rerere disabled repo-wide.
 #

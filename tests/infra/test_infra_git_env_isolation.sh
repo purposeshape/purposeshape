@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
 # tests/infra/test_infra_git_env_isolation.sh
 #
 # Regression pin for task #7106: the infra-test EXECUTION SITES must strip the

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Unit tests for scripts/reify-audit-freshness.sh — the shared freshness
 # guard library that routes both the predone wrapper and the /audit skill
 # through a single staleness check.

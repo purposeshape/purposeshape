@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Deterministic unit tests for the occt_flock_gate_lib.sh helpers.
 # occt_serial3_n2_serialized runs on SYNTHETIC inputs only — no real wrapper
 # invocations, no sleeps, cannot flake under load.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the transient-serve wrapper
 # scripts/with-jcodemunch-serve.sh (task 6109, δ).
 #

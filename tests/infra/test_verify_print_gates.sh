@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9100 (S18 κ): B3, the planner's half —
 # `scripts/verify.py --print-gates` lists every step gate path an emitter
 # declares and the planner's direct inputs (PRD

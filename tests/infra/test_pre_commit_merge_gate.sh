@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9194 (a commit that concludes a merge into main —
 # a conflicted `git merge`, or one run with --no-commit, concluded with
 # `git commit` or `git merge --continue` — runs the merge gate: hooks/pre-commit

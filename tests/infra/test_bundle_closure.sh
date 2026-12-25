@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9732 (docs/prds/alpha-spine.md §5.2): the
 # installer's shared-library closure derivation, scripts/bundle_closure.py —
 # ldd parsing, the fixed point against a target probe, the tauri config overlay

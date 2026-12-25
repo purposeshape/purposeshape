@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for typecheck invocation alignment (task 1080).
 # Validates that hooks/project-checks uses `npm run typecheck` (matching
 # dark-factory-orchestrator.yaml lint_command) instead of raw `npx tsc --noEmit`.

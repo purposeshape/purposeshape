@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # CI gate for the struct-ctor-field-type-conformance §7 boundary-row probe-set
 # (task δ / #5306).
 #

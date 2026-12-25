@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_refresh_warm_base.sh
 # Hermetic tests for scripts/refresh-warm-base.sh.
 #

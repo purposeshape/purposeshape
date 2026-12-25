@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_reify_audit_ptodo_orphan_hardgate.sh
 #
 # Meta-test for task #4733: PTODO orphan hard-gate must run even when the

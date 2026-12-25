@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 1410.
 # Validates that a release-mode cargo test pass exists so tests gated on
 # #[cfg(not(debug_assertions))] (and the heavy release-only tests gated behind

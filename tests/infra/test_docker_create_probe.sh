@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10181: scripts/docker-create-probe.sh, the
 # bounded check that docker can create a container (a `docker info` that
 # answers proves nothing while container creation stalls). Hermetic: docker is

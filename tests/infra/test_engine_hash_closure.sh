@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Drift guard (task 5272; PRD docs/prds/merge-gate-compile-cost.md §5 C4):
 # the checked-in reify-eval engine-hash closure manifest
 # (crates/reify-eval/engine_hash_closure.txt) must remain a SUPERSET (⊇) of

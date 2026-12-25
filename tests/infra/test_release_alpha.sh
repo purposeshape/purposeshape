@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for tasks 9732 and 10079 (docs/prds/alpha-spine.md D7,
 # §5.3): scripts/release-alpha.sh's preflight refusals, B7 clean-container proof
 # gate, tag, prerelease, issue closing and idempotent re-run, run as a copy

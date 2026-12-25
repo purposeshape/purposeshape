@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11078 (scripts/seed-warm-lane.sh names the cause
 # cp reported for a failed reflink clone; esc-5802-2).
 #

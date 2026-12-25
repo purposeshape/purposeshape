@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5271.
 # Rider-1 activation seam guard (docs/prds/merge-gate-riders.md task beta / Sec 3, Sec 6
 # K1): validates the reify-side half of the merge-role `sequential_lint_first` contract in

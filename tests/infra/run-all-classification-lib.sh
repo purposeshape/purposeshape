@@ -40,6 +40,17 @@
 #                                     ([ -f ], symlinks followed) matching
 #                                     test_*.sh, minus test_helpers.sh,
 #                                     LC_ALL=C sorted.
+#   classification_unclassified <d>  prints `<name>\t<reason>` for every
+#                                     discovered member of dir <d> (required)
+#                                     without exactly one valid
+#                                     `# run-all-bucket:` line in its first 20
+#                                     lines (empty = all classified); rc 64
+#                                     when <d> is missing or not a directory.
+#   classification_stamp_bucket <b> <f>  the pragma line's one writer: inserts
+#                                     `# run-all-bucket: <b>` as line 2 after
+#                                     a `#!` line, else line 1; rc 64 for an
+#                                     unknown bucket, rc 1 for a file that
+#                                     already has a pragma line.
 #   classification_coverage_diff [m] [d]  prints the diff between the
 #                                     declared union (from manifest [m]) and
 #                                     the discovered set (from dir [d])
@@ -173,10 +184,161 @@ classification_discovered_set() {
     local _f _base
     for _f in "$_dir"/test_*.sh; do
         [ -f "$_f" ] || continue
-        _base="$(basename "$_f")"
+        _base="${_f##*/}"
         [ "$_base" = "test_helpers.sh" ] && continue
         printf '%s\n' "$_base"
     done | LC_ALL=C sort
+}
+
+# The bucket pragma grammar's one home. A pragma line is a line in a member's
+# first _CLASSIFICATION_PRAGMA_WINDOW lines matching
+# `^#[[:space:]]*run-all-bucket:`; its value is the rest of the line, trimmed.
+# A member is classified iff it has exactly one pragma line and its value is
+# one of classification_all_buckets. Canonical form, written only by
+# classification_stamp_bucket: `# run-all-bucket: <bucket>` on line 2, after
+# the `#!` line.
+_CLASSIFICATION_PRAGMA_KEY='run-all-bucket:'
+_CLASSIFICATION_PRAGMA_WINDOW=20
+
+# _classification_scan <dir> — ONE awk pass over the first
+# _CLASSIFICATION_PRAGMA_WINDOW lines of every classification_discovered_set
+# member of <dir>. Prints `<name>\t<status>\t<value>` per member, in
+# discovered order: status ok | missing | unknown | duplicate, value the
+# trimmed pragma value (the first one for a duplicate, empty when missing).
+# The caller validates <dir>.
+_classification_scan() {
+    local _dir="$1" _buckets _names=()
+    mapfile -t _names < <(classification_discovered_set "$_dir")
+    [ "${#_names[@]}" -gt 0 ] || return 0
+    _buckets="$(classification_all_buckets | tr '\n' ' ')"
+    # cd so each operand is ./<name>: awk never reads it as a var=value
+    # assignment, whatever the directory is called.
+    (
+        cd "$_dir" || exit 1
+        awk -v key="$_CLASSIFICATION_PRAGMA_KEY" \
+            -v window="$_CLASSIFICATION_PRAGMA_WINDOW" \
+            -v buckets="$_buckets" '
+            BEGIN {
+                n = split(buckets, arr, " ")
+                for (i = 1; i <= n; i++) valid[arr[i]] = 1
+                re = "^#[[:space:]]*" key
+            }
+            FNR > window { nextfile }
+            $0 ~ re {
+                count[FILENAME]++
+                if (count[FILENAME] == 1) {
+                    v = $0
+                    sub(re, "", v)
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                    value[FILENAME] = v
+                }
+            }
+            END {
+                for (i = 1; i < ARGC; i++) {
+                    f = ARGV[i]
+                    name = f
+                    sub(/^\.\//, "", name)
+                    c = (f in count) ? count[f] : 0
+                    v = (f in value) ? value[f] : ""
+                    if (c == 0) status = "missing"
+                    else if (c > 1) status = "duplicate"
+                    else if (!(v in valid)) status = "unknown"
+                    else status = "ok"
+                    printf "%s\t%s\t%s\n", name, status, v
+                }
+            }
+        ' "${_names[@]/#/./}"
+    )
+}
+
+# _classification_require_dir <fn> <dir> — rc 64 with a usage message unless
+# <dir> is given and is a directory.
+_classification_require_dir() {
+    if [ -z "${2:-}" ]; then
+        echo "$1: missing <dir> argument (no default: name the infra dir to classify)" >&2
+        return 64
+    fi
+    if [ ! -d "$2" ]; then
+        echo "$1: '$2' is not a directory" >&2
+        return 64
+    fi
+}
+
+# classification_unclassified <dir> — print `<name>\t<reason>` for every
+# discovered member of <dir> without exactly one valid pragma line, in
+# discovered order. Empty output = every member is classified. rc 64 when
+# <dir> is missing or not a directory.
+classification_unclassified() {
+    _classification_require_dir classification_unclassified "${1:-}" || return
+    local _scan _buckets
+    _scan="$(_classification_scan "$1")" || return 1
+    [ -n "$_scan" ] || return 0
+    _buckets="$(classification_all_buckets | tr '\n' ' ')"
+    awk -F '\t' -v key="$_CLASSIFICATION_PRAGMA_KEY" \
+        -v window="$_CLASSIFICATION_PRAGMA_WINDOW" \
+        -v buckets="${_buckets% }" '
+        $2 == "missing" {
+            printf "%s\tno \047# %s\047 line in its first %d lines\n", $1, key, window
+        }
+        $2 == "unknown" {
+            printf "%s\tunknown bucket \047%s\047 on its \047# %s\047 line (valid: %s)\n", $1, $3, key, buckets
+        }
+        $2 == "duplicate" {
+            printf "%s\tmore than one \047# %s\047 line in its first %d lines; exactly one is allowed\n", $1, key, window
+        }
+    ' <<< "$_scan"
+}
+
+# classification_stamp_bucket <bucket> <file> — the pragma line's one writer.
+# Inserts `# run-all-bucket: <bucket>` as line 2 after a `#!` line, else as
+# line 1, leaving every other byte as it was (mode and inode kept). rc 64 on
+# a bad argument or a bucket outside classification_all_buckets; rc 1, naming
+# the file, when it is not a regular file or already has a pragma line in its
+# window. Writes nothing on refusal.
+classification_stamp_bucket() {
+    if [ "$#" -ne 2 ]; then
+        echo "usage: classification_stamp_bucket <bucket> <file>" >&2
+        return 64
+    fi
+    local _bucket="$1" _file="$2" _valid _operand _line _first="" _tmp
+    _valid="$(classification_all_buckets)"
+    if ! grep -qxF -- "$_bucket" <<< "$_valid"; then
+        echo "classification_stamp_bucket: unknown bucket '$_bucket' (valid: $(tr '\n' ' ' <<< "$_valid"))" >&2
+        return 64
+    fi
+    if [ ! -f "$_file" ]; then
+        echo "classification_stamp_bucket: $_file is not a regular file" >&2
+        return 1
+    fi
+    # A relative operand gets ./ so awk never reads it as an assignment.
+    case "$_file" in
+        /*) _operand="$_file" ;;
+        *) _operand="./$_file" ;;
+    esac
+    if awk -v re="^#[[:space:]]*$_CLASSIFICATION_PRAGMA_KEY" \
+        -v window="$_CLASSIFICATION_PRAGMA_WINDOW" '
+            FNR > window { exit }
+            $0 ~ re { found = 1; exit }
+            END { exit !found }
+        ' "$_operand"; then
+        echo "classification_stamp_bucket: $_file already has a '# $_CLASSIFICATION_PRAGMA_KEY' line in its first $_CLASSIFICATION_PRAGMA_WINDOW lines" >&2
+        return 1
+    fi
+    _line="# $_CLASSIFICATION_PRAGMA_KEY $_bucket"
+    IFS= read -r _first < "$_file" || true
+    _tmp="$(mktemp)" || return 1
+    if [[ "$_first" == '#!'* ]]; then
+        {
+            head -n 1 -- "$_file"
+            # A shebang-only file with no newline gets one before the pragma.
+            [ "$(head -n 1 -- "$_file" | wc -l)" -eq 1 ] || printf '\n'
+            printf '%s\n' "$_line"
+            tail -n +2 -- "$_file"
+        } > "$_tmp"
+    else
+        { printf '%s\n' "$_line"; cat -- "$_file"; } > "$_tmp"
+    fi
+    cat -- "$_tmp" > "$_file" && rm -f -- "$_tmp"
 }
 
 # classification_coverage_diff [manifest] [dir] — diff of the declared union

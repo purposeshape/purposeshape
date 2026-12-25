@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9097 (S18 β): the Python verify package's copies
 # of reify-audit's ptodo, pdiag and pdoccover predicates
 # (scripts/reify_verify/selection.py) select the leaves the Rust source reads

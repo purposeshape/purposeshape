@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for tests/infra/test_helpers.sh's warm-lane isolation facility:
 # init_isolated_lane_root / make_isolated_lane, the shared-trash recorder and
 # checker, and the litter guard with its liveness control.

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: temp fixtures with private pool locks and a per-test FLAKY ledger in the fixture's temp dir; no real CPU burn, no cgroups.
+#
 # Tests for tests/infra/run_all.sh's serial retry-once and FLAKY ledger (split
 # out of test_run_all.sh by task 8696): a failed pool member and a failed
 # intra-run-serial member get one serial retry, a pass on retry prints the

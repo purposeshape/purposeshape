@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Plan-shape guard for task 5287 (PRD verify-retry-failed-only, task α) —
 # scripts/verify.sh must honor a dark-factory-supplied "failed-only" retry
 # subset so a merge-gate retry re-runs ONLY the did-not-pass tests against the

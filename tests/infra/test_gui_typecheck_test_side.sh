@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for Fix 1 (main-gate-hardening): the GUI typecheck
 # (npm run typecheck = tsc --noEmit) now runs on the verify.sh TEST side, not
 # only the lint side.

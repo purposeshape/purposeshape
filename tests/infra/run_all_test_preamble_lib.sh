@@ -12,7 +12,8 @@
 #   _TMPDIRS, cleanup                            dirs removed when the suite exits
 #   REIFY_RUN_ALL_FLAKY_LEDGER                   exported, private to the suite
 #   run_all_test_require_inputs                  exit 1 on a tree missing its inputs
-#   mk_test_mock <path> [exit_code]
+#   mk_test_mock <path> [exit_code] [bucket]
+#   classification_* (run-all-classification-lib.sh, sourced when present)
 #   events_count <channel> <event> [FIELD=VALUE...]
 #
 # Designed to be sourced, not executed directly:
@@ -25,6 +26,14 @@ fi
 _REIFY_RUN_ALL_TEST_PREAMBLE_LIB_SOURCED=1
 
 _RUN_ALL_TEST_PREAMBLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# classification_stamp_bucket, the bucket pragma's one writer, for mk_test_mock
+# and the suites' heredoc members. Guarded so a tree missing it still reaches
+# run_all_test_require_inputs; a stamp then fails loudly as an unknown command.
+if [ -f "$_RUN_ALL_TEST_PREAMBLE_DIR/run-all-classification-lib.sh" ]; then
+    # shellcheck source=run-all-classification-lib.sh
+    source "$_RUN_ALL_TEST_PREAMBLE_DIR/run-all-classification-lib.sh"
+fi
 
 RUN_ALL="$_RUN_ALL_TEST_PREAMBLE_DIR/run_all.sh"
 LOAD_TOLERANCE_LIB="$_RUN_ALL_TEST_PREAMBLE_DIR/load_tolerance_lib.sh"
@@ -63,11 +72,14 @@ run_all_test_require_inputs() {
     fi
 }
 
-# mk_test_mock <path> [exit_code]: writes an executable test_*.sh mock exiting [exit_code] (default 0).
+# mk_test_mock <path> [exit_code] [bucket]: writes an executable test_*.sh mock exiting [exit_code] (default 0), stamped with [bucket]'s pragma via classification_stamp_bucket when given.
 mk_test_mock() {
-    local _path="$1" _exit_code="${2:-0}"
+    local _path="$1" _exit_code="${2:-0}" _bucket="${3:-}"
     printf '#!/usr/bin/env bash\nexit %s\n' "$_exit_code" > "$_path"
     chmod +x "$_path"
+    if [ -n "$_bucket" ]; then
+        classification_stamp_bucket "$_bucket" "$_path"
+    fi
 }
 
 # events_count <channel> <event> [FIELD=VALUE...]: counts matching records (tests/infra/README.md "Verify event channel").

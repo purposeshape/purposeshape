@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4502 (β of test-run-concurrency-semaphore PRD).
 # Validates semaphore wiring in scripts/verify.sh, hooks/pre-merge-commit, and
 # scripts/land.sh — using the hermetic --print-plan oracle and throwaway-repo stub

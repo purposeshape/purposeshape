@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for scripts/verify.sh role→FIFO selection (task δ, PRD §9 contract C3, §8 T-b).
 #
 # Oracle assertions use verify.sh --print-plan to inspect the env block, confirming:

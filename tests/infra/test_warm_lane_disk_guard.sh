@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_disk_guard.sh
 # Hermetic tests for scripts/warm-lane-disk-guard.sh.
 #

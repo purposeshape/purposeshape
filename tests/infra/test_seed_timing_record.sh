@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11508 (scripts/seed_timing_record.py, the codec
 # of the REIFY_SEED_TIMING record scripts/seed-warm-lane.sh writes on stderr at
 # the end of every successful seed).

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Contract guard for scripts/sample-test-binary-concurrency.sh (task 6018).
 #
 # WHAT THE SAMPLER IS FOR.  Task 6018 un-narrowed the global nextest pool

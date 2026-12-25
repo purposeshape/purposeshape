@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for tests/infra/run_all.sh discovery runner: discovery, exit-code
 # aggregation, the Summary/FAILED output and member spawn hygiene, held
 # identically across every branch (pool, legacy, subset, host-infra), plus the

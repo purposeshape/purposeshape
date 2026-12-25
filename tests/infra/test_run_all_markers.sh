@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: SIGTERM reaches only the suite's own fixture run_all.sh processes; private pool locks, no real CPU burn, no cgroups.
+#
 # Tests for tests/infra/run_all.sh's interruption markers (split out of
 # test_run_all.sh by task 8696): the live clock-stop reason marker on a pool
 # slot wait; the partial FAILED/INTERRUPTED markers when SIGTERM lands on the

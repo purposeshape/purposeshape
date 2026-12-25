@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_verify_retry_failed_only.sh — INTEGRATION-GATE for task 5290
 # (PRD docs/prds/verify-retry-failed-only.md task δ, boundary suite §9.1 B1–B6).
 #

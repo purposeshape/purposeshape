@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_no_prebuilt_reify_bin_spawn.sh
 #
 # Structural build-edge guard (task #5718).

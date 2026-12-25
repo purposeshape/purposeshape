@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task #10333 (esc-9637-1: verify.sh's selective-infra
 # leaf names the member that exits non-zero and decodes a signal death).
 #

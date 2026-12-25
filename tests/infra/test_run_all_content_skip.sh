@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_run_all_content_skip.sh — gate test for the merge-tier
 # content-addressed per-member SKIP engine (task 5273, merge-gate-riders PRD §4
 # rider γ). The engine lives in tests/infra/run_all_content_skip_lib.sh since

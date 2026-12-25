@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_test_run_semaphore.sh — mechanism tests for scripts/lib_test_semaphore.sh
 #
 # Tests the N-slot counting semaphore lib for the TEST-EXECUTION phase.

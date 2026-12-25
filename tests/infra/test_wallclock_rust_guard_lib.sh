@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_wallclock_rust_guard_lib.sh
 #
 # Hermetic fixtures for the Rust wall-clock guard's ENGINE,

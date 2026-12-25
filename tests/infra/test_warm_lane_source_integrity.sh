@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_source_integrity.sh
 # Hermetic tests for scripts/warm-lane-source-integrity.sh (task 7227).
 #

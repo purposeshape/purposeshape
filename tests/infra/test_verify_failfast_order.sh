@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4448.
 # Validates fail-fast ordering in verify.sh build_plan():
 #
