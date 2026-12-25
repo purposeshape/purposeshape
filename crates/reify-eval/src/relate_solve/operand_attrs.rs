@@ -122,8 +122,9 @@ mod tests {
 
     use reify_core::identity::RealizationNodeId;
     use reify_ir::{AnalyticDatum, DatumForm, FaceSurfaceKind, UnitVec3};
+    use reify_test_support::MockConstraintChecker;
+    use reify_test_support::check_faithful::check_source_as;
     use reify_test_support::mocks::MockGeometryKernel;
-    use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
     use super::*;
     use crate::feature_datum::Datum;
@@ -190,9 +191,10 @@ mod tests {
     }
 
     fn derive_one(member: &str, values: &ValueMap) -> Option<DatumAttrs> {
-        let module = bootstrap_parse_and_compile_with_stdlib(SOURCE);
+        let check = check_source_as("bolt", SOURCE);
+        assert!(check.errors().is_empty(), "{:?}", check.errors());
         let mut engine = engine();
-        derive([("Bolt", member)], &module, values, &mut engine)
+        derive([("Bolt", member)], check.entry(), values, &mut engine)
             .remove(&("Bolt".to_string(), member.to_string()))
     }
 
