@@ -604,8 +604,17 @@ _legacy_build_config() {
     esac
     legacy="${gen_dir%.gen.*}"
     [ -f "${legacy}.rustflags" ] && [ -f "${legacy}.invocation" ] || return 1
-    RECORDED_RUSTFLAGS="$(cat "${legacy}.rustflags")"
-    RECORDED_INVOCATION="$(cat "${legacy}.invocation")"
+    # Each read fails the function on its own `|| return 1`: the caller runs it
+    # as `if ! _legacy_build_config`, which turns errexit off for this whole
+    # body, so a failed cat (an unreadable file, or refresh's post-swap rm
+    # landing between the -f test and the read) would otherwise go on with ''
+    # and accept the seed against values nobody recorded. Read into locals
+    # first so a failure sets nothing.
+    local rustflags invocation
+    rustflags="$(cat "${legacy}.rustflags")" || return 1
+    invocation="$(cat "${legacy}.invocation")" || return 1
+    RECORDED_RUSTFLAGS="$rustflags"
+    RECORDED_INVOCATION="$invocation"
     warn "no build-config stamp for $gen_dir: its build config is taken from ${legacy}.rustflags and ${legacy}.invocation, written by a pre-stamp scripts/refresh-warm-base.sh; the next refresh writes the stamp and removes them (migration grandfather, task 9317)."
 }
 

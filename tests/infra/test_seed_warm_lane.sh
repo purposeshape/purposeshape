@@ -34,7 +34,8 @@
 #   F — invocation fingerprint guard / S1 against the build-config stamp (task 9317)
 #   GF — bounded grandfather: an unstamped .gen.<digits> beside BOTH legacy
 #        <base>.rustflags/.invocation takes its build config from them, with a
-#        [warn]; nothing else is grandfathered (task 9317 migration)
+#        [warn]; nothing else is grandfathered, and a failed read of either
+#        legacy file is refused, never taken as '' (task 9317 migration)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -1288,6 +1289,42 @@ RUSTFLAGS="-C legacy" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
     run_helper "$GF_GEN" "$GF_LANE6" --fresh-checkout
 assert "GF5: ... and refuses the legacy file's RUSTFLAGS" test "$RC" -ne 0
 assert "GF5: cp NEVER invoked under the legacy RUSTFLAGS" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+
+# GF6: both legacy files exist but .rustflags cannot be read → refused, never
+# grandfathered against ''. The seed calls _legacy_build_config under `if !`,
+# which turns errexit off inside it, so only the function's own `|| return 1`
+# on each read stops a failed cat from accepting the empty value. The env
+# RUSTFLAGS is '' here on purpose: that is the value a fail-open read would
+# record, so a regression would MATCH and invoke cp. Mode 000 is no barrier for
+# root, so the case is skipped there; the mode is restored before any assert so
+# an aborting assert cannot leave cleanup() an unreadable file.
+if [ "$(id -u)" -ne 0 ]; then
+    _gf_case GF6
+    printf '%s' "-C legacy" > "$GF_P/target.rustflags"
+    printf '%s' "" > "$GF_P/target.invocation"
+    chmod 000 "$GF_P/target.rustflags"
+    GF6_WAS_UNREADABLE=""
+    if [ -f "$GF_P/target.rustflags" ] && [ ! -r "$GF_P/target.rustflags" ]; then GF6_WAS_UNREADABLE=1; fi
+    GF_LANE7="$(make_isolated_lane GF-lane7)"
+    reset_calls
+    RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=1 \
+        run_helper "$GF_GEN" "$GF_LANE7" --fresh-checkout
+    chmod 0644 "$GF_P/target.rustflags" || true
+    assert "GF6: NON-VACUITY — the legacy .rustflags existed and was unreadable during the seed" \
+        test -n "$GF6_WAS_UNREADABLE"
+    assert "GF6: an unreadable legacy .rustflags is not grandfathered → exits non-zero" test "$RC" -ne 0
+    assert "GF6: cp NEVER invoked when a legacy read fails" bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+    # The refusal's own wording, not just "no build-config stamp": the
+    # grandfather's [warn] also opens "no build-config stamp for <gen>", so the
+    # bare phrase would pass on a fail-open regression too (measured).
+    assert "GF6: stderr carries the refusal 'no build-config stamp: <gen>.buildconfig is absent'" \
+        bash -c 'printf "%s\n" "$1" | grep -qF "no build-config stamp: $2.buildconfig is absent"' \
+            _ "$ERR_OUT" "$GF_GEN"
+    assert "GF6: no grandfather [warn] is printed for a failed read" \
+        bash -c '! printf "%s\n" "$1" | grep -F "[warn]" | grep -qF "migration grandfather"' _ "$ERR_OUT"
+else
+    echo "  SKIP: GF6 (running as root — mode 000 does not make a file unreadable)"
+fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block H — build-script output-dir invalidation (non-relocatable absolute paths)
