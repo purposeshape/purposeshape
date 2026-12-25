@@ -28,9 +28,9 @@ The scope was a sequencing choice. No correctness reason was recorded.
 - #8352 (`8898210d2cc`, 2026-10-08) and #9246 (`095e1b7bd05`, 2026-10-21) carried that scope over: Step 3b
   still hands the script `"${_new_gen_partial}/debug"` alone.
 - The release extension was deferred to #7435 (still pending): measure `release/` separately, once the debug
-  prune is E19-clean. #9615 is that measurement. #7435's title and description are framed around #7426's
-  keep-newest-2 prune, which `6f8139120b8` reverted on 2026-10-08; section 9 says what that means for the
-  re-open condition.
+  prune is E19-clean. #9615 is that measurement. #7435 was framed around #7426's keep-newest-2 prune, which
+  `6f8139120b8` reverted on 2026-10-08. Task #12984 restated it on 2026-12-25 as this note's re-open vehicle
+  (section 9).
 
 ## 3. State measured
 
@@ -204,15 +204,16 @@ cost, so the decision above does not depend on it.
 has gone 30 or more days without a cold rebuild. Proceed only if (W7-with-evidence entries × per-entry cost ×
 seeds per day) clearly exceeds the measured CPU of prune-caused release rebuilds.
 
-**The re-open condition has no live owner yet.** Pending task #7435 is the nearest vehicle, but its title and
-description are framed around #7426's keep-newest-2 hash-generation prune, which `6f8139120b8` reverted on
-2026-10-08 ("Ruled by Leo 2026-10-08 on esc-7435-10/#8352: revert first"); the liveness prune (#8352, #9246,
-#9520: `prune-unconsulted-target.sh` with `--prune-dead-unit-records` and sibling evidence) replaced it. Its
-2026-10-08 details already redirect it to extending #8352's liveness mechanism, but it does not point at this
-note and it dispatches on its own gates (dependencies 8352, 9520, 9739 and 10376; `followup_hold` by 10376),
-none of which is tied to the 30-day trigger above. Re-opening therefore means restating #7435 against Step 3b's
-liveness rule, with this note's path and the 30-day condition in its description, or filing a fresh task with
-that condition. The steward owns updating or cancelling #7435 so its record points here (esc-9615-1).
+**Owner: pending task #7435**, restated on 2026-12-25 by task #12984 (esc-9615-1). Until then its title and
+description were framed around #7426's keep-newest-2 hash-generation prune. `6f8139120b8` reverted that prune on
+2026-10-08 ("Ruled by Leo 2026-10-08 on esc-7435-10/#8352: revert first"), and the liveness prune replaced it
+(#8352, #9246, #9520: `prune-unconsulted-target.sh` with `--prune-dead-unit-records` and sibling evidence). The
+restated description points here and names Step 3b's liveness rule as the mechanism to extend. It also carries
+the condition and the decision test above, and the two outcomes: close with a dated re-measurement section
+appended here, or widen Step 3b's one prune call to `release/`. A dated milestone (2027-01-20, the earliest date
+the condition can hold) keeps it from dispatching sooner. The milestone cannot see a later cold rebuild, so its
+architect reads the birth time of `_merge-verify/target/release` first. #7435 is a low-priority follow-up held
+behind the follow-up holder #10376, so it dispatches only once a human or the curator promotes it.
 
 ## 10. Context, not examined
 
