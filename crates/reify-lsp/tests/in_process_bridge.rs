@@ -1,7 +1,7 @@
 //! Integration tests for the InProcessLsp bridge, plus the server-side
 //! write-lock/log-call ordering invariant.
 //!
-//! The latter lives here rather than in `server.rs`'s `mod tests` because it
+//! The latter lives here rather than in `server::tests` because it
 //! is observed from OUTSIDE the crate, through public API only
 //! (`ReifyLanguageServer::state()`, `NotificationSink`): a probe sink that
 //! records whether the `state` write lock was free when a log line arrived.
@@ -135,7 +135,7 @@ fn did_open_params(uri: &str, text: &str) -> serde_json::Value {
 /// Panics if the notification fails — callers that exercise error paths should
 /// build the `didOpen` payload directly rather than using this helper.
 ///
-/// Mirrors the `open_bracket_source` helper in `server.rs` tests, adapted for
+/// Mirrors the `open_bracket_source` helper in `server::tests`, adapted for
 /// the [`InProcessLsp`] bridge interface.
 async fn open_bracket_doc(lsp: &InProcessLsp) {
     lsp.handle_request(

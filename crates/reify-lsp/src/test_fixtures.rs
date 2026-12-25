@@ -1,11 +1,16 @@
-//! Test fixtures and helpers shared by more than one `reify-lsp` module's
-//! private `tests` module.
+//! Test fixtures and helpers for a single document's text or values, shared
+//! by more than one `reify-lsp` module's private `tests` module.
 //!
 //! Compiled only under `cfg(test)`, so no production code carries this data.
-//! Everything here has two or more consumers; a fixture with one consumer
-//! belongs in that module's own `tests`. The point of the single home is that
-//! the verbatim copies it replaced had to be edited in lockstep on every
-//! grammar change.
+//! Shared fixtures have two homes, split by how many documents a fixture
+//! spans: this module for one document's text or values, and
+//! `crate::multi_file_fixtures` for fixtures that span an entry and the
+//! sibling modules it imports — whether a test writes them to disk or passes
+//! them in memory as URI/text pairs — plus the cfg values those fixtures are
+//! read under. Everything in either home has two or more consumers; a fixture
+//! with one consumer belongs in that module's own `tests`. The point of one
+//! home per kind is that the verbatim copies it replaced had to be edited in
+//! lockstep on every grammar change.
 
 use reify_ast::{Declaration, MemberDecl, ParsedModule, SubDecl};
 use reify_core::{ModulePath, SourceSpan};
