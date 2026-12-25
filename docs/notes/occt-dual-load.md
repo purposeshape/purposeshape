@@ -113,7 +113,12 @@ cargo runner). #12857 did that with `/tmp/t12857/deps-802`.
    orchestrator" says. The reload stops no pass that is already running, so
    before moving the tree wait until the newest
    `data/orchestrator/offline-lane/legacy_numeric/<pass>/record.json` under
-   project_root carries a non-null `outcome`.
+   project_root carries a non-null `effect`. Every pass writes that field
+   when it ends, green or red; `outcome` stays null on a green pass, so do
+   not wait on it. A pass cut off by an orchestrator stop writes neither
+   field. If `effect` stays null, check that nothing still runs from reify's
+   `_offline-deep` worktree, for example `pgrep -af '[_]offline-deep/scripts/'`
+   lists nothing, before moving the tree.
 
    Evidence: in the #12857 window one pass built while the prefix was being
    re-created (`openvdb` not found, then `-l:libTKernel.so.7.9.3` unresolved
