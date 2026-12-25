@@ -13,11 +13,13 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '7b249dc9f38fe9e3814d61fdf82c565f3455e078'
+blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
-counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
+counted; since #11889 it also says whether the run is recorded for a debug-mode
+re-run, which no walk of this check sets and no counter counts), `found`,
+`step_check`, `reply_to_body`, `release_joined`,
 `remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `sync_roots`,
 `hand_in`, `note_started`, `settled`, `drop_unawaited_work` and
 `drop_loose_work` (since #11524, in place of `awaited_work`,
@@ -150,7 +152,7 @@ below an answer, at a step its run declared, is a child it declared'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '340b15c09ce2d8c9ff59fa87143d5a418d2b6cbe'
+blob = 'a285b612d30a392cb4f072c625aea0b2e2ade11f'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,

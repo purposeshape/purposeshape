@@ -331,8 +331,8 @@ pub trait GitOps {
 /// This dedup is silently defeated by constructing a fresh [`RealGitOps`]
 /// per task, per file, or per worker: each new instance starts with a
 /// cleared flag and re-emits the breadcrumb on its first failing call.
-/// The CLI binary (`bin/reify-audit.rs`) constructs exactly one
-/// [`RealGitOps`] per invocation and threads it through [`AuditContext`](crate::AuditContext)
+/// The CLI (`cli::run`, through `cli::seams::Process`) constructs exactly
+/// one [`RealGitOps`] per invocation and threads it through [`AuditContext`](crate::AuditContext)
 /// for every detector; future callers MUST preserve this single-instance
 /// discipline.
 ///

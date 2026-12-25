@@ -5,8 +5,10 @@
 //! view-opener several tests share; fold.rs holds the fold several tests
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
-//! toy kinds that start from what was there last time, and the host-side
-//! helpers the tests of that subject share; trim_kinds.rs holds the kinds
+//! toy kinds that start from what was there last time, among them the
+//! drifting kinds of Q-C12 that the tests of that ruling and of the debug
+//! mode's tolerance check share, and the host-side helpers the tests of
+//! that subject share; trim_kinds.rs holds the kinds
 //! and the census the tests of trimming, of the store's budget and of what
 //! the store charges share;
 //! adverse_designs.rs holds the bench of adverse designs, every design of
@@ -101,6 +103,7 @@ mod store_validity_wider;
 mod structure;
 mod t_model;
 mod tally;
+mod tolerance_check;
 mod told_for_a_node;
 mod toy;
 mod trial_truth;

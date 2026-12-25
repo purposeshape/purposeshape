@@ -89,7 +89,7 @@ since #10576 beside the members of its record in a `Trials` (`Views::Opened`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '7b249dc9f38fe9e3814d61fdf82c565f3455e078'
+blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -104,7 +104,7 @@ decides only which work a drop withdraws and gives no answer a level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '18f3ce015a9f06687d4b077056d278722909ea2f'
+blob = '93838a6c5bee3c1b5e2a61797a98776dd67af83a'
 what = '''
 `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
 `finish`'''

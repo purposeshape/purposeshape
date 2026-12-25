@@ -169,6 +169,7 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
     **_entries(
         POINTER,
         ("crates/reify-audit/src/bin/*.rs", "docs/notes/diagnostic-severity-policy.md"),
+        ("crates/reify-audit/src/cli/args.rs", "docs/notes/diagnostic-severity-policy.md"),
         ("crates/reify-audit/src/pdiag.rs", "docs/notes/diagnostic-severity-policy.md"),
         ("crates/reify-audit/src/poldcore.rs", "docs/notes/old-evaluation-core-hold.md"),
         ("crates/reify-audit/src/test_support.rs", "README.md"),

@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Severity ladder for findings emitted by any detector.
 ///
 /// - `High` findings are what the `reify-audit` exit code counts
-///   (`high_severity_exit_code` in the binary).
+///   (the exit-code mapping, `cli::ExitClass::code`).
 /// - `Medium` findings are reported and exit-neutral.
 /// - `Low` findings are advisory and exit-neutral, such as a false-positive
 ///   guard's downgrade or a record of something a detector left unexamined.

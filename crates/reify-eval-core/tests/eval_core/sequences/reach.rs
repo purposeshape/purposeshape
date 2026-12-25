@@ -240,6 +240,10 @@ shapes! {
     /// A body that claimed its result deterministic, which the debug mode
     /// ran again to check the claim (contract 5.6).
     DeterminismRerun,
+    /// A result returned again whose cold re-run its kind judged (contract
+    /// 5.6): the debug mode ran it again cold and its kind said whether the
+    /// result is within its tolerance of the cold one.
+    ToleranceJudged,
     /// A path check 2 compared whose answer reads, directly or through
     /// what it reads, a value of a shape in its non-deterministic mode,
     /// where the session core's selection held such shapes: the fresh core

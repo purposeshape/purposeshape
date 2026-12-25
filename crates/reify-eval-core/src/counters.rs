@@ -17,6 +17,8 @@ pub struct Counters {
     answers_rederived: u64,
     determinism_reruns: u64,
     reruns_not_compared_by_bits: u64,
+    tolerance_reruns: u64,
+    tolerance_reruns_not_judged: u64,
     results_trimmed: u64,
     bookkeeping: Bookkeeping,
 }
@@ -107,6 +109,26 @@ impl Counters {
         self.reruns_not_compared_by_bits
     }
 
+    /// How many runs that returned last time's value again the debug mode
+    /// ran again cold, to ask their kind whether that value is within its
+    /// tolerance of the cold one (`Builder::rerun_returned_again`); none
+    /// unset. A re-run moves no other counter: its body is not counted as
+    /// a run, and what it reads is given it from its first run, so it looks
+    /// nothing up and touches no index entry.
+    pub fn tolerance_reruns(&self) -> u64 {
+        self.tolerance_reruns
+    }
+
+    /// How many of those re-runs the debug mode could not judge: the kind
+    /// could not say (`Kind::within_tolerance` gave none, as a kind that
+    /// states no tolerance does), or the re-run asked what its run was not
+    /// answered, or it ended with a failure outside the inputs, so it
+    /// reached no cold outcome on its run's answers. Counting one moves no
+    /// other counter.
+    pub fn tolerance_reruns_not_judged(&self) -> u64 {
+        self.tolerance_reruns_not_judged
+    }
+
     /// How many results trimming has removed from the store (contract
     /// 5.5): each result nothing live held, whether the host asked for a
     /// trim (`Core::trim`) or a store budget did.
@@ -187,6 +209,14 @@ impl Counters {
 
     pub(crate) fn count_rerun_not_compared_by_bits(&mut self) {
         self.reruns_not_compared_by_bits += 1;
+    }
+
+    pub(crate) fn count_tolerance_rerun(&mut self) {
+        self.tolerance_reruns += 1;
+    }
+
+    pub(crate) fn count_tolerance_rerun_not_judged(&mut self) {
+        self.tolerance_reruns_not_judged += 1;
     }
 
     pub(crate) fn count_results_trimmed(&mut self, count: u64) {

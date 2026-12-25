@@ -88,6 +88,8 @@ pub mod fused_memory_client;
 pub mod jcodemunch_client;
 pub mod jcodemunch_index;
 pub mod jcodemunch_seam;
+/// The `reify-audit` CLI's policy behind one entry point, [`cli::run`].
+pub mod cli;
 /// Crate-internal: the git seam; its public surface is re-exported below.
 mod git_ops;
 /// Crate-internal: the in-memory branch-history snapshot behind the git seam.

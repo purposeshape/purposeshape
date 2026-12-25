@@ -7,6 +7,8 @@
 //! histories that reach one state, whatever the serials and handles each
 //! history made on the way.
 
+use std::num::NonZeroU64;
+
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey,
     Kind, KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store,
@@ -1325,6 +1327,141 @@ fn the_last_answer_at_a_path_is_in_the_fingerprint() {
         last.map(|last| last.downcast::<i64>())
     });
     assert_eq!(last, [Some(Outcome::of(3)), Some(Outcome::of(1))]);
+}
+
+/// A host of a core from `builder` on `store`, holding the snapshot of
+/// `inputs` and its edit by n := each of `edits`: [`at`] answered on the
+/// snapshot and then on each edit in turn, each request ended.
+fn answered_along(
+    builder: Builder,
+    store: Store,
+    inputs: Vec<(InputKey, Input)>,
+    at: &Path,
+    edits: &[i64],
+) -> Host {
+    let watch = Watch::default();
+    let core = toy::ungated(builder.on_store(store), &watch);
+    let mut host = Host::holding(core, watch, inputs);
+    let first = host
+        .first
+        .clone()
+        .expect("the host holds the first snapshot");
+    host.answered_and_ended(&first, at);
+    for n in edits {
+        let edited = toy::edited(&first, [toy::named("n", *n)]);
+        host.answered_and_ended(&edited, at);
+        host.held.push(edited);
+    }
+    host
+}
+
+/// Two cores from `builder`, each answering [`at`] along `edits` from the
+/// snapshot of `inputs`, as `answered_along` answers it: the first on an
+/// empty store, so that it runs each body, and the second on what a third
+/// core filed along the same calls, so that it finds each result by lookup
+/// and runs none. Each copy of the store holds the same results, so both
+/// file, rank and reach the same results in the same order, and hold the
+/// same snapshots.
+fn ran_and_found(
+    builder: impl Fn() -> Builder,
+    inputs: impl Fn() -> Vec<(InputKey, Input)>,
+    at: &Path,
+    edits: &[i64],
+) -> (Host, Host) {
+    let filed = answered_along(builder(), Store::default(), inputs(), at, edits);
+    let store = filed.core.selected_store(|_| true);
+    let ran = answered_along(builder(), Store::default(), inputs(), at, edits);
+    let found = answered_along(builder(), store, inputs(), at, edits);
+    (ran, found)
+}
+
+/// One in two, as a debug-mode sample is set to draw.
+fn one_in_two() -> NonZeroU64 {
+    NonZeroU64::new(2).expect("2 is not zero")
+}
+
+/// Where the sample of claims stands (`Reruns.claims`: which run that
+/// claims determinism is drawn next, `Sample.seen % one_in`), which
+/// decides which runs the debug mode re-runs. No walk shows it: no walk's
+/// core sets `rerun_claims`. Here two cores sampling one in two such runs
+/// answer one cell, the one by running its body, which claims determinism
+/// and is drawn, and the other by finding its result in a store another
+/// core filed: they give the same, and the next run that claims
+/// determinism is drawn in the second alone.
+#[test]
+fn where_the_sample_of_claims_stands_is_in_the_fingerprint() {
+    let c = toy::at("c");
+    let builder = || toy::with_every_kind().rerun_claims(one_in_two());
+    let inputs = || vec![toy::root("c", toy::cell(&["n"])), toy::named("n", 1_i64)];
+    let (ran, found) = ran_and_found(builder, inputs, &c, &[]);
+    assert_eq!(given(&ran, &[&c]), given(&found, &[&c]));
+    let reruns = [&ran, &found].map(|host| host.core.counters().determinism_reruns());
+    assert_eq!(reruns, [1, 0], "the cell's run is the first drawn");
+    assert_ne!(described(&ran), described(&found));
+}
+
+/// Reads the i64 at "n". Handed a value from last time, it returns that
+/// very value again (contract 5.6), not claimed deterministic; otherwise
+/// it answers n, claimed deterministic. It keeps no state beside its
+/// result, so a core holding its results has a fingerprint, and it states
+/// no tolerance. It hashes its value, so its result's content holds no
+/// nonce.
+struct Returning;
+
+impl Kind for Returning {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.returning");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            other => return toy::produced_int(other),
+        };
+        if let Some(Previous {
+            outcome: Outcome::Value(last),
+            ..
+        }) = cx.previous::<i64, ()>()
+        {
+            return Produced::NotDeterministic(Outcome::Value(last));
+        }
+        Produced::Deterministic(Outcome::of(n))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// Where the sample of results returned again stands
+/// (`Reruns.returned_again`: which run that returns last time's value
+/// again is drawn next, `Sample.seen % one_in`). No walk shows it: no
+/// walk's core sets `rerun_returned_again`. Here two cores sampling one in
+/// two such runs answer a `Returning` root on n = 1 and then on n = 2, the
+/// one by running both bodies, the second of which returns 1 again and is
+/// drawn, and the other by finding both results in a store another core
+/// filed along the same calls, as a result returned again is found on a
+/// later snapshot: they give the same, and the next run that returns a
+/// value again is drawn in the second alone.
+#[test]
+fn where_the_sample_of_results_returned_again_stands_is_in_the_fingerprint() {
+    let r = toy::at("r");
+    let builder = || with_every_kind_and::<Returning>().rerun_returned_again(one_in_two());
+    let inputs = || {
+        let returning = Declaration::new(Returning::ID).bind("n", toy::input("n"));
+        vec![toy::root("r", returning), toy::named("n", 1_i64)]
+    };
+    let (ran, found) = ran_and_found(builder, inputs, &r, &[2]);
+    assert_eq!(given(&ran, &[&r]), given(&found, &[&r]));
+    let last = ran.core.last_final(&r).map(|last| last.downcast::<i64>());
+    assert_eq!(last, Some(Outcome::of(1)), "n = 2's run returned 1 again");
+    let reruns = [&ran, &found].map(|host| host.core.counters().tolerance_reruns());
+    assert_eq!(reruns, [1, 0], "n = 2's run is the first drawn");
+    assert_ne!(described(&ran), described(&found));
 }
 
 /// `top { x = cell[a], y = cell[x, b] }`, a = 1, b = 10, and u = 0, which

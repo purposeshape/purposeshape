@@ -95,8 +95,9 @@ pub(crate) struct Task {
     /// task that is not owed a poll is stale: left by a dropped task whose
     /// successor has the same key.
     owed_poll: bool,
-    /// What it asked and was replied so far, where it is one of the runs
-    /// the debug mode samples to check a claim of determinism.
+    /// What it asked and was replied so far, where the debug mode may draw
+    /// its run, as it finishes, into the sample of a check that re-runs it
+    /// (`Reruns::record`).
     transcript: Option<Transcript>,
     /// How many section products it has been given: under O2 a body's
     /// state is a function of its declaration and every reply it was
@@ -108,7 +109,8 @@ pub(crate) struct Task {
 impl Task {
     /// Starts the body of `kind` for a node `declared` so, given `previous`
     /// from last time (contract 5.7), recording what it asks and is replied
-    /// in `transcript`, if given one.
+    /// in `transcript`, if given one: where the debug mode may re-run it
+    /// once it finishes.
     pub fn start(
         kind: &dyn ErasedKind,
         declared: Declared,
