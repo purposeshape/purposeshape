@@ -517,34 +517,6 @@ crates/reify-constraints/tests/objective_seed_parking_triage.rs :: solver_integr
 crates/reify-constraints/tests/objective_seed_parking_triage.rs :: tests/robustness_floor.rs:397
 crates/reify-constraints/tests/registry_tests.rs :: registry.rs:246
 crates/reify-constraints/tests/solver_integration.rs :: auto_type_param.rs:1346
-crates/reify-core/src/diagnostics.rs :: annotations.rs:321
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/annotations.rs:321
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/conformance/checker.rs:132
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/conformance/checker.rs:185
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/entity.rs:487
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/entity.rs:742
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/expr.rs:2294
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/expr.rs:2305
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/expr.rs:670
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:122
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:280
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:319
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:34
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/guards.rs:155
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/traits.rs:34
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/traits.rs:87
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/type_resolution.rs:1015
-crates/reify-core/src/diagnostics.rs :: crates/reify-lsp/src/convert.rs:435
-crates/reify-core/src/diagnostics.rs :: crates/reify-stdlib/src/geometry.rs:1670
-crates/reify-core/src/diagnostics.rs :: dispatcher.rs:1010
-crates/reify-core/src/diagnostics.rs :: engine_eval.rs:~2832
-crates/reify-core/src/diagnostics.rs :: entity.rs ~1916
-crates/reify-core/src/diagnostics.rs :: entity.rs ~2810
-crates/reify-core/src/diagnostics.rs :: expr.rs:670
-crates/reify-core/src/diagnostics.rs :: expr.rs:679
-crates/reify-core/src/diagnostics.rs :: solver_buckling.ri:84
-crates/reify-core/src/diagnostics.rs :: solver_buckling.ri:85
-crates/reify-core/src/diagnostics.rs :: solver_buckling.ri:88
 crates/reify-core/src/field_calculus.rs :: calculus.rs:1542
 crates/reify-core/src/field_calculus.rs :: calculus.rs:1591
 crates/reify-core/src/field_calculus.rs :: calculus.rs:2102
