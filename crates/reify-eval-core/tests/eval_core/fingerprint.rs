@@ -1663,7 +1663,7 @@ fn a_remembered_result_that_still_holds_for_its_source_is_part_of_the_state() {
 /// holds a live request for e, the solve and x, and whose child of S, u
 /// from 2 to 3, has opened a request for the solve and x alone and has
 /// been given no turn, so that e, back-read by the view opener, has left
-/// its index not yet confirmed (task #12070). Where `shared`, a sibling
+/// its index not yet confirmed. Where `shared`, a sibling
 /// made the same first request before it and was ended and let go, so
 /// that the child took the result the sibling's race remembered on S, and
 /// holds e in that result's shared list; otherwise its own race noted e.
