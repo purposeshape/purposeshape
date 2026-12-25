@@ -146,3 +146,9 @@ S18 (`docs/prds/v0_6/verify-structured-plan-and-role-table.md`, Leo ruling Q4) m
 - `tree-oid-sidecar-guard-and-loud-full-fallback`: paths now `scripts/verify.sh`, `scripts/reify_verify/`; pattern now `REIFY_VERIFY_RETRY_SCOPE`.
 - `gui-failed-spec-forwarding`: paths now `scripts/verify.sh`, `scripts/gui-test.sh`, `scripts/reify_verify/`; pattern now `REIFY_GUI_RETRY_SPECS`.
 - `boundary-test-b1-b6-and-honest-marker`: paths now `scripts/verify.sh`, `scripts/reify_verify/`; pattern now `REIFY_RETRY_SCOPE=failed_only`.
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `same-diff-drift-guard-registration` (#5290): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_verify_retry_failed_only.sh`; pattern now `test_verify_retry_failed_only|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

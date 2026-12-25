@@ -51,3 +51,9 @@ Delivered check `fence-gate-module-wired` (grep `mod fence_gate`, expect present
 ## Rejection-mechanism note (G6 branch 4)
 
 Both PRD gates ARE the rejection mechanisms being introduced; each leaf's signal includes its own RED-first demonstration (plant-phantom → RED for β; delete-mention/add-name → RED for δ), so no signal asserts a rejection backed by an absent mechanism.
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `gate-registered-same-diff` (#5480; #6931's metadata carries the same check and was widened alike): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_reify_audit_pdoccover.sh`; pattern now `test_reify_audit_pdoccover|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

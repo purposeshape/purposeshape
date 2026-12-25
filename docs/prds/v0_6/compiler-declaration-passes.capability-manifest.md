@@ -207,3 +207,9 @@ compile_connection keeps the typed PortPath; own vs sub-member endpoint classifi
 | `own-port-string-classifier-gone` | producer-self. | **PASS** | grep `fn own_port_name\b` absent in `crates/reify-compiler/src/connect.rs` |
 | `sub-member-string-classifier-gone` | producer-self. | **PASS** | grep `fn sub_member_endpoint\b` absent in `crates/reify-compiler/src/connect.rs` |
 | `unindexed-collection-endpoint-diagnosed` | ported from #7659 (subsumed) — `connect vents.outlet -> hub.feed` with `sub vents : List<Vent>` compiles clean today with a phantom Satisfied compat constraint; after ε₂ it is diagnosed with the per-element form suggested. | **PASS** | manual: behavioural; connect_compile_tests.rs and the PRD's gap-fill boundary rows are the cover. |
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `infra-member-discovered-via-wrapper` (#8730): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_compiler_decl_pass_ratchets.sh`; pattern now `test_compiler_decl_pass_ratchets\.sh|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

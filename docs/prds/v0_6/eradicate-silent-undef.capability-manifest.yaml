@@ -179,9 +179,10 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'test_reify_audit_pdiag'
+      pattern: 'test_reify_audit_pdiag|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
       - tests/infra/run-all-classification.manifest
+      - tests/infra/test_reify_audit_pdiag.sh
       expect: present
   - name: severity-policy-doc
     binding: 'capability→producer (this leaf) — docs/notes/diagnostic-severity-policy.md; PDIAG failure message cites it; must agree with #5196 (in-progress) Info-as-debug-tier'

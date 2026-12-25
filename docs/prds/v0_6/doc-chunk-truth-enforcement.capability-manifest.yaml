@@ -115,9 +115,10 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'test_reify_audit_pdoccover'
+      pattern: 'test_reify_audit_pdoccover|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
       - tests/infra/run-all-classification.manifest
+      - tests/infra/test_reify_audit_pdoccover.sh
       expect: present
   - name: gate-script-runs-pattern
     binding: "capability→producer (this leaf) — hard gate invokes reify-audit --pattern PDOCCOVER, riding reify-audit-freshness.sh binary discipline"

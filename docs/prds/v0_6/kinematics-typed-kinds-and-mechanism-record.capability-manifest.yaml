@@ -12,9 +12,10 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: test_kinematics_typed_dispatch_ratchet
+      pattern: 'test_kinematics_typed_dispatch_ratchet|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
       - tests/infra/run-all-classification.manifest
+      - tests/infra/test_kinematics_typed_dispatch_ratchet.sh
       expect: present
   - name: baselines-measured
     binding: 'measured at e217c0f30b by the critic/fold-check: joint-kind-string-dispatch ≈20 (C10 rule), internal-eval-builtin ≈26 (multi-line calls joined), record-key-literal 16, strip-world-sentinel
