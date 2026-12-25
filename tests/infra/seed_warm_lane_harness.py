@@ -21,7 +21,8 @@ clone, which a tmp filesystem cannot do.
 GIT: isolated_git_env() points every child git at an empty global config, no
 system config, a ceiling at the fixture's tempdir and a fixed identity.
 BASE GEN: stage_base_gen() writes the provenance sidecars refresh-warm-base.sh
-writes beside a base target, so the seed reads a promoted gen's shape.
+writes beside a base target, so the seed reads a promoted gen's shape;
+write_build_config_stamp() writes the one build-config stamp among them.
 PATH: install_cp_stub() is refresh_warm_base_harness's, so the refresh and
 seed members share one reflink-free `cp`.
 """
@@ -96,12 +97,22 @@ def isolated_git_env(tmp):
     }
 
 
+def write_build_config_stamp(target, rustflags="", invocation=""):
+    """Write `<target>.buildconfig`, the build-config stamp refresh-warm-base.sh
+    writes for every gen it promotes: one `RUSTFLAGS=` and one `INVOCATION=`
+    line, a sibling of the base `target` (not inside it)."""
+    Path(f"{target}.buildconfig").write_text(
+        f"RUSTFLAGS={rustflags}\nINVOCATION={invocation}\n")
+
+
 def stage_base_gen(target, *, base_commit, build_root):
-    """Write `<target>.basecommit`, `<target>.buildroot` and the base dir's
-    .warm-base-meta (empty RUSTFLAGS and INVOCATION) for the base `target`."""
+    """Write `<target>.basecommit`, `<target>.buildroot`, the build-config
+    stamp `<target>.buildconfig` and the base dir's .warm-base-meta (empty
+    RUSTFLAGS and INVOCATION in both) for the base `target`."""
     target = Path(target)
     Path(f"{target}.basecommit").write_text(f"{base_commit}\n")
     Path(f"{target}.buildroot").write_text(f"{build_root}\n")
+    write_build_config_stamp(target)
     (target.parent / ".warm-base-meta").write_text("RUSTFLAGS=\nINVOCATION=\n")
 
 
@@ -169,6 +180,7 @@ class Pool:
         self.checked(["/bin/cp", "-a", target, self.gen], self.gen.parent)
         Path(f"{self.gen}.buildroot").write_text(f"{self.build_root}\n")
         Path(f"{self.gen}.basecommit").write_text(f"{self.base_commit}\n")
+        write_build_config_stamp(self.gen)
         (self.gen.parent / ".warm-base-meta").write_text("RUSTFLAGS=\nINVOCATION=\n")
 
     def add_lane(self, name, branch=None):

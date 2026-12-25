@@ -287,7 +287,8 @@ if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "refused=yes dirs=0" ]; then ok=true; e
 check "WL-m2: _make_base with an empty tag fails and mints no parent under \$_LANE_ROOT (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
 
 # (WL-m3) The default base parent: under the run root, tag-named, holding only
-# the default guard sidecar, and registered nowhere (subshell-safe).
+# the default guard pair in both the build-config stamp target.buildconfig and
+# the sidecar, and registered nowhere (subshell-safe).
 cat > "$_WL_DIR/base-default.sh" <<'PROBE'
 set -uo pipefail
 source "$1"
@@ -302,15 +303,17 @@ _after="${#_TMPDIRS[@]}"
 case "$P" in "$_LANE_ROOT"/*) ;; *) echo "parent-not-under-lane-root"; exit 1 ;; esac
 case "$(basename "$P")" in B1-*) ;; *) echo "basename-lacks-tag:$(basename "$P")"; exit 1 ;; esac
 cmp -s "$P/.warm-base-meta" <(printf 'RUSTFLAGS=\nINVOCATION=\n') || { echo "sidecar-not-default"; exit 1; }
-[ "$(ls -A "$P")" = ".warm-base-meta" ] || { echo "parent-holds:$(ls -A "$P" | tr '\n' ' ')"; exit 1; }
+cmp -s "$P/target.buildconfig" <(printf 'RUSTFLAGS=\nINVOCATION=\n') || { echo "stamp-not-default"; exit 1; }
+[ "$(ls -A "$P" | LC_ALL=C sort | tr '\n' ' ')" = ".warm-base-meta target.buildconfig " ] || { echo "parent-holds:$(ls -A "$P" | tr '\n' ' ')"; exit 1; }
 [ "$_before" = "$_after" ] || { echo "tmpdirs-grew:$_before->$_after"; exit 1; }
 echo OK
 PROBE
 _wl_run "$_WL_DIR/base-default.sh"
 if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "OK" ]; then ok=true; else ok=false; fi
-check "WL-m3: _make_base B1 echoes a B1- parent under \$_LANE_ROOT holding only the default RUSTFLAGS=/INVOCATION= sidecar (no target/), and appends nothing to _TMPDIRS (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+check "WL-m3: _make_base B1 echoes a B1- parent under \$_LANE_ROOT holding only the default RUSTFLAGS=/INVOCATION= pair in target.buildconfig and the sidecar (no target/), and appends nothing to _TMPDIRS (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
 
-# (WL-m4) Explicit sidecar lines replace the default verbatim.
+# (WL-m4) Explicit lines replace the default verbatim, in the stamp and the
+# sidecar alike.
 cat > "$_WL_DIR/base-lines.sh" <<'PROBE'
 set -uo pipefail
 source "$1"
@@ -319,13 +322,15 @@ init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
 P="$(_make_base B2 RUSTFLAGS=old-flags INVOCATION= BASE_COMMIT=shaX)" || { echo "make-failed"; exit 8; }
 cmp -s "$P/.warm-base-meta" <(printf 'RUSTFLAGS=old-flags\nINVOCATION=\nBASE_COMMIT=shaX\n') \
     || { echo "sidecar:$(tr '\n' '|' < "$P/.warm-base-meta")"; exit 1; }
+cmp -s "$P/target.buildconfig" <(printf 'RUSTFLAGS=old-flags\nINVOCATION=\nBASE_COMMIT=shaX\n') \
+    || { echo "stamp:$(tr '\n' '|' < "$P/target.buildconfig" 2>&1)"; exit 1; }
 echo OK
 PROBE
 _wl_run "$_WL_DIR/base-lines.sh"
 if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "OK" ]; then ok=true; else ok=false; fi
-check "WL-m4: _make_base with explicit lines writes exactly those lines as the sidecar (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+check "WL-m4: _make_base with explicit lines writes exactly those lines as the stamp and the sidecar (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
 
-# (WL-m5) --no-sidecar leaves the parent empty.
+# (WL-m5) --no-sidecar leaves the parent empty: neither stamp nor sidecar.
 cat > "$_WL_DIR/base-no-sidecar.sh" <<'PROBE'
 set -uo pipefail
 source "$1"
@@ -338,7 +343,7 @@ echo OK
 PROBE
 _wl_run "$_WL_DIR/base-no-sidecar.sh"
 if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "OK" ]; then ok=true; else ok=false; fi
-check "WL-m5: _make_base --no-sidecar mints an empty parent (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+check "WL-m5: _make_base --no-sidecar mints an empty parent (no target.buildconfig, no sidecar) (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
 
 # (WL-m6) Two calls with one tag get distinct parents.
 cat > "$_WL_DIR/base-distinct.sh" <<'PROBE'

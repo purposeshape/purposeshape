@@ -346,6 +346,10 @@ printf 'original-base-content\n' > "$_BASE_TARGET/base_file"
 # mode-specific exemption holding forever (belt-and-suspenders) rather than
 # risk a spurious hard failure under `set -e` if it's ever tightened.
 env -u REIFY_WARM_LANE_MOUNT bash "$SEED_SCRIPT" --record-base "$_BASE_TARGET" >/dev/null
+# The build-config stamp seed-warm-lane.sh's guards read, with the values the
+# call above recorded from the current env.
+_write_build_config_stamp "$_BASE_TARGET" \
+    "RUSTFLAGS=${RUSTFLAGS:-}" "INVOCATION=${REIFY_WARM_LANE_INVOCATION:-}"
 
 # Seed both lanes from the same base via the REAL script into cold empty
 # mktemp lanes (--reset-in-place exercises ONLY the reflink clone, no

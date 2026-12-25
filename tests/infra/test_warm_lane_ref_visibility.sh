@@ -136,6 +136,8 @@ echo "dummy-artifact" > "$A_BASE_TARGET/dummy.rlib"
 # Record base provenance (empty RUSTFLAGS + INVOCATION) so guards pass.
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
     bash "$SEED_SCRIPT" --record-base "$A_BASE_TARGET" >/dev/null
+# The build-config stamp seed-warm-lane.sh's guards read, with the same values.
+_write_build_config_stamp "$A_BASE_TARGET" "RUSTFLAGS=" "INVOCATION="
 
 # Probe for XFS reflink support (seed-warm-lane.sh uses cp --reflink=always).
 # If the current filesystem supports reflinks, run a real seed;

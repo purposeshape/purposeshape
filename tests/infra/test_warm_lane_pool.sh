@@ -889,6 +889,9 @@ _b13_reseed_vs_resetinplace() {
     RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
         bash "$SEED_SCRIPT" --record-base "$_b13_base_ws/target" >/dev/null \
             || _B13_RECORD_BASE_RC=$?
+    # The build-config stamp seed-warm-lane.sh's guards read, with the values
+    # recorded above.
+    _write_build_config_stamp "$_b13_base_ws/target" "RUSTFLAGS=" "INVOCATION="
 
     # git-init base_ws at the mtime-2020-01-01 state so provenance guard passes
     _b7_init_git_lane "$_b13_base_ws"
@@ -1598,6 +1601,7 @@ cat > "$FC_BASE_PARENT/.warm-base-meta" <<'SIDECAR_EOF'
 RUSTFLAGS=original-flags
 INVOCATION=
 SIDECAR_EOF
+_write_build_config_stamp "$FC_BASE" "RUSTFLAGS=original-flags" "INVOCATION="
 
 # ── FC1: B5 — RUSTFLAGS mismatch → non-zero exit, actionable stderr, empty stdout, cp not called
 reset_calls
@@ -2853,6 +2857,9 @@ _B34_RECORD_BASE_RC=0
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
     bash "$SEED_SCRIPT" --record-base "$_WS_BASE/target" >/dev/null \
         || _B34_RECORD_BASE_RC=$?
+# The build-config stamp seed-warm-lane.sh's guards read, with the values
+# recorded above.
+_write_build_config_stamp "$_WS_BASE/target" "RUSTFLAGS=" "INVOCATION="
 
 assert "B3+B4: record-base stamped the base's provenance sidecar (exits 0)" \
     test "$_B34_RECORD_BASE_RC" -eq 0
