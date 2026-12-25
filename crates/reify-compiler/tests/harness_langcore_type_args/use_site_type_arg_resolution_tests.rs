@@ -59,6 +59,15 @@ fn sub_applied_argument_bound_checked_by_its_head() {
         "the bound error must name the applied argument's head 'Gen'; got: {:?}",
         bound_errors[0]
     );
+    // Unfiltered: the conforming control `Box<Wrap<Widget>>()` reports nothing
+    // of any kind, so it cannot pass by lowering to Type::Error after some
+    // other error.
+    assert_eq!(
+        error_messages(module).len(),
+        1,
+        "the bound error must be the only error; got: {:?}",
+        error_messages(module)
+    );
 }
 
 // ─── Shared fixture for the resolution tests ─────────────────────────────────
@@ -169,22 +178,13 @@ fn sub_type_arg_alias_of_structure_resolves_to_the_structure() {
     assert_eq!(
         error_messages(module),
         Vec::<&str>::new(),
-        "Box<B2> must compile with no errors"
+        "Box<B2> with B2 = Bolt : Sturdy must compile with no errors"
     );
 
     assert_eq!(
         sub_component(module, "Root", "p").type_args,
         [Type::StructureRef("Bolt".to_string())],
         "Box<B2> must lower the alias `B2 = Bolt` to Bolt"
-    );
-    let bound_errors: Vec<&str> = error_messages(module)
-        .into_iter()
-        .filter(|m| m.contains("does not satisfy bound"))
-        .collect();
-    assert_eq!(
-        bound_errors,
-        Vec::<&str>::new(),
-        "Bolt : Sturdy, so Box<B2> satisfies T: Sturdy"
     );
 }
 
@@ -251,17 +251,7 @@ fn trait_bound_type_arg_alias_of_structure_resolves() {
     assert_eq!(
         error_messages(module),
         Vec::<&str>::new(),
-        "Container<B2> must compile with no errors"
-    );
-
-    let bound_errors: Vec<&str> = error_messages(module)
-        .into_iter()
-        .filter(|m| m.contains("does not satisfy bound"))
-        .collect();
-    assert_eq!(
-        bound_errors,
-        Vec::<&str>::new(),
-        "Container<B2> with B2 = Bolt : Sturdy must satisfy T: Sturdy"
+        "Container<B2> with B2 = Bolt : Sturdy must compile with no errors"
     );
 }
 
@@ -313,6 +303,12 @@ fn nested_applied_use_site_type_args_get_arity_checks() {
             arity_errors[0].contains("Wrap"),
             "{label}: the TypeArgArity error must name 'Wrap'; got: {:?}",
             arity_errors[0]
+        );
+        assert_eq!(
+            error_messages(module).len(),
+            1,
+            "{label}: the TypeArgArity error must be the only error; got: {:?}",
+            error_messages(module)
         );
     }
 }

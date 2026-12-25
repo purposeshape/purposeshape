@@ -7563,6 +7563,114 @@ mod tests {
             provisional_type_params(&trailing, &rctx)[1].default
         );
     }
+
+    // ── task 7839: the use-site walk's concrete-default skip ─────────────────
+
+    /// A structure template `name` with `type_params` and nothing else.
+    fn template_with_type_params(
+        name: &str,
+        type_params: Vec<reify_ir::TypeParam>,
+    ) -> TopologyTemplate {
+        TopologyTemplate {
+            name: name.to_string(),
+            doc: None,
+            entity_kind: crate::types::EntityKind::Structure,
+            visibility: crate::types::Visibility::Public,
+            type_params,
+            trait_bounds: vec![],
+            value_cells: vec![],
+            constraints: vec![],
+            realizations: vec![],
+            sub_components: vec![],
+            relations: vec![],
+            ports: vec![],
+            connections: vec![],
+            guarded_groups: vec![],
+            structure_controlling: HashSet::new(),
+            objective: None,
+            meta: HashMap::new(),
+            content_hash: ContentHash(0),
+            is_recursive: false,
+            annotations: vec![],
+            pragmas: vec![],
+            match_arm_groups: vec![],
+            forall_templates: vec![],
+            assoc_fns: vec![],
+            assoc_types: vec![],
+        }
+    }
+
+    /// An unbounded type parameter `name` with `default`.
+    fn defaulted_param(name: &str, default: Option<Type>) -> reify_ir::TypeParam {
+        reify_ir::TypeParam {
+            name: name.to_string(),
+            bounds: vec![],
+            default,
+        }
+    }
+
+    /// `Pair<arg>` as the resolver builds it.
+    fn pair_of(arg: Type) -> Type {
+        Type::Applied {
+            name: "Pair".to_string(),
+            args: vec![arg],
+        }
+    }
+
+    /// `is_concrete_declared_default` holds only for a position whose declared
+    /// default carries no type parameter and equals the argument there:
+    /// `H2<A, B = Pair<Widget>>` skips `Pair<Widget>` at position 1 (padded or
+    /// written explicitly, the argument is the same), while `H4<X, B = Pair<X>>`
+    /// never skips its forwarding default, and a position with no default or
+    /// holding a different argument is never skipped.
+    #[test]
+    fn concrete_declared_default_is_the_only_skipped_position() {
+        let widget = Type::StructureRef("Widget".to_string());
+        let h2 = template_with_type_params(
+            "H2",
+            vec![
+                defaulted_param("A", None),
+                defaulted_param("B", Some(pair_of(widget.clone()))),
+            ],
+        );
+        let x = Type::TypeParam("X".to_string());
+        let h4 = template_with_type_params(
+            "H4",
+            vec![
+                defaulted_param("X", None),
+                defaulted_param("B", Some(pair_of(x.clone()))),
+            ],
+        );
+        let templates: HashMap<String, &TopologyTemplate> =
+            [("H2".to_string(), &h2), ("H4".to_string(), &h4)]
+                .into_iter()
+                .collect();
+        let traits: HashMap<String, &CompiledTrait> = HashMap::new();
+        let registries = TypeArgBoundRegistries {
+            templates: &templates,
+            traits: &traits,
+        };
+        let skipped = |head: &str, position: usize, arg: &Type| {
+            is_concrete_declared_default(head, position, arg, registries)
+        };
+
+        assert!(
+            skipped("H2", 1, &pair_of(widget.clone())),
+            "H2's concrete default Pair<Widget> at position 1 must be skipped"
+        );
+        assert!(
+            !skipped("H4", 1, &pair_of(x)),
+            "H4's forwarding default Pair<X> must never be skipped"
+        );
+        assert!(
+            !skipped("H2", 0, &Type::StructureRef("Bolt".to_string())),
+            "H2's position 0 declares no default, so it is never skipped"
+        );
+        assert!(
+            !skipped("H2", 1, &pair_of(Type::StructureRef("Bolt".to_string()))),
+            "an argument other than the default at a defaulted position is not skipped"
+        );
+    }
 }
 
 #[cfg(test)]
