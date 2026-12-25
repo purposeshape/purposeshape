@@ -35,7 +35,10 @@ use reify_core::vecmath::{self, cross3, dot3, norm3, sub3};
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::kernel_calls;
-use reify_ir::{EdgeCurveKind, GeometryHandleId, GeometryKernel, GeometryQuery, UnitVec3, Value};
+use reify_ir::{
+    AnalyticDatum, DatumAttrs, EdgeCurveKind, GeometryHandleId, GeometryKernel, GeometryQuery,
+    UnitVec3, Value,
+};
 
 /// SI-metre fallback length scale used to convert the linear dedup tolerance
 /// into a scale-aware angular tolerance (design §2.3:
@@ -65,8 +68,8 @@ const CONFUSION_FLOOR_M: f64 = reify_ir::DEFAULT_POINT_ON_SHAPE_TOLERANCE_M;
 /// and a direction, both in SI-metre kernel coordinates. The direction is a
 /// *line orientation* — compared up to sign — not an oriented ray.
 ///
-/// Distinct from the richer `Datum` carrier (step-8), which also retains the
-/// projected radius / provenance; this is just the geometry the equivalence
+/// Distinct from the richer `Datum` carrier, which also carries the analytic
+/// attributes of its source; this is just the geometry the equivalence
 /// predicates compute over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AxisGeom {
@@ -157,13 +160,13 @@ pub(crate) fn directions_parallel(a: [f64; 3], b: [f64; 3], lin_tol: f64) -> boo
 
 /// A datum candidate in a feature's projection bundle (geometric-relations ε),
 /// tagged by projection kind. Carries the pure geometry the equivalence
-/// predicates compare, plus optional analytic scalar metadata threaded through
-/// from the FFI (cylinder / circle `radius`).
+/// predicates compare, plus the [`DatumAttrs`] of its analytic source surface
+/// or curve (radius, semi-angle, apex, minor radius; PRD
+/// docs/prds/v0_6/geometry-algebra-solver-unification.md §7.1).
 ///
-/// Per design decision, `radius` (and, in later tasks, apex / half-angle) is
-/// **retained in the bundle record but not consumed** by the `.axis` / `.plane`
-/// / `.point` / `.dir` projections delivered here; it rides along for future
-/// scalar projections (`cylinder.radius`).
+/// The attributes ride beside the datum, never in its `Value`: the `.axis` /
+/// `.plane` / `.point` / `.dir` projections yield geometry only. `attrs` is
+/// `None` for a construction-history datum, which has no analytic source.
 ///
 /// A plane's signed offset is the derived quantity `origin · normal`, computed
 /// on demand rather than stored as a redundant, drift-prone field.
@@ -178,20 +181,35 @@ pub enum Datum {
     Axis {
         origin: [f64; 3],
         direction: UnitVec3,
-        /// Analytic radius (cylinder / circle), retained as bundle metadata;
-        /// not read by any projection in this task — see the type-level note.
-        #[allow(dead_code)]
-        radius: Option<f64>,
+        attrs: Option<DatumAttrs>,
     },
     /// Plane datum — a planar face.
-    Plane { origin: [f64; 3], normal: UnitVec3 },
+    Plane {
+        origin: [f64; 3],
+        normal: UnitVec3,
+        attrs: Option<DatumAttrs>,
+    },
     /// Point datum — a sphere centre or vertex.
-    Point { position: [f64; 3] },
+    Point {
+        position: [f64; 3],
+        attrs: Option<DatumAttrs>,
+    },
     /// Direction datum — an extrusion direction.
     Direction { direction: UnitVec3 },
 }
 
 impl Datum {
+    /// The analytic attributes of this datum's source, or `None` for a datum
+    /// with no analytic source (construction history, an extrusion direction).
+    pub fn attrs(&self) -> Option<DatumAttrs> {
+        match self {
+            Datum::Axis { attrs, .. } | Datum::Plane { attrs, .. } | Datum::Point { attrs, .. } => {
+                *attrs
+            }
+            Datum::Direction { .. } => None,
+        }
+    }
+
     /// Two datums are equivalent iff they are the **same kind** and their
     /// geometry coincides under the step-6 equivalence at `lin_tol`. Different
     /// kinds never merge — dedup is kind-partitioned.
@@ -223,10 +241,12 @@ impl Datum {
                 Datum::Plane {
                     origin: oa,
                     normal: na,
+                    ..
                 },
                 Datum::Plane {
                     origin: ob,
                     normal: nb,
+                    ..
                 },
             ) => planes_coplanar(
                 PlaneGeom {
@@ -239,7 +259,7 @@ impl Datum {
                 },
                 lin_tol,
             ),
-            (Datum::Point { position: pa }, Datum::Point { position: pb }) => {
+            (Datum::Point { position: pa, .. }, Datum::Point { position: pb, .. }) => {
                 points_coincident(*pa, *pb, lin_tol)
             }
             (Datum::Direction { direction: da }, Datum::Direction { direction: db }) => {
@@ -317,10 +337,12 @@ pub struct FeatureDatumBundle {
 /// analytic classification and construction-history datum-traits (design §2.2):
 ///
 ///  1. **analytic** — enumerate the feature's sub-faces / sub-edges
-///     (`extract_faces` / `extract_edges`) and project each via the kernel's
-///     [`FaceAnalyticDatum`] / [`EdgeAnalyticDatum`] queries. A non-analytic
-///     sub-shape — e.g. a `GeomAbs_SurfaceOfRevolution` revolved side face —
-///     fails its query and is skipped.
+///     (`extract_faces` / `extract_edges`), classify each via the kernel's
+///     [`FaceAnalyticDatum`] / [`EdgeAnalyticDatum`] queries, and map the
+///     decoded [`AnalyticDatum`] onto the datum lattice with its attributes
+///     ([`datum_from_analytic`]). A form with no lattice datum — a torus, or a
+///     `GeomAbs_SurfaceOfRevolution` revolved side face — contributes no
+///     candidate, and neither does a query or decode error.
 ///  2. **construction history** — the recovered [`SweptKind`] contributes the
 ///     revolution **Axis** (`Revolve`) or extrusion **Direction** (`Extrude`),
 ///     restoring robustness for the non-analytic tail (PRD §7.2: "analytic ∪
@@ -361,7 +383,8 @@ pub fn feature_datum_bundle(
     if let Ok(faces) = kernel_calls::extract_faces(kernel, feature_handle) {
         for f in faces {
             if let Ok(v) = kernel.query(&GeometryQuery::FaceAnalyticDatum(f))
-                && let Some(d) = datum_from_value(&v)
+                && let Ok(a) = AnalyticDatum::from_wire(&v)
+                && let Some(d) = datum_from_analytic(&a)
             {
                 candidates.push(d);
             }
@@ -390,7 +413,8 @@ pub fn feature_datum_bundle(
                 continue;
             }
             if let Ok(v) = kernel.query(&GeometryQuery::EdgeAnalyticDatum(e))
-                && let Some(d) = datum_from_value(&v)
+                && let Ok(a) = AnalyticDatum::from_wire(&v)
+                && let Some(d) = datum_from_analytic(&a)
             {
                 candidates.push(d);
             }
@@ -465,15 +489,12 @@ pub fn feature_datum_projection(
     }
 }
 
-/// Convert a bundle [`Datum`] back into its runtime [`Value`] carrier — the
-/// inverse of [`datum_from_value`], mirroring exactly the Value shapes the OCCT
-/// `FaceAnalyticDatum` / `EdgeAnalyticDatum` dispatch composes (`Value::Axis`
-/// origin = `Value::Point` of three `Length`s, direction = `Value::Direction`).
+/// Convert a bundle [`Datum`] back into its runtime [`Value`] carrier
+/// (`Value::Axis` origin = `Value::Point` of three `Length`s, direction =
+/// `Value::Direction`).
 ///
-/// The projected scalar metadata (`radius`) is not carried by the datum `Value`
-/// variants and is intentionally dropped here — the `.axis` / `.plane` /
-/// `.point` / `.dir` projections consume only the geometry (see the `Datum` type
-/// note); scalar projections (`cylinder.radius`) are a future task.
+/// The carrier holds geometry only: the datum's [`DatumAttrs`] ride beside it,
+/// never in the `Value` (see the [`Datum`] type note).
 fn datum_to_value(d: &Datum) -> Value {
     match d {
         Datum::Axis {
@@ -482,11 +503,11 @@ fn datum_to_value(d: &Datum) -> Value {
             origin: Box::new(point_value(*origin)),
             direction: Box::new(Value::Direction(*direction)),
         },
-        Datum::Plane { origin, normal } => Value::Plane {
+        Datum::Plane { origin, normal, .. } => Value::Plane {
             origin: Box::new(point_value(*origin)),
             normal: Box::new(Value::Direction(*normal)),
         },
-        Datum::Point { position } => point_value(*position),
+        Datum::Point { position, .. } => point_value(*position),
         Datum::Direction { direction } => Value::Direction(*direction),
     }
 }
@@ -500,48 +521,87 @@ fn point_value(p: [f64; 3]) -> Value {
     ])
 }
 
-/// Convert a kernel-returned analytic-datum [`Value`] (as composed by the OCCT
-/// `FaceAnalyticDatum` / `EdgeAnalyticDatum` dispatch) into a [`Datum`]. Returns
-/// `None` for any value that is not a datum carrier, whose coordinates are not
-/// numeric, or whose direction is degenerate — defensive, since the analytic
-/// dispatch always produces well-formed Axis / Plane / Point / Direction values.
-fn datum_from_value(v: &Value) -> Option<Datum> {
-    match v {
-        Value::Axis { origin, direction } => Some(Datum::Axis {
-            origin: point3_from_value(origin)?,
-            direction: unit_from_value(direction)?,
-            radius: None,
+/// Map a kernel [`AnalyticDatum`] onto the datum lattice with its attributes
+/// (design §2.2's trait bundle): a cylinder, cone, line, circle or ellipse is
+/// an Axis, a plane a Plane, and a sphere a Point. A circle's and a
+/// cylinder's radius, a cone's semi-angle and apex, a sphere's radius, and an
+/// ellipse's major (as `radius`) and minor radii ride in the [`DatumAttrs`].
+///
+/// `None` for a form with no lattice datum: a torus, or an unparameterized
+/// form.
+fn datum_from_analytic(d: &AnalyticDatum) -> Option<Datum> {
+    let form = DatumAttrs::of(d.form());
+    match *d {
+        AnalyticDatum::Plane { origin, normal } => Some(Datum::Plane {
+            origin,
+            normal,
+            attrs: Some(form),
         }),
-        Value::Plane { origin, normal } => Some(Datum::Plane {
-            origin: point3_from_value(origin)?,
-            normal: unit_from_value(normal)?,
+        AnalyticDatum::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => Some(Datum::Axis {
+            origin,
+            direction: axis,
+            attrs: Some(DatumAttrs {
+                radius: Some(radius),
+                ..form
+            }),
         }),
-        Value::Point(_) => Some(Datum::Point {
-            position: point3_from_value(v)?,
+        AnalyticDatum::Cone {
+            origin,
+            axis,
+            semi_angle,
+            apex,
+        } => Some(Datum::Axis {
+            origin,
+            direction: axis,
+            attrs: Some(DatumAttrs {
+                semi_angle: Some(semi_angle),
+                apex: Some(apex),
+                ..form
+            }),
         }),
-        Value::Direction(u) => Some(Datum::Direction { direction: *u }),
-        _ => None,
-    }
-}
-
-/// Extract `[f64; 3]` SI-metre coordinates from a 3-component `Value::Point`
-/// (length-dimensioned scalars) or `Value::Vector`.
-fn point3_from_value(v: &Value) -> Option<[f64; 3]> {
-    match v {
-        Value::Point(c) | Value::Vector(c) if c.len() == 3 => {
-            Some([c[0].as_f64()?, c[1].as_f64()?, c[2].as_f64()?])
-        }
-        _ => None,
-    }
-}
-
-/// The unit direction a `Value::Direction` carries or, defensively, the one a
-/// 3-component `Value::Vector` / `Value::Point` normalises to; `None` when that
-/// vector is non-numeric or degenerate.
-fn unit_from_value(v: &Value) -> Option<UnitVec3> {
-    match v {
-        Value::Direction(u) => Some(*u),
-        _ => UnitVec3::from_vector(point3_from_value(v)?).ok(),
+        AnalyticDatum::Sphere { centre, radius } => Some(Datum::Point {
+            position: centre,
+            attrs: Some(DatumAttrs {
+                radius: Some(radius),
+                ..form
+            }),
+        }),
+        AnalyticDatum::Line { origin, direction } => Some(Datum::Axis {
+            origin,
+            direction,
+            attrs: Some(form),
+        }),
+        AnalyticDatum::Circle {
+            centre,
+            axis,
+            radius,
+        } => Some(Datum::Axis {
+            origin: centre,
+            direction: axis,
+            attrs: Some(DatumAttrs {
+                radius: Some(radius),
+                ..form
+            }),
+        }),
+        AnalyticDatum::Ellipse {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => Some(Datum::Axis {
+            origin: centre,
+            direction: axis,
+            attrs: Some(DatumAttrs {
+                radius: Some(major_radius),
+                minor_radius: Some(minor_radius),
+                ..form
+            }),
+        }),
+        AnalyticDatum::Torus { .. } | AnalyticDatum::Unparameterized(_) => None,
     }
 }
 
@@ -562,7 +622,7 @@ fn swept_kind_datum_trait(kind: &SweptKind) -> Option<Datum> {
             .map(|direction| Datum::Axis {
                 origin: *axis_origin,
                 direction,
-                radius: None,
+                attrs: None,
             }),
         SweptKind::Extrude { axis, .. } => UnitVec3::from_vector(*axis)
             .ok()
@@ -738,7 +798,7 @@ mod dedup_tests {
         Datum::Axis {
             origin,
             direction: unit(direction),
-            radius: None,
+            attrs: None,
         }
     }
 
@@ -746,6 +806,7 @@ mod dedup_tests {
         Datum::Plane {
             origin,
             normal: unit(normal),
+            attrs: None,
         }
     }
 

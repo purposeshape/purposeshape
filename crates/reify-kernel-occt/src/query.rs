@@ -4,8 +4,8 @@
 //! Module DAG: `docs/prds/v0_6/occt-crate-internals.md` §3.
 
 use reify_ir::{
-    BRepKind, GeometryError, GeometryHandleId, GeometryQuery, Mesh, QueryError, TessError,
-    UnitVec3, Value,
+    AnalyticDatum, BRepKind, DatumForm, EdgeCurveKind, FaceSurfaceKind, GeometryError,
+    GeometryHandleId, GeometryQuery, Mesh, QueryError, TessError, UnitVec3, Value,
 };
 
 use crate::ffi;
@@ -525,18 +525,17 @@ pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, 
             let dev = measure_mesh_deviation(store, *nominal, &actual_mesh)?;
             Ok(Value::Real(dev))
         }
-        // ε: analytic-datum projection. ShapeStore::get → ffi → compose the
-        // projected datum Value per the GeomAbs `kind` byte. Edge +
-        // tolerance dispatch land in steps 4 and 10.
+        // Analytic datum: ShapeStore::get → ffi record → AnalyticDatum → its
+        // transitional Value wire.
         GeometryQuery::FaceAnalyticDatum(id) => {
             let shape = store.get(*id)?;
             let d = ffi::ffi::face_analytic_datum(shape).map_err(FfiFault::from)?;
-            analytic_surface_datum_to_value(&d)
+            Ok(analytic_surface_datum(&d)?.to_wire())
         }
         GeometryQuery::EdgeAnalyticDatum(id) => {
             let shape = store.get(*id)?;
             let d = ffi::ffi::edge_analytic_datum(shape).map_err(FfiFault::from)?;
-            analytic_curve_datum_to_value(&d)
+            Ok(analytic_curve_datum(&d)?.to_wire())
         }
         GeometryQuery::ShapeLocalTolerance(id) => {
             let shape = store.get(*id)?;
@@ -603,87 +602,106 @@ pub(crate) fn measure_mesh_deviation(
     Ok(ffi::ffi::measure_mesh_deviation(shape, &tess_result).map_err(FfiFault::from)?)
 }
 
-/// Compose the projected datum [`Value`] from an `AnalyticSurfaceDatum` FFI
-/// record (geometric-relations ε `FaceAnalyticDatum` dispatch).
-///
-/// The `kind` byte — set in `shape_queries.cpp::face_analytic_datum` — selects
-/// the Value variant: `0` Plane → [`Value::Plane`], `1` Cylinder / `2` Cone →
-/// [`Value::Axis`], `3` Sphere → centre [`Value::Point`]. Origin components are
-/// SI-metre lengths ([`Value::length`]); the direction / normal is a
-/// dimensionless unit [`Value::Direction`]. The two encodings MUST agree — see
-/// the kind-byte table in the C++ source.
-fn analytic_surface_datum_to_value(
-    d: &ffi::ffi::AnalyticSurfaceDatum,
-) -> Result<Value, QueryError> {
-    let origin = Value::Point(vec![
-        Value::length(d.origin.x),
-        Value::length(d.origin.y),
-        Value::length(d.origin.z),
-    ]);
-    // Minted only inside the Plane/Axis arms: the Sphere arm's direction is zero.
-    let direction = || analytic_direction(&d.direction, d.kind, "face_analytic_datum");
-    match d.kind {
-        0 => Ok(Value::Plane {
-            origin: Box::new(origin),
-            normal: Box::new(direction()?),
-        }),
-        1 | 2 => Ok(Value::Axis {
-            origin: Box::new(origin),
-            direction: Box::new(direction()?),
-        }),
-        3 => Ok(origin),
-        other => Err(QueryError::QueryFailed(format!(
-            "face_analytic_datum: unknown surface-datum kind byte {other}"
-        ))),
-    }
+/// Transcribe an `AnalyticSurfaceDatum` FFI record into the typed
+/// [`AnalyticDatum`] it describes. The kind byte is a [`FaceSurfaceKind`]
+/// index (`shape_queries.cpp::face_analytic_datum`); the transcription holds
+/// no datum-lattice knowledge.
+fn analytic_surface_datum(d: &ffi::ffi::AnalyticSurfaceDatum) -> Result<AnalyticDatum, QueryError> {
+    const QUERY: &str = "face_analytic_datum";
+    let kind = FaceSurfaceKind::ALL
+        .get(usize::from(d.kind))
+        .copied()
+        .ok_or_else(|| unknown_kind_byte(QUERY, d.kind))?;
+    let origin = point3(&d.origin);
+    let direction = || analytic_direction(&d.direction, d.kind, QUERY);
+    Ok(match kind {
+        FaceSurfaceKind::Plane => AnalyticDatum::Plane {
+            origin,
+            normal: direction()?,
+        },
+        FaceSurfaceKind::Cylinder => AnalyticDatum::Cylinder {
+            origin,
+            axis: direction()?,
+            radius: d.scalar1,
+        },
+        FaceSurfaceKind::Cone => AnalyticDatum::Cone {
+            origin,
+            axis: direction()?,
+            semi_angle: d.scalar1,
+            apex: point3(&d.apex),
+        },
+        FaceSurfaceKind::Sphere => AnalyticDatum::Sphere {
+            centre: origin,
+            radius: d.scalar1,
+        },
+        FaceSurfaceKind::Torus => AnalyticDatum::Torus {
+            origin,
+            axis: direction()?,
+            major_radius: d.scalar1,
+            minor_radius: d.scalar2,
+        },
+        FaceSurfaceKind::BezierSurface
+        | FaceSurfaceKind::BSplineSurface
+        | FaceSurfaceKind::OffsetSurface
+        | FaceSurfaceKind::Other => AnalyticDatum::Unparameterized(DatumForm::Surface(kind)),
+    })
 }
 
-/// Compose the projected datum [`Value`] from an `AnalyticCurveDatum` FFI
-/// record (geometric-relations ε `EdgeAnalyticDatum` dispatch).
-///
-/// All three analytic curve kinds — `0` Line, `1` Circle, `2` Ellipse (set in
-/// `shape_queries.cpp::edge_analytic_datum`) — project to a [`Value::Axis`]: the
-/// infinite line for a line, the centre + circle/ellipse axis for an arc.
-/// Origin components are SI-metre lengths; the direction is a dimensionless
-/// unit [`Value::Direction`]. Radius / major+minor ride in the FFI scalars and
-/// are not part of the projected Axis.
-fn analytic_curve_datum_to_value(
-    d: &ffi::ffi::AnalyticCurveDatum,
-) -> Result<Value, QueryError> {
-    let origin = Value::Point(vec![
-        Value::length(d.origin.x),
-        Value::length(d.origin.y),
-        Value::length(d.origin.z),
-    ]);
-    match d.kind {
-        // Line (0) / Circle (1) / Ellipse (2) all project to an Axis datum.
-        0..=2 => Ok(Value::Axis {
-            origin: Box::new(origin),
-            direction: Box::new(analytic_direction(
-                &d.direction,
-                d.kind,
-                "edge_analytic_datum",
-            )?),
-        }),
-        other => Err(QueryError::QueryFailed(format!(
-            "edge_analytic_datum: unknown curve-datum kind byte {other}"
-        ))),
-    }
+/// Transcribe an `AnalyticCurveDatum` FFI record into the typed
+/// [`AnalyticDatum`] it describes. The kind byte is an [`EdgeCurveKind`]
+/// index (`shape_queries.cpp::edge_analytic_datum`).
+fn analytic_curve_datum(d: &ffi::ffi::AnalyticCurveDatum) -> Result<AnalyticDatum, QueryError> {
+    const QUERY: &str = "edge_analytic_datum";
+    let kind = EdgeCurveKind::ALL
+        .get(usize::from(d.kind))
+        .copied()
+        .ok_or_else(|| unknown_kind_byte(QUERY, d.kind))?;
+    let origin = point3(&d.origin);
+    let direction = || analytic_direction(&d.direction, d.kind, QUERY);
+    Ok(match kind {
+        EdgeCurveKind::Line => AnalyticDatum::Line {
+            origin,
+            direction: direction()?,
+        },
+        EdgeCurveKind::Circle => AnalyticDatum::Circle {
+            centre: origin,
+            axis: direction()?,
+            radius: d.scalar1,
+        },
+        EdgeCurveKind::Ellipse => AnalyticDatum::Ellipse {
+            centre: origin,
+            axis: direction()?,
+            major_radius: d.scalar1,
+            minor_radius: d.scalar2,
+        },
+        EdgeCurveKind::Hyperbola
+        | EdgeCurveKind::Parabola
+        | EdgeCurveKind::BezierCurve
+        | EdgeCurveKind::BSplineCurve
+        | EdgeCurveKind::OffsetCurve
+        | EdgeCurveKind::Other => AnalyticDatum::Unparameterized(DatumForm::Curve(kind)),
+    })
 }
 
-/// The unit [`Value::Direction`] of an analytic datum record returned by the
-/// FFI `query`, or `QueryFailed` naming `query` and the `kind` byte when the
-/// direction is degenerate. Call it only for a kind that carries a direction.
+fn point3(p: &ffi::ffi::Point3) -> [f64; 3] {
+    [p.x, p.y, p.z]
+}
+
+fn unknown_kind_byte(query: &str, kind: u8) -> QueryError {
+    QueryError::QueryFailed(format!("{query}: unknown kind byte {kind}"))
+}
+
+/// The unit direction of an analytic datum record returned by the FFI `query`,
+/// or `QueryFailed` naming `query` and the `kind` byte when the direction is
+/// degenerate. Call it only for a kind that carries a direction.
 fn analytic_direction(
     direction: &ffi::ffi::Point3,
     kind: u8,
     query: &str,
-) -> Result<Value, QueryError> {
-    UnitVec3::from_vector([direction.x, direction.y, direction.z])
-        .map(Value::Direction)
-        .map_err(|fault| {
-            QueryError::QueryFailed(format!(
-                "{query}: kind {kind} datum has no unit direction: {fault}"
-            ))
-        })
+) -> Result<UnitVec3, QueryError> {
+    UnitVec3::from_vector([direction.x, direction.y, direction.z]).map_err(|fault| {
+        QueryError::QueryFailed(format!(
+            "{query}: kind {kind} datum has no unit direction: {fault}"
+        ))
+    })
 }

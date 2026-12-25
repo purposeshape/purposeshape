@@ -14,7 +14,7 @@
 //!
 //! The record's form and the `FaceSurfaceKind` / `EdgeCurveKind` queries come
 //! from two C++ switches, so the vocabulary-alignment tests below cross-check
-//! them over every face and edge of six bodies.
+//! them over every face and edge of seven bodies.
 
 use crate::common::{self, Xyz};
 use reify_core::dimension::DimensionVector;
@@ -90,7 +90,8 @@ fn torus_op(major: f64, minor: f64) -> GeometryOp {
 
 /// `rectangle(20mm, 10mm)` revolved a full turn about the line through
 /// (-10mm, 0, 0) along +Y — examples/geometric_relations/feature_datum_axis.ri.
-/// Its side face is a `GeomAbs_SurfaceOfRevolution`, a form with no family.
+/// OCCT's rotational sweep makes its side face a true `GeomAbs_Cylinder` and
+/// its caps planes (measured), so every face has a family.
 fn revolved_rectangle_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let profile = kernel
@@ -103,6 +104,28 @@ fn revolved_rectangle_kernel() -> (OcctKernel, GeometryHandleId) {
         .execute(&GeometryOp::Revolve {
             profile: profile.id,
             axis_origin: [-0.01, 0.0, 0.0],
+            axis_dir: [0.0, 1.0, 0.0],
+            angle_rad: 2.0 * std::f64::consts::PI,
+        })
+        .expect("revolve should succeed");
+    (kernel, body.id)
+}
+
+/// An ellipse disk (semi-axes 5 mm × 3 mm) revolved a full turn about the line
+/// through (-20mm, 0, 0) along +Y. A revolved ellipse has no analytic surface,
+/// so its one face is a `GeomAbs_SurfaceOfRevolution`, a form with no family.
+fn revolved_ellipse_kernel() -> (OcctKernel, GeometryHandleId) {
+    let mut kernel = OcctKernel::new();
+    let profile = kernel
+        .execute(&GeometryOp::EllipseProfile {
+            semi_major: Value::Real(0.005),
+            semi_minor: Value::Real(0.003),
+        })
+        .expect("ellipse profile creation should succeed");
+    let body = kernel
+        .execute(&GeometryOp::Revolve {
+            profile: profile.id,
+            axis_origin: [-0.02, 0.0, 0.0],
             axis_dir: [0.0, 1.0, 0.0],
             angle_rad: 2.0 * std::f64::consts::PI,
         })
@@ -146,7 +169,11 @@ fn assert_parallel_to(direction: [f64; 3], axis: usize, what: &str) {
 }
 
 /// Find the unique face of `body` whose `FaceSurfaceKind` equals `kind`.
-fn find_face_of_kind(kernel: &mut OcctKernel, body: GeometryHandleId, kind: &str) -> GeometryHandleId {
+fn find_face_of_kind(
+    kernel: &mut OcctKernel,
+    body: GeometryHandleId,
+    kind: &str,
+) -> GeometryHandleId {
     let faces = kernel
         .extract_faces(body)
         .expect("extract_faces should succeed");
@@ -163,7 +190,11 @@ fn find_face_of_kind(kernel: &mut OcctKernel, body: GeometryHandleId, kind: &str
 }
 
 /// Find an edge of `body` whose `EdgeCurveKind` equals `kind`.
-fn find_edge_of_kind(kernel: &mut OcctKernel, body: GeometryHandleId, kind: &str) -> GeometryHandleId {
+fn find_edge_of_kind(
+    kernel: &mut OcctKernel,
+    body: GeometryHandleId,
+    kind: &str,
+) -> GeometryHandleId {
     let edges = kernel
         .extract_edges(body)
         .expect("extract_edges should succeed");
@@ -267,18 +298,24 @@ fn torus_face_answers_torus_with_major_and_minor_radii() {
         } => {
             assert_on_z_line(origin, "torus centre");
             assert_parallel_to(axis.components(), 2, "torus axis");
-            assert!((major_radius - 0.02).abs() < RADIUS_TOL, "major {major_radius}");
-            assert!((minor_radius - 0.005).abs() < RADIUS_TOL, "minor {minor_radius}");
+            assert!(
+                (major_radius - 0.02).abs() < RADIUS_TOL,
+                "major {major_radius}"
+            );
+            assert!(
+                (minor_radius - 0.005).abs() < RADIUS_TOL,
+                "minor {minor_radius}"
+            );
         }
         other => panic!("expected a Torus, got {other:?}"),
     }
 }
 
-/// A revolved rectangle's side face is a `GeomAbs_SurfaceOfRevolution`: it
-/// answers `Unparameterized(Surface(Other))` rather than an error.
+/// A revolved ellipse's face is a `GeomAbs_SurfaceOfRevolution`: it answers
+/// `Unparameterized(Surface(Other))` rather than an error.
 #[test]
 fn surface_of_revolution_face_answers_unparameterized_other() {
-    let (mut kernel, body) = revolved_rectangle_kernel();
+    let (mut kernel, body) = revolved_ellipse_kernel();
     let side = find_face_of_kind(&mut kernel, body, "Other");
     assert_eq!(
         face_datum(&mut kernel, side),
@@ -325,7 +362,7 @@ fn circular_edge_answers_circle_with_radius() {
 
 // ── Vocabulary alignment ─────────────────────────────────────────────────────
 
-/// The six bodies whose every face and edge the alignment tests visit.
+/// The seven bodies whose every face and edge the alignment tests visit.
 fn alignment_bodies() -> Vec<(&'static str, (OcctKernel, GeometryHandleId))> {
     vec![
         ("cylinder", cylinder_kernel(0.003, 0.010)),
@@ -334,6 +371,7 @@ fn alignment_bodies() -> Vec<(&'static str, (OcctKernel, GeometryHandleId))> {
         ("cone", body_kernel(cone_op())),
         ("torus", body_kernel(torus_op(0.02, 0.005))),
         ("revolved rectangle", revolved_rectangle_kernel()),
+        ("revolved ellipse", revolved_ellipse_kernel()),
     ]
 }
 
@@ -376,7 +414,11 @@ fn edge_analytic_form_equals_edge_curve_kind_on_every_edge() {
                         .unwrap_or_else(|s| panic!("{name}: unknown curve kind {s:?}"));
                     let datum = AnalyticDatum::from_wire(&wire)
                         .unwrap_or_else(|e| panic!("{name}: edge {edge:?}: {e}"));
-                    assert_eq!(datum.form(), DatumForm::Curve(kind), "{name}: edge {edge:?}");
+                    assert_eq!(
+                        datum.form(),
+                        DatumForm::Curve(kind),
+                        "{name}: edge {edge:?}"
+                    );
                 }
                 (Err(_), Err(_)) => {}
                 (kind, datum) => panic!(

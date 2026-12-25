@@ -1677,7 +1677,10 @@ fn make_thicken_asymmetric_of_an_offset_surface_is_a_single_solid() {
 // --- analytic-datum record contract (solver-unification α) ---
 
 /// The faces of `shape` whose `face_surface_kind` is `kind`.
-fn faces_of_kind(shape: &ffi::ffi::OcctShape, kind: &str) -> Vec<cxx::UniquePtr<ffi::ffi::OcctShape>> {
+fn faces_of_kind(
+    shape: &ffi::ffi::OcctShape,
+    kind: &str,
+) -> Vec<cxx::UniquePtr<ffi::ffi::OcctShape>> {
     let faces = ffi::ffi::get_faces(shape).expect("get_faces");
     (0..ffi::ffi::shape_vec_len(&faces))
         .map(|i| ffi::ffi::shape_vec_at(&faces, i).expect("shape_vec_at"))
@@ -1719,9 +1722,20 @@ fn torus_face_analytic_datum_is_classified_with_both_radii() {
     for face in faces {
         let d = ffi::ffi::face_analytic_datum(&face).expect("face_analytic_datum on a torus");
         assert_eq!(d.kind, reify_ir::FaceSurfaceKind::Torus.index());
-        assert!((d.scalar1 - 0.02).abs() < 1e-12, "major radius {}", d.scalar1);
-        assert!((d.scalar2 - 0.005).abs() < 1e-12, "minor radius {}", d.scalar2);
-        assert!((magnitude(&d.direction) - 1.0).abs() < 1e-12, "axis must be unit");
+        assert!(
+            (d.scalar1 - 0.02).abs() < 1e-12,
+            "major radius {}",
+            d.scalar1
+        );
+        assert!(
+            (d.scalar2 - 0.005).abs() < 1e-12,
+            "minor radius {}",
+            d.scalar2
+        );
+        assert!(
+            (magnitude(&d.direction) - 1.0).abs() < 1e-12,
+            "axis must be unit"
+        );
     }
 }
 

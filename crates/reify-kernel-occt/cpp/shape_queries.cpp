@@ -28,6 +28,7 @@
 #include <gp_Cylinder.hxx>
 #include <gp_Cone.hxx>
 #include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Elips.hxx>
@@ -384,38 +385,48 @@ rust::String edge_curve_kind(const OcctShape& shape) {
         if (edge.IsNull()) {
             throw std::runtime_error("edge_curve_kind: edge is null");
         }
-        BRepAdaptor_Curve curve(edge);
-        // Map OCCT's `GeomAbs_CurveType` to the canonical wire-format names
-        // documented on `GeometryQuery::EdgeCurveKind` and decoded by
-        // `EdgeCurveKind::try_from_str`. The OCCT enum is exhaustive over the
-        // typed Rust enum (`EdgeCurveKind`); `GeomAbs_OtherCurve` and any
-        // future GeomAbs variant fall through to "Other".
-        switch (curve.GetType()) {
-            case GeomAbs_Line:         return rust::String("Line");
-            case GeomAbs_Circle:       return rust::String("Circle");
-            case GeomAbs_Ellipse:      return rust::String("Ellipse");
-            case GeomAbs_Hyperbola:    return rust::String("Hyperbola");
-            case GeomAbs_Parabola:     return rust::String("Parabola");
-            case GeomAbs_BezierCurve:  return rust::String("BezierCurve");
-            case GeomAbs_BSplineCurve: return rust::String("BSplineCurve");
-            case GeomAbs_OffsetCurve:  return rust::String("OffsetCurve");
-            default:                   return rust::String("Other");
-        }
+        return rust::String(curve_kind_name(BRepAdaptor_Curve(edge).GetType()));
     });
 }
 
 //
-// Project a face's / edge's underlying analytic surface / curve to a datum.
-// The `kind` byte in the returned struct selects the projected `Value` variant
-// on the Rust side (`analytic_surface_datum_to_value` / `_curve_` in lib.rs);
-// the two encodings MUST agree. Surface kinds:
-//   0 = Plane    → Value::Plane (origin on plane + unit normal)
-//   1 = Cylinder → Value::Axis  (point on axis + unit dir; scalar1 = radius)
-//   2 = Cone     → Value::Axis  (point on axis + unit dir; scalar1 = semi-angle,
-//                                scalar2 = apex distance from the axis location)
-//   3 = Sphere   → Value::Point (centre; scalar1 = radius)
-// A non-analytic surface (e.g. GeomAbs_SurfaceOfRevolution, B-spline) throws —
-// the construction-history trait path (ε step-12) covers that tail.
+// Classify a face's / edge's underlying surface / curve and carry its analytic
+// geometry. Every record's `kind` byte is the reify-ir `FaceSurfaceKind::index()`
+// / `EdgeCurveKind::index()` of its GeomAbs type (`surface_kind_index` /
+// `curve_kind_index`, the one switch each), decoded on the Rust side through
+// `FaceSurfaceKind::ALL` / `EdgeCurveKind::ALL` in src/query.rs. Surface records:
+//   0 = Plane    origin on plane, unit normal
+//   1 = Cylinder point on axis, unit axis; scalar1 = radius
+//   2 = Cone     axis location, unit axis, apex point; scalar1 = semi-angle
+//   3 = Sphere   centre, unit axis of the sphere's frame; scalar1 = radius
+//   4 = Torus    centre, unit axis; scalar1 = major radius, scalar2 = minor radius
+//   5..8         no family: the kind byte only, every geometry field zero
+// A form with no family is classified, never thrown: only a non-face or null
+// shape throws.
+
+namespace {
+AnalyticSurfaceDatum surface_record(
+    const gp_Pnt& origin, const gp_Dir& dir, const gp_Pnt& apex,
+    double scalar1, double scalar2, uint8_t kind
+) {
+    return AnalyticSurfaceDatum{
+        Point3{ origin.X(), origin.Y(), origin.Z() },
+        Point3{ dir.X(), dir.Y(), dir.Z() },
+        Point3{ apex.X(), apex.Y(), apex.Z() },
+        scalar1, scalar2, kind,
+    };
+}
+
+AnalyticCurveDatum curve_record(
+    const gp_Pnt& origin, const gp_Dir& dir, double scalar1, double scalar2, uint8_t kind
+) {
+    return AnalyticCurveDatum{
+        Point3{ origin.X(), origin.Y(), origin.Z() },
+        Point3{ dir.X(), dir.Y(), dir.Z() },
+        scalar1, scalar2, kind,
+    };
+}
+} // namespace
 
 AnalyticSurfaceDatum face_analytic_datum(const OcctShape& shape) {
     return wrap_occt_call("face_analytic_datum", [&]() -> AnalyticSurfaceDatum {
@@ -427,65 +438,55 @@ AnalyticSurfaceDatum face_analytic_datum(const OcctShape& shape) {
             throw std::runtime_error("face_analytic_datum: face is null");
         }
         BRepAdaptor_Surface adaptor(face);
-        switch (adaptor.GetType()) {
+        const GeomAbs_SurfaceType type = adaptor.GetType();
+        const uint8_t kind = surface_kind_index(type);
+        const gp_Pnt none(0.0, 0.0, 0.0);
+        switch (type) {
             case GeomAbs_Plane: {
-                gp_Pln pln = adaptor.Plane();
-                gp_Ax1 ax = pln.Axis();
-                gp_Pnt loc = ax.Location();
-                gp_Dir dir = ax.Direction();
-                return AnalyticSurfaceDatum{
-                    Point3{ loc.X(), loc.Y(), loc.Z() },
-                    Point3{ dir.X(), dir.Y(), dir.Z() },
-                    0.0, 0.0, /*kind=*/0,
-                };
+                gp_Ax1 ax = adaptor.Plane().Axis();
+                return surface_record(ax.Location(), ax.Direction(), none, 0.0, 0.0, kind);
             }
             case GeomAbs_Cylinder: {
                 gp_Cylinder cyl = adaptor.Cylinder();
                 gp_Ax1 ax = cyl.Axis();
-                gp_Pnt loc = ax.Location();
-                gp_Dir dir = ax.Direction();
-                return AnalyticSurfaceDatum{
-                    Point3{ loc.X(), loc.Y(), loc.Z() },
-                    Point3{ dir.X(), dir.Y(), dir.Z() },
-                    cyl.Radius(), 0.0, /*kind=*/1,
-                };
+                return surface_record(ax.Location(), ax.Direction(), none, cyl.Radius(), 0.0, kind);
             }
             case GeomAbs_Cone: {
                 gp_Cone cone = adaptor.Cone();
                 gp_Ax1 ax = cone.Axis();
-                gp_Pnt loc = ax.Location();
-                gp_Dir dir = ax.Direction();
-                return AnalyticSurfaceDatum{
-                    Point3{ loc.X(), loc.Y(), loc.Z() },
-                    Point3{ dir.X(), dir.Y(), dir.Z() },
-                    cone.SemiAngle(), loc.Distance(cone.Apex()), /*kind=*/2,
-                };
+                return surface_record(
+                    ax.Location(), ax.Direction(), cone.Apex(), cone.SemiAngle(), 0.0, kind
+                );
             }
             case GeomAbs_Sphere: {
                 gp_Sphere sph = adaptor.Sphere();
-                gp_Pnt c = sph.Location();
-                return AnalyticSurfaceDatum{
-                    Point3{ c.X(), c.Y(), c.Z() },
-                    Point3{ 0.0, 0.0, 0.0 },
-                    sph.Radius(), 0.0, /*kind=*/3,
-                };
+                return surface_record(
+                    sph.Location(), sph.Position().Direction(), none, sph.Radius(), 0.0, kind
+                );
+            }
+            case GeomAbs_Torus: {
+                gp_Torus tor = adaptor.Torus();
+                gp_Ax1 ax = tor.Axis();
+                return surface_record(
+                    ax.Location(), ax.Direction(), none, tor.MajorRadius(), tor.MinorRadius(), kind
+                );
             }
             default:
-                throw std::runtime_error(
-                    "face_analytic_datum: non-analytic surface "
-                    "(not Plane/Cylinder/Cone/Sphere)"
-                );
+                return AnalyticSurfaceDatum{
+                    Point3{ 0.0, 0.0, 0.0 }, Point3{ 0.0, 0.0, 0.0 }, Point3{ 0.0, 0.0, 0.0 },
+                    0.0, 0.0, kind,
+                };
         }
     });
 }
 
-// Curve-datum `kind` byte (consumed by `analytic_curve_datum_to_value` in
-// lib.rs). All three analytic curve kinds project to an Axis datum:
-//   0 = Line    → Value::Axis (point on line + unit direction)
-//   1 = Circle  → Value::Axis (centre + circle axis; scalar1 = radius)
-//   2 = Ellipse → Value::Axis (centre + ellipse axis; scalar1 = major radius,
-//                              scalar2 = minor radius)
-// A non-analytic curve (B-spline, etc.) throws.
+// Curve records, kind byte = `curve_kind_index`:
+//   0 = Line    point on line, unit direction
+//   1 = Circle  centre, unit circle axis; scalar1 = radius
+//   2 = Ellipse centre, unit ellipse axis; scalar1 = major radius,
+//               scalar2 = minor radius
+//   3..8        no family: the kind byte only, every geometry field zero
+// Only a non-edge or null shape throws.
 
 AnalyticCurveDatum edge_analytic_datum(const OcctShape& shape) {
     return wrap_occt_call("edge_analytic_datum", [&]() -> AnalyticCurveDatum {
@@ -497,44 +498,28 @@ AnalyticCurveDatum edge_analytic_datum(const OcctShape& shape) {
             throw std::runtime_error("edge_analytic_datum: edge is null");
         }
         BRepAdaptor_Curve curve(edge);
-        switch (curve.GetType()) {
+        const GeomAbs_CurveType type = curve.GetType();
+        const uint8_t kind = curve_kind_index(type);
+        switch (type) {
             case GeomAbs_Line: {
                 gp_Lin lin = curve.Line();
-                gp_Pnt loc = lin.Location();
-                gp_Dir dir = lin.Direction();
-                return AnalyticCurveDatum{
-                    Point3{ loc.X(), loc.Y(), loc.Z() },
-                    Point3{ dir.X(), dir.Y(), dir.Z() },
-                    0.0, 0.0, /*kind=*/0,
-                };
+                return curve_record(lin.Location(), lin.Direction(), 0.0, 0.0, kind);
             }
             case GeomAbs_Circle: {
                 gp_Circ circ = curve.Circle();
-                gp_Ax1 ax = circ.Axis();
-                gp_Pnt loc = circ.Location();
-                gp_Dir dir = ax.Direction();
-                return AnalyticCurveDatum{
-                    Point3{ loc.X(), loc.Y(), loc.Z() },
-                    Point3{ dir.X(), dir.Y(), dir.Z() },
-                    circ.Radius(), 0.0, /*kind=*/1,
-                };
+                return curve_record(circ.Location(), circ.Axis().Direction(), circ.Radius(), 0.0, kind);
             }
             case GeomAbs_Ellipse: {
                 gp_Elips elips = curve.Ellipse();
-                gp_Ax1 ax = elips.Axis();
-                gp_Pnt loc = elips.Location();
-                gp_Dir dir = ax.Direction();
-                return AnalyticCurveDatum{
-                    Point3{ loc.X(), loc.Y(), loc.Z() },
-                    Point3{ dir.X(), dir.Y(), dir.Z() },
-                    elips.MajorRadius(), elips.MinorRadius(), /*kind=*/2,
-                };
+                return curve_record(
+                    elips.Location(), elips.Axis().Direction(),
+                    elips.MajorRadius(), elips.MinorRadius(), kind
+                );
             }
             default:
-                throw std::runtime_error(
-                    "edge_analytic_datum: non-analytic curve "
-                    "(not Line/Circle/Ellipse)"
-                );
+                return AnalyticCurveDatum{
+                    Point3{ 0.0, 0.0, 0.0 }, Point3{ 0.0, 0.0, 0.0 }, 0.0, 0.0, kind,
+                };
         }
     });
 }

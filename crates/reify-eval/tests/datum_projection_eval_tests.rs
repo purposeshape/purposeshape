@@ -302,14 +302,16 @@ fn single_datum_bundle() -> FeatureDatumBundle {
         axes: vec![Datum::Axis {
             origin: [0.0, 0.0, 0.0],
             direction: z,
-            radius: None,
+            attrs: None,
         }],
         planes: vec![Datum::Plane {
             origin: [0.0, 0.0, 0.0],
             normal: z,
+            attrs: None,
         }],
         points: vec![Datum::Point {
             position: [1.0, 2.0, 3.0],
+            attrs: None,
         }],
         directions: vec![Datum::Direction { direction: z }],
     }
