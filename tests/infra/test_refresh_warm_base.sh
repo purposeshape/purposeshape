@@ -27,7 +27,7 @@
 #   B — basic refresh happy path: cp --reflink=always, atomic rename, content OK
 #   C — fail-closed reflink: probe failure -> non-zero, no partial base, pre-existing untouched
 #   D — in-flight clone independence: clone dir untouched after refresh (B6)
-#   E — the per-gen build-config stamp: <gen>.buildconfig (RUSTFLAGS=/INVOCATION= lines), written before the swap, one per gen; a newline in a value is refused before any mutation
+#   E — the per-gen build-config stamp: <gen>.buildconfig (RUSTFLAGS=/INVOCATION= lines), written before the swap, one per gen; a newline in a value is refused before any mutation; no base-level <base>.rustflags/.invocation is written, and a pre-stamp refresh's are removed only after the swap
 #   F — --check-frag defrag signal: verdict token + extent count, read-only
 #   G — basecommit provenance: per-gen .basecommit stamp == --landed-commit, reaped with its gen
 #   H — buildroot provenance: per-gen .buildroot stamp == realpath(advancing worktree root)
@@ -488,7 +488,9 @@ assert "D5: base has advancing content after refresh" \
 # a sibling of the gen dir holding the lines RUSTFLAGS=<v> and INVOCATION=<v>.
 # It is written before the Step 5 swap, so it describes its own gen the instant
 # the symlink flips (inv.8, like .basecommit), and a newline in either value is
-# refused before any mutation, since it would forge or split a line.
+# refused before any mutation, since it would forge or split a line. It replaces
+# the base-level <base>.rustflags/<base>.invocation, which refresh no longer
+# writes and removes after its swap (E10-E12).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block E: the per-gen build-config stamp ---"
@@ -653,6 +655,48 @@ assert "E9c: an env RUSTFLAGS with a newline exits 2" test "$RC" -eq 2
 assert "E9c: stderr names RUSTFLAGS" \
     bash -c 'printf "%s\n" "$1" | grep -F "RUSTFLAGS" | grep -qi "newline"' _ "$ERR_OUT"
 assert "E9c: nothing was created (no gen, no symlink)" _e_no_mutation "$E_BASE"
+
+# E10: no base-level self-description files after a refresh: the per-gen stamp
+# is the one record of a gen's build config.
+_e_case e10
+reset_calls
+RUSTFLAGS="-C e10" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD" --invocation "sha256:e10"
+assert "E10: refresh exits 0" test "$RC" -eq 0
+assert "E10: no <base>.rustflags exists after a refresh" test ! -e "$E_BASE.rustflags"
+assert "E10: no <base>.invocation exists after a refresh" test ! -e "$E_BASE.invocation"
+
+# E11: refresh removes the legacy base-level files a pre-stamp refresh left,
+# which closes seed-warm-lane.sh's migration grandfather. Fixture: an existing
+# gen base made pre-stamp (its .buildconfig removed, the two legacy files written
+# as the old refresh wrote them, printf '%s' with no newline), then a second
+# refresh under the E7 ln shim.
+# E12: ... and only AFTER its swap: the legacy .rustflags still exists the
+# instant the symlink flips, so a seed of the old unstamped gen keeps its
+# grandfather until the stamped gen is live.
+_e_case e11
+reset_calls
+REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+assert "E11: setup refresh #1 exits 0" test "$RC" -eq 0
+E11_GEN1="$(readlink "$E_BASE" || true)"
+rm -f "${E11_GEN1}.buildconfig"
+printf '%s' "-C legacy" > "$E_BASE.rustflags"
+printf '%s' "" > "$E_BASE.invocation"
+echo "content2" > "$E_ADV/f2.txt"
+: > "$E_LN_RECORD"
+reset_calls
+PATH="$E_LN_SHIM_DIR:$PATH" REIFY_TEST_LN_RECORD="$E_LN_RECORD" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+E11_GEN2="$(readlink "$E_BASE" || true)"
+assert "E11: refresh #2 over a pre-stamp base exits 0" test "$RC" -eq 0
+assert "E11: refresh #2 promoted a new gen" bash -c '[ -n "$1" ] && [ "$1" != "$2" ]' _ "$E11_GEN2" "$E11_GEN1"
+assert "E11: the legacy <base>.rustflags is gone after refresh #2" test ! -e "$E_BASE.rustflags"
+assert "E11: the legacy <base>.invocation is gone after refresh #2" test ! -e "$E_BASE.invocation"
+assert "E11: the new live gen has its .buildconfig" test -f "${E11_GEN2}.buildconfig"
+assert "E12: the shim saw exactly one swap (ln -sfn)" \
+    bash -c '[ "$(grep -c . "$1")" -eq 1 ]' _ "$E_LN_RECORD"
+assert "E12: the legacy <base>.rustflags was still present the instant the symlink flipped" \
+    grep -q ' rustflags=present$' "$E_LN_RECORD"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block F — --check-frag defrag signal: verdict token + extent count, read-only
