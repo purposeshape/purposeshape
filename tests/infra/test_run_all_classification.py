@@ -71,6 +71,9 @@ class PragmaContract(unittest.TestCase):
             order.append(name)
         return rows, order
 
+    def bucket(self, bucket, infra=None, **env):
+        return run_lib(LIB, 'classification_bucket "$1" "$2"', bucket, infra or self.infra, **env)
+
     def discovered(self, infra=None):
         proc = run_lib(LIB, 'classification_discovered_set "$1"', infra or self.infra)
         self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
@@ -204,6 +207,71 @@ class PragmaContract(unittest.TestCase):
         rows, _ = self.unclassified()
         self.assertEqual(rows, {})
 
+    # step-3 (1)
+    def test_bucket_lists_the_dirs_members_of_one_bucket_ignoring_any_manifest(self):
+        self.member("test_p1.sh", SHEBANG + pragma("pool") + BODY)
+        self.member("test_s1.sh", SHEBANG + pragma("intra-run-serial") + BODY)
+        self.member("test_p2.sh", SHEBANG + pragma("pool") + BODY)
+        self.member("test_h1.sh", SHEBANG + pragma("host-exclusive") + BODY)
+        self.member("test_helpers.sh", SHEBANG + pragma("pool") + BODY)
+        manifest = self.base / "decoy.manifest"
+        manifest.write_text(
+            "test_p1.sh host-exclusive\ntest_s1.sh pool\n"
+            "test_p2.sh intra-run-serial\ntest_h1.sh pool\n"
+        )
+        expected = {
+            "pool": ["test_p1.sh", "test_p2.sh"],
+            "intra-run-serial": ["test_s1.sh"],
+            "host-exclusive": ["test_h1.sh"],
+        }
+        for b, names in expected.items():
+            with self.subTest(bucket=b):
+                proc = self.bucket(b, RUN_ALL_CLASSIFICATION_MANIFEST=str(manifest))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.splitlines(), names)
+
+    # step-3 (2)
+    def test_an_unclassified_member_is_in_no_bucket_and_fails_the_call(self):
+        self.member("test_ok.sh", SHEBANG + pragma("pool") + BODY)
+        self.member("test_none.sh", SHEBANG + BODY)
+        self.member("test_typo.sh", SHEBANG + pragma("poool") + BODY)
+        self.member("test_two.sh", SHEBANG + pragma("pool") + pragma("pool") + BODY)
+        for b in BUCKETS:
+            with self.subTest(bucket=b):
+                proc = self.bucket(b)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertEqual(proc.stdout.splitlines(), ["test_ok.sh"] if b == "pool" else [])
+                for bad in ("test_none.sh", "test_typo.sh", "test_two.sh"):
+                    self.assertIn(bad, proc.stderr)
+
+    # step-3 (3)
+    def test_bucket_refuses_a_missing_dir_or_an_unknown_bucket(self):
+        self.member("test_ok.sh", SHEBANG + pragma("pool") + BODY)
+        cases = {
+            "no dir": ("pool",),
+            "absent dir": ("pool", self.base / "absent"),
+            "file as dir": ("pool", self.infra / "test_ok.sh"),
+            "unknown bucket": ("poool", self.infra),
+        }
+        for label, args in cases.items():
+            with self.subTest(case=label):
+                proc = run_lib(LIB, 'classification_bucket "$@"', *args)
+                self.assertEqual(proc.returncode, 64, proc.stderr)
+                self.assertEqual(proc.stdout, "")
+                self.assertNotEqual(proc.stderr.strip(), "")
+        proc = run_lib(LIB, 'classification_bucket "$@"', "poool", self.infra)
+        self.assertIn("poool", proc.stderr)
+
+    # step-3 (4)
+    def test_the_real_host_exclusive_members_read_from_their_pragmas(self):
+        proc = self.bucket("host-exclusive", INFRA_DIR)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        names = proc.stdout.splitlines()
+        for name in ("test_cpu_load_governance.sh",
+                     "test_cpu_load_governance_deflake.sh",
+                     "test_warm_lane_pool.sh"):
+            self.assertIn(name, names)
+
     # (9)
     def test_every_real_member_is_classified(self):
         rows, _ = self.unclassified(INFRA_DIR)
@@ -221,6 +289,9 @@ class PragmaContract(unittest.TestCase):
                 lines = path.read_text().splitlines(keepends=True)
                 self.assertEqual(lines[1], pragma(b))
                 self.assertEqual("".join(lines[:1] + lines[2:]), text)
+                proc = self.bucket(b)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(name, proc.stdout.splitlines())
         rows, _ = self.unclassified()
         self.assertEqual(rows, {})
 
