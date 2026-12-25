@@ -2149,31 +2149,53 @@ _r_commit() {
     git -C "$dir" commit -q -m "commit $tag"
 }
 
+# The two plan_sync fixture shapes, defined once: R1 and R2 build them here, and
+# Block Y builds them again for its own lanes. Each publishes the anchor's full
+# sha in R_LANE_ANCHOR.
+#
+# _r_ok_lane DIR BRANCH — two ahead-of-main commits, the anchor being the FIRST,
+# so the tip descends from it.
+R_LANE_ANCHOR=""
+_r_ok_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    _add_ahead_commit "$dir"
+    R_LANE_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
+    _add_ahead_commit "$dir"
+}
+
+# _r_stranded_lane DIR BRANCH — the foreign-tip clobber: the anchor is committed
+# on a side branch, BRANCH advances to an unrelated commit, and the side branch
+# is deleted, leaving the anchor dangling but present.
+_r_stranded_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    git -C "$dir" checkout -q -b _anchor-side
+    _r_commit "$dir" anchor-work
+    R_LANE_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
+    git -C "$dir" checkout -q "$branch"
+    _r_commit "$dir" foreign-tip
+    git -C "$dir" branch -q -D _anchor-side
+}
+
 # ── R1 — OK: the anchor is an ancestor of HEAD.
-# Two ahead-of-main commits; the FIRST is recorded as the done step, so the
-# lane's tip genuinely descends from it. The recorded SHA is abbreviated to 10
-# chars, one of the two widths real plans carry.
-make_lane "$R_MOUNT/_lane-ok" "task/9001"
-_add_ahead_commit "$R_MOUNT/_lane-ok"
-R_OK_ANCHOR="$(git -C "$R_MOUNT/_lane-ok" rev-parse HEAD)"
-_add_ahead_commit "$R_MOUNT/_lane-ok"
+# _r_ok_lane's anchor is recorded as the done step, so the lane's tip genuinely
+# descends from it. The recorded SHA is abbreviated to 10 chars, one of the two
+# widths real plans carry.
+_r_ok_lane "$R_MOUNT/_lane-ok" task/9001
+R_OK_ANCHOR="$R_LANE_ANCHOR"
 make_plan "$R_MOUNT/_lane-ok" 9001 \
     "step:step-1:done:${R_OK_ANCHOR:0:10}" \
     "step:step-2:pending:"
 
 # ── R2 — STRANDED: the esc-5866-8 signature, reproduced.
-# The anchor is committed on a side branch, recorded as the done step, and the
-# lane's own branch is then advanced to an UNRELATED commit (the clobber);
-# deleting the side branch leaves the anchor dangling-but-present. That is the
-# exact pair the column keys off: `cat-file -e` succeeds (the object is right
-# there) while `merge-base --is-ancestor` fails (nothing reaches it).
-make_lane "$R_MOUNT/_lane-stranded" "task/9002"
-git -C "$R_MOUNT/_lane-stranded" checkout -q -b _anchor-side
-_r_commit "$R_MOUNT/_lane-stranded" anchor-work
-R_STRANDED_ANCHOR="$(git -C "$R_MOUNT/_lane-stranded" rev-parse HEAD)"
-git -C "$R_MOUNT/_lane-stranded" checkout -q task/9002
-_r_commit "$R_MOUNT/_lane-stranded" foreign-tip
-git -C "$R_MOUNT/_lane-stranded" branch -q -D _anchor-side
+# _r_stranded_lane's anchor is recorded as the done step, and the lane's own
+# branch then holds an UNRELATED tip (the clobber) while the anchor is dangling
+# but present. That is the exact pair the column keys off: `cat-file -e`
+# succeeds (the object is right there) while `merge-base --is-ancestor` fails
+# (nothing reaches it).
+_r_stranded_lane "$R_MOUNT/_lane-stranded" task/9002
+R_STRANDED_ANCHOR="$R_LANE_ANCHOR"
 make_plan "$R_MOUNT/_lane-stranded" 9002 \
     "step:step-1:done:${R_STRANDED_ANCHOR:0:10}" \
     "step:step-2:pending:"
@@ -3938,31 +3960,6 @@ echo "--- Block Y: the audit reads its records through warm_lane_records.py ---"
 Y_DIR="$(mktemp -d /tmp/test-warm-lane-audit-y-XXXXXX)"
 _TMPDIRS+=("$Y_DIR")
 
-# _y_stranded_lane DIR BRANCH — R2's foreign-tip clobber: the anchor is
-# committed on a side branch that is then deleted, and BRANCH advances to an
-# unrelated commit. Publishes the anchor's full sha in Y_ANCHOR.
-Y_ANCHOR=""
-_y_stranded_lane() {
-    local dir="$1" branch="$2"
-    make_lane "$dir" "$branch"
-    git -C "$dir" checkout -q -b _anchor-side
-    _r_commit "$dir" anchor-work
-    Y_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
-    git -C "$dir" checkout -q "$branch"
-    _r_commit "$dir" foreign-tip
-    git -C "$dir" branch -q -D _anchor-side
-}
-
-# _y_ok_lane DIR BRANCH — R1's shape: the anchor is an ahead-of-main commit the
-# tip descends from. Publishes the anchor's full sha in Y_ANCHOR.
-_y_ok_lane() {
-    local dir="$1" branch="$2"
-    make_lane "$dir" "$branch"
-    _add_ahead_commit "$dir"
-    Y_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
-    _add_ahead_commit "$dir"
-}
-
 # _y_cbs_plan TASK SHA — a plan whose done step writes "commit" BEFORE "status".
 _y_cbs_plan() {
     printf '{
@@ -3993,14 +3990,14 @@ _y_row_has() {
 # dropped out of plan_stranded.
 Y1_MOUNT="$Y_DIR/y1"
 mkdir -p "$Y1_MOUNT"
-_y_ok_lane "$Y1_MOUNT/_lane-y-cbs-ok" task/9040
-make_plan_raw "$Y1_MOUNT/_lane-y-cbs-ok" "$(_y_cbs_plan 9040 "${Y_ANCHOR:0:10}")"
-_y_stranded_lane "$Y1_MOUNT/_lane-y-cbs-str" task/9041
-Y1_STR_SHA10="${Y_ANCHOR:0:10}"
+_r_ok_lane "$Y1_MOUNT/_lane-y-cbs-ok" task/9040
+make_plan_raw "$Y1_MOUNT/_lane-y-cbs-ok" "$(_y_cbs_plan 9040 "${R_LANE_ANCHOR:0:10}")"
+_r_stranded_lane "$Y1_MOUNT/_lane-y-cbs-str" task/9041
+Y1_STR_SHA10="${R_LANE_ANCHOR:0:10}"
 make_plan_raw "$Y1_MOUNT/_lane-y-cbs-str" "$(_y_cbs_plan 9041 "$Y1_STR_SHA10")"
 assert "Y1: fixture control — the stranded lane's anchor is present but not an ancestor of HEAD" \
     bash -c 'git -C "$1" cat-file -e "$2^{commit}" && ! git -C "$1" merge-base --is-ancestor "$2" HEAD' \
-    _ "$Y1_MOUNT/_lane-y-cbs-str" "$Y_ANCHOR"
+    _ "$Y1_MOUNT/_lane-y-cbs-str" "$R_LANE_ANCHOR"
 
 run_helper --mount "$Y1_MOUNT"
 assert "Y1: exit 0" test "$RC" -eq 0
@@ -4019,8 +4016,8 @@ assert "Y1: stderr warns STRANDED for the lane, naming step-1 and the anchor's 1
 # that would read task_id=step-1 and report a false plan_task=MISMATCH.
 Y2_MOUNT="$Y_DIR/y2"
 mkdir -p "$Y2_MOUNT"
-_y_stranded_lane "$Y2_MOUNT/_lane-y-notask" task/9042
-Y2_SHA10="${Y_ANCHOR:0:10}"
+_r_stranded_lane "$Y2_MOUNT/_lane-y-notask" task/9042
+Y2_SHA10="${R_LANE_ANCHOR:0:10}"
 make_plan_raw "$Y2_MOUNT/_lane-y-notask" "$(printf '{
   "title": "a plan with no task_id key",
   "prerequisites": [],
@@ -4071,9 +4068,9 @@ assert "Y3: fixture control — git, flock, awk, sed, df and du are each on it" 
 
 Y3_MOUNT="$Y_DIR/y3"
 mkdir -p "$Y3_MOUNT"
-_y_ok_lane "$Y3_MOUNT/_lane-y-plan" task/9043
+_r_ok_lane "$Y3_MOUNT/_lane-y-plan" task/9043
 make_plan "$Y3_MOUNT/_lane-y-plan" 9043 \
-    "step:step-1:done:${Y_ANCHOR:0:10}" "step:step-2:pending:"
+    "step:step-1:done:${R_LANE_ANCHOR:0:10}" "step:step-2:pending:"
 make_lane "$Y3_MOUNT/_lane-y-state" task/9044
 make_lane_state "$Y3_MOUNT" _lane-y-state assigned 9044
 make_lane "$Y3_MOUNT/_lane-y-bare" task/9045
