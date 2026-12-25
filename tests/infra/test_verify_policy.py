@@ -760,6 +760,12 @@ def _selector_of(args):
     return selector
 
 
+def _config_of(args):
+    """The --config-file a nextest argument string names."""
+    tokens = args.split()
+    return tokens[tokens.index("--config-file") + 1]
+
+
 def _nextest_kind(args):
     if GUI_FEATURE_ARGS in args:
         return "gui-feature"
@@ -972,8 +978,7 @@ class TestDebugBuildPlanLines(unittest.TestCase):
         for run_only in (" -E ", "--no-fail-fast", "--test-threads", "--run-ignored"):
             with self.subTest(flag=run_only):
                 self.assertNotIn(run_only, f" {build.args} ")
-        self.assertEqual(build.args.split()[-2], "--config-file")
-        self.assertEqual(build.args.split()[-2:], debug.args.split()[-2:], "both name one nextest config")
+        self.assertEqual(_config_of(build.args), _config_of(debug.args), "both name one nextest config")
 
     def test_each_knob_moves_only_its_own_line(self):
         default = self.merge_plan()

@@ -452,7 +452,7 @@ def _region_inputs(
         release_declared=decided.release_declared,
         release_delta_skips=decided.release_delta_skips,
         reaches_gui=narrowing.closure_reaches_reify_gui(decided.decision.mode, narrowed.closure),
-        walls=PassWalls(profile=walls.test, gui_feature=walls.gui_feature_test),
+        walls=PassWalls(profile=walls.test, build=walls.build, gui_feature=walls.gui_feature_test),
         prio=started.prio.prefix,
         test_threads=invocation.test_threads,
         heavy_filter=started.heavy_filter,

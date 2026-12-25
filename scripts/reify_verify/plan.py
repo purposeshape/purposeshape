@@ -326,6 +326,19 @@ class NextestRun:
     config_file: str
 
 
+@dataclass(frozen=True)
+class NextestBuild:
+    """`timeout <wall> <prio>cargo nextest run --no-run <selector>[ --release][ --features f] --config-file <path>`:
+    a test pass's build, without running it; its run's cargo options and config, and none of its run-only flags."""
+
+    selector: Selector
+    release: bool
+    features: tuple[str, ...]
+    wall: str
+    prio: str
+    config_file: str
+
+
 CONFIRM_RECORDER = "scripts/confirm-failed-manifest.sh"
 
 
@@ -362,18 +375,22 @@ def _is_guarded_test_pass(command) -> bool:
 
 @dataclass(frozen=True)
 class SlotFdClosed:
-    """`<body> 9<&-`: the test pass runs without the semaphore slot's descriptor.
+    """`<body> 9<&-`: the test pass, or its build, runs without the semaphore slot's descriptor.
 
-    The body is one test pass, bare or behind its crate's guard: a CARGO step
-    admits this record, so it must not carry any other command past that check.
+    The body is one test pass, bare or behind its crate's guard, or one bare
+    test-pass build: a CARGO step admits this record, so it must not carry any
+    other command past that check.
     """
 
-    body: "TestPass | Guarded"
+    body: "TestPass | NextestBuild | Guarded"
 
     def __post_init__(self):
-        if not (isinstance(self.body, TestPass) or _is_guarded_test_pass(self.body)):
+        if not (
+            isinstance(self.body, TestPass | NextestBuild) or _is_guarded_test_pass(self.body)
+        ):
             raise ValueError(
-                f"SlotFdClosed: the body is one test pass, bare or guarded, not {self.body!r}"
+                "SlotFdClosed: the body is one test pass, bare or guarded, or one bare "
+                f"test-pass build (NextestBuild), not {self.body!r}"
             )
 
 
@@ -426,6 +443,7 @@ Command = (
     | ArtifactAssertion
     | InfraLeafLoop
     | NextestRun
+    | NextestBuild
     | ConfirmRecorded
     | SlotFdClosed
     | Marker

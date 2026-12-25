@@ -110,6 +110,8 @@ RUN_ID = re.compile(r"^[0-9]+-[0-9]+-[0-9]+$")
 JOURNAL_GLOB = "reify-verify-journal.*"
 MAIN_CHECKOUT = "main-checkout"
 TIMEOUT_WARNING = "verify.sh: WARNING: invalid REIFY_VERIFY_TEST_TIMEOUT=soon; using default 13h"
+NO_RUN = " --no-run "
+NEXTEST_BUILD_CALL = "cargo nextest run --no-run "
 
 
 def tearDownModule():
@@ -1264,7 +1266,7 @@ class TestDebugBuildStep(unittest.TestCase):
         self.assertEqual(phases.count("debug_nextest_build"), 1, phases)
         self.assertEqual(phases.index("debug_nextest_build"), phases.index("debug_nextest") - 1, phases)
         cargo = [line for line in seen.stub_log.splitlines() if line.startswith("cargo nextest run ")]
-        self.assertTrue(cargo[0].startswith("cargo nextest run --no-run --workspace "), cargo)
+        self.assertTrue(cargo[0].startswith(f"{NEXTEST_BUILD_CALL}--workspace "), cargo)
         self.assertTrue(cargo[1].startswith("cargo nextest run --workspace"), cargo)
 
     def test_the_build_step_takes_its_own_snapshots_and_no_junit_split(self):
@@ -1301,7 +1303,11 @@ class DeferredSeen:
 
     @property
     def nextest_runs(self) -> tuple[str, ...]:
-        return tuple(line for line in self.stub_log.splitlines() if line.startswith("cargo nextest run "))
+        """The stub log's `cargo nextest run` calls that run tests; a `--no-run` build runs none."""
+        return tuple(
+            line for line in self.stub_log.splitlines()
+            if line.startswith("cargo nextest run ") and not line.startswith(NEXTEST_BUILD_CALL)
+        )
 
     def phases_begun(self) -> list[str]:
         """The phase of each step the run's one ledger record says began, in plan order."""
@@ -1368,7 +1374,7 @@ class TestDeferredRedPass(unittest.TestCase):
         echoes = [
             line.removeprefix("verify.sh: + ")
             for line in outcome.stderr.splitlines()
-            if line.startswith("verify.sh: + ") and "cargo nextest run " in line
+            if line.startswith("verify.sh: + ") and "cargo nextest run " in line and NO_RUN not in line
         ]
         self.assertNotIn(" --release ", echoes[0], "premise: the first pass echoed is the debug pass")
         self.assertEqual(failed_lines(outcome), [f"verify.sh: FAILED (exit 100): {echoes[0]}"], outcome.stderr)

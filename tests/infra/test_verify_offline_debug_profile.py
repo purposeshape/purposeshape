@@ -81,7 +81,11 @@ class Recording:
 
     @property
     def nextest_runs(self) -> tuple[str, ...]:
-        return tuple(line for line in self.stub_log.splitlines() if line.startswith("cargo nextest run "))
+        """The stub log's `cargo nextest run` calls that run tests; the debug pass's `--no-run` build runs none."""
+        return tuple(
+            line for line in self.stub_log.splitlines()
+            if line.startswith("cargo nextest run ") and not line.startswith("cargo nextest run --no-run ")
+        )
 
     def manifest_ids(self, profile: str) -> list[str]:
         return sorted(line for line in (self.manifests[profile] or "").splitlines() if line)
