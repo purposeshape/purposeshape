@@ -1130,6 +1130,36 @@ fn alias_dfs_nested_arity_mismatch_is_reported_once_at_the_body_use() {
     );
 }
 
+/// An error inside a nested instantiation that the alias-DFS pre-pass resolves
+/// surfaces once, at that body use: `W`'s body `P<Int>` resolves to
+/// `Map<Int, Error>`, and the bare `Scalar` in `P`'s body is labelled at
+/// `P<Int>`. Resolving `param p : W` afterwards must not report it again.
+#[test]
+fn alias_dfs_nested_bare_scalar_is_reported_once_at_the_body_use() {
+    let source = r#"
+        type P<T> = Map<T, Scalar>
+        type W = P<Int>
+        structure def S {
+            param p : W
+        }
+    "#;
+    let module = bootstrap_compile_source(source);
+    let errs = errors_only(&module);
+    let [err] = errs.as_slice() else {
+        panic!("expected exactly one error; got {errs:?}");
+    };
+    assert_eq!(err.code, Some(DiagnosticCode::BareScalarType), "got {err:?}");
+    assert_eq!(
+        first_label_text(source, err),
+        Some("P<Int>"),
+        "the bare-Scalar error must be labelled at the body use; got {err:?}"
+    );
+    assert!(
+        !errs.iter().any(|d| d.message.contains("unresolved type")),
+        "no `unresolved type` cascade; got {errs:?}"
+    );
+}
+
 /// The arity error raised while expanding a PRELUDE alias joins the CONSUMER's
 /// diagnostics, so its label must index the consumer's source (see
 /// `AliasBodyUseSite::span`). Anchored in the prelude alias's own body it would
@@ -1149,6 +1179,35 @@ fn prelude_nested_alias_arity_mismatch_is_anchored_in_the_consumer_source() {
         consumer_source,
         "expects 1 type argument(s), got 2",
         "Q<Int>",
+    );
+}
+
+/// A diagnostic raised inside a PRELUDE alias body joins the CONSUMER's
+/// diagnostics, so it is labelled at the consumer's use of the alias, not at
+/// an offset into the prelude source the consumer never opened.
+#[test]
+fn prelude_alias_body_bare_scalar_is_anchored_in_the_consumer_source() {
+    let consumer_source = "structure def S { param q : B<Real> }";
+    let compiled = bootstrap_compile_source_with_prelude(
+        consumer_source,
+        &[bootstrap_compile_source_named(
+            "pub type B<T> = Scalar\n",
+            "bare_scalar_prelude",
+        )],
+    );
+    let errs = errors_only(&compiled);
+    let [err] = errs.as_slice() else {
+        panic!("expected exactly one error; got {errs:?}");
+    };
+    assert_eq!(err.code, Some(DiagnosticCode::BareScalarType), "got {err:?}");
+    assert_eq!(
+        first_label_text(consumer_source, err),
+        Some("B<Real>"),
+        "the bare-Scalar error must be labelled at the consumer's use; got {err:?}"
+    );
+    assert!(
+        !errs.iter().any(|d| d.message.contains("unresolved type")),
+        "no `unresolved type` cascade; got {errs:?}"
     );
 }
 
@@ -2907,250 +2966,227 @@ mod parametric_alias_entity_body_use_site {
     }
 }
 
-/// Formerly a known gap, closed by task 9358 α₁: an alias body naming an ENUM
-/// in APPLIED position (task #6477, step-11).
-///
-/// α₁ moved the applied-enum arm into the shared name resolver (step 2b of
-/// `resolve_entity_name_with_shadowing`, bound by `type_args::bind_type_args`),
-/// so an alias body reaches it exactly as the direct spelling does. Each row
-/// now asserts PARITY: the alias spelling lowers to the direct spelling's type
-/// and reports exactly the direct spelling's errors. The history below is the
-/// gap as it was measured when the lock was written.
-///
-/// Step-10 gave the alias-body path the two applied arms that live in the
-/// shared name resolver — structure-with-args and trait-with-args. It does not
-/// reach the third applied form, because that one is not in the resolver at
-/// all: the generic-enum `Type::Applied` path lives in
-/// `entity.rs::resolve_enum_type_with_args`, a CALLER-level arm reached only
-/// once the shared resolver returns `None`, and it needs `&[EnumDef]` — arity
-/// and `type_params`, not merely names — which the alias-body path does not
-/// carry. Threading that is a different plumbing axis from step-10's and out of
-/// this task's scope; filed as a follow-up.
-///
-/// MEASURED on this tip, after step-10:
-///
-///   `type W<U> = Ge<U>` used as `W<Real>` → `Type::Error` + ["unresolved type:
-///       W<Real>"];  direct `Ge<Real>` → `Applied{Ge,[Real]}`, errs=[]
-///   `type W<U> = Zq<U>` used as `W<Real>` → `Type::Error` + ["unresolved type:
-///       W<Real>"];  direct `Zq<Real>` → `Enum("Zq")` + ["enum `Zq` does not
-///       accept type arguments"] — loud on both sides, messages differ
-///
-/// This is a parity gap of a DIFFERENT KIND from the one steps 9-10 closed, and
-/// that difference is why it is pinned rather than fixed: it is LOUD on the
-/// alias side rather than silently wrong, and it is not a regression — before
-/// step-4, EVERY entity-bodied parametric alias failed in exactly this way.
-///
-/// So the lock states the invariant that actually matters instead of freezing
-/// today's message: the alias spelling must either lower exactly as the direct
-/// spelling does, or report an error — never accept the body silently while
-/// dropping its arguments, which is the failure mode step-9 caught for
-/// structures and traits. Freezing "unresolved type: W<Real>" would make the
-/// eventual fix red with a bare inequality and tell its reader nothing; this
-/// way, closing the gap keeps this module green and only closing it WRONGLY
-/// trips it.
-mod parametric_alias_applied_enum_known_gap {
+/// A parametric alias body resolves exactly as its direct spelling at the same
+/// use site: the same type and the same errors (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.4, D13).
+mod parametric_alias_body_direct_parity {
     use super::alias_to_entity_type_parity::param_type_and_errors;
+    use super::*;
+    use reify_test_support::check_faithful::check_source_as;
 
-    /// One gap row: the alias is declared `type W<U> = {body}` and used as
-    /// `param p : W<Real>`, against the `direct` spelling of the same thing.
-    struct GapRow {
+    /// One row: `{decls}` + `type Outer<T> = {body}` used as
+    /// `param p : Outer<Real>`, against `{decls}` + `param p : {direct}`.
+    struct ParityRow {
         label: &'static str,
-        /// What the ALIAS spelling was measured to do when this lock was
-        /// written, so a future reader sees the verdict this row was pinned
-        /// against rather than inferring it from the assertion.
-        measured_today: &'static str,
         decls: &'static str,
         body: &'static str,
         direct: &'static str,
-        /// The diagnostic the DIRECT spelling owes the user; `None` means it
-        /// must resolve cleanly. Either way it is this row's reference point.
+        /// The one error the direct spelling owes the user; `None` means it
+        /// resolves cleanly. Either way it is the row's reference point.
         direct_error: Option<&'static str>,
     }
 
-    #[test]
-    fn an_enum_body_carrying_type_args_is_loud_rather_than_silently_wrong() {
-        const ROWS: &[GapRow] = &[
-            GapRow {
-                label: "generic enum applied to the alias's own param",
-                measured_today: "Type::Error + [\"unresolved type: W<Real>\"]",
-                decls: "enum Ge<T> { Both { a: T } }",
-                body: "Ge<U>",
-                direct: "Ge<Real>",
-                direct_error: None,
-            },
-            GapRow {
-                label: "plain enum handed type args it does not declare",
-                measured_today: "Type::Error + [\"unresolved type: W<Real>\"]",
-                decls: "enum Zq { Close, Medium }",
-                body: "Zq<U>",
-                direct: "Zq<Real>",
-                direct_error: Some("E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1"),
-            },
-        ];
+    /// Two entities, and one entity-bodied non-parametric alias each: both
+    /// alias entries reach a use site with `resolved_type: None`.
+    const DEFERRED_DECLS: &str = "enum Zq { Close, Medium }\n\
+                                  structure def Sq {\n    param w : Length = 1.0mm\n}\n\
+                                  type Inner = Zq\n\
+                                  type InnerS = Sq";
+    const GENERIC_ENUM: &str = "enum Ge<T> { Both { a: T } }";
 
+    const ROWS: &[ParityRow] = &[
+        ParityRow {
+            label: "bare deferred alias to an enum",
+            decls: DEFERRED_DECLS,
+            body: "Inner",
+            direct: "Inner",
+            direct_error: None,
+        },
+        ParityRow {
+            label: "deferred alias to an enum, nested in a builtin",
+            decls: DEFERRED_DECLS,
+            body: "Option<Inner>",
+            direct: "Option<Inner>",
+            direct_error: None,
+        },
+        ParityRow {
+            label: "deferred alias to a structure def, nested in a builtin",
+            decls: DEFERRED_DECLS,
+            body: "Option<InnerS>",
+            direct: "Option<InnerS>",
+            direct_error: None,
+        },
+        ParityRow {
+            label: "param-using body that also names a deferred alias",
+            decls: DEFERRED_DECLS,
+            body: "Map<T, Inner>",
+            direct: "Map<Real, Inner>",
+            direct_error: None,
+        },
+        ParityRow {
+            label: "generic enum applied to the alias's own param (#7573 gap 2)",
+            decls: GENERIC_ENUM,
+            body: "Ge<T>",
+            direct: "Ge<Real>",
+            direct_error: None,
+        },
+        ParityRow {
+            label: "plain enum handed type args it does not declare (#7573)",
+            decls: "enum Zq { Close, Medium }",
+            body: "Zq<T>",
+            direct: "Zq<Real>",
+            direct_error: Some("E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1"),
+        },
+        ParityRow {
+            label: "bare Scalar (E_BARE_SCALAR)",
+            decls: "",
+            body: "Scalar",
+            direct: "Scalar",
+            direct_error: Some(
+                "bare `Scalar` is not a valid type: write `Scalar<Q>` or a named dimension \
+                 like `Length`",
+            ),
+        },
+        ParityRow {
+            label: "bare generic enum (#8098 position 2)",
+            decls: GENERIC_ENUM,
+            body: "Ge",
+            direct: "Ge",
+            direct_error: Some("E_TYPE_ARG_ARITY: enum 'Ge' expects 1 type argument(s), got 0"),
+        },
+    ];
+
+    #[test]
+    fn a_parametric_alias_body_resolves_exactly_as_its_direct_spelling() {
+        let mut failures: Vec<String> = Vec::new();
         for row in ROWS {
-            let GapRow {
+            let ParityRow {
                 label,
-                measured_today,
                 decls,
                 body,
                 direct,
                 direct_error,
             } = row;
             let alias_src = format!(
-                "{decls}\ntype W<U> = {body}\nstructure def D {{\n    param p : W<Real>\n}}\n"
+                "{decls}\ntype Outer<T> = {body}\nstructure def D {{\n    param p : Outer<Real>\n}}\n"
             );
-            let direct_src =
-                format!("{decls}\nstructure def D {{\n    param p : {direct}\n}}\n");
+            let direct_src = format!("{decls}\nstructure def D {{\n    param p : {direct}\n}}\n");
 
             let (direct_ty, direct_errs) = param_type_and_errors(&direct_src, "D", "p");
             match direct_error {
                 None => assert!(
                     direct_errs.is_empty() && !direct_ty.is_error(),
-                    "[{label}] the direct spelling `{direct}` is this row's reference \
-                     point and must still resolve cleanly; got {direct_ty:?} with \
-                     {direct_errs:?}"
+                    "[{label}] the direct spelling `{direct}` is this row's reference point \
+                     and must resolve cleanly; got {direct_ty:?} with {direct_errs:?}"
                 ),
                 Some(expected) => assert!(
                     direct_errs == [*expected] && direct_ty.is_error(),
                     "[{label}] the direct spelling `{direct}` must report exactly \
-                     `{expected}` and poison the cell; got {direct_ty:?} with \
-                     {direct_errs:?}"
+                     `{expected}` and poison the cell; got {direct_ty:?} with {direct_errs:?}"
                 ),
             }
 
             let (alias_ty, alias_errs) = param_type_and_errors(&alias_src, "D", "p");
-            assert!(
-                alias_ty == direct_ty && alias_errs == direct_errs,
-                "[{label}] `type W<U> = {body}` must lower exactly as the direct \
-                 spelling `{direct}` does and report exactly its errors (task 9358 \
-                 α₁). Measured when this lock was written: {measured_today}. Now: \
-                 alias {alias_ty:?} errs={alias_errs:?}; direct {direct_ty:?} \
-                 errs={direct_errs:?}"
-            );
+            if !(alias_ty == direct_ty && alias_errs == direct_errs) {
+                failures.push(format!(
+                    "[{label}] `type Outer<T> = {body}` used as `Outer<Real>` gave \
+                     {alias_ty:?} with {alias_errs:?}; the direct spelling `{direct}` gives \
+                     {direct_ty:?} with {direct_errs:?}"
+                ));
+            }
         }
+        assert!(
+            failures.is_empty(),
+            "an alias body must resolve exactly as its direct spelling:\n  {}",
+            failures.join("\n  ")
+        );
     }
-}
 
-/// Known gap: an alias body that names an entity INDIRECTLY, through a
-/// non-parametric alias that is itself entity-bodied (task #6477, amendment).
-///
-/// The sibling of `parametric_alias_applied_enum_known_gap` on the other axis.
-/// Steps 3-4 gave the alias-body path the use site's entity namespaces, and
-/// `parametric_alias_entity_body_use_site` covers all four entity kinds named
-/// DIRECTLY in a body. It does not reach a body that names one through
-/// `type Inner = <entity>`, because THAT recovery lives in a caller-level arm
-/// the alias-body path does not have: the deferred non-parametric alias arm
-/// (#6259) sits in `resolve_type_expr_with_aliases_kinded`, below the shared
-/// name resolver, and carries an `AliasDeferScope` cycle guard and the
-/// commit-on-success scratch-diagnostics discipline that go with re-resolving a
-/// stored body. Porting it is a different change from step-4's threading, and
-/// out of this task's scope; filed as a follow-up.
-///
-/// MEASURED on this tip, with `enum Zq` / `structure def Sq` / `type Inner = Zq`
-/// / `type InnerS = Sq` in scope:
-///
-///   `type Outer<T> = Inner`          used as `Outer<Real>` -> `Type::Error` +
-///       ["unresolved type: Outer<Real>"];  direct `Inner` -> `Enum("Zq")`, errs=[]
-///   `type Outer<T> = Option<Inner>`  used as `Outer<Real>` -> `Type::Error` +
-///       ["unresolved type: Outer<Real>"];  direct -> `Option(Enum("Zq"))`, errs=[]
-///   `type Outer<T> = Option<InnerS>` used as `Outer<Real>` -> `Type::Error` +
-///       ["unresolved type: Outer<Real>"];  direct -> `Option(StructureRef("Sq"))`, errs=[]
-///
-/// Not a regression — it failed identically before step-4 — and LOUD rather
-/// than silently wrong, which is why it is pinned rather than fixed. The lock
-/// states that invariant instead of freezing today's message, so closing the
-/// gap keeps this module green and only closing it WRONGLY trips it.
-mod parametric_alias_deferred_alias_body_known_gap {
-    use super::alias_to_entity_type_parity::param_type_and_errors;
-
-    /// Declarations shared by every row: two entities, and one entity-bodied
-    /// NON-parametric alias each. Both alias entries reach a use site with
-    /// `resolved_type: None` — the shape the deferred arm exists for.
-    const DECLS: &str = "enum Zq { Close, Medium }\n\
-                         structure def Sq {\n    param w : Length = 1.0mm\n}\n\
-                         type Inner = Zq\n\
-                         type InnerS = Sq";
-
-    /// One gap row: `type Outer<T> = {body}` used as `param p : Outer<Real>`,
-    /// against the `direct` spelling of the same body.
-    struct GapRow {
-        label: &'static str,
-        /// What the ALIAS spelling was measured to do when this lock was
-        /// written, so a future reader sees the verdict it was pinned against.
-        measured_today: &'static str,
-        body: &'static str,
-        direct: &'static str,
+    /// `D.p`'s type in a δ fixture checked as `reify check` checks it, which
+    /// must report no error.
+    fn fixture_cell_type(stem: &str, source: &str) -> Type {
+        let check = check_source_as(stem, source);
+        let errors = check.errors();
+        assert!(
+            errors.is_empty(),
+            "`reify check {stem}.ri` must report no error; got {errors:?}"
+        );
+        let template = check
+            .entry()
+            .templates
+            .iter()
+            .find(|t| t.name == "D")
+            .unwrap_or_else(|| panic!("{stem}: template `D` not found"));
+        template
+            .value_cells
+            .iter()
+            .find(|c| c.id.member == "p")
+            .unwrap_or_else(|| panic!("{stem}: value cell `D.p` not found"))
+            .cell_type
+            .clone()
     }
 
     #[test]
-    fn a_body_naming_an_entity_through_a_deferred_alias_is_loud_rather_than_silently_wrong() {
-        const ROWS: &[GapRow] = &[
-            GapRow {
-                label: "bare deferred alias to an enum",
-                measured_today: "Type::Error + [\"unresolved type: Outer<Real>\"]",
-                body: "Inner",
-                direct: "Inner",
-            },
-            GapRow {
-                label: "deferred alias to an enum, nested in a builtin",
-                measured_today: "Type::Error + [\"unresolved type: Outer<Real>\"]",
-                body: "Option<Inner>",
-                direct: "Option<Inner>",
-            },
-            GapRow {
-                label: "deferred alias to a structure def, nested in a builtin",
-                measured_today: "Type::Error + [\"unresolved type: Outer<Real>\"]",
-                body: "Option<InnerS>",
-                direct: "Option<InnerS>",
-            },
-            GapRow {
-                // The composing row: the alias's own param and a deferred
-                // alias name in the same body.
-                label: "param-using body that also names a deferred alias",
-                measured_today: "Type::Error + [\"unresolved type: Outer<Real>\"]",
-                body: "Map<T, Inner>",
-                direct: "Map<Real, Inner>",
-            },
-        ];
+    fn the_deferred_entity_fixture_checks_clean() {
+        let ty = fixture_cell_type(
+            "gicb_delta_alias_body_deferred_entity",
+            include_str!("../../../../tests/prd-gate/fixtures/gicb_delta_alias_body_deferred_entity.ri"),
+        );
+        assert_eq!(ty, Type::Option(Box::new(Type::Enum("Zq".into()))));
+    }
 
-        for row in ROWS {
-            let GapRow {
-                label,
-                measured_today,
-                body,
-                direct,
-            } = row;
-            let alias_src = format!(
-                "{DECLS}\ntype Outer<T> = {body}\nstructure def D {{\n    param p : Outer<Real>\n}}\n"
-            );
-            let direct_src =
-                format!("{DECLS}\nstructure def D {{\n    param p : {direct}\n}}\n");
+    #[test]
+    fn the_generic_enum_fixture_checks_clean() {
+        let ty = fixture_cell_type(
+            "gicb_delta_alias_body_generic_enum",
+            include_str!("../../../../tests/prd-gate/fixtures/gicb_delta_alias_body_generic_enum.ri"),
+        );
+        assert_eq!(
+            ty,
+            Type::Applied {
+                name: "Ge".into(),
+                args: vec![Type::dimensionless_scalar()],
+            }
+        );
+    }
 
-            // The direct spelling is this row's reference point: #6259 made it
-            // resolve, and if it stops doing so the row says nothing about the
-            // alias path.
-            let (direct_ty, direct_errs) = param_type_and_errors(&direct_src, "D", "p");
-            assert!(
-                direct_errs.is_empty() && !direct_ty.is_error(),
-                "[{label}] the direct spelling `{direct}` must still resolve cleanly \
-                 through the deferred non-parametric alias arm (#6259); got \
-                 {direct_ty:?} with {direct_errs:?}"
-            );
-
-            let (alias_ty, alias_errs) = param_type_and_errors(&alias_src, "D", "p");
-            assert!(
-                alias_ty == direct_ty || !alias_errs.is_empty(),
-                "[{label}] `type Outer<T> = {body}` must either lower exactly as the \
-                 direct spelling `{direct}` does or report an error — never resolve the \
-                 body to something else in silence. Measured when this lock was written: \
-                 {measured_today}. Now: alias {alias_ty:?} errs={alias_errs:?}; direct \
-                 {direct_ty:?} errs={direct_errs:?}"
-            );
-        }
+    /// A parameter the alias binds, written with type arguments, takes none:
+    /// one coded arity error at the use, as the direct `U<Int>` is for a
+    /// declared type parameter, never a silent drop of the arguments.
+    #[test]
+    fn a_bound_alias_parameter_given_type_arguments_is_one_arity_error() {
+        let source = "type W<U> = U<Int>\nstructure def S {\n    param p : W<Real>\n}\n";
+        let module = bootstrap_compile_source(source);
+        let errs = errors_only(&module);
+        let [err] = errs.as_slice() else {
+            panic!("expected exactly one error; got {errs:?}");
+        };
+        assert_eq!(err.code, Some(DiagnosticCode::TypeArgArity), "got {err:?}");
+        assert_eq!(
+            err.message,
+            "E_TYPE_ARG_ARITY: type parameter 'U' expects 0 type argument(s), got 1"
+        );
+        assert_eq!(
+            first_label_text(source, err),
+            Some("W<Real>"),
+            "the arity error must be labelled at the alias use; got {err:?}"
+        );
+        assert!(
+            !errs.iter().any(|d| d.message.contains("unresolved type")),
+            "no `unresolved type` cascade; got {errs:?}"
+        );
+        let p = module
+            .templates
+            .iter()
+            .find(|t| t.name == "S")
+            .expect("S not found")
+            .value_cells
+            .iter()
+            .find(|c| c.id.member == "p")
+            .expect("p not found");
+        assert_eq!(p.cell_type, Type::Error);
     }
 }
-
 
 /// Hygiene locks for the PARAMETRIC alias path: a parametric body must bind
 /// exactly its OWN type params and nothing ambient (task #6477, step-6).
