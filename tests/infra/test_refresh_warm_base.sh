@@ -1352,10 +1352,12 @@ assert "DEPS3: gen debug/deps filename set equals the advancing debug/deps filen
 # Executable spec for scripts/refresh-warm-base.sh Step 3b. A depth-1 debug/deps
 # file is a candidate iff its name, final dot-suffix stripped, ends in
 # `-<16 lowercase hex>`; it is pruned iff that hash has a debug/.fingerprint
-# dir AND no file of that dir was read or written (max of atime and mtime)
-# within 7 days of the copied tree's newest consult, the ANCHOR. Cargo reads a
-# unit's fingerprint on every build whose graph contains the unit, so a hash
-# the lanes still build is consulted continuously whatever its artefact mtime.
+# dir AND, within 7 days of the copied tree's newest consult, the ANCHOR, no
+# file of that dir was written and its hash file (`lib-<pkg>` here) was not
+# read: the atime of `*.json` and `dep-*` is no consult. Cargo reads a unit's
+# hash file on every build whose graph contains the unit, so a hash the lanes
+# still build is consulted continuously whatever its artefact mtime. Rule:
+# scripts/prune-unconsulted-target.sh's header.
 # The refresh passes --prune-dead-unit-records, so a pruned hash with no
 # debug/build/<pkg>-<hash> dir also loses its .fingerprint record and its
 # depth-1 .dwo shards, keyed on the shard name cut at its first dot (LIVE7,

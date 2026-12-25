@@ -78,14 +78,22 @@
 #   2b.Prune unconsulted units from the staging copy: one call to the sibling
 #      scripts/prune-unconsulted-target.sh --prune-dead-unit-records on
 #      <base_dir>.gen.<N>.partial/debug (debug only, 7-day window, atime probed
-#      on the advancing dir). A dead compile unit loses its deps files, its
-#      depth-1 .dwo shards and its .fingerprint record; a unit with a build/
-#      dir keeps its record and shards. A failure at any stage, or a missing
-#      sibling, aborts the refresh before the partial→gen rename. Rule, skips
-#      and exit codes: that script's header. Its victim_bytes is apparent
-#      here: reflinked extents stay shared with the advancing source until
-#      that drops them too.
-#      Executable spec: tests/infra/test_refresh_warm_base.sh Block LIVE.
+#      on the advancing dir). Consults recorded by every sibling checkout of the
+#      advancing worktree also count as liveness evidence: each
+#      <parent of the advancing worktree>/*/<basename of the advancing dir>
+#      directory other than the advancing dir itself is passed as an
+#      --evidence-target. In dark-factory's layout that parent is
+#      worktree_base, so the siblings are the lanes the base seeds, whose
+#      builds keep the units they still consult. A dead compile unit loses its
+#      deps files, its depth-1 .dwo shards and its .fingerprint record; a unit
+#      with a build/ dir keeps its record and shards. A failure at any stage,
+#      or a missing sibling, aborts the refresh before the partial→gen rename.
+#      Rule, evidence, skips and exit codes: that script's header. Its
+#      victim_bytes is apparent here: reflinked extents stay shared with the
+#      advancing source until that drops them too.
+#      Executable spec: tests/infra/test_refresh_warm_base.sh Block LIVE; the
+#      evidence wiring: tests/infra/test_prune_unconsulted_target.py
+#      RefreshConsultEvidence.
 #   2c.Evict build-script runs and compile units the advancing worktree's
 #      cargo would rerun or rebuild: one call to the sibling
 #      scripts/evict-dirty-target-units.py --build-root <advancing worktree> on
@@ -730,11 +738,29 @@ ok "Reflink copy complete (gen ${_next_gen})."
 "$_SCRIPT_DIR/drop-canon-invocation-files.py" "$_new_gen_partial" >&2
 
 # Step 3b: prune unconsulted units from the staging copy (header item 2b).
+# _consult_evidence_targets fills _evidence_args with one --evidence-target per
+# sibling checkout's same-named target dir, in glob order, the advancing dir
+# excluded. Rule for what evidence keeps: the prune script's header.
+_consult_evidence_targets() {
+    local pool name self dir
+    pool="$(realpath -m "$(dirname "$_prov_wt")")"
+    name="$(basename "$ADVANCING_DIR")"
+    self="$(realpath -m "$ADVANCING_DIR")"
+    _evidence_args=()
+    for dir in "$pool"/*/"$name"; do
+        [ -d "$dir" ] || continue
+        [ "$(realpath -m "$dir")" != "$self" ] || continue
+        _evidence_args+=(--evidence-target "$dir")
+    done
+    info "Liveness evidence: $(( ${#_evidence_args[@]} / 2 )) sibling checkout target(s) matching $pool/*/$name."
+}
+_consult_evidence_targets
 # Called plainly, with no `if` or `||`, so set -e aborts on any failure (a
 # missing sibling included) before the rename below; the EXIT trap then drops
-# the partial.
+# the partial. The +-expansion keeps an empty _evidence_args safe under set -u.
 "$_SCRIPT_DIR/prune-unconsulted-target.sh" --window-days 7 --prune-dead-unit-records \
-    --atime-probe "$ADVANCING_DIR" "${_new_gen_partial}/debug"
+    --atime-probe "$ADVANCING_DIR" ${_evidence_args[@]+"${_evidence_args[@]}"} \
+    "${_new_gen_partial}/debug"
 
 # Step 3c: evict build-script runs and compile units the advancing worktree's
 # cargo would rerun or rebuild, deleting each one's freshness reference
