@@ -179,17 +179,16 @@
 #        `live` like any other. Such lanes are surfaced separately -- a stderr
 #        warning naming the lane, which of those causes fired
 #        (no-readable-record | unparseable-record | unrecognized-state:<raw> |
-#        reader-unavailable, the last meaning the record reader gave no
-#        answer; see _read_lane_assignment), and which bucket it was counted
-#        in, plus
+#        reader-unavailable; see _read_lane_assignment, and _read_record for
+#        the last), and which bucket it was counted in, plus
 #        the HEADROOM state_unknown field -- so "no pins" stays distinguishable
 #        from "pins could not be evaluated", the same treatment A3 gives an
 #        unresolvable backing-task status. A state dir that is absent ENTIRELY
 #        warns ONCE for the directory instead of once per lane, so the per-lane
 #        naming keeps meaning "this lane, unlike its neighbours".
 #   A6 — the plan-record read is fail-safe and read-only. An unreadable or
-#        corrupt <lane>/.task/plan.json, a record reader that gave no answer
-#        (reader-unavailable), an anchor commit absent from the object DB, or
+#        corrupt <lane>/.task/plan.json, reader-unavailable (see
+#        _read_record), an anchor commit absent from the object DB, or
 #        an anchor whose patch equivalence cannot be decided, all degrade that
 #        lane to `plan_sync=UNKNOWN`; it never
 #        aborts, never creates the `.task/` dir or the record (guaranteed by
@@ -508,7 +507,7 @@ _probe_live() {
 #                       python3 missing from PATH, 2 the reader missing beside
 #                       this script or a usage error, 1 a crash), so the record
 #                       was never judged and nothing here says it is at fault.
-# Always returns 0 (A3: never abort).
+# Always returns 0 (never aborts; A5, A6).
 RECORD_FIELDS=()
 RECORD_CAUSE=''
 _read_record() {
@@ -585,10 +584,8 @@ _lane_record() {
 #                             value is the SCHEMA-DRIFT signal (a new
 #                             dark-factory LaneState member), and no other cause
 #                             looks like that.
-#   reader-unavailable        the record reader gave no answer: python3 missing
-#                             from PATH, warm_lane_records.py missing beside
-#                             this script, or any exit outside 0/3/4. The
-#                             record was never judged.
+#   reader-unavailable        the record reader gave no answer; _read_record's
+#                             exit table says when.
 # Each cause is set on the arm of the single `case` that produced it, so there
 # is no second copy of the recognized-state table to drift out of sync.
 #
@@ -793,11 +790,8 @@ _plan_record() {
 #                                                the pool, not a failure)
 #   2. unparseable, or the reader
 #      unavailable                 -> UNKNOWN   (unparseable-record, or
-#                                                reader-unavailable: the reader
-#                                                gave no answer -- python3
-#                                                missing from PATH, the reader
-#                                                missing beside this script, or
-#                                                any exit outside 0/3/4)
+#                                                reader-unavailable: see
+#                                                _read_record)
 #   3. parsed, no done entry with
 #      a commit                    -> `-`       (nothing recorded yet)
 #   4. anchor object ABSENT        -> UNKNOWN   (anchor-object-absent:<sha>)

@@ -130,7 +130,7 @@ lane, which matters for a pool walked by a timer.
 | `OK` | The anchor **is** an ancestor of `HEAD`. | Nothing. |
 | `REWRITTEN` | The anchor is **not** an ancestor, but an **equivalent patch** (same patch id) **is** in `HEAD`'s history. A routine rebase — requeue, base refresh — which rewrites every recorded sha while preserving every patch. | Nothing. **Expected to dominate a healthy pool.** |
 | `STRANDED` | The anchor is not an ancestor **and no equivalent patch exists anywhere in `HEAD`'s history**. The recorded work is genuinely not on this branch. | **Investigate, then escalate.** Never auto-repair — see "Reading a STRANDED lane". |
-| `UNKNOWN` | Could not be evaluated. Causes, reported verbatim: `no-readable-record`, `unparseable-record`, `reader-unavailable` (the record reader gave no answer: `python3` is not on the audit's PATH, `scripts/warm_lane_records.py` is missing beside the audit, or the reader exited outside 0/3/4), `anchor-object-absent:<sha>`, `equivalence-undecidable:<sha>` (a root-commit anchor has no parent to diff against; a merge-commit anchor is skipped by the patch-id comparison). | Read the cause. A **mass spike** carrying one repeated shape is its own signal — e.g. `anchor-object-absent` across many lanes suggests an over-aggressive pool-wide `git gc`, and `reader-unavailable` across every plan-carrying lane is a host or interpreter problem, not a pool one: run `python3 -I scripts/warm_lane_records.py plan <lane>/.task/plan.json` by hand. |
+| `UNKNOWN` | Could not be evaluated. Causes, reported verbatim: `no-readable-record`, `unparseable-record`, `reader-unavailable` (defined in the [assignment-cause table](#reading-a-pinned-heavy-pool)), `anchor-object-absent:<sha>`, `equivalence-undecidable:<sha>` (a root-commit anchor has no parent to diff against; a merge-commit anchor is skipped by the patch-id comparison). | Read the cause. A **mass spike** carrying one repeated shape is its own signal — e.g. `anchor-object-absent` across many lanes suggests an over-aggressive pool-wide `git gc`. For `reader-unavailable`, act as that table's row says, running the reader by hand as `python3 -I scripts/warm_lane_records.py plan <lane>/.task/plan.json`. |
 
 A non-ancestor anchor is **not, by itself, evidence of lost work** — the workflow rebases
 routinely, so non-ancestry is the *steady state* of a healthy pool. That is why the verdict is
@@ -323,8 +323,8 @@ Folding `STRANDED` into the ranked verdict would either hide it beneath `LIVE` o
   See "Reading a PINNED-heavy pool" for the cause vocabulary and what each one means.
 
 - **A6 — fail-safe, read-only plan read.** A corrupt `<lane>/.task/plan.json`, one that passes the
-  existence-and-readability guard but whose read then fails (cause `no-readable-record`), a record
-  reader that gives no answer (cause `reader-unavailable`), an anchor commit absent from the
+  existence-and-readability guard but whose read then fails (cause `no-readable-record`), the
+  cause [`reader-unavailable`](#reading-a-pinned-heavy-pool), an anchor commit absent from the
   object DB, or an anchor whose patch equivalence cannot be decided, all degrade that lane to
   `plan_sync=UNKNOWN`. It never aborts, and — exactly as A1 binds the
   other two surfaces — never creates the `.task/` dir or the record: no `>`-open, `touch` or

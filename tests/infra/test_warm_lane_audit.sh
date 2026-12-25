@@ -3930,7 +3930,7 @@ assert "X16: an unknown kind exits 2 (outside the audit's 0/3/4 contract) with e
 #
 # Block X pins the reader's own contract. Y pins the audit's use of it: the
 # fields land in the right columns, and a reader that gives no answer degrades
-# the record to UNKNOWN with the cause reader-unavailable (A3: never abort).
+# the record to UNKNOWN with the cause reader-unavailable (A5/A6: never abort).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block Y: the audit reads its records through warm_lane_records.py ---"

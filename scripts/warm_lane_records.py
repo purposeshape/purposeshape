@@ -36,8 +36,8 @@ when the file is readable but is not JSON text, is not an object, or breaks
 the type rule or the field rule. 4 (unreadable) with nothing on stdout when
 the file cannot be opened or read. 2 on a usage error. 3 and 4 also write
 one `warm_lane_records.py: <path>: <message>` line on stderr. Any other exit
-(python3 missing, this file missing, a crash) means the record was never
-judged, and the audit reports it as `reader-unavailable`.
+means the record was never judged: scripts/warm-lane-audit.sh's _read_record
+maps it to `reader-unavailable`.
 
 The file is read ONCE, as bytes, so every field describes one snapshot of a
 record dark-factory rewrites mid-run. Reading and writing bytes keeps the
