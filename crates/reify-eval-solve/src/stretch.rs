@@ -7,13 +7,15 @@
 //!
 //! It is given each listed value of the unknown with its fit verdict, from
 //! the reference's own trials, and the values the comparisons before it
-//! left. A stretch is a run of fitting listed values, sorted. A run that
-//! reaches the first or the last listed value has no end the finder can
-//! see, so the answer is "none found", naming the missing bound, whatever
-//! other stretches exist (2.3). Otherwise each end of each stretch it needs
-//! is halved, between the run's outer fitting value and its neighbour that
-//! does not fit, until the bracket is within the stated tolerance; the end
-//! is the bracket's fitting side, so it fits. Then:
+//! left. The unknown is real, so a listed value written as an integer is a
+//! number like any other. A stretch is a run of fitting listed values,
+//! sorted. A run that reaches the first or the last listed value has no
+//! end the finder can see, so the answer is "none found", naming the
+//! missing bound, whatever other stretches exist (2.3). Otherwise each end
+//! of each stretch it needs is halved, between the run's outer fitting
+//! value and its neighbour that does not fit, until the bracket is within
+//! the stated tolerance; the end is the bracket's fitting side, so it fits.
+//! Then:
 //! - where every fitting listed value is left, the midpoint of the widest
 //!   stretch, tried once: where it does not fit, the stretch was not
 //!   unbroken and no value is claimed (C1). Two widest stretches whose
@@ -27,7 +29,7 @@ use reify_core::DimensionVector;
 use reify_eval_instances::{Side, Stretch};
 use reify_ir::Value;
 
-use crate::si_number::real as number;
+use crate::si_number::si_number;
 use crate::stated_tolerance::stated_tolerance;
 
 /// What the finder needs next.
@@ -109,11 +111,11 @@ impl StretchFinder {
     pub(crate) fn new(listed: Vec<(Value, bool)>, left: &[Value]) -> Self {
         let dimension = listed
             .iter()
-            .find_map(|(value, _)| number(value))
+            .find_map(|(value, _)| si_number(value))
             .map_or(DimensionVector::DIMENSIONLESS, |(_, dimension)| dimension);
         let mut sorted: Vec<(f64, bool)> = listed
             .iter()
-            .filter_map(|(value, fits)| number(value).map(|(at, _)| (at, *fits)))
+            .filter_map(|(value, fits)| si_number(value).map(|(at, _)| (at, *fits)))
             .collect();
         sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let done = |answer| Self {
@@ -134,9 +136,10 @@ impl StretchFinder {
             });
         }
 
-        let mut left: Vec<(f64, Value)> = left
+        let given = left;
+        let mut left: Vec<(f64, Value)> = given
             .iter()
-            .filter_map(|value| number(value).map(|(at, _)| (at, value.clone())))
+            .filter_map(|value| si_number(value).map(|(at, _)| (at, value.clone())))
             .collect();
         left.sort_by(|a, b| a.0.total_cmp(&b.0));
         let every_left = sorted
@@ -176,7 +179,8 @@ impl StretchFinder {
         }
         assert!(
             !stretches.is_empty(),
-            "the default is asked only for an unknown with fitting values left"
+            "the default is asked only for an unknown with fitting values left: \
+             listed {listed:?}, left {given:?}"
         );
         Self {
             dimension,
@@ -367,7 +371,7 @@ impl StretchFinder {
     }
 
     fn number_of(&self, value: &Value) -> f64 {
-        number(value).map_or(0.0, |(at, _)| at)
+        si_number(value).map_or(0.0, |(at, _)| at)
     }
 
     /// The stated tolerance at `at`; none past what is finite.
