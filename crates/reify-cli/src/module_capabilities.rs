@@ -428,7 +428,7 @@ fn template_expression_roots(
             .iter()
             .flat_map(|c| std::iter::once(&c.expr).chain(c.arg_bindings.iter().map(|(_, e)| e)))
     }
-    fn bound<'a>(args: &'a [(String, CompiledExpr)]) -> impl Iterator<Item = &'a CompiledExpr> {
+    fn bound(args: &[(String, CompiledExpr)]) -> impl Iterator<Item = &CompiledExpr> {
         args.iter().map(|(_, e)| e)
     }
 
@@ -1186,7 +1186,8 @@ mod batch_difference_gate_tests {
         let plate = format!(
             "let plate = difference(blank.body, linear_pattern({HOLE}, dir(1, 0, 0), 3, 10mm))"
         );
-        let cases: [(&str, String, fn(&GeomRef) -> bool); 2] = [
+        type Case = (&'static str, String, fn(&GeomRef) -> bool);
+        let cases: [Case; 2] = [
             (
                 "a sub member as the batch base",
                 format!("{blank}structure def S {{\n    sub blank = Blank()\n    {plate}\n}}\n"),
