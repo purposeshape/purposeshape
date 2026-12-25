@@ -28,7 +28,9 @@ The scope was a sequencing choice. No correctness reason was recorded.
 - #8352 (`8898210d2cc`, 2026-10-08) and #9246 (`095e1b7bd05`, 2026-10-21) carried that scope over: Step 3b
   still hands the script `"${_new_gen_partial}/debug"` alone.
 - The release extension was deferred to #7435 (still pending): measure `release/` separately, once the debug
-  prune is E19-clean. #9615 is that measurement.
+  prune is E19-clean. #9615 is that measurement. #7435's title and description are framed around #7426's
+  keep-newest-2 prune, which `6f8139120b8` reverted on 2026-10-08; section 9 says what that means for the
+  re-open condition.
 
 ## 3. State measured
 
@@ -80,9 +82,41 @@ Two methods, which agree exactly.
    the original, and the script deleted only from the copy, never from the real tree. The scratch dir was
    removed afterwards.
 
-To re-run: reflink-copy the three dirs into a scratch dir, point `--atime-probe` at the original target, add the
-sibling targets as evidence, and read the script's final `prune deps=... files= victim_bytes= records= dwo=`
-line.
+To re-run the victim side: reflink-copy the three dirs into a scratch dir, point `--atime-probe` at the original
+target, add the sibling targets as evidence, and read the script's final
+`prune deps=... files= victim_bytes= records= dwo=` line.
+
+**Cost side, to re-run.** Section 9's re-open test needs seeds per day and who builds `release/`. Neither comes
+from the prune script; each has its own query. Each was re-run for this note (2026-12-25, about 21:30Z) and
+reproduced the figures in sections 7 and 8, to within the one-run and one-checkout drift stated below:
+
+- **Seeds per day.** One orchestrator `acquire_warm_lane: acquired <lane> on branch task/N ...` line is logged per
+  lane acquire, and every acquire re-seeds the lane from the base. The orchestrator logs through `uv[<pid>]` into
+  `/var/log/syslog`, which rotates weekly: the live file covered 2026-12-20T00:01Z onward, and `syslog.1` to
+  `syslog.4.gz` hold earlier weeks (use `zgrep` on the `.gz` ones). Query:
+  `grep 'acquire_warm_lane: acquired' /var/log/syslog | awk '{print substr($1,1,10)}' | sort | uniq -c`. Result
+  for 12-20 to 12-25 (the last day cut at 21:03Z): 34, 15, 7, 28, 32, 26, which is the 142 and the 7-34 a day
+  of section 7. All 142 lines name a lane under `/home/leo/src/warm-lanes/worktrees/`, so they are this pool's
+  seeds.
+- **Who builds `release/`.** `data/verify-logs/verify-runs.jsonl` in the main checkout
+  (`/home/leo/src/reify/data/verify-logs/`) holds one `reify.verify-run/1` JSON object per verify. Keep the
+  records with `started_at >= now - 14 d` (the figures here used a cutoff of 2026-12-25T20:50Z minus 14 days)
+  and count by (`role`, `profile`). Result: 695 runs, `task`/`debug` 291, `merge`/`both` 246, `offline`/`both`
+  145, `background`/`both` 13. The re-run gave 696, with `task`/`debug` at 292. The filter has no upper bound,
+  so a run that started after the first measurement would account for the one extra. A `both` profile builds
+  `release/`; a `task`/`debug` run does not.
+- **Which lanes wrote `release/` units after their seed.** Every seeded checkout has a stamp
+  `<worktrees>/<checkout>.seed-stamp.json` (`reify.lane-seed/1`, with `started_at` as epoch seconds). For each
+  stamp, take `<checkout>/target/release/.fingerprint/<unit>/` and count a unit as written after the seed when
+  the newest `lstat` mtime among its files is greater than the stamp's `started_at`. This is the criterion of the
+  ledger's per-run `lane_seed.fingerprint.units_written_since_seed` (see
+  `docs/notes/verify-instrumentation-ledger.md`), which counts `debug/` and `release/` together and so cannot
+  stand in for it here (it is present on 439 of the 695 runs). Then classify each such unit by whether its
+  directory name is in the base's `release/.fingerprint` and in `_merge-verify`'s. Result at first measurement:
+  17 checkouts (`_lane-N`, `_mainprobe-*`, `_mainsweep-*`, `_driftcheck-*`), 233 distinct units. Re-derived at
+  review: 16 checkouts and the same 233 distinct units, of which 31 are registry-crate units (18 crates) and 202
+  workspace-crate units; 138 of the 233 (108 workspace, 30 registry) are in neither the base nor
+  `_merge-verify`.
 
 ## 5. Victims
 
@@ -111,7 +145,7 @@ reify-constraints 30, the rest fewer than 10 each. Sibling evidence saves 43 uni
 | variant | result |
 |---|---|
 | longer window, 10-30 d | 0 victims |
-| record-only (a record with neither deps files nor a `build/` dir) | 1 unit, 3 entries |
+| record-only (a record with neither deps files nor a `build/` dir) | 1 unit, 3 entries; a static census of the tree, so no window applies. The unit is `manifold-csg-sys-252a047c7b43f57c`, whose last use is 0.6 d before the anchor, so a window of 1 d or more would not remove it either |
 | excluding build-script units | moot: 0 victims at 7 d, and no 3-day victim has a `build/` dir |
 | shorter window, 3 d | rejected, see section 8 |
 
@@ -139,13 +173,14 @@ Benefit = entries removed × per-entry clone cost after the record prune × seed
 - **Who builds `release/`** (`data/verify-logs/verify-runs.jsonl`, last 14 days, 695 runs): task verifies run
   `--profile debug` (291); `release/` is built by merge (246, on `_merge-verify`, which is never seeded),
   offline (145) and background (13). Lanes rarely build `release/`.
-- **Of all seed-stamped checkouts, 17 wrote release units after their seed**: 233 distinct units, mostly
-  workspace crates rebuilt from source changes, plus 8 registry variants that are absent from both the base and
-  `_merge-verify`. Those writes are not prune exposure: the prune did not remove them, the lanes' own edits
-  invalidated them.
+- **Of all seed-stamped checkouts, 17 wrote release units after their seed** (method in section 4): 233
+  distinct units, mostly workspace crates rebuilt from source changes (202), plus 31 registry-crate units, 30 of
+  which are in neither the base nor `_merge-verify`. Those writes are not prune exposure: the prune did not
+  remove them, the lanes' own edits invalidated them or they were never in the base.
 - **3 d would put 399 workspace release units (7.9 GB) at rebuild risk** to save at most about 1 s per seed. It
-  is also shorter than the 7-day window that #9520 found already too short for debug. Leo's 2026-10-08 ruling
-  ("CPU is much more scarce than space") weighs rebuild CPU above clone I/O wait.
+  is also shorter than the 7-day window: #9520 found that even the 7-day rule deleted units lanes still built,
+  and fixed it with sibling evidence; a 3-day window shrinks that margin further. Leo's
+  2026-10-08 ruling ("CPU is much more scarce than space") weighs rebuild CPU above clone I/O wait.
 
 Benefit does not clearly exceed cost at any window; at 7 d it is 0.
 
@@ -158,12 +193,26 @@ accrue only between cold rebuilds of `_merge-verify`.
 
 Projection, an extrapolation and not a measurement: at gen.602's rate (about 414 entries a day past the window),
 W7-dead release entries reach about 12.4k some 37 days after 12-21 (7 days of window plus 30 of accrual). That
-is about 4.2 s per seed at 0.341 ms, and about 1.9% of today's tree.
+is about 4.2 s per seed at 0.341 ms, and about 1.9% of today's tree. The 0.341 ms comes from gen.606's
+81,459-entry tree, and #9616 section 1 finds the per-entry cost load- and size-dependent (more than
+proportional, consistent with the dentry, inode and page-cache residency of a small tree). It may not hold at
+about 658k entries, 63% of them `incremental/`, so a re-open should re-measure it, for example with #9616
+section 11's per-seed timing record, before trusting the 4.2 s. At 7 d today the benefit is 0 for any per-entry
+cost, so the decision above does not depend on it.
 
-**Re-open condition:** re-run section 4's method once `_merge-verify`'s `release/` has gone 30 or more days
-without a cold rebuild. Proceed only if (W7-with-evidence entries × per-entry cost × seeds per day) clearly
-exceeds the measured CPU of prune-caused release rebuilds. Pending task #7435 covers the same extension
-(`release/deps`) and is the vehicle; its architect should start from this note.
+**Re-open condition:** re-run section 4's method (victim side and cost side) once `_merge-verify`'s `release/`
+has gone 30 or more days without a cold rebuild. Proceed only if (W7-with-evidence entries × per-entry cost ×
+seeds per day) clearly exceeds the measured CPU of prune-caused release rebuilds.
+
+**The re-open condition has no live owner yet.** Pending task #7435 is the nearest vehicle, but its title and
+description are framed around #7426's keep-newest-2 hash-generation prune, which `6f8139120b8` reverted on
+2026-10-08 ("Ruled by Leo 2026-10-08 on esc-7435-10/#8352: revert first"); the liveness prune (#8352, #9246,
+#9520: `prune-unconsulted-target.sh` with `--prune-dead-unit-records` and sibling evidence) replaced it. Its
+2026-10-08 details already redirect it to extending #8352's liveness mechanism, but it does not point at this
+note and it dispatches on its own gates (dependencies 8352, 9520, 9739 and 10376; `followup_hold` by 10376),
+none of which is tied to the 30-day trigger above. Re-opening therefore means restating #7435 against Step 3b's
+liveness rule, with this note's path and the 30-day condition in its description, or filing a fresh task with
+that condition. The steward owns updating or cancelling #7435 so its record points here (esc-9615-1).
 
 ## 10. Context, not examined
 
