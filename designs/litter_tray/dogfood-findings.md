@@ -594,3 +594,86 @@ Grid B goes through the same stages, so the super-linear share lies in what
 follows: the Manifold ingest of the tessellated operands, `batch_difference`
 itself, or the export of the result. Which of these it is has not been measured;
 it is reported as a finding on task 5317.
+
+## Addendum — task 12856: where the Manifold STL route's above-linear time goes (2026-12-25)
+
+This section answers the open question at the end of the task-5317 addendum's
+Scaling paragraph: which of the Manifold ingest of the tessellated operands,
+`batch_difference` itself, or the export of the result carries the super-linear
+share of the STL route. The task-5317 addendum above is left as it was
+written. This first part is the unsampled timing ladder; the attribution
+follows below it.
+
+**Method.** The measured binary is `target/release/reify`, built with
+`cargo build --release -p reify-cli` (8m05s) from branch HEAD `3a263bcbe34`
+("Early-start base: merge task 5317 (dependency) at d0c6e63d571f"), written
+2026-12-25 02:58:00Z, 44,880,792 bytes. That HEAD carries the task/5317 tip
+`d0c6e63d571` ("amend(5317): G4 is the only guard for a sibling-let operand,
+not defence in depth"), a sha that changes when that branch is rebased. A
+binary built before the route landed fails the sieves with the #6104
+"dispatcher named target kernel 'manifold' not present" internal error and
+prints `kernel: occt`, so the binary was rebuilt and smoke-tested first:
+`examples/perforated_plate.ri` printed `PerforatedPlate#realization[0]:
+kernel: manifold, repr: Mesh`. The sieves are `examples/perforated_plate.ri`
+scaled. Rung (a, b) is a plate of 10a × 10b × 4 mm minus `union_all` of two
+`linear_pattern_2d` grids of Ø4 mm through-holes (cylinder radius 2 mm, height
+12 mm, shifted down 6 mm) on a 10 mm pitch: grid A is a × b holes with its
+base instance at (−5(a−1), −5(b−1)) mm, grid B is (a−1) × (b−1) holes offset
+5 mm in x and y, so a×b + (a−1)×(b−1) holes in all. The four rungs are
+(3, 7) = 33, (13, 13) = 313, (25, 24) = 1,152 and (49, 48) = 4,608 holes, the
+same hole counts and grid-A decompositions (25 × 24 and 49 × 48) as the
+task-5317 ladder. Each sieve is one module whose single `structure def Sieve`
+holds one inline `let plate = difference(box(..), union_all(linear_pattern_2d(..),
+linear_pattern_2d(..)))`, with integer counts and every spacing carrying a
+unit (a bare number reads as metres, #5318). All four printed `kernel:
+manifold, repr: Mesh`, so every rung passes
+`module_routes_batch_difference_to_manifold`. Each rung was timed five times
+with `/usr/bin/time -v reify build sieve_N.ri -o out.stl --verbose`, one run at
+a time, the four rungs interleaved in each of five rounds so that load drift
+falls on every rung alike. Every figure below is the median of those five
+runs. CPU is user + sys.
+
+The host is a 32-core machine that was not idle: the 1-minute load average
+read 201 when the session started, 124 when the release build ended, and
+stayed between 114 and 162 across all twenty runs. It never dropped below
+32, so no extra low-load repeat was possible. CPU time is therefore the
+scaling metric. Wall time is indicative only: at 1,152 holes the five wall
+times span 5.4 s to 18.0 s while their CPU times span 4.8 s to 6.1 s, and at
+4,608 holes the wall spans 29.6 s to 73.3 s against a CPU span of 37.7 s to
+41.3 s.
+
+| holes | (a, b) | median wall | median CPU | max RSS | triangles | load range | local CPU exponent |
+|---|---|---|---|---|---|---|---|
+| 33    | (3, 7)   | 1.25s  | 0.41s  | 70 MB  | 3,576   | 114–160 | — |
+| 313   | (13, 13) | 3.35s  | 1.57s  | 119 MB | 33,816  | 114–162 | 0.60 |
+| 1,152 | (25, 24) | 11.44s | 5.86s  | 261 MB | 124,428 | 116–162 | 1.01 |
+| 4,608 | (49, 48) | 42.60s | 39.01s | 833 MB | 497,676 | 114–160 | **1.37** |
+
+Each local CPU exponent is log(t_hi / t_lo) / log(N_hi / N_lo) against the row
+above it. The wall exponents between the same rungs are 0.44, 0.94 and 0.95,
+but the per-round wall exponent between 1,152 and 4,608 holes runs from 0.77
+to 1.48, which is load noise rather than a measurement. The per-round CPU
+exponent between 1,152 and 4,608 holes is steady: 1.43, 1.49, 1.36, 1.36,
+1.36. The 0.60 below 313 holes is a fixed per-process cost that does not
+grow with the hole count (the first gdb sample of a 313-hole run, taken while
+setting up the profile below, was inside the stdlib compile); this section
+does not size it. So the route is linear up to about 1,000
+holes and **above-linear from 1,152 to 4,608 holes, with a local CPU exponent
+of 1.37 (1.36–1.49 per round)**. That reproduces the task-5317 figure (1.41,
+repeat 1.46) on a rebuilt binary, and it sits well above the 0.91 that
+the grid-A-only decomposition gave. The triangle counts are 108.0 per hole at
+every rung from 313 up, and match the task-5317 ladder exactly (33,816,
+124,428, 497,676); the 33-hole rung differs only because this 3 × 7 sieve is
+not the 33-hole shape used there (3,576 against 3,580).
+
+**Correctness at every rung.** Each STL is one closed, consistently oriented
+body: every directed edge is used by exactly one facet and its reverse by
+exactly one other, no facet repeats a vertex, and the facets form a single
+edge-connected component. The extents are exactly 30 × 70 × 4, 130 × 130 × 4,
+250 × 240 × 4 and 490 × 480 × 4 mm. The enclosed volume is +0.24 %, +0.29 %,
++0.31 % and +0.32 % over the exact plate-minus-holes volume
+10a·10b·4 − N·π·2²·4 mm³, the expected sign and size for inscribed hole
+polygons, and the same sign and size as the task-5317 ladder's +0.14 % to
++0.30 %. The predicates are a
+stdlib Python reimplementation of `reify-test-support`'s `stl_bytes` helpers
+(exact f32-bit welding), run on the file each timing round wrote.
