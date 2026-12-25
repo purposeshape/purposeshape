@@ -708,9 +708,10 @@ _skip_if_seed_unchanged() {
 # _preserve_if_unreclaimable <orphan> — Pass 2's precheck: the clean+landed
 # _is_reclaimable rule (which warns why it preserves). Ordered BEFORE the
 # live-reference gate, cheapest-decisive-predicate first: its git pair is far
-# cheaper than one live_ref_present /proc walk (docs/prds/warm-lane-pool-space-
-# safety.md §8.4, "Live-reference gate"), and a dirty or ahead-of-main orphan,
-# the COMMON Pass-2 preserve case, is already preserved by this check. A live
+# cheaper than one live_ref_present /proc walk
+# (docs/prds/warm-lane-pool-space-safety.md §8.4, "Live-reference gate"), and a
+# dirty or ahead-of-main orphan, the COMMON Pass-2 preserve case, is already
+# preserved by this check. A live
 # orphan that is ALSO clean+landed still reaches the gate and is still reported
 # as a live-consumer preserve.
 _preserve_if_unreclaimable() {
