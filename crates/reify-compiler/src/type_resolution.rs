@@ -4855,7 +4855,6 @@ pub(crate) fn validate_pub_parametric_alias_def_site(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parameterized_builtins::{PARAMETERIZED_BUILTIN_TYPES, ParamBuiltin, SlotKind};
 
     /// A module context over the given names, with no enum shadow.
     fn module_ctx<'a>(
@@ -5479,7 +5478,10 @@ mod tests {
         let reg = one_entry_alias_registry("Velocity", DimensionVector::MASS, true);
         let expr = named_type_expr("Velocity");
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let dim = resolve_type_alias_expr_to_dimension(&expr, &reg, None, &mut diags);
+        let dim = resolve_type_alias_expr_to_dimension(
+            &expr,
+            &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
+            &mut diags);
 
         assert_eq!(
             dim,
@@ -5502,8 +5504,7 @@ mod tests {
         let mut non_builtin_diags: Vec<Diagnostic> = Vec::new();
         let non_builtin_dim = resolve_type_alias_expr_to_dimension(
             &non_builtin_expr,
-            &non_builtin_reg,
-            None,
+            &module_ctx(&non_builtin_reg, &TypeCtorTable::default(), &HashSet::new()),
             &mut non_builtin_diags,
         );
         assert_eq!(
@@ -5781,7 +5782,6 @@ mod tests {
             "Keyed",
             &args,
             &module_ctx(&reg, &structure_names, &trait_names),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -5798,7 +5798,6 @@ mod tests {
             "List",
             &args,
             &module_ctx(&reg, &structure_names, &trait_names),
-            None,
             &mut list_diags,
             SourceSpan::new(0, 0),
         );
@@ -5815,310 +5814,6 @@ mod tests {
                 Box::new(Type::String),
                 Box::new(Type::StructureRef("Vent".into())),
             )),
-        );
-    }
-
-    #[test]
-    fn resolve_parameterized_builtin_type_in_alias_body_resolves_keyed_distinct_from_list() {
-        let reg = TypeAliasRegistry::new();
-        // No use site here, so no entity names are in scope — the same empty
-        // bundle the alias-DFS pre-pass passes. The inner type arg is supplied
-        // through the alias body's binding instead, which is exactly what the
-        // alias-body path exists to exercise: `Keyed<T>` with `T := Vent`.
-        let no_entities = HashSet::new();
-        let no_ctors = TypeCtorTable::default();
-        let use_site = module_ctx(&reg, &no_ctors, &no_entities);
-        let mut subst = HashMap::new();
-        subst.insert("T".to_string(), Type::StructureRef("Vent".into()));
-        let args = [named_type_expr("T")];
-        let alias_body = AliasBodySubst {
-            sigma: &subst,
-            depth: 0,
-            use_span: SourceSpan::empty(0),
-        };
-
-        let mut diags = Vec::new();
-        let keyed = resolve_parameterized_builtin_type(
-            "Keyed",
-            &args,
-            &use_site,
-            Some(alias_body),
-            &mut diags,
-            SourceSpan::new(0, 0),
-        );
-        assert_eq!(
-            keyed,
-            Some(Type::Keyed(Box::new(Type::StructureRef("Vent".into())))),
-            "Keyed<T>[T:=Vent] (alias-body path) should resolve to the keyed-collection kind",
-        );
-        assert!(diags.is_empty(), "no diagnostics expected; got {:?}", diags);
-
-        let mut list_diags = Vec::new();
-        let list = resolve_parameterized_builtin_type(
-            "List",
-            &args,
-            &use_site,
-            Some(alias_body),
-            &mut list_diags,
-            SourceSpan::new(0, 0),
-        );
-        assert_eq!(
-            list,
-            Some(Type::List(Box::new(Type::StructureRef("Vent".into())))),
-        );
-        assert_ne!(
-            keyed, list,
-            "Keyed<Vent> must be distinct from List<Vent> (alias-body path)",
-        );
-    }
-
-    // ── task 8903 (S8-ο): one table-driven resolver for both paths ────────────
-
-    /// An integer-literal type argument with a synthetic zero span.
-    fn int_literal_type_expr(n: u32) -> reify_ast::TypeExpr {
-        reify_ast::TypeExpr {
-            kind: reify_ast::TypeExprKind::IntegerLiteral(n),
-            span: reify_core::SourceSpan::new(0, 0),
-        }
-    }
-
-    /// One argument per slot of `row`: an integer literal for an IntLiteral
-    /// slot, `dimension` for a Dimension slot and `full_type` for the others.
-    fn args_for_row(
-        row: &ParamBuiltin,
-        full_type: &str,
-        dimension: &str,
-    ) -> Vec<reify_ast::TypeExpr> {
-        row.slots
-            .iter()
-            .map(|kind| match kind {
-                SlotKind::IntLiteral(_) => int_literal_type_expr(3),
-                SlotKind::Type | SlotKind::TypeWithoutDimParams => named_type_expr(full_type),
-                SlotKind::Dimension => named_type_expr(dimension),
-            })
-            .collect()
-    }
-
-    /// Every row resolves its concrete spelling at the use site to what its
-    /// alias-body spelling (each non-literal slot a param bound in sigma to the
-    /// concrete arg's type) resolves to: a row that works on one path only reds.
-    #[test]
-    fn every_parameterized_builtin_row_resolves_alike_at_use_site_and_in_alias_body() {
-        let reg = TypeAliasRegistry::new();
-        let no_names = HashSet::new();
-        let no_ctors = TypeCtorTable::default();
-        let rctx = module_ctx(&reg, &no_ctors, &no_names);
-        for row in PARAMETERIZED_BUILTIN_TYPES {
-            let concrete = args_for_row(row, "Real", "Length");
-            let mut diags = Vec::new();
-            let at_use_site = resolve_parameterized_builtin_type(
-                row.name,
-                &concrete,
-                &rctx,
-                None,
-                &mut diags,
-                SourceSpan::new(0, 0),
-            );
-
-            let mut sigma = HashMap::new();
-            let body_args: Vec<_> = concrete
-                .iter()
-                .enumerate()
-                .map(|(i, arg)| {
-                    if matches!(arg.kind, reify_ast::TypeExprKind::IntegerLiteral(_)) {
-                        return arg.clone();
-                    }
-                    let param = format!("P{i}");
-                    let bound = resolve_type_expr(arg, &rctx, &mut diags)
-                        .unwrap_or_else(|| panic!("`{}` slot {i}: {arg} must resolve", row.name));
-                    sigma.insert(param.clone(), bound);
-                    named_type_expr(&param)
-                })
-                .collect();
-            let subst = AliasBodySubst {
-                sigma: &sigma,
-                depth: 0,
-                use_span: SourceSpan::empty(0),
-            };
-            let in_alias_body = resolve_parameterized_builtin_type(
-                row.name,
-                &body_args,
-                &rctx,
-                Some(subst),
-                &mut diags,
-                SourceSpan::new(0, 0),
-            );
-
-            assert!(
-                at_use_site.is_some(),
-                "`{}` must resolve at the use site",
-                row.name
-            );
-            assert_eq!(
-                at_use_site, in_alias_body,
-                "`{}`: the two paths disagree",
-                row.name
-            );
-            assert!(
-                diags.is_empty(),
-                "`{}`: no diagnostics expected, got {diags:?}",
-                row.name
-            );
-        }
-    }
-
-    /// In an alias body, a Dimension slot whose arg the alias binds to a use-site
-    /// type param classifies that param as the direct spelling does; a name the
-    /// alias does not bind is never read as a use-site param.
-    #[test]
-    fn alias_body_dimension_slot_classifies_a_bound_type_param() {
-        let reg = TypeAliasRegistry::new();
-        let no_names = HashSet::new();
-        let type_params: HashSet<String> = ["L".to_string(), "T".to_string()].into();
-        let dim_params: HashSet<String> = ["L".to_string()].into();
-        let no_ctors = TypeCtorTable::default();
-        let rctx =
-            module_ctx(&reg, &no_ctors, &no_names).with_type_params(&type_params, &dim_params);
-        let use_span = SourceSpan::new(40, 44);
-        let dimension_rows = PARAMETERIZED_BUILTIN_TYPES
-            .iter()
-            .filter(|row| row.slots.contains(&SlotKind::Dimension));
-        for row in dimension_rows {
-            let mut use_site_diags = Vec::new();
-            let direct = resolve_parameterized_builtin_type(
-                row.name,
-                &args_for_row(row, "Real", "L"),
-                &rctx,
-                None,
-                &mut use_site_diags,
-                SourceSpan::new(0, 0),
-            );
-            assert!(
-                use_site_diags.is_empty(),
-                "`{}<L>`: {use_site_diags:?}",
-                row.name
-            );
-            let body_args = args_for_row(row, "Real", "Q");
-            let in_body = |sigma: &HashMap<String, Type>, args: &[reify_ast::TypeExpr]| {
-                let mut diags = Vec::new();
-                let subst = AliasBodySubst {
-                    sigma,
-                    depth: 0,
-                    use_span,
-                };
-                let ty = resolve_parameterized_builtin_type(
-                    row.name,
-                    args,
-                    &rctx,
-                    Some(subst),
-                    &mut diags,
-                    SourceSpan::new(0, 0),
-                );
-                (ty, diags)
-            };
-
-            // Bound to the dimension-kinded L: the ScalarParam form.
-            let sigma = HashMap::from([("Q".to_string(), Type::TypeParam("L".to_string()))]);
-            let (ty, diags) = in_body(&sigma, &body_args);
-            assert_eq!(
-                ty, direct,
-                "`{}`: Q := L must resolve like `{}<L>`",
-                row.name, row.name
-            );
-            assert!(
-                diags.is_empty(),
-                "`{}`: Q := L must be clean, got {diags:?}",
-                row.name
-            );
-
-            // Bound to L's ScalarParam form, as an outer alias that passed L
-            // through its own dimension slot binds it: the same ScalarParam form.
-            let sigma = HashMap::from([("Q".to_string(), Type::ScalarParam("L".to_string()))]);
-            let (ty, diags) = in_body(&sigma, &body_args);
-            assert_eq!(
-                ty, direct,
-                "`{}`: Q := ScalarParam(L) must resolve like `{}<L>`",
-                row.name, row.name
-            );
-            assert!(
-                diags.is_empty(),
-                "`{}`: Q := ScalarParam(L) must be clean, got {diags:?}",
-                row.name
-            );
-
-            // Bound to the plain T: one DimParamKind naming T, at the use site.
-            let sigma = HashMap::from([("Q".to_string(), Type::TypeParam("T".to_string()))]);
-            let (ty, diags) = in_body(&sigma, &body_args);
-            assert_eq!(ty, Some(Type::Error), "`{}`: Q := T must poison", row.name);
-            assert_eq!(
-                diags.len(),
-                1,
-                "`{}`: one diagnostic expected, got {diags:?}",
-                row.name
-            );
-            assert_eq!(diags[0].code, Some(DiagnosticCode::DimParamKind));
-            assert!(
-                diags[0].message.contains("'T'"),
-                "got {:?}",
-                diags[0].message
-            );
-            assert_eq!(
-                diags[0].labels[0].span, use_span,
-                "`{}`: label at the use site",
-                row.name
-            );
-
-            // Hygiene: the body's own unbound `L` is not the use site's `L`.
-            let (ty, diags) = in_body(&HashMap::new(), &args_for_row(row, "Real", "L"));
-            assert_ne!(
-                ty, direct,
-                "`{}`: the body captured the use site's `L`",
-                row.name
-            );
-            assert!(
-                !diags.is_empty(),
-                "`{}`: an unbound body name must error",
-                row.name
-            );
-        }
-    }
-
-    /// The one alias-to-dimension resolver reads a dimension bound in sigma.
-    #[test]
-    fn resolve_type_alias_expr_to_dimension_reads_the_alias_body_binding() {
-        let reg = TypeAliasRegistry::new();
-        let q_per_time = reify_ast::TypeExpr {
-            kind: reify_ast::TypeExprKind::DimensionalOp {
-                op: reify_ast::DimOp::Div,
-                left: Box::new(named_type_expr("Q")),
-                right: Box::new(named_type_expr("Time")),
-            },
-            span: reify_core::SourceSpan::new(0, 0),
-        };
-        let sigma = HashMap::from([(
-            "Q".to_string(),
-            Type::Scalar {
-                dimension: DimensionVector::LENGTH,
-            },
-        )]);
-
-        let mut diags = Vec::new();
-        let bound =
-            resolve_type_alias_expr_to_dimension(&q_per_time, &reg, Some(&sigma), &mut diags);
-        assert_eq!(
-            bound,
-            Some(DimensionVector::LENGTH.div(&DimensionVector::TIME))
-        );
-        assert!(diags.is_empty(), "no diagnostics expected, got {diags:?}");
-
-        let mut diags = Vec::new();
-        let unbound = resolve_type_alias_expr_to_dimension(&q_per_time, &reg, None, &mut diags);
-        assert_eq!(unbound, None);
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("cannot resolve 'Q'")),
-            "expected the unresolved-dimension error, got {diags:?}"
         );
     }
 
@@ -6148,7 +5843,6 @@ mod tests {
             "Keyed",
             &args,
             &module_ctx(&reg, &structure_names, &trait_names),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -6447,7 +6141,6 @@ mod tests {
             "Range",
             &args,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -6470,7 +6163,6 @@ mod tests {
             "Range",
             &args,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -6491,7 +6183,6 @@ mod tests {
             "Range",
             &[],
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(3, 9),
         );
@@ -6518,7 +6209,6 @@ mod tests {
             "Range",
             &args,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(3, 9),
         );
@@ -6711,11 +6401,17 @@ mod tests {
 
         let mut diags_real = Vec::new();
         let result_real =
-            resolve_type_alias_expr_to_dimension(&te_real, &reg, None, &mut diags_real);
+            resolve_type_alias_expr_to_dimension(
+            &te_real,
+            &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
+            &mut diags_real);
 
         let mut diags_dim = Vec::new();
         let result_dim =
-            resolve_type_alias_expr_to_dimension(&te_dimensionless, &reg, None, &mut diags_dim);
+            resolve_type_alias_expr_to_dimension(
+            &te_dimensionless,
+            &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
+            &mut diags_dim);
 
         assert!(
             diags_real.is_empty(),
@@ -6767,7 +6463,6 @@ mod tests {
             "Vector3",
             &args_real,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_v3_real,
             SourceSpan::new(0, 0),
         );
@@ -6777,7 +6472,6 @@ mod tests {
             "Vector3",
             &args_dim,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_v3_dim,
             SourceSpan::new(0, 0),
         );
@@ -6802,7 +6496,6 @@ mod tests {
             "Scalar",
             &args_real,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_sc_real,
             SourceSpan::new(0, 0),
         );
@@ -6812,7 +6505,6 @@ mod tests {
             "Scalar",
             &args_dim,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_sc_dim,
             SourceSpan::new(0, 0),
         );
@@ -7926,3 +7618,6 @@ mod ctor_default_tests;
 
 #[cfg(test)]
 mod type_param_default_tests;
+
+#[cfg(test)]
+mod type_param_env_tests;
