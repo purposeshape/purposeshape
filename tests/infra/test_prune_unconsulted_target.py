@@ -1235,11 +1235,10 @@ exit 0
 """
 
 
-class RefreshDelegation(PruneHarness):
-    """refresh-warm-base.sh's Step 3b prune comes ONLY from its sibling
-    prune-unconsulted-target.sh: with a no-op sibling nothing is pruned, and
-    with no sibling the refresh fails closed rather than skipping the prune.
-    Staged by refresh_warm_base_harness with the prune sibling left out."""
+class RefreshFixture(PruneHarness):
+    """A staged copy of refresh-warm-base.sh, with the prune sibling left out,
+    over a clean git lane <tmp>/lane whose untracked advancing/ target holds
+    the anchor and a unit dead at ANCHOR - 37d. Holds no test itself."""
 
     def setUp(self):
         super().setUp()
@@ -1275,6 +1274,17 @@ class RefreshDelegation(PruneHarness):
     def partials(self):
         return sorted(self.tmp.glob("base.gen.*.partial"))
 
+    def recorded_calls(self):
+        """Each RECORDING_PRUNE call's argv."""
+        return [line.rstrip("\t").split("\t") for line in self.record.read_text().splitlines()]
+
+
+class RefreshDelegation(RefreshFixture):
+    """refresh-warm-base.sh's Step 3b prune comes ONLY from its sibling
+    prune-unconsulted-target.sh: with a no-op sibling nothing is pruned, and
+    with no sibling the refresh fails closed rather than skipping the prune.
+    Staged by refresh_warm_base_harness with the prune sibling left out."""
+
     def test_the_prune_is_the_siblings_and_nothing_else_prunes(self):
         write_executable(self.scripts_dir / SCRIPT.name, RECORDING_PRUNE)
 
@@ -1295,6 +1305,86 @@ class RefreshDelegation(PruneHarness):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(os.path.lexists(self.base), "the base advanced without a prune")
         self.assertEqual(self.partials(), [])
+
+
+LANE_HASH = "1a0e000000009520"
+
+
+class RefreshConsultEvidence(RefreshFixture):
+    """Step 3b passes, as --evidence-target, every sibling checkout of the
+    advancing worktree (<pool>/*/<basename of the advancing target>, the pool
+    being the worktree's parent) except the advancing target itself, so a unit
+    only the lanes still build survives into the new gen."""
+
+    def consumer(self, name):
+        """A sibling checkout's target, same basename as the advancing one."""
+        return self.tmp / name / self.advancing.name
+
+    def make_consumers(self):
+        """consumer-a and consumer-b, each with a debug/.fingerprint target
+        named like the advancing one; `bare` without such a target, and
+        `other` with a differently named one."""
+        for name in ("consumer-a", "consumer-b"):
+            make_evidence(self.consumer(name), "debug", "anchor", "00000000000000a1", ANCHOR)
+        (self.tmp / "bare").mkdir()
+        make_evidence(self.tmp / "other" / "other-name", "debug", "anchor",
+                      "00000000000000a1", ANCHOR)
+
+    def evidence_targets(self, argv):
+        return sorted(os.path.realpath(argv[i + 1]) for i, arg in enumerate(argv)
+                      if arg == "--evidence-target")
+
+    def assertRecordedOneCall(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.partials(), [])
+        calls = self.recorded_calls()
+        self.assertEqual(len(calls), 1, calls)
+        argv = calls[0]
+        self.assertRegex(argv[-1], rf"^{re.escape(str(self.base))}\.gen\.\d+\.partial/debug$")
+        return argv
+
+    def test_step_3b_passes_every_sibling_checkouts_target_as_evidence(self):
+        write_executable(self.scripts_dir / SCRIPT.name, RECORDING_PRUNE)
+        self.make_consumers()
+
+        argv = self.assertRecordedOneCall(self.run_refresh())
+
+        self.assertEqual(self.evidence_targets(argv),
+                         sorted(os.path.realpath(self.consumer(name))
+                                for name in ("consumer-a", "consumer-b")))
+
+    def test_with_no_sibling_checkout_no_evidence_target_is_passed(self):
+        write_executable(self.scripts_dir / SCRIPT.name, RECORDING_PRUNE)
+
+        argv = self.assertRecordedOneCall(self.run_refresh())
+
+        self.assertNotIn("--evidence-target", argv)
+
+    def test_a_unit_a_sibling_lane_consulted_survives_into_the_new_gen(self):
+        shutil.rmtree(self.scripts_dir)
+        self.refresh = refresh_harness.stage_refresh(self.scripts_dir, real=(SCRIPT.name,))
+        lane_kept = make_unit(self.advancing / "debug", "lanekept", LANE_HASH, ANCHOR - 37 * DAY,
+                              [f"liblanekept-{LANE_HASH}.rlib"])
+        consumer = self.consumer("consumer-a")
+        make_evidence(consumer, "debug", "lanekept", LANE_HASH, ANCHOR - 1 * DAY)
+        evidence_files = sorted(p for p in (consumer / "debug" / ".fingerprint").rglob("*")
+                                if p.is_file())
+        before = {p: (p.stat().st_atime_ns, p.stat().st_mtime_ns) for p in evidence_files}
+
+        result = self.run_refresh()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.partials(), [])
+        gen = Path(os.readlink(self.base))
+        if not gen.is_absolute():
+            gen = self.base.parent / gen
+        gen_debug = gen / "debug"
+        self.assertPresent([gen_debug / "deps" / p.name for p in lane_kept]
+                           + [record_file(gen_debug, "lanekept", LANE_HASH)])
+        self.assertAbsent([gen_debug / "deps" / p.name for p in self.dead]
+                          + [gen_debug / ".fingerprint" / "dead-deadbeef00009246"])
+        after = {p: (p.stat().st_atime_ns, p.stat().st_mtime_ns) for p in evidence_files}
+        self.assertEqual(after, before, "the refresh moved the consumer's fingerprint times")
 
 
 class Standalone(PruneHarness):
