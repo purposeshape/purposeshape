@@ -44,7 +44,7 @@ record dark-factory rewrites mid-run. Reading and writing bytes keeps the
 host locale out of the result.
 
 Stdlib only: the gate reaches /usr/bin/python3, which has no third-party
-packages.
+packages. So it also runs under -S, as the audit runs it.
 """
 
 from __future__ import annotations

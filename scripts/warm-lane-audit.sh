@@ -508,13 +508,16 @@ _probe_live() {
 #                       this script or a usage error, 1 a crash), so the record
 #                       was never judged and nothing here says it is at fault.
 # Always returns 0 (never aborts; A5, A6).
+#
+# -S skips the site import. The reader is stdlib-only, so it needs nothing site
+# adds, and no site-packages .pth file runs at each record read.
 RECORD_FIELDS=()
 RECORD_CAUSE=''
 _read_record() {
     RECORD_FIELDS=()
     RECORD_CAUSE=''
     local out rc=0
-    out="$(python3 -I "$RECORDS_READER" "$1" "$2" 2>/dev/null)" || rc=$?
+    out="$(python3 -I -S "$RECORDS_READER" "$1" "$2" 2>/dev/null)" || rc=$?
     case "$rc" in
         0) mapfile -t RECORD_FIELDS <<< "$out" ;;
         3) RECORD_CAUSE='unparseable-record' ;;
