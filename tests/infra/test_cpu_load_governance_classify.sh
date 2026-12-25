@@ -19,6 +19,7 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 CLASSIFICATION_LIB="$SCRIPT_DIR/run-all-classification-lib.sh"
 GOVERNANCE_SUITE="test_cpu_load_governance.sh"
+DEFLAKE_SUITE="test_cpu_load_governance_deflake.sh"
 
 echo "=== test_cpu_load_governance_classify ==="
 
@@ -38,6 +39,16 @@ else
             members="$(classification_bucket pool)"
             ! grep -qxF -- "$2" <<< "$members"
         ' _ "$CLASSIFICATION_LIB" "$GOVERNANCE_SUITE"
+
+    # Moved from test_run_all_classification.sh's Test 7 (task 9303): the
+    # deflake harness sibling does the same real CPU burn, so it stays
+    # host-exclusive with its suite.
+    assert "CLASSIFY-3: ${DEFLAKE_SUITE} is declared host-exclusive" \
+        bash -c '
+            source "$1"
+            members="$(classification_bucket host-exclusive)"
+            grep -qxF -- "$2" <<< "$members"
+        ' _ "$CLASSIFICATION_LIB" "$DEFLAKE_SUITE"
 fi
 
 test_summary
