@@ -1502,14 +1502,23 @@ fi
 # Append-never-interpose: a new HEADROOM field is ONE name:VAR element appended here.
 HEADROOM_FIELDS=(resident:RESIDENT live:LIVE_COUNT pinned:PINNED_COUNT quarantined:QUARANTINED_COUNT free:FREE_COUNT assigned:ASSIGNED_COUNT state_unknown:STATE_UNKNOWN_COUNT reclaimable:RECLAIMABLE_COUNT leaked:LEAKED_COUNT leak_unknown:LEAK_UNKNOWN_COUNT divergent_gib:DIVERGENT_TOTAL_GIB free_gib:FREE_GIB budget_gib:BUDGET_GIB plan_stranded:PLAN_STRANDED_COUNT plan_unknown:PLAN_UNKNOWN_COUNT plan_rewritten:PLAN_REWRITTEN_COUNT plan_mismatch:PLAN_MISMATCH_COUNT stash_entries:STASH_ENTRIES stash_unknown:STASH_UNKNOWN)
 
-# _headroom_join <per-field printf template> <separator>
-# Prints every HEADROOM_FIELDS pair, formatted as `printf <template> name
-# value` with each value read by indirection, joined by <separator>. Both
+# _headroom_join <out-var> <per-field printf template> <separator>
+# Sets <out-var> to every HEADROOM_FIELDS pair, formatted as `printf <template>
+# name value` with each value read by indirection, joined by <separator>. Both
 # emitters build their HEADROOM from this one list.
+#
+# It ASSIGNS rather than prints, and each emitter calls it in this shell before
+# writing anything to stdout. Inside a `$(...)` an exit ends only the subshell,
+# so an element naming an unset variable would print a field-less HEADROOM and
+# the audit would still exit 0. Here it aborts the audit, with stdout empty.
 _headroom_join() {
-    local tmpl="$1" sep="$2" pair var piece joined='' first=1
+    local _hj_out="$1" tmpl="$2" sep="$3" pair var piece joined='' first=1
     for pair in "${HEADROOM_FIELDS[@]}"; do
         var="${pair#*:}"
+        if [[ "$pair" != *:* || ! -v "$var" ]]; then
+            err "HEADROOM_FIELDS: element '$pair' does not name a set variable"
+            exit 1
+        fi
         printf -v piece "$tmpl" "${pair%%:*}" "${!var}"
         if [ "$first" -eq 1 ]; then
             joined="$piece"
@@ -1518,7 +1527,7 @@ _headroom_join() {
             joined="$joined$sep$piece"
         fi
     done
-    printf '%s' "$joined"
+    printf -v "$_hj_out" '%s' "$joined"
 }
 
 if [ "$FORMAT" = "json" ]; then
@@ -1544,12 +1553,14 @@ if [ "$FORMAT" = "json" ]; then
         stash_json="${STASH_JSON_OBJS[*]}"
         unset IFS
     fi
+    _headroom_join headroom_json '"%s":%d' ','
     printf '{"lanes":[%s],"headroom":{%s},"pinned_by_status":{"pending":%d,"infra-hold":%d,"blocked":%d,"terminal":%d,"other":%d,"unknown":%d},"stash_stack":[%s]}\n' \
-        "$lanes_json" "$(_headroom_join '"%s":%d' ',')" \
+        "$lanes_json" "$headroom_json" \
         "$PIN_PENDING_COUNT" "$PIN_INFRA_HOLD_COUNT" "$PIN_BLOCKED_COUNT" "$PIN_TERMINAL_COUNT" "$PIN_OTHER_COUNT" "$PIN_UNKNOWN_COUNT" "$stash_json"
 else
+    _headroom_join headroom_text '%s=%d' ' '
     printf '%s' "$TABLE_OUT"
-    printf 'HEADROOM %s\n' "$(_headroom_join '%s=%d' ' ')"
+    printf 'HEADROOM %s\n' "$headroom_text"
     # Always emitted, zeros included: a stable grep shape means "no pins" reads
     # as a value an operator can see, never as an absent line.
     printf 'PINNED total=%d pending=%d infra-hold=%d blocked=%d terminal=%d other=%d unknown=%d\n' \
