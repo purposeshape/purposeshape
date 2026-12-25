@@ -444,6 +444,11 @@ class TestKnobRegistry(unittest.TestCase):
                     records, _ = knob_report(env)
                     self.assertEqual(records[name]["value"], expected)
 
+    def test_the_debug_build_wall_is_a_duration_knob(self):
+        record = self.records[BUILD_WALL_KNOB]
+        self.assertEqual((record["parser"], record["default"]), ("duration", "60m"))
+        self.assertEqual(record["value"], "60m")
+
     def test_a_derived_default_is_not_a_value(self):
         record = self.records["REIFY_VERIFY_LEDGER_DIR"]
         self.assertIsNone(record["value"])
@@ -511,21 +516,26 @@ D3_ROWS = {
 D4_FIELDS = (
     "cargo_release_flag",
     "wall_knob",
+    "build_wall_knob",
     "narrowable",
     "confirm_manifest",
     "confirm_sidecar",
     "retry_filter_env",
     "confirm_id_suffix",
 )
-D4_KNOB_FIELDS = ("wall_knob", "confirm_manifest", "confirm_sidecar", "retry_filter_env")
+D4_KNOB_FIELDS = ("wall_knob", "build_wall_knob", "confirm_manifest", "confirm_sidecar", "retry_filter_env")
+# The debug pass's build has its own wall; the release pass keeps one wall over build and run.
 D4_ROWS = {
-    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", T, "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG",
-              "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG", "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG",
-              " (debug profile)"),
-    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", F,
+    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", "REIFY_VERIFY_TEST_BUILD_TIMEOUT", T,
+              "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG", "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG",
+              "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG", " (debug profile)"),
+    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", None, F,
                 "REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE", "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE",
                 "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE", ""),
 }
+BUILD_WALL_KNOB = "REIFY_VERIFY_TEST_BUILD_TIMEOUT"
+# `--print-role-policy`'s per-profile build walls; `resolved.walls` stays the test-run walls.
+BUILD_WALLS_KEY = "build_walls"
 
 
 class TestRolePolicyTable(unittest.TestCase):
@@ -580,6 +590,8 @@ class TestRolePolicyTable(unittest.TestCase):
         for profile, line in self.profiles.items():
             for name in D4_KNOB_FIELDS:
                 with self.subTest(profile=profile, field=name):
+                    if line["policy"][name] is None:
+                        continue
                     self.assertIn(line["policy"][name], records)
 
     def test_a_role_test_wall_default_replaces_every_profiles_knob_default(self):
@@ -590,6 +602,15 @@ class TestRolePolicyTable(unittest.TestCase):
         }
         expected = {role: registry_defaults for role in D3_ROWS} | {"offline": {"debug": "13h", "release": "13h"}}
         resolved = {role: line["resolved"]["walls"] for role, line in self.roles.items()}
+        self.assertEqual(resolved, expected)
+
+    def test_a_role_test_wall_default_replaces_the_build_knobs_default(self):
+        records, _ = knob_report(base_env())
+        debug = records[BUILD_WALL_KNOB]["default"]
+        expected = {role: {"debug": debug, "release": None} for role in D3_ROWS} | {
+            "offline": {"debug": "13h", "release": None}
+        }
+        resolved = {role: line["resolved"][BUILD_WALLS_KEY] for role, line in self.roles.items()}
         self.assertEqual(resolved, expected)
 
     def test_queries_are_exclusive(self):
@@ -765,9 +786,11 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 resolved = self.roles[role]["resolved"]
                 self.assertEqual(
                     set(resolved),
-                    {"walls", "prio_prefix", "prio_warning", "jobserver_fifo", "heavy_partition"},
+                    {"walls", BUILD_WALLS_KEY, "prio_prefix", "prio_warning", "jobserver_fifo",
+                     "heavy_partition"},
                 )
                 self.assertEqual(set(resolved["walls"]), {"debug", "release"})
+                self.assertEqual(set(resolved[BUILD_WALLS_KEY]), {"debug", "release"})
 
     def test_default_profile(self):
         for role in ROLES:
@@ -848,6 +871,50 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
         self.assertEqual(py_stderr.splitlines(), expected)
         for line in expected:
             self.assertIn(line, plan_lines)
+
+
+class TestDebugBuildWall(unittest.TestCase):
+    """The debug pass's build wall: its own knob, resolved per role beside the test-run walls."""
+
+    def test_the_knob_moves_every_roles_debug_build_wall_only(self):
+        env = base_env(**{BUILD_WALL_KNOB: "7m"})
+        records, _ = knob_report(env)
+        self.assertEqual(records[BUILD_WALL_KNOB]["value"], "7m", "witness: the knob took the value set")
+        roles, py_stderr = python_roles(env)
+        defaults, _ = python_roles(base_env())
+        self.assertEqual(py_stderr, "")
+        for role in ROLES:
+            with self.subTest(role=role):
+                resolved = roles[role]["resolved"]
+                self.assertEqual(resolved[BUILD_WALLS_KEY], {"debug": "7m", "release": None})
+                self.assertEqual(resolved["walls"], defaults[role]["resolved"]["walls"])
+
+    def test_the_test_wall_knob_leaves_the_build_wall(self):
+        env = base_env(REIFY_VERIFY_TEST_TIMEOUT="7m")
+        roles, _ = python_roles(env)
+        defaults, _ = python_roles(base_env())
+        for role in ROLES:
+            with self.subTest(role=role):
+                resolved = roles[role]["resolved"]
+                self.assertEqual(resolved["walls"]["debug"], "7m", "witness: the run wall moved")
+                self.assertEqual(
+                    resolved[BUILD_WALLS_KEY], defaults[role]["resolved"][BUILD_WALLS_KEY]
+                )
+
+    def test_a_malformed_build_wall_warns_once_per_default(self):
+        env = base_env(**{BUILD_WALL_KNOB: "abc"})
+        roles, py_stderr = python_roles(env)
+        for role in ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(
+                    roles[role]["resolved"][BUILD_WALLS_KEY],
+                    {"debug": "13h" if role == "offline" else "60m", "release": None},
+                )
+        expected = [
+            f"verify.sh: WARNING: invalid {BUILD_WALL_KNOB}=abc; using default {default}"
+            for default in ("60m", "13h")
+        ]
+        self.assertEqual(py_stderr.splitlines(), expected)
 
 
 class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):

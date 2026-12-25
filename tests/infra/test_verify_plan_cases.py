@@ -503,6 +503,7 @@ class TestRegionFree(PlanCases):
 TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT",
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE",
+    "REIFY_VERIFY_TEST_BUILD_TIMEOUT",
     "REIFY_VERIFY_PREBUILD_TIMEOUT",
     "REIFY_VERIFY_CLIPPY_TIMEOUT",
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
@@ -608,7 +609,7 @@ class TestStartup(PlanCases):
                     stderr=(f"WARNING: invalid {knob}=bogus; using default ",),
                 ))
             cases.append(Case(
-                lint_all(f"all six knobs bogus role={role}",
+                lint_all(f"every timeout knob bogus role={role}",
                          {"DF_VERIFY_ROLE": role, **dict.fromkeys(TIMEOUT_KNOBS, "bogus")}),
                 stderr=tuple(f"WARNING: invalid {knob}=bogus; using default " for knob in TIMEOUT_KNOBS),
             ))
@@ -805,6 +806,7 @@ CALLER_CONFIG = "/nonexistent/plan-cases/caller-nextest.toml"
 REGION_TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT",
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE",
+    "REIFY_VERIFY_TEST_BUILD_TIMEOUT",
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
 )
 TREE_SITTER_CHANGE = "tree-sitter-reify/build_support.rs"
