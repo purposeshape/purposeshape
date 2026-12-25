@@ -266,6 +266,9 @@ plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/h
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_check_relate_family_exit.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_check_result_prelude.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_check_variant_construction.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/specialization_scope_e2e_tests.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/specialization_scope_lowering_tests.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/specialization_scope_validation_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/type_arg_applied_resolution_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/io_traits_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/ports_prelude_test.rs

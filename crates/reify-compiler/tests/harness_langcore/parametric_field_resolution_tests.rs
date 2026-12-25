@@ -296,10 +296,10 @@ fn field_arity_three_emits_the_builtin_arity_error() {
 // ---------------------------------------------------------------------------
 // Alias-body-path test — parametric alias
 //
-// Routes through `resolve_parameterized_alias` →
-// `resolve_type_alias_expr_with_subst` →
-// `resolve_parameterized_builtin_type("Field", …)` on its alias-body path,
-// where each full-type slot resolves with the alias's bindings.
+// Routes through `resolve_parameterized_alias` → `resolve_type_expr` under
+// the alias body's binding (`ResolutionCtx::with_bound`) →
+// `resolve_parameterized_builtin_type("Field", …)`, where each full-type slot
+// resolves with the alias's bindings.
 // ---------------------------------------------------------------------------
 
 /// Fixture: parametric alias `type F<D, C> = Field<D, C>` instantiated as

@@ -133,10 +133,6 @@ impl Sigma<'_> {
 
     /// The argument bound to the parameter `param`; `None` for an unknown name and
     /// for a fixed arity, which names no parameters.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the one resolver's parameter lookup")
-    )] // debt: task 9364
     pub(crate) fn get(&self, param: &str) -> Option<&Type> {
         match self.arity {
             TypeArity::Declared(params) => params
@@ -213,8 +209,9 @@ pub(crate) fn bind_type_args<'a>(
 ///
 /// Walks a fully-resolved `Type` and rewrites every `Type::TypeParam(name)`
 /// leaf to `subst[name]` when bound, leaving unbound type-params unchanged
-/// (passthrough). This is the resolved-`Type`-walk analog of the AST-expr
-/// substitution in `type_resolution::resolve_type_alias_expr_with_subst` (PRD D3).
+/// (passthrough). This is the resolved-`Type`-walk analog of an alias body
+/// resolved under its binding in `type_resolution::resolve_parameterized_alias`
+/// (PRD D3).
 ///
 /// Used at generic-call sites (task 4231 β) to substitute the matched
 /// function's return type once `unify` has bound the type parameters from the

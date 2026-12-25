@@ -257,6 +257,8 @@ compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/rei
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
 # parameterized-type-twin: a parameterized builtin type resolves through the one table-driven resolve_parameterized_builtin_type (rows in crates/reify-compiler/src/parameterized_builtins.rs); no subst twin of it or of the alias-to-dimension resolver.
 parameterized-type-twin | fn (resolve_parameterized_builtin_type_with_subst|resolve_type_alias_expr_to_dim_with_subst)[(] | crates/reify-compiler/src/**/*.rs | 0 | S8-ο #8903
+# alias-body-resolver-twin: alias bodies resolve through the one resolver, resolve_type_expr under ResolutionCtx::with_bound; there is no alias-body twin of it (generic-instantiation-and-call-binding.md §6.4).
+alias-body-resolver-twin | resolve_type_alias_expr_with_subst[(] | crates/reify-compiler/src/type_resolution.rs | 0 | δ #9364
 # builtin-arity-guard-arm: a parameterized builtin's arity is checked once, by type_args::check_type_arity at TypeArity::Fixed(row.arity()) in resolve_parameterized_builtin_type (generic-instantiation-and-call-binding.md D5); no per-type `if type_args.len() == N` guard arm.
 builtin-arity-guard-arm | " if type_args\.len\(\) == [0-9] | crates/reify-compiler/src/type_resolution.rs | 0 | α₁ #9358
 # type-arg-arity-site: a type-argument count is compared against a constructor's declared type parameters only in type_args::check_type_arity, the one rule (generic-instantiation-and-call-binding.md §6.1, INV-α1); no site compares `args.len()` with `type_params.len()` by hand. The two left are α₂'s (type_arg_bounds.rs A6, variant_construct.rs A9).
