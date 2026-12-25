@@ -787,6 +787,7 @@ mod equivalence_tests {
 #[cfg(test)]
 mod dedup_tests {
     use super::*;
+    use reify_ir::{DatumForm, FaceSurfaceKind};
 
     const TOL: f64 = 1e-6;
 
@@ -881,6 +882,149 @@ mod dedup_tests {
         assert_eq!(ds.len(), 2, "axis and plane must not cross-merge");
         assert_eq!(count_axes(&ds), 1);
         assert_eq!(count_planes(&ds), 1);
+    }
+
+    // ----- attributes survive dedup honestly (solver-unification α) --------
+
+    const CYLINDER: DatumForm = DatumForm::Surface(FaceSurfaceKind::Cylinder);
+    const CONE: DatumForm = DatumForm::Surface(FaceSurfaceKind::Cone);
+    const SPHERE: DatumForm = DatumForm::Surface(FaceSurfaceKind::Sphere);
+    const CIRCLE: DatumForm = DatumForm::Curve(EdgeCurveKind::Circle);
+
+    fn with_radius(form: DatumForm, radius: f64) -> Option<DatumAttrs> {
+        Some(DatumAttrs {
+            radius: Some(radius),
+            ..DatumAttrs::of(form)
+        })
+    }
+
+    fn ax_attrs(origin: [f64; 3], direction: [f64; 3], attrs: Option<DatumAttrs>) -> Datum {
+        Datum::Axis {
+            origin,
+            direction: unit(direction),
+            attrs,
+        }
+    }
+
+    fn pt_attrs(position: [f64; 3], attrs: Option<DatumAttrs>) -> Datum {
+        Datum::Point { position, attrs }
+    }
+
+    /// The attrs of the one datum `ds` dedups to.
+    fn only_attrs(ds: &[Datum]) -> Option<DatumAttrs> {
+        assert_eq!(ds.len(), 1, "expected one datum, got {ds:?}");
+        ds[0].attrs()
+    }
+
+    /// A cylinder face and its two rim circles (one opposite sense) agree on
+    /// the radius: one axis, the representative's form, the shared radius.
+    #[test]
+    fn agreeing_coaxial_candidates_keep_the_representative_form_and_radius() {
+        let ds = dedup_datums(
+            vec![
+                ax_attrs(
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    with_radius(CYLINDER, 0.003),
+                ),
+                ax_attrs(
+                    [0.0, 0.0, 0.01],
+                    [0.0, 0.0, 1.0],
+                    with_radius(CIRCLE, 0.003),
+                ),
+                ax_attrs(
+                    [0.0, 0.0, -0.01],
+                    [0.0, 0.0, -1.0],
+                    with_radius(CIRCLE, 0.003),
+                ),
+            ],
+            TOL,
+        );
+        assert_eq!(only_attrs(&ds), with_radius(CYLINDER, 0.003));
+    }
+
+    /// A stepped shaft: two coaxial cylinder faces of different radii merge to
+    /// one axis whose radius is cleared, never silently the first one's.
+    #[test]
+    fn a_disagreeing_merged_radius_is_cleared() {
+        let ds = dedup_datums(
+            vec![
+                ax_attrs(
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    with_radius(CYLINDER, 0.003),
+                ),
+                ax_attrs(
+                    [0.0, 0.0, 0.02],
+                    [0.0, 0.0, 1.0],
+                    with_radius(CYLINDER, 0.005),
+                ),
+            ],
+            TOL,
+        );
+        assert_eq!(only_attrs(&ds), Some(DatumAttrs::of(CYLINDER)));
+    }
+
+    /// A field the representative lacks is never imported from a merged
+    /// candidate: a cone axis keeps its semi-angle and apex, and gains no
+    /// radius from a coaxial rim circle.
+    #[test]
+    fn a_field_the_representative_lacks_is_never_imported() {
+        let cone = Some(DatumAttrs {
+            semi_angle: Some(0.3),
+            apex: Some([0.0, 0.0, 0.04]),
+            ..DatumAttrs::of(CONE)
+        });
+        let ds = dedup_datums(
+            vec![
+                ax_attrs([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], cone),
+                ax_attrs([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], with_radius(CIRCLE, 0.004)),
+            ],
+            TOL,
+        );
+        assert_eq!(only_attrs(&ds), cone);
+    }
+
+    /// A construction-history axis (attrs `None`) merged into an analytic one
+    /// leaves the analytic attributes unchanged.
+    #[test]
+    fn a_history_axis_leaves_the_analytic_attrs_unchanged() {
+        let ds = dedup_datums(
+            vec![
+                ax_attrs(
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    with_radius(CYLINDER, 0.003),
+                ),
+                ax_attrs([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], None),
+            ],
+            TOL,
+        );
+        assert_eq!(only_attrs(&ds), with_radius(CYLINDER, 0.003));
+    }
+
+    /// Coincident sphere centres keep a radius they agree on within the linear
+    /// tolerance, and clear one they do not.
+    #[test]
+    fn coincident_sphere_radii_agree_only_within_tolerance() {
+        let centre = [0.001, 0.002, 0.003];
+        let close = dedup_datums(
+            vec![
+                pt_attrs(centre, with_radius(SPHERE, 0.004)),
+                pt_attrs(centre, with_radius(SPHERE, 0.004 + 1e-9)),
+            ],
+            TOL,
+        );
+        assert_eq!(only_attrs(&close), with_radius(SPHERE, 0.004));
+
+        let far = dedup_datums(
+            vec![
+                pt_attrs(centre, with_radius(SPHERE, 0.004)),
+                pt_attrs(centre, with_radius(SPHERE, 0.005)),
+            ],
+            TOL,
+        );
+        assert_eq!(only_attrs(&far), Some(DatumAttrs::of(SPHERE)));
     }
 }
 
