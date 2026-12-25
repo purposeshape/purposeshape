@@ -45,8 +45,6 @@ echo ""
 echo "--- hooks/pre-merge-commit delegates to verify.sh (full scope, main only) ---"
 assert "hooks/pre-merge-commit exists" test -f "$PRE_MERGE"
 assert "hooks/pre-merge-commit is executable" test -x "$PRE_MERGE"
-assert "pre-merge-commit execs verify.sh all --profile both --scope all" \
-    bash -c "grep -qE 'scripts/verify\.sh\" all --profile both --scope all' '$PRE_MERGE'"
 assert "pre-merge-commit gates main only (branch != main -> exit 0)" \
     bash -c "grep -q 'branch' '$PRE_MERGE' && grep -q '!= \"main\"' '$PRE_MERGE'"
 
@@ -55,12 +53,6 @@ echo ""
 echo "--- dark-factory-orchestrator.yaml command keys delegate to verify.sh ---"
 assert "test_command calls ./scripts/verify.sh test" \
     bash -c "grep '^test_command:' '$ORCH' | grep -qF './scripts/verify.sh test'"
-# The orchestrator merge path runs test_command verbatim with DF_VERIFY_ROLE=merge
-# injected. verify.sh's role-based default (merge=>both) must govern the profile;
-# an explicit --profile in test_command would override it and pin the merge path
-# to that profile, defeating the task-4078 fix.
-assert "test_command relies on the role-based profile default (no explicit --profile so merge=>both)" \
-    bash -c "grep '^test_command:' '$ORCH' | grep -vq -- '--profile'"
 assert "lint_command calls ./scripts/verify.sh lint" \
     bash -c "grep '^lint_command:' '$ORCH' | grep -qF './scripts/verify.sh lint'"
 # Single positive assertion: requires the key to exist AND hold the value 'true' — cannot
@@ -78,8 +70,9 @@ assert "dark-factory-orchestrator.yaml still defines verify_env" \
 # replaces the shell and can never run code afterwards. Fix 2 changes them to a
 # foreground call followed by `|| exit $?`, then marks the main-gate sentinel —
 # so hooks/reference-transaction can tell a verified (sanctioned) refs/heads/main
-# move from an unsanctioned one. The verifier args must be UNCHANGED (the
-# existing assertions above still pin them); these assertions pin the restructure.
+# move from an unsanctioned one. The verifier args must be UNCHANGED (project-checks'
+# are pinned above; the merge role's profile is forced by the role table, which
+# test_verify_policy.py's TestForcedProfile pins); these assertions pin the restructure.
 echo ""
 echo "--- pre-commit / pre-merge-commit: exec->'|| exit \$?' restructure + sentinel mark ---"
 

@@ -189,6 +189,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 | `default_profile` | debug | both | both (release before task 10837) | both |
 | `prio_class` (CARGO_PRIO incl. degraded-tool warnings) | `nice -n 15 ionice -c 2 -n 7 ` | `nice -n 5 ` | `nice -n 19 ionice -c3 ` | `nice -n 19 ionice -c3 ` |
 | `force_scope_all` | no | yes | no | yes |
+| `force_profile_both` (a narrower `--profile` widens to both, with a notice and the JSON header's `profile_widened`; task 12466) | no | yes | no | no |
 | `jobserver` | task FIFO | merge FIFO | none | task FIFO |
 | `heavy` | exclude-eligible (knob) | exclude-eligible (knob) | only | none (runs all) |
 | `runs_ignored_in` (`--run-ignored all`) | — | — | release | — |
