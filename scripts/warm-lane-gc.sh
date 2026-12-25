@@ -200,7 +200,7 @@
 #   - Live-reference gate (task 5572, both passes): the inv.2 flock is held only
 #     across the ACQUIRE reseed, NOT across the consumer's long cargo verify
 #     build, so during that build the flock is FREE and always-reclaim would wipe
-#     <lane>/target out from under a live build (task 5572; space-safety §8.4).
+#     <lane>/target out from under a live build (space-safety §8.4).
 #     The check lives HERE, in the primitive, rather than in a
 #     wrapper, because there are TWO entry points and only one of them ever
 #     passed --extra-protect-glob: warm-lane-gc-sweep.sh (the periodic sweep, a systemd backstop)
@@ -215,8 +215,8 @@
 #   - Cost: budget the per-entry /proc walk for the full entries × per-call
 #     cost (in a pool at rest nearly every lane is flock-free), and Pass 2 runs
 #     the cheaper _is_reclaimable git pair BEFORE the walk. Measurements, the
-#     superseded "too costly for the hot path" judgement and the rejected
-#     alternatives: docs/prds/warm-lane-pool-space-safety.md §8.4,
+#     superseded "too costly for the hot path" judgement and the batch-snapshot
+#     TOCTOU: docs/prds/warm-lane-pool-space-safety.md §8.4,
 #     "Live-reference gate".
 #   - Seed reuse: the base symlink is resolved to its concrete gen PER LANE, and
 #     flock -s is held on that gen during that lane's seed call (D8 reader-refcount
@@ -632,10 +632,9 @@ _reseed_lane_pinned() (
 #
 # Live-reference gate (task 5572). The flock proves no consumer is mid-ACQUIRE;
 # it does NOT prove no consumer is mid-BUILD, because the inv.2 flock is released
-# once the acquire reseed completes while the verify build runs on for minutes
-# (task 5572). So before acting, ask /proc
-# directly: does any live process reference this entry or anything under it
-# (cwd / open fd / mmap)?
+# once the acquire reseed completes while the verify build runs on for minutes.
+# So before acting, ask /proc directly: does any live process reference this
+# entry or anything under it (cwd / open fd / mmap)?
 #
 # Placement is load-bearing on four axes:
 #   - AFTER the flock acquire, so a flock-held entry keeps its own distinct
