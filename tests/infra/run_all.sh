@@ -562,11 +562,13 @@ _RA_INTERRUPTED_EXIT_CODE=99
 # ---------------------------------------------------------------------------
 
 # _ra_spawn_or_refuse <name> -- _ra_spawn_member, unless <name> has no valid
-# bucket pragma: then print its reason as a FAIL line and return 1.
+# bucket pragma: then print its reason and the lib's remedy as a FAIL line
+# and return 1. Both texts come from run-all-classification-lib.sh, which is
+# the only place the pragma grammar is spelled.
 _ra_spawn_or_refuse() {
     if [ -n "${_ra_unclassified_reason[$1]+set}" ]; then
-        printf '  FAIL: %s: %s -- run_all.sh runs no member without exactly one valid %s line in its first 20 lines (tests/infra/README.md "Member header")\n' \
-            "$1" "${_ra_unclassified_reason[$1]}" "'# run-all-bucket:'"
+        printf '  FAIL: %s: %s -- run_all.sh did not run it; %s\n' \
+            "$1" "${_ra_unclassified_reason[$1]}" "$(classification_pragma_remedy)"
         return 1
     fi
     _ra_spawn_member "$1"

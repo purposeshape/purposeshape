@@ -51,7 +51,7 @@ if [ -n "$unclassified" ]; then
     while IFS=$'\t' read -r name reason; do
         err "$label/$name: $reason"
     done <<< "$unclassified"
-    err "  -> give each one exactly one '# run-all-bucket: <bucket>' line on line 2, after the shebang (bucket: $(classification_all_buckets | tr '\n' ' ' | sed 's/ $//' | sed 's/ / | /g'))"
+    err "  -> $(classification_pragma_remedy)"
     exit 1
 fi
 

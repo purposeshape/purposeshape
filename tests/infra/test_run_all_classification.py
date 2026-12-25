@@ -155,6 +155,15 @@ class PragmaContract(unittest.TestCase):
         self.assertNotIn("test_helpers.sh", rows)
         self.assertEqual(order, ["test_none.sh", "test_two.sh", "test_typo.sh"])
 
+    def test_the_remedy_is_one_line_naming_the_pragma_and_every_bucket(self):
+        proc = run_lib(LIB, "classification_pragma_remedy")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(len(lines), 1, proc.stdout)
+        self.assertIn("# run-all-bucket:", lines[0])
+        for b in BUCKETS:
+            self.assertIn(b, lines[0])
+
     def test_unclassified_refuses_a_missing_dir(self):
         for args in ((), (self.base / "absent",), (self.infra / "file",)):
             (self.infra / "file").write_text("x\n")

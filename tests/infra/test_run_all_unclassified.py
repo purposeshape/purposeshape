@@ -37,8 +37,10 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import verify_events  # noqa: E402  (imported after sys.path manipulation)
 from verify_events_lib import read_events  # noqa: E402
 from run_all_fixture import run_all_env, write_executable, write_member  # noqa: E402
+from run_all_lib_probe import run_lib  # noqa: E402
 
 RUN_ALL = INFRA_DIR / "run_all.sh"
+CLASSIFICATION_LIB = INFRA_DIR / "run-all-classification-lib.sh"
 HANG_GUARD_S = 600
 
 GOOD = {
@@ -70,6 +72,15 @@ def fail_detail_blocks(stdout):
 
 
 class RunAllUnclassified(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The refusal prints the lib's remedy, so the pragma key and window
+        # are spelled only in the lib.
+        proc = run_lib(CLASSIFICATION_LIB, "classification_pragma_remedy")
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise AssertionError(f"classification_pragma_remedy: rc={proc.returncode} {proc.stderr}")
+        cls.remedy = proc.stdout.strip()
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="ra-unclassified-"))
         self.addCleanup(shutil.rmtree, self.root, True)
@@ -123,6 +134,7 @@ class RunAllUnclassified(unittest.TestCase):
                 lines = [ln for ln in blocks.get(name, []) if "FAIL:" in ln and name in ln]
                 self.assertNotEqual(lines, [], f"no FAIL: line naming {name}: {blocks.get(name)}")
                 self.assertIn(token, lines[0])
+                self.assertIn(self.remedy, lines[0])
         summary = re.search(r"^=== Summary: (\d+) discovered", out, re.M)
         self.assertIsNotNone(summary, out)
         self.assertEqual(int(summary.group(1)), len(runnable) + len(BAD))

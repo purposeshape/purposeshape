@@ -37,6 +37,11 @@
 #                                     order.
 #   classification_stamp_bucket <b> <f>  inserts `# run-all-bucket: <b>` as
 #                                     line 2 after a `#!` line, else line 1.
+#   classification_pragma_remedy     one line telling an author how to
+#                                     classify a member: the canonical pragma,
+#                                     where it goes, and the bucket enum. The
+#                                     runner's refusal and the validator print
+#                                     it, so neither spells the grammar.
 #
 # The [d] of classification_discovered_set is optional; the <d> of every
 # pragma accessor is REQUIRED, so no call classifies a fixture dir against the
@@ -179,6 +184,21 @@ classification_unclassified() {
             printf "%s\tmore than one \047# %s\047 line in its first %d lines; exactly one is allowed\n", $1, key, window
         }
     ' <<< "$_scan"
+}
+
+# classification_pragma_remedy — print, as one line, what an unclassified
+# member's author must add: the canonical pragma, the window it must sit in,
+# its canonical line (the one classification_stamp_bucket writes) and the
+# bucket enum. tests/infra/run_all.sh's refusal and
+# scripts/check-infra-classification-manifest.sh print it after the reason
+# classification_unclassified gave, so the key and window are spelled only in
+# this lib.
+classification_pragma_remedy() {
+    local _buckets
+    _buckets="$(classification_all_buckets | tr '\n' ' ')"
+    _buckets="${_buckets% }"
+    printf 'declare the bucket with exactly one \047# %s <bucket>\047 line in the first %d lines, canonically line 2 after the shebang (bucket: %s; tests/infra/README.md "Member header")\n' \
+        "$_CLASSIFICATION_PRAGMA_KEY" "$_CLASSIFICATION_PRAGMA_WINDOW" "${_buckets// / | }"
 }
 
 # classification_bucket <bucket> <dir> — print the discovered members of

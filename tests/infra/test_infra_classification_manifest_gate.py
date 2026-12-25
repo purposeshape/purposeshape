@@ -34,9 +34,10 @@ INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
 sys.path.insert(0, str(INFRA_DIR))
 from run_all_fixture import write_executable, write_member  # noqa: E402  (imported after sys.path manipulation)
-from run_all_lib_probe import HANG_GUARD_S, lib_env  # noqa: E402
+from run_all_lib_probe import HANG_GUARD_S, lib_env, run_lib  # noqa: E402
 
 GATE = REPO_ROOT / "scripts" / "check-infra-classification-manifest.sh"
+CLASSIFICATION_LIB = INFRA_DIR / "run-all-classification-lib.sh"
 BUCKETS = ("pool", "intra-run-serial", "host-exclusive")
 SHEBANG = "#!/usr/bin/env bash\n"
 BODY = SHEBANG + "exit 0\n"
@@ -93,6 +94,11 @@ class PragmaValidator(unittest.TestCase):
         remedy = [ln for ln in proc.stderr.splitlines()
                   if "# run-all-bucket:" in ln and all(b in ln for b in BUCKETS)]
         self.assertNotEqual(remedy, [], proc.stderr)
+        # The remedy is the lib's, so the pragma key and window are spelled
+        # only in the lib.
+        lib = run_lib(CLASSIFICATION_LIB, "classification_pragma_remedy")
+        self.assertEqual(lib.returncode, 0, lib.stderr)
+        self.assertIn(lib.stdout.strip(), remedy[0])
 
     # (3)
     def test_an_unknown_token_and_a_duplicate_are_each_refused(self):

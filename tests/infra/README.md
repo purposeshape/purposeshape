@@ -882,7 +882,7 @@ runs every adopting member with an empty `CARGO_HOME` and
 | File | Purpose |
 |------|---------|
 | `run_all.sh` | Discovery runner — runs every member `classification_discovered_set` returns |
-| `run-all-classification-lib.sh` | Shared library: the discovery predicate (`classification_discovered_set`), the `# run-all-bucket:` pragma grammar, its bucket accessors (`classification_bucket`, `classification_unclassified`) and its one writer (`classification_stamp_bucket`) |
+| `run-all-classification-lib.sh` | Shared library: the discovery predicate (`classification_discovered_set`), the `# run-all-bucket:` pragma grammar, its bucket accessors (`classification_bucket`, `classification_unclassified`), the remedy line the runner and the validator print (`classification_pragma_remedy`) and its one writer (`classification_stamp_bucket`) |
 | `run-all-member-budget-lib.sh` | Shared library: runs one member under its wall-clock budget in a process group of its own (`member_budget_run`) and attributes a timeout (`member_budget_exceeded`) |
 | `run-all-member-tmpdir-lib.sh` | Shared library: runs one member with a private, flock-leased TMPDIR that is removed when it exits (`member_tmpdir_run`), and removes the unleased ones a killed run left behind (`member_tmpdir_reap`); neither removes a dir a live process was started with as its TMPDIR |
 | `run-all-spawn-order-lib.sh` | Shared library: orders the pool's member spawns by expected duration (`spawn_order`, `spawn_weights`, `spawn_weights_malformed`) |
