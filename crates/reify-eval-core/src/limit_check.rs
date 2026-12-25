@@ -15,8 +15,9 @@
 use std::ops::ControlFlow;
 
 use crate::content::Content;
+use crate::entry::Entry;
 use crate::failure::{BesideBody, Failure, Panicked};
-use crate::index::{Entry, Index};
+use crate::index::Index;
 use crate::kinds::Kinds;
 use crate::limits::Limits;
 use crate::outcome::Outcome;

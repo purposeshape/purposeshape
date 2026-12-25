@@ -138,6 +138,17 @@ pub fn two_cells_one_reading_the_other() -> Family {
     }
 }
 
+/// `two_cells_one_reading_the_other` with one edit more, v := 1, of a
+/// second input nothing reads: so that a snapshot edited by a := 2 has two
+/// edits, u := 1 and v := 1, each making a snapshot new to the session
+/// that inherits from it (task #12070's siblings walk). Its other edits
+/// lead back to snapshots made before.
+pub fn two_cells_one_reading_the_other_with_two_unread_edits() -> Family {
+    let mut family = two_cells_one_reading_the_other();
+    family.edits.push(set("v := 1", "v", 1));
+    family
+}
+
 /// `top { x = cell[a], y = cell[b] }`, a = 1 and b = 10; nothing reads u.
 /// Budgets; an entry only the source's demand kept; a request told nothing
 /// after its budget ended it.

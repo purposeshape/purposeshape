@@ -65,13 +65,18 @@ impl Counters {
     /// re-checked; each inherited entry removed from its index before it
     /// was confirmed, whether passed over, left out of what a new snapshot
     /// inherits, or let go once nothing keeps it, as a demand is released
-    /// or an answer filed again stops reading it; and each kept entry
-    /// raised above an answer it read that was filed lying higher than it,
-    /// which moves it in the order a confirmation takes entries in.
-    /// Confirming an inherited entry files no new answer, so it counts only
-    /// as the read. Telling a request an answer, and keeping count of what
-    /// is kept and of who read what, touch no entry: an answer no longer
-    /// kept stays in its index.
+    /// or an answer filed again stops reading it; each entry of the kept
+    /// set looked at because a limit setting changed; each entry of the
+    /// kept set that a new snapshot's first request removes or takes in as
+    /// it works out what stays, counted for whichever of its two ways of
+    /// doing so finishes first (contract 4.4); and each kept entry raised
+    /// above an answer it read that was filed lying higher than it, which
+    /// moves it in the order a confirmation takes entries in. A first
+    /// request that takes the kept set whole, or takes a remembered result,
+    /// removes and takes in none so. Confirming an inherited entry files no
+    /// new answer, so it counts only as the read. Telling a request an
+    /// answer, and keeping count of what is kept and of who read what,
+    /// touch no entry: an answer no longer kept stays in its index.
     pub fn index_entries_touched(&self) -> u64 {
         self.index_entries_touched
     }
@@ -134,9 +139,20 @@ impl Counters {
     /// How many steps the core has taken in its own bookkeeping between
     /// bodies that no other counter counts: each wait followed and each
     /// node visited to keep track of which work in progress is still
-    /// awaited and to withdraw work that is not; and each entry or recorded
+    /// awaited and to withdraw work that is not; each entry or recorded
     /// read examined to decide what a confirmation does next, beyond those
-    /// that index entries touched already counts.
+    /// that index entries touched already counts; each entry an unfinished
+    /// confirmation had still to check, as the confirmation of a new
+    /// snapshot takes it over; each step of the two ways in which a new
+    /// snapshot's first request works out what stays (contract 4.4), a step
+    /// handling one path, one entry or one recorded read, beyond the
+    /// entries that index entries touched already counts; each entry a
+    /// remembered result names as having left while an entry that stays
+    /// still reads from it, as the confirmation takes it up; and each
+    /// recorded read of a kept answer, and of the answer filed in its
+    /// place, compared to find which reads changed. Looking at each path a
+    /// first request demands is not a step, and neither is emptying a kept
+    /// set at once when its snapshot's last request ends.
     pub fn bookkeeping_steps(&self) -> u64 {
         self.bookkeeping.steps()
     }

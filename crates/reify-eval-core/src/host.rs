@@ -53,12 +53,13 @@ impl Core {
     /// host or its budget ends it or its demand is replaced
     /// (`replace_demand`). The first request on a snapshot made by
     /// `Snapshot::edit` takes what the new snapshot inherits (contract
-    /// 4.4): what is kept then on the snapshot it was edited from, if that
-    /// one still has its index and a live request is on it, whether or not
-    /// that request has been answered in full or that one's own inherited
-    /// entries confirmed, and whatever limit settings the two hold; an
-    /// entry whose check may come out otherwise under the new settings is
-    /// removed. What it inherits is confirmed outward from what the edit
+    /// 4.4): of what is kept then on the snapshot it was edited from, if
+    /// that one still has its index and a live request is on it, whether
+    /// or not that request has been answered in full or that one's own
+    /// inherited entries confirmed, and whatever limit settings the two
+    /// hold, the entries this request demands and those an inherited
+    /// entry's recorded reads keep; an entry whose check may come out
+    /// otherwise under the new settings is removed. What it inherits is confirmed outward from what the edit
     /// changed, and is answered again only where a read differs.
     ///
     /// # Panics

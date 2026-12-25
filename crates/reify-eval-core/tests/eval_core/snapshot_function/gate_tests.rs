@@ -159,6 +159,25 @@ fn the_edits_alone_walk_asks_first_on_an_edit_of_a_snapshot_with_no_index() {
     assert!(walk_of.enumerates(&after(&source_never_asked)));
 }
 
+/// [x] on the second snapshot edited by u := 1, then on it edited by
+/// v := 1: with no move between, so that the source is unchanged; and with
+/// a run between, which answers the source's own request.
+#[test]
+fn the_siblings_walk_asks_a_narrowed_demand_again_of_an_unchanged_and_a_changed_source() {
+    let walk_of = two_cells_one_reading_the_other_narrowed_on_siblings().walk;
+    let family = &walk_of.family;
+    let x = family.demand_labelled("[x]");
+    let on = |edit: &str| On::Edited {
+        from: SECOND,
+        edit: family.edit_labelled(edit),
+    };
+    let after = |moves: &[Move]| [&walk_of.setup[..], moves].concat();
+    let unchanged = [open(on("u := 1"), x), open(on("v := 1"), x)];
+    let changed = [open(on("u := 1"), x), Move::Run, open(on("v := 1"), x)];
+    assert!(walk_of.enumerates(&after(&unchanged)));
+    assert!(walk_of.enumerates(&after(&changed)));
+}
+
 /// x answered, then asked on the edit of b: d is deferred behind x's read
 /// of q, and x, its reader, is dirty.
 #[test]

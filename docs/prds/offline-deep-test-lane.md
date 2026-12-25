@@ -470,6 +470,13 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   change that makes a wider test slower re-estimates by CPU as above, are now the solve-beside-a-cell
   chain (594s; its 54.8 CPU-seconds of 2026-12-23 stand in for the before run) and the edits-alone
   walk (508 to 563s; 38.8).
+  Task 12070 restored its siblings walk's wider test on 2026-12-24, narrowed to end only the oldest
+  request with three live at most: 15.2 CPU-seconds by CPU from the edits-alone anchor run beside it
+  (17.45 x 38.8 / 44.64) against the 66.4 bound, and 563s x 15.2/51.92 = 164s against the 720s
+  floor, so the two slowest tests not split stay as named. Run side by side with the file built from
+  main 33b4aec90f6 in three sittings (loadavg1 91 to 251), the file scaled to 950.7, 909.1 and 897.9
+  against B_wider, 919.2 on average, and without the twin to 909.9, 894.5 and 884.1, the task's
+  changes to the core having made the other wider tests play 7.3% more sessions.
 
   The wider trial-truth walks, `trial_truth_wider::*` (the heavy filterset's eleventh atom, task
   11620), are heavy members **measured within the tier's 3x false-kill floor**. They are `#[ignore]`d,
