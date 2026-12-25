@@ -559,6 +559,17 @@ _RA_INTERRUPTED_EXIT_CODE=99
 # sidecars, which run_all_output_lib.sh's writers and readers own.
 # ---------------------------------------------------------------------------
 
+# _ra_spawn_or_refuse <name> -- _ra_spawn_member, unless <name> has no valid
+# bucket pragma: then print its reason as a FAIL line and return 1.
+_ra_spawn_or_refuse() {
+    if [ -n "${_ra_unclassified_reason[$1]+set}" ]; then
+        printf '  FAIL: %s: %s -- run_all.sh runs no member without exactly one valid %s line in its first 20 lines (tests/infra/README.md "Member header")\n' \
+            "$1" "${_ra_unclassified_reason[$1]}" "'# run-all-bucket:'"
+        return 1
+    fi
+    _ra_spawn_member "$1"
+}
+
 # _ra_spawn_member <name> -- the ONE member spawn line. Every member runs
 # under its budget, in a process group of its own (member_budget_run; the
 # REIFY_RUN_ALL_MEMBER_TIMEOUT knob), and gets a private TMPDIR, removed when
@@ -725,12 +736,12 @@ _ra_run_member() {
     event_log_clock_ns _t0
     case "$_mode" in
         capture)
-            _ra_spawn_member "$_name" > "$_out_file" 2>&1 || _rc=$?
+            _ra_spawn_or_refuse "$_name" > "$_out_file" 2>&1 || _rc=$?
             ;;
         stream)
             # The member's own status, never the pipeline's: under pipefail a
             # tee or sed failure would otherwise flip the verdict.
-            _ra_spawn_member "$_name" 2>&1 | tee "$_out_file" 9<&- | _ra_sanitize_stream 9<&- \
+            _ra_spawn_or_refuse "$_name" 2>&1 | tee "$_out_file" 9<&- | _ra_sanitize_stream 9<&- \
                 && _ps=("${PIPESTATUS[@]}") || _ps=("${PIPESTATUS[@]}")
             _rc="${_ps[0]}"
             _ra_note_slot_rewrite "$_out_file" "$_name"
@@ -1171,7 +1182,7 @@ _ra_select_bucket() {
     while IFS= read -r _name; do
         [ -n "$_name" ] || continue
         _declared["$_name"]=1
-    done < <(classification_bucket "$_bucket" "$INFRA_DIR")
+    done < <(classification_bucket "$_bucket" "$INFRA_DIR" 2>/dev/null)
     for _name in "$@"; do
         [ "${_declared[$_name]:-0}" = "$_want" ] || continue
         printf '%s\n' "$_name"
@@ -1188,6 +1199,14 @@ while IFS= read -r _ra_name; do
     [ -n "$_ra_name" ] || continue
     _ra_discovered+=("$_ra_name")
 done < <(classification_discovered_set "$INFRA_DIR")
+
+# υ (#9303): a member without exactly one valid `# run-all-bucket:` line is
+# discovered, counted and recorded, but never run: _ra_run_member writes its
+# reason as a FAIL line instead of spawning it.
+declare -A _ra_unclassified_reason=()
+while IFS=$'\t' read -r _ra_name _ra_reason; do
+    [ -n "$_ra_name" ] && _ra_unclassified_reason["$_ra_name"]="$_ra_reason"
+done < <(classification_unclassified "$INFRA_DIR" 2>/dev/null)
 
 # H3 flip-seam (task 4925): REIFY_RUN_ALL_EXCLUDE_HOST_INFRA set to EXACTLY
 # "1" drops the host-exclusive bucket from the members the pool and legacy
@@ -1527,7 +1546,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     declare -A _h2_is_pool=()
     while IFS= read -r _h2_name; do
         [ -n "$_h2_name" ] && _h2_is_pool["$_h2_name"]=1
-    done < <(classification_bucket pool "$INFRA_DIR")
+    done < <(classification_bucket pool "$INFRA_DIR" 2>/dev/null)
 
     # W5b (task #5261): membership map for the `intra-run-serial` bucket,
     # mirroring the _h2_is_pool idiom above. Used to extend Phase 2.5's
@@ -1539,7 +1558,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     declare -A _h2_is_intra_serial=()
     while IFS= read -r _h2_name; do
         [ -n "$_h2_name" ] && _h2_is_intra_serial["$_h2_name"]=1
-    done < <(classification_bucket intra-run-serial "$INFRA_DIR")
+    done < <(classification_bucket intra-run-serial "$INFRA_DIR" 2>/dev/null)
 
     _h2_pool_members=()
     _h2_serial_members=()
