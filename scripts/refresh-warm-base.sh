@@ -170,11 +170,12 @@
 # Sidecar stamp convention: <base_dir>.rustflags, <base_dir>.invocation, and
 # per-gen <base_dir>.gen.<N>.basecommit / .buildroot / .buildconfig / .lock are
 # adjacent to the base dir (sibling files, NOT inside the dir).
-# warm-lane-preflight.sh reads .rustflags/.invocation; seed-warm-lane.sh reads
-# the gen's .buildconfig for its build-config guards, .basecommit (authoritative) and
-# the legacy .warm-base-meta for delta-touch provenance, and .buildroot to detect a
-# build-worktree mismatch for the env!()-baked-path test relink (task 4983); a
-# consuming clone holds .lock shared (item 6).
+# warm-lane-preflight.sh Checks 4/5 read the live gen's .buildconfig;
+# seed-warm-lane.sh reads the gen's .buildconfig for its build-config guards,
+# .basecommit (authoritative) and the legacy .warm-base-meta for delta-touch
+# provenance, and .buildroot to detect a build-worktree mismatch for the
+# env!()-baked-path test relink (task 4983); a consuming clone holds .lock
+# shared (item 6).
 
 set -euo pipefail
 
