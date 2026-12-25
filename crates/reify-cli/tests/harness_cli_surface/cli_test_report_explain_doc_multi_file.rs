@@ -2,7 +2,7 @@
 //! PRD resolution-unification.md δ): an imported pub structure resolves, and `--cfg` selects
 //! `#cfg`-gated imports as `reify check` does. Inputs are the committed fixture dirs
 //! `tests/fixtures/multi_file/` and `tests/fixtures/multi_file_cfg/`. The same behaviour for
-//! `eval` and `build` (γ) is pinned in `harness_cli/cli_eval_build_multi_file.rs`.
+//! `eval` and `build` (γ) is pinned in `harness_cli_eval/cli_eval_build_multi_file.rs`.
 
 use std::process::{Command, Output, Stdio};
 

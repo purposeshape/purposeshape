@@ -1,7 +1,7 @@
 // datum_units_eta_controls.ri — CLI eval fixture: the POSITIVE CONTROL for
 // units-length η (task 6591). Read only by
 // `eval_dimensioned_datum_constructors_exit_0_and_print_length_origins` in
-// crates/reify-cli/tests/harness_cli/cli_eval_datum_units.rs, whose doc carries
+// crates/reify-cli/tests/harness_cli_eval/cli_eval_datum_units.rs, whose doc carries
 // the rationale for the distinct non-zero coordinates and pins the printed forms.
 //
 // Declares its module explicitly, matching its sibling fixtures.
