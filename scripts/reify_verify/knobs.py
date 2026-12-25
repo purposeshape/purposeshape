@@ -287,7 +287,7 @@ CONFIRM_EVENTS_GUI = Knob(
 )
 CONFIRM_REPORT_TEST_SEAM = Knob(
     "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT,
-    DerivedDefault("<repo root>/target/nextest/default/reify-confirm.xml, composed by nextest.confirm_report"),
+    DerivedDefault("<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report"),
     "test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes",
 )
 CONFIRM_LOG = Knob(

@@ -112,7 +112,7 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | **Diagnostics** | | | |
 | `REIFY_VERIFY_DEBUG` | flag-one | empty | exactly 1: an internal Python error also prints its traceback to stderr |
 | **Test seams (not operator knobs)** | | | |
-| `REIFY_VERIFY_CONFIRM_JUNIT` | text | derived: `<repo root>/target/nextest/default/reify-confirm.xml, composed by nextest.confirm_report` | test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes |
+| `REIFY_VERIFY_CONFIRM_JUNIT` | text | derived: `<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report` | test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes |
 
 ## Exit-75 premise correction & clock-stop seam
 
