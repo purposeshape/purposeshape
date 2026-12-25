@@ -1085,6 +1085,14 @@ class TestConfirmPurity(unittest.TestCase):
 
     MERGED = {
         "confirmed": stubbed("two of three recorded ids still fail", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state()),
+        # A report path with no slash sits at the repo root; the confirm's scratch dir goes beside it.
+        "confirmed, slash-less report": stubbed(
+            "two of three recorded ids still fail, the report named with no slash",
+            *CONFIRM_DEBUG,
+            **OFFLINE,
+            REIFY_VERIFY_CONFIRM_JUNIT="reify-confirm.xml",
+            setup=confirm_state(),
+        ),
         "confirmed in release": stubbed(
             "two of three recorded release ids still fail", *CONFIRM_RELEASE, **OFFLINE,
             setup=confirm_state(profile="release"),
@@ -1121,6 +1129,12 @@ class TestConfirmPurity(unittest.TestCase):
         returncode, output = self.merged("confirmed")
         expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
         self.assertEqual((returncode, output), (100, expected), self.log("confirmed"))
+
+    def test_a_slash_less_report_path_still_answers(self):
+        """Reproduces defect finding:fk-b2717f17bfa4: the scratch dir was the report path itself."""
+        returncode, output = self.merged("confirmed, slash-less report")
+        expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((returncode, output), (100, expected), self.log("confirmed, slash-less report"))
 
     def test_a_release_id_is_printed_bare(self):
         returncode, output = self.merged("confirmed in release")
