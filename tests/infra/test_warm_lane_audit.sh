@@ -37,6 +37,7 @@
 #   Z — HEADROOM: the table line and the JSON headroom object carry the same
 #       fields in the same order with the same values, and both begin with
 #       the 19 names consumers parse today (append-never-interpose; task 8647).
+#       An appended element naming an unset variable aborts the audit (Z4).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -4218,5 +4219,39 @@ assert "Z3: S_MOUNT with the one-entry stash repo carries non-zero stash_entries
     _z_nonzero stash_entries
 assert "Z3: ...and its table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
     _z_parity
+
+# ── Z4 — an appended HEADROOM_FIELDS element naming an unset variable (a typo in
+# the very edit the array invites) aborts the audit loudly in both formats. It
+# must not print a field-less `HEADROOM ` line or `"headroom":{}` and exit 0:
+# dark-factory's consumer takes any line starting with HEADROOM.
+Z4_SCRIPTS="$(mktemp -d /tmp/test-warm-lane-audit-z4-XXXXXX)"
+_TMPDIRS+=("$Z4_SCRIPTS")
+cp "$REPO_ROOT/scripts/warm-lane-audit.sh" "$REPO_ROOT"/scripts/lib_*.sh \
+    "$REPO_ROOT/scripts/warm_lane_records.py" "$Z4_SCRIPTS/"
+sed -i 's/^\(HEADROOM_FIELDS=(.*\))$/\1 z4_typo:Z4_NO_SUCH_HEADROOM_VAR)/' \
+    "$Z4_SCRIPTS/warm-lane-audit.sh"
+assert "Z4: fixture control — the private copy appends exactly one element naming an unset variable" \
+    bash -c '[ "$(grep -c "^HEADROOM_FIELDS=(.* z4_typo:Z4_NO_SUCH_HEADROOM_VAR)\$" "$1")" = "1" ]' \
+    _ "$Z4_SCRIPTS/warm-lane-audit.sh"
+
+SCRIPT="$Z4_SCRIPTS/warm-lane-audit.sh" run_helper --mount "$Y3_MOUNT"
+assert "Z4: table — the audit exits non-zero" test "$RC" -ne 0
+assert "Z4: table — stderr names the element" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "z4_typo:Z4_NO_SUCH_HEADROOM_VAR"' _ "$ERR_OUT"
+assert "Z4: table — stdout carries no HEADROOM line" \
+    bash -c '! printf "%s\n" "$1" | grep -q "^HEADROOM"' _ "$OUT"
+
+SCRIPT="$Z4_SCRIPTS/warm-lane-audit.sh" run_helper --mount "$Y3_MOUNT" --format json
+assert "Z4: json — the audit exits non-zero" test "$RC" -ne 0
+assert "Z4: json — stderr names the element" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "z4_typo:Z4_NO_SUCH_HEADROOM_VAR"' _ "$ERR_OUT"
+assert "Z4: json — stdout carries no headroom object" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "\"headroom\""' _ "$OUT"
+
+# Control: the unmodified audit over the same mount exits 0 with its HEADROOM.
+run_helper --mount "$Y3_MOUNT"
+assert "Z4: control — the unmodified audit exits 0 over the same mount" test "$RC" -eq 0
+assert "Z4: control — ...and prints a HEADROOM line carrying resident=" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HEADROOM resident=[0-9]+ "' _ "$OUT"
 
 test_summary
