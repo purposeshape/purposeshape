@@ -9,15 +9,16 @@
 //! `reify-eval`, `reify-test-support`, and other downstream
 //! crates do.  A unit test inside `types.rs` would pass even if a `VARIANT_COUNT` were
 //! narrowed to `pub(crate)` by accident; placing it here pins the *external* contract
-//! that `reify-eval`'s registry-completeness locks depend on.
+//! that crate-external consumers depend on.
 //!
-//! **Deliberately NOT pinned here: the numeric census.**  Each family's actual variant
-//! count is locked at the *consumer* sites, where a mismatch means something real (a
-//! registry array has fallen out of sync with the enum):
-//!   * `reify-eval/src/geometry_ops/tests.rs` — `compile_geometry_op_registry_completeness`
-//!   * `reify-eval/tests/compile_geometry_op_characterization.rs` — the file-level
-//!     `const ALL_*` tables and `coverage_all_variant_families_and_nested_kinds`
+//! **Deliberately NOT pinned here: the numeric census.**  A family's variant count is
+//! locked only where a mismatch means something real (a hand-written table has fallen
+//! out of step with its enum):
 //!   * `reify-compiler/src/geometry_modify.rs` — `CASES.len() == ModifyKind::VARIANT_COUNT`
+//!
+//! Code that needs every variant of a kind enum iterates it through
+//! `strum::IntoEnumIterator` (`SweepKind::iter()`, …) instead of keeping a copy of the
+//! enum that a count would have to guard.
 //!
 //! Hard-coding the values here would cause a spurious test failure whenever a new variant
 //! is legitimately added, without adding contract coverage not already present.  Do not
