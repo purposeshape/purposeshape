@@ -19,6 +19,17 @@
 //! undetermined, of the guard's class, read at the guard (D10(a) and D13
 //! item 3 together; neither names that case alone).
 //!
+//! An argument written by path (`leaf.t = 5mm`, leaf ψ₃ #12085) is judged
+//! here, on the instance its braces are written on, and never by the
+//! instance that receives it. The same batch reads each sub the path passes
+//! through, outermost first, below the instance, and then the parameter's
+//! cell. A present sub is no cell and is passed through. The first absent
+//! hop makes the verdict violated about that hop, never a cell below it (an
+//! undefined own guard makes it undetermined instead, as above). A hop of
+//! undetermined presence leaves the verdict undetermined of its class, and
+//! a failed one blocks it. Past the hops the parameter is judged as one
+//! given by name; its name is declared, since the second output checked it.
+//!
 //! An argument that names no parameter of the instance's definition (a name
 //! the table does not declare, or a member that is no `param`, an instance
 //! among them) is the second output's compile error
@@ -27,6 +38,7 @@
 //! a read of nothing, undefined of class other, and an argument to an
 //! instance answers the failure the first paragraph names.
 
+use reify_core::PathName;
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_ir::Value;
 
@@ -45,7 +57,7 @@ pub(crate) struct ArgumentsVerdictKind;
 impl Kind for ArgumentsVerdictKind {
     type Out = Verdict;
     const ID: KindId = kind_ids::ARGUMENTS_VERDICT;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<Verdict> {
         let given = match core_seam::need::<Vec<Given>, _>(cx, &Ref::binding(GIVEN)).await {
@@ -55,8 +67,9 @@ impl Kind for ArgumentsVerdictKind {
         let of_instance = |step| Ref::binding(INSTANCE).step(step);
         let cells: Vec<Ref> = given
             .iter()
-            .map(|given| of_instance(step_map::member(&given.parameter)))
+            .map(|given| below_instance(given.through.iter().chain([&given.parameter])))
             .collect();
+        let hops: Vec<Vec<Ref>> = given.iter().map(|given| hops(&given.through)).collect();
         let guards: Vec<(u64, Ref)> = given
             .iter()
             .filter_map(|given| given.argument_guard)
@@ -65,13 +78,23 @@ impl Kind for ArgumentsVerdictKind {
         let wanted: Vec<Ref> = cells
             .iter()
             .cloned()
+            .chain(hops.iter().flatten().cloned())
             .chain(guards.iter().map(|(_, at)| at.clone()))
             .collect();
         let mut answers = core_seam::read_cells(cx, &wanted).await.into_iter();
         let cell_answers: Vec<Answered> = answers.by_ref().take(cells.len()).collect();
+        let hop_answers: Vec<Vec<Answered>> = hops
+            .iter()
+            .map(|hops| answers.by_ref().take(hops.len()).collect())
+            .collect();
         let mut guard_answers = guards.into_iter().zip(answers);
         let mut judged = Judged::default();
-        for ((given, at), answered) in given.iter().zip(&cells).zip(cell_answers) {
+        for (((given, at), answered), (hops, hop_answers)) in given
+            .iter()
+            .zip(&cells)
+            .zip(cell_answers)
+            .zip(hops.iter().zip(hop_answers))
+        {
             let mut undetermined_guard = None;
             if given.argument_guard.is_some() {
                 let ((k, guard_at), guard) = guard_answers
@@ -85,6 +108,11 @@ impl Kind for ArgumentsVerdictKind {
                         undetermined_guard = Some((guard_at, class));
                     }
                 }
+            }
+            match judged.through(hops, hop_answers, &undetermined_guard) {
+                Ok(Through::Reached) => {}
+                Ok(Through::Stopped) => continue,
+                Err(answered) => return answered,
             }
             if let Err(answered) = judged.add(given, at, answered, undetermined_guard) {
                 return answered;
@@ -103,6 +131,31 @@ impl Kind for ArgumentsVerdictKind {
     }
 }
 
+/// The member reached from the instance through `names`, outermost first.
+fn below_instance<'a>(names: impl IntoIterator<Item = &'a PathName>) -> Ref {
+    names.into_iter().fold(Ref::binding(INSTANCE), |at, name| {
+        at.step(step_map::member(name))
+    })
+}
+
+/// Each sub a path passes through, outermost first, at its place below the
+/// instance: `through`'s first name, then its first two, and so on. None
+/// for an argument written by name.
+fn hops(through: &[PathName]) -> Vec<Ref> {
+    (1..=through.len())
+        .map(|hop| below_instance(&through[..hop]))
+        .collect()
+}
+
+/// Whether a path's hops let its parameter's cell be judged.
+enum Through {
+    /// Every hop is there: judge the parameter.
+    Reached,
+    /// A hop is absent or of undetermined presence, and is judged in the
+    /// parameter's place.
+    Stopped,
+}
+
 /// What the parameters given an argument come to so far.
 #[derive(Default)]
 struct Judged {
@@ -114,6 +167,49 @@ struct Judged {
 }
 
 impl Judged {
+    /// Judges the hops of a path, each at its ref in `hops` as `answered`,
+    /// outermost first, whose argument's guard is `undetermined_guard` where
+    /// that guard is undefined: a present sub reads as no cell and is passed
+    /// through. The first absent hop is absent in the parameter's place
+    /// (undetermined of the guard's class under an undefined guard), the
+    /// first of undetermined presence undetermined of its class, and a
+    /// failed one blocks the verdict, its `Err`. A hop read as a value is a
+    /// member the path cannot pass, the second output's compile error, and
+    /// counts as a read of nothing, as an undeclared name does.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+    )]
+    fn through(
+        &mut self,
+        hops: &[Ref],
+        answered: Vec<Answered>,
+        undetermined_guard: &Option<(Ref, Class)>,
+    ) -> Result<Through, Produced<Verdict>> {
+        for (at, answered) in hops.iter().zip(answered) {
+            match answered {
+                Answered::NotACell => {}
+                Answered::Failed => return Err(core_seam::blocked_by(at.clone())),
+                Answered::Absent => {
+                    match undetermined_guard {
+                        Some(guard) => self.undetermined.push(guard.clone()),
+                        None => self.absent.push(at.clone()),
+                    }
+                    return Ok(Through::Stopped);
+                }
+                Answered::PresenceUndetermined(class) => {
+                    self.undetermined.push((at.clone(), class));
+                    return Ok(Through::Stopped);
+                }
+                Answered::Value(..) | Answered::Undefined(_) => {
+                    self.undetermined.push((at.clone(), Class::Other));
+                    return Ok(Through::Stopped);
+                }
+            }
+        }
+        Ok(Through::Reached)
+    }
+
     /// Judges the parameter `given`, read at `at` as `answered`, whose
     /// argument's guard is `undetermined_guard` where that guard is
     /// undefined, at its ref and of its class; `Err` is what the body

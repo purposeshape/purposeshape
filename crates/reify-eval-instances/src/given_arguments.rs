@@ -3,7 +3,8 @@
 //! an expression, the values it was made with (design 15.1, rule B). A root
 //! is given none. The verdict on the instance's arguments is given each
 //! parameter they give an argument, with the braces guard it is written
-//! under, which only a written argument has.
+//! under, which only a written argument has, and, for one written by path,
+//! the subs the path passes through below the instance.
 
 use reify_core::PathName;
 
@@ -66,15 +67,18 @@ impl<'a> GivenArguments<'a> {
     pub(crate) fn given(self, declared: impl Fn(&PathName) -> bool) -> Vec<Given> {
         match self {
             GivenArguments::Written(arguments) => {
-                let by_name = arguments.own_parameters().into_iter().map(|parameter| Given {
-                    argument_guard: match arguments.own_for_parameter(&parameter) {
-                        Some(WrittenArgument::Guarded { guard, .. }) => Some(guard.index),
-                        _ => None,
-                    },
-                    declared: declared(&parameter),
-                    through: Vec::new(),
-                    parameter,
-                });
+                let by_name = arguments
+                    .own_parameters()
+                    .into_iter()
+                    .map(|parameter| Given {
+                        argument_guard: match arguments.own_for_parameter(&parameter) {
+                            Some(WrittenArgument::Guarded { guard, .. }) => Some(guard.index),
+                            _ => None,
+                        },
+                        declared: declared(&parameter),
+                        through: Vec::new(),
+                        parameter,
+                    });
                 let by_path = arguments.paths().iter().map(|path| Given {
                     parameter: path.argument.parameter.clone(),
                     argument_guard: path

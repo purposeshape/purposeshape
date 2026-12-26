@@ -220,14 +220,14 @@ impl WrittenArguments {
             .iter()
             .enumerate()
             .flat_map(|(line, handed)| {
-            handed
-                .arguments()
-                .iter()
-                .filter(|argument| argument.is_for(parameter))
-                .map(move |argument| Writing {
-                    line: Some(line),
-                    argument: &argument.argument,
-                })
+                handed
+                    .arguments()
+                    .iter()
+                    .filter(|argument| argument.is_for(parameter))
+                    .map(move |argument| Writing {
+                        line: Some(line),
+                        argument: &argument.argument,
+                    })
             })
             .collect()
     }

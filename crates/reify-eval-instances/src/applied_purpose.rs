@@ -39,8 +39,9 @@ pub(crate) struct DeclaredPurpose {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum PurposeEvaluation {
-    /// By the instance kind, instantiating as this says.
-    Instance(PurposeInstantiation),
+    /// By the instance kind, instantiating as this says (boxed, since the
+    /// arguments it carries are far larger than a failure).
+    Instance(Box<PurposeInstantiation>),
     /// By no kind: the purpose instance answers this failure.
     Failure(InstanceFailure),
 }
@@ -101,11 +102,11 @@ fn evaluation(
     let Some(subjects) = subjects else {
         return no_kind_supplied();
     };
-    PurposeEvaluation::Instance(PurposeInstantiation {
+    PurposeEvaluation::Instance(Box::new(PurposeInstantiation {
         definition: applied.purpose.clone(),
         arguments: application_arguments(site, member, applied.purpose.name()),
         subjects,
-    })
+    }))
 }
 
 /// The value arguments `site`'s owner wrote on the application `member` of
