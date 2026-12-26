@@ -103,6 +103,7 @@ DECODED_PARAM_STRUCTURES = (
     ("tensegrity", TENSEGRITY_PARAMS, "φ #9295"),
 )
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
+SELECTOR_EVAL_LEAF = "crates/reify-eval/src/geometry_ops/selector_eval/leaf.rs"
 SAMPLED_FIELD_LAYOUT_OWNER = "crates/reify-ir/src/sampled.rs"
 # SampledField's own crate: home of with_data and the Clone impl.
 SAMPLED_FIELD_HOME = "crates/reify-ir/"
@@ -117,7 +118,7 @@ PARAM_LABEL_ALLOWLIST = {
                  "crates/reify-eval/src/dynamics_ops.rs",
                  "crates/reify-eval/src/engine_build.rs"),
     # Builtin argument names, not options params.
-    "tol": (GEOMETRY_OPS,),
+    "tol": (SELECTOR_EVAL_LEAF,),
     "adaptive": (GEOMETRY_OPS,),
 }
 

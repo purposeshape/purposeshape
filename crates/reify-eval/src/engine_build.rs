@@ -12055,7 +12055,7 @@ impl Engine {
     /// a realized `Value::GeometryHandle` cell; the pure `eval_expr` path cannot
     /// reach the kernel, the construction history, or the dedup primitive, so it
     /// leaves the cell at `Value::Undef`. This pass resolves each still-`Undef`
-    /// cell via [`crate::geometry_ops::try_eval_feature_datum_projection`], which
+    /// cell via [`crate::geometry_ops::selector_eval::datum_projection::try_eval_feature_datum_projection`], which
     /// asks `world` — the walk's one resolver, so a datum the walk's slots have
     /// already resolved or reported is answered from its memo — for the
     /// feature's datum: a unique datum ⇒ its `Value`, a zero/many group ⇒ a
@@ -12092,7 +12092,7 @@ impl Engine {
             .collect();
 
         for (cell_id, expr) in candidates {
-            if let Some(value) = crate::geometry_ops::try_eval_feature_datum_projection(
+            if let Some(value) = crate::geometry_ops::selector_eval::datum_projection::try_eval_feature_datum_projection(
                 &expr,
                 values,
                 world,

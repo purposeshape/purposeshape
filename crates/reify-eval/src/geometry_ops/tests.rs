@@ -11,6 +11,8 @@
         TransformKind,
     };
     use reify_ir::GeometryHandleId;
+    use super::selector_eval::datum_projection::try_eval_feature_datum_projection;
+    use crate::realized_world::RealizedWorld;
 
     /// Assert an unresolved-selector diagnostic carries none of the STAGING
     /// wording task 5208 retired.
@@ -20437,7 +20439,7 @@
     // an honest diagnostic instead of a silent `Value::Undef`, and that the β
     // datum→datum path is NOT captured by the new branch.
 
-    /// [`super::try_eval_feature_datum_projection`] asking a world over a walk
+    /// [`try_eval_feature_datum_projection`] asking a world over a walk
     /// of its own on `kernel`.
     fn feature_datum_projection_in_a_fresh_walk(
         expr: &reify_ir::CompiledExpr,
@@ -20456,7 +20458,7 @@
             &realized_reprs,
             &walk,
         );
-        super::try_eval_feature_datum_projection(expr, values, &world, diagnostics)
+        try_eval_feature_datum_projection(expr, values, &world, diagnostics)
     }
 
     /// A feature→datum projection whose receiver STATICALLY types as a topology
