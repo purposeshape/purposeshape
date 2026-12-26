@@ -4,6 +4,114 @@
 //! Whether two paths are one instance is no answer at either path: it is
 //! whether the core made one instance node for both, so the row is
 //! compared by the instance bodies the core runs, not by one answer.
+//!
+//! Each row is compared on a fresh host of its own: the row's path's
+//! summary is asked, then the presence of the named path, `other`, from
+//! the instance that declares it, which runs every instance body above
+//! `other` but not `other`'s own. Then `other`'s summary is asked, and the
+//! instance bodies it runs, `other`'s own and those below it, are counted
+//! (`Host::body_runs`). None ran means `other` is the node the first ask
+//! made, so the two are identical; any ran means `other` is a node of its
+//! own. Counting from before the declarer's presence would count the
+//! bodies of `other`'s ancestors too, which can differ from the row path's
+//! while `other` itself is the same node.
+//!
+//! A path the host refuses, and a path whose summary answers anything but
+//! a summary (a path naming no instance answers `Absent`), is a miss naming
+//! what was answered: no body running for it is no identity.
+
+use reify_core::{InstancePath, PathStep};
+use reify_eval_instances::{DemandError, Host, HostAnswer, Loaded};
+
+/// The instance kind, whose body runs once per instance node the core
+/// makes: two paths it shares are one node, and run it once.
+pub const INSTANCE: &str = "instances.instance";
+
+/// What asking an identity row's named path cost: the instance bodies its
+/// summary ran, its own and those below it; or why the two paths could not
+/// be compared.
+pub type IdentityRuns = Result<u64, String>;
+
+/// On `host`, freshly loaded with `loaded`: `path`'s summary is asked, then
+/// the presence of `other` from its declarer, and the instance bodies
+/// asking `other`'s summary then runs are counted. A refusal, or a summary
+/// not answered, is the error, naming its path.
+pub fn instance_runs_of(
+    host: &mut Host,
+    loaded: &Loaded,
+    path: &InstancePath,
+    other: &InstancePath,
+) -> IdentityRuns {
+    summary(host, loaded, path)?;
+    if let Some(declarer) = declarer(other) {
+        host.answer(loaded, &declarer)
+            .map_err(|refused| refusal(&declarer, &refused))?;
+    }
+    let before = host.body_runs();
+    summary(host, loaded, other)?;
+    Ok(host.body_runs().since(&before).of_kind(INSTANCE))
+}
+
+/// How `runs`, what asking `other` cost after `path` ([`instance_runs_of`]),
+/// misses the row at `path` saying the two are one instance (`identical`)
+/// or two; none where it meets it.
+pub fn identity_mismatch(
+    path: &InstancePath,
+    other: &InstancePath,
+    identical: bool,
+    runs: &IdentityRuns,
+) -> Option<String> {
+    let ran = match runs {
+        Ok(ran) => *ran,
+        Err(why) => {
+            return Some(format!(
+                "whether `{other}` is one instance with `{path}` cannot be compared: {why}"
+            ));
+        }
+    };
+    match (identical, ran) {
+        (true, 0) | (false, 1..) => None,
+        (true, ran) => {
+            let bodies = if ran == 1 { "body" } else { "bodies" };
+            Some(format!(
+                "expected `{other}` to be one instance with `{path}`, but its summary, asked after \
+                 `{path}`'s, ran {ran} instance {bodies} of its own: it is no node `{path}`'s ask \
+                 made"
+            ))
+        }
+        (false, _) => Some(format!(
+            "expected `{other}` to be an instance of its own beside `{path}`, but its summary, \
+             asked after `{path}`'s, ran no instance body: it is the node `{path}`'s ask made"
+        )),
+    }
+}
+
+/// Asks `at`'s summary; the error where the host refuses it or answers
+/// anything but a summary.
+fn summary(host: &mut Host, loaded: &Loaded, at: &InstancePath) -> Result<(), String> {
+    let asked = at
+        .then(PathStep::Summary)
+        .map_err(|error| format!("`{at}` has no summary to ask: {error}"))?;
+    match host.answer(loaded, &asked) {
+        Ok(HostAnswer::Summary(_)) => Ok(()),
+        Ok(answered) => Err(format!(
+            "`{asked}` answers {answered:?}, not a summary: `{at}` names no instance"
+        )),
+        Err(refused) => Err(refusal(&asked, &refused)),
+    }
+}
+
+/// The path one step above `at`, from which `at`'s presence is asked; none
+/// for a root.
+fn declarer(at: &InstancePath) -> Option<InstancePath> {
+    let (_, above) = at.steps().split_last()?;
+    InstancePath::from_steps(at.root().clone(), above.to_vec()).ok()
+}
+
+/// The error of the host refusing `at`.
+fn refusal(at: &InstancePath, refused: &DemandError) -> String {
+    format!("the host refuses `{at}`: {refused:?}")
+}
 
 #[cfg(test)]
 mod tests {

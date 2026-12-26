@@ -46,7 +46,10 @@
 //! row's first unknown (ranks_check.rs, leaf ζ #11842), where the blocked
 //! answer's failure starts (`Host::blocked_by`, answer_check.rs), and the
 //! report node of each group of each planning node a `report` row names
-//! (`Host::report`, report_check.rs; both leaf η #11843).
+//! (`Host::report`, report_check.rs; both leaf η #11843). An
+//! `identical_to` or `not_identical_to` row is compared by the instance
+//! bodies asking its named path runs, each row on a fresh host of its own
+//! (identity_check.rs, leaf ψ₃ #12085).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -69,6 +72,7 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::entry::GeometryMemberRow;
 use crate::expectation::{Expectation, Form};
 use crate::gap_check;
+use crate::identity_check::{self, IdentityRuns};
 use crate::measure_check;
 use crate::needs::Need;
 use crate::ranks_check;
@@ -95,7 +99,9 @@ pub type Answers = HashMap<InstancePath, Asked>;
 /// the failure of the answer at each failure row's path pinning
 /// `blocked_by` starts (`Host::blocked_by`), and, by the unknown asked, the
 /// report node of each group of each planning node a `report` row names
-/// (`Host::report`, through the group's first unknown).
+/// (`Host::report`, through the group's first unknown). Beside them, by
+/// each identity row's path and the path it names, what asking the named
+/// path cost on a fresh host of the row's own (identity_check.rs).
 #[derive(Debug, Default)]
 pub struct Beside {
     pub gaps: HashMap<InstancePath, Result<Option<GapAnswer>, DemandError>>,
@@ -103,6 +109,7 @@ pub struct Beside {
     pub solves: HashMap<InstancePath, Asked>,
     pub blocked: HashMap<InstancePath, Blocked>,
     pub reports: HashMap<InstancePath, Asked>,
+    pub identities: HashMap<(InstancePath, InstancePath), IdentityRuns>,
 }
 
 /// The paths of the rows whose comparison is asked beside the paths: each
@@ -200,7 +207,7 @@ fn group_problems(
         .collect();
     let paths: Vec<&InstancePath> = rows_paths.into_iter().chain(&summaries).collect();
     let beside_rows = beside_paths(rows);
-    let (forward, beside, forward_reports) = asked_fresh(
+    let (forward, mut beside, forward_reports) = asked_fresh(
         definitions,
         &roots,
         settings,
@@ -209,6 +216,15 @@ fn group_problems(
         paths.iter().copied(),
         &beside_rows,
     );
+    let mut identity_reports = Vec::new();
+    for (path, other) in identity_rows(rows) {
+        let (mut host, loaded) = fresh_host(definitions, &roots, settings, kinds, solving);
+        let runs = identity_check::instance_runs_of(&mut host, &loaded, path, other);
+        identity_reports.extend(host.take_reports());
+        beside
+            .identities
+            .insert((path.clone(), other.clone()), runs);
+    }
     let answered: Vec<Answered<InstancePath, Asked>> = paths
         .iter()
         .map(|path| Answered {
@@ -266,7 +282,7 @@ fn group_problems(
             FreshMismatch::Unanswered { why, .. } => match why {},
         }
     }
-    for reports in [&forward_reports, &reverse_reports] {
+    for reports in [&forward_reports, &reverse_reports, &identity_reports] {
         problems.extend(report_problems(&entry.id, reports));
     }
     problems
@@ -339,6 +355,23 @@ pub fn beside_paths<'r>(rows: &[(&'r InstancePath, &Form)]) -> BesidePaths<'r> {
         }
     }
     paths
+}
+
+/// The path and named path of each identity row of `rows`, each pair once,
+/// in row order.
+fn identity_rows<'r>(
+    rows: &[(&'r InstancePath, &'r Form)],
+) -> Vec<(&'r InstancePath, &'r InstancePath)> {
+    let mut pairs = Vec::new();
+    for (path, form) in rows {
+        let Form::Identity { other, .. } = form else {
+            continue;
+        };
+        if !pairs.contains(&(*path, other)) {
+            pairs.push((*path, other));
+        }
+    }
+    pairs
 }
 
 /// The problem of `path`, answered `first` asked in row order but `again`
@@ -543,6 +576,7 @@ pub fn asked_fresh<'p>(
         solves,
         blocked,
         reports,
+        identities: HashMap::new(),
     };
     (answers, beside, host.take_reports())
 }
@@ -575,7 +609,8 @@ pub fn ask<'p>(
 /// How the answers, and what was asked `beside` them, miss the row at
 /// `path`; none where they meet it, or where a path could not be asked,
 /// which is its own problem. A `gap` or `measure` row whose run asked no
-/// gap or measure is a miss.
+/// gap or measure, and an identity row whose run compared no identity, is
+/// a miss.
 fn row_mismatch(
     path: &InstancePath,
     form: &Form,
@@ -597,6 +632,15 @@ fn row_mismatch(
             Some(answer) => measure_check::measure_mismatch(path, measure, answer),
             None => Some("its run asked the host no measure".into()),
         }),
+        Form::Identity { other, identical } => Some(
+            match beside.identities.get(&(path.clone(), other.clone())) {
+                Some(runs) => identity_check::identity_mismatch(path, other, *identical, runs),
+                None => Some(format!(
+                    "its run compared no identity with `{other}`; only the source as written's \
+                     run does"
+                )),
+            },
+        ),
         Form::Report(report) => Some(report_check::report_mismatch(
             path,
             report,

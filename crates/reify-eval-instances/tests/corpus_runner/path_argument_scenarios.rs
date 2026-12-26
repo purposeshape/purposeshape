@@ -11,14 +11,11 @@ use reify_eval_instances::{
 
 use crate::debug_mode::assert_quiet;
 use crate::expected_value;
+use crate::identity_check::instance_runs_of;
 use crate::ordered_answers::answers_on;
 use crate::scenario_builders::{compiled, in_entry, path};
 use crate::solving::{solve_host, solve_kinds};
 use crate::value_match::value_mismatch;
-
-/// The instance kind, whose body runs once per instance node the core
-/// makes: two instances it shares are one node, and run it once.
-const INSTANCE: &str = "instances.instance";
 
 /// Scenario P1's source: `Holder`'s `m` has one writer and the same own
 /// arguments under `Given` and `Bare`, and differs only by the path
@@ -63,13 +60,6 @@ fn assert_value(at: &str, answer: &HostAnswer, expected: &str) {
     }
 }
 
-/// The instance bodies asking `at` runs, on `host` as it stands.
-fn instance_runs(host: &mut Host, loaded: &Loaded, at: &str) -> u64 {
-    let before = host.body_runs();
-    let _ = ask(host, loaded, at);
-    host.body_runs().since(&before).of_kind(INSTANCE)
-}
-
 /// Scenario P1: a path argument reaches the parameter it names, and an
 /// instance given one is a node of its own, while two given the same one by
 /// one writer are one node.
@@ -88,13 +78,14 @@ fn scenario_p1_path_sharing() {
     );
     assert_quiet(&mut host);
 
+    // The runner's identity comparison (identity_check.rs) counts only the
+    // named instance's own bodies and those below it: `Root.c` and
+    // `Root.c.h` differ from `Root.a`'s for reasons of their own, so they
+    // are run first, by the presence of `Root.c.h.m`, and only `m` is left
+    // to share or not.
     let (mut host, loaded) = load(P1, "Root");
-    let _ = ask(&mut host, &loaded, "Root.a.h.m/summary");
-    // `Root.c` and `Root.c.h` differ from `Root.a`'s for reasons of their
-    // own, so they are asked first, by presence, which runs no summary
-    // below them: only `m` is left to share or not.
-    assert_eq!(ask(&mut host, &loaded, "Root.c.h"), HostAnswer::Present);
-    let runs = instance_runs(&mut host, &loaded, "Root.c.h.m/summary");
+    let runs = instance_runs_of(&mut host, &loaded, &path("Root.a.h.m"), &path("Root.c.h.m"))
+        .unwrap_or_else(|why| panic!("{why}"));
     assert!(
         runs >= 1,
         "`Root.c.h.m`, given no path argument, is no node `Root.a.h.m` made: {runs} instance \
@@ -102,9 +93,8 @@ fn scenario_p1_path_sharing() {
     );
 
     let (mut host, loaded) = load(P1, "Root");
-    let first = instance_runs(&mut host, &loaded, "Root.a.h.m/summary");
-    assert!(first >= 1, "the first ask runs instance bodies");
-    let runs = instance_runs(&mut host, &loaded, "Root.b.h.m/summary");
+    let runs = instance_runs_of(&mut host, &loaded, &path("Root.a.h.m"), &path("Root.b.h.m"))
+        .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(
         runs, 0,
         "`Root.b.h.m` is given the same path argument by the same writer as `Root.a.h.m`, so \

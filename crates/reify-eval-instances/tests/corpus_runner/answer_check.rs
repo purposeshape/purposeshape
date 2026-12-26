@@ -220,7 +220,12 @@ fn mismatch_by(
         }
         Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
         Form::Problem(_) => return not_yet(Need::Claim.owner()),
-        Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
+        Form::Identity { .. } => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: identity_check compares it by the \
+                 instance bodies asking the path it names runs"
+            ));
+        }
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
 }
