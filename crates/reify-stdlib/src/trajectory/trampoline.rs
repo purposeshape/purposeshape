@@ -1160,6 +1160,29 @@ mod tests {
         assert!(peak > 1e-4, "the response must be a genuine vibration, peak={peak:.3e}");
     }
 
+    /// Two per-node `Vector3`s, as a modal result spells a mode shape: six
+    /// components, one per FE-node translation, none of them a joint DOF.
+    const TWO_NODE_SHAPE: [[f64; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+
+    /// (task 12411) A per-node mode shape against the one-DOF `mech : Real`
+    /// placeholder is refused with the coded `ModalParticipationMismatch`
+    /// Error. Its six components are not one entry per mechanism DOF, so the
+    /// composer must not dot the joint torques against any prefix of them.
+    #[test]
+    fn simulate_trajectory_value_refuses_a_per_node_shape_for_the_one_dof_placeholder() {
+        let per_node = modal_result(vec![mode(5.0, 0.05, &TWO_NODE_SHAPE)]);
+        let err = simulate_trajectory_value(
+            &constant_accel_profile(0.4, 3.0),
+            &Value::Real(1.0),
+            &per_node,
+        )
+        .expect_err("a six-component per-node shape must be refused for a one-DOF mechanism");
+        assert_eq!(
+            err.to_error("simulate_trajectory").code,
+            Some(reify_core::DiagnosticCode::ModalParticipationMismatch),
+        );
+    }
+
     // ── steps 15/16: input_shape_value (impulse arm) ─────────────────────────────
 
     use super::super::impulse_shaper::convolve_at;
@@ -1743,6 +1766,27 @@ mod tests {
             ),
             "an infeasible RevoluteTOTSShaper (velocity_limit=0) → Undef \
              (ConstraintInfeasible), same as the linear half"
+        );
+    }
+
+    /// (task 12411, TOTS arm) A shaper whose `modes` carry a per-node shape is
+    /// refused with the coded `ModalParticipationMismatch` Error, the same
+    /// refusal `simulate_trajectory_value` gives: the arm's model reaches the
+    /// same simulator, which needs one participation entry per mechanism DOF.
+    #[test]
+    fn input_shape_value_tots_arm_refuses_a_per_node_shape() {
+        let tots = tots_shaper(
+            "TOTSShaper",
+            5.0,
+            50.0,
+            1.0,
+            vec![mode(10.0, 0.05, &TWO_NODE_SHAPE)],
+        );
+        let err = input_shape_value(&p2p_profile(5.0, 0.0, 1.0), &tots)
+            .expect_err("a six-component per-node shape must be refused for a one-DOF mechanism");
+        assert_eq!(
+            err.to_error("input_shape").code,
+            Some(reify_core::DiagnosticCode::ModalParticipationMismatch),
         );
     }
 
