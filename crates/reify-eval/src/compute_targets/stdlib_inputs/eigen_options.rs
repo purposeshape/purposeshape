@@ -389,11 +389,17 @@ mod tests {
     };
     use reify_test_support::values::direction_val;
 
-    use super::super::test_support::{fixed_support, named_target};
+    use super::super::test_support::{
+        assert_partitions_its_structure, fixed_support, named_target,
+    };
     use super::super::{
         DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError, SupportSpec, Target,
+        check_honored_set,
     };
-    use super::{BucklingMode, BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions};
+    use super::{
+        BucklingMode, BucklingOptions, DampingKind, FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET,
+        MechanismModalOptions, ModalOptions,
+    };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
 
@@ -1004,5 +1010,29 @@ mod tests {
             MechanismModalOptions::decode(&options)
                 .unwrap_or_else(|err| panic!("the mechanism does not read {key}: {err}"));
         }
+    }
+
+    // ── (g) modal::free_vibration's C1 declaration ──────────────────────────
+
+    #[test]
+    fn the_free_vibration_declaration_partitions_modal_options() {
+        assert_partitions_its_structure(&FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET);
+    }
+
+    /// PRD C1 invariant 3's free-vibration half (#7084 lands mechanism_modal's):
+    /// the FEA eigensolve honors `element_order` and `shift_frequency`, so a
+    /// P2, shifted solve is silent here.
+    #[test]
+    fn a_p2_shifted_free_vibration_draws_no_warning() {
+        let options = with_fields(
+            modal(),
+            &[
+                ("element_order", Value::enum_unit("ElementOrder", "P2")),
+                ("shift_frequency", hz(25.0)),
+            ],
+        );
+        let warnings =
+            check_honored_set(&options, &FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }
