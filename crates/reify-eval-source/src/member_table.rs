@@ -5,9 +5,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use reify_ast::{
-    AssignmentPath, ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl,
-    MemberDecl, ParamDecl, PortDecl, PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr,
-    TypeExprKind,
+    ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl, ParamDecl,
+    PortDecl, PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
 };
 use reify_compiler::{
     CompilationScope, CompiledSourceUnit, CompiledTrait, ElementBinder, SourceUnitNames,
@@ -26,7 +25,7 @@ use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
 use crate::connection::{self, ConnectWritten, Connection, Connector, InBraces, Place};
 use crate::constructor_auto::ConstructorAuto;
 use crate::count_constraint;
-use crate::definition_scope::{DefinitionNames, template_cell_type};
+use crate::definition_scope::DefinitionNames;
 use crate::forall_range::{self, ForallOver, Ranged};
 use crate::group::{BranchCondition, conditioned_branches, held_branches};
 use crate::guard::{self, BracesGuards, Guard};
@@ -35,7 +34,7 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
 use crate::objective::{Sense, WrittenObjective};
-use crate::path_arguments::PathArguments;
+use crate::path_arguments::{self, PathArguments};
 use crate::port_body;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
@@ -1828,12 +1827,6 @@ impl<'l> Lowering<'l> {
             written.names,
         )
         .and_then(Result::ok);
-        let parameters = target.as_ref().map(|target| target.template);
-        let parameter_type = |parameter: &str| {
-            parameters
-                .and_then(|template| template_cell_type(template, parameter))
-                .filter(|ty| **ty != Type::Error)
-        };
         let writes_braces = instance.members.is_some() || !instance.assignments.is_empty();
         let target_subs = target
             .as_ref()
@@ -1890,10 +1883,10 @@ impl<'l> Lowering<'l> {
                     },
                 });
         let units = own.and(braces_scope.as_ref());
-        let path_type = |path: &AssignmentPath| {
+        let parameter_type = |names: &[&str]| {
             target
                 .as_ref()
-                .and_then(|target| path_parameter_type(target, path, self.modules))
+                .and_then(|target| path_arguments::parameter_type(target, names, self.modules))
         };
         let arguments = unit::instance_arguments(
             instance,
@@ -1901,7 +1894,6 @@ impl<'l> Lowering<'l> {
             own,
             units,
             parameter_type,
-            path_type,
             self.diagnostics,
             &mut self.units,
         );
@@ -2146,39 +2138,6 @@ impl<'l> Lowering<'l> {
 /// What the sub `name` written at `span`, whose written target is `element`,
 /// resolves to: as `subs` resolves it, or in a purpose's body, whose subs are
 /// not resolved ahead, the definition `element` binds to in `names`.
-/// The declared type of the parameter `path` ends at, the path written in the
-/// braces of an instance of `target`: each hop but the last a single sub of
-/// the definition the previous hop resolves to, by its existing-compile
-/// template, read in the module that declares that definition. `None` where
-/// a hop does not resolve so, a hop of a generic or collection sub included,
-/// or the last name is no cell of a definition reached; whether the path is
-/// a fault is judged once every table exists ([`crate::path_arguments`]).
-fn path_parameter_type(
-    target: &SubTarget<'_>,
-    path: &AssignmentPath,
-    modules: &ModuleSet<'_, '_>,
-) -> Option<Type> {
-    let (last, hops) = path.hops().split_last()?;
-    let mut template = target.template;
-    let mut module = modules.module(target.name.module())?;
-    for hop in hops {
-        let sub = template
-            .sub_components
-            .iter()
-            .find(|sub| sub.name == hop.name)
-            .filter(|sub| !sub.is_collection && sub.type_args.is_empty())?;
-        let next = module.sub_target(&sub.structure_name)?;
-        if !next.template.type_params.is_empty() {
-            return None;
-        }
-        module = modules.module(next.name.module())?;
-        template = next.template;
-    }
-    template_cell_type(template, &last.name)
-        .filter(|ty| **ty != Type::Error)
-        .cloned()
-}
-
 fn resolved_sub<'s, 'm: 's>(
     subs: Option<&'s ResolvedSubs<'s>>,
     span: SourceSpan,

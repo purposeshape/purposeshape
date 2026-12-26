@@ -19,10 +19,55 @@
 //! `PathHopCollectionNotAccepted` and `PathLastNameIsLet`; a last name that
 //! is neither a parameter nor a `let` is `SubArgumentNamesNoParameter`, by
 //! the test a one-name argument meets.
+//!
+//! Before that, while a table is lowered, [`parameter_type`] gives the type
+//! an argument's unit is expected to have, a one-name argument's and a
+//! path's alike, from the existing compile's templates.
 
-use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
+use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 
+use crate::definition_scope::template_cell_type;
+use crate::module_context::{ModuleSet, SubTarget};
 use crate::unit::WrittenInstance;
+
+/// The declared type of the parameter the names `names` reach, written in
+/// the braces or the call of an instance of `target`: one name is a
+/// parameter of `target`; for a path, each name but the last is a single
+/// sub of the definition the previous name reaches, by its existing-compile
+/// template, read in the module that declares that definition. `None`
+/// where a name does not resolve so, a hop of a generic or collection sub
+/// included, or the last name is no cell of the definition reached, or its
+/// type is [`Type::Error`]. Whether a path is a fault is judged once every
+/// table exists ([`PathArguments::check`]), where a hop is looked for in
+/// every declaration of its name; a path this walk gives up on compiles its
+/// unit with no expected type.
+pub(crate) fn parameter_type(
+    target: &SubTarget<'_>,
+    names: &[&str],
+    modules: &ModuleSet<'_, '_>,
+) -> Option<Type> {
+    let (last, hops) = names.split_last()?;
+    let mut definition = target.name.clone();
+    let mut template = target.template;
+    for hop in hops {
+        let sub = template
+            .sub_components
+            .iter()
+            .find(|sub| sub.name == *hop)
+            .filter(|sub| !sub.is_collection && sub.type_args.is_empty())?;
+        let next = modules
+            .module(definition.module())?
+            .sub_target(&sub.structure_name)?;
+        if !next.template.type_params.is_empty() {
+            return None;
+        }
+        definition = next.name;
+        template = next.template;
+    }
+    template_cell_type(template, last)
+        .filter(|ty| **ty != Type::Error)
+        .cloned()
+}
 
 /// The paths the subs and keyed entries of one table write, each for the
 /// definition its instance resolves to.

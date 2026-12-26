@@ -191,3 +191,73 @@ fn a_one_name_braces_argument_is_still_listed() {
     assert_eq!(parameters, ["t"]);
     assert!(m.path_arguments.is_empty(), "{:#?}", m.path_arguments);
 }
+
+/// A path argument's unit compiles expecting the type of the parameter the
+/// path ends at, as a one-name argument's and a call-form argument's
+/// compile expecting their parameter's: each records that type as its
+/// `parameter_type`, so a name, a call and a path are typed alike. Through
+/// a hop the walk ahead of the tables does not follow, a generic sub's, the
+/// value compiles with no expected type and records none; which hop that
+/// is decides nothing else, since the path is judged once every table
+/// exists, and the second output reports no argument's type mismatch for
+/// a one-name argument either.
+#[test]
+fn a_path_argument_expects_the_type_of_the_parameter_it_ends_at_as_a_name_does() {
+    let output = accepted(
+        Path::new("path_argument_types.ri"),
+        "trait Seal {}\n\
+         structure def Gasket : Seal {}\n\
+         structure def LeafW { param w : Length = 3mm }\n\
+         structure def MidW { sub leaf : LeafW }\n\
+         structure def Holder<T: Seal> { sub leaf : LeafW }\n\
+         structure def OuterG { sub h : Holder<Gasket> }\n\
+         structure def Top {\n    \
+             sub by_name : LeafW { w = 5mm }\n    \
+             sub by_call = LeafW(w: 5mm)\n    \
+             sub by_path : MidW { leaf.w = 5mm }\n    \
+             sub by_generic_hop : OuterG { h.leaf.w = 5mm }\n\
+         }\n",
+    );
+    assert_no_error(&output);
+    let top = table(&output, "Top");
+    let only_argument = |sub: &str| {
+        let arguments = &member(top, sub).arguments;
+        assert_eq!(
+            arguments.len(),
+            1,
+            "`{sub}` writes one argument: {arguments:#?}"
+        );
+        arguments[0].clone()
+    };
+    let only_path = |sub: &str| {
+        let paths = &member(top, sub).path_arguments;
+        assert_eq!(paths.len(), 1, "`{sub}` writes one path: {paths:#?}");
+        paths[0].argument.clone()
+    };
+    let by_name = only_argument("by_name");
+    assert!(
+        by_name.parameter_type.is_some(),
+        "the one-name argument expects `w`'s type: {by_name:#?}"
+    );
+    let by_call = only_argument("by_call");
+    assert_eq!(by_call.written, ArgumentScope::Call);
+    assert_eq!(
+        by_call.parameter_type, by_name.parameter_type,
+        "a call-form argument expects the type a one-name one does"
+    );
+    let by_path = only_path("by_path");
+    assert_eq!(
+        by_path.parameter_type, by_name.parameter_type,
+        "`leaf.w` expects the type `w` does when named: {by_path:#?}"
+    );
+    let by_generic_hop = only_path("by_generic_hop");
+    assert_eq!(
+        by_generic_hop.parameter_type, None,
+        "through the generic sub `h`, the value compiles with no expected type: \
+         {by_generic_hop:#?}"
+    );
+    assert!(
+        by_generic_hop.unit.is_some(),
+        "it compiles all the same: {by_generic_hop:#?}"
+    );
+}

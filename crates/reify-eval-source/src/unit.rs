@@ -669,50 +669,46 @@ impl<'d> WrittenInstance<'d> {
 
 /// The arguments `written` writes: its call-form arguments, whose units
 /// compile in `call`, then its braces assignments, whose units compile in
-/// `braces`, each expected to be of the type `parameter_type` gives its
-/// parameter. An argument written `auto` is marked an unknown and has no
-/// unit. An assignment's guard is numbered among the braces' guards, and its
-/// condition, a `Bool`, compiles in `braces` too. With no scope, the
-/// arguments and guards are listed with no unit. An assignment written by
-/// path is listed apart, as a [`PathArgument`], the same way, expected to be
-/// of the type `path_type` gives the parameter the path ends at; whether the
-/// path names one is judged once every table exists
-/// ([`crate::path_arguments`]). Each argument's text is taken from `text`,
-/// the module whose text wrote it.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn instance_arguments<'t>(
+/// `braces`, each expected to be of the type `parameter_type` gives the
+/// names it is written by: one name for a call-form argument or a one-name
+/// assignment, each hop for an assignment written by path
+/// ([`crate::path_arguments::parameter_type`]). An argument written `auto`
+/// is marked an unknown and has no unit. An assignment's guard is numbered
+/// among the braces' guards, and its condition, a `Bool`, compiles in
+/// `braces` too. With no scope, the arguments and guards are listed with no
+/// unit. An assignment written by path is listed apart, as a
+/// [`PathArgument`], the same way; whether the path names a parameter is
+/// judged once every table exists ([`crate::path_arguments`]). Each
+/// argument's text is taken from `text`, the module whose text wrote it.
+pub(crate) fn instance_arguments(
     written: &WrittenInstance<'_>,
     text: &ModuleContext<'_>,
     call: Option<&UnitScope<'_, '_>>,
     braces: Option<&UnitScope<'_, '_>>,
-    parameter_type: impl Fn(&str) -> Option<&'t Type>,
-    path_type: impl Fn(&AssignmentPath) -> Option<Type>,
+    parameter_type: impl Fn(&[&str]) -> Option<Type>,
     diagnostics: &mut Vec<Diagnostic>,
     sink: &mut UnitSink,
 ) -> InstanceArguments {
+    let call_types: BTreeMap<&str, Option<Type>> = written
+        .call
+        .iter()
+        .map(|(parameter, _)| (parameter.as_str(), parameter_type(&[parameter.as_str()])))
+        .collect();
     let mut arguments = call_arguments(
         written.call,
         written.of,
         text,
         call,
-        &parameter_type,
+        |parameter: &str| call_types.get(parameter)?.as_ref(),
         diagnostics,
         sink,
     );
     let mut paths = Vec::new();
     let braces_guards = written.braces_guards();
     for &(path, value, guard) in &written.assignments {
-        let (parameter, expected) = match path.as_name() {
-            Some(name) => (name.name.as_str(), parameter_type(&name.name).cloned()),
-            None => (
-                path.hops()
-                    .last()
-                    .expect("an assignment path is never empty")
-                    .name
-                    .as_str(),
-                path_type(path),
-            ),
-        };
+        let names: Vec<&str> = path.hops().iter().map(|hop| hop.name.as_str()).collect();
+        let expected = parameter_type(&names);
+        let parameter = names.last().expect("an assignment path is never empty");
         let written_name = path.to_string();
         let reader = argument_reader(&written_name, written.of);
         let unknown = is_auto(value);
