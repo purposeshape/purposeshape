@@ -60,12 +60,6 @@ CANONICAL_REPO_ID="local/reify-4ae45bbd"
 SUCCESS_MARKER="INDEX-OK"
 
 _TMPDIRS=()
-cleanup() {
-    local d
-    for d in ${_TMPDIRS+"${_TMPDIRS[@]}"}; do
-        [ -n "$d" ] && rm -rf "$d"
-    done
-}
 trap cleanup EXIT
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/jc-index-reify-scratch-XXXXXX")"
@@ -75,22 +69,6 @@ _TMPDIRS+=("$SCRATCH")
 # Registered in _TMPDIRS here, in the MAIN shell, exactly once.
 _RUN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/jc-index-reify-root-XXXXXX")"
 _TMPDIRS+=("$_RUN_ROOT")
-
-# mk_tmpdir — a fixture dir, echoed on stdout.
-#
-# SUBSHELL-SAFE BY CONSTRUCTION, and that is the whole reason it nests under
-# $_RUN_ROOT rather than appending to _TMPDIRS itself. Every call site reads
-# `X="$(mk_tmpdir)"`, so this body runs in a command-substitution SUBSHELL, and
-# a `_TMPDIRS+=("$d")` performed here would be silently DISCARDED when that
-# subshell exits — leaking every fixture dir this suite ever mints (measured:
-# 1476 leaked `jc-index-reify-*` dirs on this host before this fix; see
-# test_with_jcodemunch_serve.sh's mk_tmpdir for the sibling fix this mirrors).
-# Anchoring cleanup on the one root means the existing `rm -rf` reclaims
-# everything in one shot — the same reasoning test_helpers.sh's
-# make_isolated_lane documents.
-mk_tmpdir() {
-    mktemp -d "$_RUN_ROOT/fixture-XXXXXX"
-}
 
 # jc_field <field> [args...] — the value of a `<field>` line from one run of the
 # script. The script's exit status is deliberately IGNORED: identity is printed
@@ -282,18 +260,18 @@ with_ld_poison() {
     return "$rc"
 }
 
-# require_nonempty <label> <value> — the anti-vacuity guard every substring
-# assertion below runs FIRST.
+# require_nonempty <label> <value> (shared, from the guard lib) is the
+# anti-vacuity guard every substring assertion below runs FIRST.
 #
 # `grep -qF -- ""` matches EVERY line, so an expected substring that arrives
 # EMPTY does not fail — it silently degrades its assertion to "the command ran",
 # and the test keeps reporting PASS while checking nothing.
 #
-# Same discipline the argv checkers already apply (argv_lacks / argv_word_absent
-# both refuse an empty argv rather than pass vacuously): a dead instrument must
-# fail loudly, never read green.
+# Same discipline the argv checkers already apply (the shared argv_lacks and
+# this suite's argv_word_absent both refuse an empty argv rather than pass
+# vacuously): a dead instrument must fail loudly, never read green.
 #
-# WHAT THIS DOES NOT COVER, measured rather than assumed. It catches a want that
+# WHAT IT DOES NOT COVER, measured rather than assumed. It catches a want that
 # is empty IN FULL. It cannot catch a want built as a literal prefix PLUS a
 # substitution — "repo=local/$(recompute_repo_name …)" stays non-empty as
 # "repo=local/" even when the substitution yields nothing, and the script prints
@@ -303,14 +281,6 @@ with_ld_poison() {
 # why Test 14 hoists SEAM_SLUG into its fixture FAIL arm instead of inlining it.
 # It is the only call site of that shape today (checked: it is the only expect_*
 # call embedding a command substitution).
-require_nonempty() {
-    if [ -z "$2" ]; then
-        printf 'the expected %s is EMPTY — the assertion would be vacuous (an empty substring matches everything)\n' \
-            "$1" >&2
-        return 1
-    fi
-    return 0
-}
 
 # expect_refusal <marker> [args...] — the script must exit NON-ZERO, carry
 # <marker> on STDERR, and print NO success summary. All three together: an
@@ -517,23 +487,14 @@ argv_has() {
     esac
 }
 
-# The two BAN checkers below must refuse an EMPTY argv rather than pass on it.
-# A negative assertion over nothing is satisfied by nothing: without this, a
-# --dry-run that stopped emitting an exec line at all would leave both bans
-# reporting green forever — the dead-instrument shape this suite exists to
-# avoid. (check_dry_run_shape also catches that, but a guard that depends on a
-# sibling assert to not be vacuous is one refactor away from being vacuous.)
-argv_lacks() {
-    local argv; argv="$(dry_run_argv "$1")"
-    if [ -z "$argv" ]; then
-        printf 'no exec line to check the %s ban against (the assertion would be vacuous)\n' "$2" >&2
-        return 1
-    fi
-    case "$argv" in
-        *"$2"*) printf 'constructed argv CONTAINS the banned %s:\n  %s\n' "$2" "$argv" >&2; return 1 ;;
-        *) return 0 ;;
-    esac
-}
+# The two BAN checkers must refuse an EMPTY argv rather than pass on it: the
+# shared argv_lacks <argv> <needle>... (guard lib), called over
+# `$(dry_run_argv <root>)`, and argv_word_absent below. A negative assertion over
+# nothing is satisfied by nothing: without this, a --dry-run that stopped
+# emitting an exec line at all would leave both bans reporting green forever —
+# the dead-instrument shape this suite exists to avoid. (check_dry_run_shape
+# also catches that, but a guard that depends on a sibling assert to not be
+# vacuous is one refactor away from being vacuous.)
 
 # argv_word_absent <root> <word> — no argv WORD equals <word>. Word-wise, not
 # substring: the fixture root is a /tmp/jc-index-reify-XXXXXX path that
@@ -566,7 +527,7 @@ argv_word_absent() {
 # The lib's own values come from jc_lib_pin_requirement / jc_lib_python in
 # tests/infra/jcodemunch_pin_guard_lib.sh, sourced at the top of this file
 # alongside JC_PIN_LIB_FILE. Both emit NOTHING when they do not match, and every
-# caller below refuses that emptiness through this suite's own require_nonempty
+# caller below refuses that emptiness through the shared require_nonempty
 # rather than comparing "" against "" and reporting agreement.
 #
 # jc_lib_pin_REQUIREMENT, not jc_lib_pin_version: β's argv carries the whole
@@ -1250,7 +1211,7 @@ else
     # `watch`, so banning the subcommand and the flag are two halves of one
     # guarantee and both are asserted.
     assert "argv NEVER contains --paths-from (PRD §4.4: it silently deletes rows)" \
-        argv_lacks "$ARGV_ROOT" --paths-from
+        argv_lacks "$(dry_run_argv "$ARGV_ROOT")" --paths-from
 
     assert "argv NEVER uses the 'index' subcommand (the only path to --paths-from)" \
         argv_word_absent "$ARGV_ROOT" index
