@@ -11,13 +11,16 @@
 //! - **The stdlib census**: every tracked `.ri` file under
 //!   `crates/reify-compiler/stdlib/`, read through the parser for each
 //!   structure's own top-level params and each `@optimized("<id>")` target
-//!   (`stdlib`). A structure name defined twice keeps its first definition.
+//!   (the shared `crate::stdlib_census`). A structure name defined twice
+//!   keeps its first definition.
 //! - **The declarations**: every `HonoredSetDeclaration` const/static literal
-//!   in a tracked `crates/<crate>/src/**/*.rs` file outside this crate and
-//!   outside the test paths `source_shape::is_test_path` names, and outside
-//!   `#[cfg(test)]` items, read by the delimiter-based literal reader
-//!   (`declaration`, PRD §12.1/§12.2). One trampoline may carry one
-//!   declaration per structure it consumes (C1); each is checked on its own.
+//!   in the shared declaration scope (`crate::declaration_scope`: tracked
+//!   `crates/<crate>/src/**/*.rs` files outside this crate and outside the
+//!   test paths `source_shape::is_test_path` names), outside `#[cfg(test)]`
+//!   items, read by the delimiter-based literal reader (`declaration`, over
+//!   the shared `crate::const_literal`, PRD §12.1/§12.2). One trampoline may
+//!   carry one declaration per structure it consumes (C1); each is checked on
+//!   its own.
 //! - **The coverage ledger** [`BASELINE_PATH`], read only when tracked.
 //! - **Task facts**, for the owner lane only: statuses from the run's one
 //!   status source, and `do_not_complete` from the task corpus.
@@ -97,32 +100,26 @@
 //! - A test-only file reached through a parent's `#[cfg(test)] mod x;` is
 //!   masked only when its path is a test path (`tests.rs`, `*_tests.rs`, a
 //!   `tests/` directory, `*_test.rs`): one named otherwise, say
-//!   `fixtures.rs`, is read as production.
+//!   `fixtures.rs`, is read as production (the shared declaration scope's
+//!   limit, `crate::declaration_scope`).
 //! - Params a structure inherits from a trait, or declares inside a guarded
 //!   or match-arm group, are not read; a declaration naming one reads as
 //!   `param-not-on-structure`.
 
 mod declaration;
-mod stdlib;
 
 use crate::kind::{Kind, PdropKind};
 use crate::pdrop_baseline::{
     ADMIT_COMMAND, BASELINE_PATH, MalformedRow, REGENERATE_COMMAND, baseline_rows, parse_baseline,
 };
+use crate::declaration_scope::scoped_files;
 use crate::ratchet_ledger::{Ledger, committed_rows};
+use crate::stdlib_census::{Census, CensusProblem, STDLIB_PREFIX, StdlibStructure, read_census};
 use crate::task_rows::{DbUse, TaskLiveness, task_liveness};
 use crate::{AuditContext, EvidenceRef, Finding, Severity, TrackedFiles};
 use declaration::{Declaration, Unreadable};
 use std::collections::BTreeSet;
 use std::fmt;
-use stdlib::{OptimizedTarget, StdlibFile, StdlibStructure};
-
-/// The directory whose tracked `.ri` files are the stdlib census.
-const STDLIB_PREFIX: &str = "crates/reify-compiler/stdlib/";
-
-/// This crate's own sources, which the declaration scope excludes: the
-/// detector's fixtures are not declarations.
-const SELF_CRATE: &str = "reify-audit";
 
 /// PDROP over the tracked tree: its findings, and whether the owner-liveness
 /// lane read the run's task statuses.
@@ -351,42 +348,22 @@ fn settle_ledger(census: &Census, ledger: &Ledger<String>, findings: &mut Vec<Fi
     }
 }
 
-/// Whether `path` is in the declaration scope: a tracked production Rust
-/// file under a crate's `src/`, outside [`SELF_CRATE`]. The production/test
-/// line is the crate's one test-path rule, `source_shape::is_test_path`, so
-/// a god-file test eviction (`foo/tests.rs`, whose `#[cfg(test)]` sits on the
-/// parent's `mod` line) is not read as production.
-fn in_declaration_scope(path: &str) -> bool {
-    let mut parts = path.split('/');
-    let (Some("crates"), Some(krate), Some("src")) = (parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    krate != SELF_CRATE
-        && parts.next().is_some()
-        && path.ends_with(".rs")
-        && !crate::source_shape::is_test_path(path)
-}
-
-/// Every declaration in the declaration scope, readable or not, with its
-/// path. A scoped file that cannot be read is an `input-unreadable` finding,
-/// since it may hide a declaration.
+/// Every declaration in the shared declaration scope, readable or not, with
+/// its path. A scoped file that cannot be read is an `input-unreadable`
+/// finding, since it may hide a declaration.
 fn read_declarations(
     ctx: &AuditContext<'_>,
     tracked: &TrackedFiles,
     findings: &mut Vec<Finding>,
-) -> Vec<(String, Result<Declaration, declaration::Unreadable>)> {
+) -> Vec<(String, Result<Declaration, Unreadable>)> {
     let mut declarations = Vec::new();
-    for path in tracked
-        .paths()
-        .iter()
-        .filter(|path| in_declaration_scope(path))
-    {
-        let Some(content) = ctx.read_relative(path) else {
+    for file in scoped_files(ctx, tracked) {
+        let path = file.path;
+        let Some(content) = file.content else {
             findings.push(Finding::at_path(
                 Kind::PDrop(PdropKind::InputUnreadable),
                 Severity::High,
-                path.as_str(),
+                path,
                 format!(
                     "{path} is tracked but cannot be read as UTF-8, so a HonoredSetDeclaration \
                      in it would go unchecked"
@@ -397,7 +374,7 @@ fn read_declarations(
         declarations.extend(
             declaration::declarations_in(&content)
                 .into_iter()
-                .map(|read| (path.clone(), read)),
+                .map(|read| (path.to_string(), read)),
         );
     }
     declarations
@@ -672,78 +649,31 @@ fn listed_params(declaration: &Declaration) -> Vec<(&str, &'static str, usize)> 
     honored.chain(ignored).chain(not_applicable).collect()
 }
 
-/// The stdlib census: every tracked `.ri` under [`STDLIB_PREFIX`], each
-/// target at the first path and line that annotates it. A file that cannot
-/// be read or parsed is an `input-unreadable` finding, and so is each
-/// `@optimized` annotation in a parsed file that names no readable target.
+/// The shared stdlib census, each problem met reading it an
+/// `input-unreadable` finding about its file: a file that cannot be read or
+/// parsed, and each `@optimized` annotation in a parsed file that names no
+/// readable target, its line in the detail.
 fn read_stdlib(
     ctx: &AuditContext<'_>,
     tracked: &TrackedFiles,
     findings: &mut Vec<Finding>,
 ) -> Census {
-    let mut census = Census::default();
-    for path in tracked
-        .paths()
-        .iter()
-        .filter(|path| path.starts_with(STDLIB_PREFIX) && path.ends_with(".ri"))
-    {
-        let read = ctx
-            .read_relative(path)
-            .ok_or_else(|| format!("{path} is tracked but cannot be read as UTF-8"))
-            .and_then(|source| stdlib::read_stdlib_file(path, &source));
-        match read {
-            Ok(file) => {
-                findings.extend(file.unread.iter().map(|unread| {
-                    Finding::at_path(
-                        Kind::PDrop(PdropKind::InputUnreadable),
-                        Severity::High,
-                        path.as_str(),
-                        format!("line {}: {}", unread.line, unread.reason),
-                    )
-                }));
-                census.absorb(path, file);
+    let (census, problems) = read_census(ctx, tracked);
+    findings.extend(problems.into_iter().map(|problem| {
+        let (path, detail) = match problem {
+            CensusProblem::Unreadable { path, reason } => (path, reason),
+            CensusProblem::UnreadAnnotation { path, line, reason } => {
+                (path, format!("line {line}: {reason}"))
             }
-            Err(cause) => findings.push(Finding::at_path(
-                Kind::PDrop(PdropKind::InputUnreadable),
-                Severity::High,
-                path.as_str(),
-                cause,
-            )),
-        }
-    }
+        };
+        Finding::at_path(
+            Kind::PDrop(PdropKind::InputUnreadable),
+            Severity::High,
+            path.as_str(),
+            detail,
+        )
+    }));
     census
-}
-
-/// The stdlib's `@optimized` targets and structures, each with the file it
-/// was first read from. A structure name defined twice keeps its first
-/// definition, in tracked order.
-#[derive(Debug, Default)]
-struct Census {
-    targets: Vec<(String, OptimizedTarget)>,
-    structures: Vec<(String, StdlibStructure)>,
-}
-
-impl Census {
-    fn absorb(&mut self, path: &str, file: StdlibFile) {
-        for target in file.targets {
-            if !self.targets.iter().any(|(_, t)| t.target == target.target) {
-                self.targets.push((path.to_string(), target));
-            }
-        }
-        for structure in file.structures {
-            if self.structure(&structure.name).is_none() {
-                self.structures.push((path.to_string(), structure));
-            }
-        }
-    }
-
-    /// The stdlib structure `name`, with its file.
-    fn structure(&self, name: &str) -> Option<(&str, &StdlibStructure)> {
-        self.structures
-            .iter()
-            .find(|(_, s)| s.name == name)
-            .map(|(path, s)| (path.as_str(), s))
-    }
 }
 
 /// The owner-liveness lane (C4 c): each `ignored` entry of each readable
