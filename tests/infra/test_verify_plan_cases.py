@@ -497,6 +497,48 @@ class TestRegionFree(PlanCases):
         )
 
 
+# --- the lane outputs infra members read are made before any infra step ---
+
+# The gitignored lane outputs test_verify_semaphore_e2e.sh's require_lane_preflight_outputs reads, and never makes.
+LANE_PREFLIGHT_OUTPUTS = ("./scripts/tree-sitter-generate.sh", "./scripts/ensure-gui-sidecar-placeholder.sh")
+SELECTIVE_LOOP = "( for _vt in "
+# A source scripts/verify-pipeline-infra-tests.txt maps to that member.
+SEMAPHORE_E2E_SOURCE = "tests/infra/copy_list_preflight_lib.sh"
+SEMAPHORE_E2E = "tests/infra/test_verify_semaphore_e2e.sh"
+
+
+class TestInfraAfterPreflight(PlanCases):
+    """Every role's test and all plans make the lane preflight outputs before their first infra step."""
+
+    def test_the_lane_preflight_outputs_precede_every_infra_step(self):
+        self.clone.start_branch()
+        self.clone.stage(SEMAPHORE_E2E_SOURCE)
+        cells = tuple(itertools.product(GRID_ROLES, TEST_ACTIONS))
+        outcomes = self.check(*(
+            Case(plan(f"{action} --scope branch --include-infra role={role_label(role)}",
+                      action, "--scope", "branch", "--include-infra", env={"DF_VERIFY_ROLE": role}))
+            for role, action in cells
+        ))
+        for (role, action), outcome in zip(cells, outcomes):
+            label = f"role={role_label(role)} action={action}"
+            with self.subTest(label):
+                commands = plan_sections(outcome.stdout)["commands"]
+                infra = next(
+                    (index for index, line in enumerate(commands) if SELECTIVE_LOOP in line or RUN_ALL in line), None
+                )
+                self.assertIsNotNone(infra, f"[{label}] the plan holds an infra step\n{outcome.stdout}")
+                for output in LANE_PREFLIGHT_OUTPUTS:
+                    first = next((index for index, line in enumerate(commands) if output in line), None)
+                    self.assertIsNotNone(first, f"[{label}] the plan runs {output}\n{outcome.stdout}")
+                    self.assertLess(
+                        first, infra,
+                        f"[{label}] {output} first runs at commands line {first}, after the first infra step"
+                        f" at line {infra}",
+                    )
+                if role is None:
+                    self.assertIn(SEMAPHORE_E2E, outcome.stdout, f"[{label}] the selective loop runs the member")
+
+
 # --- what verify does before it plans ---
 
 # _resolve_timeout_knob's call order.
