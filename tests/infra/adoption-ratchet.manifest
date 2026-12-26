@@ -138,13 +138,13 @@ curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_AR
 # value-resolving-pass: realized-world-evaluation PRD §5.8; each value-resolving post-pass folds into the one resolver, so the count only falls.
 value-resolving-pass | ^ *(pub(\(crate\))? )?fn post_process_ | crates/reify-eval/src/engine_build.rs | 14 | α #10154
 # shape-recognizer: realized-world-evaluation PRD §5.8; each top-level-shape recognizer folds into the one resolver, so the count only falls.
-shape-recognizer | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 5 | α #10154
+shape-recognizer | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 4 | α #10154
 # shape-recognizer-query: the same §5.8 ratchet over the recognizers β #8748 moved into geometry_ops/query.rs.
 shape-recognizer-query | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/query.rs | 3 | α #10154
 # shape-recognizer-kinematic: the same §5.8 ratchet over the recognizers β #8748 moved into geometry_ops/kinematic.rs.
 shape-recognizer-kinematic | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/kinematic.rs | 2 | α #10154
 # shape-recognizer-selector-eval: the same §5.8 ratchet over the recognizers γ #8749 moved into geometry_ops/selector_eval/.
-shape-recognizer-selector-eval | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/selector_eval/*.rs | 1 | α #10154
+shape-recognizer-selector-eval | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/selector_eval/*.rs | 2 | α #10154
 # raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
 # capture_print_plan and certified by plan_capture_complete; a piped
 # '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.

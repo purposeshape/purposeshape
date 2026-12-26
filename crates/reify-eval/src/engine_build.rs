@@ -11215,7 +11215,7 @@ impl Engine {
     /// `HashSet<ValueCellId>` return so a caller *could* feed this mint's
     /// flips into [`Engine::re_eval_consumers_of_in_walk_mints`] (or its
     /// `_from_graph` sibling) — mirroring the sibling
-    /// [`crate::geometry_ops::mint_symbolic_topology_selectors_into_values`],
+    /// [`crate::geometry_ops::selector_eval::symbolic::mint_symbolic_topology_selectors_into_values`],
     /// whose flipped set IS consumed there. That wiring was tried and
     /// reverted: it regressed `restrict_field_b5_integration`
     /// (`v_in = sample(restrict(field, region), pt)`, `region` a bare

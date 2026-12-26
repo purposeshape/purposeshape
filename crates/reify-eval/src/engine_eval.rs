@@ -6766,7 +6766,7 @@ impl Engine {
         // Runs immediately AFTER the handle-mint (above) so the symbolic
         // body handle is already present in `values`.
         let selector_mint_flipped =
-            crate::geometry_ops::mint_symbolic_topology_selectors_into_values(
+            crate::geometry_ops::selector_eval::symbolic::mint_symbolic_topology_selectors_into_values(
                 module,
                 &mut values,
                 &mut diagnostics,
@@ -9108,7 +9108,7 @@ impl Engine {
         // eval() call above so the LSP/GUI incremental path also sees
         // symbolic topology selectors.  Runs immediately after handle-mint.
         let selector_mint_flipped =
-            crate::geometry_ops::mint_symbolic_topology_selectors_into_values(
+            crate::geometry_ops::selector_eval::symbolic::mint_symbolic_topology_selectors_into_values(
                 module,
                 &mut values,
                 &mut diagnostics,

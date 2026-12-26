@@ -1637,7 +1637,7 @@ pub(crate) fn eval_ctx_with_meta<'a>(
 ) -> reify_expr::EvalContext<'a> {
     reify_expr::EvalContext::new(values, functions)
         .with_meta(meta_map)
-        .with_symbolic_selector_ctor(crate::geometry_ops::try_eval_symbolic_topology_selector)
+        .with_symbolic_selector_ctor(crate::geometry_ops::selector_eval::symbolic::try_eval_symbolic_topology_selector)
 }
 
 /// Build the per-template meta-map consumed by `eval_ctx_with_meta`.

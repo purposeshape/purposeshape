@@ -280,7 +280,7 @@ impl crate::Engine {
 
 /// Query-family name registries for build()-only ops that consume ABSTRACTED
 /// handles (mechanism snapshots, body-ids), NOT a raw geometry/selector value
-/// — so the structural [`geometry_ops::consumes_geometry_or_selector`] rule
+/// — so the structural [`geometry_ops::selector_eval::symbolic::consumes_geometry_or_selector`] rule
 /// cannot see them and they are keyed by name. Mirror the build-path dispatch
 /// tables (`reify_compiler::units::DYNAMICS_QUERY_NAMES`, units.rs:870;
 /// `try_eval_kinematic_query`'s `KinematicHelper` arms) — kept as small local
@@ -302,10 +302,10 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 ///    type).
 ///
 /// 2. The DERIVED STRUCTURAL RULE (task γ / #4954): a call that *consumes* a
-///    geometry/selector value ([`geometry_ops::consumes_geometry_or_selector`],
+///    geometry/selector value ([`geometry_ops::selector_eval::symbolic::consumes_geometry_or_selector`],
 ///    keyed on argument static types) but is NOT one of the kernel-free
 ///    symbolic-eval-wired selector ctors
-///    ([`geometry_ops::is_symbolic_eval_wired_selector_ctor`], which reads the
+///    ([`geometry_ops::selector_eval::symbolic::is_symbolic_eval_wired_selector_ctor`], which reads the
 ///    single list of them, `geometry_ops::symbolic_eval_helper_for_name`).
 ///    This CLOSES the class the old clause-8 name lists missed — GD&T
 ///    `max_deviation`, `split`, `feature`, the conformance queries, AND any
@@ -342,8 +342,8 @@ fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
     }
     // (2) Derived structural rule: consumes a geometry/selector value, yet is
     // not resolved by the kernel-free symbolic-eval pass ⇒ build()-only.
-    if crate::geometry_ops::consumes_geometry_or_selector(expr)
-        && !crate::geometry_ops::is_symbolic_eval_wired_selector_ctor(expr)
+    if crate::geometry_ops::selector_eval::symbolic::consumes_geometry_or_selector(expr)
+        && !crate::geometry_ops::selector_eval::symbolic::is_symbolic_eval_wired_selector_ctor(expr)
     {
         return true;
     }
