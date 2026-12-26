@@ -1,7 +1,8 @@
 //! The shape of a bound: two-sided and strict, pinned by `==`, through a
 //! product, through a sum of two unknowns, an integer bounded on both
-//! sides, a boolean through a dependent cell, and plain constraints that
-//! contradict.
+//! sides, a boolean through a dependent cell, two sides that meet at the
+//! one value that fits (two plain bounds, and a product's bound against a
+//! plain one), and plain constraints that contradict.
 
 use reify_eval_instances::flat_problem::NotPlainBecause::OtherUnknown;
 
@@ -73,6 +74,24 @@ pub fn cases() -> Vec<Case> {
                  constraint f >= 0.0 }",
             )
             .unknown("on", "Asm.on", &[Bool(false), Bool(true)]),
+        ),
+        Case::stating(
+            Design::new(
+                "two sides that meet at the one value that fits",
+                "Asm",
+                "structure def Asm { let u : Length = {u}   constraint u >= 5mm   \
+                 constraint u <= 5mm }",
+            )
+            .unknown("u", "Asm.u", &[Mm(4.0), Mm(5.0), Mm(6.0)]),
+        ),
+        Case::stating(
+            Design::new(
+                "a product's bound that meets a plain one at the one value that fits",
+                "Asm",
+                "structure def Asm { let u : Length = {u}   constraint u * 2 <= 20mm   \
+                 constraint u >= 10mm }",
+            )
+            .unknown("u", "Asm.u", &[Mm(9.0), Mm(10.0), Mm(11.0)]),
         ),
         Case::stating(
             Design::new(
