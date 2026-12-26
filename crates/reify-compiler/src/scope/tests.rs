@@ -4,7 +4,9 @@ use reify_core::{PortDirection, Severity, Type, ValueCellId};
 use reify_ir::CompiledExpr;
 
 use super::CompilationScope;
+use super::module_env_view::{EmptyModuleEnv, EnvWithTables};
 use super::sub_facts::{MatchArmSub, ResolvedSub};
+use crate::type_resolution::EnumTable;
 use crate::compile_builder::test_support::compile_src;
 use crate::types::{CompiledModule, GuardedDeclArm, GuardedDeclGroup, TopologyTemplate};
 
@@ -767,4 +769,55 @@ fn a_scope_over_an_empty_env_binds_no_constructor() {
         assert!(scope.module.constructor(name).is_none());
     }
     assert!(scope.provider.compiled_module(&p).is_none());
+}
+
+// ── a scope over an overlay of its own env (task #11489) ─────────────────
+
+/// `with_tables` derives a scope that keeps every binding of its source and
+/// reads the overlay's enum and function tables.
+#[test]
+fn a_scope_with_tables_keeps_its_bindings_and_answers_the_overlays_tables() {
+    let m = compile_src(
+        "structure def W { }\nenum Shade { Light, Dark }\nfn twice(x: Real) -> Real { x * 2.0 }\n",
+    );
+    assert!(
+        !m.enum_defs.is_empty() && !m.functions.is_empty() && !m.templates.is_empty(),
+        "NON-VACUITY: the fixture defines a template, an enum and a function"
+    );
+    let registry: std::collections::HashMap<String, &TopologyTemplate> =
+        m.templates.iter().map(|t| (t.name.clone(), t)).collect();
+
+    let mut scope = CompilationScope::unbound("TestEntity");
+    scope.register("x", Type::dimensionless_scalar());
+    scope.set_template_registry(&registry);
+
+    let table = EnumTable::all_nameable_borrowed(&m.enum_defs);
+    let overlay = EnvWithTables::over(scope.module, &table, &m.functions);
+    let derived = scope.with_tables(&overlay);
+
+    assert!(derived.resolve("x").is_some(), "the registered name resolves");
+    assert_eq!(derived.entity_name, scope.entity_name);
+    assert!(std::ptr::eq(
+        derived.template_registry.expect("the registry is kept"),
+        &registry,
+    ));
+    assert_eq!(derived.module.path(), scope.module.path());
+    assert!(std::ptr::eq(derived.module.enum_table(), &table));
+    assert!(std::ptr::eq(
+        derived.module.function_table(),
+        m.functions.as_slice()
+    ));
+}
+
+/// An overlay of another env would change the derived scope's bindings, so
+/// debug builds refuse it.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "with_tables: the overlay must be over the scope's own env")]
+fn a_scope_with_tables_over_another_envs_overlay_panics_in_debug_builds() {
+    let scope = CompilationScope::unbound("TestEntity");
+    let other_path = reify_core::ModulePath::single("other");
+    let other = EmptyModuleEnv::at(&other_path);
+    let overlay = EnvWithTables::over(&other, EnumTable::empty(), &[]);
+    let _ = scope.with_tables(&overlay);
 }

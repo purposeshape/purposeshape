@@ -12,10 +12,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reify_core::{DiagnosticCode, Severity, SourceSpan};
 
+use reify_ir::{CompiledFunction, EnumDef};
+
 use super::{ModuleEnv, ModuleEnvs, OwnDefinitions, Unavailable};
+use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::enums_phase::bind_resolution_enums;
+use crate::compile_builder::functions_phase::ResolutionTable;
 use crate::name_env::Origin;
-use crate::scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider, NoModules};
-use crate::types::{CompiledModule, EntityKind, Foreign};
+use crate::scope::module_env_view::{
+    EmptyModuleEnv, EnvWithTables, ModuleEnvView, ModuleProvider, NoModules,
+};
+use crate::type_resolution::EnumTable;
+use crate::types::{CompiledModule, EntityKind, Foreign, TopologyTemplate};
 
 fn path(dotted: &str) -> ModulePath {
     ModulePath::from_dotted(dotted).expect("valid dotted path")
@@ -814,4 +822,156 @@ fn module_envs_is_a_module_provider() {
     for p in [&chain.lib.path, &chain.deep.path, &std_units] {
         assert!(none.compiled_module(p).is_none());
     }
+}
+
+// ---- The seam's tables (#11489): enum_table, function_table, EnvWithTables ----
+
+/// Each enum's name, in table order.
+fn enum_names(defs: &[EnumDef]) -> Vec<String> {
+    defs.iter().map(|e| e.name.clone()).collect()
+}
+
+/// The names `table` lets a module spell, in table order.
+fn nameable_names(table: &EnumTable<'_>) -> Vec<String> {
+    table.nameable().map(|e| e.name.clone()).collect()
+}
+
+/// Read through the seam, an env's enum table is the one the module's
+/// compile resolves enum names, variants and matches against
+/// (`enums_phase::bind_resolution_enums`), hide set included.
+#[test]
+fn module_env_view_enum_table_is_the_compiles_resolution_enums() {
+    let f = Fixture::new();
+    let env = f.main_env();
+    let view: &dyn ModuleEnvView = &env;
+    let table = view.enum_table();
+
+    let mut ctx = CompilationCtx::new();
+    ctx.module = f.main.path.clone();
+    ctx.enum_defs = f.main.enum_defs.clone();
+    bind_resolution_enums(&mut ctx, &f.tier());
+
+    assert_eq!(
+        enum_names(table.all_including_hidden()),
+        enum_names(ctx.resolution_enums.all_including_hidden()),
+        "the seam's table holds the compile's enums, in its order"
+    );
+    assert_eq!(
+        nameable_names(table),
+        nameable_names(&ctx.resolution_enums),
+        "the seam's table hides what the compile's hides"
+    );
+
+    // NON-VACUITY: a hidden enum, an own one and an import shadowing std.
+    assert!(enum_names(table.all_including_hidden()).contains(&"Secret".to_owned()));
+    assert!(
+        !nameable_names(table).contains(&"Secret".to_owned()),
+        "parts' non-pub Secret is bound but not nameable"
+    );
+    assert!(nameable_names(table).contains(&"Own".to_owned()));
+    let shade = table
+        .nameable()
+        .find(|e| e.name == "Shade")
+        .expect("Shade is nameable");
+    assert_eq!(shade.module, f.parts.path, "parts' Shade shadows std.lo's");
+}
+
+/// A function's resolution key and the module that defines it.
+fn function_keys(functions: &[CompiledFunction]) -> Vec<(String, Vec<reify_core::Type>, ModulePath)> {
+    functions
+        .iter()
+        .map(|function| {
+            (
+                function.name.clone(),
+                function.params.iter().map(|(_, ty)| ty.clone()).collect(),
+                function.module.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Read through the seam, an env's function table is its own functions, then
+/// each tier function that wins its key and shares none with an own one: the
+/// compile's call table over the same inputs (`ResolutionTable`).
+#[test]
+fn module_env_view_function_table_is_own_then_unshadowed_tier_winners() {
+    let f = Fixture::new();
+    let env = f.main_env();
+    let view: &dyn ModuleEnvView = &env;
+
+    let tier = f.tier();
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&f.main.path), &tier);
+    let calls = ResolutionTable::new(f.main.functions.clone(), &tier_env);
+
+    let keys = function_keys(view.function_table());
+    assert_eq!(keys, function_keys(calls.functions()));
+
+    // NON-VACUITY: main's own g, and exactly one f, parts' (the import
+    // shadows std.lo's).
+    assert!(
+        keys.iter()
+            .any(|(name, _, module)| name == "g" && module == &f.main.path),
+        "main's g is in the table: {keys:?}"
+    );
+    let fs: Vec<&ModulePath> = keys
+        .iter()
+        .filter(|(name, _, _)| name == "f")
+        .map(|(_, _, module)| module)
+        .collect();
+    assert_eq!(fs, vec![&f.parts.path], "one f, parts': {keys:?}");
+}
+
+/// The empty env binds no enum and no function, where a real env binds some.
+#[test]
+fn empty_module_env_binds_no_enum_or_function() {
+    let f = Fixture::new();
+    let real = f.main_env();
+    let real_view: &dyn ModuleEnvView = &real;
+    assert!(
+        !real_view.enum_table().all_including_hidden().is_empty()
+            && !real_view.function_table().is_empty(),
+        "NON-VACUITY: a real env binds enums and functions"
+    );
+
+    let p = path("some.module");
+    let empty = EmptyModuleEnv::at(&p);
+    let view: &dyn ModuleEnvView = &empty;
+    assert!(view.enum_table().all_including_hidden().is_empty());
+    assert!(view.function_table().is_empty());
+}
+
+/// An overlay answers the very tables it was given and the inner env's
+/// bindings: path, constructor role and member-walk registry.
+#[test]
+fn env_with_tables_answers_its_tables_and_delegates_bindings() {
+    let (main, prelude) = seam_fixture();
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&main), &[&prelude]);
+
+    let f = Fixture::new();
+    let table = EnumTable::all_nameable_borrowed(&f.main.enum_defs);
+    let functions = f.main.functions.clone();
+    assert!(
+        !table.all_including_hidden().is_empty() && !functions.is_empty(),
+        "NON-VACUITY: the overlay's tables are not empty"
+    );
+
+    let overlay = EnvWithTables::over(&env, &table, &functions);
+    let view: &dyn ModuleEnvView = &overlay;
+
+    assert!(std::ptr::eq(view.enum_table(), &table));
+    assert!(std::ptr::eq(view.function_table(), functions.as_slice()));
+
+    assert_eq!(view.path(), &main.path);
+    assert_eq!(
+        view.constructor("Widget").map(TopologyTemplate::def_ref),
+        Some(DefRef::new(main.path.clone(), "Widget")),
+    );
+    assert_eq!(
+        view.constructor("Gear").map(|t| t.module.clone()),
+        Some(prelude.path.clone()),
+    );
+    let registry = view
+        .template_registry()
+        .expect("the inner env has a member-walk registry");
+    assert!(std::ptr::eq(registry, env.ctor_view()));
 }
