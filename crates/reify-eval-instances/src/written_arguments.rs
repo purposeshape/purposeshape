@@ -213,11 +213,15 @@ mod tests {
     use crate::test_support::{arguments_changed, compiled, in_entry, member_of};
 
     /// Subs writing `len`: `auto` unguarded and guarded, then a length
-    /// guarded and unguarded.
+    /// guarded and unguarded; then twice: two lengths, `auto` then a length,
+    /// two guarded lengths, and one guarded length then one not.
     const SOURCE: &str = "structure def Beam { param len : Length = 1mm }\nstructure def Asm { \
                           param thick : Bool = true  sub a : Beam { len = auto }  sub b : Beam { \
                           len = auto where thick }  sub c : Beam { len = 2mm where thick }  sub \
-                          d : Beam { len = 2mm } }\n";
+                          d : Beam { len = 2mm }  sub e : Beam { len = 2mm   len = 3mm }  sub f \
+                          : Beam { len = auto   len = 3mm }  sub g : Beam { len = 2mm where \
+                          thick   len = 3mm where thick }  sub h : Beam { len = 2mm where thick \
+                          len = 3mm } }\n";
 
     fn len() -> PathName {
         PathName::new("len").expect("an identifier")
@@ -289,6 +293,33 @@ mod tests {
             WrittenArguments::new(in_entry("Asm"), other_sub, no_auto).content(),
             "with no `auto` written, the member written for is no part of the content"
         );
+    }
+
+    #[test]
+    fn of_two_unguarded_arguments_the_first_holds() {
+        let definitions = compiled(SOURCE);
+        let arguments = &member_of(&definitions, "Asm", "e").arguments;
+        let units: Vec<_> = arguments
+            .iter()
+            .map(|argument| argument.unit.expect("a length has a unit"))
+            .collect();
+        assert_eq!(units.len(), 2, "{arguments:#?}");
+        assert_ne!(units[0], units[1]);
+        let Some(WrittenArgument::Unit { unit, .. }) = written_for_len("e") else {
+            panic!("`len = 2mm   len = 3mm` answers a unit");
+        };
+        assert_eq!(unit, units[0], "the first argument holds (D19, spec 4.9)");
+        assert_eq!(
+            written_for_len("f"),
+            Some(WrittenArgument::Unknown { guard: None }),
+            "`len = auto   len = 3mm`: the first, the unknown, holds"
+        );
+    }
+
+    #[test]
+    fn of_several_arguments_any_guarded_none_is_chosen() {
+        assert_eq!(written_for_len("g"), Some(WrittenArgument::SeveralGuarded));
+        assert_eq!(written_for_len("h"), Some(WrittenArgument::SeveralGuarded));
     }
 
     #[test]
