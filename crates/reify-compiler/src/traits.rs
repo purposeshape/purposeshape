@@ -368,20 +368,23 @@ pub(crate) fn compile_purpose(
     purpose_def: &reify_ast::PurposeDef,
     enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
-    template_registry: &HashMap<String, &TopologyTemplate>,
     unit_registry: &UnitRegistry,
-    // The purpose scope's module env and the compile's provider.
+    // The purpose scope's module env, whose template registry is also what
+    // the params' deprecation check and schema queries read, and the
+    // compile's provider.
     module_env: &dyn ModuleEnvView,
     provider: &dyn ModuleProvider,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledPurpose {
     let purpose_name = &purpose_def.name;
+    let no_templates = HashMap::new();
+    let template_registry: &HashMap<String, &TopologyTemplate> =
+        module_env.template_registry().unwrap_or(&no_templates);
 
     // Create a compilation scope for the purpose body.
     // Purpose params are registered so their members can be referenced.
     let mut scope = CompilationScope::new(purpose_name, module_env, provider);
     scope.set_unit_registry(unit_registry);
-    scope.set_template_registry(template_registry);
 
     // Register purpose params as identifiers in scope.
     // Each param binds an entity reference (e.g., `subject : Structure`).

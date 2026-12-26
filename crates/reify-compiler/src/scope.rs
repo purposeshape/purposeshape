@@ -282,13 +282,14 @@ pub struct CompilationScope<'u> {
     /// through [`Self::constructor`]. #11485 replaces it with the template a
     /// type's `DefRef` names (C-E5).
     ///
-    /// In the existing compile each writer fills it from the ctor view of the
-    /// env it hands the scope ([`Self::module`]), so a scope has one map.
-    /// reify-eval-source's definition scopes set their `DefinitionNames`'
-    /// registry, which also holds sub targets of any kind and specialisations
-    /// under their registered names. `None` in the scopes whose env binds no
-    /// constructor (trait-static fn, assoc-fn, field, joint and
-    /// annotation-materialize scopes): member accesses on a `StructureRef`
+    /// [`Self::new`] fills it from the env it hands the scope
+    /// ([`ModuleEnvView::template_registry`]), so a scope's member walk and
+    /// constructor role read one env: in the existing compile that is the
+    /// env's ctor view, and in reify-eval-source's definition scopes their
+    /// `DefinitionNames`' registry, which also holds sub targets of any kind
+    /// and specialisations under their registered names. `None` in the scopes
+    /// whose env binds no constructor (trait-static fn, assoc-fn, field, joint
+    /// and annotation-materialize scopes): member accesses on a `StructureRef`
     /// receiver go unchecked there.
     pub template_registry: Option<&'u HashMap<String, &'u TopologyTemplate>>,
     /// The environment of the module whose text this scope compiles (PRD
@@ -435,7 +436,8 @@ pub struct CompilationScope<'u> {
 impl<'u> CompilationScope<'u> {
     /// A scope for the text of `entity_name`, compiled in the module `module`
     /// is the environment of, with `provider` the modules it can look a
-    /// definition up in. It binds no value.
+    /// definition up in. It binds no value; its member-walk registry is the
+    /// env's ([`Self::template_registry`]).
     pub fn new(
         entity_name: &str,
         module: &'u dyn ModuleEnvView,
@@ -458,7 +460,7 @@ impl<'u> CompilationScope<'u> {
             meta_entries: HashMap::new(),
             has_meta_block: false,
             unit_registry: None,
-            template_registry: None,
+            template_registry: module.template_registry(),
             module,
             provider,
             unavailable_local_template_names: None,
@@ -522,7 +524,8 @@ impl<'u> CompilationScope<'u> {
             .filter(|template| template.entity_kind == EntityKind::Structure)
     }
 
-    /// Set [`Self::template_registry`].
+    /// Set [`Self::template_registry`] to a map other than the env's: a
+    /// test's hand-built member walk. [`Self::new`] fills it from the env.
     pub fn set_template_registry(
         &mut self,
         registry: &'u HashMap<String, &'u TopologyTemplate>,
@@ -530,9 +533,9 @@ impl<'u> CompilationScope<'u> {
         self.template_registry = Some(registry);
     }
 
-    /// Set [`Self::unavailable_local_template_names`] (task #5494). Mirrors
-    /// `set_template_registry`; called from `functions::FnCompileEnv::scope`
-    /// for the param-default and body scopes of a free fn.
+    /// Set [`Self::unavailable_local_template_names`] (task #5494). Called
+    /// from `functions::FnCompileEnv::scope` for the param-default and body
+    /// scopes of a free fn.
     pub(crate) fn set_unavailable_local_template_names(&mut self, names: &'u HashSet<String>) {
         self.unavailable_local_template_names = Some(names);
     }

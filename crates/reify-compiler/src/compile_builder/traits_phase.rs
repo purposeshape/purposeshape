@@ -177,7 +177,6 @@ fn register_trait_static_fns(
         let env = FnCompileEnv {
             enum_defs: &ctx.resolution_enums,
             calls: CallTable::with_pending(calls_above.functions(), &ctx.fns_with_pending_defaults),
-            template_registry: None, // v1: no prelude template registry for static fn bodies
             // Trait-static fns are not in the source-order pass, so the
             // declaration-order rule does not apply to them (#5371's ruling).
             unavailable_local_template_names: None,

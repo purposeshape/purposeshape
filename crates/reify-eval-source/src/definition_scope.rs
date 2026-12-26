@@ -228,14 +228,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
         let mut scope = match self.own {
             Own::Definition(own) => {
-                let mut scope = scope_over(
-                    own,
-                    &self.registry,
-                    &self.sub_keys,
-                    self.units,
-                    self,
-                    &*self.provider,
-                );
+                let mut scope = scope_over(own, self);
                 register_fields(&mut scope, self.fields);
                 if let Some(meta) = self.meta {
                     scope.meta_entries = meta.clone();
@@ -248,15 +241,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
                 name,
                 cells,
                 traits,
-            } => purpose_scope_over(
-                name,
-                cells,
-                traits,
-                &self.registry,
-                self.units,
-                self,
-                &*self.provider,
-            ),
+            } => purpose_scope_over(name, cells, traits, self),
         };
         self.calls.apply_calls(&mut scope);
         scope
@@ -293,8 +278,8 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
 }
 
 /// The env a unit's scope carries: its text module's path, and the unit's
-/// own bindings as its constructor view, so every call the scope lowers as a
-/// constructor names a definition the unit binds.
+/// own bindings as its constructor view and member-walk registry, so every
+/// call the scope lowers as a constructor names a definition the unit binds.
 impl ModuleEnvView for DefinitionNames<'_, '_> {
     fn path(&self) -> &ModulePath {
         self.module_env.path()
@@ -302,6 +287,10 @@ impl ModuleEnvView for DefinitionNames<'_, '_> {
 
     fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
         self.registry.get(name).copied()
+    }
+
+    fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
+        Some(&self.registry)
     }
 }
 
@@ -499,23 +488,18 @@ fn register_fields(scope: &mut CompilationScope<'_>, fields: &[&CompiledField]) 
     }
 }
 
-/// The scope the expressions of the purpose `name` compile in, over
-/// `registry`, `units`, `module_env` and `provider`, before its trait
-/// contracts are applied: `cells` registered as its own, and `traits`'
-/// member types. A purpose is no entity: nothing in it is `self` (PRD
-/// D10(e)).
+/// The scope the expressions of the purpose `name` compile in, over `names`
+/// (its env, registry, units and provider), before its trait contracts are
+/// applied: `cells` registered as its own, and `traits`' member types. A
+/// purpose is no entity: nothing in it is `self` (PRD D10(e)).
 fn purpose_scope_over<'u>(
     name: &str,
     cells: &[(String, Type)],
     traits: &[(String, HashMap<String, Type>)],
-    registry: &'u HashMap<String, &'u TopologyTemplate>,
-    units: &'u UnitRegistry,
-    module_env: &'u dyn ModuleEnvView,
-    provider: &'u dyn ModuleProvider,
+    names: &'u DefinitionNames<'_, '_>,
 ) -> CompilationScope<'u> {
-    let mut scope = CompilationScope::new(name, module_env, provider);
-    scope.set_template_registry(registry);
-    scope.set_unit_registry(units);
+    let mut scope = CompilationScope::new(name, names, &*names.provider);
+    scope.set_unit_registry(names.units);
     for (cell, ty) in cells {
         scope.register(cell, ty.clone());
     }
@@ -523,21 +507,18 @@ fn purpose_scope_over<'u>(
     scope
 }
 
-/// The scope the expressions of `own` compile in, over `registry`, `units`,
-/// `module_env` and `provider`, before its trait contracts are applied; each
-/// sub's target is registered under its name in `sub_keys`.
+/// The scope the expressions of `own` compile in, over `names` (its env,
+/// registry, units and provider), before its trait contracts are applied;
+/// each sub's target is registered under its name in `names`' sub keys.
 fn scope_over<'u>(
     own: &'u TopologyTemplate,
-    registry: &'u HashMap<String, &'u TopologyTemplate>,
-    sub_keys: &HashMap<(SourceSpan, String), String>,
-    units: &'u UnitRegistry,
-    module_env: &'u dyn ModuleEnvView,
-    provider: &'u dyn ModuleProvider,
+    names: &'u DefinitionNames<'_, '_>,
 ) -> CompilationScope<'u> {
-    let mut scope = CompilationScope::new(&own.name, module_env, provider);
+    let registry: &'u HashMap<String, &'u TopologyTemplate> = &names.registry;
+    let sub_keys = &names.sub_keys;
+    let mut scope = CompilationScope::new(&own.name, names, &*names.provider);
     scope.is_entity_scope = true;
-    scope.set_template_registry(registry);
-    scope.set_unit_registry(units);
+    scope.set_unit_registry(names.units);
     for member in registered(own) {
         match member {
             Registered::Cell(cell) => scope.register(&cell.id.member, cell.cell_type.clone()),

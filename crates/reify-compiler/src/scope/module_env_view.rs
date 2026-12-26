@@ -12,6 +12,8 @@
 //!
 //! This file imports nothing from its parent.
 
+use std::collections::HashMap;
+
 use reify_core::ModulePath;
 
 use crate::types::{CompiledModule, TopologyTemplate};
@@ -29,6 +31,13 @@ pub trait ModuleEnvView {
 
     /// The template the env's constructor view binds `name` to, of any kind.
     fn constructor(&self, name: &str) -> Option<&TopologyTemplate>;
+
+    /// The name → template map a scope over this env walks members through
+    /// (`CompilationScope::template_registry`), until #11485 replaces it with
+    /// the template a type's `DefRef` names; `None` where the env binds no
+    /// template. `CompilationScope::new` fills the scope's from here, so a
+    /// scope's member walk and constructor role read one env.
+    fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>>;
 }
 
 /// The module-environment provider seen from a scope (C-E4): the compiled
@@ -41,7 +50,7 @@ pub trait ModuleProvider {
 }
 
 /// The env of a scope that resolves no constructor: it names its module and
-/// binds no name.
+/// binds no name, so a scope over it has no member-walk registry either.
 #[derive(Debug, Clone, Copy)]
 pub struct EmptyModuleEnv<'p> {
     path: &'p ModulePath,
@@ -60,6 +69,10 @@ impl ModuleEnvView for EmptyModuleEnv<'_> {
     }
 
     fn constructor(&self, _name: &str) -> Option<&TopologyTemplate> {
+        None
+    }
+
+    fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
         None
     }
 }

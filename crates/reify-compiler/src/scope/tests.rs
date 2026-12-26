@@ -723,6 +723,37 @@ fn a_scope_carries_its_module_env_and_provider() {
     );
 }
 
+/// A scope's member-walk registry is its env's: over a real env, the very
+/// map of the env's ctor view, which holds the env's own templates of every
+/// kind; over the empty env, none. Every writer therefore hands one env, and
+/// the constructor role and the member walk cannot read different maps.
+#[test]
+fn a_scopes_member_walk_registry_is_its_envs() {
+    use super::module_env_view::{EmptyModuleEnv, NoModules};
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+    use crate::compile_builder::test_support::parse_at;
+
+    let main = crate::compile(&parse_at(
+        "main",
+        "structure def Widget { }\noccurrence def Run { }",
+    ));
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&main), &[]);
+    let scope = CompilationScope::new("E", &env, &NoModules);
+    let registry = scope
+        .template_registry
+        .expect("a scope over a real env walks members through its ctor view");
+    assert!(std::ptr::eq(registry, env.ctor_view()));
+    assert!(
+        registry.contains_key("Widget") && registry.contains_key("Run"),
+        "NON-VACUITY: the registry holds the env's own structure and occurrence: {:?}",
+        registry.keys().collect::<Vec<_>>()
+    );
+
+    let empty = EmptyModuleEnv::at(&main.path);
+    let scope = CompilationScope::new("E", &empty, &NoModules);
+    assert!(scope.template_registry.is_none());
+}
+
 /// A scope over the empty env names its module and binds no constructor.
 #[test]
 fn a_scope_over_an_empty_env_binds_no_constructor() {

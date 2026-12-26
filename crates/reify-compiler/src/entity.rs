@@ -884,7 +884,6 @@ pub(crate) fn compile_entity(
     let mut scope = CompilationScope::new(entity_name, &entity_env, prelude.provider);
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;
-    scope.set_template_registry(entity_env.ctor_view());
     scope.mark_pending_stubs(calls);
 
     // The trait contracts of the module's scope: the trait member index for

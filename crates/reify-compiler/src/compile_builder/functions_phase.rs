@@ -92,7 +92,6 @@ pub(crate) fn phase_fn_param_defaults(
     fn_refs: &[&FnDef],
 ) {
     let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
-    let prelude_ctor_view = tier_env.ctor_view();
     let local_ctor_names = ctx.local_entity_names();
     let declared_callables = crate::functions::declared_callable_names(
         &ctx.declared_fn_names,
@@ -107,7 +106,6 @@ pub(crate) fn phase_fn_param_defaults(
             let env = FnCompileEnv {
                 enum_defs: &ctx.resolution_enums,
                 calls: CallTable::with_pending(table.functions(), &pending),
-                template_registry: Some(prelude_ctor_view),
                 unavailable_local_template_names: Some(&local_ctor_names),
                 declared_callable_names: &declared_callables,
                 unit_registry: &ctx.unit_registry,
@@ -244,7 +242,6 @@ impl<'a> SourceOrderFnEnv<'a> {
             // Never holds a pending stub: fns above are real, fns below are
             // #5371's forward references.
             calls: CallTable::complete(calls_above.functions()),
-            template_registry: Some(fn_env.ctor_view()),
             unavailable_local_template_names: Some(&declared_below),
             declared_callable_names: &self.declared_callable_names,
             unit_registry: self.unit_registry,

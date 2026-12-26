@@ -18,7 +18,7 @@ use crate::type_resolution::{
     ResolutionCtx, is_dimension_kinded, lower_type_params, resolve_type_expr,
     resolve_type_with_aliases,
 };
-use crate::types::{CompiledAssocFnSig, CompiledField, CompiledFieldSource, TopologyTemplate};
+use crate::types::{CompiledAssocFnSig, CompiledField, CompiledFieldSource};
 use crate::units::UnitRegistry;
 
 /// Push the appropriate unresolved-type diagnostic for a fn signature position.
@@ -258,10 +258,6 @@ pub(crate) fn resolve_fn_signature(
 pub(crate) struct FnCompileEnv<'a> {
     pub(crate) enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     pub(crate) calls: CallTable<'a>,
-    /// The ctor view, so a structure-def constructor call — e.g. `Widget()` —
-    /// lowers to `CompiledExprKind::StructureInstanceCtor` rather than a
-    /// generic `FunctionCall` (esc-3851-32).
-    pub(crate) template_registry: Option<&'a HashMap<String, &'a TopologyTemplate>>,
     /// See [`CompilationScope::unavailable_local_template_names`].
     pub(crate) unavailable_local_template_names: Option<&'a HashSet<String>>,
     /// The module's order-independent callable vocabulary (task #5371).
@@ -275,7 +271,11 @@ pub(crate) struct FnCompileEnv<'a> {
     /// The environment of the module whose compile builds these functions,
     /// which each scope this env makes carries; every function compiled
     /// against this env records its path (C-I4). A trait static fn's env
-    /// names the trait's module.
+    /// names the trait's module. Its ctor view is the scopes' constructor
+    /// role, so a structure-def constructor call — e.g. `Widget()` — lowers
+    /// to `CompiledExprKind::StructureInstanceCtor` rather than a generic
+    /// `FunctionCall` (esc-3851-32), and its template registry their member
+    /// walk.
     pub(crate) module_env: &'a dyn ModuleEnvView,
     /// The module-environment provider each scope this env makes carries.
     pub(crate) provider: &'a dyn ModuleProvider,
@@ -285,9 +285,6 @@ impl<'a> FnCompileEnv<'a> {
     /// A scope carrying this env's registries and no value bindings.
     fn scope(&self, fn_name: &str) -> CompilationScope<'a> {
         let mut scope = CompilationScope::new(fn_name, self.module_env, self.provider);
-        if let Some(reg) = self.template_registry {
-            scope.set_template_registry(reg);
-        }
         if let Some(names) = self.unavailable_local_template_names {
             scope.set_unavailable_local_template_names(names);
         }

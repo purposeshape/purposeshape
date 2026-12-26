@@ -45,6 +45,10 @@ impl ModuleEnvView for RegistryEnv<'_> {
     fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
         self.0.get(name).copied()
     }
+
+    fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
+        Some(self.0)
+    }
 }
 
 /// A scope for `name` whose constructor role and member walk both read

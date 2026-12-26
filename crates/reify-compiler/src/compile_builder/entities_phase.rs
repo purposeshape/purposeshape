@@ -509,13 +509,13 @@ fn collect_ambient_defaults(
 ) -> AmbientDefaults {
     let functions = calls.functions;
     // A non-entity file scope carrying the unit registry (so `5mm` / `200GPa`
-    // unit literals resolve) and the prelude template registry (so a
-    // `Material(...)` constructor lowers to a `StructureInstanceCtor` with a
-    // `StructureRef("Material")` result type). Mirrors compile_entity's scope
-    // wiring, minus `is_entity_scope` — there is no `self` at file scope.
+    // unit literals resolve) and the tier env, whose ctor view is its
+    // constructor role and member walk (so a `Material(...)` constructor
+    // lowers to a `StructureInstanceCtor` with a `StructureRef("Material")`
+    // result type). Mirrors compile_entity's scope wiring, minus
+    // `is_entity_scope` — there is no `self` at file scope.
     let mut scope = CompilationScope::new("<file>", prelude.tier_env, prelude.provider);
     scope.set_unit_registry(unit_registry);
-    scope.set_template_registry(prelude.tier_env.ctor_view());
     scope.mark_pending_stubs(calls);
 
     let mut table = AmbientDefaults::default();

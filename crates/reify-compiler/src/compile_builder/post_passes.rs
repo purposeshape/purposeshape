@@ -272,7 +272,7 @@ pub(crate) fn phase_purposes(
 ) -> Vec<CompiledPurpose> {
     // Every template of the module and no tier: a purpose sees no prelude
     // template. Its ctor view is both the purpose scope's constructor role and
-    // its member-walk registry.
+    // its member-walk registry (`compile_purpose` reads both off the env).
     let purpose_env = ModuleEnv::of(
         OwnDefinitions::none(&ctx.module).with_templates(&ctx.templates),
         &[],
@@ -285,7 +285,6 @@ pub(crate) fn phase_purposes(
                 purpose_def,
                 &ctx.resolution_enums,
                 &ctx.resolution_functions,
-                purpose_env.ctor_view(),
                 &ctx.unit_registry,
                 &purpose_env,
                 envs,

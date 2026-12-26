@@ -629,7 +629,8 @@ impl<'a> ModuleEnv<'a> {
     }
 }
 
-/// The scope's view of the env (C-E5): its path and its constructor view.
+/// The scope's view of the env (C-E5): its path, and its constructor view,
+/// which is also the scope's member-walk registry.
 impl ModuleEnvView for ModuleEnv<'_> {
     fn path(&self) -> &ModulePath {
         self.module()
@@ -637,6 +638,10 @@ impl ModuleEnvView for ModuleEnv<'_> {
 
     fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
         self.ctor_view().get(name).copied()
+    }
+
+    fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
+        Some(self.ctor_view())
     }
 }
 

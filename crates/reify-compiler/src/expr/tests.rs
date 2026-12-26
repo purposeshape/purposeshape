@@ -412,8 +412,9 @@ fn sct_template(
     }
 }
 
-/// A module env whose constructor view is `registry`: what the constructor
-/// role of a hand-built scope reads (#11488).
+/// A module env whose constructor view and template registry are
+/// `registry`: what the constructor role and member walk of a hand-built
+/// scope read (#11488).
 struct RegistryEnv<'r>(&'r std::collections::HashMap<String, &'r crate::types::TopologyTemplate>);
 
 impl crate::scope::module_env_view::ModuleEnvView for RegistryEnv<'_> {
@@ -424,6 +425,12 @@ impl crate::scope::module_env_view::ModuleEnvView for RegistryEnv<'_> {
 
     fn constructor(&self, name: &str) -> Option<&crate::types::TopologyTemplate> {
         self.0.get(name).copied()
+    }
+
+    fn template_registry(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, &crate::types::TopologyTemplate>> {
+        Some(self.0)
     }
 }
 
@@ -479,7 +486,6 @@ fn structure_def_zero_arg_call_lowers_to_ctor() {
     let env = RegistryEnv(&registry);
     let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(
@@ -534,7 +540,6 @@ fn structure_def_positional_args_bind_in_declaration_order() {
     let env = RegistryEnv(&registry);
     let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(
@@ -592,7 +597,6 @@ fn structure_def_ctor_call_carries_source_span() {
     let env = RegistryEnv(&registry);
     let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     let call_span = SourceSpan::new(40, 68);
@@ -1138,7 +1142,6 @@ fn structure_def_with_let_cells_lowering_emits_lets_in_ctor() {
     let env = RegistryEnv(&registry);
     let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     // Call DimTol(5.0, 0.02) — both params supplied as positional args.
@@ -2473,7 +2476,9 @@ fn constructor_lowers_from_the_module_env() {
     let env = ModuleEnv::of(OwnDefinitions::compiled(&module), &[]);
     let mut scope = CompilationScope::new("Host", &env, &NoModules);
     scope.is_entity_scope = true;
-    assert!(scope.template_registry.is_none());
+    // The scope's member walk is the env's; clear it, so only the
+    // constructor role's own read of the env can make the constructor.
+    scope.template_registry = None;
 
     let (compiled, diags) = compile_widget_call(&scope, vec![]);
     assert_eq!(
