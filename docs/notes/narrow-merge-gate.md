@@ -182,7 +182,8 @@ sanctioned exception is this switch: `docs/prds/verify-scope-contract.md` §C2.
 
 dark-factory's doc names the main-tip sweep as this class's backstop. Reify
 retired that sweep (`main_tip_sweep_enabled: false`, 6e662035a9, gate
-esc-10458-1 ruling 4). Leo's ruling of 2026-12-13 (esc-11729-3) enables the
+esc-10458-1 ruling 4), and dark-factory task 12492 has since removed the sweep
+and that key. Leo's ruling of 2026-12-13 (esc-11729-3) enables the
 gate without it and accepts these in its place:
 
 - (a) every later code merge's full gate over the new main;

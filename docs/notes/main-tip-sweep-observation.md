@@ -1,5 +1,11 @@
 # Main-tip sweep observation (runbook)
 
+dark-factory task 12492 (DF commit 99d4cf0a76, 2026-12-26) removed the main-tip
+sweep, so this runbook is now the historical record. verify.sh still appends a §1
+ledger record for every `DF_VERIFY_ROLE=background` run. dark-factory's remaining
+caller of that role is the review checkpoint's Phase 1, so a new ledger record is
+not a sweep.
+
 How to tell, from reify's side, whether dark-factory's main-tip integrity sweep
 ran and what it concluded. Commands and measured facts only. Why the ledger is
 built this way lives in `scripts/verify.sh`: the `REIFY_BACKGROUND_SWEEP_LEDGER`

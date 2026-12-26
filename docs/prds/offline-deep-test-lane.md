@@ -838,12 +838,16 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `background` sweep is off.** This DA names the `background` main-tip sweep as the role that runs the
   heavy set in debug. That sweep is off for every project (`main_tip_sweep_enabled: false` in
   `dark-factory-orchestrator.yaml`; Leo 2026-11-29, esc-10458-1 ruling 4), which left the debug run of
-  the heavy set with no runner. Since task 10837 the offline lane is that runner: `offline` runs the
+  the heavy set with no runner. (Correction, task 13093: dark-factory's review checkpoint Phase 1 has
+  run role=`background`, heavy set included, since dark-factory task 5628, so the debug heavy run was
+  not left without a runner; the offline lane became its dedicated runner.) Since task 10837 the offline lane is that runner: `offline` runs the
   heavy filter in debug and then in release, each under the role's 13h wall, and a debug red does not
   stop the release pass, because a role that does not fail fast defers a red test pass to the end of
   the run (since task 12235 a red node-lane step, the gui vitest step included, is deferred too, so it
   stops neither heavy pass). The `background` paragraphs above record the bound the 2160s ceiling was sized
-  under, and they bind again only if the sweep is switched back on. The ceiling is unchanged; the
+  under. dark-factory task 12492 has since removed the sweep itself; the `background` role and its
+  walls remain in verify's role table, and dark-factory's review checkpoint (its Phase 1) still runs
+  that role, heavy set included. The ceiling is unchanged; the
   offline debug pass's measured start offset is in the task-10837 section of
   `docs/notes/heavy-test-per-test-duration-measurement.md`. That run also timed the pole test at
   644.4s in debug, above the 545.2s M above: 2160s is 3.35x it, so the 3x floor still holds, with less
