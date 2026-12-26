@@ -39,7 +39,12 @@ NAME_SCRIPT = REPO_ROOT / "scripts" / "name-test-programs.py"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-test-programs.py"
 
 FIXTURE = {
-    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma"]\nresolver = "2"\n',
+    # No debuginfo and an unoptimised release keep the fixture's compiles cheap; which targets and
+    # profiles build, all the comparison reads, does not depend on either.
+    "Cargo.toml": (
+        '[workspace]\nmembers = ["alpha", "beta", "gamma"]\nresolver = "2"\n\n'
+        "[profile.dev]\ndebug = 0\n\n[profile.release]\nopt-level = 0\n"
+    ),
     "alpha/Cargo.toml": (
         '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n\n'
         '[[bin]]\nname = "alpha-bin"\npath = "src/main.rs"\n'
@@ -96,40 +101,56 @@ def listed(listing: dict) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
     return matched, frozenset(suite["binary-path"] for suite in suites.values())
 
 
-class FixtureWorkspace(unittest.TestCase):
+class Fixture:
+    """The one fixture workspace every test here shares, written and locked once (setUpModule)."""
+
     root: Path
     workspace: Path
     env: dict[str, str]
+    splits: dict[str, dict[str, Path]] = {}
+    old_listings: dict[str, dict] = {}
 
-    @classmethod
-    def setUpClass(cls):
-        scratch = tempfile.mkdtemp(prefix="test-programs-build.")
-        cls.addClassCleanup(shutil.rmtree, scratch, True)
-        cls.root = Path(scratch)
-        cls.workspace = cls.root / "ws"
-        cls.env = fixture_env(cls.root)
-        (cls.root / "cargo-home").mkdir()
-        probe = subprocess.run(
-            ["cargo", "nextest", "--version"], env=cls.env, cwd=cls.root, capture_output=True, text=True
-        )
-        if probe.returncode != 0:
-            raise unittest.SkipTest(f"cargo nextest is not available: {probe.stderr.strip()[:200]}")
-        for relative, text in FIXTURE.items():
-            path = cls.workspace / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        cls.cargo(["generate-lockfile", "--offline"])
 
-    @classmethod
-    def run_in_fixture(cls, argv: list[str]) -> subprocess.CompletedProcess:
-        return subprocess.run(argv, env=cls.env, cwd=cls.workspace, capture_output=True, text=True)
+def setUpModule():
+    scratch = tempfile.mkdtemp(prefix="test-programs-build.")
+    unittest.addModuleCleanup(shutil.rmtree, scratch, True)
+    Fixture.root = Path(scratch)
+    Fixture.workspace = Fixture.root / "ws"
+    Fixture.env = fixture_env(Fixture.root)
+    (Fixture.root / "cargo-home").mkdir()
+    probe = subprocess.run(
+        ["cargo", "nextest", "--version"], env=Fixture.env, cwd=Fixture.root, capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        raise unittest.SkipTest(f"cargo nextest is not available: {probe.stderr.strip()[:200]}")
+    for relative, text in FIXTURE.items():
+        path = Fixture.workspace / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    FixtureWorkspace.cargo(["generate-lockfile", "--offline"])
 
-    @classmethod
-    def cargo(cls, args: list[str]) -> subprocess.CompletedProcess:
-        outcome = cls.run_in_fixture(["cargo", *args])
+
+class FixtureWorkspace(unittest.TestCase):
+    """Runs the scripts and cargo in the shared fixture. A selection's split and old listing are made once."""
+
+    @staticmethod
+    def run_in_fixture(argv: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(argv, env=Fixture.env, cwd=Fixture.workspace, capture_output=True, text=True)
+
+    @staticmethod
+    def cargo(args: list[str]) -> subprocess.CompletedProcess:
+        outcome = FixtureWorkspace.run_in_fixture(["cargo", *args])
         if outcome.returncode != 0:
             raise AssertionError(f"cargo {' '.join(args)} exited {outcome.returncode}:\n{outcome.stderr}")
         return outcome
+
+    @property
+    def root(self) -> Path:
+        return Fixture.root
+
+    @property
+    def workspace(self) -> Path:
+        return Fixture.workspace
 
     def files(self, tag: str) -> dict[str, Path]:
         directory = self.root / "pass" / tag
@@ -193,11 +214,15 @@ class FixtureWorkspace(unittest.TestCase):
         )
 
     def split(self, tag: str, selection: tuple[str, ...]) -> dict[str, Path]:
+        """Name and build `selection`'s programs once; every later call reads the same files."""
+        if tag in Fixture.splits:
+            return Fixture.splits[tag]
         files = self.files(tag)
         named = self.name(files, selection)
         self.assertEqual(named.returncode, 0, named.stdout + named.stderr)
         built = self.build(files, selection)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        Fixture.splits[tag] = files
         return files
 
     def split_listing(self, files: dict[str, Path], *args: str) -> dict:
@@ -206,7 +231,11 @@ class FixtureWorkspace(unittest.TestCase):
         return json.loads(listing.stdout)
 
     def old_listing(self, selection: tuple[str, ...]) -> dict:
-        return json.loads(self.cargo(["nextest", "list", *selection, "--message-format", "json"]).stdout)
+        key = " ".join(selection)
+        if key not in Fixture.old_listings:
+            outcome = self.cargo(["nextest", "list", *selection, "--message-format", "json"])
+            Fixture.old_listings[key] = json.loads(outcome.stdout)
+        return Fixture.old_listings[key]
 
 
 class TestSplitListsWhatTheOldListingLists(FixtureWorkspace):
@@ -227,7 +256,7 @@ class TestSplitListsWhatTheOldListingLists(FixtureWorkspace):
             selection = SELECTIONS[tag]
             with self.subTest(selection=tag):
                 old_tests, _ = listed(self.old_listing(selection))
-                files = self.split(f"{tag}-filtered", selection)
+                files = self.split(tag, selection)
                 filtered, _ = listed(self.split_listing(files, "-E", expression))
                 self.assertEqual(
                     {binary: tests for binary, tests in filtered.items() if tests},
@@ -235,19 +264,19 @@ class TestSplitListsWhatTheOldListingLists(FixtureWorkspace):
                 )
 
     def test_the_shared_test_name_is_built_for_both_packages(self):
-        files = self.split("workspace-shared", SELECTIONS["workspace"])
+        files = self.split("workspace", SELECTIONS["workspace"])
         tests, _ = listed(self.split_listing(files))
         self.assertEqual(tests["alpha::common"], {"alpha_common"})
         self.assertEqual(tests["beta::common"], {"beta_common"})
         self.assertNotIn("beta::bin/beta-extra", tests)
 
     def test_the_feature_pass_builds_its_required_features_bin(self):
-        files = self.split("beta-extra-bin", SELECTIONS["beta-extra"])
+        files = self.split("beta-extra", SELECTIONS["beta-extra"])
         tests, _ = listed(self.split_listing(files))
         self.assertEqual(tests["beta::bin/beta-extra"], {"beta_extra"})
 
     def test_left_out_names_the_other_packages_programs(self):
-        files = self.split("alpha-left-out", SELECTIONS["alpha"])
+        files = self.split("alpha", SELECTIONS["alpha"])
         self.assertEqual(
             files["left_out"].read_text(encoding="utf-8").splitlines(),
             ["beta", "beta::common", "gamma"],
@@ -258,7 +287,7 @@ class TestSplitListsWhatTheOldListingLists(FixtureWorkspace):
         )
 
     def test_a_run_whose_filter_matches_nothing_exits_4(self):
-        files = self.split("no-tests", SELECTIONS["alpha"])
+        files = self.split("alpha", SELECTIONS["alpha"])
         outcome = self.reuse(files, "run", "-E", "test(=no_such_test)")
         self.assertEqual(outcome.returncode, 4, outcome.stderr)
 
