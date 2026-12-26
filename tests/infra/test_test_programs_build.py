@@ -17,8 +17,9 @@ offline workspace written to a tempdir:
   `beta-extra`, which requires the feature `extra`;
 - gamma: a lib only, with a dependency on alpha that only Windows builds take.
 
-No package has a dependency, so it builds offline in seconds in its own
-CARGO_TARGET_DIR and CARGO_HOME. It skips when `cargo nextest` is not on
+No package has a dependency outside the fixture or one this host's platform
+takes, so it builds offline in seconds in its own CARGO_TARGET_DIR and
+CARGO_HOME. It skips when `cargo nextest` is not on
 PATH. No assertion bounds wall-clock time.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
