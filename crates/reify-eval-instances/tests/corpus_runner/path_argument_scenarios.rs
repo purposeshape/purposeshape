@@ -23,7 +23,7 @@ const INSTANCE: &str = "instances.instance";
 /// Scenario P1's source: `Holder`'s `m` has one writer and the same own
 /// arguments under `Given` and `Bare`, and differs only by the path
 /// argument `Given` writes for it.
-const P1: &str = "structure def LeafW { param w : Length = 3mm }\n\
+pub const P1: &str = "structure def LeafW { param w : Length = 3mm }\n\
                   structure def Mid { sub leaf : LeafW }\n\
                   structure def Holder { sub m : Mid }\n\
                   structure def Given { sub h : Holder { m.leaf.w = 4mm } }\n\
