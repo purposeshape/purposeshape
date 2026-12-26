@@ -33,4 +33,5 @@ mod solver;
 #[path = "../counts_pass/trials.rs"]
 mod trials;
 mod walk;
+mod wider;
 mod words;

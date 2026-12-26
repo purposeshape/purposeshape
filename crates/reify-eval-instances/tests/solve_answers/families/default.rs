@@ -1,0 +1,134 @@
+//! The third comparison of 2.2, the default, over length unknowns and the
+//! shapes where it may not choose (specification 2.2, "Third, the
+//! default"; 2.3, "No bound on that side"). Every stretch in this family
+//! has a listed value that does not fit beyond each of its ends, and no
+//! `==` or objective tells apart values inside a stretch: the shapes where
+//! the reference is known to read 2.2 otherwise are in `disputed.rs`. The
+//! family varies how the bounds are written, what ends a stretch, how many
+//! stretches there are, and what else is in the part. The answers are the
+//! ones shown to Leo with the rules where one is (2.2, "Shown to Leo with
+//! these rules: 7.5 mm, 8 mm, ... 8.5 mm"; entry
+//! `default-is-the-middle-of-the-widest-stretch-that-fits`).
+//!
+//! - "the middle of one bounded stretch": 2.2, "the midpoint of the widest
+//!   unbroken stretch of values that fit" (ruled 2026-12-14, "By what
+//!   fits"): `t` from 3 to 12 mm, 7.5 mm.
+//! - "strict bounds give the same middle": 2.2, "Its ends need not fit, so
+//!   a strict and a non-strict bound give the same default": 7.5 mm.
+//! - "a bound written through a product": 2.2, "By what fits": `t > 1mm`,
+//!   `t < 25mm`, `t * 2 < 30mm`, 8 mm.
+//! - "a `!=` ends a stretch": 2.2, "A `!=` ends one like any other
+//!   constraint" (ruled 2026-12-14, "All four stand", point 1): `t != 5mm`
+//!   in 3 to 12 mm, 8.5 mm.
+//! - "two widest stretches of equal width": 2.2, "Two widest stretches of
+//!   equal width make the unknown not unique, and both midpoints are shown"
+//!   (point 2): `t != 7.5mm` in 3 to 12 mm, 5.25 mm and 9.75 mm.
+//! - "a run that reaches the last listed value": 2.3, "A stretch of the
+//!   default that ends only at the edge of the range setting gives its
+//!   unknown no value in the same way: 'none found'" (point 4).
+//! - "a real an objective reads directly and leaves two values": 2.2, "An
+//!   unknown that such an objective reads directly and leaves with several
+//!   values is not unique" (ruled 2026-12-14, "Only what no objective
+//!   reads"), over a plain real so that the two values tie exactly.
+//! - "two roots of an `==`": 2.2, "An unknown that the `==` comparison
+//!   leaves with two or more separate values is not unique" (ruled
+//!   2026-12-14, "Change to: remove it": `side * side == 1`), with a listed
+//!   value between the roots.
+//! - "two real unknowns left to the default": 2.2, "For two or more such
+//!   unknowns of one part ... Until the search for it is built such a part
+//!   answers the failure 'not built yet'" (ruled 2026-12-14, "Rooms,
+//!   confirmed when built").
+//!
+//! A discrete unknown beside a real one in one part (2.2, "The default
+//! never ranks two candidates that differ in an integer", point 3) is in
+//! `disputed.rs` as "an integer beside a real: the default never ranks
+//! across it": both are not unique as the reference answers it, and the
+//! two disagree on which values of the real one are shown.
+
+use crate::case::Case;
+use crate::definition::Sense::Minimize;
+use crate::design::Literal::{self, Mm, Real};
+
+/// One value below 3 mm, two inside 3 to 12 mm, one above.
+const AROUND_THREE_TO_TWELVE: [Literal; 4] = [Mm(2.0), Mm(4.0), Mm(11.0), Mm(13.0)];
+
+fn one_length(name: &'static str, constraints: &str, values: &[Literal]) -> Case {
+    Case::new(
+        name,
+        "Asm",
+        format!("structure def Asm {{ let t : Length = {{t}}   {constraints} }}"),
+    )
+    .unknown("Asm", "t", "Asm.t", values)
+}
+
+pub fn cases() -> Vec<Case> {
+    vec![
+        one_length(
+            "the middle of one bounded stretch",
+            "constraint t >= 3mm   constraint t <= 12mm",
+            &AROUND_THREE_TO_TWELVE,
+        ),
+        one_length(
+            "strict bounds give the same middle",
+            "constraint t > 3mm   constraint t < 12mm",
+            &AROUND_THREE_TO_TWELVE,
+        ),
+        one_length(
+            "a bound written through a product",
+            "constraint t > 1mm   constraint t < 25mm   constraint t * 2 < 30mm",
+            &[Mm(1.0), Mm(4.0), Mm(12.0), Mm(20.0)],
+        ),
+        one_length(
+            "a `!=` ends a stretch",
+            "constraint t >= 3mm   constraint t <= 12mm   constraint t != 5mm",
+            &[Mm(2.0), Mm(5.0), Mm(7.0), Mm(11.0), Mm(13.0)],
+        ),
+        one_length(
+            "two widest stretches of equal width",
+            "constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm",
+            &[Mm(2.0), Mm(4.0), Mm(7.5), Mm(11.0), Mm(13.0)],
+        ),
+        one_length(
+            "a run that reaches the last listed value",
+            "constraint t >= 3mm",
+            &[Mm(2.0), Mm(4.0), Mm(8.0)],
+        ),
+        Case::new(
+            "a real an objective reads directly and leaves two values",
+            "Asm",
+            "structure def Asm { let t : Real = {t}   constraint t >= 3.0   constraint t <= 7.0   \
+             {goal} }",
+        )
+        .unknown(
+            "Asm",
+            "t",
+            "Asm.t",
+            &[Real(2.0), Real(4.0), Real(6.0), Real(8.0)],
+        )
+        .goal(
+            "minimize (t - 5.0) * (t - 5.0)",
+            &["(t - 5.0) * (t - 5.0)"],
+            Minimize,
+        ),
+        Case::new(
+            "two roots of an `==`",
+            "Asm",
+            "structure def Asm { let side : Length = {side}   constraint side * side / 1mm == 1mm }",
+        )
+        .unknown(
+            "Asm",
+            "side",
+            "Asm.side",
+            &[Mm(-2.0), Mm(-1.0), Mm(0.0), Mm(1.0), Mm(2.0)],
+        )
+        .equality("Asm/constraint[0]"),
+        Case::new(
+            "two real unknowns left to the default",
+            "Asm",
+            "structure def Asm { let a : Length = {a}   let b : Length = {b}   \
+             constraint a > 0mm   constraint b > 0mm   constraint a + b < 70mm }",
+        )
+        .unknown("Asm", "a", "Asm.a", &[Mm(10.0), Mm(30.0), Mm(50.0)])
+        .unknown("Asm", "b", "Asm.b", &[Mm(10.0), Mm(30.0), Mm(50.0)]),
+    ]
+}

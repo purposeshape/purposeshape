@@ -20,6 +20,10 @@ pub struct Reach {
     /// Answers the default gave: a value between listed ones, no bound, or
     /// a broken stretch.
     pub defaults: usize,
+    /// Unknowns given "objectives conflict" or "objective undetermined".
+    pub objectives_stopped: usize,
+    /// Parts answered "not built yet" for several tied real unknowns.
+    pub several_tied: usize,
     /// Parts where the definition answered "blocked" and the solver
     /// another failure of its own, or the reverse: a measure, never a
     /// broken duty.
@@ -36,6 +40,8 @@ impl Reach {
         self.below_top += other.below_top;
         self.runs += other.runs;
         self.defaults += other.defaults;
+        self.objectives_stopped += other.objectives_stopped;
+        self.several_tied += other.several_tied;
         self.named_differently += other.named_differently;
     }
 }
@@ -45,7 +51,8 @@ impl std::fmt::Display for Reach {
         write!(
             f,
             "decided {}, no value fits {}, not unique {}, unsettled {}, levels of several parts {}, \
-             contexts below the top {}, solver runs {}, defaults {}, failures named differently {}",
+             contexts below the top {}, solver runs {}, defaults {}, stopped by a rank {}, \
+             several tied real unknowns {}, failures named differently {}",
             self.decided,
             self.no_value_fits,
             self.not_unique,
@@ -54,6 +61,8 @@ impl std::fmt::Display for Reach {
             self.below_top,
             self.runs,
             self.defaults,
+            self.objectives_stopped,
+            self.several_tied,
             self.named_differently
         )
     }

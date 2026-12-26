@@ -172,14 +172,24 @@ pub fn every_candidates_summed(design: &Design, requests: &[RequestOrder]) -> Ve
     summed(every_candidates(design), requests)
 }
 
+/// The most orders of candidates the wider walk takes every one of. Past
+/// it (a widened list, or three lists of four) it takes the gate's three.
+const EVERY_CANDIDATE_ORDER_UP_TO: usize = 120;
+
 /// Every order of candidates with every order of requests: the wider
-/// walk's.
-#[expect(
-    dead_code,
-    reason = "the wider walk's #[ignore]d tests are a later seat's"
-)]
+/// walk's. Where the lists have more than [`EVERY_CANDIDATE_ORDER_UP_TO`]
+/// orders between them, the gate's orders of candidates, each with every
+/// order of requests.
 pub fn every(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
-    every_candidates(design)
+    let orders = list_lengths(design).iter().fold(1, |orders: usize, &len| {
+        orders.saturating_mul(factorial(len))
+    });
+    let candidates = if orders <= EVERY_CANDIDATE_ORDER_UP_TO {
+        every_candidates(design)
+    } else {
+        gate_candidates(design)
+    };
+    candidates
         .into_iter()
         .flat_map(|candidates| {
             requests.iter().map(move |requests| Order {
@@ -197,6 +207,10 @@ fn list_lengths(design: &Design) -> Vec<usize> {
         .map(|unknown| unknown.values.len())
         .chain(design.inner.iter().map(|(_, values)| values.len()))
         .collect()
+}
+
+fn factorial(len: usize) -> usize {
+    (1..=len).fold(1, usize::saturating_mul)
 }
 
 fn permuted(values: &[Literal], permutation: &[usize]) -> Vec<Literal> {

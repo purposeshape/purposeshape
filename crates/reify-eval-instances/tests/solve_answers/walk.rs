@@ -9,7 +9,7 @@
 
 use reify_core::InstancePath;
 
-use crate::case::{Case, Context};
+use crate::case::{Case, Context, Orders};
 use crate::definition::answer::answer;
 use crate::definition::parts::parts;
 use crate::definition::{Answer, Chosen, PartAnswer};
@@ -33,7 +33,7 @@ pub struct Judged {
 
 pub fn judged(case: &Case) -> Judged {
     let mut judged = Judged {
-        case: case.name.to_owned(),
+        case: case.name.clone(),
         ..Judged::default()
     };
     let mut all_auto: Option<Said> = None;
@@ -85,10 +85,10 @@ fn level(
         .collect();
     let summary = summary_of(&design.owner_path());
     let requests = orders::requests(&unknowns, &summary, &constraints);
-    let orders: Vec<Order> = if case.every_order {
-        orders::every_candidates_summed(&design, &requests)
-    } else {
-        orders::gate(&design, &requests)
+    let orders: Vec<Order> = match case.orders {
+        Orders::Gate => orders::gate(&design, &requests),
+        Orders::EveryCandidateOrder => orders::every_candidates_summed(&design, &requests),
+        Orders::Every => orders::every(&design, &requests),
     };
     let mut runs = Vec::new();
     for (index, order) in orders.iter().enumerate() {
@@ -210,8 +210,10 @@ fn expected(
 
 fn count(answer: &PartAnswer, reach: &mut Reach) {
     let PartAnswer::Answers(answers) = answer else {
-        if matches!(answer, PartAnswer::Unsettled(_)) {
-            reach.unsettled += 1;
+        match answer {
+            PartAnswer::Unsettled(_) => reach.unsettled += 1,
+            PartAnswer::SeveralTiedRealUnknowns => reach.several_tied += 1,
+            _ => {}
         }
         return;
     };
@@ -220,6 +222,9 @@ fn count(answer: &PartAnswer, reach: &mut Reach) {
             Answer::Decided(_) => reach.decided += 1,
             Answer::NoValueFits => reach.no_value_fits += 1,
             Answer::NotUnique(_) => reach.not_unique += 1,
+            Answer::ObjectivesConflict { .. } | Answer::ObjectiveUndetermined { .. } => {
+                reach.objectives_stopped += 1
+            }
             _ => {}
         }
         if matches!(

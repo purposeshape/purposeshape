@@ -40,9 +40,21 @@ pub struct OwnGoal {
     pub sense: Sense,
 }
 
+/// Which orders of candidates and requests the walk runs for a case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orders {
+    /// The gate's three orders of candidates, and each order of requests.
+    Gate,
+    /// Every order of candidates, and each order of requests.
+    EveryCandidateOrder,
+    /// Every order of candidates with every order of requests: the wider
+    /// walk's (`orders::every`).
+    Every,
+}
+
 #[derive(Debug, Clone)]
 pub struct Case {
-    pub name: &'static str,
+    pub name: String,
     pub root: &'static str,
     pub text: String,
     pub slots: Vec<Slot>,
@@ -59,9 +71,7 @@ pub struct Case {
     /// reference is given their lists at every level, and no level judges
     /// them.
     pub below: Vec<(&'static str, Vec<Literal>)>,
-    /// Whether the walk runs every order of candidates and requests, not
-    /// only the gate's.
-    pub every_order: bool,
+    pub orders: Orders,
 }
 
 /// One level in one context: its owner, and a literal for every slot of
@@ -73,9 +83,9 @@ pub struct Context {
 }
 
 impl Case {
-    pub fn new(name: &'static str, root: &'static str, text: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<String>, root: &'static str, text: impl Into<String>) -> Self {
         Self {
-            name,
+            name: name.into(),
             root,
             text: text.into(),
             slots: Vec::new(),
@@ -85,7 +95,7 @@ impl Case {
             fixed_guards: Vec::new(),
             fixed_objective_guards: Vec::new(),
             below: Vec::new(),
-            every_order: false,
+            orders: Orders::Gate,
         }
     }
 
@@ -121,10 +131,6 @@ impl Case {
         self
     }
 
-    #[expect(
-        dead_code,
-        reason = "the case of a braces objective's writer is the next seat's"
-    )]
     pub fn written_by(
         mut self,
         holder: &'static str,
@@ -171,7 +177,26 @@ impl Case {
     }
 
     pub fn every_order(mut self) -> Self {
-        self.every_order = true;
+        self.orders = Orders::EveryCandidateOrder;
+        self
+    }
+
+    /// The case under every order of candidates and requests.
+    pub fn in_every_order(mut self) -> Self {
+        self.orders = Orders::Every;
+        self
+    }
+
+    /// The case with every list over more values of its kind, as
+    /// `Design::widened` makes them: each slot's, and each list of the
+    /// unknowns below.
+    pub fn widened(mut self) -> Self {
+        for slot in &mut self.slots {
+            slot.unknown.values = widened(&slot.unknown.values);
+        }
+        for (_, values) in &mut self.below {
+            *values = widened(values);
+        }
         self
     }
 
@@ -354,6 +379,13 @@ pub fn holds(outer: &InstancePath, inner: &InstancePath) -> bool {
     outer.root() == inner.root()
         && outer.steps().len() < inner.steps().len()
         && inner.steps().starts_with(outer.steps())
+}
+
+/// `values` over more values of their kind, by the sibling check's own
+/// widening (`Design::widened`), which widens an owner's lists.
+fn widened(values: &[Literal]) -> Vec<Literal> {
+    let mut design = Design::new("", "", "").unknown("", "", values).widened();
+    design.unknowns.remove(0).values
 }
 
 fn slot_text(name: &str) -> String {

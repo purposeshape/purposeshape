@@ -2,11 +2,15 @@
 //! counts its walk must keep above zero, so that a family whose cases
 //! stopped reaching what it is about does not pass.
 
+pub mod closeness;
+pub mod default;
 pub mod disputed;
 pub mod left_out;
 pub mod nesting;
 pub mod one_unknown;
+pub mod ranks;
 pub mod seeds;
+pub mod shared;
 pub mod shows_nothing;
 pub mod three_unknowns;
 pub mod two_unknowns;
@@ -34,6 +38,13 @@ const UNSETTLED: Count = ("a part whose trials showed nothing", |reach| {
 const SEVERAL_PARTS: Count = ("a level of several parts", |reach| reach.several_parts);
 const BELOW_TOP: Count = ("a context judged below the top level", |reach| {
     reach.below_top
+});
+const DEFAULTS: Count = ("an answer the default gave", |reach| reach.defaults);
+const OBJECTIVES_STOPPED: Count = ("an unknown a rank that cannot compare left open", |reach| {
+    reach.objectives_stopped
+});
+const SEVERAL_TIED: Count = ("a part of several tied real unknowns", |reach| {
+    reach.several_tied
 });
 
 pub const SEEDS: Family = Family {
@@ -76,6 +87,30 @@ pub const SHOWS_NOTHING: Family = Family {
     name: "shows nothing",
     cases: shows_nothing::cases,
     must_reach: &[DECIDED, UNSETTLED, BELOW_TOP],
+};
+
+pub const CLOSENESS: Family = Family {
+    name: "closeness",
+    cases: closeness::cases,
+    must_reach: &[DECIDED, NOT_UNIQUE],
+};
+
+pub const RANKS: Family = Family {
+    name: "ranks",
+    cases: ranks::cases,
+    must_reach: &[DECIDED, NO_VALUE_FITS, SEVERAL_PARTS, OBJECTIVES_STOPPED],
+};
+
+pub const DEFAULT: Family = Family {
+    name: "default",
+    cases: default::cases,
+    must_reach: &[DEFAULTS, NOT_UNIQUE, SEVERAL_TIED],
+};
+
+pub const SHARED: Family = Family {
+    name: "shared",
+    cases: shared::cases,
+    must_reach: &[DECIDED, NO_VALUE_FITS, SEVERAL_PARTS],
 };
 
 /// The cases on which the reference and the judge disagree: judged only
