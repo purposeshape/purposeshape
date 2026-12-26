@@ -137,6 +137,8 @@ pub(crate) fn compile_trait(
     enum_defs: &crate::type_resolution::EnumTable,
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
+    // The module being compiled: the trait records it (C-I4).
+    module: &reify_core::ModulePath,
 ) -> CompiledTrait {
     // The enums the module may name are the enum fallback for every member
     // annotation of this trait (param, let, assoc-fn signature, assoc-type
@@ -307,6 +309,7 @@ pub(crate) fn compile_trait(
 
     CompiledTrait {
         name: trait_decl.name.clone(),
+        module: module.clone(),
         is_pub: trait_decl.is_pub,
         doc: trait_decl.doc.clone(),
         type_params,
@@ -1010,6 +1013,7 @@ mod tests {
                 &crate::type_resolution::EnumShadow::default(),
             ),
             &mut diagnostics,
+            &reify_core::ModulePath::single("test"),
         );
         (compiled, diagnostics)
     }
@@ -1119,6 +1123,7 @@ mod tests {
                 &crate::type_resolution::EnumShadow::default(),
             ),
             &mut diagnostics,
+            &reify_core::ModulePath::single("test"),
         );
         (compiled, diagnostics)
     }
@@ -1389,6 +1394,7 @@ mod tests {
     /// declares it.
     fn non_pub_pick() -> Vec<reify_ir::EnumDef> {
         vec![reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("test"),
             name: "Pick".to_string(),
             variants: vec!["Left".into(), "Right".into()],
             doc: None,

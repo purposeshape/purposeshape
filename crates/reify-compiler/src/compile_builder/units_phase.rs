@@ -11,10 +11,11 @@ use reify_ast::UnitDecl;
 use reify_core::{Diagnostic, DiagnosticLabel};
 
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions, seed_unit_winners};
 use crate::name_env;
 use crate::type_resolution::compile_unit;
 use crate::types::{CompiledModule, CompiledUnit};
-use crate::units::{UnitEntry, UnitRegistry};
+use crate::units::UnitRegistry;
 
 /// Seed the `pub` unit each name binds in `prelude` into `registry`,
 /// returning one collision warning per unit shadowed by another module's.
@@ -26,17 +27,10 @@ pub fn seed_prelude_units(
     registry: &mut UnitRegistry,
     prelude: &[&CompiledModule],
 ) -> Vec<Diagnostic> {
-    let bindings = name_env::bind::<CompiledUnit, _>(&[], prelude.iter().copied());
-    for winner in bindings.winning_candidates() {
-        let module = winner
-            .origin
-            .module()
-            .expect("a prelude-only bind has no local candidates");
-        registry.seed_prelude_unit(UnitEntry::from_compiled_for_prelude(
-            winner.definition,
-            module.to_string(),
-        ));
-    }
+    // The prelude's tier env: no module is named here.
+    let tier_env = ModuleEnv::of(OwnDefinitions::unnamed(), prelude);
+    let bindings = tier_env.unit_bindings();
+    seed_unit_winners(registry, bindings, None);
     bindings
         .shadowings()
         .iter()
@@ -68,6 +62,7 @@ pub(crate) fn phase_units(
                     let entry = ctx.unit_registry.lookup(&unit_decl.name).unwrap();
                     ctx.compiled_units.push(CompiledUnit {
                         name: entry.name.clone(),
+                        module: ctx.module.clone(),
                         is_pub: entry.is_pub,
                         dimension: entry.dimension,
                         factor: entry.factor,

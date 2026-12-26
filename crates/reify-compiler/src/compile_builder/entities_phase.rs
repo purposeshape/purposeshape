@@ -43,7 +43,9 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::defs_phase::build_constraint_def_registry;
 use crate::compile_builder::fields_phase::build_field_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::compile_builder::pass_schedule::{PassSchedule, PassStep};
+use crate::compile_builder::prelude_registries::PreludeRegistries;
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
 use crate::conformance::ObligationProvenance;
 use crate::conformance::arg_conformance::{
@@ -57,7 +59,6 @@ use crate::diagnostics::same_diagnostic;
 use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto, compile_entity};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
-use crate::name_env;
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
@@ -72,8 +73,8 @@ use crate::type_resolution::{
 use crate::type_unification::unify;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledForallBody, CompiledGeometryOp, CompiledImport,
-    CompiledModule, CompiledTrait, EntityKind, PreludeRegistries, TopologyTemplate, ValueCellDecl,
-    ValueCellKind, Visibility,
+    CompiledModule, CompiledTrait, EntityKind, TopologyTemplate, ValueCellDecl, ValueCellKind,
+    Visibility,
 };
 use crate::units::UnitRegistry;
 use reify_core::ValueCellId;
@@ -103,12 +104,23 @@ pub(crate) fn phase_entities(
     trait_names: &HashSet<String>,
     prelude: &[&CompiledModule],
 ) -> RejectedParamDefaults {
+    // The tier env: every prelude view this phase reads, built once.
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
+    // The module's own traits, fields and constraint defs over its tier.
+    let registries_env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module)
+            .with_traits(&ctx.trait_defs)
+            .with_fields(&ctx.fields)
+            .with_constraint_defs(&ctx.constraint_defs),
+        prelude,
+    );
+
     // Rebuild the trait registry fresh: prelude first, then local overrides.
-    let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
+    let trait_registry = build_trait_registry(&registries_env);
 
-    let field_registry = build_field_registry(&ctx.fields, prelude);
+    let field_registry = build_field_registry(&registries_env);
 
-    let constraint_def_registry = build_constraint_def_registry(&ctx.constraint_defs, prelude);
+    let constraint_def_registry = build_constraint_def_registry(&registries_env);
 
     // The structure/occurrence names known at compile time, so
     // `param material : Material` (structure name) resolves to
@@ -146,37 +158,32 @@ pub(crate) fn phase_entities(
     // matches ImportDecl.path (see task 2226).
     let mut resolved_import_paths: Option<HashSet<String>> = None;
 
-    // task 5867: prelude templates keyed by name for SUB-TARGET resolution
-    // (`types::resolve_sub_target_template`), which the `Sub` pre-passes in
-    // `entity.rs` consult to record each sub's facts (`CompilationScope::record_sub`,
-    // `record_match_arm_cluster`).
+    // task 5867: SUB-TARGET resolution (`prelude_registries::resolve_sub_target_template`),
+    // which the `Sub` pre-passes in `entity.rs` consult to record each sub's
+    // facts (`CompilationScope::record_sub`, `record_match_arm_cluster`), reads
+    // `tier_env.sub_target_view()`: prelude templates keyed by name.
     //
-    // This one carries NO `EntityKind` filter, and must not: sub targets may be
+    // That view carries NO `EntityKind` filter, and must not: sub targets may be
     // occurrences — `sub o = STLOutput(…)` is a shipped shape (reify-cli's
     // `output_driver_*.ri` fixtures). MEASURED: resolving sub targets against
     // the Structure-filtered map below leaves `let res = self.o.resolution`
     // typed `Type::Error` with a bogus `RealizationDecl`.
-    let prelude_sub_target_registry: HashMap<String, &TopologyTemplate> =
-        name_env::bind::<TopologyTemplate, _>(&[], prelude.iter().copied())
-            .winners()
-            .map(|t| (t.name.clone(), t))
-            .collect();
 
     // task 3540 (SIR-α): the prelude ctor view, so the expression-lowering site
     // can recognise `Foo()` as a structure constructor (esc-3540-177 RULING 1);
     // `compile_entity` overlays the templates declared above it via
-    // `name_env::overlay_local_templates`. Rule: `name_env::prelude_ctor_view`.
-    let prelude_template_registry: HashMap<String, &TopologyTemplate> =
-        name_env::prelude_ctor_view(prelude);
+    // `ModuleEnv::tier_ctor_view_over`. Rule: `ModuleEnv::ctor_view`.
+    let prelude_template_registry: &HashMap<String, &TopologyTemplate> = tier_env.ctor_view();
 
-    let trait_home_enums = trait_home_enum_names(&ctx.trait_defs, prelude);
-    let obligation_provenance = ObligationProvenance::new(&parsed.declarations, prelude);
+    let trait_home_enums = trait_home_enum_names(&registries_env);
+    let obligation_provenance =
+        ObligationProvenance::new(&parsed.declarations, tier_env.tier_templates());
 
-    // One bundle for the entity-compile recursion, so the two same-typed maps
-    // cannot be transposed at a call site (they are read by field name).
+    // One bundle for the entity-compile recursion, so the two prelude views
+    // cannot be transposed at a call site (they are read by method name off
+    // the tier env).
     let prelude_registries = PreludeRegistries {
-        ctor: &prelude_template_registry,
-        sub_target: &prelude_sub_target_registry,
+        tier_env: &tier_env,
         local_entity_names: &local_entity_names,
         trait_home_enums: &trait_home_enums,
         obligation_provenance: &obligation_provenance,
@@ -192,7 +199,7 @@ pub(crate) fn phase_entities(
     // purpose (task 4639).
     let ambient_defaults = collect_ambient_defaults(
         parsed,
-        &prelude_template_registry,
+        prelude_template_registry,
         &rctx,
         &ctx.resolution_enums,
         CallTable::with_pending(&ctx.resolution_functions, &ctx.fns_with_pending_defaults),
@@ -238,7 +245,7 @@ pub(crate) fn phase_entities(
     // field borrows the loop takes.
     let fn_env = SourceOrderFnEnv::new(
         &ctx.resolution_enums,
-        &prelude_template_registry,
+        &tier_env,
         crate::functions::declared_callable_names(
             &ctx.declared_fn_names,
             ctx.resolution_ctors.structure_names(),
@@ -344,7 +351,7 @@ pub(crate) fn phase_entities(
                     continue;
                 };
                 let calls_above = fn_body_calls.get_or_insert_with(|| {
-                    ResolutionTable::new(std::mem::take(&mut ctx.functions), prelude)
+                    ResolutionTable::new(std::mem::take(&mut ctx.functions), &tier_env)
                 });
                 if let Some(f) = fn_env.compile_function_decl(
                     fn_def,
@@ -856,8 +863,8 @@ fn compile_entity_decl(
     templates: &mut Vec<TopologyTemplate>,
     rejected_param_defaults: &mut RejectedParamDefaults,
     // task 5867: the prelude-derived lookup tables, bundled — see
-    // `types::PreludeRegistries` for why they travel as one named-field value
-    // rather than as adjacent same-typed positional parameters.
+    // `prelude_registries::PreludeRegistries` for why they travel as one
+    // named-field value rather than as adjacent same-typed positional parameters.
     prelude_registries: &PreludeRegistries<'_, '_>,
     // The module being compiled (C-I4, C-I7).
     module: &reify_core::ModulePath,
@@ -913,11 +920,16 @@ pub(crate) fn phase_pending_bound_checks(
     // `emit_leaf_conformance_for_arg_type` early-returns on a registry miss and
     // a non-conforming ctor arg (e.g. `Beam(mat: PointLoad())` where
     // `mat : ElasticMaterial`) is silently admitted.
-    let template_registry: HashMap<String, &TopologyTemplate> =
-        name_env::ctor_template_registry(&ctx.templates, prelude);
+    let env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module)
+            .with_templates(&ctx.templates)
+            .with_traits(&ctx.trait_defs),
+        prelude,
+    );
+    let template_registry: &HashMap<String, &TopologyTemplate> = env.ctor_view();
 
     // Rebuild the trait registry (same composition as phase_entities).
-    let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
+    let trait_registry = env.trait_registry();
 
     // `(forall declaration span, index in ctx.diagnostics)` of each diagnostic
     // kept from a `CtorNamedArg` check queued by a resolved `forall`'s
@@ -925,8 +937,8 @@ pub(crate) fn phase_pending_bound_checks(
     // valid). The window is the check's own `forall_decl`; see that field.
     let mut ctor_named_arg_kept: Vec<(SourceSpan, usize)> = Vec::new();
     let registries = TypeArgBoundRegistries {
-        templates: &template_registry,
-        traits: &trait_registry,
+        templates: template_registry,
+        traits: trait_registry,
     };
     let pending_bound_checks = std::mem::take(&mut ctx.pending_bound_checks);
     for check in pending_bound_checks {
@@ -1007,8 +1019,8 @@ pub(crate) fn phase_pending_bound_checks(
                     // disjoint-field shared borrows alongside the
                     // `&mut ctx.diagnostics` below.
                     ConformanceRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
+                        templates: template_registry,
+                        traits: trait_registry,
                         enum_defs: ctx.resolution_enums.all_including_hidden(),
                     },
                     &mut ctx.diagnostics,
@@ -1028,8 +1040,8 @@ pub(crate) fn phase_pending_bound_checks(
                     &compiled_arg,
                     span,
                     ConformanceRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
+                        templates: template_registry,
+                        traits: trait_registry,
                         enum_defs: ctx.resolution_enums.all_including_hidden(),
                     },
                     &mut emitted,
@@ -1102,8 +1114,11 @@ pub(crate) fn phase_sub_override_autos(ctx: &mut CompilationCtx, prelude: &[&Com
 
     // Build a template registry covering prelude + local compiled templates,
     // identical composition to `phase_pending_bound_checks`.
-    let template_registry: HashMap<String, &TopologyTemplate> =
-        name_env::ctor_template_registry(&ctx.templates, prelude);
+    let env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_templates(&ctx.templates),
+        prelude,
+    );
+    let template_registry: &HashMap<String, &TopologyTemplate> = env.ctor_view();
 
     let pending = std::mem::take(&mut ctx.pending_sub_override_autos);
 
@@ -1247,8 +1262,11 @@ pub(crate) fn phase_connect_auto_params(ctx: &mut CompilationCtx, prelude: &[&Co
 
     // Build a template registry covering prelude + local compiled templates,
     // identical composition to `phase_sub_override_autos`.
-    let template_registry: HashMap<String, &TopologyTemplate> =
-        name_env::ctor_template_registry(&ctx.templates, prelude);
+    let env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_templates(&ctx.templates),
+        prelude,
+    );
+    let template_registry: &HashMap<String, &TopologyTemplate> = env.ctor_view();
 
     let pending = std::mem::take(&mut ctx.pending_connect_auto_params);
 
@@ -1446,11 +1464,16 @@ pub(crate) fn phase_fn_arg_conformance(
     rejected_at_declaration: &RejectedParamDefaults,
 ) {
     // Build template registry (same composition as phase_pending_bound_checks).
-    let template_registry: HashMap<String, &TopologyTemplate> =
-        name_env::ctor_template_registry(&ctx.templates, prelude);
+    let env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module)
+            .with_templates(&ctx.templates)
+            .with_traits(&ctx.trait_defs),
+        prelude,
+    );
+    let template_registry: &HashMap<String, &TopologyTemplate> = env.ctor_view();
 
     // Build trait registry (same composition as phase_pending_bound_checks).
-    let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
+    let trait_registry = env.trait_registry();
 
     // Take a reference to the full resolution_functions slice.  Re-resolution
     // per call (see doc-comment) requires the full table, not a name-keyed map.
@@ -1467,8 +1490,8 @@ pub(crate) fn phase_fn_arg_conformance(
     // Built ONCE here rather than unbundled into three trailing arguments at
     // every call site (task 5465 amendment: reviewer_comprehensive architecture).
     let registries = ConformanceRegistries {
-        templates: &template_registry,
-        traits: &trait_registry,
+        templates: template_registry,
+        traits: trait_registry,
         enum_defs: resolution_enums.all_including_hidden(),
     };
 
@@ -1503,7 +1526,7 @@ pub(crate) fn phase_fn_arg_conformance(
         );
         // task 4310 (mechanism γ): L2 compile-time DrivingJoint-bound check.
         // Rejects bind(couple(...), v) etc. with MechanismNonDrivingJoint.
-        check_expr_mechanism_joint_bound(expr, &template_registry, &trait_registry, span, diags);
+        check_expr_mechanism_joint_bound(expr, template_registry, trait_registry, span, diags);
         // task 4444 ζ: StructureInstanceCtor trait-arg conformance for value-cell
         // let bindings.  phase_pending_bound_checks covers sub-component ctor args
         // (queued in entity.rs at sub-lowering time); value-cell `let c = Foo(...)`

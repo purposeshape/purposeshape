@@ -15,6 +15,7 @@ use crate::annotations::{
 };
 use crate::ast_substitution::substitute_expr;
 use crate::compile_builder::hash::hash_pragma;
+use crate::compile_builder::prelude_registries::{PreludeRegistries, resolve_sub_target_template};
 use crate::conformance::check_trait_conformance;
 use crate::connect::{
     ConnectAccumulator, ConnectContext, ConnectInput, PendingConnectAutoParam, chain_hops,
@@ -54,9 +55,8 @@ use crate::types::{
     AutoPoseSpec, CompiledAssocFn, CompiledAssocType, CompiledConnection, CompiledConstraint,
     CompiledConstraintDef, CompiledConstraintParam, CompiledField, CompiledForallTemplate,
     CompiledGuardedGroup, CompiledPort, CompiledTrait, DefaultKind, EntityKind,
-    GeometryListBinding, GuardArm, GuardState, GuardedDeclArm, GuardedDeclGroup, PreludeRegistries,
-    RealizationDecl, RequirementKind, SubComponentDecl, TopologyTemplate, ValueCellDecl,
-    ValueCellKind, Visibility, resolve_sub_target_template,
+    GeometryListBinding, GuardArm, GuardState, GuardedDeclArm, GuardedDeclGroup, RealizationDecl,
+    RequirementKind, SubComponentDecl, TopologyTemplate, ValueCellDecl, ValueCellKind, Visibility,
 };
 use crate::units::UnitRegistry;
 use crate::use_site_type_args::{
@@ -801,12 +801,12 @@ pub(crate) fn compile_entity(
     pending_connect_auto_params: &mut Vec<PendingConnectAutoParam>,
     diagnostics: &mut Vec<Diagnostic>,
     compiled_templates: &[TopologyTemplate],
-    // task 5867: the prelude-derived lookup tables. `prelude.ctor` is
-    // Structure-filtered and drives constructor lowering; `prelude.sub_target`
-    // is unfiltered and is read ONLY via `resolve_sub_target_template`, which
-    // also applies the `prelude.local_entity_names` shadowing guard. They
-    // travel bundled so the two same-typed maps cannot be transposed here; see
-    // `types::PreludeRegistries` for the full contract.
+    // task 5867: the prelude-derived lookup tables. `prelude.tier_env`'s ctor
+    // view is Structure-filtered and drives constructor lowering; its
+    // sub-target view is unfiltered and is read ONLY via
+    // `resolve_sub_target_template`, which also applies the
+    // `prelude.local_entity_names` shadowing guard. See `PreludeRegistries`
+    // for the full contract.
     prelude: &PreludeRegistries<'_, '_>,
     // The module being compiled: the instance assoc fns this conformer's
     // compile builds record it (C-I4), and an instance call keys on it when
@@ -868,10 +868,10 @@ pub(crate) fn compile_entity(
     let entity_name = structure.name;
     // task 3540 (SIR-α): the ctor view `Foo()` lowers against
     // (esc-3540-177 RULING 1), by the rule fn bodies use too:
-    // `name_env::overlay_local_templates`. Declared BEFORE `scope` so it
+    // `ModuleEnv::tier_ctor_view_over`. Declared BEFORE `scope` so it
     // outlives the scope's borrow (drop order is reverse-declaration).
     let entity_template_registry: HashMap<String, &TopologyTemplate> =
-        crate::name_env::overlay_local_templates(prelude.ctor, compiled_templates);
+        prelude.tier_env.tier_ctor_view_over(compiled_templates);
     let mut scope = CompilationScope::new(entity_name);
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;
@@ -3988,6 +3988,7 @@ pub(crate) fn compile_entity(
     );
     let template = TopologyTemplate {
         name: entity_name.to_string(),
+        module: module.clone(),
         doc: structure.doc.clone(),
         entity_kind,
         visibility,

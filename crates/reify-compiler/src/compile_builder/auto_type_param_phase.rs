@@ -61,8 +61,7 @@ use crate::auto_type_param::{
     resolve_auto_type_params_with_backtracking,
 };
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::compile_builder::traits_phase::build_trait_registry;
-use crate::name_env;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::template_substitution::{MonomorphOrigin, substituted_template};
 use crate::types::{
     AutoTypeSubstitution, CompiledModule, SubComponentDecl, TopologyTemplate, ValueCellKind,
@@ -318,9 +317,14 @@ pub(crate) fn phase_auto_type_param_resolution(
     // index is captured at the request push site in `entity.rs` (where it
     // equals the about-to-be-pushed-position in the local `sub_components` vec).
     let (rewrites, subst_pairs, monomorph_clones, structure_name_rewrites, monomorph_origins) = {
-        let template_registry: HashMap<String, &TopologyTemplate> =
-            name_env::ctor_template_registry(&ctx.templates, prelude);
-        let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
+        let env = ModuleEnv::of(
+            OwnDefinitions::none(&ctx.module)
+                .with_templates(&ctx.templates)
+                .with_traits(&ctx.trait_defs),
+            prelude,
+        );
+        let template_registry: &HashMap<String, &TopologyTemplate> = env.ctor_view();
+        let trait_registry = env.trait_registry();
         let functions = ctx.resolution_functions.as_slice();
         let diagnostics = &mut ctx.diagnostics;
 
@@ -372,8 +376,8 @@ pub(crate) fn phase_auto_type_param_resolution(
 
             let outcome = resolve_auto_type_params_with_backtracking(
                 &params,
-                &template_registry,
-                &trait_registry,
+                template_registry,
+                trait_registry,
                 target,
                 checker,
                 functions,
@@ -418,7 +422,7 @@ pub(crate) fn phase_auto_type_param_resolution(
                 .and_then(|owner| owner.sub_components.get(req.sub_index));
             let non_auto = sub
                 .map(|sub| {
-                    classify_non_auto_type_args(target, sub, &req.auto_clauses, &template_registry)
+                    classify_non_auto_type_args(target, sub, &req.auto_clauses, template_registry)
                 })
                 .unwrap_or_default();
             for seed in &non_auto.seeded {

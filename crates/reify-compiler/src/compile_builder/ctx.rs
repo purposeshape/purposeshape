@@ -265,7 +265,7 @@ impl CompilationCtx {
 
     /// Every module-local name that can win a ctor-view slot: the module's own
     /// structures (top-level and purpose-nested) and occurrences —
-    /// `name_env::ctor_template_registry` keeps every `Origin::Local` winner.
+    /// `ModuleEnv::ctor_view` keeps every module-local template.
     pub(crate) fn local_template_name_iter(&self) -> impl Iterator<Item = &str> + '_ {
         self.local_names_where(|kind| matches!(kind, EntityNameKind::Template(_)))
     }
@@ -348,16 +348,19 @@ impl CompilationCtx {
     /// Consume this ctx and assemble the final [`CompiledModule`].
     ///
     /// Combines the owned state accumulated across all phases with the external
-    /// `compiled_purposes` (produced by `post_passes::phase_purposes`) and the
-    /// `content_hash` (produced by `hash::compute_module_hash`). Calls
-    /// `alias_registry.into_compiled()` to finalize type aliases.
+    /// `compiled_purposes` (produced by `post_passes::phase_purposes`), the
+    /// `content_hash` (produced by `hash::compute_module_hash`) and
+    /// `compiled_against`, the effective prelude slice the compile resolved
+    /// against (C-E3), already empty under `#no_prelude`. Calls
+    /// `alias_registry.into_compiled(&self.module)` to finalize type aliases.
     pub(crate) fn into_compiled_module(
         self,
         parsed: &ParsedModule,
         compiled_purposes: Vec<CompiledPurpose>,
         content_hash: ContentHash,
+        compiled_against: &[&CompiledModule],
     ) -> CompiledModule {
-        let type_aliases = self.alias_registry.into_compiled();
+        let type_aliases = self.alias_registry.into_compiled(&self.module);
         CompiledModule {
             path: parsed.path.clone(),
             imports: self.imports,
@@ -370,6 +373,7 @@ impl CompilationCtx {
             units: self.compiled_units,
             type_aliases,
             constraint_defs: self.constraint_defs,
+            compiled_against: compiled_against.iter().map(|m| m.path.clone()).collect(),
             pragmas: parsed.pragmas.clone(),
             // Filled in by `module_pragmas::apply_module_pragmas` after assembly.
             default_tolerance: None,

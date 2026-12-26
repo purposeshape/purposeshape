@@ -56,6 +56,7 @@ fn alias_entry(name: &str, span: SourceSpan) -> TypeAliasEntry {
         is_pub: false,
         span,
         content_hash: reify_core::ContentHash::of_str(name),
+        module: None,
     }
 }
 
@@ -85,6 +86,7 @@ impl Module {
             traits: HashSet::from(["Shape".to_string()]),
             shadow: EnumShadow::default(),
             fallback: EnumFallback::of(&EnumTable::all_nameable(vec![reify_ir::EnumDef {
+                module: reify_core::ModulePath::single("test"),
                 name: "E".to_string(),
                 variants: vec!["V".into()],
                 doc: None,

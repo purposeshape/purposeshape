@@ -734,18 +734,11 @@ pub fn enums_shadowing_templates<'a>(
         .collect()
 }
 
-/// The constructor view of the entity namespace: local templates of every
-/// kind, plus the prelude STRUCTURES that win their name. Templates are keyed
-/// by name alone, so this is the unified binding's ctor view.
-pub(crate) fn ctor_template_registry<'a>(
-    local: &'a [TopologyTemplate],
-    prelude: &[&'a CompiledModule],
-) -> HashMap<String, &'a TopologyTemplate> {
-    overlay_local_templates(&prelude_ctor_view(prelude), local)
-}
-
 /// The prelude STRUCTURES that win their name in the entity namespace, so a
 /// winning prelude occurrence hides a lower-precedence structure of its name.
+/// Overlaid by a module's own templates ([`overlay_local_templates`]), it is
+/// the module's constructor view, `ModuleEnv::ctor_view`: templates are keyed
+/// by name alone, so that is the unified binding's ctor view.
 pub(crate) fn prelude_ctor_view<'a>(
     prelude: &[&'a CompiledModule],
 ) -> HashMap<String, &'a TopologyTemplate> {
@@ -899,18 +892,6 @@ mod tests {
             let prelude_view = prelude_ctor_view(&prelude);
             assert_binds(
                 &overlay_local_templates(&prelude_view, &fixture.local),
-                &fixture.expected_overlaid_view(),
-                &prelude,
-            );
-        }
-    }
-
-    #[test]
-    fn ctor_template_registry_is_the_prelude_view_overlaid_by_the_locals() {
-        let fixture = Fixture::new();
-        for prelude in fixture.slice_orders() {
-            assert_binds(
-                &ctor_template_registry(&fixture.local, &prelude),
                 &fixture.expected_overlaid_view(),
                 &prelude,
             );

@@ -504,6 +504,12 @@ see; "ratchet line" means the C7 member's printed counts in `run_all.sh` output.
   a thread-local" essays are gone; §5 row 1. Consumer: every resolution call site; #6893,
   #6399. Prereqs: κ, η; **#6955, #5493**; **[Amended 2026-10-20, retro-critic R8 M6]
   #8013**.
+  **[Amended 2026-12-26, #11487]** #8643 borrows `TypeNames` from `ModuleEnv`
+  (crates/reify-compiler/src/compile_builder/module_env.rs) where one exists rather than
+  rebuilding the type-name sets. It converts the enum-scope install in `Foreign::compile_with`
+  (added by #11490 per docs/prds/v0_6/cross-module-lexical-scoping.md C-E12) with the others.
+  Its no-thread-local check also covers `HIDDEN_ENUM_NAMES` if it runs before #10456
+  (docs/prds/v0_6/cross-module-lexical-scoping.md §6, the #8643 row).
   **Keys: fk-eeae7ace09ad.**
 - **ν — `SubFacts` per-sub record behind query methods (D8, C5).** Modules: `scope.rs`,
   `entity.rs` (both Sub pre-pass sites), `expr.rs`, `member_access.rs`, `connect.rs`,

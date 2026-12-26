@@ -1,6 +1,7 @@
 use super::*;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase::bind_resolution_enums;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::compile_builder::names_phase::build_resolution_names;
 use crate::compile_builder::pre_pass::collect_decl_refs;
 use crate::compile_builder::traits_phase::phase_traits;
@@ -47,6 +48,8 @@ fn conform(
     let mut diagnostics: Vec<Diagnostic> = vec![];
     let mut assoc_fns: Vec<CompiledAssocFn> = vec![];
     let mut assoc_types: Vec<CompiledAssocType> = vec![];
+    let module = reify_core::ModulePath::single("test");
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&module), &[]);
 
     check_trait_conformance(
         &entity_ref,
@@ -70,7 +73,7 @@ fn conform(
         &AmbientDefaults::default(),
         // task 4639: file scope (no enclosing purpose) for unit tests.
         None,
-        &ObligationProvenance::new(&[], &[]),
+        &ObligationProvenance::new(&[], tier_env.tier_templates()),
         &mut diagnostics,
         &mut assoc_fns,
         &mut assoc_types,

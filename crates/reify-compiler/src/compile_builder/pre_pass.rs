@@ -177,7 +177,7 @@ pub(crate) fn attach_module_path_diag(
 }
 
 /// Where a header diagnostic points: the `module` declaration, else the top of the file.
-fn header_span(parsed: &ParsedModule) -> SourceSpan {
+pub(crate) fn header_span(parsed: &ParsedModule) -> SourceSpan {
     parsed
         .declarations
         .iter()
@@ -265,6 +265,7 @@ pub(crate) fn collect_decl_refs<'a>(
                     // on this populated head.
                     type_params: provisional_type_params(&e.type_params, &ResolutionCtx::empty()),
                     is_pub: e.is_pub,
+                    module: ctx.module.clone(),
                 });
             }
             Declaration::Function(fn_def) => {

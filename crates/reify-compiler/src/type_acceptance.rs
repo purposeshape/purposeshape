@@ -407,6 +407,7 @@ mod tests {
     fn enum_defs() -> Vec<EnumDef> {
         vec![
             EnumDef {
+                module: reify_core::ModulePath::single("test"),
                 name: "Choice".to_string(),
                 variants: vec!["A".into(), "B".into()],
                 doc: None,
@@ -418,6 +419,7 @@ mod tests {
                 is_pub: true,
             },
             EnumDef {
+                module: reify_core::ModulePath::single("test"),
                 name: "Hue".to_string(),
                 variants: vec!["Red".into(), "Green".into()],
                 doc: None,

@@ -11,6 +11,7 @@ use std::fmt;
 
 use reify_core::ModulePath;
 
+use crate::compile_builder::module_env::ModuleEnvs;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::types::CompiledModule;
 
@@ -195,11 +196,15 @@ pub(crate) fn compile_modules_topo(
                         .expect("canonical order compiles every import first")
                 })
                 .collect();
+            // The modules compiled so far, and never a std fallback: this
+            // runs inside `load_stdlib`'s cache.
+            let envs = ModuleEnvs::of_graph(compiled.iter().flatten());
             compile_against_imports(
                 graph.names[idx],
                 sources[idx].1,
                 &graph.paths[idx],
                 &imports,
+                &envs,
             )
         };
         compiled[idx] = Some(module);
@@ -216,6 +221,7 @@ fn compile_against_imports(
     source: &str,
     path: &ModulePath,
     imports: &[&CompiledModule],
+    envs: &ModuleEnvs<'_>,
 ) -> CompiledModule {
     let import_enum_names: Vec<&str> = imports
         .iter()
@@ -228,7 +234,7 @@ fn compile_against_imports(
         name,
         parsed.errors
     );
-    let mut module = crate::compile_with_prelude_refs(&parsed, imports, None);
+    let mut module = crate::compile_with_prelude_refs(&parsed, imports, None, envs);
     attach_module_path_diag(&mut module, &parsed, ExpectedPathOrigin::StdlibRegistration);
     module
 }

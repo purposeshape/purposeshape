@@ -447,6 +447,9 @@ impl TopologyTemplateBuilder {
 
         TopologyTemplate {
             name: self.name,
+            // A builder has no module of its own; `CompiledModuleBuilder`
+            // re-stamps the templates it is given with its path (C-I4).
+            module: reify_core::ModulePath::single("test"),
             doc: self.doc,
             entity_kind: self.entity_kind,
             visibility: self.visibility,

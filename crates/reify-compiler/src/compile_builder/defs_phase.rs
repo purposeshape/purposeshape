@@ -21,7 +21,7 @@ use crate::annotations::{
     lower_annotations, optimized_target, validate_annotations, validate_pragmas,
 };
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::name_env;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::type_resolution::{
     EnumFallback, ResolutionCtx, lower_type_params, resolve_enum_type, resolve_type_expr,
     unresolved_alias_body_name,
@@ -66,6 +66,8 @@ fn compile_constraint_def(
     rctx: &ResolutionCtx,
     enum_defs: &crate::type_resolution::EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
+    // The module being compiled: the def records it (C-I4).
+    module: &reify_core::ModulePath,
 ) -> CompiledConstraintDef {
     // Extract @optimized target from raw syntax annotations BEFORE lowering so the
     // raw-annotation extractor sees the original parse tree.
@@ -159,6 +161,7 @@ fn compile_constraint_def(
 
     CompiledConstraintDef {
         name: c.name.clone(),
+        module: module.clone(),
         is_pub: c.is_pub,
         type_params,
         params,
@@ -214,6 +217,7 @@ pub(crate) fn phase_constraint_defs(
                 .with_enum_fallback(fallback),
                 &ctx.resolution_enums,
                 &mut ctx.diagnostics,
+                &ctx.module,
             );
             ctx.constraint_defs.push(compiled);
         }
@@ -225,14 +229,15 @@ pub(crate) fn phase_constraint_defs(
 /// Emit the phase-10 one-time shadow warnings for cross-prelude constraint
 /// def name collisions. Two different prelude modules exporting the same
 /// `pub constraint def` name trigger a warning naming the winner and the
-/// loser — read off the same [`name_env`] binding the registry is built from,
-/// so the warning and the registry cannot disagree.
+/// loser — read off the tier env's constraint-def binding
+/// ([`ModuleEnv::constraint_defs`]), the binding the registry is built from, so
+/// the warning and the registry cannot disagree.
 ///
 /// The entity phase rebuilds the registry fresh without re-emitting these
 /// warnings — they are only reported here, at phase-10.
 fn emit_constraint_def_shadow_warnings(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
-    let bindings = name_env::bind::<CompiledConstraintDef, _>(&[], prelude.iter().copied());
-    for shadowing in bindings.shadowings() {
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
+    for shadowing in tier_env.constraint_defs().shadowings() {
         let (Some(winner), Some(shadowed)) = (
             shadowing.winner.origin.module(),
             shadowing.shadowed.origin.module(),
@@ -250,11 +255,12 @@ fn emit_constraint_def_shadow_warnings(ctx: &mut CompilationCtx, prelude: &[&Com
     }
 }
 
-/// Build the constraint-def registry: every name bound by [`name_env`]
-/// (NS-P1: local, then imports, then std modules, first wins).
+/// Build the constraint-def registry: every name `env` binds
+/// ([`ModuleEnv::constraint_defs`]; NS-P1: local, then imports, then std
+/// modules, first wins).
 ///
-/// Borrows from `local` (module-local constraint defs in ctx) and every prelude
-/// module's `constraint_defs`. Non-pub prelude defs are excluded — only pub
+/// Borrows from the module-local constraint defs `env` was built over (in
+/// ctx) and every prelude module's `constraint_defs`. Non-pub prelude defs are excluded — only pub
 /// constraint defs are exported. All local constraint defs (pub or not) are
 /// inserted; non-pub local defs are only reachable within the current module
 /// but still shadow prelude defs of the same name.
@@ -264,10 +270,9 @@ fn emit_constraint_def_shadow_warnings(ctx: &mut CompilationCtx, prelude: &[&Com
 /// [`emit_constraint_def_shadow_warnings`]. The downstream entity-phase
 /// rebuild must not re-emit them to avoid duplicate diagnostics.
 pub(crate) fn build_constraint_def_registry<'a>(
-    local: &'a [CompiledConstraintDef],
-    prelude: &[&'a CompiledModule],
+    env: &ModuleEnv<'a>,
 ) -> HashMap<String, &'a CompiledConstraintDef> {
-    name_env::bind(local, prelude.iter().copied())
+    env.constraint_defs()
         .winners()
         .map(|cd| (cd.name.clone(), cd))
         .collect()
@@ -275,12 +280,29 @@ pub(crate) fn build_constraint_def_registry<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::build_constraint_def_registry;
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
     use crate::types::{AutoTypeSubstitution, CompiledConstraintDef, CompiledModule};
     use reify_core::{ContentHash, ModulePath, SourceSpan};
 
+    /// The registry of the module at `path` whose own constraint defs are
+    /// `local`, compiled against `prelude`.
+    fn registry_of<'a>(
+        path: &'a ModulePath,
+        local: &'a [CompiledConstraintDef],
+        prelude: &[&'a CompiledModule],
+    ) -> HashMap<String, &'a CompiledConstraintDef> {
+        build_constraint_def_registry(&ModuleEnv::of(
+            OwnDefinitions::none(path).with_constraint_defs(local),
+            prelude,
+        ))
+    }
+
     fn mk_cd(name: &str, is_pub: bool, span: SourceSpan) -> CompiledConstraintDef {
         CompiledConstraintDef {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             is_pub,
             type_params: vec![],
@@ -307,6 +329,7 @@ mod tests {
             units: vec![],
             type_aliases: vec![],
             constraint_defs: cds,
+            compiled_against: vec![],
             pragmas: vec![],
             default_tolerance: None,
             declared_version: None,
@@ -350,7 +373,8 @@ mod tests {
         ];
 
         // With local defs: local MinThickness override wins; WallWidth added; Hidden excluded.
-        let registry = build_constraint_def_registry(&local, &[&m_a, &m_b]);
+        let path = ModulePath::single("test");
+        let registry = registry_of(&path, &local, &[&m_a, &m_b]);
         assert!(
             registry.contains_key("MinThickness"),
             "MinThickness should be in registry"
@@ -370,14 +394,14 @@ mod tests {
         );
 
         // Without local defs: first-imported prelude 'a' wins over 'b'.
-        let registry_no_local = build_constraint_def_registry(&[], &[&m_a, &m_b]);
+        let registry_no_local = registry_of(&path, &[], &[&m_a, &m_b]);
         assert!(
             std::ptr::eq(registry_no_local["MinThickness"], &m_a.constraint_defs[0]),
             "first-imported prelude 'a' should win over 'b' (ptr identity to m_a.constraint_defs[0])"
         );
 
         // Empty-prelude baseline: local defs populate the registry without panicking.
-        let local_only = build_constraint_def_registry(&local, &[]);
+        let local_only = registry_of(&path, &local, &[]);
         assert!(
             local_only.contains_key("MinThickness"),
             "local MinThickness should be present with empty prelude"

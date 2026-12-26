@@ -6,7 +6,7 @@ use reify_ast::{Declaration, MemberDecl, ParsedModule, TypeParamDecl};
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase::enum_decls_aligned_with;
-use crate::name_env;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::type_resolution::{EnumFallback, EnumTable, ResolutionCtx, lower_type_params};
 use crate::types::CompiledModule;
 
@@ -105,11 +105,12 @@ fn module_ctx<'c>(ctx: &'c CompilationCtx, fallback: &'c EnumFallback) -> Resolu
 /// prelude's, built as `WrittenTypes::of_module` builds it: this phase runs
 /// before `bind_resolution_enums` has filled `ctx.resolution_enums`.
 fn module_enum_fallback(ctx: &CompilationCtx, prelude: &[&CompiledModule]) -> EnumFallback {
+    let enum_env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_enums(&ctx.enum_defs),
+        prelude,
+    );
     EnumFallback::of(&EnumTable::all_nameable(
-        name_env::bind_visible(&ctx.enum_defs, prelude)
-            .winners()
-            .cloned()
-            .collect(),
+        enum_env.enums().visible().winners().cloned().collect(),
     ))
 }
 

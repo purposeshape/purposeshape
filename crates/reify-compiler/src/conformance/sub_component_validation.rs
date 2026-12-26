@@ -2,8 +2,8 @@
 //! to a template the declaring module can see.
 //!
 //! Task 4528; visibility per task #5523. The lookup set is the declaring
-//! module's definition-environment set for templates
-//! ([`name_env::resolve_visible`]): its own templates, each user import's
+//! module's definition-environment set for templates (its module env's
+//! `resolves_visible_template`): its own templates, each user import's
 //! `pub` templates, then every stdlib template — the set `reify_eval::DefEnv`
 //! resolves a sub's structure in at eval time, so check and eval agree on
 //! which names are unknown. There is NO EntityKind filter: stdlib OCCURRENCE
@@ -14,11 +14,11 @@
 
 use reify_core::Diagnostic;
 
-use crate::name_env;
-use crate::types::{CompiledModule, TopologyTemplate};
+use crate::types::TopologyTemplate;
 
 /// Validate that every `sub` declaration in every local template names a
-/// structure its module can see, pushing
+/// structure its module can see (`resolves_visible`, the module env's
+/// `resolves_visible_template` over `templates`), pushing
 /// [`crate::types::SubComponentDecl::unknown_structure_diagnostic`] for each
 /// that does not.
 ///
@@ -43,15 +43,13 @@ use crate::types::{CompiledModule, TopologyTemplate};
 /// `scc.contains(&sub.structure_name)` is false).
 pub(crate) fn check_sub_structure_existence(
     templates: &[TopologyTemplate],
-    prelude: &[&CompiledModule],
+    resolves_visible: impl Fn(&str) -> bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for template in templates {
         for sub in &template.sub_components {
             let target = sub.element_structure_name();
-            if name_env::resolve_visible::<TopologyTemplate, _>(templates, prelude, target)
-                .is_none()
-            {
+            if !resolves_visible(target) {
                 diagnostics.push(sub.unknown_structure_diagnostic());
             }
         }

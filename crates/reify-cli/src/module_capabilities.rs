@@ -452,6 +452,7 @@ fn template_expression_roots(
         pragmas: _,
         // No expression in these types.
         name: _,
+        module: _,
         doc: _,
         entity_kind: _,
         visibility: _,

@@ -459,11 +459,16 @@ pub struct CompiledFunction {
 }
 
 impl CompiledFunction {
+    /// This function named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// The key a call to this function carries: its module, name and declared
     /// parameter types.
     pub fn fn_ref(&self) -> crate::fn_ref::FnRef {
         crate::fn_ref::FnRef::new(
-            reify_core::DefRef::new(self.module.clone(), self.name.clone()),
+            self.def_ref(),
             self.params.iter().map(|(_, ty)| ty.clone()).collect(),
         )
     }

@@ -17,56 +17,41 @@ use crate::annotations::{deprecation_message, emit_deprecation_warning};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::functions_phase::ResolutionTable;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::expr::trait_static_fn_symbol;
 use crate::functions::{FnCompileEnv, compile_function};
-use crate::name_env;
 use crate::traits::compile_trait;
 use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, CompiledTrait, DefaultKind};
 
-/// Build the trait registry — every trait name bound by [`crate::name_env`]
-/// (NS-P1: local, then imports, then std modules, first wins) — used by
-/// downstream phases for deprecation checks and type-parameter bound
-/// resolution.
+/// Build the trait registry — every trait name `env` binds
+/// ([`ModuleEnv::trait_registry`]; NS-P1: local, then imports, then std
+/// modules, first wins) — used by downstream phases for deprecation checks and
+/// type-parameter bound resolution.
 ///
-/// Borrows from both `local` (module-local trait defs in ctx) and every
-/// prelude module's `trait_defs`. The returned map is phase-local because
-/// its `&'a CompiledTrait` values borrow fields of `CompilationCtx` that
-/// can't be stored alongside the owners (see task 2035 design decision #2).
-pub(crate) fn build_trait_registry<'a>(
-    local: &'a [CompiledTrait],
-    prelude: &[&'a CompiledModule],
-) -> HashMap<String, &'a CompiledTrait> {
-    bind_traits(local, prelude)
-        .winners()
-        .map(|t| (t.name.clone(), t))
-        .collect()
+/// Borrows from both the module-local trait defs `env` was built over (in
+/// ctx) and every prelude module's `trait_defs`. The returned map is
+/// phase-local because its `&'a CompiledTrait` values borrow fields of
+/// `CompilationCtx` that can't be stored alongside the owners (see task 2035
+/// design decision #2).
+pub(crate) fn build_trait_registry<'a>(env: &ModuleEnv<'a>) -> HashMap<String, &'a CompiledTrait> {
+    env.trait_registry().clone()
 }
 
 /// For each imported trait, by name, the enums its defining module declares:
 /// the enum names that trait's default code may spell wherever it compiles
 /// (esc-5525-9). A local trait has no entry.
-pub(crate) fn trait_home_enum_names<'a>(
-    local: &'a [CompiledTrait],
-    prelude: &[&'a CompiledModule],
-) -> HashMap<String, HashSet<String>> {
-    bind_traits(local, prelude)
+pub(crate) fn trait_home_enum_names(env: &ModuleEnv<'_>) -> HashMap<String, HashSet<String>> {
+    env.traits()
         .winning_candidates()
         .iter()
         .filter_map(|candidate| {
             let home = candidate.origin.module()?;
-            let module = prelude.iter().find(|module| &module.path == home)?;
+            let module = env.tier().iter().find(|module| &module.path == home)?;
             let enums = module.enum_defs.iter().map(|e| e.name.clone()).collect();
             Some((candidate.definition.name.clone(), enums))
         })
         .collect()
-}
-
-fn bind_traits<'a>(
-    local: &'a [CompiledTrait],
-    prelude: &[&'a CompiledModule],
-) -> name_env::Bindings<'a, CompiledTrait> {
-    name_env::bind(local, prelude.iter().copied())
 }
 
 /// Run phase-8 (traits). Returns the compile-time `trait_names` set used by
@@ -114,13 +99,17 @@ pub(crate) fn phase_traits(
             &ctx.resolution_enums,
             &ResolutionCtx::module(&ctx.alias_registry, ctors, &trait_names, &ctx.enum_shadow),
             &mut ctx.diagnostics,
+            &ctx.module,
         );
         ctx.trait_defs.push(compiled_trait);
     }
 
     // 3. Build trait registry for deprecation checking (prelude first,
     //    local overrides on name collision).
-    let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
+    let trait_registry = build_trait_registry(&ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_traits(&ctx.trait_defs),
+        prelude,
+    ));
 
     // Deprecation check: warn when a trait refinement references a @deprecated parent trait.
     // Each refinement carries its own per-entry span, so the label highlights exactly
@@ -171,7 +160,8 @@ fn register_trait_static_fns(
         &ctx.declared_fn_names,
         ctx.resolution_ctors.structure_names(),
     );
-    let mut calls_above = ResolutionTable::new(ctx.fn_signature_stubs(), prelude);
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
+    let mut calls_above = ResolutionTable::new(ctx.fn_signature_stubs(), &tier_env);
     for (trait_name, fn_def) in static_fns {
         let mut namespaced_fn = fn_def.clone();
         namespaced_fn.name = trait_static_fn_symbol(trait_name, &fn_def.name);
