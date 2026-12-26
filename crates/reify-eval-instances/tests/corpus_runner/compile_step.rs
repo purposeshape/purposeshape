@@ -358,7 +358,7 @@ answer_basis = "seeded"
 not_parsed = "does not parse: the second output refuses it (NotParsed)"
 "#;
 
-const EXPECTS_WARNING: &str = r#"tests = "seeded"
+const EXPECTS_REPEAT_WARNING: &str = r#"tests = "seeded"
 rule = "seeded"
 provenance = "scenario C5"
 needs = ["instance", "path-argument"]
@@ -366,6 +366,29 @@ answer_basis = "seeded"
 
 [[expect]]
 compile_warning = "naming the second w = 6mm"
+code = "RepeatedBracesAssignment"
+raised_by = "path-argument"
+"#;
+
+const EXPECTS_UNCODED_WARNING: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance", "path-argument"]
+answer_basis = "seeded"
+
+[[expect]]
+compile_warning = "any warning of the path form's leaf"
+raised_by = "path-argument"
+"#;
+
+const EXPECTS_NO_PATH_WARNING: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance", "path-argument"]
+answer_basis = "seeded"
+
+[[expect]]
+compile = "no-warning"
 raised_by = "path-argument"
 "#;
 
@@ -380,22 +403,32 @@ compile = "no-warning"
 raised_by = "decided-below"
 "#;
 
+/// One braces body assigning `w` twice, unguarded: the second output warns
+/// at the second (`RepeatedBracesAssignment`).
+const REPEAT_SOURCE: &str = "structure def L { param w : Length = 3mm }\n\
+                             structure def A { sub l : L { w = 5mm   w = 6mm } }\n";
+/// The same source assigning `w` once, which warns of nothing.
+const ONCE_SOURCE: &str = "structure def L { param w : Length = 3mm }\n\
+                           structure def A { sub l : L { w = 5mm } }\n";
+
+/// The problems `entry` gives, as text.
+fn problems_of(entry: &LoadedEntry) -> Vec<String> {
+    compile_problems(entry)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The compile step meets a `not_parsed` row exactly when the second output
-/// refuses the source as not parsed, and reports a warning row, or a row
-/// pinning that no warning is raised, as not compared yet by the leaf that
-/// raises the warning (docs/prds/solve-on-the-core.md section 12.1 rule 9:
-/// a mismatch, never a skip).
+/// refuses the source as not parsed.
 #[test]
-fn scenario_c5_not_parsed_and_warning_rows() {
+fn scenario_c5_not_parsed_rows() {
     let unparsed = seeded(
         "seeded-not-parsed-expected-and-refused",
         EXPECTS_NOT_PARSED,
         UNPARSED_SOURCE,
     );
-    let problems: Vec<String> = compile_problems(&unparsed)
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+    let problems = problems_of(&unparsed);
     assert!(
         problems.is_empty(),
         "a source refused as not parsed meets a `not_parsed` row: {problems:#?}"
@@ -412,21 +445,105 @@ fn scenario_c5_not_parsed_and_warning_rows() {
         "a `not_parsed` row over an accepted source names the entry and says it was accepted: \
          {problem}"
     );
+}
 
-    for (name, expectations, leaf) in [
-        ("seeded-warning-expected", EXPECTS_WARNING, "#12085"),
-        ("seeded-no-warning-expected", EXPECTS_NO_WARNING, "#12089"),
-    ] {
-        let entry = seeded(name, expectations, ACCEPTED_SOURCE);
-        let problem = sole_problem(&entry);
-        assert!(
-            problem.contains(&entry.id.to_string())
-                && problem.contains(leaf)
-                && problem.contains("has not written its comparison"),
-            "a warning row names the leaf that raises the warning, which has not compared it \
-             yet: {problem}"
-        );
-    }
+/// The compile step compares a warning row raised by `path-argument`
+/// against the second output's own warnings (leaf ψ₃ #12085): a coded row
+/// needs a warning of its code, an uncoded one any of that leaf's warnings,
+/// and `compile = "no-warning"` none of them and no error. A row raised by
+/// a leaf that has not written its comparison is reported as not compared
+/// yet, naming that leaf (docs/prds/solve-on-the-core.md section 12.1 rule
+/// 9: a mismatch, never a skip).
+#[test]
+fn scenario_c5_warning_rows() {
+    let met = seeded(
+        "seeded-repeat-warning-expected-and-raised",
+        EXPECTS_REPEAT_WARNING,
+        REPEAT_SOURCE,
+    );
+    let problems = problems_of(&met);
+    assert!(
+        problems.is_empty(),
+        "a repeated assignment meets a warning row of its code: {problems:#?}"
+    );
+
+    let missed = seeded(
+        "seeded-repeat-warning-expected-none-raised",
+        EXPECTS_REPEAT_WARNING,
+        ONCE_SOURCE,
+    );
+    let problem = sole_problem(&missed);
+    assert!(
+        problem.contains(&missed.id.to_string()) && problem.contains("RepeatedBracesAssignment"),
+        "a warning row with no warning raised names the entry and the code: {problem}"
+    );
+
+    let uncoded = seeded(
+        "seeded-uncoded-warning-expected-and-raised",
+        EXPECTS_UNCODED_WARNING,
+        REPEAT_SOURCE,
+    );
+    let problems = problems_of(&uncoded);
+    assert!(
+        problems.is_empty(),
+        "an uncoded warning row is met by any of its leaf's warnings: {problems:#?}"
+    );
+    let uncoded_missed = seeded(
+        "seeded-uncoded-warning-expected-none-raised",
+        EXPECTS_UNCODED_WARNING,
+        ONCE_SOURCE,
+    );
+    let problem = sole_problem(&uncoded_missed);
+    assert!(
+        problem.contains(&uncoded_missed.id.to_string()) && problem.contains("path-argument"),
+        "an uncoded warning row with no warning raised names the entry and the leaf's word: \
+         {problem}"
+    );
+
+    let clean = seeded(
+        "seeded-no-warning-expected-and-clean",
+        EXPECTS_NO_PATH_WARNING,
+        ONCE_SOURCE,
+    );
+    let problems = problems_of(&clean);
+    assert!(
+        problems.is_empty(),
+        "a clean source meets `compile = \"no-warning\"`: {problems:#?}"
+    );
+    let warned = seeded(
+        "seeded-no-warning-expected-repeat-raised",
+        EXPECTS_NO_PATH_WARNING,
+        REPEAT_SOURCE,
+    );
+    let problem = sole_problem(&warned);
+    assert!(
+        problem.contains(&warned.id.to_string()) && problem.contains("RepeatedBracesAssignment"),
+        "a warning raised over `no-warning` names the entry and the warning: {problem}"
+    );
+    let errored = seeded(
+        "seeded-no-warning-expected-error-reported",
+        EXPECTS_NO_PATH_WARNING,
+        UNKNOWN_SUB_SOURCE,
+    );
+    let problem = sole_problem(&errored);
+    assert!(
+        problem.contains(&errored.id.to_string()) && problem.contains("UnknownSubStructure"),
+        "an error over `no-warning` names the entry and the error: {problem}"
+    );
+
+    let other_leaf = seeded(
+        "seeded-no-warning-expected-other-leaf",
+        EXPECTS_NO_WARNING,
+        ACCEPTED_SOURCE,
+    );
+    let problem = sole_problem(&other_leaf);
+    assert!(
+        problem.contains(&other_leaf.id.to_string())
+            && problem.contains("#12089")
+            && problem.contains("has not written its comparison"),
+        "a row raised by `decided-below` names the leaf that compares it, which has not yet: \
+         {problem}"
+    );
 }
 
 #[test]
