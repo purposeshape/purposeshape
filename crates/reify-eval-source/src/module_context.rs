@@ -9,9 +9,9 @@ use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
     CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
-    EntityKind, ModuleEnv, ModuleEnvs, OwnDefinitions, PreludeContext, TopologyTemplate,
-    TraitContracts, UnitEntry, UnitRegistry, WrittenTypes, assoc_fn_symbol, is_known_builtin,
-    module_trait_contracts, seed_prelude_units,
+    EntityKind, ModuleEnvs, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry,
+    UnitRegistry, WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts,
+    seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName, SourceSpan};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -184,27 +184,13 @@ impl<'m> ModuleContext<'m> {
         }
     }
 
-    /// The module's environment as its existing compile bound it (C-E1):
-    /// over the prelude it was compiled against, or none under `#no_prelude`
-    /// (`pre_pass::effective_prelude`). This context's own bindings
-    /// (`templates`, `sub_targets`, ...) bind over `tier` instead. A new env
-    /// each call: a context is shared across threads (the stdlib's are cached
-    /// in a static, `stdlib_modules::contexts`) and an env, which builds its
-    /// tables on first read, is not `Sync`, so the caller holds it. Building
-    /// one builds no table.
-    pub(crate) fn module_env(&self) -> ModuleEnv<'m> {
-        let prelude: &[&'m CompiledModule] = if has_no_prelude(self.parsed) {
-            &[]
-        } else {
-            &self.compiled_against
-        };
-        ModuleEnv::of(OwnDefinitions::compiled(self.compiled), prelude)
-    }
-
     /// The module-environment provider of the modules the module's compile
     /// was handed, whatever `#no_prelude` says, with the stdlib as its std
     /// fallback (C-E4), which a compile scope of its text carries. A new
-    /// provider each call, for the reason [`Self::module_env`] gives.
+    /// provider each call: a context is shared across threads (the stdlib's
+    /// are cached in a static, `stdlib_modules::contexts`) and a provider,
+    /// which builds its envs on first read, is not `Sync`, so the caller
+    /// holds it.
     pub(crate) fn provider(&self) -> ModuleEnvs<'m> {
         ModuleEnvs::of_slice(
             &self.compiled_against,

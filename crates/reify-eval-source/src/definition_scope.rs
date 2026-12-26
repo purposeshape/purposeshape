@@ -2,11 +2,13 @@
 //! template of the definition whose instance it reads, or from a purpose's
 //! own cells, and the templates the modules its names bind in see.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, ModuleEnvView, ModuleProvider,
-    SubComponentDecl, TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
+    CompilationScope, CompiledField, CompiledModule, CompiledPort, GuardedDeclGroup, ModuleEnvView,
+    ModuleEnvs, ModuleProvider, SubComponentDecl, TopologyTemplate, TraitContracts, UnitRegistry,
+    ValueCellDecl,
 };
 use reify_core::{DefinitionName, ModulePath, SourceSpan, Type};
 
@@ -26,21 +28,22 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// call names a trait there. For a member inherited from a trait, the
     /// conformer's module's instead (see [`Self::own`]).
     calls: &'t TraitContracts,
-    /// The environment of the module whose contracts `calls` are, read for
-    /// its path, which keys a trait instance call whose conformer the
-    /// registry does not hold (PRD cross-module-lexical-scoping C-I7). Its
-    /// constructor view is not the unit's constructor role: the module's
-    /// context binds over the whole stdlib tier, where the env binds the
-    /// existing compile's effective prelude, so the context keeps its own
-    /// bindings until #11206. Held here, not by the module's context, which
-    /// is shared across threads ([`ModuleContext::module_env`]), and boxed as
-    /// the seam's trait object, which keeps these names covariant where the
-    /// env is not.
-    module_env: Box<dyn ModuleEnvView + 'm>,
+    /// The path of the module whose contracts `calls` are: the path of the
+    /// env these names are to the scope ([`ModuleEnvView::path`]), which
+    /// keys a trait instance call whose conformer the registry does not hold
+    /// (PRD cross-module-lexical-scoping C-I7). The scope's env is these
+    /// names themselves, not that module's `ModuleEnv`: the module's context
+    /// binds over the whole stdlib tier, where the env binds the existing
+    /// compile's effective prelude, so the context keeps its own bindings
+    /// until #11206, and the env is added here when a seam method first reads
+    /// one of its tables.
+    path: &'m ModulePath,
     /// The module-environment provider of that module, which the scope
-    /// carries (`CompilationScope::provider`, C-E4), boxed for the same
-    /// reason.
-    provider: Box<dyn ModuleProvider + 'm>,
+    /// carries (`CompilationScope::provider`, C-E4): a [`TextProvider`],
+    /// which builds nothing until a lookup, boxed as the seam's trait object,
+    /// which keeps these names covariant where the provider, which memoises,
+    /// is not.
+    provider: Box<dyn ModuleProvider + 't>,
     /// The contracts of the module that declares `own`, where its type
     /// parameters' bounds are written.
     bounds: &'t TraitContracts,
@@ -201,8 +204,8 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             own,
             units: text.unit_registry(),
             calls: text.trait_contracts(),
-            module_env: Box::new(text.module_env()),
-            provider: Box::new(text.provider()),
+            path: text.path(),
+            provider: Box::new(TextProvider::of(text)),
             bounds: declaring.trait_contracts(),
             fields: text.fields(),
             meta: None,
@@ -282,7 +285,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
 /// call the scope lowers as a constructor names a definition the unit binds.
 impl ModuleEnvView for DefinitionNames<'_, '_> {
     fn path(&self) -> &ModulePath {
-        self.module_env.path()
+        self.path
     }
 
     fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
@@ -291,6 +294,34 @@ impl ModuleEnvView for DefinitionNames<'_, '_> {
 
     fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
         Some(&self.registry)
+    }
+}
+
+/// The module-environment provider a unit's scope carries (C-E4): the
+/// modules its text module's compile was handed
+/// ([`ModuleContext::provider`]), built on the first lookup. No scope looks a
+/// module up until the type-directed lookups of #11339 and #11485 land, so
+/// until then a unit builds none.
+struct TextProvider<'t, 'm> {
+    text: &'t ModuleContext<'m>,
+    built: OnceCell<ModuleEnvs<'m>>,
+}
+
+impl<'t, 'm> TextProvider<'t, 'm> {
+    /// The provider of `text`'s compile, not built yet.
+    fn of(text: &'t ModuleContext<'m>) -> Self {
+        Self {
+            text,
+            built: OnceCell::new(),
+        }
+    }
+}
+
+impl ModuleProvider for TextProvider<'_, '_> {
+    fn compiled_module(&self, path: &ModulePath) -> Option<&CompiledModule> {
+        self.built
+            .get_or_init(|| self.text.provider())
+            .compiled_module(path)
     }
 }
 
@@ -597,4 +628,41 @@ fn member_types(child: &TopologyTemplate) -> BTreeMap<String, Type> {
         .filter(|c| !c.id.member.starts_with("__"))
         .map(|c| (c.id.member.clone(), c.cell_type.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::ModulePath;
+
+    use super::TextProvider;
+    use crate::module_context::ModuleContext;
+    use reify_compiler::ModuleProvider;
+
+    /// A unit's provider is built on its first lookup, not with the unit,
+    /// and then answers for the modules its text module's compile was handed.
+    #[test]
+    fn a_units_provider_is_built_on_its_first_lookup() {
+        let lib_parsed = reify_syntax::parse("pub structure def L { }", ModulePath::single("lib"));
+        let lib = reify_compiler::compile(&lib_parsed);
+        let source = "structure def Main { }";
+        let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+        let compiled = reify_compiler::compile_with_prelude(&parsed, std::slice::from_ref(&lib));
+        let context = ModuleContext::new(None, source, &parsed, &compiled, vec![&lib], &[&lib]);
+
+        let provider = TextProvider::of(&context);
+        assert!(
+            provider.built.get().is_none(),
+            "a unit no lookup reaches builds no provider"
+        );
+        let held = provider
+            .compiled_module(&lib.path)
+            .expect("the provider holds the module the compile was handed");
+        assert!(std::ptr::eq(held, &lib));
+        assert!(provider.built.get().is_some(), "the first lookup builds it");
+        assert!(
+            provider
+                .compiled_module(&ModulePath::single("absent"))
+                .is_none()
+        );
+    }
 }
