@@ -400,7 +400,7 @@ Labels are Greek. Real task ids are backfilled at decompose time. **Every leaf l
 **σ — test_with_jcodemunch_serve.sh h14 partition (3)** (#8728; low; no own key).
 - Files:
   - shared helpers (`cleanup`, `mk_tmpdir`, `require_nonempty`, `pick_free_port`, `port_is_free`, `argv_has_in_order`, `argv_lacks`, `dry_argv`) → `jcodemunch_pin_guard_lib.sh`;
-  - pin/interpreter inventory and alpha-cite blocks → new `test_jcodemunch_pin_guard_lib.sh`;
+  - pin/interpreter inventory and alpha-cite blocks → new `test_lib_jcodemunch_pin.sh` (the h14 record's name: `test_<X>_lib.sh` names the test of `<X>_lib.sh`, and this member tests `scripts/lib_jcodemunch_pin.sh` and its consumers, not the guard lib). It declares its bucket by pragma, `# run-all-bucket: pool` (D8 as amended at υ), and gets no manifest row;
   - the wrapper contract stays.
 - **Signal:** each file runs green standalone, and the lib-inventory file needs nothing from the wrapper test.
 - **Prereq:** α.

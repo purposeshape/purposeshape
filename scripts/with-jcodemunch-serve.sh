@@ -273,7 +273,7 @@ fi
 # α IS A MIRROR, NOT AN INDEPENDENT OWNER (#6548).
 # `crates/reify-audit/tests/jcodemunch_session_live.rs` cannot source a shell
 # lib, so it carries `const JCODEMUNCH_PIN` and `const JCODEMUNCH_PYTHON`. BOTH
-# are cross-checked against the lib by tests/infra/test_with_jcodemunch_serve.sh,
+# are cross-checked against the lib by tests/infra/test_lib_jcodemunch_pin.sh,
 # so δ and α cannot resolve the same wheel under different interpreters.
 #
 # WHY THE LEVER MATTERS HERE SPECIFICALLY: without it jcodemunch answers for

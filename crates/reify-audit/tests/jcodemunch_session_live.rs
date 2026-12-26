@@ -71,14 +71,14 @@ use serde_json::{json, Value};
 /// A MIRROR of `JC_PIN` in `scripts/lib_jcodemunch_pin.sh` (bare version, since
 /// this test builds its own `jcodemunch-mcp==…` requirement string), on the same
 /// terms as [`JCODEMUNCH_PYTHON`] below: the lib is the single definition site,
-/// `tests/infra/test_with_jcodemunch_serve.sh` cross-checks the two on the gate
+/// `tests/infra/test_lib_jcodemunch_pin.sh` cross-checks the two on the gate
 /// via `jc_pin_alpha`, and the lib carries the pin-bump rationale and checklist.
 const JCODEMUNCH_PIN: &str = "1.108.54";
 
 /// A MIRROR of `JC_PYTHON` in `scripts/lib_jcodemunch_pin.sh`, which is the
 /// single definition site for the pin, the interpreter and the identity lever.
 /// A Rust test cannot source a shell lib, so it mirrors the value in a const and
-/// `tests/infra/test_with_jcodemunch_serve.sh` cross-checks the two on the gate
+/// `tests/infra/test_lib_jcodemunch_pin.sh` cross-checks the two on the gate
 /// (`jc_python_alpha` reads this const BY NAME — renaming it reds that guard).
 /// Bump the lib, never this const alone.
 ///

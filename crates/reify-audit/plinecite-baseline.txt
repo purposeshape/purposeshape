@@ -1526,8 +1526,6 @@ tests/infra/test_with_jcodemunch_serve.sh :: crates/reify-audit/src/bin/reify-au
 tests/infra/test_with_jcodemunch_serve.sh :: index_folder.py:1505
 tests/infra/test_with_jcodemunch_serve.sh :: reify-audit.rs:213
 tests/infra/test_with_jcodemunch_serve.sh :: run-gui-dev.sh:169
-tests/infra/test_with_jcodemunch_serve.sh :: scripts/lib_test_semaphore.sh:66
 tests/infra/test_with_jcodemunch_serve.sh :: scripts/smoke-predone-hook.sh:233
 tests/infra/test_with_jcodemunch_serve.sh :: smoke-predone-hook.sh:233
 tests/infra/test_with_jcodemunch_serve.sh :: sqlite_store.py:1698
-tests/infra/test_with_jcodemunch_serve.sh :: tests/infra/test_verify_pipeline_guard.sh:1374
