@@ -367,6 +367,23 @@ describe('ExportDialog failure state', () => {
     expect(dialog.hasAttribute('aria-describedby')).toBe(false);
   });
 
+  it('the failure region stays rendered past the toast auto-dismiss window', () => {
+    // The fake clock goes in before render, so a timer the region schedules on mount is on it.
+    vi.useFakeTimers();
+    try {
+      const dialog = renderWith(NO_PRODUCT_BODY);
+      const alert = within(dialog).getByRole('alert');
+
+      vi.advanceTimersByTime(10_000);
+
+      expect(within(dialog).getByRole('alert')).toBe(alert);
+      expect(within(dialog).getByTestId('export-failure-guidance')).toBeTruthy();
+      expect(dialog.getAttribute('aria-describedby')).toBe(alert.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the failure adds no focusable element: Tab on Export still cycles to the format select', () => {
     const dialog = renderWith(NO_PRODUCT_BODY);
 

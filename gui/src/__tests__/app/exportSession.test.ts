@@ -84,6 +84,29 @@ describe('createExportSession', () => {
     expect(notices[0].message).toContain('/out/retry.step');
   });
 
+  it('a failure stays until the dialog closes or another attempt starts, however much time passes', async () => {
+    const { session, pickSavePath, exportGeometry, notices } = setup();
+    // The fake clock goes in before the attempt, so any timer the failure path
+    // schedules is on it. failedSession() would run the attempt first.
+    vi.useFakeTimers();
+    try {
+      session.show();
+      pickSavePath.mockResolvedValueOnce('/out/export.step');
+      exportGeometry.mockRejectedValueOnce(new ExportError(EXPORT_ERROR_KINDS.noProductBody, NO_PRODUCT_BODY_MESSAGE));
+      await session.run('step');
+      const before = session.failure();
+      expect(before).not.toBeNull();
+
+      vi.advanceTimersByTime(10_000);
+
+      expect(session.failure()).toEqual(before);
+      expect(session.open()).toBe(true);
+      expect(notices).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the failure is cleared once the next attempt starts', async () => {
     const { session, pickSavePath, exportGeometry } = await failedSession();
     const pending = deferred<void>();
