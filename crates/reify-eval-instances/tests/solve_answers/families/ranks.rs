@@ -43,9 +43,14 @@
 //!   `minimize t * rho` are one sum, least at (9, 5), where each taken
 //!   alone would leave no candidate best for both (entry
 //!   `pass-through-wrapper-adds-no-rank`, `AsmR`, in integers).
-//!
-//! An objective under a guard that is false whatever the unknowns are is
-//! in `disputed.rs`: "an objective under a guard that is always false".
+//! - "an objective under a guard that is always false": 1, "Link": "A link
+//!   that is absent is no link" (ruled 2026-12-10), and, PROPOSED,
+//!   "absence is judged before the first trial, so only a link whose
+//!   presence no unknown of the group can affect can be absent":
+//!   `minimize x * y where on` in a sub whose `on` is false, with `x` and
+//!   `y` fed by `a` and `b`. No unknown can affect the guard, so the term
+//!   ties nothing: two parts, `a` with no value that fits and `b` decided
+//!   at 1 (#13048).
 
 use crate::case::Case;
 use crate::definition::Sense::{Maximize, Minimize};
@@ -140,5 +145,16 @@ pub fn cases() -> Vec<Case> {
         )
         .unknown("Asm", "a", "Asm.a", &[Int(5), Int(7), Int(9)])
         .unknown("Asm", "b", "Asm.b", &[Int(5), Int(7), Int(9)]),
+        Case::new(
+            "an objective under a guard that is always false",
+            "Asm",
+            "structure def Pair { param x : Int   param y : Int   param on : Bool = false   \
+             minimize x * y where on }\n\
+             structure def Asm { let a : Int = {a}   let b : Int = {b}   sub p : Pair { x = a   y = b }   \
+             constraint a >= 5   constraint b <= 1 }",
+        )
+        .unknown("Asm", "a", "Asm.a", &ONE_TO_THREE)
+        .unknown("Asm", "b", "Asm.b", &ONE_TO_THREE)
+        .objective_guard_fixed("Asm.p", 0),
     ]
 }

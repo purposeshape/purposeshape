@@ -34,7 +34,7 @@ use crate::affect::{
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
-use crate::problem::{LinkGuards, Problem, UnknownAt};
+use crate::problem::{GuardAt, GuardedLink, LinkGuards, Problem, UnknownAt};
 use crate::step_map;
 use crate::written_braces::WrittenBraces;
 
@@ -110,10 +110,12 @@ pub(crate) fn relation_of(
     }
 }
 
-/// Each constraint of `problem`'s own listed under guards, with the
-/// unknowns that can affect those guards: the sources the second output
-/// records for each guard (the ones the presence mark reads,
-/// [`groups::recorded_sources`]), named as the problem names them.
+/// Each constraint of `problem`'s own listed under guards, then each of
+/// its objectives so listed, with the unknowns and inputs that can affect
+/// those guards: the sources the second output records for each guard
+/// (the ones the presence mark reads, [`groups::recorded_sources`]), named
+/// as the problem names them. An objective is listed at the position the
+/// problem's objectives and its relation's both give it.
 pub(crate) fn links_of(
     problem: &Problem,
     table: &MemberTable,
@@ -123,24 +125,35 @@ pub(crate) fn links_of(
     let own = table.affects();
     let braced = braces.map(|braces| braces.table.affects());
     let names = Names::of(problem, arguments, braced);
-    problem
+    let listed = |link: GuardedLink, guards: &[GuardAt]| {
+        let sources: Option<Vec<Source>> = guards
+            .iter()
+            .map(|guard| groups::recorded_sources(table, own, braced, guard))
+            .collect::<Option<Vec<Vec<Source>>>>()
+            .map(|each| each.into_iter().flatten().collect());
+        LinkGuards {
+            link,
+            guards: guards.to_vec(),
+            affected_by: sources.map(|sources| names.affectors(&sources)),
+        }
+    };
+    let constraints = problem
         .constraints
         .iter()
         .filter(|constraint| !constraint.guards.is_empty())
         .map(|constraint| {
-            let sources: Option<Vec<Source>> = constraint
-                .guards
-                .iter()
-                .map(|guard| groups::recorded_sources(table, own, braced, guard))
-                .collect::<Option<Vec<Vec<Source>>>>()
-                .map(|each| each.into_iter().flatten().collect());
-            LinkGuards {
-                at: constraint.at.clone(),
-                guards: constraint.guards.clone(),
-                affected_by: sources.map(|sources| names.affectors(&sources).unknowns),
-            }
-        })
-        .collect()
+            listed(
+                GuardedLink::Constraint(constraint.at.clone()),
+                &constraint.guards,
+            )
+        });
+    let objectives = problem
+        .objectives
+        .iter()
+        .enumerate()
+        .filter(|(_, objective)| !objective.guards.is_empty())
+        .map(|(at, objective)| listed(GuardedLink::Objective(at), &objective.guards));
+    constraints.chain(objectives).collect()
 }
 
 /// Which of an instance's tables records a place: its definition's, or the

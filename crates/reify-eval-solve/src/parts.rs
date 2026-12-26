@@ -1,10 +1,11 @@
 //! A group's parts (docs/prds/solve-on-the-core.md section 5.5 step 2;
 //! specification 1, "Part", and Part 5 point 2): the unknowns its present
-//! links tie together. A link is a constraint that counts for two or more
-//! unknowns of the group; one that is absent, by a guard read before the
-//! first trial, ties nothing. Absence alone splits: a link whose presence
-//! is undetermined, or that a trial leaves out of its judgement, still
-//! ties. Pure, over the caller's ids.
+//! links tie together. The links, each with the unknowns it ties and
+//! whether it is there, are the instance crate's `group_links`; one that
+//! is absent, by a guard read before the first trial, ties nothing.
+//! Absence alone splits: a link whose presence is undetermined, or that a
+//! trial leaves out of its judgement, still ties. Pure, over the caller's
+//! ids.
 
 /// The parts of `unknowns`: the connected components of the links not
 /// `absent`, each a part's unknowns in `unknowns`' order, the parts in the

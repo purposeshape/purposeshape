@@ -563,14 +563,18 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `nesting_what_the_inner_solve_answers` (49.5). Task 13046 added a seventh case to the
   `shows_nothing` family; `trials_that_show_nothing` alone then took 36.9 CPU-seconds and 50.6s of
   wall time in release on 2026-12-26, through cargo, the build not included, at a loadavg1 of about
-  105, so the nearest three are unchanged. A test walks its cases as written under every order of
+  105, so the nearest three are unchanged. Task 13048 added a tenth case to the `ranks` family;
+  `ranks` alone then took 24.3 CPU-seconds and 49.2s of wall time in release on 2026-12-26,
+  through cargo, the build not included, at a loadavg1 of about 98, so the nearest three are
+  still unchanged. A test walks its cases as written under every order of
   candidates and of requests (past a bound, the gate's orders of candidates), then with every list
   widened under the gate's orders, so its cost grows with the number of cases, of unknowns in a
   design and of values in a list; if one comes near the floor, walk its family in more groups of
   cases, as the nesting and default families are walked, or narrow the widening, and do not raise
-  the ceiling. The binary's seven other ignored tests, `disputed::*`, are ignored for tasks 13047,
-  13048 and 13060 and for gate 11844, and are outside the atom, so the lane does not run them
-  (task 13046 released an eighth into the gate's `shows_nothing` family).
+  the ceiling. The binary's six other ignored tests, `disputed::*`, are ignored for tasks 13047 and
+  13060 and for gate 11844, and are outside the atom, so the lane does not run them (task 13046
+  released an eighth into the gate's `shows_nothing` family, and task 13048 a seventh into the
+  gate's `ranks` family).
   Per-test times: "Run it" in `.claude/skills/solve-answers-true/SKILL.md`.
 
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised

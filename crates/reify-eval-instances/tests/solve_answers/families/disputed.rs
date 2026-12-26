@@ -42,13 +42,6 @@
 //!   11 mm and `t` is 7 mm; with `==` not judged it ends at 12 mm, and the
 //!   definition answers 7.5 mm (recorded in the plan, 5.7, "Where the finder
 //!   differs from 2.2's stretch", for gate θ₁).
-//! - "an objective under a guard that is always false" (1, "Link": "A link
-//!   that is absent is no link", ruled 2026-12-10): `minimize x * y where
-//!   on` in a sub whose `on` is false, with `x` and `y` fed by `a` and `b`.
-//!   The term is absent under every candidate and no unknown can affect its
-//!   guard. The reference still ties `a` and `b` into one part, so `a`,
-//!   which has no value that fits, takes `b`'s value away; the definition
-//!   answers two parts, `b` decided at 1.
 //! - "a term below used through an inner solve" (a fault of the judge's
 //!   evidence, not of the reference): `Beam`'s `minimize k` reads `len`
 //!   only through the answer of `k`'s solve. The reference uses it and
@@ -60,7 +53,7 @@
 //!   judge sees no term and answers the middle of the stretch, 55 mm.
 
 use crate::case::Case;
-use crate::design::Literal::{Int, Mm};
+use crate::design::Literal::Mm;
 use crate::families::shows_nothing::{ONE_TO_THREE_MM, ZERO_TO_TWO};
 
 pub fn an_inner_none_found_the_outer_unknown_cannot_affect() -> Case {
@@ -116,20 +109,6 @@ pub fn an_equality_under_a_guard_the_unknown_controls() -> Case {
     )
     .unknown("Asm", "t", "Asm.t", &[Mm(2.0), Mm(4.0), Mm(10.0), Mm(14.0)])
     .equality("Asm/constraint[2]")
-}
-
-pub fn an_objective_under_a_guard_that_is_always_false() -> Case {
-    Case::new(
-        "an objective under a guard that is always false",
-        "Asm",
-        "structure def Pair { param x : Int   param y : Int   param on : Bool = false   \
-         minimize x * y where on }\n\
-         structure def Asm { let a : Int = {a}   let b : Int = {b}   sub p : Pair { x = a   y = b }   \
-         constraint a >= 5   constraint b <= 1 }",
-    )
-    .unknown("Asm", "a", "Asm.a", &[Int(1), Int(2), Int(3)])
-    .unknown("Asm", "b", "Asm.b", &[Int(1), Int(2), Int(3)])
-    .objective_guard_fixed("Asm.p", 0)
 }
 
 pub fn a_term_below_used_through_an_inner_solve() -> Case {

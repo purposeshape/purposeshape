@@ -12,11 +12,11 @@
 //! problem, the walk and the cause follower cannot disagree on what a
 //! reference names or what counts. A part unknown is an auto; a place the
 //! part cannot affect is a value; any other place is expanded through the
-//! formula its instance's problem records ([`crate::formulas`]). The links
-//! the solve reads before its first trial are read alike
-//! (`before_trial::link_presence`): one read absent ties nothing, and the
-//! engine does not enforce it, so it is not one of the part's counting
-//! constraints.
+//! formula its instance's problem records ([`crate::formulas`]). The
+//! constraint links the solve reads before its first trial are read alike
+//! (`before_trial::link_presence`, which `group_links::read` calls): one
+//! read absent ties nothing, and the engine does not enforce it, so it is
+//! not one of the part's counting constraints.
 //!
 //! The problem it takes ([`FlatProblem`]) is in the shape the existing
 //! solver pieces take (reify-constraints' `ProblemParts`), of types of
@@ -39,10 +39,11 @@ use crate::constraint_name::UnknownName;
 /// problem is `owner`. To be called before the solve's first trial: every
 /// read it makes is a plain read.
 ///
-/// A part is as the solve forms it: its links are read before the first
-/// trial as the solve reads a group's (`before_trial::link_presence`),
-/// over the part's unknowns, and a link read absent is neither taken nor
-/// left out. A constraint that reaches an unknown of the owner outside the
+/// A part is as the solve forms it: its constraint links are read before
+/// the first trial as the solve reads a group's
+/// (`before_trial::link_presence`, which `group_links::read` calls), over
+/// the part's unknowns, and a link read absent is neither taken nor left
+/// out. A constraint that reaches an unknown of the owner outside the
 /// part is left out (`NotPlainBecause::OtherUnknown`), never read as a
 /// value.
 // G-allow: solve-on-the-core κ₁'s flat problem, reached by scenario V6 (reify-eval-instances corpus runner) until the searches build a part's flat problem with it: κ₂ #11847, λ #11848, ο #11855

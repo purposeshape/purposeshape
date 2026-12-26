@@ -7,8 +7,9 @@
 //! 1. the kinds of problem its group is not solved for yet
 //!    ([`unbuilt_kinds::unbuilt`]), then what it reads before its first
 //!    trial ([`before_first_trial`]);
-//! 2. the group's present unknowns split into parts ([`parts`]), the
-//!    kinds of part not solved for yet ([`unbuilt_kinds::unbuilt_part`]),
+//! 2. the group's present unknowns split into parts ([`parts`]) by the
+//!    links the instance crate's `group_links` read before the first
+//!    trial, the kinds of part not solved for yet ([`unbuilt_kinds::unbuilt_part`]),
 //!    and, where there is a part, the settings its search reads
 //!    ([`setting_inputs::read`], section 5.10), so that a solve answering
 //!    "not built yet" reads none;
@@ -35,10 +36,10 @@ use std::marker::PhantomData;
 
 use reify_core::PathStep;
 use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref};
-use reify_eval_instances::before_trial::{self, INSTANCE, OwnProblem, OwnUnknown, WRITER};
-use reify_eval_instances::{
-    ConstraintName, Decision, Group, PartRanks, SolveResult, TrialVerdict, UnknownName,
+use reify_eval_instances::before_trial::{
+    self, INSTANCE, LinkPresence, OwnProblem, OwnUnknown, WRITER,
 };
+use reify_eval_instances::{Decision, Group, PartRanks, SolveResult, TrialVerdict, UnknownName};
 use reify_ir::Value;
 
 use crate::acceptance::{self, JudgedTrial, Judgement, Terms};
@@ -83,7 +84,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {
@@ -117,13 +118,20 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
         .await
         .map_err(|failed| core_seam::blocked_by_read(id, &failed))?;
 
-    let absent: Vec<Link> = before
-        .absent_links
+    let links: Vec<(usize, Vec<UnknownName>)> = before
+        .links
         .iter()
-        .cloned()
-        .map(Link::Constraint)
+        .map(|link| link.tied.clone())
+        .enumerate()
         .collect();
-    let parts = parts::parts(&before.own, &links(&problem, &before.own), &absent);
+    let absent: Vec<usize> = before
+        .links
+        .iter()
+        .enumerate()
+        .filter(|(_, link)| link.presence == LinkPresence::Absent)
+        .map(|(at, _)| at)
+        .collect();
+    let parts = parts::parts(&before.own, &links, &absent);
     let lists = listed_for(&problem, &parts, listed.as_deref());
     for (part, lists) in parts.iter().zip(&lists) {
         if let Some(kind) = unbuilt_kinds::unbuilt_part(&part_members(&problem, part, lists)) {
@@ -437,58 +445,6 @@ fn blocked(by: Vec<PathStep>, constraints: Vec<Vec<PathStep>>) -> Produced<Solve
         kind_ids::SOLVE,
         reify_eval_instances::SolveFailure::Blocked { by, constraints },
     )
-}
-
-/// What ties unknowns into one part (specification 1, "Link"): a
-/// constraint that counts for them, which may be read absent; an instance
-/// below they reach; a term of an objective they can affect.
-#[derive(Debug, Clone, PartialEq)]
-enum Link {
-    Constraint(ConstraintName),
-    Below(Vec<PathStep>),
-    Term { objective: usize, term: usize },
-}
-
-/// The links among `own`, each with the unknowns of `own` it ties, from
-/// the problem's relation.
-fn links(problem: &OwnProblem, own: &[UnknownName]) -> Vec<(Link, Vec<UnknownName>)> {
-    let relation = problem.relation();
-    let mut links: Vec<(Link, Vec<UnknownName>)> = Vec::new();
-    let mut tie = |link: Link, unknown: &UnknownName| match links
-        .iter_mut()
-        .find(|(listed, _)| *listed == link)
-    {
-        Some((_, tied)) => {
-            if !tied.contains(unknown) {
-                tied.push(unknown.clone());
-            }
-        }
-        None => links.push((link, vec![unknown.clone()])),
-    };
-    for unknown in own {
-        let Some(reach) = relation.of_unknown(unknown) else {
-            continue;
-        };
-        for constraint in &reach.constraints {
-            tie(Link::Constraint(constraint.clone()), unknown);
-        }
-        for below in &reach.below {
-            tie(Link::Below(below.steps.clone()), unknown);
-        }
-    }
-    for (objective, relation) in relation.objectives.iter().enumerate() {
-        for (term, affected) in relation.terms.iter().enumerate() {
-            for unknown in affected
-                .affected_by
-                .unknowns
-                .iter()
-                .filter(|u| own.contains(u))
-            {
-                tie(Link::Term { objective, term }, unknown);
-            }
-        }
-    }
-    links
 }
 
 /// The facts that decide the kind of `part`, one per unknown: its sort,

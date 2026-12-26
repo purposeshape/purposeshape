@@ -33,7 +33,7 @@ use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, Unkn
 use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
-use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
+use crate::problem::{GuardAt, GuardedLink, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -182,13 +182,14 @@ impl OwnProblem {
             .collect()
     }
 
-    /// The links of the group of `unknowns` read before its first trial
-    /// (specification 1, "Link"): each of the problem's own constraints
-    /// listed under guards that counts for an unknown of the group and
-    /// whose guards no unknown of the group can affect, as far as the
-    /// second output records. A link whose guards an unknown of the group
-    /// can affect, or whose guards' sources are not recorded, ties, and is
-    /// not read.
+    /// The constraint links of the group of `unknowns` read before its
+    /// first trial (specification 1, "Link"): each of the problem's own
+    /// constraints listed under guards that counts for an unknown of the
+    /// group and whose guards no unknown of the group can affect, as far as
+    /// the second output records. A link whose guards an unknown of the
+    /// group can affect, or whose guards' sources are not recorded, ties,
+    /// and is not read. An objective listed under guards is not among
+    /// them: `group_links` reads its guards, for the terms it ties.
     pub(crate) fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
         let counts = |constraint: &ConstraintName| {
             unknowns.iter().any(|unknown| {
@@ -201,13 +202,17 @@ impl OwnProblem {
         self.0
             .links
             .iter()
-            .filter(|link| {
-                link.affected_by
-                    .as_ref()
-                    .is_some_and(|affected_by| !affected_by.iter().any(|u| unknowns.contains(u)))
+            .filter_map(|link| match &link.link {
+                GuardedLink::Constraint(at) => Some((at, link)),
+                GuardedLink::Objective(_) => None,
             })
-            .map(|link| LinkRead {
-                constraint: ConstraintName::below_owner(vec![link.at.clone()]),
+            .filter(|(_, link)| {
+                link.affected_by.as_ref().is_some_and(|affected_by| {
+                    !affected_by.unknowns.iter().any(|u| unknowns.contains(u))
+                })
+            })
+            .map(|(at, link)| LinkRead {
+                constraint: ConstraintName::below_owner(vec![at.clone()]),
                 guards: link.guards.clone(),
             })
             .filter(|link| counts(&link.constraint))
@@ -402,32 +407,38 @@ pub async fn given_to(
 /// read outermost first, one per request, as [`presence`] reads an
 /// unknown's, stopping at the first that does not hold or is undefined.
 /// Failed where a guard failed, naming it: that blocks the solve.
-// G-allow: reify-eval-solve's before_first_trial splits a group into parts by it
-pub async fn link_presence(
+pub(crate) async fn link_presence(
     cx: &Cx,
     problem: &OwnProblem,
     unknowns: &[UnknownName],
 ) -> Result<Vec<(ConstraintName, LinkPresence)>, ReadFailed> {
     let mut read = Vec::new();
     for link in problem.links_read_before_trial(unknowns) {
-        let mut presence = LinkPresence::Present;
-        for guard in &link.guards {
-            match holds(cx, guard).await {
-                Held::Holds => {}
-                Held::DoesNotHold => {
-                    presence = LinkPresence::Absent;
-                    break;
-                }
-                Held::Failed(failed) => return Err(failed),
-                Held::Undetermined { .. } => {
-                    presence = LinkPresence::Undetermined;
-                    break;
-                }
-            }
-        }
+        let presence = guards_presence(cx, &link.guards).await?;
         read.push((link.constraint, presence));
     }
     Ok(read)
+}
+
+/// Whether a link listed under `guards` is there: its guards read
+/// outermost first, one per request, as [`presence`] reads an unknown's,
+/// stopping at the first that does not hold (absent) or is undefined
+/// (undetermined, so it ties). Failed where a guard failed, naming it:
+/// that blocks the solve. The one reading of a link's guards before the
+/// first trial, a constraint's or an objective's.
+pub(crate) async fn guards_presence(
+    cx: &Cx,
+    guards: &[GuardAt],
+) -> Result<LinkPresence, ReadFailed> {
+    for guard in guards {
+        match holds(cx, guard).await {
+            Held::Holds => {}
+            Held::DoesNotHold => return Ok(LinkPresence::Absent),
+            Held::Failed(failed) => return Err(failed),
+            Held::Undetermined { .. } => return Ok(LinkPresence::Undetermined),
+        }
+    }
+    Ok(LinkPresence::Present)
 }
 
 /// Whether `unknown` is the body's own: its guards read outermost first,
@@ -541,11 +552,11 @@ mod tests {
     use reify_eval_source::DefinitionList;
 
     use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
-    use crate::affect::Input;
+    use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::given_arguments::GivenArguments;
     use crate::member_kinds::MemberKinds;
-    use crate::problem::UnknownSort;
+    use crate::problem::{GuardedLink, UnknownSort};
     use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
@@ -804,7 +815,7 @@ mod tests {
             format!(
                 "structure def S {{ param link : Bool = false   let a : Length = auto   let b \
                  : Length = auto   constraint a >= 5mm   constraint a <= 3mm   constraint b == \
-                 7mm   constraint a + b <= 100mm where {guard} }}\n"
+                 7mm   constraint a + b <= 100mm where {guard}   minimize a * b where link }}\n"
             )
         };
         let own = root_problem(&model("link"), "S");
@@ -828,6 +839,15 @@ mod tests {
                 vec![GuardName::below_owner(vec![step_map::guard(0)])],
             )]
         );
+        // The objective is listed under its guard, which nothing of the
+        // problem can affect, and is not among the constraint links read.
+        let objective = own
+            .as_problem()
+            .links
+            .iter()
+            .find(|link| link.link == GuardedLink::Objective(0))
+            .expect("the objective is listed under its guard");
+        assert_eq!(objective.affected_by, Some(Affectors::default()));
         let tied = root_problem(&model("b > 10mm"), "S");
         let group = [unknown_named(&tied, "a"), unknown_named(&tied, "b")];
         assert!(tied.links_read_before_trial(&group).is_empty());

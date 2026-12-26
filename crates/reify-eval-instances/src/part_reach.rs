@@ -260,7 +260,7 @@ impl PartReach {
     }
 
     /// Whether `affectors` names an unknown or an input the part moves.
-    fn meets(&self, affectors: &Affectors) -> bool {
+    pub(crate) fn meets(&self, affectors: &Affectors) -> bool {
         match self {
             PartReach::Whole => true,
             PartReach::Moving { unknowns, inputs } => {
