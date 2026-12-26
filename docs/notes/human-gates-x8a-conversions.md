@@ -93,8 +93,8 @@ the two offline-lane legs:
   `detect.ended_at`) is no older than the max age. A red completed pass counts: the gate asks whether
   the lane runs, not whether main is green. A killed or still-running pass, or a record that does not
   parse, proves nothing and is skipped.
-- The role=background main-tip sweep is not a source. It is off for every project
-  (`main_tip_sweep_enabled` false; Leo 2026-11-29, esc-10458-1 ruling 4), and its log's last test
+- The role=background main-tip sweep is not a source. It was switched off for every project on
+  2026-11-29 (Leo, esc-10458-1 ruling 4) and removed by dark-factory 12492, and its log's last test
   record is 2026-12-03.
 
 Not checked: the baseline's "57.8% of failed gates in run_all infra self-tests". That figure exists
