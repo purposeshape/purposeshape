@@ -458,7 +458,11 @@ fn the_std_fallback_is_lazy_and_loaded_once() {
 
     let misses = ModuleEnvs::of_slice(&[&chain.deep], Some(counted_miss_fallback));
     assert!(misses.env(&chain.std_lo.path).is_ok());
-    assert!(misses.env(&ModulePath::from_dotted("std.other").unwrap()).is_err());
+    assert!(
+        misses
+            .env(&ModulePath::from_dotted("std.other").unwrap())
+            .is_err()
+    );
     assert!(misses.env(&ModulePath::single("user_miss")).is_err());
     assert_eq!(
         MISS_CALLS.load(Ordering::SeqCst),
@@ -481,7 +485,11 @@ fn foreign_text_compiles_in_its_origin_env() {
     let mut calls = 0;
     let compiled = text.compile_with(&envs, &consumer, site, &mut diagnostics, |env, written| {
         calls += 1;
-        assert_eq!(env.module(), &chain.lib.path, "the origin's env, not the consumer's");
+        assert_eq!(
+            env.module(),
+            &chain.lib.path,
+            "the origin's env, not the consumer's"
+        );
         assert_eq!(written, "self.d");
         written.len()
     });

@@ -114,6 +114,22 @@ impl RehomedBlock {
     }
 }
 
+impl<'a> crate::ModuleEnvs<'a> {
+    /// A module-environment provider over every module `program` compiled,
+    /// its entry included (C-E4). The entry binds its path over any other
+    /// module of that path. Declared here, not beside the other
+    /// constructors, so `compile_builder` does not import this module
+    /// (INV-ARCH-1).
+    pub fn of_program(
+        program: &'a CompiledProgram,
+        std_fallback: Option<crate::StdFallback>,
+    ) -> Self {
+        let modules: Vec<&'a CompiledModule> =
+            program.modules.values().chain([program.entry()]).collect();
+        Self::of_slice(&modules, std_fallback)
+    }
+}
+
 impl CompiledProgram {
     /// Assemble a program, checking its invariant once up front; the accessors
     /// check it again where they rely on it.

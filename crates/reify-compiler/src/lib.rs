@@ -175,6 +175,9 @@ pub use written_types::WrittenTypes;
 #[doc(hidden)]
 // G-allow: the module environment (PRD cross-module-lexical-scoping ζ); its consumers are the new core's ModuleContext (#11206) and the compile scope (#11488)
 pub use compile_builder::module_env::{EnumBindings, ModuleEnv, OwnDefinitions, TypeNames};
+#[doc(hidden)]
+// G-allow: the module-environment provider (PRD cross-module-lexical-scoping ζ); its consumers are the Foreign::compile_with call sites of #11490, #11491, #11492 and #11494
+pub use compile_builder::module_env::{ModuleEnvs, StdFallback, Unavailable};
 
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s

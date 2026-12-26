@@ -21,17 +21,18 @@
 //! `stdlib_loader`, whose import of `prelude_context` would merge the two
 //! compiler SCCs.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-use reify_core::{DefRef, ModulePath};
+use reify_core::{DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, SourceSpan};
 use reify_ir::{CompiledFunction, EnumDef};
 
-use crate::name_env::{self, Bindings};
+use crate::name_env::{self, Bindings, Tier};
 use crate::trait_contracts::TraitContracts;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledModule, CompiledTrait, CompiledTypeAlias,
-    CompiledUnit, TopologyTemplate,
+    CompiledUnit, ForeignEnvs, TopologyTemplate,
 };
 use crate::units::{UnitEntry, UnitRegistry};
 
@@ -516,6 +517,167 @@ impl<'a> ModuleEnv<'a> {
                 .map(|e| e.name.clone())
                 .collect();
         names
+    }
+}
+
+/// Why a module has no environment: `missing` is not among the modules the
+/// provider holds (C-E4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unavailable {
+    /// The module whose environment needs `missing`, which is one of its tier
+    /// modules; `None` when `missing` is the requested module itself, whose
+    /// needer the caller names.
+    pub needed_by: Option<ModulePath>,
+    /// The module the provider does not hold.
+    pub missing: ModulePath,
+}
+
+/// A caller-injected source of the embedded stdlib, `stdlib_loader::load_stdlib`.
+pub type StdFallback = fn() -> &'static [CompiledModule];
+
+/// The module-environment provider (C-E4): the environment of each module a
+/// compile holds, built from the module and the modules it records it was
+/// compiled against (C-E3), once per path.
+///
+/// It is backed by a module graph ([`Self::of_graph`], or `of_program`, which
+/// lives in `program.rs` so this file does not import `program`:
+/// INV-ARCH-1)
+/// or by a prelude slice ([`Self::of_slice`]). A slice-backed provider may be
+/// given a std fallback, consulted only on a miss of a std-rooted path and
+/// loaded at most once, so the stdlib build, which runs inside
+/// `load_stdlib`'s cache, takes a graph provider with none. A module whose
+/// environment needs a module the provider does not hold is
+/// [`Unavailable`]: never a partial environment, and never the caller's
+/// tables (I4). Envs are handed to, not held by, a [`ModuleEnv`]; the memo is
+/// per provider, so per compile.
+pub struct ModuleEnvs<'a> {
+    modules: HashMap<ModulePath, &'a CompiledModule>,
+    std_fallback: Option<StdFallback>,
+    std_modules: OnceCell<HashMap<ModulePath, &'a CompiledModule>>,
+    memo: RefCell<HashMap<ModulePath, Rc<ModuleEnv<'a>>>>,
+    reported: RefCell<HashSet<(ModulePath, ModulePath)>>,
+}
+
+impl<'a> ModuleEnvs<'a> {
+    /// A provider over `modules`, keyed by path; of two modules with one
+    /// path, the later binds it. No std fallback.
+    pub fn of_graph(modules: impl IntoIterator<Item = &'a CompiledModule>) -> Self {
+        Self {
+            modules: modules.into_iter().map(|m| (m.path.clone(), m)).collect(),
+            std_fallback: None,
+            std_modules: OnceCell::new(),
+            memo: RefCell::new(HashMap::new()),
+            reported: RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// A provider over a prelude slice, with `std_fallback` for the std
+    /// modules the slice does not hold.
+    pub fn of_slice(prelude: &[&'a CompiledModule], std_fallback: Option<StdFallback>) -> Self {
+        Self {
+            std_fallback,
+            ..Self::of_graph(prelude.iter().copied())
+        }
+    }
+
+    /// The module at `path`, from the backing or, for a std path, the
+    /// fallback.
+    pub fn module(&self, path: &ModulePath) -> Option<&'a CompiledModule> {
+        if let Some(module) = self.modules.get(path) {
+            return Some(module);
+        }
+        if name_env::module_tier(path) != Tier::Stdlib {
+            return None;
+        }
+        let fallback = self.std_fallback?;
+        self.std_modules
+            .get_or_init(|| {
+                fallback()
+                    .iter()
+                    .map(|module| -> (ModulePath, &'a CompiledModule) {
+                        (module.path.clone(), module)
+                    })
+                    .collect()
+            })
+            .get(path)
+            .copied()
+    }
+
+    /// The environment of the module at `path`, over the modules it was
+    /// compiled against. Memoised per path.
+    pub fn env(&self, path: &ModulePath) -> Result<Rc<ModuleEnv<'a>>, Unavailable> {
+        if let Some(env) = self.memo.borrow().get(path) {
+            return Ok(Rc::clone(env));
+        }
+        let module = self.module(path).ok_or_else(|| Unavailable {
+            needed_by: None,
+            missing: path.clone(),
+        })?;
+        let tier = module
+            .compiled_against
+            .iter()
+            .map(|tier_path| {
+                self.module(tier_path).ok_or_else(|| Unavailable {
+                    needed_by: Some(module.path.clone()),
+                    missing: tier_path.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let env = Rc::new(ModuleEnv::of(OwnDefinitions::compiled(module), &tier));
+        self.memo.borrow_mut().insert(path.clone(), Rc::clone(&env));
+        Ok(env)
+    }
+
+    /// Report, once per (`needed_by`, `missing`) pair for this provider, that
+    /// `needed_by` needs `missing`, for text written in `origin` at `site`.
+    pub fn report_unavailable(
+        &self,
+        origin: &ModulePath,
+        needed_by: &ModulePath,
+        missing: &ModulePath,
+        site: SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let first = self
+            .reported
+            .borrow_mut()
+            .insert((needed_by.clone(), missing.clone()));
+        if !first {
+            return;
+        }
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "module '{}' needs the definitions of module '{}', which this compile does not have",
+                needed_by.to_dotted(),
+                missing.to_dotted(),
+            ))
+            .with_code(DiagnosticCode::ForeignModuleUnavailable)
+            .with_label(DiagnosticLabel::new(
+                site,
+                format!("names here resolve in module '{}'", origin.to_dotted()),
+            )),
+        );
+    }
+}
+
+impl<'a> ForeignEnvs for ModuleEnvs<'a> {
+    type Env = Rc<ModuleEnv<'a>>;
+
+    /// `needed_by` is the consumer when the origin itself is absent, and the
+    /// origin when one of its own tier modules is.
+    fn foreign_env(
+        &self,
+        origin: &ModulePath,
+        needed_by: &ModulePath,
+        site: SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<Self::Env> {
+        self.env(origin)
+            .map_err(|unavailable| {
+                let needer = unavailable.needed_by.as_ref().unwrap_or(needed_by);
+                self.report_unavailable(origin, needer, &unavailable.missing, site, diagnostics);
+            })
+            .ok()
     }
 }
 

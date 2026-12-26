@@ -451,6 +451,74 @@ impl std::ops::Deref for AutoTypeSubstitution {
     }
 }
 
+/// Text written in one module and compiled by another module's compile: a
+/// default, an alias body or a constraint def carried into a consumer (PRD
+/// cross-module-lexical-scoping C-E6). Its names resolve in its origin
+/// module's environment, never the consumer's (I4).
+///
+/// The fields are private. [`Self::compile_with`] is how code that resolves
+/// names reaches the text; [`Self::syntax`] is for readers of its shape only
+/// (hashing, display, structural walks), an allow-list held by #11495.
+#[derive(Debug, Clone)]
+pub struct Foreign<T> {
+    origin: reify_core::ModulePath,
+    text: T,
+}
+
+impl<T> Foreign<T> {
+    /// `text`, written in the module `origin`.
+    pub fn new(origin: reify_core::ModulePath, text: T) -> Self {
+        Self { origin, text }
+    }
+
+    /// The module the text was written in.
+    pub fn origin(&self) -> &reify_core::ModulePath {
+        &self.origin
+    }
+
+    /// The text, for a reader of its shape only; see the type's docs.
+    pub fn syntax(&self) -> &T {
+        &self.text
+    }
+
+    /// Compile the text in its origin's environment: `compile` is handed the
+    /// origin's env from `envs` and the text, once. When `envs` has no env
+    /// for the origin, `compile` is not called, `envs` reports the absence at
+    /// `site` on behalf of `needed_by` (the compiling module), and the result
+    /// is `None`: the text is never compiled against the consumer's tables.
+    pub fn compile_with<P: ForeignEnvs + ?Sized, R>(
+        &self,
+        envs: &P,
+        needed_by: &reify_core::ModulePath,
+        site: reify_core::SourceSpan,
+        diagnostics: &mut Vec<reify_core::Diagnostic>,
+        compile: impl FnOnce(&P::Env, &T) -> R,
+    ) -> Option<R> {
+        let env = envs.foreign_env(&self.origin, needed_by, site, diagnostics)?;
+        Some(compile(&env, &self.text))
+    }
+}
+
+/// Where [`Foreign::compile_with`] gets an origin's environment: the module
+/// environment provider (C-E4), `compile_builder::module_env::ModuleEnvs`.
+/// Declared here so this module depends on no compile-builder module
+/// (INV-ARCH-1).
+pub trait ForeignEnvs {
+    /// The environment of one module.
+    type Env;
+
+    /// The environment of `origin`, or `None` once the provider has reported
+    /// into `diagnostics`, at `site` and on behalf of `needed_by`, why it has
+    /// none.
+    fn foreign_env(
+        &self,
+        origin: &reify_core::ModulePath,
+        needed_by: &reify_core::ModulePath,
+        site: reify_core::SourceSpan,
+        diagnostics: &mut Vec<reify_core::Diagnostic>,
+    ) -> Option<Self::Env>;
+}
+
 /// A compiled module — the output of the compiler.
 #[derive(Debug, Clone)]
 pub struct CompiledModule {
