@@ -423,6 +423,101 @@ fn an_absent_link_splits_a_group_into_parts() {
     assert!(no_value_fits_word(&tied[1]), "{:?}", tied[1]);
 }
 
+/// The parts of the solve `answer` is, each by its unknowns' typed steps.
+fn parts_of(answer: &HostAnswer) -> Vec<Vec<Vec<PathStep>>> {
+    solve_of(answer)
+        .parts
+        .iter()
+        .map(|part| part.unknowns.clone())
+        .collect()
+}
+
+/// Parts made of the owner's members `parts`, by name.
+fn member_parts(parts: &[&[&str]]) -> Vec<Vec<Vec<PathStep>>> {
+    parts
+        .iter()
+        .map(|part| part.iter().map(|name| vec![member(name)]).collect())
+        .collect()
+}
+
+/// A model whose only link between `a`, which no listed value fits, and
+/// `b` is the term of the owner's own objective `minimize a * b`, under
+/// the guard `guard`; `members` adds members after `a`'s and `b`'s.
+fn owner_objective_model(guard: &str, members: &str) -> String {
+    format!(
+        "structure def S {{ let a : Int = auto   let b : Int = auto   \
+         constraint a >= 5   constraint b <= 1   {members}   minimize a * b where {guard} }}\n"
+    )
+}
+
+/// Specification 1, "Link" ("A link that is absent is no link", ruled
+/// 2026-12-10, and PROPOSED: absence is judged before the first trial): a
+/// term of the owner's own objective under a guard no unknown can affect
+/// is read before the first trial. False, it ties nothing, so `a`'s
+/// having no value takes nothing from `b`; true, it ties them.
+#[test]
+fn an_objective_term_of_the_owner_whose_guard_is_false_ties_nothing() {
+    let model = |on: &str| owner_objective_model("on", &format!("param on : Bool = {on}"));
+    let lists = [("S.a", ints(&[1, 2, 3])), ("S.b", ints(&[1, 2, 3]))];
+    let split = answers(&model("false"), "S", &lists, &["S/solves.a", "S/solves.b"]);
+    assert!(no_value_fits_word(&split[0]), "{:?}", split[0]);
+    assert_eq!(split[1], decided(Value::Int(1)));
+    let solved = solves(&model("false"), "S", &lists, &["S.a"]);
+    assert_eq!(parts_of(&solved[0]), member_parts(&[&["a"], &["b"]]));
+    let tied = answers(&model("true"), "S", &lists, &["S/solves.a", "S/solves.b"]);
+    assert!(no_value_fits_word(&tied[0]), "{:?}", tied[0]);
+    assert!(no_value_fits_word(&tied[1]), "{:?}", tied[1]);
+    let solved = solves(&model("true"), "S", &lists, &["S.a"]);
+    assert_eq!(parts_of(&solved[0]), member_parts(&[&["a", "b"]]));
+}
+
+/// Specification 1, "Link" (PROPOSED: a link whose presence an unknown
+/// can affect ties every unknown that can affect it or its guard): `c`
+/// can affect the guard of `minimize a * b`, so the term is not read
+/// before the first trial, and ties all three into one part.
+#[test]
+fn an_objective_guard_of_the_owner_an_unknown_can_affect_still_ties() {
+    let model = owner_objective_model("c >= 2", "let c : Int = auto   constraint c <= 1");
+    let lists = [
+        ("S.a", ints(&[1, 2, 3])),
+        ("S.b", ints(&[1, 2, 3])),
+        ("S.c", ints(&[1, 2, 3])),
+    ];
+    let answered = answers(
+        &model,
+        "S",
+        &lists,
+        &["S/solves.a", "S/solves.b", "S/solves.c"],
+    );
+    for answer in &answered {
+        assert!(no_value_fits_word(answer), "{answer:?}");
+    }
+    let solved = solves(&model, "S", &lists, &["S.a"]);
+    assert_eq!(parts_of(&solved[0]), member_parts(&[&["a", "b", "c"]]));
+}
+
+/// Requirement 3, "as for a constraint": an objective's guard read before
+/// the first trial that is undefined ties its terms, and one that fails
+/// blocks the solve, naming the guard by its typed steps.
+#[test]
+fn an_objective_guard_of_the_owner_read_before_the_first_trial_ties_when_undetermined_and_blocks_when_failed()
+ {
+    let lists = [("S.a", ints(&[1, 2, 3])), ("S.b", ints(&[1, 2, 3]))];
+    let undefined = owner_objective_model("on", "param on : Bool");
+    let solved = solves(&undefined, "S", &lists, &["S.a"]);
+    assert_eq!(parts_of(&solved[0]), member_parts(&[&["a", "b"]]));
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let failing = owner_objective_model(
+        "volume(blank) > 1mm * 1mm * 1mm",
+        "let blank = box(10mm, 10mm, 10mm)",
+    );
+    let answered =
+        answers_geometry_row_emptied(&failing, "S", &lists, &["S/solves.a", "S/solves.b"]);
+    let blocked = blocked_by(vec![PathStep::Guard(0)], Vec::new());
+    assert_eq!(answered, vec![blocked.clone(), blocked]);
+}
+
 /// `solve-answers/candidate-that-makes-the-gap-is-turned-down` and
 /// `solve-answers/gap-cause-followed-through-let`: a candidate whose trial
 /// leaves a constraint undetermined for a cause it can affect is turned
