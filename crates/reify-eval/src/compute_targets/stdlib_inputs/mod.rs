@@ -28,6 +28,7 @@ mod loads;
 mod point_target;
 mod supports;
 mod target;
+mod tensegrity;
 #[cfg(test)]
 pub(crate) mod test_support;
 

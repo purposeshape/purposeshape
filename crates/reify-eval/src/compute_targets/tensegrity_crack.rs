@@ -1246,4 +1246,92 @@ mod tests {
             Err("E_FormFindInfeasible: anchors[1] index -1 is out of range 0..3".to_string())
         );
     }
+
+    // ── tensegrity_trampoline_outcome ─────────────────────────────────────────
+
+    use reify_core::{DiagnosticCode, Severity};
+    use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
+
+    use crate::ComputeOutcome;
+    use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+
+    /// `surfaces` ignored, owned by a made-up task: the NotHonored path no
+    /// real Tensegrity declaration takes. Its trampoline id is a test-only
+    /// one, so it never reads as a declaration for a real trampoline.
+    #[rustfmt::skip]
+    const SURFACES_IGNORED: HonoredSetDeclaration = HonoredSetDeclaration {
+        trampoline: "test::tensegrity_surfaces_ignored",
+        structure: "Tensegrity",
+        honored: &[
+            "nodes",
+            "struts",
+            "cables",
+        ],
+        ignored: &[
+            IgnoredParam { param: "surfaces", owner: 4242 },
+        ],
+        not_applicable: &[],
+    };
+
+    fn never_run(_: &[Value]) -> Result<Value, String> {
+        panic!("a not-honored param must stop the trampoline before its solve")
+    }
+
+    fn solves_to_seven(_: &[Value]) -> Result<Value, String> {
+        Ok(Value::Int(7))
+    }
+
+    fn refuses(_: &[Value]) -> Result<Value, String> {
+        Err("E_FormFindInfeasible: refused".to_string())
+    }
+
+    #[test]
+    fn a_not_honored_tensegrity_param_fails_before_the_solve() {
+        let outcome = tensegrity_trampoline_outcome(&[well_formed()], &SURFACES_IGNORED, never_run);
+        let diagnostic =
+            assert_one_coded_error(&outcome, DiagnosticCode::ParamNotHonored, "Tensegrity.surfaces");
+        assert!(diagnostic.message.contains("#4242"), "{:?}", diagnostic.message);
+    }
+
+    #[test]
+    fn an_honored_tensegrity_reaches_the_solve_and_completes() {
+        let net = tensegrity(three_points(), &[[0, 2]], &[[0, 1]], None);
+        let outcome = tensegrity_trampoline_outcome(&[net], &SURFACES_IGNORED, solves_to_seven);
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        assert_eq!(result, Value::Int(7));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    /// The check reads only a structure, so a non-Tensegrity first input is
+    /// left to the solve's crack, whose located refusal names the consumer.
+    #[test]
+    fn a_non_structure_first_input_skips_the_check() {
+        let outcome =
+            tensegrity_trampoline_outcome(&[Value::Real(1.0)], &SURFACES_IGNORED, solves_to_seven);
+        assert!(
+            matches!(&outcome, ComputeOutcome::Completed { result: Value::Int(7), .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_solve_is_one_error() {
+        let net = tensegrity(three_points(), &[[0, 2]], &[[0, 1]], None);
+        let outcome = tensegrity_trampoline_outcome(&[net], &SURFACES_IGNORED, refuses);
+        let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
+            panic!("expected Failed, got {outcome:?}");
+        };
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic, got {diagnostics:?}");
+        };
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert_eq!(diagnostic.message, "E_FormFindInfeasible: refused");
+    }
 }

@@ -414,6 +414,23 @@ fn trampoline_out_of_range_support_is_failed() {
     assert_failed_infeasible(call_tensegrity_load(&value_inputs), "out of range");
 }
 
+/// (b3′) A net carrying a membrane triangle is refused, naming
+/// `membrane_load` as the path that solves it: this signature has no membrane
+/// constitutive inputs, so solving the strut/cable lines alone would drop the
+/// membrane's stiffness silently (INV-PD-1). The inputs are the no-slack
+/// string's, with one triangle over its existing nodes.
+#[test]
+fn trampoline_net_with_surfaces_is_failed_naming_membrane_load() {
+    let mut value_inputs = no_slack_transverse_load_inputs();
+    let nodes = vec![
+        point3(0.0, 0.0, 0.0),
+        point3(NO_SLACK_L, 0.0, 0.0),
+        point3(2.0 * NO_SLACK_L, 0.0, 0.0),
+    ];
+    value_inputs[0] = tensegrity(nodes, &[], &STRING_CABLES, Some(&[[0, 1, 2]]));
+    assert_failed_infeasible(call_tensegrity_load(&value_inputs), "membrane_load");
+}
+
 /// (b4) The section scalars carry SI units — `youngs_modulus` is a Pressure and
 /// `area` is an Area. Swapping the two positionally-adjacent arguments (a
 /// Pressure where an Area is expected and vice versa) must surface a located
