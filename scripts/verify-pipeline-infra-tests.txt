@@ -1742,3 +1742,8 @@ tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gat
 scripts/reify_verify/programs.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/programs.py    tests/infra/test_verify_policy.sh
 tests/infra/test_verify_programs.py    tests/infra/test_verify_programs.sh
+# Task 12926: the naming and build scripts every Rust test pass runs, and the fixture member that runs them
+# against a real cargo and nextest; the member's own .py selects its wrapper.
+scripts/name-test-programs.py    tests/infra/test_test_programs_build.sh
+scripts/build-test-programs.py    tests/infra/test_test_programs_build.sh
+tests/infra/test_test_programs_build.py    tests/infra/test_test_programs_build.sh
