@@ -378,3 +378,6 @@ fn tie(links: &mut Links, key: Key, unknown: &UnknownName) {
         None => links.push((key, vec![unknown.clone()])),
     }
 }
+
+#[cfg(test)]
+mod tests;
