@@ -69,13 +69,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
 
-# The SUT-AGNOSTIC half of the invocation-triple guard, shared with β's suite
-# (tests/infra/test_jcodemunch_index_reify.sh): the lib-value extractors, the
-# positional argv parse, the value comparator, the per-consumer
-# structural/refusal guards and the map-registration oracle. It defines
-# JC_PIN_LIB_FILE. Each suite keeps its OWN argv PRODUCTION, since constructing
-# a --dry-run argv means running that suite's own SUT; everything downstream of
-# that string has no such tie and lives in the shared lib.
+# The shared suite helpers this file uses (cleanup, mk_tmpdir, require_nonempty,
+# pick_free_port, port_is_free, argv_has_in_order, argv_lacks, dry_argv). The
+# same lib carries the SUT-agnostic invocation-triple guard, and the assertions
+# that run it against δ and α live in tests/infra/test_lib_jcodemunch_pin.sh;
+# this file keeps δ's wrapper contract, including the literal pin needle in
+# b2_pin_and_shape.
 [ -f "$SCRIPT_DIR/jcodemunch_pin_guard_lib.sh" ] || { echo "ERROR: jcodemunch_pin_guard_lib.sh not found at $SCRIPT_DIR/jcodemunch_pin_guard_lib.sh"; exit 1; }
 # shellcheck source=tests/infra/jcodemunch_pin_guard_lib.sh
 source "$SCRIPT_DIR/jcodemunch_pin_guard_lib.sh"
@@ -98,47 +97,12 @@ M_SPAWN_FAILED="E_JC_SERVE_SPAWN_FAILED"
 M_LEAKED="E_JC_SERVE_LEAKED"
 
 _TMPDIRS=()
-cleanup() {
-    local d
-    for d in ${_TMPDIRS+"${_TMPDIRS[@]}"}; do
-        [ -n "$d" ] && rm -rf "$d"
-    done
-}
 trap cleanup EXIT
 
-# The ONE run-private root every fixture dir is nested under. Registered in
-# _TMPDIRS here, in the MAIN shell, exactly once.
+# The ONE run-private root every fixture dir is nested under (mk_tmpdir).
+# Registered in _TMPDIRS here, in the MAIN shell, exactly once.
 _RUN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/jc-with-serve-root-XXXXXX")"
 _TMPDIRS+=("$_RUN_ROOT")
-
-# mk_tmpdir — a fixture dir, echoed on stdout.
-#
-# SUBSHELL-SAFE BY CONSTRUCTION, and that is the whole reason it nests under
-# $_RUN_ROOT rather than appending to _TMPDIRS itself. Every call site reads
-# `X="$(mk_tmpdir)"`, so this body runs in a command-substitution SUBSHELL, and
-# a `_TMPDIRS+=("$d")` performed here would be silently DISCARDED when that
-# subshell exits — leaking every fixture dir this suite ever mints. (Measured:
-# the sibling suite tests/infra/test_jcodemunch_index_reify.sh has exactly that
-# shape and had left 1476 dirs in /tmp on this host; filed separately, since it
-# is outside this task's scope.) Anchoring cleanup on the one root means the
-# caller's existing `rm -rf` reclaims everything in one shot — the same
-# reasoning test_helpers.sh's make_isolated_lane documents.
-mk_tmpdir() {
-    mktemp -d "$_RUN_ROOT/fixture-XXXXXX"
-}
-
-# require_nonempty <label> <value> — refuse to run a substring assertion whose
-# needle is empty. An empty needle matches EVERYTHING, so a fixture that failed
-# to produce a value would otherwise turn every downstream assertion into a
-# guaranteed pass. Used before each `case`-based haystack test below.
-require_nonempty() {
-    local label="$1" value="$2"
-    if [ -z "$value" ]; then
-        echo "ERROR: empty $label — a substring assertion on it would pass vacuously" >&2
-        return 1
-    fi
-    return 0
-}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block 1 — the script's shape contract
@@ -252,95 +216,6 @@ assert "'--' ends the wrapper's flags"                      b1b_terminator_ends_
 assert "a well-formed argv is not a usage error (control)"  b1b_valid_argv_control
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Shared fixtures for every behavioural block below
-# ─────────────────────────────────────────────────────────────────────────────
-
-# pick_free_port — a port nothing is listening on RIGHT NOW.
-#
-# Binds an ephemeral port, reads it back, and releases it. Inherently racy in
-# the abstract — another process can claim it in the window — which is exactly
-# why the wrapper's readiness probe is an IDENTITY check rather than a liveness
-# check (see the script header): a squatter that grabbed the port cannot answer
-# `initialize` as jcodemunch-mcp, so it surfaces as E_JC_SERVE_NOT_READY rather
-# than as a silent wrong-endpoint pass.
-pick_free_port() {
-    python3 - <<'PY'
-import socket
-s = socket.socket()
-s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])
-s.close()
-PY
-}
-
-# port_is_free <port> — the suite's own probe, deliberately NOT the wrapper's.
-# A shared implementation could agree with the script while both were wrong.
-#
-# A REFUSED connect is the only evidence of a free port. On loopback a closed
-# port refuses at once, so a connect that merely times out is a listener whose
-# accept queue is full (or a starved probe), and any other failure is no evidence
-# either way: all of them answer "not free". Only ConnectionRefusedError is
-# "free".
-port_is_free() {
-    local port="$1"
-    ! python3 - "$port" <<'PY'
-import socket, sys
-s = socket.socket()
-s.settimeout(0.5)
-free = False
-try:
-    s.connect(("127.0.0.1", int(sys.argv[1])))
-except ConnectionRefusedError:
-    free = True
-except Exception:
-    pass
-finally:
-    s.close()
-# Exit 1 is "free" because the shell function negates this command.
-sys.exit(1 if free else 0)
-PY
-}
-
-# argv_has_in_order <haystack> <needle>... — every needle appears, in this
-# order, in the haystack. Order matters here because argv IS ordered: a
-# `--port` that lands before `serve`, or an `env` prefix that lands after the
-# binary, is a different command with different behaviour even though every
-# individual substring is present.
-argv_has_in_order() {
-    local hay="$1"; shift
-    local rest="$hay" needle
-    require_nonempty "argv haystack" "$hay" || return 1
-    for needle in "$@"; do
-        require_nonempty "argv needle" "$needle" || return 1
-        case "$rest" in
-            *"$needle"*)
-                # Consume up to and including this needle so the NEXT needle is
-                # searched only in what follows.
-                rest="${rest#*"$needle"}" ;;
-            *)
-                printf '%s\n' "argv is missing '$needle' (or it appears out of order)" "  argv: $hay"
-                return 1 ;;
-        esac
-    done
-    return 0
-}
-
-argv_lacks() {
-    local hay="$1"; shift
-    local needle
-    require_nonempty "argv haystack" "$hay" || return 1
-    for needle in "$@"; do
-        require_nonempty "argv needle" "$needle" || return 1
-        case "$hay" in
-            *"$needle"*)
-                printf '%s\n' "argv unexpectedly contains '$needle'" "  argv: $hay"
-                return 1 ;;
-        esac
-    done
-    return 0
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Block 2 — the --dry-run invocation contract
 #
 # Binds the constructed serve argv to the REAL command rather than to a comment
@@ -351,13 +226,10 @@ echo ""
 echo "--- Block 2: --dry-run invocation contract ---"
 
 # The dry-run argv, with the script's own `with-jcodemunch-serve: ` prefix left
-# intact — the assertions below are substring tests, and stripping the prefix
-# would need a second parser that could drift from the script's output shape.
-dry_argv() { "$JC_SERVE" --dry-run "$@" 2>&1; }
-
-DRY_DEFAULT="$(dry_argv || true)"
-DRY_PORTED="$(dry_argv --port 8917 || true)"
-DRY_PORTED_EQ="$(dry_argv --port=8917 || true)"
+# intact (dry_argv, guard lib) — the assertions below are substring tests.
+DRY_DEFAULT="$(dry_argv "$JC_SERVE" || true)"
+DRY_PORTED="$(dry_argv "$JC_SERVE" --port 8917 || true)"
+DRY_PORTED_EQ="$(dry_argv "$JC_SERVE" --port=8917 || true)"
 
 # The LITERAL oracle. `--python` used to be asserted PRESENT but with its value
 # unpinned, which left the interpreter with no independent check at all: every
@@ -455,7 +327,7 @@ assert "--dry-run does not run the wrapped command" b2_dry_run_skips_wrapped_com
 echo ""
 echo "--- Block 3: preflight refusals ---"
 
-# Background pids this suite owns, reaped by cleanup(). Kept in a file-free
+# Background pids this suite owns, reaped by the EXIT trap. Kept in a file-free
 # array because every append happens in the MAIN shell (never in a subshell).
 _BGPIDS=()
 _reap_bgpids() {
@@ -465,16 +337,10 @@ _reap_bgpids() {
         kill -TERM "$pid" 2>/dev/null || true
     done
 }
-# Compose with the existing EXIT trap rather than installing a second one —
-# bash EXIT traps do not stack, so a `trap … EXIT` here would silently clobber
-# the _TMPDIRS cleanup installed above.
-cleanup() {
-    _reap_bgpids
-    local d
-    for d in ${_TMPDIRS+"${_TMPDIRS[@]}"}; do
-        [ -n "$d" ] && rm -rf "$d"
-    done
-}
+# Re-install the EXIT trap so it reaps these pids and THEN runs the guard lib's
+# cleanup. Bash EXIT traps do not stack, so the re-installed trap must carry
+# cleanup too, or it would silently clobber the _TMPDIRS sweep installed above.
+trap '_reap_bgpids; cleanup' EXIT
 
 # start_squatter <dir> [jam] — bind and HOLD an ephemeral port in a background
 # process. This is the foreign listener the wrapper must refuse to adopt and
@@ -1222,7 +1088,7 @@ STUB
     return 0
 }
 
-# Witness files this suite has produced, swept by cleanup(). A stub serve is
+# Witness files this suite has produced, swept by the EXIT trap. A stub serve is
 # torn down by the WRAPPER on every path the wrapper implements — but the TDD
 # commits between here and the teardown step do not implement it yet, and a
 # `pool` member must not leak a listener either way. The sweep is precise
@@ -1241,14 +1107,9 @@ _reap_stub_groups() {
                         -e 's/^stub-escapee-pgid=\[\([0-9]\{1,\}\)\]$/\1/p' "$w" | sort -u)
     done
 }
-cleanup() {
-    _reap_stub_groups
-    _reap_bgpids
-    local d
-    for d in ${_TMPDIRS+"${_TMPDIRS[@]}"}; do
-        [ -n "$d" ] && rm -rf "$d"
-    done
-}
+# Re-install the EXIT trap again, carrying every reaper and then cleanup, in
+# the teardown order the suite relies on: stub groups, background pids, dirs.
+trap '_reap_stub_groups; _reap_bgpids; cleanup' EXIT
 
 # rw_run <mode> [wrapped command...] — one wrapper invocation against a stub.
 #
