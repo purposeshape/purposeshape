@@ -185,7 +185,7 @@ subprojects:
 
     what_working_means:
       - "verify.sh is the single source of truth for test/lint/typecheck; dark-factory-orchestrator.yaml and the hooks invoke it identically and cannot drift"
-      - "Every test_*.sh under tests/infra/ has a run-all-classification.manifest row, checked bidirectionally; no Python member is silently undiscovered"
+      - "Every test_*.sh member under tests/infra/ declares its run_all.sh bucket with exactly one `# run-all-bucket:` line in its first 20 lines, checked by scripts/check-infra-classification-manifest.sh; no Python member is silently undiscovered"
       - "No unsanctioned refs/heads/main move passes hooks/reference-transaction unnoticed (warn-only by default; hard-abort under REIFY_MAIN_GATE_ENFORCE=1)"
       - "rerere is disabled repo-wide with an explicit --local false; scripts/git-rerere-guard.sh check is clean"
       - "A FREE warm lane holds no divergent target/ unless a live process pins it; pool HEADROOM per warm-lane-audit.sh is positive"
@@ -194,7 +194,7 @@ subprojects:
       - decision: "No rustfmt gate, deliberately"
         why: "The workspace was never formatted (~5913 hunks across 685 files). A crate-wide cargo fmt is an unbounded rewrite that becomes a scope breach; targeted fixes check only touched files with rustfmt --check and rewrite a hunk only inside their own new code."
       - decision: "New tests/infra members are Python stdlib unittest — never pytest — and need a thin test_<name>.sh wrapper to be discovered"
-        why: "The gate reaches /usr/bin/python3, where pytest raises ModuleNotFoundError. run_all.sh globs test_*.sh only; a bare .py takes no manifest row and reads as coverage while asserting nothing (scripts/test_legibility_reify_config.py is the live casualty)."
+        why: "The gate reaches /usr/bin/python3, where pytest raises ModuleNotFoundError. run_all.sh globs test_*.sh only; a bare .py is never discovered, takes no `# run-all-bucket:` line and reads as coverage while asserting nothing (scripts/test_legibility_reify_config.py is the live casualty)."
       - decision: "New Python infra tests must not assert a wall-clock upper bound until #7445 lands"
         why: "The flake-class ratchet test_no_new_wallclock_upper_bounds.sh scans *.sh with test-builtin -le/-lt only; assertLess(elapsed, N) is invisible to it. A bound you cannot avoid belongs in a .sh member."
       - decision: "Cross-repo seams follow one pattern: reify ships the primitive, dark-factory wires the invocation"
