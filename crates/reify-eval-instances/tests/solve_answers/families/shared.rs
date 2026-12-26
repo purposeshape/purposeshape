@@ -6,20 +6,22 @@
 //! is for is in the head comment of its module there; here each is held to
 //! specification 2.1 to 2.3 as a whole.
 //!
-//! Two lists of designs are judged in `disputed.rs`, not here:
+//! The gate leaves out, by name, the designs whose only disagreement is
+//! one question already held by a disputed case (`disputed.rs`):
 //!
 //! - [`LONE_AT_AN_END`]: at its own two values, the design's length
-//!   unknown has one listed value that fits, and it is the first or last
-//!   listed one (for one of them, each of its two unknowns has). The reference
-//!   keeps it decided as listed, and the definition answers "none found",
-//!   no bound, or for two such unknowns "not built yet" (readings 25 and
-//!   15): the disagreement of the disputed case "a lone fitting real value
-//!   that is the first listed".
-//! - [`RUNS_AGAIN`]: asking the owner's summary after the decisions runs a
-//!   cell body no trial ran (duty 3, tried whole). In "a term through a
-//!   let" (`minimize both` with `let both = rail * post`) the answers agree
-//!   and both unknowns are decided; "a branch choosing between two
-//!   instances" is on both lists.
+//!   unknown has one listed value that fits, the first or last listed one.
+//!   The reference keeps it decided as listed and the definition answers
+//!   "none found", no bound (readings 25 and 15): the question of the
+//!   disputed case "a lone fitting real value that is the first listed".
+//! - [`TWO_LONE_AT_AN_END`]: the same of each of two length unknowns of one
+//!   part, where the definition answers "not built yet" for several tied
+//!   real unknowns (reading 25): the question of "two lone fitting reals in
+//!   one part".
+//!
+//! The wider walk judges every design widened (`Design::widened`), these
+//! included ([`widened_cases`]), but those whose widened lists still leave a
+//! lone fitting value at an end ([`LONE_AT_AN_END_WIDENED`]).
 
 #[path = "../../counts_pass/families/argument.rs"]
 mod argument;
@@ -57,7 +59,6 @@ pub const LONE_AT_AN_END: &[&str] = &[
     "a structure value made inline",
     "an auto written as a sub's argument",
     "a writer's name read in a sub's braces",
-    "two unknowns into one sub",
     "an owner's constraint on what a child decides",
     "a child's constraint between what it is given and what it decides, read by the owner through a let",
     "a named function of a value",
@@ -67,30 +68,38 @@ pub const LONE_AT_AN_END: &[&str] = &[
     "a division by zero named by a let",
 ];
 
-/// The designs whose final state runs a body no trial ran.
-pub const RUNS_AGAIN: &[&str] = &[
-    "a term through a let",
-    "a branch choosing between two instances",
-];
+/// The design whose two length unknowns each have one fitting listed
+/// value, at an end of its list.
+pub const TWO_LONE_AT_AN_END: &[&str] = &["two unknowns into one sub"];
+
+/// The designs that, widened, still have a lone fitting value at an end of
+/// a list.
+pub const LONE_AT_AN_END_WIDENED: &[&str] = &[];
 
 /// The designs the gate judges here.
 pub fn cases() -> Vec<Case> {
-    every_design().filter(|case| !disputed(case)).collect()
+    designs()
+        .filter(|design| !named(design, &[LONE_AT_AN_END, TWO_LONE_AT_AN_END]))
+        .map(one_level)
+        .collect()
 }
 
-/// The designs `disputed.rs` judges.
-pub fn disputed_cases() -> Vec<Case> {
-    every_design().filter(disputed).collect()
+/// Every design widened, as the wider walk judges them.
+pub fn widened_cases() -> Vec<Case> {
+    designs()
+        .filter(|design| !named(design, &[LONE_AT_AN_END_WIDENED]))
+        .map(|design| one_level(design.widened()))
+        .collect()
 }
 
-fn disputed(case: &Case) -> bool {
-    LONE_AT_AN_END
+fn named(design: &Design, lists: &[&[&str]]) -> bool {
+    lists
         .iter()
-        .chain(RUNS_AGAIN)
-        .any(|name| *name == case.name)
+        .flat_map(|list| list.iter())
+        .any(|name| *name == design.name)
 }
 
-fn every_design() -> impl Iterator<Item = Case> {
+fn designs() -> impl Iterator<Item = Design> {
     [
         expression::designs,
         existence::designs,
@@ -102,7 +111,6 @@ fn every_design() -> impl Iterator<Item = Case> {
     ]
     .into_iter()
     .flat_map(|designs| designs())
-    .map(one_level)
 }
 
 /// `design` as a case of one level, at its owner.

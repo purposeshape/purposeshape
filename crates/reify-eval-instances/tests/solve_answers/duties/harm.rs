@@ -145,7 +145,7 @@ fn trial_at(
         [j] => {
             let Some(at) = real(&values[j]) else {
                 outcome.unjudged.push(format!(
-                    "{} is decided {:?}, which is none of its listed values and no real",
+                    "{} is decided {}, which is none of its listed values and no real",
                     scene.slot(part.evidence.unknowns[j]),
                     values[j]
                 ));
@@ -180,7 +180,7 @@ fn decided_words(scene: &Scene, part: &ExpectedPart, values: &[Value]) -> String
         .unknowns
         .iter()
         .zip(values)
-        .map(|(&u, value)| format!("{} = {value:?}", scene.slot(u)))
+        .map(|(&u, value)| format!("{} = {value}", scene.slot(u)))
         .collect::<Vec<_>>()
         .join(", ")
 }

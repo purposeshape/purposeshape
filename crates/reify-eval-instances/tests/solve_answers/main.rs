@@ -16,6 +16,7 @@ mod definition;
 #[allow(dead_code)]
 #[path = "../counts_pass/design.rs"]
 mod design;
+mod disputed;
 mod duties;
 mod evidence;
 mod families;

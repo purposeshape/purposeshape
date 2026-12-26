@@ -40,7 +40,7 @@ use reify_eval_instances::UnknownName;
 use fixed::Fixed;
 pub use read::Unjudged;
 use read::{Reading, TermRead};
-pub use tries::LevelTries;
+pub use tries::{LevelTries, between};
 
 use crate::case::{Case, Context};
 use crate::definition::{Candidate, PartProblem, Sense, Term, TermShown, Trial, Verdict};

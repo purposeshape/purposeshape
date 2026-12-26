@@ -22,6 +22,13 @@
 //!   with the same value of every earlier sum" (ruled 2026-12-15, "Exact"):
 //!   the owner's sums differ by far less than any tolerance, and `Beam`'s
 //!   rank is not consulted between them.
+//! - "a conflict after an earlier rank decided one unknown": 2.2, "A rank
+//!   that cannot compare ... an unknown that has one value among the
+//!   candidates left is decided, and every other unknown of the part has
+//!   no value" (ruled 2026-12-15, "Only a real conflict"): the owner's
+//!   `minimize a` leaves `a` one value, then `Pull`'s `minimize y` beside
+//!   its `maximize y` leaves no candidate best for both, and the rank takes
+//!   no value from `a`.
 //! - "an objective undetermined for a cause no unknown can affect": 2.2,
 //!   "A rank that cannot compare ... one of its terms cannot be evaluated
 //!   under the candidates left, for a cause no unknown of the part can
@@ -37,10 +44,8 @@
 //!   alone would leave no candidate best for both (entry
 //!   `pass-through-wrapper-adds-no-rank`, `AsmR`, in integers).
 //!
-//! One case of this family is in `disputed.rs`: "a conflict after an
-//! earlier rank decided one unknown" (2.2, "A rank that cannot compare",
-//! ruled 2026-12-15, "Only a real conflict"), whose answers agree and
-//! whose final state runs a body no trial ran.
+//! An objective under a guard that is false whatever the unknowns are is
+//! in `disputed.rs`: "an objective under a guard that is always false".
 
 use crate::case::Case;
 use crate::definition::Sense::{Maximize, Minimize};
@@ -98,6 +103,16 @@ pub fn cases() -> Vec<Case> {
             &["n * 0.000001mm"],
             Maximize,
         ),
+        Case::new(
+            "a conflict after an earlier rank decided one unknown",
+            "Asm",
+            "structure def Pull { param y : Int   minimize y   maximize y }\n\
+             structure def Asm { let a : Int = {a}   let b : Int = {b}   sub p : Pull { y = b }   \
+             constraint a + b <= 10   {goal} }",
+        )
+        .unknown("Asm", "a", "Asm.a", &ONE_TO_THREE)
+        .unknown("Asm", "b", "Asm.b", &ONE_TO_THREE)
+        .goal("minimize a", &["a"], Minimize),
         Case::new(
             "an objective undetermined for a cause no unknown can affect",
             "Asm",

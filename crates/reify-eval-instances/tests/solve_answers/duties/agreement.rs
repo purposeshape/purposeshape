@@ -1,12 +1,18 @@
 //! The duties one run must keep with itself:
 //!
 //! - 3, tried whole (catalogue S2, the measure of scenario K7): asking the
-//!   counting constraints and the level owner's summary after the
-//!   decisions runs no body of a kind `instances.*` that ran while the
-//!   decisions were asked. The owner's summary, not the root's: in a
-//!   level's own program a constraint outside the owner is read by no trial
-//!   of the owner's solve, so the root's summary would run its body first.
-//!   Two narrowings, each for a body no trial runs:
+//!   constraints that count for the level's parts after the decisions runs
+//!   no body of a kind `instances.*` that ran while the decisions were
+//!   asked. Only those constraints are asked inside the measured window.
+//!   The reference's last trial reads the constraints that count and no
+//!   term (`reify-eval-solve`'s `last_trial.rs` judges with
+//!   `Terms::Skipped`), while the owner's summary reads every member of
+//!   the owner, so a member that only an objective reads (a term's cell, a
+//!   `let` a `minimize` names) or that nothing reads is first worked out
+//!   when the summary asks for it, which counted by kind looks like a body
+//!   run again. So the owner's summary is asked after the window closes,
+//!   and duty 8 and the rest still see it. Two narrowings, each for a body
+//!   no trial runs:
 //!   - the owner's constraints that count for no present unknown are asked
 //!     after the decisions and before the measure starts, outside both
 //!     windows: no trial reads them, so their bodies run first in the final
@@ -61,11 +67,8 @@ pub fn tried_whole(scene: &Scene, said: &Said) -> Vec<String> {
         broken.push(scene.broke(
             "tried whole",
             &said.order,
-            "the counting constraints and the owner's summary",
-            &format!(
-                "ran again {ran_again:?} after the decisions (while solving: {:?})",
-                said.solving
-            ),
+            "the counting constraints",
+            &format!("ran again after the decisions: {}", runs_words(&ran_again)),
             "no body of a kind the solve ran",
         ));
     }
@@ -235,4 +238,12 @@ pub fn quiet(scene: &Scene, said: &Said) -> Vec<String> {
         &format!("reports of itself {:?}", said.reports),
         "none",
     )]
+}
+
+/// Each kind with its count of runs, `instances.cell × 2`.
+fn runs_words(runs: &[(&str, u64)]) -> String {
+    runs.iter()
+        .map(|(kind, count)| format!("{kind} × {count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }

@@ -56,14 +56,16 @@ pub struct Said {
     /// Each constraint asked after the decisions, with its answer.
     pub verdicts: Vec<(InstancePath, Answered)>,
     pub summary: Answered,
-    /// The bodies run while the constraints and the summary were asked.
+    /// The bodies run while the counting constraints were asked, after the
+    /// decisions; the summary is asked after this window closes.
     pub final_state: BodyRuns,
     pub reports: Vec<CoreReport>,
 }
 
 /// Runs `design` written with `auto` under `order`, asking each of
 /// `unknowns`, then each of `uncounted`, which no trial reads, then each of
-/// `constraints` and the summary at `summary`; or why it cannot be loaded.
+/// `constraints`, then the summary at `summary`; or why it cannot be
+/// loaded.
 pub fn run(
     design: &Design,
     unknowns: &[UnknownAt],
@@ -104,8 +106,8 @@ pub fn run(
         .iter()
         .map(|at| (at.clone(), host.answer(&loaded, at)))
         .collect();
-    let summary = host.answer(&loaded, summary);
     let final_state = host.body_runs().since(&counted);
+    let summary = host.answer(&loaded, summary);
     Ok(Said {
         order: order.name(),
         unknowns: said,

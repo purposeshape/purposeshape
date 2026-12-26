@@ -1,7 +1,8 @@
 //! One test per family: each case judged, one line printed per case under
 //! `--nocapture` and a total, failing with every broken duty and every
 //! count the family must reach left at zero. `wider.rs` walks the same
-//! cases harder.
+//! cases harder, and `disputed.rs` the cases the reference and the judge
+//! disagree on.
 
 use crate::case::Case;
 use crate::families::{self, Count, Family};
@@ -15,27 +16,33 @@ fn walked(family: &Family) {
 /// Judges every case of `family`, each as `as_walked` makes it, and fails
 /// on any broken duty or any of `must_reach` left at zero.
 pub fn walked_as(family: &Family, as_walked: fn(Case) -> Case, must_reach: &[Count]) {
+    let cases = (family.cases)().into_iter().map(as_walked).collect();
+    walked_cases(family.name, cases, must_reach);
+}
+
+/// Judges each of `cases`, printing under `name`, and fails on any broken
+/// duty or any of `must_reach` left at zero.
+pub fn walked_cases(name: &str, cases: Vec<Case>, must_reach: &[Count]) {
     let mut total = Reach::default();
     let mut hosts = 0;
     let mut broken = Vec::new();
-    for case in (family.cases)().into_iter().map(as_walked) {
+    for case in cases {
         let judged = judged(&case);
         println!(
-            "[{}] {}: {}; hosts {}; broken {}",
-            family.name,
+            "[{name}] {}: {}; hosts {}; broken {}",
             judged.case,
             judged.reach,
             judged.hosts,
             judged.broken.len()
         );
         for named in &judged.named_differently {
-            println!("[{}]   failure named differently: {named}", family.name);
+            println!("[{name}]   failure named differently: {named}");
         }
         total.add(judged.reach);
         hosts += judged.hosts;
         broken.extend(judged.broken);
     }
-    println!("[{}] total: {total}; hosts {hosts}", family.name);
+    println!("[{name}] total: {total}; hosts {hosts}");
     let unreached: Vec<&str> = must_reach
         .iter()
         .filter(|(_, count)| count(&total) == 0)
@@ -43,8 +50,7 @@ pub fn walked_as(family: &Family, as_walked: fn(Case) -> Case, must_reach: &[Cou
         .collect();
     assert!(
         broken.is_empty() && unreached.is_empty(),
-        "family `{}`: {} broken duty(ies):\n\n{}\n\nthe walk left these counts at zero: {unreached:?}",
-        family.name,
+        "`{name}`: {} broken duty(ies):\n\n{}\n\nthe walk left these counts at zero: {unreached:?}",
         broken.len(),
         broken.join("\n\n")
     );
@@ -103,10 +109,4 @@ fn default() {
 #[test]
 fn shared() {
     walked(&families::SHARED);
-}
-
-#[test]
-#[ignore = "blocked on #11844 — disputed: two different nothings (the reference's answer changes with the order of candidates); an inner none found the outer unknown cannot affect (reading 3); a lone fitting real value that is the first listed (readings 25, 15); a middle that fits but misses the `==` by half its tolerance (readings 13, 18); two lone fitting reals in one part (reading 25); an `==` under a guard the unknown controls (2.2, ruled); an integer beside a real (reading 19, what is shown); a conflict after an earlier rank decided one unknown and a flat objective below that reads an unknown left not unique (duty 3, tried whole)"]
-fn disputed() {
-    walked(&families::DISPUTED);
 }

@@ -152,7 +152,7 @@ impl Tries for LevelTries<'_> {
 
 /// A value of `at` in SI units of the kind the unknown's listed values are:
 /// a length or a plain real.
-fn between(values: &[Literal], at: f64) -> Option<Literal> {
+pub fn between(values: &[Literal], at: f64) -> Option<Literal> {
     match values.first() {
         Some(Literal::Mm(_)) => Some(Literal::Mm(at * 1000.0)),
         Some(Literal::Real(_)) => Some(Literal::Real(at)),

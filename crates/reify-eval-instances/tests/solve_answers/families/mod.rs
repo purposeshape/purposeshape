@@ -112,11 +112,3 @@ pub const SHARED: Family = Family {
     cases: shared::cases,
     must_reach: &[DECIDED, NO_VALUE_FITS, SEVERAL_PARTS],
 };
-
-/// The cases on which the reference and the judge disagree: judged only
-/// by an ignored test, and required to reach nothing.
-pub const DISPUTED: Family = Family {
-    name: "disputed",
-    cases: disputed::cases,
-    must_reach: &[],
-};

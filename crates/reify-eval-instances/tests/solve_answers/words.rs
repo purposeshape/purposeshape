@@ -8,7 +8,7 @@ use crate::solver::Answered;
 pub fn answered(answer: &Answered) -> String {
     match answer {
         Ok(HostAnswer::Decision(decided)) => decision(decided),
-        Ok(HostAnswer::Value(value)) => format!("the value {value:?}"),
+        Ok(HostAnswer::Value(value)) => format!("the value {value}"),
         Ok(HostAnswer::Summary(summary)) => format!("the summary {:?}", summary.totals()),
         Ok(HostAnswer::Failed(failure)) => format!("the failure {failure:?}"),
         other => format!("{other:?}"),
@@ -17,7 +17,7 @@ pub fn answered(answer: &Answered) -> String {
 
 pub fn decision(answer: &DecisionAnswer) -> String {
     match answer {
-        DecisionAnswer::Decided { value, .. } => format!("decided {value:?}"),
+        DecisionAnswer::Decided { value, .. } => format!("decided {value}"),
         DecisionAnswer::NotDecided(reason) => reason_words(reason),
     }
 }
@@ -25,7 +25,10 @@ pub fn decision(answer: &DecisionAnswer) -> String {
 fn reason_words(reason: &ReasonAnswer) -> String {
     match reason {
         ReasonAnswer::NoValueFits { .. } => "no value fits".to_owned(),
-        ReasonAnswer::NotUnique { shown } => format!("not unique, shown {shown:?}"),
+        ReasonAnswer::NotUnique { shown } => {
+            let [first, second] = shown.as_ref();
+            format!("not unique, shown {first} and {second}")
+        }
         ReasonAnswer::NoneFound { stopped_by, .. } => format!("none found ({stopped_by:?})"),
         ReasonAnswer::PresenceUndetermined { guard, .. } => {
             format!("presence undetermined (guard {guard:?})")

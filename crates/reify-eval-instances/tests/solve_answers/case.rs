@@ -153,10 +153,6 @@ impl Case {
     }
 
     /// States the same of objective `objective` of `holder`.
-    #[expect(
-        dead_code,
-        reason = "no case yet has an objective under a fixed false guard"
-    )]
     pub fn objective_guard_fixed(mut self, holder: &'static str, objective: usize) -> Self {
         self.fixed_objective_guards.push((holder, objective));
         self
@@ -184,6 +180,12 @@ impl Case {
     /// The case under every order of candidates and requests.
     pub fn in_every_order(mut self) -> Self {
         self.orders = Orders::Every;
+        self
+    }
+
+    /// The case under the gate's orders.
+    pub fn in_gate_orders(mut self) -> Self {
+        self.orders = Orders::Gate;
         self
     }
 

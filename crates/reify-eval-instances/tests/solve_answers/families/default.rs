@@ -26,6 +26,11 @@
 //! - "a run that reaches the last listed value": 2.3, "A stretch of the
 //!   default that ends only at the edge of the range setting gives its
 //!   unknown no value in the same way: 'none found'" (point 4).
+//! - "an integer beside a real: the default never ranks across it": 2.2,
+//!   "The default never ranks two candidates that differ in an integer"
+//!   (point 3), and PROPOSED, "an unknown tied to it is not unique either":
+//!   both are not unique; the real one shows the default's value under each
+//!   holding of the integer.
 //! - "a real an objective reads directly and leaves two values": 2.2, "An
 //!   unknown that such an objective reads directly and leaves with several
 //!   values is not unique" (ruled 2026-12-14, "Only what no objective
@@ -38,16 +43,10 @@
 //!   unknowns of one part ... Until the search for it is built such a part
 //!   answers the failure 'not built yet'" (ruled 2026-12-14, "Rooms,
 //!   confirmed when built").
-//!
-//! A discrete unknown beside a real one in one part (2.2, "The default
-//! never ranks two candidates that differ in an integer", point 3) is in
-//! `disputed.rs` as "an integer beside a real: the default never ranks
-//! across it": both are not unique as the reference answers it, and the
-//! two disagree on which values of the real one are shown.
 
 use crate::case::Case;
 use crate::definition::Sense::Minimize;
-use crate::design::Literal::{self, Mm, Real};
+use crate::design::Literal::{self, Int, Mm, Real};
 
 /// One value below 3 mm, two inside 3 to 12 mm, one above.
 const AROUND_THREE_TO_TWELVE: [Literal; 4] = [Mm(2.0), Mm(4.0), Mm(11.0), Mm(13.0)];
@@ -93,6 +92,14 @@ pub fn cases() -> Vec<Case> {
             "constraint t >= 3mm",
             &[Mm(2.0), Mm(4.0), Mm(8.0)],
         ),
+        Case::new(
+            "an integer beside a real: the default never ranks across it",
+            "Asm",
+            "structure def Asm { let n : Int = {n}   let t : Length = {t}   \
+             constraint t >= n * 3mm   constraint t <= 12mm }",
+        )
+        .unknown("Asm", "n", "Asm.n", &[Int(1), Int(2)])
+        .unknown("Asm", "t", "Asm.t", &AROUND_THREE_TO_TWELVE),
         Case::new(
             "a real an objective reads directly and leaves two values",
             "Asm",
