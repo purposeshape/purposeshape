@@ -407,8 +407,7 @@ pub async fn given_to(
 /// read outermost first, one per request, as [`presence`] reads an
 /// unknown's, stopping at the first that does not hold or is undefined.
 /// Failed where a guard failed, naming it: that blocks the solve.
-// G-allow: reify-eval-solve's before_first_trial splits a group into parts by it
-pub async fn link_presence(
+pub(crate) async fn link_presence(
     cx: &Cx,
     problem: &OwnProblem,
     unknowns: &[UnknownName],
