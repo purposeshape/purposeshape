@@ -322,8 +322,8 @@ priority = 100
 # main-tip cadence sweep — runs `--profile both --scope all` outside verify.sh's
 # task|merge heavy-exclusion and so runs every member that is not #[ignore]d
 # too (the store_validity_wider, snapshot_function_wider and trial_truth_wider
-# tests are, and so is counts_pass's wider walk, and only offline passes
-# --run-ignored all). The claim this
+# tests are, and so are the wider walks of counts_pass and flat_problem, and
+# only offline passes --run-ignored all). The claim this
 # comment carried until task 7552, that offline "is the only path that runs these
 # binaries — no gate path does", was false, and the 43200s ceiling it justified
 # was 12x background's binding 3600s debug wall: a hang there degraded to a bare
@@ -457,6 +457,12 @@ slow-timeout = { period = "120s", terminate-after = 18 }
 # fast tier lives in the separate real_corpus binary, which takes no override.
 [[profile.default.overrides]]
 filter = 'package(reify-spec-conformance) & binary(heavy_tier)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The wider walk of the flat-problem check: TEST-scoped on flat_problem, whose
+# gate walks run on the gate.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-instances) & binary(flat_problem) & test(/^wider::/)'
 slow-timeout = { period = "120s", terminate-after = 18 }
 
 # The reduce gate shards: TEST-scoped, same eval_core binary. Unlike the wider
