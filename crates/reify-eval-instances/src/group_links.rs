@@ -13,17 +13,25 @@
 //! level below that it reaches ([`PartReach::below`]), which ties every
 //! unknown reaching it, whatever is inside it.
 //!
-//! A constraint of the owner listed under guards that no unknown of the
-//! group can affect is read before the first trial
-//! ([`before_trial::link_presence`]): one read absent ties nothing. Every
-//! other link is present, and ties.
+//! Absence is judged before the first trial (specification 1, "Link",
+//! PROPOSED), so only a link whose guards no unknown of the group can
+//! affect is read: a constraint of the owner listed under such guards
+//! ([`before_trial::link_presence`]), and an objective of the owner listed
+//! under such guards, whose presence each of its terms takes. Both are
+//! read by one mechanism ([`before_trial::guards_presence`]): a link read
+//! absent ties nothing, one read undetermined ties, and a guard that fails
+//! blocks the solve, naming it. Every other link is present, and ties: one
+//! whose guards an unknown of the group can affect, or whose guards'
+//! sources the second output does not record.
 
 use reify_core::PathStep;
 use reify_eval_core::Cx;
 
+use crate::affect::Affectors;
 use crate::before_trial::{self, LinkPresence, OwnProblem, ReadFailed};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::part_reach::PartReach;
+use crate::problem::{GuardAt, GuardedLink, Problem};
 
 /// A link among a group's unknowns: the unknowns of the group it ties, in
 /// the group's order, and whether it is there, read before the first
@@ -59,20 +67,73 @@ pub async fn read(
     problem: &OwnProblem,
     unknowns: &[UnknownName],
 ) -> Result<Vec<GroupLink>, ReadFailed> {
-    let read = before_trial::link_presence(cx, problem, unknowns).await?;
-    Ok(composed(problem, unknowns)
+    let constraints = before_trial::link_presence(cx, problem, unknowns).await?;
+    let links = composed(problem, unknowns);
+    let objectives = objectives_read(cx, problem.as_problem(), unknowns, &links).await?;
+    Ok(links
         .into_iter()
         .map(|(key, tied)| {
             let presence = match &key {
-                Key::Constraint(name) => read
-                    .iter()
-                    .find(|(listed, _)| listed == name)
-                    .map_or(LinkPresence::Present, |(_, presence)| *presence),
-                Key::Term { .. } | Key::Below(_) => LinkPresence::Present,
+                Key::Constraint(name) => found(&constraints, name),
+                Key::Term { objective, .. } => found(&objectives, objective),
+                Key::Below(_) => LinkPresence::Present,
             };
             GroupLink { tied, presence }
         })
         .collect())
+}
+
+/// The presence `read` lists for `link`; present where it lists none.
+fn found<L: PartialEq>(read: &[(L, LinkPresence)], link: &L) -> LinkPresence {
+    read.iter()
+        .find(|(listed, _)| listed == link)
+        .map_or(LinkPresence::Present, |(_, presence)| *presence)
+}
+
+/// Whether each objective of the owner, whose problem is `problem`, that a
+/// term link among `links` uses is there, by its position: read before
+/// the first trial, in the order the links first reach them, where no
+/// unknown of the group of `unknowns` can affect its guards; failed where
+/// a guard failed, naming it.
+async fn objectives_read(
+    cx: &Cx,
+    problem: &Problem,
+    unknowns: &[UnknownName],
+    links: &[(Key, Vec<UnknownName>)],
+) -> Result<Vec<(usize, LinkPresence)>, ReadFailed> {
+    let mut read: Vec<(usize, LinkPresence)> = Vec::new();
+    for (key, _) in links {
+        let Key::Term { objective, .. } = key else {
+            continue;
+        };
+        if read.iter().any(|(listed, _)| listed == objective) {
+            continue;
+        }
+        let Some((guards, affectors)) = objective_guards(problem, *objective) else {
+            continue;
+        };
+        if affectors
+            .unknowns
+            .iter()
+            .any(|unknown| unknowns.contains(unknown))
+        {
+            continue;
+        }
+        read.push((*objective, before_trial::guards_presence(cx, guards).await?));
+    }
+    Ok(read)
+}
+
+/// The guards the objective at `objective` of `problem` is listed under,
+/// and what can affect them; none where it is listed under no guard, or
+/// where the second output does not record what can affect them, so that
+/// it is never read.
+fn objective_guards(problem: &Problem, objective: usize) -> Option<(&[GuardAt], &Affectors)> {
+    problem
+        .links
+        .iter()
+        .find(|link| link.link == GuardedLink::Objective(objective))
+        .and_then(|link| Some((link.guards.as_slice(), link.affected_by.as_ref()?)))
 }
 
 /// Each link among `unknowns` at the owner, with the unknowns it ties.

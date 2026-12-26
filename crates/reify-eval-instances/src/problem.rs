@@ -14,7 +14,7 @@ use reify_core::{AutoSite, DefinitionName, PathElement, PathKey, PathName, PathS
 use reify_eval_core::{Hash128, InputKey, Step};
 use reify_eval_source::{Argument, BranchCondition, DeclaredType, MemberTable, Sense, WrittenAuto};
 
-use crate::affect::ProblemRelation;
+use crate::affect::{Affectors, ProblemRelation};
 use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
 use crate::declarations::CollectionAt;
@@ -49,10 +49,10 @@ pub(crate) struct Problem {
     /// solve's own instance among its writer's children by it, since the
     /// core gives a body no path (leaf η #11843, [`crate::loop_side`]).
     pub(crate) written: Option<Hash128>,
-    /// Each of its own constraints listed under a guard, with the unknowns
-    /// that can affect its guards: what a solve reads before its first
-    /// trial to split a group by its absent links
-    /// ([`crate::before_trial::link_presence`]).
+    /// Each of its own constraints and objectives listed under a guard,
+    /// with the unknowns and inputs that can affect its guards: what a
+    /// solve reads before its first trial to split a group by its absent
+    /// links ([`crate::group_links::read`]).
     pub(crate) links: Vec<LinkGuards>,
     /// How its instance computes each member and each constraint: the unit
     /// each runs and where its names are read, or why it runs none (PRD
@@ -71,18 +71,31 @@ pub(crate) struct HandedRead {
     pub(crate) guarded: bool,
 }
 
-/// A constraint of the problem's own listed under guards, and the unknowns
-/// of the problem that can affect any of those guards.
+/// A constraint or an objective of the problem's own listed under guards,
+/// and the unknowns and inputs of the problem that can affect any of those
+/// guards.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct LinkGuards {
-    /// The constraint's step below the instance.
-    pub(crate) at: Step,
+    /// What is listed under the guards.
+    pub(crate) link: GuardedLink,
     /// Its guards, outermost first.
     pub(crate) guards: Vec<GuardAt>,
-    /// The unknowns that can affect a guard of it, in the problem's order;
-    /// `None` where the second output records nothing of one of them, so
-    /// that whatever might affect it is not known.
-    pub(crate) affected_by: Option<Vec<UnknownName>>,
+    /// The unknowns and inputs that can affect a guard of it, the unknowns
+    /// in the problem's order; `None` where the second output records
+    /// nothing of one of them, so that whatever might affect it is not
+    /// known.
+    pub(crate) affected_by: Option<Affectors>,
+}
+
+/// What a problem lists under guards that can tie its unknowns: a
+/// constraint of its own, or an objective, each of whose terms is a link.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum GuardedLink {
+    /// The constraint at this step below the instance.
+    Constraint(Step),
+    /// The objective at this position of the problem's objectives, which
+    /// its relation lists at the same position.
+    Objective(usize),
 }
 
 impl Problem {
