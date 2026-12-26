@@ -1508,8 +1508,6 @@ tests/infra/test_verify_pipeline_guard.sh :: tests/infra/test_target_per_lane_in
 tests/infra/test_verify_release_delta_skip.sh :: verify.sh:1160
 tests/infra/test_verify_release_delta_skip.sh :: verify.sh:1161
 tests/infra/test_verify_release_delta_skip.sh :: verify.sh:1542
-tests/infra/test_verify_scope.sh :: verify.sh:1272
-tests/infra/test_verify_scope.sh :: verify.sh:845
 tests/infra/test_verify_semaphore_e2e.sh :: test_helpers.sh:42
 tests/infra/test_verify_semaphore_e2e.sh :: verify.sh:449
 tests/infra/test_verify_test_threads.sh :: gen-nextest-config.sh:315
