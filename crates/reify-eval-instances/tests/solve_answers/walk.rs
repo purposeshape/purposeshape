@@ -11,11 +11,14 @@ use reify_core::InstancePath;
 
 use crate::case::{Case, Context, Orders};
 use crate::definition::answer::answer;
+use crate::definition::closeness::closest;
+use crate::definition::fits::{Effect, effect, shows};
 use crate::definition::parts::parts;
-use crate::definition::{Answer, Chosen, PartAnswer};
+use crate::definition::ranks::rank;
+use crate::definition::{Answer, Chosen, Nothing, PartAnswer, Shows, Trial};
 use crate::duties::{ExpectedPart, Scene, agreement, answers, harm, same};
-use crate::evidence::LevelEvidence;
-use crate::orders::{self, Order};
+use crate::evidence::{LevelEvidence, PartEvidence};
+use crate::orders::{self, EveryStep, Order};
 use crate::reach::Reach;
 use crate::solver::{Asked, Said, run, summary_of};
 
@@ -71,6 +74,13 @@ fn level(
     if expected.len() > 1 {
         judged.reach.several_parts += 1;
     }
+    let decided = |part: &ExpectedPart| {
+        matches!(&part.answer, PartAnswer::Answers(answers)
+            if answers.iter().any(|answer| matches!(answer, Answer::Decided(_))))
+    };
+    if !evidence.absent.is_empty() && expected.iter().any(decided) {
+        judged.reach.absent_beside_decided += 1;
+    }
     let design = evidence.design.clone();
     let scene = Scene {
         case,
@@ -88,7 +98,15 @@ fn level(
     let orders: Vec<Order> = match case.orders {
         Orders::Gate => orders::gate(&design, &requests),
         Orders::EveryCandidateOrder => orders::every_candidates_summed(&design, &requests),
-        Orders::Every => orders::every(&design, &requests),
+        Orders::Every => {
+            let (step, orders) = orders::every(&design, &requests);
+            match step {
+                EveryStep::Product => judged.reach.every_product += 1,
+                EveryStep::EveryCandidateOrder => judged.reach.every_candidate_order += 1,
+                EveryStep::FellToGate => judged.reach.every_fell_to_gate += 1,
+            }
+            orders
+        }
     };
     let mut runs = Vec::new();
     for (index, order) in orders.iter().enumerate() {
@@ -107,13 +125,16 @@ fn level(
         judged.reach.runs += 1;
         judged.hosts += 1;
         for part in &expected {
-            let outcome = answers::judged(&scene, part, &said);
+            let mut tries = evidence.tries(&part.positions);
+            let outcome = answers::judged(&scene, part, &said, &mut tries);
             judged.broken.extend(outcome.broken);
+            for why in outcome.unjudged {
+                judged.broken.push(could_not(case, context, &why));
+            }
             if let Some(named) = outcome.named_differently.filter(|_| index == 0) {
                 judged.reach.named_differently += 1;
                 judged.named_differently.push(named);
             }
-            let mut tries = evidence.tries(&part.positions);
             let harmed = harm::judged(&scene, part, &said, &mut tries);
             judged.hosts += tries.made;
             judged.broken.extend(harmed.broken);
@@ -148,6 +169,7 @@ fn level(
         && !context.held.is_empty()
         && same::holds_context(&scene, all_auto, context)
     {
+        judged.reach.nesting_compared += 1;
         judged
             .broken
             .extend(same::nested(&scene, all_auto, own, &evidence.present));
@@ -166,10 +188,11 @@ fn expected(
     let groups = evidence.groups();
     let mut expected = Vec::new();
     for positions in parts(evidence.present.len(), &evidence.links()) {
-        let part = evidence.part(&positions);
+        let mut part = evidence.part(&positions);
         let mut tries = evidence.tries(&positions);
         let answer = answer(&part.problem, &part.candidates, &mut tries);
         judged.hosts += tries.made;
+        part.inner.append(&mut tries.inner);
         let unjudged: Vec<String> = part
             .unjudged
             .iter()
@@ -192,6 +215,7 @@ fn expected(
                 )
             }));
         count(&answer, &mut judged.reach);
+        count_shapes(&part, &mut judged.reach);
         let group = groups
             .iter()
             .filter(|group| part.unknowns.iter().any(|u| group.contains(u)))
@@ -211,28 +235,59 @@ fn expected(
 fn count(answer: &PartAnswer, reach: &mut Reach) {
     let PartAnswer::Answers(answers) = answer else {
         match answer {
-            PartAnswer::Unsettled(_) => reach.unsettled += 1,
+            PartAnswer::Unsettled(Nothing::NoneFound) => reach.inner_none_found += 1,
+            PartAnswer::Unsettled(Nothing::Failure) => reach.inner_failure += 1,
             PartAnswer::SeveralTiedRealUnknowns => reach.several_tied += 1,
-            _ => {}
+            PartAnswer::Blocked | PartAnswer::Answers(_) => {}
         }
         return;
     };
     for answer in answers {
         match answer {
-            Answer::Decided(_) => reach.decided += 1,
+            Answer::Decided(chosen) => {
+                reach.decided += 1;
+                match chosen {
+                    Chosen::Between(_) => reach.between += 1,
+                    Chosen::Roomiest(_) => reach.most_room += 1,
+                    Chosen::Listed(_) => {}
+                }
+            }
             Answer::NoValueFits => reach.no_value_fits += 1,
             Answer::NotUnique(_) => reach.not_unique += 1,
-            Answer::ObjectivesConflict { .. } | Answer::ObjectiveUndetermined { .. } => {
-                reach.objectives_stopped += 1
-            }
-            _ => {}
+            Answer::ObjectivesConflict { .. } => reach.objectives_conflict += 1,
+            Answer::ObjectiveUndetermined { .. } => reach.objective_undetermined += 1,
+            Answer::NoBound => reach.no_bound += 1,
+            Answer::StretchBroken => reach.stretch_broken += 1,
         }
-        if matches!(
-            answer,
-            Answer::Decided(Chosen::Between(_)) | Answer::NoBound | Answer::StretchBroken
-        ) {
-            reach.defaults += 1;
-        }
+    }
+}
+
+/// The shapes a part's evidence shows: a constraint left out at a
+/// candidate that fits, two fitting candidates that differ in closeness,
+/// terms in two or more ranks.
+fn count_shapes(part: &PartEvidence, reach: &mut Reach) {
+    let fitting: Vec<&Trial> = part
+        .candidates
+        .iter()
+        .map(|(_, trial)| trial)
+        .filter(|trial| shows(&trial.verdicts) == Shows::Fits)
+        .collect();
+    if fitting
+        .iter()
+        .any(|trial| trial.verdicts.iter().any(|v| effect(v) == Effect::LeftOut))
+    {
+        reach.left_out += 1;
+    }
+    let misses: Vec<&[f64]> = fitting
+        .iter()
+        .map(|trial| trial.misses.as_slice())
+        .collect();
+    if closest(&misses).len() < fitting.len() {
+        reach.closer += 1;
+    }
+    let terms = &part.problem.terms;
+    if (0..terms.len()).any(|term| rank(terms, term) > 0) {
+        reach.two_ranks += 1;
     }
 }
 

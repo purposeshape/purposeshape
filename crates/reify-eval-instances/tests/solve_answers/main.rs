@@ -30,6 +30,7 @@ mod reach;
 #[path = "../counts_pass/relation.rs"]
 mod relation;
 mod solver;
+mod tolerance;
 #[allow(dead_code)]
 #[path = "../counts_pass/trials.rs"]
 mod trials;

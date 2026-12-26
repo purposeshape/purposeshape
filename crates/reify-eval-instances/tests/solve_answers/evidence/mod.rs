@@ -20,9 +20,9 @@
 //!   fixed before the first trial; the statement is refused where the
 //!   constraint or term is there at any combination.
 //! - A part's candidate holds every other unknown at its first listed
-//!   value. Each holding of the others must show the part's constraints
-//!   alike (specification 1, "Trial", PROPOSED); a difference is the
-//!   finding "a link reaches two parts".
+//!   value. Each holding of the others must show the part's constraints,
+//!   their misses and the terms it uses alike (specification 1, "Trial",
+//!   PROPOSED); a difference is the finding "a link reaches two parts".
 //! - A term's `read_directly_by` comes from the owner's relation for an
 //!   objective the owner holds, and is empty for one held below. Its writer
 //!   is the instance holding it, or the one the case states.
@@ -38,8 +38,8 @@ use reify_core::InstancePath;
 use reify_eval_instances::UnknownName;
 
 use fixed::Fixed;
-pub use read::Unjudged;
-use read::{Reading, TermRead};
+pub use read::{Inner, Unjudged};
+use read::{Reading, State, TermRead};
 pub use tries::{LevelTries, between};
 
 use crate::case::{Case, Context};
@@ -87,6 +87,10 @@ pub struct PartEvidence {
     pub candidates: Vec<(Candidate, Trial)>,
     pub unjudged: Vec<Unjudged>,
     pub reaches_two_parts: Vec<String>,
+    /// What the inner unknowns at the places the part's verdicts start at
+    /// answered, where a failure or "none found", in the part's candidates'
+    /// trials and in the default's extra trials.
+    pub inner: Vec<Inner>,
 }
 
 impl LevelEvidence {
@@ -200,6 +204,7 @@ impl LevelEvidence {
         let mut unjudged = Vec::new();
         let mut reaches_two_parts = Vec::new();
         let mut held = Vec::new();
+        let mut inner = Vec::new();
         for candidate in self.part_candidates(&unknowns) {
             let combination = self.holding(&unknowns, &candidate);
             let reading = reading_at(&self.readings, &combination);
@@ -210,6 +215,8 @@ impl LevelEvidence {
                 &reached,
                 &mut unjudged,
             );
+            let misses_here = misses(reading, &constraints, &mut unjudged);
+            let terms_read = terms_of(reading, &terms);
             for (other, other_reading) in &self.readings {
                 if other == &combination || unknowns.iter().any(|&u| other[u] != combination[u]) {
                     continue;
@@ -221,16 +228,29 @@ impl LevelEvidence {
                     &reached,
                     &mut unjudged,
                 );
-                if elsewhere != shown {
+                let misses_elsewhere = misses(other_reading, &constraints, &mut unjudged);
+                let terms_elsewhere = terms_of(other_reading, &terms);
+                if elsewhere != shown
+                    || misses_elsewhere != misses_here
+                    || terms_elsewhere != terms_read
+                {
                     reaches_two_parts.push(format!(
-                        "a link reaches two parts: at {} the part's constraints show {shown:?}, at {} {elsewhere:?}",
+                        "a link reaches two parts: at {} the part's constraints show {shown:?}, misses \
+                         {misses_here:?} and terms {terms_read:?}; at {} {elsewhere:?}, {misses_elsewhere:?} \
+                         and {terms_elsewhere:?}",
                         self.design.describe(&combination),
                         self.design.describe(other)
                     ));
                 }
             }
-            let misses = misses(reading, &constraints, &mut unjudged);
-            held.push((candidate, combination, shown, misses));
+            inner.extend(
+                constraints
+                    .iter()
+                    .filter_map(|&k| reading.states[k].as_ref().ok())
+                    .flat_map(State::inner)
+                    .cloned(),
+            );
+            held.push((candidate, combination, shown, misses_here));
         }
         let shown_terms: Vec<Vec<TermShown>> = terms
             .iter()
@@ -277,7 +297,9 @@ impl LevelEvidence {
             .collect();
         unjudged.sort();
         unjudged.dedup();
+        inner.dedup();
         PartEvidence {
+            inner,
             unknowns,
             constraints: constraints
                 .iter()
@@ -452,6 +474,11 @@ fn verdicts(
             }
         })
         .collect()
+}
+
+/// The terms at `terms` in `reading`, as read.
+fn terms_of<'r>(reading: &'r Reading, terms: &[usize]) -> Vec<&'r Result<TermRead, Unjudged>> {
+    terms.iter().map(|&k| &reading.terms[k]).collect()
 }
 
 /// The misses of the satisfied stated `==` constraints at `constraints`.

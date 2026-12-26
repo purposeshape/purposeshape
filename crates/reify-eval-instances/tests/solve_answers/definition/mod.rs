@@ -202,6 +202,9 @@ pub struct Trial {
 pub enum Chosen {
     /// The listed value at this position.
     Listed(usize),
+    /// The listed value at this position, which the default chose as the
+    /// one with most room in its stretch (2.2, PROPOSED).
+    Roomiest(usize),
     /// A real number the default found between listed values, in SI units.
     Between(f64),
 }

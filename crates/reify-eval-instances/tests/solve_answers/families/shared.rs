@@ -88,6 +88,20 @@ pub const LONE_AT_AN_END_WIDENED: &[&str] = &[
     "two unknowns into one sub",
 ];
 
+/// The `==` constraints of the sibling's designs that count for the
+/// owner's part, by design.
+const EQUALITIES: &[(&str, &str)] = &[
+    (
+        "an owner's constraint on what a child decides",
+        "Asm.a/constraint[0]",
+    ),
+    (
+        "a count, with a forall block over the collection",
+        "Asm/constraint[0]",
+    ),
+    ("an element read past a count", "LetForm/constraint[0]"),
+];
+
 /// The designs the gate judges here.
 pub fn cases() -> Vec<Case> {
     designs()
@@ -127,12 +141,15 @@ fn designs() -> impl Iterator<Item = Design> {
 
 /// `design` as a case of one level, at its owner.
 fn one_level(design: Design) -> Case {
-    let mut case = Case::new(design.name, design.root, design.text);
+    let mut case = Case::new(design.name.clone(), design.root, design.text.clone());
     for unknown in &design.unknowns {
         case = case.unknown(design.owner, unknown.slot, unknown.at, &unknown.values);
     }
     for (at, values) in &design.inner {
         case = case.below(at, values);
+    }
+    for (_, at) in EQUALITIES.iter().filter(|(name, _)| *name == design.name) {
+        case = case.equality(at);
     }
     if let Some(goal) = design.goal {
         let sense = sense_of(&goal);

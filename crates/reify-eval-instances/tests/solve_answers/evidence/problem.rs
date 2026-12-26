@@ -12,6 +12,7 @@ use crate::definition::{Listed, Sense, Sort, Term};
 use crate::design::Literal;
 use crate::evidence::read::Unjudged;
 use crate::relation::Relations;
+use crate::tolerance;
 use crate::trials::TermAt;
 
 /// A used term, with what the case and the trials say of it.
@@ -85,7 +86,7 @@ fn sense_below(relations: &mut Relations, at: &TermAt) -> Result<Sense, Unjudged
 }
 
 /// The contract's `Listed` for one unknown's values: real where every
-/// value is a length or a plain real, with the largest tolerance the solve states for any
+/// value is a length or a plain real, with the largest tolerance (`tolerance::of`) of any
 /// of them; discrete otherwise.
 pub fn listed(values: &[Literal]) -> Listed {
     let reals: Vec<f64> = values
@@ -99,7 +100,7 @@ pub fn listed(values: &[Literal]) -> Listed {
     if reals.len() == values.len() && !reals.is_empty() {
         let tolerance = values
             .iter()
-            .filter_map(|value| reify_eval_solve::stated_tolerance(&value.value()))
+            .filter_map(|value| tolerance::of(&value.value()))
             .fold(0.0, f64::max);
         return Listed {
             sort: Sort::Real,

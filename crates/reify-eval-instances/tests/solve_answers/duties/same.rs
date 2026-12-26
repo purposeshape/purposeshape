@@ -7,24 +7,54 @@
 //!   unknown the same class and the same value.
 //!
 //! Which two values a "not unique" shows, and where a "blocked" failure
-//! starts, are not specified, so neither enters the comparison.
+//! starts, are not specified, so neither enters the comparison. A reason
+//! is compared by its kind, the rank of "objectives conflict" and
+//! "objective undetermined", and the kind of stop of "none found" (not
+//! what the stop carries).
 
-use reify_eval_instances::{AnswerFailure, DecisionAnswer, HostAnswer, ReasonAnswer, SolveFailure};
+use reify_eval_instances::{
+    AnswerFailure, DecisionAnswer, HostAnswer, ReasonAnswer, SolveFailure, StoppedBy,
+};
 use reify_ir::Value;
 
 use crate::case::Context;
 use crate::duties::{Scene, is_literal, within};
 use crate::program::path;
 use crate::solver::{Answered, Said};
+use crate::tolerance;
 use crate::words;
 
 /// An unknown's answer, as far as the two duties compare it.
 #[derive(Debug, Clone, PartialEq)]
 enum Class {
     Decided(Value),
-    Reason(std::mem::Discriminant<ReasonAnswer>),
+    Reason(ReasonClass),
     Failed(AnswerFailure),
     Other(String),
+}
+
+/// A reason, as far as the two duties compare it.
+#[derive(Debug, Clone, PartialEq)]
+enum ReasonClass {
+    Kind(std::mem::Discriminant<ReasonAnswer>),
+    ObjectivesConflict { rank: usize },
+    ObjectiveUndetermined { rank: usize },
+    NoneFound(std::mem::Discriminant<StoppedBy>),
+}
+
+fn reason_class(reason: &ReasonAnswer) -> ReasonClass {
+    match reason {
+        ReasonAnswer::ObjectivesConflict { rank, .. } => {
+            ReasonClass::ObjectivesConflict { rank: *rank }
+        }
+        ReasonAnswer::ObjectiveUndetermined { rank, .. } => {
+            ReasonClass::ObjectiveUndetermined { rank: *rank }
+        }
+        ReasonAnswer::NoneFound { stopped_by, .. } => {
+            ReasonClass::NoneFound(std::mem::discriminant(stopped_by))
+        }
+        other => ReasonClass::Kind(std::mem::discriminant(other)),
+    }
 }
 
 fn class(answered: &Answered) -> Class {
@@ -33,7 +63,7 @@ fn class(answered: &Answered) -> Class {
             Class::Decided(value.clone())
         }
         Ok(HostAnswer::Decision(DecisionAnswer::NotDecided(reason))) => {
-            Class::Reason(std::mem::discriminant(reason))
+            Class::Reason(reason_class(reason))
         }
         Ok(HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked { .. }))) => {
             Class::Failed(AnswerFailure::Solve(SolveFailure::Blocked {
@@ -51,7 +81,7 @@ fn class(answered: &Answered) -> Class {
 fn same(left: &Class, right: &Class) -> bool {
     match (left, right) {
         (Class::Decided(a), Class::Decided(b)) => {
-            let tolerance = reify_eval_solve::stated_tolerance(a).unwrap_or(0.0);
+            let tolerance = tolerance::of(a).unwrap_or(0.0);
             within(a, b, 2.0 * tolerance)
         }
         _ => left == right,
@@ -97,7 +127,7 @@ pub fn holds_context(scene: &Scene, all_auto: &Said, context: &Context) -> bool 
                 && matches!(&said.decision,
                     Ok(HostAnswer::Decision(DecisionAnswer::Decided { value: decided, .. }))
                         if is_literal(decided, unknown.values[value],
-                            reify_eval_solve::stated_tolerance(decided).unwrap_or(0.0)))
+                            tolerance::of(decided).unwrap_or(0.0)))
         })
     })
 }

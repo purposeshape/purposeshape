@@ -18,6 +18,7 @@ pub mod agreement;
 pub mod answers;
 pub mod harm;
 pub mod same;
+pub mod shown;
 
 use reify_ir::Value;
 

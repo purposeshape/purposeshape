@@ -26,6 +26,19 @@
 //! - "a run that reaches the last listed value": 2.3, "A stretch of the
 //!   default that ends only at the edge of the range setting gives its
 //!   unknown no value in the same way: 'none found'" (point 4).
+//! - "an objective through a solve below leaves part of a stretch": 2.2,
+//!   PROPOSED, "where the first two comparisons leave a part of a stretch
+//!   that is itself an unbroken run of values, the default is the
+//!   candidate left that has the most room in the stretch" (Part 5, point
+//!   17; entry `default-where-an-objective-leaves-part-of-a-stretch`, with
+//!   the objective written by the owner): `minimize self.a.k` reads `len`
+//!   only through the answer of `k`'s own solve, leaves 10, 25 and 40 mm of
+//!   the stretch 10 to 100 mm, and 40 mm has most room. The entry's own
+//!   form, the objective `Beam`'s alone, is in `disputed.rs`.
+//! - "a `!=` at the middle of a stretch no listed value shows": 2.2,
+//!   "Third", the midpoint of a stretch the listed values show unbroken
+//!   does not fit (`t != 7.5mm`, listed 2, 4, 10 and 14 mm): no value is
+//!   claimed, and the reference answers "none found" for it.
 //! - "an integer beside a real: the default never ranks across it": 2.2,
 //!   "The default never ranks two candidates that differ in an integer"
 //!   (point 3), and PROPOSED, "an unknown tied to it is not unique either":
@@ -64,7 +77,8 @@ pub fn cases() -> Vec<Case> {
     [bounds(), what_ends_a_stretch(), where_it_does_not_choose()].concat()
 }
 
-/// One stretch, however its bounds are written, and one with no bound.
+/// One stretch, however its bounds are written, one with no bound, and
+/// part of one stretch left by an objective.
 pub fn bounds() -> Vec<Case> {
     vec![
         one_length(
@@ -87,10 +101,30 @@ pub fn bounds() -> Vec<Case> {
             "constraint t >= 3mm",
             &[Mm(2.0), Mm(4.0), Mm(8.0)],
         ),
+        Case::new(
+            "an objective through a solve below leaves part of a stretch",
+            "Asm",
+            "structure def Beam { param len : Length   pub let k : Length = auto   \
+             constraint k >= 0mm   constraint k >= len - 40mm   constraint k <= len   minimize k }\n\
+             structure def Asm { sub a : Beam { len = {len} }   \
+             constraint self.a.len >= 10mm   constraint self.a.len <= 100mm   {goal} }",
+        )
+        .goal("minimize self.a.k", &["self.a.k"], Minimize)
+        .unknown(
+            "Asm",
+            "len",
+            "Asm/auto[a.len]",
+            &[Mm(5.0), Mm(10.0), Mm(25.0), Mm(40.0), Mm(55.0), Mm(105.0)],
+        )
+        .below(
+            "Asm.a.k",
+            &[Mm(-10.0), Mm(0.0), Mm(15.0), Mm(60.0), Mm(65.0), Mm(110.0)],
+        ),
     ]
 }
 
-/// A `!=` that ends a stretch, and two stretches of equal width.
+/// A `!=` that ends a stretch, two stretches of equal width, and a `!=`
+/// that breaks a stretch at its middle.
 pub fn what_ends_a_stretch() -> Vec<Case> {
     vec![
         one_length(
@@ -102,6 +136,11 @@ pub fn what_ends_a_stretch() -> Vec<Case> {
             "two widest stretches of equal width",
             "constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm",
             &[Mm(2.0), Mm(4.0), Mm(7.5), Mm(11.0), Mm(13.0)],
+        ),
+        one_length(
+            "a `!=` at the middle of a stretch no listed value shows",
+            "constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm",
+            &[Mm(2.0), Mm(4.0), Mm(10.0), Mm(14.0)],
         ),
     ]
 }

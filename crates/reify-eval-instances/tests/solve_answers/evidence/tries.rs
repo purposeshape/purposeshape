@@ -2,13 +2,19 @@
 //! number written for one unknown of a part and a listed value for every
 //! other, read whole as the part's candidates are: verdicts, misses and
 //! terms.
+//!
+//! Not judged: an inner solve such a trial makes at a value between listed
+//! ones is the reference's in the literal-form host, judged at no level;
+//! nor is an unknown below that stays `auto` with no slot (`Case::below`),
+//! which the reference solves in every literal-form host, so a fault in
+//! that inner solve that the evidence and the solver share is not seen.
 
 use reify_core::InstancePath;
 use reify_eval_instances::UnknownName;
 
 use crate::definition::{Candidate, TermShown, Trial, Tries, Unknown, Verdict};
 use crate::design::{Design, Literal};
-use crate::evidence::read::{self, TermRead, Unjudged};
+use crate::evidence::read::{self, Inner, TermRead, Unjudged};
 use crate::evidence::verdict;
 use crate::program::quiet;
 use crate::relation::Relations;
@@ -29,6 +35,9 @@ pub struct LevelTries<'e> {
     relations: &'e mut Relations,
     /// Each try that could not be judged; its trial was given as empty.
     pub unjudged: Vec<Unjudged>,
+    /// What the inner unknowns at the starts of the tries' verdicts
+    /// answered, where a failure or "none found".
+    pub inner: Vec<Inner>,
     /// How many hosts the tries made.
     pub made: usize,
 }
@@ -58,6 +67,7 @@ impl<'e> LevelTries<'e> {
             names,
             relations,
             unjudged: Vec::new(),
+            inner: Vec::new(),
             made: 0,
         }
     }
@@ -99,6 +109,9 @@ impl<'e> LevelTries<'e> {
             &terms,
         );
         quiet(&mut host)?;
+        for state in reading.states.iter().flatten() {
+            self.inner.extend(state.inner().cloned());
+        }
         let reached = self.relations.reached(&self.names);
         let relations = &mut *self.relations;
         let verdicts = reading

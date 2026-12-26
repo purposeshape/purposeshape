@@ -207,7 +207,15 @@ fn most_room(
         .filter(|&&place| room(place) >= most - line.slack())
         .map(|&place| line.position(place));
     let listed = &line.problem.unknowns[line.unknown];
-    Ok(decided_or_not_unique(&distinct(listed, roomiest)))
+    let by_room = |chosen: Chosen| match chosen {
+        Chosen::Listed(position) => Chosen::Roomiest(position),
+        other => other,
+    };
+    Ok(match decided_or_not_unique(&distinct(listed, roomiest)) {
+        Answer::Decided(chosen) => Answer::Decided(by_room(chosen)),
+        Answer::NotUnique(chosen) => Answer::NotUnique(chosen.into_iter().map(by_room).collect()),
+        other => other,
+    })
 }
 
 fn unbroken(places: &[usize]) -> bool {
@@ -448,7 +456,7 @@ mod tests {
         let ten_to_forty = [2, 3, 4, 5];
         assert_eq!(
             default_of(model, &ten_to_forty),
-            Ok(Answer::Decided(Chosen::Listed(5)))
+            Ok(Answer::Decided(Chosen::Roomiest(5)))
         );
     }
 

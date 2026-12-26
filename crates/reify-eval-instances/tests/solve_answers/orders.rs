@@ -55,20 +55,41 @@ impl CandidateOrder {
 }
 
 /// The gate's orders of candidates: as listed, every list reversed, every
-/// list rotated by one.
+/// list rotated by one, and every second list reversed (the first as
+/// listed, the second reversed, ...), so that two unknowns are tried in
+/// opposite orders.
 fn gate_candidates(design: &Design) -> Vec<CandidateOrder> {
     let lengths = list_lengths(design);
-    let each = |name: &str, of: fn(usize) -> Vec<usize>| CandidateOrder {
+    let each = |name: &str, of: fn(usize, usize) -> Vec<usize>| CandidateOrder {
         name: name.to_owned(),
-        permutations: lengths.iter().map(|&len| of(len)).collect(),
+        permutations: lengths
+            .iter()
+            .enumerate()
+            .map(|(list, &len)| of(list, len))
+            .collect(),
     };
     vec![
-        each("as listed", |len| (0..len).collect()),
-        each("reversed", |len| (0..len).rev().collect()),
-        each("rotated by one", |len| {
+        each("as listed", |_, len| as_listed(len)),
+        each("reversed", |_, len| reversed(len)),
+        each("rotated by one", |_, len| {
             (0..len).map(|k| (k + 1) % len).collect()
         }),
+        each("every second list reversed", |list, len| {
+            if list % 2 == 1 {
+                reversed(len)
+            } else {
+                as_listed(len)
+            }
+        }),
     ]
+}
+
+fn as_listed(len: usize) -> Vec<usize> {
+    (0..len).collect()
+}
+
+fn reversed(len: usize) -> Vec<usize> {
+    (0..len).rev().collect()
 }
 
 /// Every order of candidates: the product of every permutation of every
@@ -172,32 +193,54 @@ pub fn every_candidates_summed(design: &Design, requests: &[RequestOrder]) -> Ve
     summed(every_candidates(design), requests)
 }
 
-/// The most orders of candidates the wider walk takes every one of. Past
-/// it (a widened list, or three lists of four) it takes the gate's three.
-const EVERY_CANDIDATE_ORDER_UP_TO: usize = 120;
+/// The most orders of candidates the wider walk takes with every order of
+/// requests.
+const PRODUCT_UP_TO: usize = 120;
 
-/// Every order of candidates with every order of requests: the wider
-/// walk's. Where the lists have more than [`EVERY_CANDIDATE_ORDER_UP_TO`]
-/// orders between them, the gate's orders of candidates, each with every
-/// order of requests.
-pub fn every(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
+/// The most orders of candidates the wider walk takes at all; past it, the
+/// gate's.
+const EVERY_CANDIDATE_ORDER_UP_TO: usize = 1296;
+
+/// Which of its three steps the wider walk's orders took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EveryStep {
+    /// Every order of candidates with every order of requests.
+    Product,
+    /// Every order of candidates with the first order of requests, and
+    /// every further order of requests with the candidates as listed.
+    EveryCandidateOrder,
+    /// The gate's orders.
+    FellToGate,
+}
+
+/// The wider walk's orders: every order of candidates with every order of
+/// requests where the lists have at most [`PRODUCT_UP_TO`] orders between
+/// them; every order of candidates summed with every order of requests up
+/// to [`EVERY_CANDIDATE_ORDER_UP_TO`]; else the gate's. The step taken is
+/// returned so that a fallback is counted, never silent.
+pub fn every(design: &Design, requests: &[RequestOrder]) -> (EveryStep, Vec<Order>) {
     let orders = list_lengths(design).iter().fold(1, |orders: usize, &len| {
         orders.saturating_mul(factorial(len))
     });
-    let candidates = if orders <= EVERY_CANDIDATE_ORDER_UP_TO {
-        every_candidates(design)
-    } else {
-        gate_candidates(design)
-    };
-    candidates
-        .into_iter()
-        .flat_map(|candidates| {
-            requests.iter().map(move |requests| Order {
-                candidates: candidates.clone(),
-                requests: requests.clone(),
+    if orders <= PRODUCT_UP_TO {
+        let product = every_candidates(design)
+            .into_iter()
+            .flat_map(|candidates| {
+                requests.iter().map(move |requests| Order {
+                    candidates: candidates.clone(),
+                    requests: requests.clone(),
+                })
             })
-        })
-        .collect()
+            .collect();
+        (EveryStep::Product, product)
+    } else if orders <= EVERY_CANDIDATE_ORDER_UP_TO {
+        (
+            EveryStep::EveryCandidateOrder,
+            every_candidates_summed(design, requests),
+        )
+    } else {
+        (EveryStep::FellToGate, gate(design, requests))
+    }
 }
 
 fn list_lengths(design: &Design) -> Vec<usize> {

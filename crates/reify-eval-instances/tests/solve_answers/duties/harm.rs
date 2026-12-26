@@ -1,7 +1,12 @@
 //! Duty 2, the harm, directly (C1; catalogue S1): where the solver decided
 //! every unknown of a part, the literal-form host at exactly the decided
-//! values shows the part fits, and in the solver's own final state no
-//! constraint that counts for the part answers violated. It also refutes
+//! values shows the part fits, and in the solver's own final state each
+//! constraint that counts for the part is in the state (satisfied,
+//! violated, undetermined, absent, failed) the literal-form trial at those
+//! values shows; a constraint not asked or answered with an error breaks
+//! it. A listed candidate's trial stands for the decided values only where
+//! each equals its listed value exactly; any other is tried at itself. It
+//! also refutes
 //! (specification Part 4: "a decided value is refuted by a fitting
 //! candidate, at least as good as the one the solver held, that gives the
 //! unknown another value"): the trial of the decided values must be as
@@ -14,10 +19,10 @@ use reify_ir::Value;
 
 use crate::definition::comparisons::{as_good, first_two};
 use crate::definition::fits::shows;
-use crate::definition::{Candidate, Shows, Trial, Tries};
-use crate::duties::{ExpectedPart, Scene, is_literal, real};
+use crate::definition::{Candidate, Shows, Trial, Tries, Verdict};
+use crate::duties::{ExpectedPart, Scene, real};
 use crate::evidence::LevelTries;
-use crate::solver::Said;
+use crate::solver::{Answered, Said};
 use crate::words;
 
 const DUTY: &str = "the harm";
@@ -61,24 +66,60 @@ pub fn judged(scene: &Scene, part: &ExpectedPart, said: &Said, tries: &mut Level
             ),
         ));
     }
-    for at in &part.evidence.constraints {
-        let Some((_, answered)) = said.verdicts.iter().find(|(asked, _)| asked == at) else {
-            continue;
-        };
-        if matches!(answered, Ok(HostAnswer::Verdict(VerdictAnswer::Violated))) {
+    for (at, verdict) in part.evidence.constraints.iter().zip(&trial.verdicts) {
+        let answered = said
+            .verdicts
+            .iter()
+            .find(|(asked, _)| asked == at)
+            .map(|(_, answered)| answered);
+        let final_state = answered.and_then(state_of_answer);
+        if final_state != Some(state_of_verdict(verdict)) {
             outcome.broken.push(scene.broke(
                 DUTY,
                 &said.order,
                 &decided_words(scene, part, &values),
                 &format!(
                     "these values, and in its own final state `{at}` is {}",
-                    words::answered(answered)
+                    answered.map_or("not asked".to_owned(), words::answered)
                 ),
-                "no constraint that counts for the part violated",
+                &format!("its state in the literal-form trial at them, {verdict:?}"),
             ));
         }
     }
     outcome
+}
+
+/// A constraint's state, as the final state and a trial are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Satisfied,
+    Violated,
+    Undetermined,
+    Absent,
+    Failed,
+}
+
+fn state_of_verdict(verdict: &Verdict) -> State {
+    match verdict {
+        Verdict::Satisfied => State::Satisfied,
+        Verdict::Violated => State::Violated,
+        Verdict::Undetermined(_) => State::Undetermined,
+        Verdict::Absent => State::Absent,
+        Verdict::Failed(_) => State::Failed,
+    }
+}
+
+/// The state a host's answer at a constraint shows; none for an answer
+/// that is no verdict, or an error.
+fn state_of_answer(answered: &Answered) -> Option<State> {
+    match answered {
+        Ok(HostAnswer::Verdict(VerdictAnswer::Satisfied)) => Some(State::Satisfied),
+        Ok(HostAnswer::Verdict(VerdictAnswer::Violated)) => Some(State::Violated),
+        Ok(HostAnswer::Verdict(VerdictAnswer::Undetermined(_))) => Some(State::Undetermined),
+        Ok(HostAnswer::Absent) => Some(State::Absent),
+        Ok(HostAnswer::Failed(_)) => Some(State::Failed),
+        _ => None,
+    }
 }
 
 /// Each unknown of the part's decided value, where the solver decided
@@ -168,11 +209,12 @@ fn trial_at(
     }
 }
 
+/// The listed position whose value `value` is exactly; a value within the
+/// tolerance of a listed one but not it is tried at itself.
 fn listed_position(scene: &Scene, part: &ExpectedPart, j: usize, value: &Value) -> Option<usize> {
     let u = part.evidence.unknowns[j];
-    let tolerance = part.evidence.problem.unknowns[j].tolerance;
     (0..scene.design.unknowns[u].values.len())
-        .find(|&position| is_literal(value, scene.literal(u, position), tolerance))
+        .find(|&position| scene.literal(u, position).value() == *value)
 }
 
 fn decided_words(scene: &Scene, part: &ExpectedPart, values: &[Value]) -> String {

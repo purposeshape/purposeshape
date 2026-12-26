@@ -69,7 +69,9 @@ pub struct Case {
     pub fixed_objective_guards: Vec<(&'static str, usize)>,
     /// Unknowns below written `auto` in the text, with no slot: the
     /// reference is given their lists at every level, and no level judges
-    /// them.
+    /// them. Such an unknown is solved by the reference in the literal-form
+    /// hosts the evidence reads too, so a fault in that inner solve that
+    /// the evidence and the solver share is not seen.
     pub below: Vec<(&'static str, Vec<Literal>)>,
     pub orders: Orders,
 }

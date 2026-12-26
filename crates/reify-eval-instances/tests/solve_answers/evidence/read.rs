@@ -7,7 +7,7 @@
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
     AnswerFailure, DecisionAnswer, DemandError, Host, HostAnswer, Loaded, MeasureAnswer,
-    ReasonAnswer, TermAnswer, VerdictAnswer,
+    ReasonAnswer, StoppedBy, TermAnswer, VerdictAnswer,
 };
 use reify_ir::Value;
 
@@ -15,6 +15,7 @@ use crate::case::holds;
 use crate::definition::CauseAt;
 use crate::design::term_name;
 use crate::program::path;
+use crate::tolerance;
 use crate::trials::TermAt;
 
 /// Could not be judged: what the engine answered, in words. Never a
@@ -27,6 +28,28 @@ pub type Unjudged = String;
 pub struct Start {
     pub place: InstancePath,
     pub at: CauseAt,
+    /// Where the place is an inner unknown whose solve answered a failure
+    /// or "none found", what it answered.
+    pub inner: Option<Inner>,
+}
+
+/// What an inner unknown at a cause's place answered in the literal-form
+/// host: a solve's failure, or "none found" with what stopped it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Inner {
+    Failed(AnswerFailure),
+    NoneFound(StoppedBy),
+}
+
+impl State {
+    /// What the inner unknowns at its starts answered.
+    pub fn inner(&self) -> impl Iterator<Item = &Inner> {
+        let starts: &[Start] = match self {
+            State::Undetermined(starts) | State::Failed(starts) => starts,
+            _ => &[],
+        };
+        starts.iter().filter_map(|start| start.inner.as_ref())
+    }
 }
 
 /// A constraint's state in one trial.
@@ -161,28 +184,29 @@ fn starts(
         .map(|steps| {
             let place = InstancePath::from_steps(constraint.root().clone(), steps.clone())
                 .map_err(|error| format!("a start of `{constraint}` is no path: {error}"))?;
-            let at = cause_at(host, loaded, owner, &place)?;
-            Ok(Start { place, at })
+            let (at, inner) = cause_at(host, loaded, owner, &place)?;
+            Ok(Start { place, at, inner })
         })
         .collect()
 }
 
 /// What the place at `place` is: an unknown of an instance below `owner`,
-/// by what its own decision node answers in this host; else a place.
+/// by what its own decision node answers in this host, with that answer
+/// where it is a failure or "none found"; else a place.
 fn cause_at(
     host: &mut Host,
     loaded: &Loaded,
     owner: &InstancePath,
     place: &InstancePath,
-) -> Result<CauseAt, Unjudged> {
+) -> Result<(CauseAt, Option<Inner>), Unjudged> {
     let Some((last, above)) = place.steps().split_last() else {
-        return Ok(CauseAt::Place);
+        return Ok((CauseAt::Place, None));
     };
     let Ok(instance) = InstancePath::from_steps(place.root().clone(), above.to_vec()) else {
-        return Ok(CauseAt::Place);
+        return Ok((CauseAt::Place, None));
     };
     if !holds(owner, &instance) || !lists_unknown(host, loaded, &instance, last) {
-        return Ok(CauseAt::Place);
+        return Ok((CauseAt::Place, None));
     }
     let node = InstancePath::from_steps(
         place.root().clone(),
@@ -195,10 +219,13 @@ fn cause_at(
     .map_err(|error| format!("`{place}`'s decision node is no path: {error}"))?;
     match host.answer(loaded, &node) {
         Ok(HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NoneFound {
+            stopped_by,
             ..
-        }))) => Ok(CauseAt::InnerNoneFound),
-        Ok(HostAnswer::Decision(DecisionAnswer::NotDecided(_))) => Ok(CauseAt::InnerUndecided),
-        Ok(HostAnswer::Failed(_)) => Ok(CauseAt::InnerFailed),
+        }))) => Ok((CauseAt::InnerNoneFound, Some(Inner::NoneFound(stopped_by)))),
+        Ok(HostAnswer::Decision(DecisionAnswer::NotDecided(_))) => {
+            Ok((CauseAt::InnerUndecided, None))
+        }
+        Ok(HostAnswer::Failed(failure)) => Ok((CauseAt::InnerFailed, Some(Inner::Failed(failure)))),
         other => Err(format!(
             "a gap starts at the inner unknown `{place}`, whose decision node `{node}` answers {other:?}"
         )),
@@ -246,7 +273,7 @@ fn miss(host: &mut Host, loaded: &Loaded, constraint: &InstancePath) -> Result<f
                 dimension,
             },
         ) if *dimension == DimensionVector::LENGTH => {
-            let tolerance = reify_eval_solve::stated_tolerance(difference).ok_or_else(|| {
+            let tolerance = tolerance::of(difference).ok_or_else(|| {
                 format!("`{constraint}`'s difference {difference:?} has no tolerance")
             })?;
             let miss = si_value.abs() / tolerance;

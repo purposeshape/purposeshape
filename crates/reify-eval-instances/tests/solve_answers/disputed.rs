@@ -55,3 +55,9 @@ fn an_equality_ends_a_stretch() {
 fn an_absent_objective_still_ties() {
     walked(disputed::an_objective_under_a_guard_that_is_always_false());
 }
+
+#[test]
+#[ignore = "blocked on #11844 — the judge's evidence: a term below that the owner's unknown reaches only through an inner unknown's solve is not seen as used (counts_pass relation's uses_term), so the judge answers 55 mm where the reference's 40 mm by most room is the entry's"]
+fn a_term_below_used_through_an_inner_solve() {
+    walked(disputed::a_term_below_used_through_an_inner_solve());
+}

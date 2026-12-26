@@ -17,15 +17,20 @@
 //!     after the decisions and before the measure starts, outside both
 //!     windows: no trial reads them, so their bodies run first in the final
 //!     state whatever the solve does;
-//!   - where any solve of the run, the owner's or one below it, answers its
-//!     own failure, the measure is not taken: such a solve runs no last
-//!     trial (the plan's 5.5, step 6), so its final state holds nothing a
-//!     trial worked out.
+//!   - where a solve of the level's own owner answers its own failure, the
+//!     measure is not taken: such a solve runs no last trial (the plan's
+//!     5.5, step 6), so its final state holds nothing a trial worked out.
+//!     An inner solve's failure skips nothing.
 //! - 4, one decider (catalogue S4): the owner's planning node holds each
 //!   present unknown in exactly one group; its decision node, its entry in
-//!   the solve's answer and its cell agree; an absent unknown's cell is
-//!   absent and it has no decision.
-//! - 7, parts: the judge's parts are those the solve's answer records.
+//!   the solve's answer and its cell agree, and where the decision node
+//!   answers a failure the group's solve answered that same failure; an
+//!   absent unknown's decision node and cell answer absent.
+//! - 7, parts, group by group: for each group of the owner's planning
+//!   node whose solve answered a result, the parts it records are the
+//!   judge's parts of that group's present unknowns, each recorded once,
+//!   no unknown in two, and no step that is not a present unknown of the
+//!   group. A group whose solve answered a failure is skipped.
 //! - 8, quiet: the host's core reported nothing of itself.
 
 use reify_core::PathStep;
@@ -47,11 +52,13 @@ pub fn tried_whole(scene: &Scene, said: &Said) -> Vec<String> {
             "a summary",
         ));
     }
+    let owner = scene.design.owner_path();
     let failed = said.unknowns.iter().any(|unknown| {
-        matches!(
-            unknown.decision,
-            Ok(HostAnswer::Failed(AnswerFailure::Solve(_)))
-        )
+        unknown.unknown.owner == owner
+            && matches!(
+                unknown.decision,
+                Ok(HostAnswer::Failed(AnswerFailure::Solve(_)))
+            )
     });
     if failed {
         return broken;
@@ -102,8 +109,9 @@ pub fn one_decider(scene: &Scene, said: &Said, present: &[usize], absent: &[usiz
     }
     for &u in absent {
         let unknown = scene.of(said, u);
-        let has_decision = matches!(unknown.decision, Ok(HostAnswer::Decision(_)));
-        if has_decision || !matches!(unknown.cell, Ok(HostAnswer::Absent)) {
+        let absent_answers = matches!(unknown.decision, Ok(HostAnswer::Absent))
+            && matches!(unknown.cell, Ok(HostAnswer::Absent));
+        if !absent_answers {
             broken.push(scene.broke(
                 "one decider",
                 &said.order,
@@ -113,7 +121,7 @@ pub fn one_decider(scene: &Scene, said: &Said, present: &[usize], absent: &[usiz
                     words::answered(&unknown.decision),
                     words::answered(&unknown.cell)
                 ),
-                "an absent cell and no decision, for an absent unknown",
+                "an absent decision node and an absent cell, for an absent unknown",
             ));
         }
     }
@@ -135,26 +143,28 @@ fn disagreement(unknown: &UnknownSaid) -> Option<String> {
             cell_agrees && unknown.entry.as_ref() == Some(decision)
         }
         Ok(HostAnswer::Failed(failure)) => {
-            unknown.cell == Ok(HostAnswer::Failed(failure.clone())) && unknown.entry.is_none()
+            unknown.cell == Ok(HostAnswer::Failed(failure.clone()))
+                && unknown.solve == Ok(HostAnswer::Failed(failure.clone()))
         }
         _ => false,
     };
     (!agree).then(|| {
         format!(
-            "decision {}, entry {}, cell {}",
+            "decision {}, entry {}, cell {}, the group's solve {}",
             words::answered(&unknown.decision),
             unknown
                 .entry
                 .as_ref()
                 .map_or("none".to_owned(), words::decision),
-            words::answered(&unknown.cell)
+            words::answered(&unknown.cell),
+            words::answered(&unknown.solve)
         )
     })
 }
 
-/// Every unknown the owner's planning node groups, each as its steps
+/// The groups of the owner's planning node, each as its unknowns' steps
 /// below the owner.
-fn grouped(scene: &Scene, said: &Said) -> Vec<Vec<PathStep>> {
+fn groups(scene: &Scene, said: &Said) -> Vec<Vec<Vec<PathStep>>> {
     let owner = scene.design.owner_path();
     said.owners
         .iter()
@@ -163,8 +173,14 @@ fn grouped(scene: &Scene, said: &Said) -> Vec<Vec<PathStep>> {
             Ok(HostAnswer::Planning(answer)) => answer.groups.clone(),
             _ => Vec::new(),
         })
-        .flat_map(|group| group.unknowns)
+        .map(|group| group.unknowns)
         .collect()
+}
+
+/// Every unknown the owner's planning node groups, each as its steps
+/// below the owner.
+fn grouped(scene: &Scene, said: &Said) -> Vec<Vec<PathStep>> {
+    groups(scene, said).into_iter().flatten().collect()
 }
 
 fn below_owner(scene: &Scene, u: usize) -> Vec<PathStep> {
@@ -173,58 +189,102 @@ fn below_owner(scene: &Scene, u: usize) -> Vec<PathStep> {
 }
 
 /// Duty 7: `parts`, each as the design's unknowns by index, against the
-/// parts the solve's answers record for `present`, as sets of sets. A
-/// present unknown whose solve answered no result records none.
+/// parts each group's solve records, group by group.
 pub fn parts(scene: &Scene, said: &Said, present: &[usize], parts: &[Vec<usize>]) -> Vec<String> {
-    let mut recorded: Vec<Vec<usize>> = Vec::new();
-    for &u in present {
-        let Ok(HostAnswer::Solve(answer)) = &scene.of(said, u).solve else {
-            return Vec::new();
+    let mut broken = Vec::new();
+    for group in groups(scene, said) {
+        let members: Vec<usize> = present
+            .iter()
+            .copied()
+            .filter(|&u| group.contains(&below_owner(scene, u)))
+            .collect();
+        let Some(&first) = members.first() else {
+            continue;
         };
+        let answer = match &scene.of(said, first).solve {
+            Ok(HostAnswer::Solve(answer)) => answer,
+            Ok(HostAnswer::Failed(_)) => continue,
+            other => {
+                broken.push(scene.broke(
+                    "parts",
+                    &said.order,
+                    scene.slot(first),
+                    &format!("the group's solve {}", words::answered(other)),
+                    "a solve's answer or its failure",
+                ));
+                continue;
+            }
+        };
+        let mut recorded: Vec<Vec<usize>> = Vec::new();
         for part in &answer.parts {
-            let mut indices: Vec<usize> = part
-                .unknowns
-                .iter()
-                .filter_map(|steps| {
-                    present
-                        .iter()
-                        .copied()
-                        .find(|&v| below_owner(scene, v) == *steps)
-                })
-                .collect();
+            let mut indices = Vec::new();
+            for steps in &part.unknowns {
+                match members.iter().find(|&&v| below_owner(scene, v) == *steps) {
+                    Some(&v) => indices.push(v),
+                    None => broken.push(scene.broke(
+                        "parts",
+                        &said.order,
+                        scene.slot(first),
+                        &format!("a part holding {steps:?}"),
+                        "parts of the group's present unknowns only",
+                    )),
+                }
+            }
             indices.sort_unstable();
-            if !recorded.contains(&indices) {
+            if recorded.contains(&indices) {
+                broken.push(scene.broke(
+                    "parts",
+                    &said.order,
+                    scene.slot(first),
+                    &format!("the part {} twice", named(scene, &[indices.clone()])),
+                    "each part once",
+                ));
+            } else if let Some(&twice) = indices
+                .iter()
+                .find(|u| recorded.iter().flatten().any(|v| v == *u))
+            {
+                broken.push(scene.broke(
+                    "parts",
+                    &said.order,
+                    scene.slot(twice),
+                    "the unknown in two parts",
+                    "each unknown in one part",
+                ));
+            } else {
                 recorded.push(indices);
             }
         }
-    }
-    let mut expected: Vec<Vec<usize>> = parts
-        .iter()
-        .map(|part| {
-            let mut part = part.clone();
-            part.sort_unstable();
-            part
-        })
-        .collect();
-    expected.sort();
-    recorded.sort();
-    if expected == recorded {
-        return Vec::new();
-    }
-    let named = |sets: &[Vec<usize>]| -> String {
-        let sets: Vec<Vec<&str>> = sets
+        let mut expected: Vec<Vec<usize>> = parts
             .iter()
-            .map(|set| set.iter().map(|&u| scene.slot(u)).collect())
+            .filter(|part| part.iter().any(|u| members.contains(u)))
+            .map(|part| {
+                let mut part = part.clone();
+                part.sort_unstable();
+                part
+            })
             .collect();
-        format!("{sets:?}")
-    };
-    vec![scene.broke(
-        "parts",
-        &said.order,
-        "the level's unknowns",
-        &format!("parts {}", named(&recorded)),
-        &format!("parts {}", named(&expected)),
-    )]
+        expected.sort();
+        recorded.sort();
+        if expected != recorded {
+            broken.push(scene.broke(
+                "parts",
+                &said.order,
+                scene.slot(first),
+                &format!("parts {} in its group", named(scene, &recorded)),
+                &format!("parts {}", named(scene, &expected)),
+            ));
+        }
+    }
+    broken
+}
+
+/// Parts, by the slots of their unknowns.
+fn named(scene: &Scene, sets: &[Vec<usize>]) -> String {
+    let sets: Vec<Vec<&str>> = sets
+        .iter()
+        .map(|set| set.iter().map(|&u| scene.slot(u)).collect())
+        .collect();
+    format!("{sets:?}")
 }
 
 pub fn quiet(scene: &Scene, said: &Said) -> Vec<String> {
