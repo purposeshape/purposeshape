@@ -43,6 +43,10 @@
 //! - A faulty `FDMProcess` or `AsPrintedOptions` (an off-ladder
 //!   `target_fidelity` included): a coded `Failed` through
 //!   [`InputDecodeError::into_failed`]; an unresolved one fails quietly.
+//! - An `FDMProcess` `*_provenance` citation off its declared default: the
+//!   outcome, whichever it is, leads with one `Warning`
+//!   [`DiagnosticCode::ParamNotApplicable`] per citation
+//!   ([`check_as_printed_inputs`], INV-PD-1).
 //!
 //! # Warm state
 //!
@@ -69,7 +73,8 @@ use super::fdm_slice::{
     slice_realized_body, slice_settings,
 };
 use super::stdlib_inputs::{
-    AsPrintedOptions, DecodeStdlibInput, FdmProcess, InputDecodeError, positional,
+    AsPrintedOptions, DecodeStdlibInput, FdmProcess, InputDecodeError, check_as_printed_inputs,
+    positional, with_honored_set_warnings,
 };
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -100,6 +105,10 @@ pub fn as_printed_material_trampoline(
 /// already-resolved slicer binary (`slicer_bin`; `None` when none was found).
 /// `value_inputs = [body, FDMProcess, AsPrintedOptions]`, the stdlib arg
 /// order. See the module docs for the rung choice, fallbacks and warm state.
+///
+/// The inputs are decoded, then checked against the ladder's INV-PD-1
+/// declarations, before any rung runs: every outcome after the check leads
+/// with its not-applicable warnings, and Cancelled passes through.
 pub fn as_printed_material_dispatch(
     value_inputs: &[Value],
     realization_inputs: &[RealizationReadHandle],
@@ -109,10 +118,34 @@ pub fn as_printed_material_dispatch(
 ) -> ComputeOutcome {
     // Both decodes run before the realization lookup, so a fault never
     // depends on whether the body has mesh content yet.
-    let (process, options) = match decode_inputs(value_inputs) {
+    let (process, options, warnings) = match decode_inputs(value_inputs) {
         Ok(decoded) => decoded,
         Err(err) => return err.into_failed(AS_PRINTED_MATERIAL),
     };
+    with_honored_set_warnings(
+        ladder_outcome(
+            &process,
+            &options,
+            realization_inputs,
+            slicer_bin,
+            prior_warm_state,
+            cancellation,
+        ),
+        warnings,
+    )
+}
+
+/// [`as_printed_material_dispatch`] once its inputs have decoded and passed
+/// the INV-PD-1 check: the degraded field, the R-fast rung, or R0 and its
+/// fallbacks.
+fn ladder_outcome(
+    process: &FdmProcess,
+    options: &AsPrintedOptions,
+    realization_inputs: &[RealizationReadHandle],
+    slicer_bin: Option<&Path>,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ComputeOutcome {
     let prior = prior_warm_state.and_then(|s| s.downcast_ref::<ToolpathCache>());
 
     let Some(aabb) = body_aabb(realization_inputs) else {
@@ -131,7 +164,7 @@ pub fn as_printed_material_dispatch(
     };
     let r_fast = |cache: Option<ToolpathCache>, diagnostics: Vec<Diagnostic>| {
         completed(
-            r_fast_field(&process, &options, aabb),
+            r_fast_field(process, options, aabb),
             cache,
             None,
             diagnostics,
@@ -145,11 +178,11 @@ pub fn as_printed_material_dispatch(
         _ => return r_fast(prior.cloned(), Vec::new()),
     };
 
-    match r0_toolpath(body, &process, bin, prior, cancellation) {
+    match r0_toolpath(body, process, bin, prior, cancellation) {
         // The domain is the body's AABB, the frame the body-consuming FEA
         // meshes live in, not the toolpath's bead AABB: see the module docs.
         Ok(r0) => completed(
-            r0_field(&process, &r0.toolpath, [aabb.min, aabb.max]),
+            r0_field(process, &r0.toolpath, [aabb.min, aabb.max]),
             Some(r0.cache),
             r0.cost_per_byte,
             Vec::new(),
@@ -253,13 +286,19 @@ fn slice_fresh(
     })
 }
 
-/// The `FDMProcess` (position 1) and `AsPrintedOptions` (position 2).
+/// The `FDMProcess` (position 1) and `AsPrintedOptions` (position 2), and
+/// the not-applicable warnings of [`check_as_printed_inputs`]. Both decode
+/// first, so a malformed input reports as malformed, then the check holds
+/// them to the ladder's INV-PD-1 declarations.
 fn decode_inputs(
     value_inputs: &[Value],
-) -> Result<(FdmProcess, AsPrintedOptions), InputDecodeError> {
-    let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
-    let options = AsPrintedOptions::decode(positional(value_inputs, 2, "options")?)?;
-    Ok((process, options))
+) -> Result<(FdmProcess, AsPrintedOptions, Vec<Diagnostic>), InputDecodeError> {
+    let process_value = positional(value_inputs, 1, "process")?;
+    let process = FdmProcess::decode(process_value)?;
+    let options_value = positional(value_inputs, 2, "options")?;
+    let options = AsPrintedOptions::decode(options_value)?;
+    let warnings = check_as_printed_inputs(process_value, options_value)?;
+    Ok((process, options, warnings))
 }
 
 /// The one `Info` for R0 asked for with no slicer found: R-fast delivered.

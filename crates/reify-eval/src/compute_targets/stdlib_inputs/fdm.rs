@@ -16,7 +16,7 @@ use reify_solver_elastic::IsotropicElastic;
 use super::{
     DecodeStdlibInput, InputDecodeError, check_honored_set, optional_field, required_bool,
     required_count, required_direction, required_enum, required_field, required_finite_field,
-    required_structure, required_value, spellings_of, unexpected_value,
+    required_structure, required_value, spellings_of, structure_fields, unexpected_value,
 };
 use crate::arg_acceptance::{density_spec, dimensionless_spec, length_spec, pressure_spec};
 
@@ -245,6 +245,103 @@ pub(crate) fn check_fdm_slice_inputs(
 ) -> Result<Vec<Diagnostic>, InputDecodeError> {
     let mut warnings = check_honored_set(process, &FDM_SLICE_FDM_PROCESS_HONORED_SET)?;
     warnings.extend(check_honored_set(options, &FDM_SLICE_OPTIONS_HONORED_SET)?);
+    Ok(warnings)
+}
+
+/// INV-PD-1's C1 declaration of what the `fdm::as_printed_material` ladder
+/// does with each `FDMProcess` param. The R-fast rung reads all seven
+/// mechanical params: `build_direction` frames the law, `material` is the
+/// base the knockdowns scale, and the rest shape the zones and the
+/// correlations. Each `*_provenance` param is a citation record.
+#[rustfmt::skip]
+pub(crate) const AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::as_printed_material",
+    structure: "FDMProcess",
+    honored: &[
+        "build_direction",
+        "layer_height",
+        "walls",
+        "top_bottom_layers",
+        "infill_density",
+        "infill_pattern",
+        "material",
+    ],
+    ignored: &[],
+    not_applicable: &[
+        InapplicableParam { param: "build_direction_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "layer_height_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "walls_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "top_bottom_layers_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_density_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_pattern_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "material_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+    ],
+};
+
+/// INV-PD-1's C1 declaration of what the `fdm::as_printed_material` ladder
+/// does with each `AsPrintedOptions` param. The R-fast rung reads
+/// `line_width`, `coupon` and `orthotropic`, and `target_fidelity` picks the
+/// rung (`select_rungs`).
+///
+/// Known limit (PRD §12.2, the `solver::elastic_static` `shell_*`
+/// precedent; per-path ticket tkt_0RY0ZH4H3YJS4JWBQVS6Z45HR0): a declaration
+/// has no path axis. The R0 rung maps the toolpath and reads no
+/// `AsPrintedOptions` param, and its slice shares `fdm::slice`'s
+/// `build_direction` drop, which #13007 owns.
+#[rustfmt::skip]
+pub(crate) const AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::as_printed_material",
+    structure: "AsPrintedOptions",
+    honored: &[
+        "line_width",
+        "coupon",
+        "orthotropic",
+        "target_fidelity",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// INV-PD-1's C1 declaration of what the `fdm::as_printed_material` ladder
+/// does with each `FDMCouponOverride` param: `reify_fdm::correlation` reads
+/// every override in place of its computed constant. The
+/// transverse-isotropic law has one in-plane modulus, so there `ey` stands
+/// in for an absent `ex`; the orthotropic law reads both.
+#[rustfmt::skip]
+pub(crate) const AS_PRINTED_MATERIAL_COUPON_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::as_printed_material",
+    structure: "FDMCouponOverride",
+    honored: &[
+        "ex",
+        "ey",
+        "ez",
+        "gxy",
+        "infill_gibson_ashby_c",
+        "infill_gibson_ashby_n",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// C2/C3 of the `fdm::as_printed_material` ladder's three declarations on
+/// its decoded `process` and `options`, the options' nested `coupon`
+/// included: the first ignored param off its default is the error;
+/// otherwise the not-applicable warnings, process, options, then coupon.
+pub(crate) fn check_as_printed_inputs(
+    process: &Value,
+    options: &Value,
+) -> Result<Vec<Diagnostic>, InputDecodeError> {
+    let mut warnings = check_honored_set(process, &AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET)?;
+    warnings.extend(check_honored_set(
+        options,
+        &AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET,
+    )?);
+    let input = AsPrintedOptions::STRUCTURE;
+    let coupon = required_value(structure_fields(options, input)?, input, "coupon")?;
+    warnings.extend(check_honored_set(
+        coupon,
+        &AS_PRINTED_MATERIAL_COUPON_HONORED_SET,
+    )?);
     Ok(warnings)
 }
 
