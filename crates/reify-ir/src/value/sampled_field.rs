@@ -134,17 +134,11 @@ impl Clone for SampledField {
 }
 
 impl PartialEq for SampledField {
-    /// [`SampledField::grid_metadata_eq`] plus bit-equal `data`. Excludes
-    /// `oob_emitted` because it is a runtime-mutability slot, NOT semantic
-    /// content.
+    /// [`SampledField::grid_metadata_eq`] plus bit-equal `data`, every NaN
+    /// being one value. Excludes `oob_emitted` because it is a
+    /// runtime-mutability slot, NOT semantic content.
     fn eq(&self, other: &Self) -> bool {
-        self.grid_metadata_eq(other)
-            && self.data.len() == other.data.len()
-            && self
-                .data
-                .iter()
-                .zip(&other.data)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
+        self.grid_metadata_eq(other) && crate::float_identity::same_slices(&self.data, &other.data)
     }
 }
 
@@ -159,23 +153,15 @@ impl PartialOrd for SampledField {
 impl Ord for SampledField {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // Lexicographic over the semantic content fields, excluding oob_emitted.
-        // Float comparisons use IEEE 754 total_cmp() — consistent with how
-        // Value::Real / Value::Scalar are ordered elsewhere in this module.
-        fn cmp_floats(a: &[f64], b: &[f64]) -> std::cmp::Ordering {
-            a.len().cmp(&b.len()).then_with(|| {
-                a.iter()
-                    .zip(b.iter())
-                    .map(|(x, y)| x.total_cmp(y))
-                    .find(|o| !o.is_eq())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-        }
+        // Float slices are ordered by float_identity, as Value::Real /
+        // Value::Scalar are ordered elsewhere in this module.
+        use crate::float_identity::order_slices;
         self.name
             .cmp(&other.name)
             .then_with(|| format!("{:?}", self.kind).cmp(&format!("{:?}", other.kind)))
-            .then_with(|| cmp_floats(&self.bounds_min, &other.bounds_min))
-            .then_with(|| cmp_floats(&self.bounds_max, &other.bounds_max))
-            .then_with(|| cmp_floats(&self.spacing, &other.spacing))
+            .then_with(|| order_slices(&self.bounds_min, &other.bounds_min))
+            .then_with(|| order_slices(&self.bounds_max, &other.bounds_max))
+            .then_with(|| order_slices(&self.spacing, &other.spacing))
             .then_with(|| {
                 self.axis_grids
                     .len()
@@ -184,7 +170,7 @@ impl Ord for SampledField {
                         self.axis_grids
                             .iter()
                             .zip(other.axis_grids.iter())
-                            .map(|(a, b)| cmp_floats(a, b))
+                            .map(|(a, b)| order_slices(a, b))
                             .find(|o| !o.is_eq())
                             .unwrap_or(std::cmp::Ordering::Equal)
                     })
@@ -192,7 +178,7 @@ impl Ord for SampledField {
             .then_with(|| {
                 format!("{:?}", self.interpolation).cmp(&format!("{:?}", other.interpolation))
             })
-            .then_with(|| cmp_floats(&self.data, &other.data))
+            .then_with(|| order_slices(&self.data, &other.data))
     }
 }
 

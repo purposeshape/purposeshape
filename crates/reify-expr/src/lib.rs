@@ -3931,9 +3931,10 @@ fn dimensioned_or_undef(
 }
 
 /// Negate a scalar (leaf) value: Int, Real, Scalar, or Complex.
-/// Returns `Value::Undef` for non-negatable types or Int overflow.
+/// Returns `Value::Undef` for non-negatable types, Int overflow, or a
+/// non-finite operand (its negation is not finite either).
 fn neg_scalar(v: Value) -> Value {
-    match v {
+    let negated = match v {
         Value::Int(i) => int_or_undef(i.checked_neg()),
         Value::Real(r) => Value::Real(-r),
         Value::Scalar {
@@ -3943,18 +3944,14 @@ fn neg_scalar(v: Value) -> Value {
             si_value: -si_value,
             dimension,
         },
-        Value::Complex { re, im, dimension } => {
-            if !re.is_finite() || !im.is_finite() {
-                return Value::Undef;
-            }
-            Value::Complex {
-                re: -re,
-                im: -im,
-                dimension,
-            }
-        }
+        Value::Complex { re, im, dimension } => Value::Complex {
+            re: -re,
+            im: -im,
+            dimension,
+        },
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(negated)
 }
 
 /// Negate each component in a slice, wrapping the result with the given
@@ -4084,7 +4081,8 @@ fn guard_dimensionless_complex(re: f64, im: f64, dimension: DimensionVector) -> 
 }
 
 pub(crate) fn eval_add(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite sum is Undef, as for every arithmetic operator (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => int_or_undef(a.checked_add(*b)),
         (Value::Real(a), Value::Real(b)) => Value::Real(a + b),
         (Value::Int(a), Value::Real(b)) | (Value::Real(b), Value::Int(a)) => {
@@ -4184,11 +4182,13 @@ pub(crate) fn eval_add(lv: &Value, rv: &Value) -> Value {
         // Affine geometry: Point + Point is undefined
         (Value::Point(_), Value::Point(_)) => Value::Undef,
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 pub(crate) fn eval_sub(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite difference is Undef, as for every arithmetic operator (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => int_or_undef(a.checked_sub(*b)),
         (Value::Real(a), Value::Real(b)) => Value::Real(a - b),
         (Value::Int(a), Value::Real(b)) => Value::Real(*a as f64 - b),
@@ -4299,7 +4299,8 @@ pub(crate) fn eval_sub(lv: &Value, rv: &Value) -> Value {
         (Value::Vector(a), Value::Vector(b)) => componentwise_binop(a, b, eval_sub, Value::Vector),
         // Vector - Point falls through to Undef (no geometric meaning)
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 /// Extract (f64, f64, f64) triple and DimensionVector from a 3-element Value slice.
@@ -4345,8 +4346,18 @@ fn make_components_3(x: f64, y: f64, z: f64, dim: DimensionVector) -> Vec<Value>
     }
 }
 
+/// [`make_components_3`] for components an arm computed itself: `None` when
+/// any of `x`, `y`, `z` is not finite, so the arm's result is Undef. The
+/// shallow `sanitize_value` at an operator's exit cannot see inside a
+/// Vector, Point or Transform it did not build by recursing through the
+/// scalar operators.
+fn finite_components_3(x: f64, y: f64, z: f64, dim: DimensionVector) -> Option<Vec<Value>> {
+    (x.is_finite() && y.is_finite() && z.is_finite()).then(|| make_components_3(x, y, z, dim))
+}
+
 pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite product is Undef, as for every arithmetic operator (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => int_or_undef(a.checked_mul(*b)),
         (Value::Real(a), Value::Real(b)) => Value::Real(a * b),
         (Value::Int(a), Value::Real(b)) | (Value::Real(b), Value::Int(a)) => {
@@ -4504,7 +4515,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                 let q = [w / norm, x / norm, y / norm, z / norm];
                 if let Some((vx, vy, vz, dim)) = vec3_components(components) {
                     let [rx, ry, rz] = quat_rotate(q, [vx, vy, vz]);
-                    Value::Vector(make_components_3(rx, ry, rz, dim))
+                    finite_components_3(rx, ry, rz, dim).map_or(Value::Undef, Value::Vector)
                 } else {
                     Value::Undef
                 }
@@ -4537,7 +4548,8 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                                 return Value::Undef;
                             }
                             let [rx, ry, rz] = quat_rotate(q, [px, py, pz]);
-                            Value::Point(make_components_3(rx + tx, ry + ty, rz + tz, p_dim))
+                            finite_components_3(rx + tx, ry + ty, rz + tz, p_dim)
+                                .map_or(Value::Undef, Value::Point)
                         } else {
                             Value::Undef
                         }
@@ -4609,19 +4621,17 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                         let (rw, rx, ry, rz) = (rw / norm, rx / norm, ry / norm, rz / norm);
                         // Compose translations: t = R1 * t2 + t1
                         let [rt2x, rt2y, rt2z] = quat_rotate(q1_n, [t2x, t2y, t2z]);
-                        Value::Transform {
-                            rotation: Box::new(Value::Orientation {
-                                w: rw,
-                                x: rx,
-                                y: ry,
-                                z: rz,
-                            }),
-                            translation: Box::new(Value::Vector(make_components_3(
-                                rt2x + t1x,
-                                rt2y + t1y,
-                                rt2z + t1z,
-                                t1_dim,
-                            ))),
+                        match finite_components_3(rt2x + t1x, rt2y + t1y, rt2z + t1z, t1_dim) {
+                            Some(translation) => Value::Transform {
+                                rotation: Box::new(Value::Orientation {
+                                    w: rw,
+                                    x: rx,
+                                    y: ry,
+                                    z: rz,
+                                }),
+                                translation: Box::new(Value::Vector(translation)),
+                            },
+                            None => Value::Undef,
                         }
                     } else {
                         Value::Undef
@@ -4634,7 +4644,8 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
             }
         }
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
@@ -4645,7 +4656,24 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
         return Value::Undef;
     }
 
-    match (lv, rv) {
+    if let (
+        Value::Complex {
+            re: ar,
+            im: ai,
+            dimension: ad,
+        },
+        Value::Complex {
+            re: br,
+            im: bi,
+            dimension: bd,
+        },
+    ) = (lv, rv)
+    {
+        return complex_div_complex((*ar, *ai, *ad), (*br, *bi, *bd));
+    }
+
+    // Every other quotient that is not finite is Undef (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => match a.checked_rem(*b) {
             Some(0) => int_or_undef(a.checked_div(*b)),
             Some(_) => Value::Real(*a as f64 / *b as f64),
@@ -4705,34 +4733,6 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
                 Value::from_real_scalar(*a as f64 / si_value, d)
             })
         }
-        // Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²)
-        // NOTE: No sanitize_value here — by design, matching eval_mul Complex*Complex (lib.rs:2185).
-        // Overflow (e.g. MAX/0.5 → Inf) propagates as an Inf-bearing Complex in the operator path;
-        // the `complex_div` builtin (reify-stdlib/src/complex.rs) adds sanitize_value for Inf→Undef.
-        // The divergence is intentional and pinned by `complex_div_complex_overflow_propagates_infinity`.
-        (
-            Value::Complex {
-                re: ar,
-                im: ai,
-                dimension: ad,
-            },
-            Value::Complex {
-                re: br,
-                im: bi,
-                dimension: bd,
-            },
-        ) => {
-            let denom = br * br + bi * bi;
-            if denom == 0.0 {
-                Value::Undef
-            } else {
-                dimensioned_or_undef(ad.checked_div(bd), |dimension| Value::Complex {
-                    re: (ar * br + ai * bi) / denom,
-                    im: (ai * br - ar * bi) / denom,
-                    dimension,
-                })
-            }
-        }
         // Complex / Scalar: divide re/im, combine dimensions
         (
             Value::Complex {
@@ -4785,11 +4785,38 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
             scale_components(components, scalar, eval_div, Value::Point)
         }
         _ => Value::Undef,
+    };
+    sanitize::sanitize_value(result)
+}
+
+/// Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²), each
+/// operand given as its `(re, im, dimension)`.
+///
+/// The one arithmetic arm whose non-finite result is kept: an overflow (e.g.
+/// MAX/0.5) propagates as an Inf-bearing Complex, where every other arm of
+/// every arithmetic operator gives Undef. The `complex_div` builtin
+/// (reify-stdlib/src/complex.rs) sanitizes the same quotient to Undef. The
+/// behaviour is pinned by `complex_div_complex_overflow_propagates_infinity`;
+/// it was not part of ruling esc-11415-1, which made `+`, `-` and `*` give
+/// Undef for a non-finite result, and is left as it was.
+fn complex_div_complex(
+    (ar, ai, ad): (f64, f64, DimensionVector),
+    (br, bi, bd): (f64, f64, DimensionVector),
+) -> Value {
+    let denom = br * br + bi * bi;
+    if denom == 0.0 {
+        return Value::Undef;
     }
+    dimensioned_or_undef(ad.checked_div(&bd), |dimension| Value::Complex {
+        re: (ar * br + ai * bi) / denom,
+        im: (ai * br - ar * bi) / denom,
+        dimension,
+    })
 }
 
 pub(crate) fn eval_mod(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite remainder (e.g. Inf % 1) is Undef (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => {
             if *b == 0 {
                 Value::Undef
@@ -4807,23 +4834,24 @@ pub(crate) fn eval_mod(lv: &Value, rv: &Value) -> Value {
             }
         }
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 pub(crate) fn eval_pow(lv: &Value, rv: &Value) -> Value {
     // Compute the raw result, then sanitize NaN/Inf → Undef.
     //
-    // Rationale: the value-level `^` operator must satisfy the same
-    // "arithmetic produces Undef, not NaN/Inf" contract as the stdlib
-    // pow()/sqrt() helpers (which apply sanitize_value at the function-call
-    // boundary) and as eval_div/eval_mod (which return Undef on divide-by-zero).
-    // Non-finite results are a footgun: Real(NaN) and Real(+Inf) can propagate
-    // silently through downstream cells.
+    // Rationale: every arithmetic operator satisfies the "arithmetic produces
+    // Undef, not NaN/Inf" contract, as the stdlib pow()/sqrt() helpers do at
+    // the function-call boundary: `eval_add`, `eval_sub`, `eval_mul`,
+    // `eval_div`, `eval_mod`, `neg_scalar` and this function each pass their
+    // result through sanitize_value. Non-finite results are a footgun:
+    // Real(NaN) and Real(+Inf) can propagate silently through downstream cells.
     //
-    // The one existing no-sanitize exception is the Complex/Complex arm of
-    // eval_div (lib.rs:2868), which is separately pinned by the test
-    // `complex_div_complex_overflow_propagates_infinity`.  That exception does
-    // NOT generalise to scalar/real `^`.
+    // The one exception is Complex / Complex (`complex_div_complex`), which
+    // keeps an overflow as an Inf-bearing Complex and is separately pinned by
+    // the test `complex_div_complex_overflow_propagates_infinity`.  That
+    // exception does NOT generalise to scalar/real `^`.
     //
     // Int and other finite-only arms pass through sanitize_value bit-identically,
     // so the wrapping is zero-cost for the common case.

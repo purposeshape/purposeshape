@@ -338,17 +338,18 @@ structure PointSupportNegativeRadius {
     );
 }
 
-/// A non-finite `at` reaches the decoder from `.ri` source (a Length
-/// product that overflows evaluates to `inf m`) and fails the solve as a
-/// field error at its list index. A wrong-arity `at` never gets here: the
-/// compiler's type check refuses a `Point2` or `Vector3` for
-/// `at : Point3<Length>`, so that case is covered by the decoder's unit
+/// `.ri` source cannot hand the decoder a non-finite `at`: `+`, `-` and `*`
+/// give undef for a non-finite result, so a Length product that overflows is
+/// undef, the support's `at` is undef, and the solve stays unresolved with no
+/// error and no displacement. The non-finite `at` field error, like a
+/// wrong-arity `at` (the compiler's type check refuses a `Point2` or
+/// `Vector3` for `at : Point3<Length>`), is covered by the decoder's unit
 /// tests only.
 #[test]
-fn static_non_finite_at_point_support_is_a_field_error() {
+fn static_overflowing_at_point_support_stays_unresolved() {
     let eval = eval_source(
         r#"
-structure PointSupportNonFiniteAt {
+structure PointSupportOverflowingAt {
     param length : Length = 200mm
     let width  = 20mm
     let height = 10mm
@@ -364,11 +365,21 @@ structure PointSupportNonFiniteAt {
 }
 "#,
     );
-    assert_failed_with(
-        &eval,
-        "PointSupportNonFiniteAt",
-        DiagnosticCode::FeaPointTargetFieldInvalid,
-        &["PointSupport #1: at", "a finite number", "inf"],
+    assert_eq!(
+        cell(&eval, "PointSupportOverflowingAt", "overflow"),
+        &Value::Undef,
+        "an overflowing Length product is undef"
+    );
+    assert_no_errors(&eval);
+    let result = eval
+        .values
+        .get(&ValueCellId::new("PointSupportOverflowingAt", "result"));
+    assert!(
+        !matches!(
+            result.and_then(|r| result_field(r, "displacement")),
+            Some(Value::Field { .. })
+        ),
+        "a solve over an undef `at` must not yield a displacement Field: {result:?}"
     );
 }
 

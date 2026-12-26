@@ -54,9 +54,10 @@ three finite `Length` components.
     for the static solve, `ModalOptions.boundary_conditions` for modal), and
     the Error is labelled at the support's construction site. From `.ri`
     source the compiler's type check already refuses a `Point2` or `Vector3`
-    for `at : Point3<Length>`, so the decoder's arity check is a backstop; a
-    non-finite `at` does reach it (a `Length` product that overflows
-    evaluates to `inf m`).
+    for `at : Point3<Length>`, so the decoder's arity check is a backstop.
+    Its finiteness check is a backstop too: `+`, `-` and `*` give undef for
+    a non-finite result, so a `Length` product that overflows is undef and
+    reaches the decoder as an unresolved `at` (introduced by #12214).
   - A component or radius that is not a `Length` stays
     `DimensionedArgRejected`.
   - An unresolved (`Undef`) field fails quietly, as every unresolved input
