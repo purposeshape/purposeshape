@@ -640,3 +640,18 @@ fn foreign_text_with_no_env_is_reported_once_per_pair() {
         diagnostics[1].message
     );
 }
+
+/// The compile's provider must reach every module of its effective prelude:
+/// `compile_module_body` asserts it, at the one place every compile passes
+/// through. A provider that misses one of the slice's modules is a
+/// programmer error in the entry that built it, and panics naming the
+/// invariant.
+#[test]
+#[should_panic(expected = "ModuleEnvs invariant")]
+fn a_provider_missing_a_prelude_module_panics_naming_the_invariant() {
+    let f = Fixture::new();
+    let parsed = reify_syntax::parse(MAIN, path("main"));
+    assert!(parsed.errors.is_empty(), "fixture: {:?}", parsed.errors);
+    let envs = ModuleEnvs::of_slice(&[&f.std_lo], None);
+    let _ = crate::compile_with_prelude_refs(&parsed, &f.tier(), None, &envs);
+}

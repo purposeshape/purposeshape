@@ -177,7 +177,7 @@ pub(crate) fn attach_module_path_diag(
 }
 
 /// Where a header diagnostic points: the `module` declaration, else the top of the file.
-fn header_span(parsed: &ParsedModule) -> SourceSpan {
+pub(crate) fn header_span(parsed: &ParsedModule) -> SourceSpan {
     parsed
         .declarations
         .iter()

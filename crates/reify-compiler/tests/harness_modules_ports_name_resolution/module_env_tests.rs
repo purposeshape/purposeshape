@@ -8,6 +8,7 @@ use std::fs;
 use std::time::Instant;
 
 use reify_compiler::cfg::CfgSet;
+use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{
     compile_program, compile_program_with_parsed_entry, entry_dir_resolver,
 };
@@ -346,7 +347,8 @@ fn with_code(
 /// Q8: a dirty buffer `dir/foo.ri` that is not on disk, whose import `bar`
 /// imports `foo`, makes the import DAG resolve `foo` to `dir/foo/mod.ri`,
 /// so two files claim the path `foo`. That is an Error naming the path and
-/// both files.
+/// both files, labelled at the buffer's `module` declaration. The program
+/// provider binds the path to the entry, the buffer being edited.
 #[test]
 fn a_buffer_and_a_file_claiming_one_path_is_an_error() {
     let tmp = tempfile::tempdir().unwrap();
@@ -397,6 +399,128 @@ fn a_buffer_and_a_file_claiming_one_path_is_an_error() {
             error.message
         );
     }
+
+    let label = error.labels.first().expect("the Error is labelled");
+    let labelled = &buffer[label.span.start as usize..label.span.end as usize];
+    assert!(
+        labelled.starts_with("module foo"),
+        "the label is on the entry's module declaration, got {labelled:?}"
+    );
+    assert!(
+        label.message.contains(&other.display().to_string()),
+        "the label names the other file: {}",
+        label.message
+    );
+
+    let held = program
+        .modules
+        .get(&path("foo"))
+        .expect("NON-VACUITY: the program also holds the DAG's `foo`");
+    assert!(!std::ptr::eq(held, program.entry()));
+    let envs = ModuleEnvs::of_program(&program, Some(stdlib_loader::load_stdlib));
+    let bound = envs.module(&path("foo")).expect("the provider holds `foo`");
+    assert!(
+        std::ptr::eq(bound, program.entry()),
+        "the provider binds `foo` to the entry, not to foo/mod.ri"
+    );
+    let env = envs.env(&path("foo")).expect("`foo` has an env");
+    assert_eq!(
+        env.type_names().structure("S"),
+        Some(&DefRef::new(path("foo"), "S")),
+        "`foo`'s env is built from the buffer, which declares S"
+    );
+}
+
+/// An entry on disk that its own import chain reaches back to is a circular
+/// import, not two files claiming one path: the DAG fails `foo` and holds no
+/// second `foo`.
+#[test]
+fn an_entry_on_disk_reached_back_through_its_import_is_a_cycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let buffer = "module foo\nimport bar\nstructure def S { let x = g() }\n";
+    write_tree(
+        dir,
+        &[
+            ("foo.ri", buffer),
+            (
+                "bar.ri",
+                "module bar\nimport foo\npub fn g() -> Real { 1.0 }\n",
+            ),
+        ],
+    );
+    let entry = dir.join("foo.ri");
+    let program = compile_program(
+        &entry,
+        buffer,
+        &entry_dir_resolver(&entry),
+        &CfgSet::host_default(),
+        &checker(),
+    );
+    assert!(
+        program
+            .entry()
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.message.contains("circular dependency detected")),
+        "the import back to the entry is a cycle: {:?}",
+        program.entry().diagnostics
+    );
+    assert!(
+        with_code(&program, DiagnosticCode::ModulePathClaimedTwice).is_empty(),
+        "got {:?}",
+        program.entry().diagnostics
+    );
+}
+
+/// Two paths that canonicalise to one file are one file. The saved `foo.ri`
+/// has no import, the buffer adds `import bar`, and `bar` imports `foo`, so
+/// the DAG compiles `foo` from the saved file. The entry is named through a
+/// symlinked directory and the resolver roots at the real one, so the two
+/// paths differ as written: no Error.
+#[cfg(unix)]
+#[test]
+fn an_entry_path_that_canonicalises_to_the_dags_file_is_not_a_claim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    write_tree(
+        &real,
+        &[
+            ("foo.ri", "module foo\nstructure def Saved { }\n"),
+            (
+                "bar.ri",
+                "module bar\nimport foo\npub fn g() -> Real { 1.0 }\n",
+            ),
+        ],
+    );
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let entry = link.join("foo.ri");
+    let buffer = "module foo\nimport bar\nstructure def S { let x = g() }\n";
+    let program = compile_program(
+        &entry,
+        buffer,
+        &ModuleResolver::new(&real),
+        &CfgSet::host_default(),
+        &checker(),
+    );
+
+    let saved = real.join("foo.ri");
+    assert_ne!(saved, entry, "NON-VACUITY: the two paths differ as written");
+    assert!(
+        program
+            .sources
+            .iter()
+            .any(|s| s.module_key == "foo" && s.path == saved),
+        "NON-VACUITY: the DAG compiled `foo` from the saved file, got {:?}",
+        program.sources
+    );
+    assert!(
+        with_code(&program, DiagnosticCode::ModulePathClaimedTwice).is_empty(),
+        "got {:?}",
+        program.entry().diagnostics
+    );
 }
 
 /// The control: `foo.ri` on disk and no `foo/mod.ri`, with no import back to

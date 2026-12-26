@@ -25,7 +25,7 @@ use reify_core::{
 use reify_ir::ConstraintChecker;
 
 use crate::cfg::CfgSet;
-use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
+use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag, header_span};
 use crate::module_dag::{
     ModuleDag, ModuleResolver, ModuleSource, is_std_import_path, module_path_for_entry,
 };
@@ -520,6 +520,10 @@ fn compile_entry(
 ///
 /// An entry on disk reached back through its own import is the same file,
 /// not this case, and is left as it is.
+///
+/// The Error is labelled where the sibling module-path diagnostics are
+/// (`attach_module_path_diag`): the entry's `module` declaration, else the top
+/// of the file, naming the other file.
 fn path_claimed_twice(
     parsed: &reify_ast::ParsedModule,
     entry_file: &Path,
@@ -537,7 +541,15 @@ fn path_claimed_twice(
             entry_file.display(),
             other.path.display(),
         ))
-        .with_code(DiagnosticCode::ModulePathClaimedTwice),
+        .with_code(DiagnosticCode::ModulePathClaimedTwice)
+        .with_label(DiagnosticLabel::new(
+            header_span(parsed),
+            format!(
+                "module '{}' is also compiled from '{}'",
+                parsed.path.to_dotted(),
+                other.path.display(),
+            ),
+        )),
     )
 }
 
