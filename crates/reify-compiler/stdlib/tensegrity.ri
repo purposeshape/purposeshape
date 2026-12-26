@@ -613,6 +613,7 @@ structure def TensegrityLoadResult {
 // `solver::tensegrity_load` trampoline, whose module doc
 // (crates/reify-eval/src/compute_targets/tensegrity_load.rs) states the input
 // contract. The body is the never-run inline fallback, as for `membrane_load`.
+// A net carrying surfaces is refused; use membrane_load.
 @optimized("solver::tensegrity_load")
 pub fn tensegrity_load(
     structure      : Tensegrity,

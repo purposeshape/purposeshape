@@ -63,7 +63,7 @@
 //! than the PRD-preferred `reify-stdlib` (the `reify-eval → reify-expr →
 //! reify-stdlib` dep chain rules the latter out).
 
-use reify_core::{Diagnostic, DimensionVector};
+use reify_core::DimensionVector;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, Value};
 use reify_solver_elastic::{
@@ -73,8 +73,12 @@ use reify_solver_elastic::{
 };
 use std::borrow::Cow;
 
+use super::stdlib_inputs::{
+    FORM_FIND_FREE_TENSEGRITY_HONORED_SET, FORM_FIND_TENSEGRITY_HONORED_SET,
+};
 use super::tensegrity_crack::{
     KernelTopology, crack_dimensionless_list, crack_node_index, crack_tensegrity,
+    tensegrity_trampoline_outcome,
 };
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -104,19 +108,7 @@ pub fn solve_form_find_trampoline(
     _prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    match run(value_inputs) {
-        Ok(result) => ComputeOutcome::Completed {
-            result,
-            new_warm_state: None,
-            cost_per_byte: None,
-            diagnostics: vec![],
-            structured_detail: vec![],
-        },
-        Err(message) => ComputeOutcome::Failed {
-            diagnostics: vec![Diagnostic::error(message)],
-            structured_detail: vec![],
-        },
-    }
+    tensegrity_trampoline_outcome(value_inputs, &FORM_FIND_TENSEGRITY_HONORED_SET, run)
 }
 
 /// Crack the inputs, run the kernel, and build the result. Every failure is an
@@ -419,19 +411,11 @@ pub fn solve_form_find_free_trampoline(
     _prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    match run_free(value_inputs) {
-        Ok(result) => ComputeOutcome::Completed {
-            result,
-            new_warm_state: None,
-            cost_per_byte: None,
-            diagnostics: vec![],
-            structured_detail: vec![],
-        },
-        Err(message) => ComputeOutcome::Failed {
-            diagnostics: vec![Diagnostic::error(message)],
-            structured_detail: vec![],
-        },
-    }
+    tensegrity_trampoline_outcome(
+        value_inputs,
+        &FORM_FIND_FREE_TENSEGRITY_HONORED_SET,
+        run_free,
+    )
 }
 
 /// Crack the free-standing inputs, run the kernel, and build the result.

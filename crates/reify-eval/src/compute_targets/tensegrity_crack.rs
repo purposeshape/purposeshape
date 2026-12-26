@@ -48,13 +48,49 @@
 //! `tensegrity_load` does not), so choosing it inside this module would mean
 //! enumerating its callers — exactly the coupling this file exists to remove.
 
-use reify_core::DimensionVector;
+use reify_core::{Diagnostic, DimensionVector};
 use reify_ir::Value;
+use reify_ir::honored_set::HonoredSetDeclaration;
 use reify_solver_elastic::MemberKind;
 use reify_stdlib::tensegrity_topology::{
     IndexRowFault, MemberGroup, NodeIndexOutOfRange, NodesFault, TensegrityNode,
     TensegrityTopology, TopologyDecodeError, node_index,
 };
+
+use super::stdlib_inputs::{check_honored_set, with_honored_set_warnings};
+use crate::ComputeOutcome;
+
+/// The outcome of a Tensegrity-consuming trampoline whose first input is the
+/// `Tensegrity` and whose `run` cracks, solves and builds the result.
+///
+/// A structure first input is checked against `decl` (INV-PD-1 C2/C3)
+/// before `run`, so a param the trampoline leaves unhonored fails loudly
+/// instead of being solved around. Any other first input skips the check:
+/// `run`'s [`crack_tensegrity`] gives it the located refusal naming the
+/// consumer. `run`'s `Ok` is a Completed outcome and its already-prefixed
+/// `Err` message one Error, both led by the check's warnings.
+pub(crate) fn tensegrity_trampoline_outcome(
+    value_inputs: &[Value],
+    decl: &HonoredSetDeclaration,
+    run: fn(&[Value]) -> Result<Value, String>,
+) -> ComputeOutcome {
+    let warnings = match value_inputs.first() {
+        Some(structure @ Value::StructureInstance(_)) => match check_honored_set(structure, decl) {
+            Ok(warnings) => warnings,
+            Err(err) => return err.into_failed(decl.trampoline),
+        },
+        _ => Vec::new(),
+    };
+    let outcome = match run(value_inputs) {
+        Ok(result) => ComputeOutcome::completed(result, Vec::new()),
+        Err(message) => ComputeOutcome::failed(vec![Diagnostic::error(message)]),
+        // pdiag:allow — code-less by design: each caller's PRD mnemonic
+        // (E_FormFindInfeasible, E_TensegrityLoadInfeasible, …) is the
+        // message prefix, the convention of the tensegrity trampolines
+        // (module doc).
+    };
+    with_honored_set_warnings(outcome, warnings)
+}
 
 /// Crack a single dimensioned `Scalar` into an f64, requiring its unit to equal
 /// `expected`. A bare `Real` is still accepted — the dimensionless ergonomic
@@ -1288,9 +1324,16 @@ mod tests {
     #[test]
     fn a_not_honored_tensegrity_param_fails_before_the_solve() {
         let outcome = tensegrity_trampoline_outcome(&[well_formed()], &SURFACES_IGNORED, never_run);
-        let diagnostic =
-            assert_one_coded_error(&outcome, DiagnosticCode::ParamNotHonored, "Tensegrity.surfaces");
-        assert!(diagnostic.message.contains("#4242"), "{:?}", diagnostic.message);
+        let diagnostic = assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::ParamNotHonored,
+            "Tensegrity.surfaces",
+        );
+        assert!(
+            diagnostic.message.contains("#4242"),
+            "{:?}",
+            diagnostic.message
+        );
     }
 
     #[test]
@@ -1316,7 +1359,13 @@ mod tests {
         let outcome =
             tensegrity_trampoline_outcome(&[Value::Real(1.0)], &SURFACES_IGNORED, solves_to_seven);
         assert!(
-            matches!(&outcome, ComputeOutcome::Completed { result: Value::Int(7), .. }),
+            matches!(
+                &outcome,
+                ComputeOutcome::Completed {
+                    result: Value::Int(7),
+                    ..
+                }
+            ),
             "{outcome:?}"
         );
     }

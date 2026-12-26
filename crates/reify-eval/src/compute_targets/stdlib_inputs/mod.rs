@@ -53,6 +53,11 @@ pub(crate) use supports::{
     support_structure_name,
 };
 pub(crate) use target::{Target, decode_optional_target, decode_target};
+pub(crate) use tensegrity::{
+    FORM_FIND_FREE_TENSEGRITY_HONORED_SET, FORM_FIND_TENSEGRITY_HONORED_SET,
+    MEMBRANE_LOAD_TENSEGRITY_HONORED_SET, PRESTRESS_STABILITY_TENSEGRITY_HONORED_SET,
+    TENSEGRITY_LOAD_TENSEGRITY_HONORED_SET,
+};
 
 /// A stdlib structure (or trait) a trampoline decodes from one input `Value`.
 pub(crate) trait DecodeStdlibInput: Sized {

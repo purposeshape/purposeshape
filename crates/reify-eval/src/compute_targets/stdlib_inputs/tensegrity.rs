@@ -1,3 +1,103 @@
+//! INV-PD-1's C1 declarations of what each Tensegrity-consuming trampoline
+//! does with each `Tensegrity` param. They live here, not beside
+//! reify-stdlib's `tensegrity_topology` decoder, because
+//! `tests/infra/test_trampoline_decode_ratchet.py` allows the param names
+//! only inside `stdlib_inputs`.
+//!
+//! Every trampoline decodes all four params through that one decoder
+//! (`tensegrity_crack::crack_tensegrity`). The form-finds and
+//! `membrane_load` solve with all four. `prestress_stability` and
+//! `tensegrity_load` honor `surfaces` by refusal: their signatures take no
+//! membrane constitutive input, so each refuses a non-empty list rather
+//! than solve the lines alone, and `membrane_load` is the path that solves
+//! membranes.
+
+use reify_ir::honored_set::HonoredSetDeclaration;
+
+/// INV-PD-1's C1 declaration for `solver::form_find`: the anchored
+/// force-density solve reads every member group and the membrane triangles.
+#[rustfmt::skip]
+pub(crate) const FORM_FIND_TENSEGRITY_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::form_find",
+    structure: "Tensegrity",
+    honored: &[
+        "nodes",
+        "struts",
+        "cables",
+        "surfaces",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// INV-PD-1's C1 declaration for `solver::form_find_free`: the free-standing
+/// force-density solve reads every member group and the membrane triangles.
+#[rustfmt::skip]
+pub(crate) const FORM_FIND_FREE_TENSEGRITY_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::form_find_free",
+    structure: "Tensegrity",
+    honored: &[
+        "nodes",
+        "struts",
+        "cables",
+        "surfaces",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// INV-PD-1's C1 declaration for `solver::prestress_stability`. `surfaces`
+/// is honored by refusal: the trampoline refuses a non-empty list, because
+/// its signature takes no membrane constitutive input, and `membrane_load`
+/// is the path that solves membranes.
+#[rustfmt::skip]
+pub(crate) const PRESTRESS_STABILITY_TENSEGRITY_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::prestress_stability",
+    structure: "Tensegrity",
+    honored: &[
+        "nodes",
+        "struts",
+        "cables",
+        "surfaces",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// INV-PD-1's C1 declaration for `solver::tensegrity_load`. `surfaces` is
+/// honored by refusal: the trampoline refuses a non-empty list, because its
+/// signature takes no membrane constitutive input, and `membrane_load` is
+/// the path that solves membranes.
+#[rustfmt::skip]
+pub(crate) const TENSEGRITY_LOAD_TENSEGRITY_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::tensegrity_load",
+    structure: "Tensegrity",
+    honored: &[
+        "nodes",
+        "struts",
+        "cables",
+        "surfaces",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// INV-PD-1's C1 declaration for `solver::membrane_load`: the cable-membrane
+/// load solve reads every member group and assembles the membrane triangles.
+#[rustfmt::skip]
+pub(crate) const MEMBRANE_LOAD_TENSEGRITY_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::membrane_load",
+    structure: "Tensegrity",
+    honored: &[
+        "nodes",
+        "struts",
+        "cables",
+        "surfaces",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
 #[cfg(test)]
 mod tests {
     use reify_ir::Value;

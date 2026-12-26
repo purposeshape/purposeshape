@@ -27,10 +27,5 @@ modal::free_vibration
 modal::mechanism_modal
 modal::transient_response
 solver::buckling
-solver::form_find
-solver::form_find_free
-solver::membrane_load
-solver::prestress_stability
-solver::tensegrity_load
 trajectory::input_shape
 trajectory::simulate

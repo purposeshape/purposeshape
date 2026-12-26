@@ -50,7 +50,6 @@
 //!
 //! See `compute_targets/mod.rs` for why trampolines live in `reify-eval`.
 
-use reify_core::Diagnostic;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, Value};
 use reify_solver_elastic::{
@@ -58,7 +57,10 @@ use reify_solver_elastic::{
 };
 use std::borrow::Cow;
 
-use super::tensegrity_crack::{KernelTopology, crack_dimensionless_list, crack_tensegrity};
+use super::stdlib_inputs::PRESTRESS_STABILITY_TENSEGRITY_HONORED_SET;
+use super::tensegrity_crack::{
+    KernelTopology, crack_dimensionless_list, crack_tensegrity, tensegrity_trampoline_outcome,
+};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 /// Diagnostic mnemonic for this trampoline, threaded into the shared
@@ -81,22 +83,11 @@ pub fn solve_prestress_stability_trampoline(
     _prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    match run(value_inputs) {
-        Ok(result) => ComputeOutcome::Completed {
-            result,
-            new_warm_state: None,
-            cost_per_byte: None,
-            diagnostics: vec![],
-            structured_detail: vec![],
-        },
-        Err(message) => ComputeOutcome::Failed {
-            diagnostics: vec![Diagnostic::error(message)],
-            // pdiag:allow — code-less by design: the PRD mnemonic
-            // E_PrestressStabilityInfeasible is the message prefix, the
-            // convention of the sibling tensegrity trampolines (module doc).
-            structured_detail: vec![],
-        },
-    }
+    tensegrity_trampoline_outcome(
+        value_inputs,
+        &PRESTRESS_STABILITY_TENSEGRITY_HONORED_SET,
+        run,
+    )
 }
 
 /// Crack the inputs, run the kernel, and build the result. Every failure is an

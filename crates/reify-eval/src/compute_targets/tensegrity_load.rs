@@ -19,7 +19,10 @@
 //!
 //! It cracks the Tensegrity into node coordinates + member connectivity (struts
 //! then cables, so `prestress` indexing is unambiguous — the same ordering the
-//! form-find trampoline emits), broadcasts the shared `(E, A)` across members
+//! form-find trampoline emits), refuses a net carrying membrane surface
+//! triangles (this signature has no membrane constitutive inputs, so solving
+//! its lines alone would drop the membranes; `membrane_load` solves them),
+//! broadcasts the shared `(E, A)` across members
 //! (PRD §11 v1 decision), calls the pure kernel
 //! [`reify_solver_elastic::tensegrity_load_analysis`], and rebuilds a
 //! `TensegrityLoadResult` `Value::StructureInstance`.
@@ -36,7 +39,7 @@
 //! The trampoline has no `StructureRegistry` access, so the returned
 //! `TensegrityLoadResult` is minted by `StructureInstanceData::registry_free`.
 
-use reify_core::{Diagnostic, DimensionVector};
+use reify_core::DimensionVector;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, Value};
 use reify_solver_elastic::{
@@ -44,9 +47,10 @@ use reify_solver_elastic::{
     tensegrity_load_analysis,
 };
 
+use super::stdlib_inputs::TENSEGRITY_LOAD_TENSEGRITY_HONORED_SET;
 use super::tensegrity_crack::{
     KernelTopology, crack_dimensioned_scalar, crack_loads, crack_node_index, crack_scalar_list,
-    crack_tensegrity,
+    crack_tensegrity, tensegrity_trampoline_outcome,
 };
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -71,19 +75,7 @@ pub fn solve_tensegrity_load_trampoline(
     _prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    match run(value_inputs) {
-        Ok(result) => ComputeOutcome::Completed {
-            result,
-            new_warm_state: None,
-            cost_per_byte: None,
-            diagnostics: vec![],
-            structured_detail: vec![],
-        },
-        Err(message) => ComputeOutcome::Failed {
-            diagnostics: vec![Diagnostic::error(message)],
-            structured_detail: vec![],
-        },
-    }
+    tensegrity_trampoline_outcome(value_inputs, &TENSEGRITY_LOAD_TENSEGRITY_HONORED_SET, run)
 }
 
 /// Crack the inputs, run the kernel, and build the result. Every failure is an
@@ -102,8 +94,16 @@ fn run(value_inputs: &[Value]) -> Result<Value, String> {
         nodes,
         members: member_pairs,
         kinds,
-        surfaces: _,
+        surfaces,
     } = crack_tensegrity(&value_inputs[0], "tensegrity_load", CODE)?;
+    if !surfaces.is_empty() {
+        return Err(format!(
+            "{CODE}: tensegrity_load analyses strut/cable nets only — the structure \
+             carries {} membrane surface triangle(s) and this signature has no membrane \
+             constitutive inputs; solve a net with surfaces through membrane_load",
+            surfaces.len()
+        ));
+    }
     let prestress = crack_forces(&value_inputs[1], "prestress")?;
     let youngs_modulus = crack_dimensioned_scalar(
         &value_inputs[2],
