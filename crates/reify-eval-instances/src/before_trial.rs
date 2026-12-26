@@ -554,13 +554,12 @@ mod tests {
     use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
-    use crate::given_arguments::GivenArguments;
     use crate::member_kinds::MemberKinds;
     use crate::problem::{GuardedLink, UnknownSort};
     use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
-    use crate::test_support::{compiled, in_entry, member_step, written_by};
+    use crate::test_support::{self, compiled, in_entry, member_step};
 
     /// A given argument's cell and a guard's are named by their typed steps
     /// below the instance, so a body of the solve crate can answer
@@ -710,38 +709,17 @@ mod tests {
         declarer: &str,
         sub: &str,
     ) -> OwnProblem {
-        let table = &definitions
-            .get(&in_entry(definition))
-            .unwrap_or_else(|| panic!("{definition} is defined"))
-            .members;
-        let (arguments, braces) = written_by(definitions, declarer, sub);
-        let problem = problem_of(
-            &in_entry(definition),
-            table,
-            Some(GivenArguments::Written(&arguments)),
-            braces.as_ref(),
-            &MemberKinds::built(),
-        )
-        .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
-        OwnProblem(Arc::new(problem))
+        OwnProblem(Arc::new(test_support::written_problem(
+            definitions,
+            definition,
+            declarer,
+            sub,
+        )))
     }
 
     /// The problem of a root of `definition`, written in `source`.
     fn root_problem(source: &str, definition: &str) -> OwnProblem {
-        let definitions = compiled(source);
-        let table = &definitions
-            .get(&in_entry(definition))
-            .unwrap_or_else(|| panic!("{definition} is defined"))
-            .members;
-        let problem = problem_of(
-            &in_entry(definition),
-            table,
-            None,
-            None,
-            &MemberKinds::built(),
-        )
-        .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
-        OwnProblem(Arc::new(problem))
+        OwnProblem(Arc::new(test_support::root_problem(source, definition)))
     }
 
     /// The name of the unknown of `problem` at the member `member`.

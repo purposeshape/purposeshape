@@ -1,6 +1,7 @@
 //! What this crate's unit tests share: a source compiled by the second
-//! output, the sources the tests of more than one module compile, and the
-//! kind contract's rule for `steps`, that a result's steps are exactly those
+//! output, the sources the tests of more than one module compile, the
+//! problem of an instance as its declarer writes it, and the kind
+//! contract's rule for `steps`, that a result's steps are exactly those
 //! `declares` gives a declaration for, each once.
 
 use std::collections::BTreeSet;
@@ -10,6 +11,10 @@ use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Kind, Step};
 use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, compile_entry};
 
+use crate::given_arguments::GivenArguments;
+use crate::member_kinds::MemberKinds;
+use crate::problem::Problem;
+use crate::problem_node::problem_of;
 use crate::step_map;
 use crate::written_arguments::{WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
@@ -97,6 +102,46 @@ pub(crate) fn written_by(
         ),
         braces,
     )
+}
+
+/// The problem of the instance of `definition` the sub `sub` of
+/// `declarer` declares, with what `declarer` writes for it.
+pub(crate) fn written_problem(
+    definitions: &DefinitionList,
+    definition: &str,
+    declarer: &str,
+    sub: &str,
+) -> Problem {
+    let table = &definitions
+        .get(&in_entry(definition))
+        .unwrap_or_else(|| panic!("{definition} is defined"))
+        .members;
+    let (arguments, braces) = written_by(definitions, declarer, sub);
+    problem_of(
+        &in_entry(definition),
+        table,
+        Some(GivenArguments::Written(&arguments)),
+        braces.as_ref(),
+        &MemberKinds::built(),
+    )
+    .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"))
+}
+
+/// The problem of a root of `definition`, written in `source`.
+pub(crate) fn root_problem(source: &str, definition: &str) -> Problem {
+    let definitions = compiled(source);
+    let table = &definitions
+        .get(&in_entry(definition))
+        .unwrap_or_else(|| panic!("{definition} is defined"))
+        .members;
+    problem_of(
+        &in_entry(definition),
+        table,
+        None,
+        None,
+        &MemberKinds::built(),
+    )
+    .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"))
 }
 
 /// The arguments the sub `sub` of the entry definition `definition` writes,
