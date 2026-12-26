@@ -884,7 +884,7 @@ const MAIN_CONSTRUCTS_ITS_OWN_WIDGET: &str = "module main\n\
 
 /// A definition's constructor call binds the definition its text module
 /// binds the name to: the module's own `Widget`, over an import's same-named
-/// `pub` one (#11488: the constructor role reads the text module's env).
+/// `pub` one, as the unit's bindings in its text module bind the name.
 #[test]
 fn a_definitions_constructor_call_binds_its_modules_own_definition_over_an_imports_namesake() {
     let lib = "module lib\n\
@@ -906,5 +906,32 @@ fn a_definitions_constructor_call_binds_its_modules_own_definition_over_an_impor
         !host.uses.contains(&module_definition("lib", "Widget")),
         "the import's `Widget` is shadowed: {:?}",
         host.uses
+    );
+}
+
+const MAIN_NO_PRELUDE_CALLS_LIBS_L: &str = "module main\n\
+     #no_prelude\n\
+     import lib\n\
+     structure def Main { let w = L() }\n";
+
+/// A `#no_prelude` entry binds no import's definition: its effective prelude
+/// is empty, so the existing compile leaves `L()` an unresolved call, and so
+/// does the second output, which lowers no constructor and names no
+/// definition of `lib`. Reproduces defect `review:11488:5a8dff990545`: the
+/// scope's constructor role bound `L` through an env over the modules the
+/// compile was handed, which the unit's own bindings do not bind, and
+/// `compile_entry` panicked at the constructor call.
+#[test]
+fn a_no_prelude_entrys_call_of_an_imported_structure_lowers_no_constructor() {
+    let lib = "module lib\n\
+               #no_prelude\n\
+               pub structure def L { param x : Real = 1.0 }\n";
+    let (_dir, entry) = two_files(MAIN_NO_PRELUDE_CALLS_LIBS_L, lib);
+    let output = lowered(&entry, MAIN_NO_PRELUDE_CALLS_LIBS_L);
+    let main = definition(&output, &entry_definition("Main"));
+    assert!(
+        !main.uses.contains(&module_definition("lib", "L")),
+        "`L()` makes no instance of lib's `L`: {:?}",
+        main.uses
     );
 }
