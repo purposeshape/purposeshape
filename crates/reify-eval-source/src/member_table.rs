@@ -35,6 +35,7 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
 use crate::objective::{Sense, WrittenObjective};
+use crate::path_arguments::PathArguments;
 use crate::port_body;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
@@ -201,9 +202,10 @@ impl Member {
 
 /// Whether a member is visible from outside the instance that has it, by
 /// spec 7.4's default: a `let` is visible only when written `pub`; a param, a
-/// sub, a collection and a port always are; every other form never is. The
-/// `priv` modifier is the existing compile's to check, in its expression
-/// compiler.
+/// collection and a port always are; a sub is unless written `priv`, which
+/// makes it no hop of a path argument (docs/prds/solve-on-the-core.md D18);
+/// every other form never is. The `priv` modifier on any other form is the
+/// existing compile's to check, in its expression compiler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Visibility {
     Public,
@@ -449,6 +451,9 @@ pub(crate) struct LoweredTable {
     /// Its subs' and keyed entries' arguments, checked against their
     /// definitions once every table exists.
     pub(crate) argument_names: ArgumentNames,
+    /// Its subs' and keyed entries' arguments written by path, resolved once
+    /// every table exists.
+    pub(crate) path_arguments: PathArguments,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -507,6 +512,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         subject_checks: Vec::new(),
         repeated_names: RepeatedNames::default(),
         argument_names: ArgumentNames::default(),
+        path_arguments: PathArguments::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -583,6 +589,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         subject_checks: Vec::new(),
         repeated_names: RepeatedNames::default(),
         argument_names: ArgumentNames::default(),
+        path_arguments: PathArguments::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -984,6 +991,7 @@ struct Lowering<'l> {
     subject_checks: Vec<SubjectCheck>,
     repeated_names: RepeatedNames,
     argument_names: ArgumentNames,
+    path_arguments: PathArguments,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -1021,6 +1029,7 @@ impl<'l> Lowering<'l> {
             subject_checks: self.subject_checks,
             repeated_names: self.repeated_names,
             argument_names: self.argument_names,
+            path_arguments: self.path_arguments,
         }
     }
 
@@ -1842,6 +1851,7 @@ impl<'l> Lowering<'l> {
             self.diagnostics
                 .extend(braces::repeated_lets(&written_lets, instance.of, target));
             self.argument_names.record(instance, &target.name);
+            self.path_arguments.record(instance, &target.name);
         }
         let target_scope = braces_names.as_ref().map(|(_, names)| names.scope());
         let lets = self.braces_lets(instance.of, &written_lets, written, target_scope.as_ref());
@@ -2286,6 +2296,7 @@ fn declared_names<'d>(decl: &'d MemberDecl, into: &mut Vec<&'d str>) {
 fn visibility(decl: &MemberDecl) -> Visibility {
     match decl {
         MemberDecl::Let(binding) if binding.is_pub => Visibility::Public,
+        MemberDecl::Sub(sub) if sub.is_priv => Visibility::Private,
         MemberDecl::Param(_) | MemberDecl::Sub(_) | MemberDecl::Port(_) => Visibility::Public,
         MemberDecl::Let(_)
         | MemberDecl::Constraint(_)

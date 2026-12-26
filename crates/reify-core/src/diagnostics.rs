@@ -863,6 +863,22 @@ pub enum DiagnosticCode {
     CostRobustnessTradeoffNotAccepted,
     /// Error: a sub's argument names no parameter of its definition.
     SubArgumentNamesNoParameter,
+    /// Error: a hop of a path argument names no member of the definition it
+    /// is looked for in. Origin: the second output.
+    PathHopNamesNoMember,
+    /// Error: a hop of a path argument names a member that is not a single
+    /// sub: a `let`, a parameter, a port or another form. Origin: the second
+    /// output.
+    PathHopNotASingleSub,
+    /// Error: a hop of a path argument names a `priv` sub. Origin: the
+    /// second output.
+    PathHopPrivateSub,
+    /// Error: a hop of a path argument names a list or keyed collection,
+    /// which is not accepted yet. Origin: the second output.
+    PathHopCollectionNotAccepted,
+    /// Error: the last name of a path argument is a `let`, which cannot be
+    /// set from outside. Origin: the second output.
+    PathLastNameIsLet,
     /// Error: a parse error with no more specific kind.
     ParseSyntaxError,
     /// Error: the grammar joined a member-list line onto the previous member.

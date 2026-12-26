@@ -53,6 +53,7 @@ mod names;
 mod objective;
 mod objective_terms;
 mod padded_defaults;
+mod path_arguments;
 mod port_body;
 mod precision;
 mod program_modules;

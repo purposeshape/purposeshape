@@ -5,7 +5,9 @@
 //! which compare guards by content, run on them ([`crate::repeated_names`]);
 //! each argument its subs and keyed entries write is checked to name a
 //! parameter of its definition, read from that definition's table
-//! ([`crate::argument_names`]); and what it uses is recorded. Then the
+//! ([`crate::argument_names`]), and each written by path to resolve hop by
+//! hop through the tables ([`crate::path_arguments`]); and what it uses is
+//! recorded. Then the
 //! constructor `auto`s with an anchor are recorded ([`auto_anchors`]), what
 //! each table's constraints can read ([`can_read`]), and what each of its
 //! sources can affect ([`can_affect`]).
@@ -21,8 +23,11 @@ use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
 use crate::member_kind::MemberKind;
-use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
+use crate::member_table::{
+    CollectionMember, DeclaredType, LoweredTable, Member, MemberTable, Visibility,
+};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::path_arguments::{Declaration, Declared, PathArguments};
 use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
 use crate::repeated_names::RepeatedNames;
@@ -78,6 +83,7 @@ pub(crate) fn finish<'p, 'm>(
             subject_checks: checks,
             repeated_names,
             argument_names,
+            path_arguments,
         } = table;
         subject_checks.extend(checks);
         used.push(uses::uses(
@@ -97,6 +103,7 @@ pub(crate) fn finish<'p, 'm>(
             TableChecks {
                 repeated_names,
                 argument_names,
+                path_arguments,
             },
         ));
     }
@@ -192,14 +199,16 @@ struct TableChecks {
     repeated_names: RepeatedNames,
     /// The arguments its subs and keyed entries write.
     argument_names: ArgumentNames,
+    /// The arguments its subs and keyed entries write by path.
+    path_arguments: PathArguments,
 }
 
 impl TableChecks {
     /// Each check run on the table's finished `units`, a definition's table
     /// read through `index`, its reports appended to `diagnostics`. A sub
     /// declared in a trait is lowered once in each conforming definition's
-    /// table, so an argument's report at a site already reported is dropped
-    /// (`specialisation_reports`).
+    /// table, so an argument's or a path's report at a site already reported
+    /// is dropped (`specialisation_reports`).
     fn check(self, units: &Units, index: &Index<'_, '_, '_>, diagnostics: &mut Vec<Diagnostic>) {
         self.repeated_names.check(units, diagnostics);
         let mut found = Vec::new();
@@ -209,6 +218,15 @@ impl TableChecks {
                     .tables
                     .get(definition)
                     .map(|(table, _)| table.declares_parameter(name))
+            },
+            &mut found,
+        );
+        self.path_arguments.check(
+            |definition, name| {
+                index
+                    .tables
+                    .get(definition)
+                    .map(|(table, _)| path_declared(table, name))
             },
             &mut found,
         );
@@ -454,6 +472,65 @@ fn held_cell_names(table: &MemberTable, into: &mut Vec<String>) {
         for branch in &member.branches {
             held_cell_names(branch, into);
         }
+    }
+}
+
+/// What `table` declares under `name`, as a path argument's hop or last
+/// name reads it ([`crate::path_arguments`]): each member of that name at
+/// the top level, then in each branch, nested ones included.
+fn path_declared<'t>(table: &'t MemberTable, name: &str) -> Declared<'t> {
+    let mut members = Vec::new();
+    path_declarations(table, name, &mut members);
+    Declared {
+        parameter: table.declares_parameter(name),
+        members,
+    }
+}
+
+fn path_declarations<'t>(table: &'t MemberTable, name: &str, into: &mut Vec<Declaration<'t>>) {
+    for member in table {
+        if member.name.as_ref().is_some_and(|n| n.as_str() == name) {
+            into.push(path_declaration(member));
+        }
+        for branch in &member.branches {
+            path_declarations(branch, name, into);
+        }
+    }
+}
+
+/// What `member` is, as a hop of a path.
+fn path_declaration(member: &Member) -> Declaration<'_> {
+    match member.kind {
+        MemberKind::Sub if member.visibility == Visibility::Private => Declaration::PrivateSub,
+        MemberKind::Sub => match &member.declared_type {
+            DeclaredType::Definition(definition) => Declaration::Sub(definition),
+            _ => Declaration::Unresolved,
+        },
+        MemberKind::Collection => Declaration::Collection(match member.collection {
+            Some(CollectionMember::Keyed(_)) => "a keyed collection",
+            _ => "a list collection",
+        }),
+        MemberKind::Cell | MemberKind::GeometryMember if member.parameter => {
+            Declaration::NotASub("a parameter")
+        }
+        MemberKind::Cell | MemberKind::GeometryMember => Declaration::Let,
+        MemberKind::Port => Declaration::NotASub("a port"),
+        MemberKind::AssociatedFunction => Declaration::NotASub("a `fn`"),
+        MemberKind::AssociatedType => Declaration::NotASub("an associated `type`"),
+        MemberKind::Sketch => Declaration::NotASub("a sketch"),
+        MemberKind::Constraint
+        | MemberKind::CountConstraint
+        | MemberKind::AppliedConstraintDefinition
+        | MemberKind::AppliedPurpose
+        | MemberKind::Objective
+        | MemberKind::GuardedGroup
+        | MemberKind::MatchGroup
+        | MemberKind::Connect
+        | MemberKind::Chain
+        | MemberKind::Relate
+        | MemberKind::Meta
+        | MemberKind::ForallConstraint
+        | MemberKind::ForallConnect => Declaration::NotASub("a member that is not a sub"),
     }
 }
 

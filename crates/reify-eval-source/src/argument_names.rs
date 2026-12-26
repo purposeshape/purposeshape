@@ -6,6 +6,10 @@
 //! trait declares is lowered in the table of each definition that conforms,
 //! and a generic's in each specialisation's, so the error at an argument's
 //! site is reported once (`specialisation_reports::report_unrepeated`).
+//!
+//! This judges a one-name argument only. An assignment written by path is
+//! resolved hop by hop, its last name judged by the same test, in
+//! [`crate::path_arguments`].
 
 use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
