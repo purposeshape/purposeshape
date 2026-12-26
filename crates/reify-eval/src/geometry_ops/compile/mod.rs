@@ -25,9 +25,10 @@ use crate::op_env::OpEnv;
 // entry, and step-16 removes the last one.
 use super::{
     instance_member_not_yet_realized, lookup_curve, lookup_modify, lookup_pattern,
-    lookup_primitive, lookup_profile, lookup_sweep, lookup_transform,
+    lookup_profile, lookup_sweep, lookup_transform,
 };
 
+mod dispatch_table;
 mod primitive;
 
 /// [`compile_geometry_op_in`] over an [`OpEnv`] built from the three
@@ -179,7 +180,7 @@ pub(crate) fn compile_geometry_op_in(
     };
 
     match op {
-        CompiledGeometryOp::Primitive { kind, args } => lookup_primitive(*kind)
+        CompiledGeometryOp::Primitive { kind, args } => primitive::lookup_primitive(*kind)
             .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
             (kind, args, env, diagnostics),
         CompiledGeometryOp::Boolean { op, left, right } => {
