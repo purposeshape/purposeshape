@@ -185,7 +185,7 @@ use std::fmt;
 /// catalogue.
 ///
 /// `pub` with its literal on one line because the verify pipeline's
-/// PDOCCOVER-DRIFT probes (`tests/infra/test_verify_scope.sh`,
+/// PDOCCOVER-DRIFT probes (`tests/infra/test_verify_scope_branch.sh`,
 /// `tests/infra/reify_audit_inputs.py`) scrape `pub const` from this source.
 pub const REGISTRY_CENSUS_PATH: &str = "crates/reify-compiler/src/builtin_families.rs";
 

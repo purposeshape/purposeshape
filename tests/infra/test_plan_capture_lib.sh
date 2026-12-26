@@ -3,7 +3,7 @@
 # tests/infra/test_plan_capture_lib.sh — unit tests for tests/infra/plan_capture_lib.sh
 #
 # Validates fork-free plan capture/match helpers introduced for task #4708:
-# hardening test_verify_scope.sh B9-default against nondeterministic --print-plan
+# hardening test_verify_scope_narrowing.sh B9-default against nondeterministic --print-plan
 # output under concurrent load (esc-4574-42 class: pipe-to-grep EINTR).
 #
 # Covers:
@@ -501,7 +501,7 @@ assert "plan_is_narrowing_axis_line (o): empty line is OFF-axis" \
 # would be silently misclassified as off-axis, quietly emptying the axis subset
 # that MG-B5/MG-B6a assert an absence over.
 #
-# The BEHAVIOURAL backstop is test_verify_scope.sh Scenario MG-B5-control: with
+# The BEHAVIOURAL backstop is test_verify_scope_narrowing.sh Scenario MG-B5-control: with
 # narrowing active it requires the override's crates ON the axis and ABSENT off
 # it, so such a site would RED there. This unit case does not defend the
 # ordering; it records that the ordering is deliberate and names what does. (#6391)

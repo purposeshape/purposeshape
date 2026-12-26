@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/infra/plan_capture_lib.sh — fork-free plan capture/match helpers
 #
-# Sourceable library for test_verify_scope.sh and sibling infra tests.
+# Sourceable library for the test_verify_scope*.sh members and sibling infra tests.
 # Provides robust, concurrency-safe helpers for capturing and asserting
 # on verify.sh --print-plan output.
 #
@@ -39,8 +39,8 @@ _REIFY_PLAN_CAPTURE_LIB_SH_SOURCED=1
 #
 # Iterates <dump> line-by-line via `read` and applies [[ =~ ]] on each line,
 # keeping the fork-free property (no pipe, no subshell) while restoring
-# grep -qE per-line semantics. Covers all ERE patterns used by
-# test_verify_scope.sh: alternation (a|b), .* (same-line only),
+# grep -qE per-line semantics. Covers all ERE patterns used by the
+# test_verify_scope*.sh members: alternation (a|b), .* (same-line only),
 # \. (literal dot), \* (literal star), empty pattern (matches any line).
 #
 # Rationale: fork-free — no pipe, no subshell. Eliminates the EINTR class
@@ -298,7 +298,7 @@ plan_step_index() {
 # the next paragraph.
 #
 # This function encodes a MODEL of verify.sh, so it can go stale. The BEHAVIOURAL
-# drift guard is tests/infra/test_verify_scope.sh Scenario MG-B5-control, which
+# drift guard is tests/infra/test_verify_scope_narrowing.sh Scenario MG-B5-control, which
 # captures a real narrowing-ACTIVE plan and fails if the override's crates ever
 # reach a line this classifier does not recognise as on-axis. Do not rely on this
 # comment alone to keep the model true.
@@ -351,7 +351,7 @@ plan_narrowing_axis_match() {
 #
 # "Off-axis" deliberately includes comment lines and non-cargo command lines, not
 # just the fixed-crate cargo axes — that total-complement property is what makes
-# this usable as test_verify_scope.sh Scenario MG-B5-control's classifier drift
+# this usable as test_verify_scope_narrowing.sh Scenario MG-B5-control's classifier drift
 # guard: a crate that reaches ANY line the classifier does not recognise as
 # on-axis shows up here.
 #

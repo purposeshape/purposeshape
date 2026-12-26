@@ -65,6 +65,10 @@ scripts/reify_verify/selection.py    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-trial-truth/coverage.toml    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-snapshot-function/coverage.toml    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-no-extra-work/coverage.toml    tests/infra/test_skill_coverage_records.sh
+# Task 9113: verify_scope_fixture_lib.sh is sourced by the five test_verify_scope*.sh scenario
+# members and read by the source-mode member test_verify_scope_source_mode.sh; the wildcard selects
+# all six, and deliberately inherits test_verify_scope.sh's LONG_LEAF_WALLS wall for the loop.
+tests/infra/verify_scope_fixture_lib.sh    tests/infra/test_verify_scope*.sh
 # Task 10333: the selective-infra leaf fixture builders; an edit selects every suite that imports them.
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.

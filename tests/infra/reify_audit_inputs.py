@@ -7,7 +7,8 @@ Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the suites import it via the sys.path idiom.
 
 Each derivation reads the same definitions tests/infra/test_verify_scope.sh's
-PT-DRIFT, PDIAG-DRIFT and PDOCCOVER-DRIFT scrape, so every copy of a predicate
+PT-DRIFT and tests/infra/test_verify_scope_branch.sh's PDIAG-DRIFT and
+PDOCCOVER-DRIFT scrape, so every copy of a predicate
 is probed against the one Rust source. A derivation that finds nothing returns
 an empty corpus; the caller asserts it is not.
 """

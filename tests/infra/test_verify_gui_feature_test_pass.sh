@@ -410,7 +410,7 @@ S_GUI="$(_gui_pass_count "$P_S_GUI")"
 # presence proves RUN_RUST=1 (so test passes were emitted at all), and it pins
 # that computing the closure for scope=staged does NOT activate narrowing —
 # clippy and the workspace nextest pass keep --workspace, exactly as
-# tests/infra/test_verify_scope.sh's B9-default scenario requires.
+# tests/infra/test_verify_scope_narrowing.sh's B9-default scenario requires.
 assert "b13: the staged plan is a real full-workspace plan (carries 'cargo clippy --workspace')" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "cargo clippy --workspace"' _ "$P_S_DOC"
 assert "b13: a --scope staged plan (no --narrow) whose closure is reify-doc does NOT emit the gui-feature pass (got $S_DOC)" \
@@ -483,10 +483,10 @@ assert "b14: closure unavailable (ALL sentinel) on --scope staged still emits �
 # restricted it to scope=branch would print `closure=` here and still pass every
 # count assertion above.  Asserting the header's exact `affected= closure=ALL`
 # tail therefore pins two things at once: the staged-tier wiring, and the
-# APPEND-ONLY shape of the narrowing header (test_verify_scope.sh greps
-# `NARROW_ACTIVE=0 affected=ALL` as an unanchored substring and
-# plan_capture_lib.sh matches `NARROW_ACTIVE=([0-9]+)`; both survive a trailing
-# append and neither survives a reordering).
+# APPEND-ONLY shape of the narrowing header (the test_verify_scope*.sh members
+# read NARROW_ACTIVE and affected by name through plan_header_fields_are, and
+# plan_capture_lib.sh's plan_narrow_active matches `NARROW_ACTIVE=([0-9]+)`;
+# both survive a trailing append).
 assert "b14: the staged closure is actually COMPUTED (header carries closure=ALL, not an empty closure)" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "NARROW_ACTIVE=0 affected= closure=ALL"' _ "$P_N_STAGED"
 
@@ -585,10 +585,10 @@ assert "b15: the computed-empty staged plan is a real full-workspace plan (carri
 # `affected= closure=ALL` header assertion closes for the ALL case — without
 # this, a b15 count of 0 would be satisfied by an implementation that simply
 # stopped computing the closure on the staged tier.  Asserting the exact tail
-# also pins the APPEND-ONLY shape of the header (test_verify_scope.sh greps
-# `NARROW_ACTIVE=0 affected=ALL` unanchored and plan_capture_lib.sh matches
-# `NARROW_ACTIVE=([0-9]+)`; both survive a trailing append, neither survives a
-# reordering).
+# also pins the APPEND-ONLY shape of the header (the test_verify_scope*.sh
+# members read NARROW_ACTIVE and affected by name through
+# plan_header_fields_are, and plan_capture_lib.sh's plan_narrow_active matches
+# `NARROW_ACTIVE=([0-9]+)`; both survive a trailing append).
 assert "b15: the staged closure is COMPUTED and EMPTY (header carries closure= with the from-diff licence)" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "NARROW_ACTIVE=0 affected= closure= from_diff=1"' _ "$P_IN_STAGED"
 
