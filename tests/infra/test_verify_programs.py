@@ -529,5 +529,21 @@ class TestParseCargoArgs(unittest.TestCase):
         self.assertIn("--bogus", str(caught.exception))
 
 
+class TestSplitScriptArgv(unittest.TestCase):
+    """(i) The naming and build scripts' argv: their own options, then `--`, then cargo's words."""
+
+    def test_the_first_separator_splits(self):
+        self.assertEqual(
+            programs.split_script_argv(["--programs", "p", "--", "-p", "a", "--", "x"]),
+            (["--programs", "p"], True, ["-p", "a", "--", "x"]),
+        )
+
+    def test_no_separator_is_all_own_words(self):
+        self.assertEqual(programs.split_script_argv(["--programs", "p"]), (["--programs", "p"], False, []))
+
+    def test_a_trailing_separator_has_no_cargo_words(self):
+        self.assertEqual(programs.split_script_argv(["--"]), ([], True, []))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

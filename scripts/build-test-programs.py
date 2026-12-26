@@ -54,6 +54,7 @@ from pathlib import Path
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 from reify_verify import programs  # noqa: E402  (after sys.path manipulation)
+from reify_verify.stepproc import shell_status  # noqa: E402  (after sys.path manipulation)
 
 EXIT_BREACH = 1
 EXIT_USAGE = 2
@@ -63,7 +64,7 @@ FILTER_PLATFORM = "--filter-platform"
 
 
 def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
-    own, separator, rest = _split(argv)
+    own, separator, rest = programs.split_script_argv(argv)
     parser = argparse.ArgumentParser(
         prog="build-test-programs.py",
         usage="build-test-programs.py --programs P --binaries-metadata B --cargo-metadata C -- <cargo nextest list args>",
@@ -77,25 +78,13 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     return args, rest
 
 
-def _split(argv: list[str]) -> tuple[list[str], bool, list[str]]:
-    if "--" not in argv:
-        return argv, False, []
-    index = argv.index("--")
-    return argv[:index], True, argv[index + 1 :]
-
-
-def exit_status(returncode: int) -> int:
-    """A child's status as a shell reports it: 128 + N for a child killed by signal N."""
-    return 128 - returncode if returncode < 0 else returncode
-
-
 def run_to_file(argv: list[str], target: Path) -> int:
     """Run `argv` with stdout to a temporary file beside `target`, renamed onto it on exit 0."""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
-            status = exit_status(subprocess.run(argv, stdout=handle).returncode)
+            status = shell_status(subprocess.run(argv, stdout=handle).returncode)
         if status == 0:
             os.replace(temporary, target)
         return status

@@ -220,6 +220,16 @@ def parse_cargo_args(argv: Sequence[str]) -> Selection:
     return Selection(packages=None if workspace else tuple(packages), features=tuple(features), release=release)
 
 
+def split_script_argv(argv: Sequence[str]) -> tuple[list[str], bool, list[str]]:
+    """The naming and build scripts' argv, split at its first `--`: (their own words, whether `--` was
+    there, the cargo words after it). With no `--`, every word is the script's own."""
+    words = list(argv)
+    if "--" not in words:
+        return words, False, []
+    index = words.index("--")
+    return words[:index], True, words[index + 1 :]
+
+
 def _split_features(value: str) -> list[str]:
     return [feature for feature in value.replace(",", " ").split() if feature]
 

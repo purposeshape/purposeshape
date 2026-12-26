@@ -31,13 +31,14 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from reify_verify import programs  # noqa: E402  (after sys.path manipulation)
+from reify_verify.stepproc import shell_status  # noqa: E402  (after sys.path manipulation)
 
 EXIT_USAGE = 2
 METADATA = ("cargo", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1")
 
 
 def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
-    own, separator, selection = _split(argv)
+    own, separator, selection = programs.split_script_argv(argv)
     parser = argparse.ArgumentParser(
         prog="name-test-programs.py",
         usage="name-test-programs.py --programs P --left-out L -- <cargo selection args>",
@@ -48,13 +49,6 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     if not separator:
         parser.error("the cargo selection follows `--`")
     return args, selection
-
-
-def _split(argv: list[str]) -> tuple[list[str], bool, list[str]]:
-    if "--" not in argv:
-        return argv, False, []
-    index = argv.index("--")
-    return argv[:index], True, argv[index + 1 :]
 
 
 def main(argv: list[str]) -> int:
@@ -68,7 +62,7 @@ def main(argv: list[str]) -> int:
         return EXIT_USAGE
     metadata = subprocess.run(METADATA, stdout=subprocess.PIPE, text=True)
     if metadata.returncode != 0:
-        status = 128 - metadata.returncode if metadata.returncode < 0 else metadata.returncode
+        status = shell_status(metadata.returncode)
         print(f"name-test-programs: `{' '.join(METADATA)}` exited {status}", file=sys.stderr)
         return status
     try:
