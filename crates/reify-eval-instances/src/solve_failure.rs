@@ -16,8 +16,17 @@ use crate::content::content_of;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SolveFailure {
     /// Something the solve must read failed: by its typed steps below the
-    /// solve's instance (decision D10).
-    Blocked { by: Vec<PathStep> },
+    /// solve's instance (decision D10). `constraints` names, by their typed
+    /// steps below the same instance, the counting constraints whose failure
+    /// blocked the solve there, in the order first read; none where no
+    /// constraint's did (a given argument or a guard read before the
+    /// first trial, or a structure read). A reader of the unknown that the
+    /// solve names here is blocked where the solve is, at `by`; every other
+    /// reader is blocked by the unknown (leaf η #11843, esc-11843-1).
+    Blocked {
+        by: Vec<PathStep>,
+        constraints: Vec<Vec<PathStep>>,
+    },
     /// A kind of problem not built yet.
     NotBuiltYet { kind: UnbuiltSolve },
 }
@@ -42,8 +51,6 @@ pub enum UnbuiltSolve {
     PoseUnknowns,
     /// Several tied real unknowns that no objective reads (#12086).
     SeveralTiedRealUnknowns,
-    /// The report for a loop, where a solve answered "cycle" (#11843).
-    LoopReport,
     /// The default over real numbers (#11849).
     DefaultOverRealNumbers,
     /// Discrete and real unknowns in one part (#11851).
@@ -79,15 +86,18 @@ impl SolveFailure {
 
     /// The failure as the solve of an instance above would name it, where
     /// `instance` is the typed steps, below that outer instance, of the
-    /// instance whose solve answered it: a `Blocked`'s steps prefixed by
-    /// `instance`, since they are below the solving instance; every other
-    /// failure unchanged. The one home of the rule, for the trial walk
-    /// ([`crate::trial_walk`]), which alone knows the solving instance
-    /// where it reads an inner solve's own failure (C4).
+    /// instance whose solve answered it: a `Blocked`'s steps, `by` and each
+    /// constraint's, prefixed by `instance`, since they are below the
+    /// solving instance; every other failure unchanged. The one home of the
+    /// rule, for the trial walk ([`crate::trial_walk`]), which alone knows
+    /// the solving instance where it reads an inner solve's own failure
+    /// (C4), and the host's `blocked_by`.
     pub(crate) fn below(self, instance: &[PathStep]) -> SolveFailure {
+        let prefixed = |steps: Vec<PathStep>| instance.iter().cloned().chain(steps).collect();
         match self {
-            SolveFailure::Blocked { by } => SolveFailure::Blocked {
-                by: instance.iter().cloned().chain(by).collect(),
+            SolveFailure::Blocked { by, constraints } => SolveFailure::Blocked {
+                by: prefixed(by),
+                constraints: constraints.into_iter().map(prefixed).collect(),
             },
             not_built @ SolveFailure::NotBuiltYet { .. } => not_built,
         }
@@ -144,7 +154,6 @@ impl UnbuiltSolve {
             UnbuiltSolve::SeveralTiedRealUnknowns => {
                 "several tied real unknowns that no objective reads"
             }
-            UnbuiltSolve::LoopReport => "the report for a loop",
             UnbuiltSolve::DefaultOverRealNumbers => "the default over real numbers",
             UnbuiltSolve::DiscreteAndRealInOnePart => "discrete and real unknowns in one part",
             UnbuiltSolve::DiscreteSearch => "the search over discrete unknowns",
@@ -161,7 +170,6 @@ impl UnbuiltSolve {
             | UnbuiltSolve::PoseAndRealInOnePart => 11864,
             UnbuiltSolve::PoseUnknowns => 11860,
             UnbuiltSolve::SeveralTiedRealUnknowns => 12086,
-            UnbuiltSolve::LoopReport => 11843,
             UnbuiltSolve::DefaultOverRealNumbers => 11849,
             UnbuiltSolve::DiscreteAndRealInOnePart => 11851,
             UnbuiltSolve::DiscreteSearch => 11847,
@@ -241,6 +249,7 @@ mod tests {
             by: vec![PathStep::Member(
                 PathName::new("load").expect("a test name is a name"),
             )],
+            constraints: Vec::new(),
         };
         assert_eq!(blocked.code(), "blocked");
         assert_eq!(blocked.task(), None);
@@ -251,15 +260,21 @@ mod tests {
         let not_built = |kind| SolveFailure::NotBuiltYet { kind };
         let blocked = |k| SolveFailure::Blocked {
             by: vec![PathStep::Constraint(k)],
+            constraints: Vec::new(),
+        };
+        let named = |k| SolveFailure::Blocked {
+            by: vec![PathStep::Constraint(0)],
+            constraints: vec![vec![PathStep::Constraint(k)]],
         };
         let failures = [
             not_built(UnbuiltSolve::RealSearch),
             not_built(UnbuiltSolve::SeveralTiedRealUnknowns),
             not_built(UnbuiltSolve::StructureControlledBySameSolve),
             not_built(UnbuiltSolve::PresenceAffectedInGroup),
-            not_built(UnbuiltSolve::LoopReport),
             blocked(0),
             blocked(1),
+            named(1),
+            named(2),
         ];
         for (i, failure) in failures.iter().enumerate() {
             assert_eq!(failure.content(), failure.clone().content());
@@ -278,18 +293,48 @@ mod tests {
     }
 
     /// An inner solve's `Blocked` re-answered by an outer solve names its
-    /// steps below the outer instance: the solving instance's steps first.
+    /// steps below the outer instance: the solving instance's steps first,
+    /// for what blocks it and for each constraint it names, in order.
     #[test]
     fn a_blocked_failure_below_an_instance_is_prefixed_by_its_steps() {
         let blocked = SolveFailure::Blocked {
             by: vec![name("blank")],
+            constraints: vec![vec![PathStep::Constraint(2)], vec![PathStep::Constraint(0)]],
         };
         assert_eq!(
             blocked.below(&[name("a"), name("b")]),
             SolveFailure::Blocked {
                 by: vec![name("a"), name("b"), name("blank")],
+                constraints: vec![
+                    vec![name("a"), name("b"), PathStep::Constraint(2)],
+                    vec![name("a"), name("b"), PathStep::Constraint(0)],
+                ],
             }
         );
+    }
+
+    /// The constraints a `Blocked` names are part of what it is: two that
+    /// differ only in them, or in their order, are different failures.
+    #[test]
+    fn a_blocked_failure_s_content_covers_the_constraints_it_names() {
+        let blocked = |constraints: Vec<Vec<PathStep>>| SolveFailure::Blocked {
+            by: vec![name("blank")],
+            constraints,
+        };
+        let c = |k| vec![PathStep::Constraint(k)];
+        let none = blocked(Vec::new());
+        let two = blocked(vec![c(2)]);
+        let two_then_zero = blocked(vec![c(2), c(0)]);
+        let zero_then_two = blocked(vec![c(0), c(2)]);
+        assert_eq!(two.content(), blocked(vec![c(2)]).content());
+        for (a, b) in [
+            (&none, &two),
+            (&two, &two_then_zero),
+            (&two_then_zero, &zero_then_two),
+        ] {
+            assert_ne!(a, b);
+            assert_ne!(a.content(), b.content(), "{a:?} and {b:?}");
+        }
     }
 
     /// "Not built yet" names a kind, not a place: below any instance it is
@@ -308,15 +353,9 @@ mod tests {
     fn a_failure_below_no_steps_is_unchanged() {
         let blocked = SolveFailure::Blocked {
             by: vec![name("blank")],
+            constraints: vec![vec![PathStep::Constraint(2)]],
         };
         assert_eq!(blocked.clone().below(&[]), blocked);
-    }
-
-    /// The report for a loop is not built yet, and leaf η builds it.
-    #[test]
-    fn the_loop_report_not_built_yet_names_leaf_eta() {
-        assert_eq!(UnbuiltSolve::LoopReport.task(), 11843);
-        assert!(!UnbuiltSolve::LoopReport.text().is_empty());
     }
 
     fn described(description: Description) -> Failure {

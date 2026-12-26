@@ -5,7 +5,10 @@
 //! [`Following::next`] gives the reads still missing, or the end, and
 //! [`Following::answer`] takes their answers in the order asked. The walk
 //! under a trial drives it through the trial, and [`crate::Host::gap`] by
-//! plain reads of the final answer, so both follow by one rule.
+//! plain reads of the final answer, so both follow by one rule. One driver
+//! ([`drive`]) answers its reads for every place it is followed from, each
+//! through its own [`FollowerSeam`]: the walk's trial, plain reads before
+//! the first trial (`before_trial`), and the host's final answer.
 //!
 //! A cause's refs are relative to the bindings of the node that read them
 //! (`crate::cause`), and the core resolves no other node's bindings, so the
@@ -37,12 +40,23 @@
 //! start outside the owner. Each place is followed once, so it ends; and an
 //! undetermined verdict never ends without a start: where nothing else is
 //! found, the gap starts at the verdict.
+//!
+//! A failure is followed here too ([`FailureFollowing`], leaf η #11843):
+//! while what failed is the core's blocked-by at a ref, the ref is placed by
+//! the same binding placement and the node there read, to where the
+//! failure starts. The walk under a trial and [`crate::Host::blocked_by`]
+//! both drive it, so they name one start. A node that reads an unknown
+//! whose solve is blocked starts at the unknown, unless the solve names it
+//! among the constraints that blocked it: then it starts where the solve's
+//! failure starts (esc-11843-1).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use reify_core::PathName;
-use reify_eval_core::{Ref, Step};
+use reify_eval_core::{Failure, Ref, Step};
 use reify_ir::Value;
 
 use crate::cause::{Cause, Undefined};
@@ -51,6 +65,7 @@ use crate::constraint_name::{Located, PlaceName};
 use crate::core_seam::Read;
 use crate::declarations::{self, CollectionAt, MadeList};
 use crate::problem::{ChildInstances, ConstraintShape, Problem};
+use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
 
@@ -81,10 +96,6 @@ impl Wanted {
             ReadAs::Problem => joined(&self.at, [&step_map::problem()]),
             ReadAs::MadeList => joined(&self.at, [&step_map::made_list()]),
         }
-    }
-
-    pub(crate) fn read(&self) -> ReadAs {
-        self.read
     }
 }
 
@@ -125,6 +136,83 @@ pub(crate) enum Next {
 pub(crate) struct Followed {
     pub(crate) first_hop: Vec<PlaceName>,
     pub(crate) starts: Vec<PlaceName>,
+}
+
+/// A seam the follower's reads are made through: one for each place
+/// [`drive`] is driven from.
+pub(crate) trait FollowerSeam {
+    /// What the nodes `at`, each as steps below the owner, give, read as
+    /// `T`, in `at`'s order.
+    fn read_each<T: reify_eval_core::Value>(
+        &mut self,
+        at: &[Vec<Step>],
+    ) -> impl Future<Output = Vec<Read<T>>> + Send;
+}
+
+/// Where `following`'s cause goes, its reads made through `seam`. The reads
+/// a step asks of one kind are asked as one batch, and each answer goes back
+/// in the order asked.
+pub(crate) async fn drive(mut following: Following, seam: &mut impl FollowerSeam) -> Followed {
+    loop {
+        match following.next() {
+            Next::Read(wanted) => {
+                let got = read_wanted(&wanted, seam).await;
+                following.answer(got);
+            }
+            Next::End(followed) => return followed,
+        }
+    }
+}
+
+/// The answer of `future`, which never waits: a seam that reads final
+/// answers reads them at once, so the host follows with [`drive`] too.
+///
+/// # Panics
+///
+/// Where `future` waits.
+pub(crate) fn at_once<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    match future.as_mut().poll(&mut cx) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("a follower whose seam reads final answers never waits"),
+    }
+}
+
+/// What each of `wanted` gives through `seam`, in `wanted`'s order: the
+/// reads of each kind, in the order first asked, as one batch.
+async fn read_wanted(wanted: &[Wanted], seam: &mut impl FollowerSeam) -> Vec<Got> {
+    let mut batches: Vec<(ReadAs, Vec<usize>)> = Vec::new();
+    for (index, wanted) in wanted.iter().enumerate() {
+        match batches.iter_mut().find(|(read, _)| *read == wanted.read) {
+            Some((_, indices)) => indices.push(index),
+            None => batches.push((wanted.read, vec![index])),
+        }
+    }
+    let mut got: Vec<Option<Got>> = vec![None; wanted.len()];
+    for (read, indices) in batches {
+        let at: Vec<Vec<Step>> = indices.iter().map(|&index| wanted[index].node()).collect();
+        let batch = read_batch(read, &at, seam).await;
+        assert_eq!(batch.len(), indices.len(), "one answer per read asked");
+        for (index, answer) in indices.into_iter().zip(batch) {
+            got[index] = Some(answer);
+        }
+    }
+    got.into_iter()
+        .map(|answer| answer.expect("every read asked is in one batch"))
+        .collect()
+}
+
+/// What the nodes `at` give through `seam`, each read as `read` reads.
+async fn read_batch(read: ReadAs, at: &[Vec<Step>], seam: &mut impl FollowerSeam) -> Vec<Got> {
+    fn gave<T>(reads: Vec<Read<T>>, value: fn(Arc<T>) -> Got) -> Vec<Got> {
+        reads.into_iter().map(|read| Got::of(read, value)).collect()
+    }
+    match read {
+        ReadAs::Cell => gave(seam.read_each::<CellResult>(at).await, Got::Cell),
+        ReadAs::Problem => gave(seam.read_each::<Problem>(at).await, Got::Problem),
+        ReadAs::MadeList => gave(seam.read_each::<MadeList>(at).await, Got::MadeList),
+    }
 }
 
 /// The following of one undetermined verdict, or of one undefined cell.
@@ -417,7 +505,7 @@ impl Following {
             | Cause::LiteralUndef
             | Cause::OperationHadNoValue
             | Cause::ArgumentHadNoValue
-            | Cause::SolveFoundNothing
+            | Cause::Undecided(_)
             | Cause::NotAssignedInTrial => self.start(at, Located::Below, verdict),
         }
     }
@@ -531,6 +619,278 @@ impl Following {
             self.first_hop.push(place);
         }
     }
+}
+
+/// A read the failure follower asks for ([`FailureFollowing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FailureWanted {
+    /// The problem of the instance at these steps below the owner, which
+    /// placing a ref read by a node of it needs.
+    Problem(Vec<Step>),
+    /// The failure of the node at these steps below the owner, read as a
+    /// cell's is: none where it gives a value or is absent.
+    Failure(Vec<Step>),
+}
+
+impl FailureWanted {
+    /// The steps below the owner of the node to read.
+    pub(crate) fn node(&self) -> Vec<Step> {
+        match self {
+            FailureWanted::Problem(instance) => joined(instance, [&step_map::problem()]),
+            FailureWanted::Failure(at) => at.clone(),
+        }
+    }
+}
+
+/// What a [`FailureWanted`] read gave.
+#[derive(Debug, Clone)]
+pub(crate) enum FailureGot {
+    /// The instance's problem; none where the read gave none.
+    Problem(Option<Arc<Problem>>),
+    /// The node's failure; none where it gave a value or is absent.
+    Failure(Option<Failure>),
+}
+
+/// What the failure follower asks next, or how it ends: where the failure
+/// starts, and the last node whose failure was followed to it, `at` below
+/// the owner, with that failure.
+pub(crate) enum FailureNext {
+    Read(FailureWanted),
+    End {
+        start: PlaceName,
+        at: Vec<Step>,
+        failure: Failure,
+    },
+}
+
+/// The following of one failure while it is the core's blocked-by at a
+/// ref, each ref placed below the owner as a cause's is, to the node where
+/// it starts (leaf η #11843; factored from the trial walk, which since
+/// #12640 followed a verdict's failure and a structure read's by one loop).
+/// A pure state machine like [`Following`]: the walk under a trial drives
+/// it through the trial, and [`crate::Host::blocked_by`] by plain reads of
+/// the final answer, so the two cannot disagree on where a failure starts.
+///
+/// The rules. A failure that is no blocked-by starts where it is. A ref
+/// outside the owner starts outside it, named below its writer; one that
+/// cannot be placed is an unresolved start at the node that read it, never
+/// dropped. A node found twice, or one that gives no failure, starts where
+/// it is. A node found failing for its solve's own "blocked" (an unknown,
+/// or its decision) starts where it is, unless that solve names the node
+/// that read it among the constraints that blocked it: then the failure
+/// starts where the solve's does, at its `by` ([`named_blocking`]).
+pub(crate) struct FailureFollowing {
+    /// The node whose failure is followed now.
+    node: Vec<Step>,
+    failure: Failure,
+    seen: HashSet<Vec<Step>>,
+    state: FailureState,
+}
+
+enum FailureState {
+    /// The ref the node's failure is blocked by, placed; none where its
+    /// failure is no blocked-by.
+    Hop(Option<(Placed, Ref)>),
+    /// The ref `read` the node (a verdict where `verdict`) is blocked by,
+    /// to place.
+    Place {
+        verdict: bool,
+        read: Ref,
+    },
+    /// `Place`, waiting for the problem of the node's instance.
+    AwaitProblem {
+        verdict: bool,
+        read: Ref,
+    },
+    /// Waiting for the failure of the node at `0`, the next hop.
+    AwaitFailure(Vec<Step>),
+    /// The failure starts at this place.
+    StartsAt(PlaceName),
+    Ended,
+}
+
+impl FailureFollowing {
+    /// The following of `failure`, the failure of the node at `node` below
+    /// the owner, already read, whose first hop the caller placed: `hop`
+    /// is where the ref the failure is blocked by is, and that ref; none
+    /// where the failure is no blocked-by.
+    pub(crate) fn new(node: Vec<Step>, failure: Failure, hop: Option<(Placed, Ref)>) -> Self {
+        Self {
+            seen: HashSet::from([node.clone()]),
+            node,
+            failure,
+            state: FailureState::Hop(hop),
+        }
+    }
+
+    /// The following of `failure`, the failure of the node at `node` below
+    /// the owner (a verdict where `verdict`, read as a cell's otherwise),
+    /// its first hop placed as every later one is ([`placed`]).
+    pub(crate) fn of_node(node: Vec<Step>, verdict: bool, failure: Failure) -> Self {
+        let state = match blocked_at(&failure) {
+            Some(read) => FailureState::Place {
+                verdict,
+                read: read.clone(),
+            },
+            None => FailureState::Hop(None),
+        };
+        Self {
+            seen: HashSet::from([node.clone()]),
+            node,
+            failure,
+            state,
+        }
+    }
+
+    /// The read still missing, or the end.
+    ///
+    /// # Panics
+    ///
+    /// If a read it asked is not answered yet, or it has ended.
+    pub(crate) fn next(&mut self) -> FailureNext {
+        loop {
+            match std::mem::replace(&mut self.state, FailureState::Ended) {
+                FailureState::Hop(None) => {
+                    return self.end(PlaceName::new(self.node.clone(), Located::Below));
+                }
+                FailureState::Hop(Some((placed, read))) => match placed {
+                    Placed::Below(next) => {
+                        if !self.seen.insert(next.clone()) {
+                            return self.end(PlaceName::new(next, Located::Below));
+                        }
+                        self.state = FailureState::AwaitFailure(next.clone());
+                        return FailureNext::Read(FailureWanted::Failure(next));
+                    }
+                    Placed::Outside => {
+                        return self.end(PlaceName::new(read.steps().to_vec(), Located::Outside));
+                    }
+                    Placed::Unplaced => {
+                        return self.end(PlaceName::new(self.node.clone(), Located::Unresolved));
+                    }
+                },
+                FailureState::Place { verdict, read } => match problem_for(&self.node, verdict) {
+                    Some(instance) => {
+                        self.state = FailureState::AwaitProblem { verdict, read };
+                        return FailureNext::Read(FailureWanted::Problem(instance));
+                    }
+                    None => {
+                        let placed = placed(&self.node, verdict, None, &read);
+                        self.state = FailureState::Hop(Some((placed, read)));
+                    }
+                },
+                FailureState::StartsAt(start) => return self.end(start),
+                FailureState::AwaitProblem { .. } | FailureState::AwaitFailure(_) => {
+                    panic!("a failure follower's read is answered before it is asked again")
+                }
+                FailureState::Ended => panic!("a failure follower that ended is asked no more"),
+            }
+        }
+    }
+
+    /// The answer to the read `next` gave.
+    ///
+    /// # Panics
+    ///
+    /// If it asked no read, or `got` answers a read of another kind.
+    pub(crate) fn answer(&mut self, got: FailureGot) {
+        self.state = match (std::mem::replace(&mut self.state, FailureState::Ended), got) {
+            (FailureState::AwaitProblem { verdict, read }, FailureGot::Problem(problem)) => {
+                let placed = placed(&self.node, verdict, problem.as_deref(), &read);
+                FailureState::Hop(Some((placed, read)))
+            }
+            (FailureState::AwaitFailure(next), FailureGot::Failure(found)) => match found {
+                Some(Failure::WrongType { .. }) | None => {
+                    FailureState::StartsAt(PlaceName::new(next, Located::Below))
+                }
+                Some(found) => {
+                    let named = named_blocking(&self.node, &next, &found);
+                    let state = match (named, blocked_at(&found)) {
+                        (Some(start), _) => FailureState::StartsAt(start),
+                        (None, Some(read)) => FailureState::Place {
+                            verdict: false,
+                            read: read.clone(),
+                        },
+                        (None, None) => FailureState::Hop(None),
+                    };
+                    self.node = next;
+                    self.failure = found;
+                    state
+                }
+            },
+            _ => panic!("a failure follower is answered what it asked"),
+        };
+    }
+
+    fn end(&mut self, start: PlaceName) -> FailureNext {
+        FailureNext::End {
+            start,
+            at: self.node.clone(),
+            failure: self.failure.clone(),
+        }
+    }
+}
+
+/// Where the failure of the node at `from` starts when the node it read,
+/// at `read`, failed with `failure`, a solve's own "blocked" that names
+/// `from` among the constraints whose failure blocked it: where the
+/// solve's failure starts, its `by` below the solving instance
+/// ([`solving_instance`]). None for every other failure, and where the
+/// solve names no such constraint, so that reader starts at the node it
+/// read, as every reader of an unknown whose solve failed does. The one
+/// home of the rule, for both drivers of [`FailureFollowing`]
+/// (esc-11843-1): the ruled `blocked_by` rows of
+/// `solve-left-out/counting-constraint-that-fails-blocks-the-solve` give a
+/// constraint that reads only the blocked unknown the unknown, and the
+/// constraint whose own failure blocked the solve where that failure
+/// starts.
+fn named_blocking(from: &[Step], read: &[Step], failure: &Failure) -> Option<PlaceName> {
+    let Some(SolvesOwn::Solve(SolveFailure::Blocked { by, constraints })) =
+        SolveFailure::own_of(failure)
+    else {
+        return None;
+    };
+    let instance = solving_instance(read);
+    let below = |steps: &[reify_core::PathStep]| {
+        step_map::core_steps(steps)
+            .ok()
+            .map(|core| joined(&instance, &core))
+    };
+    let named = constraints
+        .iter()
+        .any(|constraint| below(constraint).is_some_and(|at| at == from));
+    if !named {
+        return None;
+    }
+    below(&by).map(|at| PlaceName::new(at, Located::Below))
+}
+
+/// The instance whose solve answered a solve's own failure at the node at
+/// `at` below the owner: the instance whose `solves` node holds it, for a
+/// node at or below one; for an unknown's cell, which shares its solve's
+/// failure, the cell's instance ([`cell_instance`]).
+pub(crate) fn solving_instance(at: &[Step]) -> Vec<Step> {
+    match at.iter().position(|step| *step == step_map::solves()) {
+        Some(solves) => at[..solves].to_vec(),
+        None => cell_instance(at),
+    }
+}
+
+/// The ref `failure` is the core's blocked-by at, where it is one: the
+/// next hop a failure is followed by ([`FailureFollowing`]); none for
+/// every other failure, which starts where it is.
+pub(crate) fn blocked_at(failure: &Failure) -> Option<&Ref> {
+    match failure {
+        Failure::BlockedBy { at } => Some(at),
+        _ => None,
+    }
+}
+
+/// Whether the node at `at` below the owner is a constraint's verdict: a
+/// constraint, an instance's own or one in a sub's braces, or a forall
+/// block's constraint's element. Its refs are placed as a verdict's
+/// ([`placed`]); every other node's as a cell's.
+pub(crate) fn is_verdict(at: &[Step]) -> bool {
+    at.last().is_some_and(step_map::is_constraint) || is_element_constraint(at)
 }
 
 /// Where a ref is, placed below the owner by the binding placement causes
@@ -758,4 +1118,10 @@ fn joined<'a>(at: &'a [Step], then: impl IntoIterator<Item = &'a Step>) -> Vec<S
 mod tests;
 
 #[cfg(test)]
+mod failure_following_tests;
+
+#[cfg(test)]
 mod structure_read_tests;
+
+#[cfg(test)]
+mod drive_tests;

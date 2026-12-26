@@ -9,8 +9,9 @@
 //! undefined, its presence is undetermined; failed, it is blocked. Then it
 //! reads its decision, below its instance's solve at its own step, and
 //! answers what a reader of a decision reads ([`Decision::cell_result`]):
-//! the decided value, or undefined because the solve found nothing. With
-//! no decision there, it is undefined, a read of nothing, of class other.
+//! the decided value, or undefined with its solve's reason as its cause, of
+//! the reason's class (leaf η #11843). With no decision there, it is
+//! undefined, a read of nothing, of class other.
 //! Its solve's own failure is the unknown's: where the solve is on a ring,
 //! so is the unknown, whose value the ring leaves undecided, and it answers
 //! cycle, as each unknown of two solves inside each other's trials does
@@ -41,7 +42,7 @@ pub(crate) struct UnknownKind;
 impl Kind for UnknownKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::UNKNOWN;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {

@@ -46,6 +46,7 @@ mod host;
 mod instance;
 mod kernel_slot;
 mod kind_ids;
+pub mod loop_side;
 mod made_arguments;
 mod made_list;
 mod measure;
@@ -79,12 +80,14 @@ mod step_map;
 mod structure_value;
 mod subject_bindings;
 mod summary;
+mod summary_check;
 mod summary_result;
 mod table_site;
 mod term_cells;
 #[cfg(test)]
 mod test_support;
 mod tolerance_class;
+mod trial_verdict;
 pub mod trial_walk;
 mod unit_key;
 mod unit_node;
@@ -103,13 +106,13 @@ pub use constraint_name::{
 pub use decision::{Decided, Decision, Note, SettledBy, Stretch, Supposed};
 pub use failure::{CountFailure, InstanceFailure, KernelKind, Unbuilt};
 pub use host::{
-    AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
-    CoreReport, DecisionAnswer, DemandError, DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer,
-    GroupCounts, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded,
-    LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PartRanksAnswer,
+    AnswerFailure, BestPointAnswer, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer,
+    CoreCounts, CoreReport, DecisionAnswer, DemandError, DrawnAnswer, ExportedAnswer, GapAnswer,
+    GroupAnswer, GroupCounts, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
+    Loaded, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PartRanksAnswer,
     PlacementAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
     Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer, Totals,
-    UnknownAnswer, VerdictAnswer,
+    TrialStateAnswer, TrialVerdictAnswer, UndecidedAnswer, UnknownAnswer, VerdictAnswer,
 };
 pub use kernel_slot::{CALL_NAME, CallAnswer, KernelSlot, call_argument};
 pub use measured::{Comparison, MeasureTree, Measured};
@@ -121,4 +124,6 @@ pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
 pub use structure_value::DECIDED_VALUES_FIELD;
+pub use summary_check::Check;
+pub use trial_verdict::{BestPoint, TrialState, TrialVerdict};
 pub use trial_walk::Trial;

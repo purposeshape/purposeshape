@@ -51,7 +51,9 @@ use std::sync::Arc;
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
-use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
+use reify_eval_source::{
+    CollectionMember, DeclaredType, Member, MemberKind, MemberTable, objective_text,
+};
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::constraint_form::ConstraintForm;
@@ -67,8 +69,9 @@ use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::port_members;
 use crate::problem::{
-    ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
-    ProblemObjective, ProblemUnknown, UnknownAt, UnknownSort, declared_value_type,
+    self, ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild,
+    ProblemConstraint, ProblemObjective, ProblemUnknown, UnknownAt, UnknownSort,
+    declared_value_type,
 };
 use crate::problem_formulas;
 use crate::problem_relations;
@@ -82,7 +85,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 15;
+    const VERSION: u32 = 16;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -175,9 +178,33 @@ pub(crate) fn problem_of(
     listing.problem.relation =
         problem_relations::relation_of(&listing.problem, table, arguments, braces);
     listing.problem.links = problem_relations::links_of(&listing.problem, table, arguments, braces);
+    listing.problem.written = written_by_declarer(arguments, braces);
     listing.problem.formulas =
         problem_formulas::formulas_of(definition, table, arguments, braces, member_kinds);
     Ok(listing.problem)
+}
+
+/// The content of what the instance's declarer wrote for it, `arguments`
+/// and `braces`, as its declarer's problem's child holds them; none where
+/// it wrote nothing, as for a root or an instance made with arguments. So
+/// a sub written nothing lists the problem its definition's root does,
+/// and a node reused at that second place costs no body run (scenario H6,
+/// contract 5.3); such a sub reads nothing its writer wrote, so no loop
+/// closes through what was written for it.
+fn written_by_declarer(
+    arguments: Option<GivenArguments<'_>>,
+    braces: Option<&WrittenBraces>,
+) -> Option<Hash128> {
+    let arguments = arguments
+        .and_then(GivenArguments::written)
+        .map_or(&[][..], WrittenArguments::arguments);
+    if arguments.is_empty() && braces.is_none() {
+        return None;
+    }
+    Some(problem::written_content(
+        arguments,
+        braces.map(|braces| &braces.table),
+    ))
 }
 
 /// A problem as its tables are walked.
@@ -258,6 +285,7 @@ impl Listing<'_> {
             self.problem.objectives.push(ProblemObjective {
                 sense: objective.sense,
                 line: Arc::clone(&objective.line),
+                text: Arc::from(objective_text(objective)),
                 in_braces: site.in_braces(),
                 unit: site.unit(unit),
                 guards: guards.clone(),

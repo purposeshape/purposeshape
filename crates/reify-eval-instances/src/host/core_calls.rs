@@ -405,6 +405,20 @@ impl OnCore {
         }
     }
 
+    /// The core's failure the final answer at `path` is; none where it is a
+    /// value, absent, or pending.
+    ///
+    /// # Panics
+    ///
+    /// As `answer`.
+    pub(crate) fn core_failure_at(&mut self, snapshot: &Snapshot, path: Path) -> Option<Failure> {
+        match self.final_answer(snapshot, path) {
+            Answer::Final(Outcome::Failure(failure)) => Some(failure),
+            Answer::Final(Outcome::Value(_) | Outcome::Absent) | Answer::Pending { .. } => None,
+            Answer::Intermediate(_) => unreachable!("`answer` takes a final or pending answer"),
+        }
+    }
+
     /// The final or pending answer at `path`, as `answer` promises.
     fn final_answer(&mut self, snapshot: &Snapshot, path: Path) -> Answer<Erased> {
         let request = self

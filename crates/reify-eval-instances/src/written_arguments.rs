@@ -137,6 +137,11 @@ impl WrittenArguments {
         &self.writer
     }
 
+    /// The arguments as written, in written order.
+    pub(crate) fn arguments(&self) -> &[Argument] {
+        &self.arguments
+    }
+
     /// What was written for `parameter`: its last argument, unless there
     /// are several and any is guarded; none where no argument names it. An
     /// argument written `auto` is an unknown, with no unit, and a guard

@@ -55,7 +55,9 @@ pub struct SolveReport {
 pub struct LoopReport {
     /// The instance of each solve on the ring, below the writer.
     pub solves: Vec<Vec<PathStep>>,
-    pub closing_reads: Vec<String>,
+    /// The source text of each read that closes it, each once; none for a
+    /// read whose source text was not recorded (`loop_side::ClosingRead`).
+    pub closing_reads: Vec<Option<String>>,
     /// Each unknown at which an `auto` would decide the loop, below the
     /// writer.
     pub auto_at: Vec<Vec<PathStep>>,
@@ -149,7 +151,13 @@ mod tests {
         SolveResult {
             decisions: vec![(
                 unknown(&["p", "h"]),
-                Decision::decided(Value::length(0.05), SettledBy::Objective { rank: 0 }),
+                Decision::decided(
+                    Value::length(0.05),
+                    SettledBy::Objective {
+                        rank: 0,
+                        lines: vec![line(&[], "maximize self.p.h", Sense::Maximize)],
+                    },
+                ),
             )],
             parts,
         }

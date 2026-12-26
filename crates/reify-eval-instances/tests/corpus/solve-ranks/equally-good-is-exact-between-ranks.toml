@@ -1,15 +1,19 @@
 tests = '''a later rank chooses only among candidates with exactly the same value of the earlier rank's objective, so an almost flat first objective still decides, and rescaling it changes nothing.'''
 rule = '''the amendment rulings, 2026-12-15, "Exact (Recommended)". The option: "A later objective chooses only among candidates with the same value of the earlier one. The solve's tolerance is of its unknowns' values (1 micrometre for a length), never of an objective's value. Rewriting an objective without changing its order changes no answer. A search can test that two candidates are equal and cannot prove it." Shown: this model, "`len` = 100 mm, `y` = 50.0001 mm; written `maximize 1000 * y`, the same." The option Leo picked on 2b said "'equally good' is judged within the solve's stated tolerance", without saying of what; this ruling says. Specification 2.2, "Between ranks".'''
-provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `equally-good-is-exact-between-ranks`, from seat design-order, section 3 and its question 1 (the tilted model, the critic's B1); seat catalogue-tracer, Part 4, D4. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `equally-good-is-exact-between-ranks`, from seat design-order, section 3 and its question 1 (the tilted model, the critic's B1); seat catalogue-tracer, Part 4, D4. Turned into this file by the solve plan's leaf α₂ (#12081). The list for `AsmTilt.y` added by the solve plan's leaf η (#11843), whose reference run answered "not built yet" naming the real search for want of it: a leaf widens a list, never an answer (the solve plan, 5.6 and 16).'''
 needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
 answer_basis = '''RULED (as shown: `AsmTilt` 100 mm and 50.0001 mm; `AsmTiltK`, written `maximize 1000 * y`, the same). Traces (seat design-order, section 3): the largest `y` is 50 mm + `len` / 1 000 000: 50.00001 mm at `len` = 10 mm, 50.0001 mm at `len` = 100 mm; it rises with `len`, so the one best candidate at rank 0 is `len` = 100 mm. `maximize 1000 * y` orders the candidates the same way.'''
 note = '''Existing entry: none. Parse: exit 0, so the whole-corpus scenarios compile it today.'''
 options_not_picked = '''"Within a tolerance of the value", shown: "`len` = 10 mm; 99 mm when written `maximize 1000 * y`"; equal within 1 µm of the objective's value: every `len` gives a `y` within 0.09 µm of the best, so `BeamL`'s `minimize len` takes over: `AsmTilt.a.len` = 10 mm, 90 mm from the lean's answer; `AsmTiltK.a.len` = 99 mm (the value is 1000 times larger and the tolerance still 1 µm: 50 + `len` / 10⁶ ≥ 50.0001 − 10⁻⁶ gives `len` ≥ 99).'''
-candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative `AsmTilt/auto[a.len]`: 10mm, 99mm, 100mm.''' }
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative `AsmTilt/auto[a.len]`: 10mm, 99mm, 100mm; `AsmTilt.y`: 0mm, 50mm, 50.00001mm, 50.0001mm (the largest `y` at each listed `len` but 99 mm, and one below them all; a list at the step `y` is given to `AsmTiltK` too).''' }
 
 [[candidates.unknown]]
 path = "AsmTilt/auto[a.len]"
 values = ["10mm", "99mm", "100mm"]
+
+[[candidates.unknown]]
+path = "AsmTilt.y"
+values = ["0mm", "50mm", "50.00001mm", "50.0001mm"]
 
 [[expect]]
 path = "AsmTilt.a.len"

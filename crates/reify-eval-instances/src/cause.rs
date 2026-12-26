@@ -11,9 +11,23 @@
 //! class its maker read that argument as (PRD 5.4, "A cause across a
 //! constructor call"), and so is a read of such a parameter back out of the
 //! value the reading's cell made (D10(h)). An unknown the solve decided no
-//! value for is other, and so is one a trial assigns nothing.
+//! value for takes its reason's class (leaf η #11843: other, but where its
+//! presence is undetermined, the class of its guard's cause); one a trial
+//! assigns nothing is other.
+//!
+//! The reason a solve decided nothing for is held here behind
+//! [`UndecidedReason`], which `solve_reason::Reason` implements: this module
+//! names no solve type, for the modules a reason is built from read causes,
+//! and naming one would close a module cycle (INV-ARCH-1). The reason is
+//! read back as its own type by `Cause::undecided_reason`, written in
+//! `solve_reason.rs` beside that type.
 
-use reify_eval_core::Ref;
+use std::any::Any;
+use std::fmt::Debug;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use reify_eval_core::{Hash128, Ref};
 
 /// The class of an undefined result's cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,12 +64,52 @@ pub(crate) enum Cause {
     OperationHadNoValue,
     /// The argument an instance was made with had no value.
     ArgumentHadNoValue,
-    /// The solve decided no value for the unknown.
-    SolveFoundNothing,
+    /// The solve decided no value for the unknown, for the reason held.
+    Undecided(UndecidedCause),
     /// The trial being read assigns the unknown nothing: it is of another
     /// part of its solve's group (PRD 5.5 step 4).
     NotAssignedInTrial,
     Read(Vec<Ref>),
+}
+
+/// What a cause knows of the reason a solve decided no value for an
+/// unknown: its content, by which the cause is equal and hashed, and its
+/// class.
+pub(crate) trait UndecidedReason: Any + Debug + Send + Sync {
+    fn content(&self) -> Hash128;
+    fn class(&self) -> Class;
+}
+
+/// The reason a solve decided no value for an unknown, as its cell's cause
+/// holds it: equal and hashed by the reason's content, since a reason holds
+/// values that are neither `Eq` nor `Hash`. The content is taken once, when
+/// the cause is made, so comparing and hashing a cause never walks the
+/// reason's verdicts and best points again.
+#[derive(Debug, Clone)]
+pub(crate) struct UndecidedCause {
+    content: Hash128,
+    reason: Arc<dyn UndecidedReason>,
+}
+
+impl UndecidedCause {
+    /// The reason held, for `solve_reason` to read back as its own type.
+    pub(crate) fn reason(&self) -> &dyn UndecidedReason {
+        self.reason.as_ref()
+    }
+}
+
+impl PartialEq for UndecidedCause {
+    fn eq(&self, other: &Self) -> bool {
+        self.content == other.content
+    }
+}
+
+impl Eq for UndecidedCause {}
+
+impl Hash for UndecidedCause {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.content.hash(state);
+    }
 }
 
 /// An undefined result's cause and class.
@@ -105,11 +159,15 @@ impl Undefined {
         }
     }
 
-    /// The solve decided no value for the unknown (D13 item 12): other.
-    pub(crate) fn solve_found_nothing() -> Self {
+    /// The solve decided no value for the unknown, for `reason` (leaf η
+    /// #11843): of the reason's class (D13 item 12), carrying the reason.
+    pub(crate) fn undecided(reason: &(impl UndecidedReason + Clone)) -> Self {
         Self {
-            cause: Cause::SolveFoundNothing,
-            class: Class::Other,
+            class: reason.class(),
+            cause: Cause::Undecided(UndecidedCause {
+                content: reason.content(),
+                reason: Arc::new(reason.clone()),
+            }),
         }
     }
 
@@ -171,7 +229,6 @@ mod tests {
         assert_eq!(Undefined::no_value_given(false).class(), Class::Other);
         assert_eq!(Undefined::literal().class(), Class::Partial);
         assert_eq!(Undefined::operation().class(), Class::Other);
-        assert_eq!(Undefined::solve_found_nothing().class(), Class::Other);
         assert_eq!(Undefined::not_assigned_in_trial().class(), Class::Other);
         for class in [Class::Partial, Class::Other] {
             assert_eq!(Undefined::argument(class).class(), class);

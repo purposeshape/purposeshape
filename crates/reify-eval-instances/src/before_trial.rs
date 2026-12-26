@@ -28,8 +28,9 @@ use reify_eval_core::{Cx, Ref, Step};
 
 use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
-use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
-use crate::core_seam::{self, Fate, Read};
+use crate::cause_follow::{self, FollowerSeam, Following};
+use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
+use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
@@ -39,8 +40,9 @@ use crate::step_map;
 /// The binding of a solve's declaration that names its own instance.
 pub const INSTANCE: &str = declarations::INSTANCE;
 
-/// The binding of a solve's declaration that names the scope that wrote
-/// its instance's braces, where it was written with braces.
+/// The binding of a solve's declaration that names the instance that
+/// wrote the solve's instance; a read through it answers absent where
+/// there is none (a root, a made or an opened instance).
 pub const WRITER: &str = declarations::WRITER;
 
 /// The names of the bindings of a solve's declaration that the reads
@@ -78,7 +80,7 @@ impl ReadFailed {
 
     /// What failed at `at` has no typed step below the solve's instance:
     /// the instance's own problem, or a name read at its writer.
-    fn untyped(at: Ref) -> Self {
+    pub(crate) fn untyped(at: Ref) -> Self {
         Self { at, below: None }
     }
 
@@ -95,7 +97,11 @@ impl ReadFailed {
     /// then answers the core's blocked-by at [`ReadFailed::at`].
     // G-allow: a solve's body answers "blocked" with it (reify-eval-solve)
     pub fn blocked(&self) -> Option<SolveFailure> {
-        self.below.clone().map(|by| SolveFailure::Blocked { by })
+        self.below.clone().map(|by| SolveFailure::Blocked {
+            by,
+            // Read before the first trial: no constraint's failure.
+            constraints: Vec::new(),
+        })
     }
 }
 
@@ -294,8 +300,14 @@ pub enum Presence {
     Own,
     /// A guard of it does not hold, or it is given under one that does.
     NotOwn,
-    /// The first guard read that was undefined, and its class.
-    Undetermined { guard: GuardName, class: Class },
+    /// The first guard read that was undefined, its class, and where its
+    /// cause starts, followed before the first trial as a gap is (leaf η
+    /// #11843).
+    Undetermined {
+        guard: GuardName,
+        class: Class,
+        cause: Vec<PlaceName>,
+    },
     /// A guard failed.
     Failed(ReadFailed),
 }
@@ -407,8 +419,8 @@ pub async fn link_presence(
                     presence = LinkPresence::Absent;
                     break;
                 }
-                Held::Other(Presence::Failed(failed)) => return Err(failed),
-                Held::Other(_) => {
+                Held::Failed(failed) => return Err(failed),
+                Held::Undetermined { .. } => {
                     presence = LinkPresence::Undetermined;
                     break;
                 }
@@ -433,7 +445,10 @@ pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
         match holds(cx, guard).await {
             Held::Holds => {}
             Held::DoesNotHold => return Presence::NotOwn,
-            Held::Other(presence) => return presence,
+            Held::Undetermined { class, answered } => {
+                return undetermined(cx, guard, class, &answered).await;
+            }
+            Held::Failed(failed) => return Presence::Failed(failed),
         }
     }
     let Some(given_under) = &unknown.unknown.given_under else {
@@ -442,7 +457,10 @@ pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
     match holds(cx, given_under).await {
         Held::Holds => Presence::NotOwn,
         Held::DoesNotHold => Presence::Own,
-        Held::Other(presence) => presence,
+        Held::Undetermined { class, answered } => {
+            undetermined(cx, given_under, class, &answered).await
+        }
+        Held::Failed(failed) => Presence::Failed(failed),
     }
 }
 
@@ -450,21 +468,60 @@ pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
 enum Held {
     Holds,
     DoesNotHold,
-    /// Undetermined or failed, as the unknown's presence says it.
-    Other(Presence),
+    /// Undefined, of this class, the cell having answered `answered`.
+    Undetermined {
+        class: Class,
+        answered: Answered,
+    },
+    Failed(ReadFailed),
 }
 
 /// What the guard cell at `guard` says under its condition.
 async fn holds(cx: &Cx, guard: &GuardAt) -> Held {
     let at = below_instance(&guard.steps);
-    match guards::test_reading(&at, &guard.test(), guards::read(cx, &at).await) {
+    let answered = guards::read(cx, &at).await;
+    match guards::test_reading(&at, &guard.test(), answered.clone()) {
         GuardReading::Holds => Held::Holds,
         GuardReading::DoesNotHold => Held::DoesNotHold,
-        GuardReading::Undetermined(class) => Held::Other(Presence::Undetermined {
-            guard: GuardName::below_owner(guard.steps.clone()),
-            class,
-        }),
-        GuardReading::Failed => Held::Other(Presence::Failed(ReadFailed::below(&guard.steps))),
+        GuardReading::Undetermined(class) => Held::Undetermined { class, answered },
+        GuardReading::Failed => Held::Failed(ReadFailed::below(&guard.steps)),
+    }
+}
+
+/// An unknown's presence where its guard `guard` is undefined, of `class`,
+/// its cell having answered `answered`: the guard, and where its cause
+/// starts. An undefined cell's cause is followed through the cells and
+/// instances below the owner by the rule a gap is followed by
+/// (`cause_follow`), with plain reads, since no trial is open yet; a cell
+/// of undetermined presence, or undefined with no cause, starts at itself.
+async fn undetermined(cx: &Cx, guard: &GuardAt, class: Class, answered: &Answered) -> Presence {
+    let cause = match answered {
+        Answered::Undefined(undefined) => {
+            followed(cx, Following::of_cell(guard.steps.clone(), undefined)).await
+        }
+        _ => vec![PlaceName::new(guard.steps.clone(), Located::Below)],
+    };
+    Presence::Undetermined {
+        guard: GuardName::below_owner(guard.steps.clone()),
+        class,
+        cause,
+    }
+}
+
+/// Where `following`'s cause starts, its reads made plainly, before the
+/// first trial, as `Host::gap` makes them of final answers.
+async fn followed(cx: &Cx, following: Following) -> Vec<PlaceName> {
+    cause_follow::drive(following, &mut Plain(cx)).await.starts
+}
+
+/// The follower's reads made plainly below the solve's instance, before
+/// the first trial: the reads of one batch in one request.
+struct Plain<'c>(&'c Cx);
+
+impl FollowerSeam for Plain<'_> {
+    async fn read_each<T: reify_eval_core::Value>(&mut self, at: &[Vec<Step>]) -> Vec<Read<T>> {
+        let at: Vec<Ref> = at.iter().map(below_instance).collect();
+        core_seam::read_each::<T>(self.0, &at).await
     }
 }
 
@@ -509,6 +566,7 @@ mod tests {
             argument.blocked(),
             Some(SolveFailure::Blocked {
                 by: vec![PathStep::Member(PathName::new("load").expect("a name"))],
+                constraints: Vec::new(),
             })
         );
         let guard = ReadFailed::below(&[member_step("s"), step_map::guard(1)]);
@@ -519,6 +577,7 @@ mod tests {
                     PathStep::Member(PathName::new("s").expect("a name")),
                     PathStep::Guard(1),
                 ],
+                constraints: Vec::new(),
             })
         );
     }

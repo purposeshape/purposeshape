@@ -177,7 +177,7 @@ impl DeclaredMember {
     /// Whether the member reads its instance's solve: an unknown, or a
     /// parameter given a guarded braces argument whose default is its
     /// solve's decision.
-    fn reads_own_solve(&self) -> bool {
+    pub(crate) fn reads_own_solve(&self) -> bool {
         match &self.evaluated_by {
             Evaluation::Unknown => true,
             Evaluation::Cell(CellSource::GuardedBraces { defaults, .. }) => {

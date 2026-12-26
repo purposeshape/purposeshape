@@ -1,15 +1,19 @@
 tests = '''where an objective, through a solve below, leaves only part of a stretch equally good, and reads the unknown only through that solve, the default chooses among what it leaves the value with most room in what fits.'''
 rule = '''GATE θ₁, specification 2.2, "Third" (PROPOSED): "where the first two comparisons leave only part of a stretch, which needs an objective that the unknown can affect through a solve below without being read by it, the default is the candidate left that has the most room in the stretch" (40 mm on the model; the other reading is the middle of what is left, 25 mm). 2a (`BeamK`'s objective is used for `len`) and 2c (it does not read `len` directly, so the default chooses). Specification 2.2, "Third, the default", and Part 5, point 17.'''
-provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-where-an-objective-leaves-part-of-a-stretch`, from seat design-order, section 4 and its question 4; seat design-default, section 1 and its question 1; specification 2.2, "Third", and Part 5, point 17. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-where-an-objective-leaves-part-of-a-stretch`, from seat design-order, section 4 and its question 4; seat design-default, section 1 and its question 1; specification 2.2, "Third", and Part 5, point 17. Turned into this file by the solve plan's leaf α₂ (#12081). The list for `AsmK.a.k` added by the solve plan's leaf η (#11843), whose reference run answered "not built yet" naming the real search for want of it, the child's own unknown: a leaf widens a list, never an answer (the solve plan, 5.6 and 16).'''
 needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
 answer_basis = '''GATE [GATE θ₁, point 17]. Traces (seat design-order, section 4): `a` answers `k` = 0 for `len` up to 40 mm and `len` − 40 mm above. `minimize k` leaves `len` from 10 mm to 40 mm. Rooms in what fits are `len` − 10 and 100 − `len`; among 10 to 40 the smaller is largest at 40 (30 and 60).'''
 note = '''Existing entry: none. No tracked source has this shape (seat design-default, section 1). Parse: exit 0, so the whole-corpus scenarios compile it today. The catalogue's list is illustrative, not "yes, by halving", so it is not marked `by_halving`.'''
 options_not_picked = '''the other reading of `[GATE θ₁, point 17]` (the middle of what is left, 10 mm to 40 mm): `AsmK.a.len` = (10 + 40) / 2 = 25 mm. With no upper bound on `len` that reading still answers 25 mm, where the PROPOSED reading answers "none found" (seat design-order, section 4).'''
-candidates_line = { holds = "no-real-valued", text = '''no: real-valued (the end of what an objective leaves). Illustrative `AsmK/auto[a.len]`: 5mm, 10mm, 25mm, 40mm, 55mm, 100mm, 105mm; the reference ranks the listed values the objective leaves (10, 25 and 40 mm) by their rooms in the stretch found (the plan's decision D15) [GATE θ₁, point 19] and reproduces 40 mm only because it is listed.''' }
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (the end of what an objective leaves). Illustrative `AsmK/auto[a.len]`: 5mm, 10mm, 25mm, 40mm, 55mm, 100mm, 105mm; the reference ranks the listed values the objective leaves (10, 25 and 40 mm) by their rooms in the stretch found (the plan's decision D15) [GATE θ₁, point 19] and reproduces 40 mm only because it is listed. The child's list holds a fitting value under every outer value tried, halving included (`len` − 40 mm to `len`, and at least 0): `AsmK.a.k`: −10mm, 0mm, 15mm, 60mm, 65mm, 110mm.''' }
 
 [[candidates.unknown]]
 path = "AsmK/auto[a.len]"
 values = ["5mm", "10mm", "25mm", "40mm", "55mm", "100mm", "105mm"]
+
+[[candidates.unknown]]
+path = "AsmK.a.k"
+values = ["-10mm", "0mm", "15mm", "60mm", "65mm", "110mm"]
 
 [[expect]]
 path = "AsmK.a.len"

@@ -1,0 +1,828 @@
+use reify_eval_instances::{
+    BestPoint, Decision, Reason, SettledBy, SolveFailure, StoppedBy, TrialVerdict,
+    UnbuiltSolve, UnknownSort,
+};
+use reify_ir::Value;
+
+use reify_core::{PathName, PathStep};
+use reify_eval_instances::{Edge, ObjectiveLine, Side, Stretch, Writer};
+use reify_eval_source::Sense;
+
+use super::{
+    Answered, Compared, Fitting, PartAnswer, PartOutcome, PartUnknown, ShowsNothing, answer,
+};
+use crate::closeness::Closeness;
+use crate::ranks::{TermRead, TermReading, UsedTerm};
+use crate::stretch::StretchAnswer;
+
+const D: UnknownSort = UnknownSort::Discrete;
+const R: UnknownSort = UnknownSort::Real;
+
+/// A test's unknowns name no place, so the best point a test part's
+/// answer carries holds its trial's verdicts alone; which candidate it
+/// is, `best_points`' tests pin, and the solve's tests show it named.
+impl PartUnknown for &'static str {
+    fn best_point(
+        _unknowns: &[Self],
+        _values: Vec<Value>,
+        verdicts: Vec<TrialVerdict>,
+    ) -> BestPoint {
+        BestPoint {
+            values: Vec::new(),
+            verdicts,
+        }
+    }
+}
+
+/// The best point a test part's answer carries, its trials reading no
+/// verdict.
+fn test_point() -> Option<Box<BestPoint>> {
+    Some(Box::new(BestPoint {
+        values: Vec::new(),
+        verdicts: Vec::new(),
+    }))
+}
+
+/// `value` decided where fit and the `==` comparison left it one value.
+fn pinned(value: Value) -> Decision {
+    Decision::decided(value, SettledBy::Pinned)
+}
+
+/// The outcome of a part of `unknowns`, none listed, whose search was
+/// not stopped, before any trial.
+fn outcome(unknowns: &[(&'static str, UnknownSort)]) -> PartOutcome<&'static str> {
+    PartOutcome::new(unknowns.to_vec(), vec![Vec::new(); unknowns.len()], None)
+}
+
+/// The outcome of a part of `unknowns` listed `listed`, before any
+/// trial.
+fn listed(
+    unknowns: &[(&'static str, UnknownSort)],
+    listed: Vec<Vec<Value>>,
+) -> PartOutcome<&'static str> {
+    PartOutcome::new(unknowns.to_vec(), listed, None)
+}
+
+/// The outcome of a part of `unknowns`, none listed, whose search
+/// `stopped_by` stopped, before any trial.
+fn stopped(
+    unknowns: &[(&'static str, UnknownSort)],
+    stopped_by: StoppedBy,
+) -> PartOutcome<&'static str> {
+    PartOutcome::new(
+        unknowns.to_vec(),
+        vec![Vec::new(); unknowns.len()],
+        Some(stopped_by),
+    )
+}
+
+/// `part` after one trial for each of `fitting`, in order, whose
+/// candidate fits.
+fn fit_all(part: &mut PartOutcome<&'static str>, fitting: Vec<Fitting<&'static str>>) {
+    for candidate in fitting {
+        part.fits(candidate);
+    }
+}
+
+fn fits(values: Vec<Value>, misses: &[f64]) -> Fitting<&'static str> {
+    Fitting {
+        values,
+        closeness: Closeness::missing(misses),
+        terms: Vec::new(),
+        verdicts: Vec::new(),
+    }
+}
+
+fn ints(values: &[i64]) -> Vec<Value> {
+    values.iter().copied().map(Value::Int).collect()
+}
+
+fn decisions(answered: Answered<&'static str>) -> Vec<(&'static str, Decision)> {
+    match answered.answer {
+        Compared::Answer(PartAnswer::Decisions(decisions)) => decisions,
+        other => panic!("decisions, not {other:?}"),
+    }
+}
+
+fn failure(answered: Answered<&'static str>) -> SolveFailure {
+    match answered.answer {
+        Compared::Answer(PartAnswer::Failure(failure)) => failure,
+        other => panic!("a failure that covers the solve, not {other:?}"),
+    }
+}
+
+fn not_unique(shown: [Value; 2]) -> Decision {
+    Decision::NotDecided(Reason::NotUnique {
+        shown: Box::new(shown),
+    })
+}
+
+/// No candidate fits: each unknown has no value, a value and never a
+/// failure (spec 2.7), with the constraints that turned candidates
+/// down.
+#[test]
+fn none_fits_gives_each_unknown_no_value_fits() {
+    let answered = decisions(answer(outcome(&[("a", D), ("b", R)])));
+    let none_fits = Decision::NotDecided(Reason::NoValueFits {
+        turned_down: Vec::new(),
+        inner: None,
+    });
+    assert_eq!(answered, vec![("a", none_fits.clone()), ("b", none_fits)]);
+}
+
+#[test]
+fn with_one_best_candidate_every_unknown_is_decided() {
+    let mut part = outcome(&[("a", D), ("b", R)]);
+    fit_all(
+        &mut part,
+        vec![fits(vec![Value::Int(3), Value::length(0.005)], &[])],
+    );
+    assert_eq!(
+        decisions(answer(part)),
+        vec![
+            ("a", pinned(Value::Int(3))),
+            ("b", pinned(Value::length(0.005))),
+        ]
+    );
+}
+
+/// The best are the fitting candidates no fitting one beats: a closer
+/// `==` beats a looser one, so a real unknown is decided by it.
+#[test]
+fn the_closest_fitting_candidate_is_the_best() {
+    let mut part = outcome(&[("x", R)]);
+    fit_all(
+        &mut part,
+        vec![
+            fits(vec![Value::length(0.01)], &[0.5]),
+            fits(vec![Value::length(0.02)], &[]),
+            fits(vec![Value::length(0.03)], &[0.9]),
+        ],
+    );
+    assert_eq!(
+        decisions(answer(part)),
+        vec![("x", pinned(Value::length(0.02)))]
+    );
+}
+
+/// `not-unique-is-judged-unknown-by-unknown`'s shape: an unknown with
+/// one value across the best is decided, one that differs is not unique
+/// showing two best candidates that differ in it.
+#[test]
+fn not_unique_is_judged_unknown_by_unknown() {
+    let mut part = outcome(&[("wall", D), ("n", D)]);
+    fit_all(
+        &mut part,
+        vec![
+            fits(ints(&[2, 1]), &[]),
+            fits(ints(&[2, 1]), &[]),
+            fits(ints(&[2, 3]), &[]),
+        ],
+    );
+    assert_eq!(
+        decisions(answer(part)),
+        vec![
+            ("wall", pinned(Value::Int(2))),
+            ("n", not_unique([Value::Int(1), Value::Int(3)])),
+        ]
+    );
+}
+
+/// A candidate the best beats takes no part in the judgement.
+#[test]
+fn a_fitting_candidate_that_is_not_best_makes_nothing_not_unique() {
+    let mut part = outcome(&[("n", D)]);
+    fit_all(
+        &mut part,
+        vec![fits(ints(&[1]), &[0.5]), fits(ints(&[2]), &[])],
+    );
+    assert_eq!(decisions(answer(part)), vec![("n", pinned(Value::Int(2)))]);
+}
+
+#[test]
+fn an_unknown_of_other_sort_differing_across_the_best_is_not_unique() {
+    let mut part = outcome(&[("label", UnknownSort::Other)]);
+    let text = |text: &str| Value::String(text.to_owned());
+    fit_all(
+        &mut part,
+        vec![fits(vec![text("a")], &[]), fits(vec![text("b")], &[])],
+    );
+    assert_eq!(
+        decisions(answer(part)),
+        vec![("label", not_unique([text("a"), text("b")]))]
+    );
+}
+
+/// A real unknown that differs across the best, no objective reading
+/// it and no `==` separating its values, is the default's to choose
+/// (spec 2.2, "Third"): its listed values with whether the candidate
+/// holding every other unknown fits there, and its values left.
+#[test]
+fn a_real_unknown_differing_across_the_best_is_the_defaults() {
+    let mut part = listed(
+        &[("n", D), ("x", R)],
+        vec![
+            ints(&[1, 2]),
+            [0.002, 0.004, 0.006, 0.008].map(Value::length).to_vec(),
+        ],
+    );
+    fit_all(
+        &mut part,
+        vec![
+            fits(vec![Value::Int(1), Value::length(0.004)], &[]),
+            fits(vec![Value::Int(1), Value::length(0.006)], &[]),
+            fits(vec![Value::Int(2), Value::length(0.008)], &[0.5]),
+        ],
+    );
+    let Compared::Default(ask) = answer(part).answer else {
+        panic!("the default's to choose");
+    };
+    assert_eq!(
+        ask.listed,
+        vec![
+            (Value::length(0.002), false),
+            (Value::length(0.004), true),
+            (Value::length(0.006), true),
+            (Value::length(0.008), false),
+        ]
+    );
+    assert_eq!(ask.left, vec![Value::length(0.004), Value::length(0.006)]);
+    assert_eq!(
+        ask.candidate(Value::length(0.005)),
+        vec![Value::Int(1), Value::length(0.005)]
+    );
+
+    let stretch = Stretch {
+        low: Value::length(0.003),
+        high: Value::length(0.007),
+    };
+    let found = StretchAnswer::Midpoint {
+        value: Value::length(0.005),
+        stretch: stretch.clone(),
+    };
+    assert_eq!(
+        ask.clone().answered(found, &[]),
+        vec![
+            ("n", pinned(Value::Int(1))),
+            (
+                "x",
+                Decision::decided(
+                    Value::length(0.005),
+                    SettledBy::Default {
+                        stretch: Box::new(stretch)
+                    }
+                )
+            ),
+        ]
+    );
+    // A run reaching an edge carries the trial of the fitting listed
+    // value at that edge as its best point (leaf η #11843).
+    let above = StretchAnswer::NoneFound {
+        missing_bound: Side::Above,
+        edge: Value::length(0.006),
+    };
+    assert_eq!(
+        ask.clone().answered(above, &[])[1].1,
+        Decision::NotDecided(Reason::NoneFound {
+            stopped_by: StoppedBy::RangeEdge {
+                edge: Edge::Upper,
+                missing_bound: Side::Above,
+            },
+            tie: Vec::new(),
+            best: test_point(),
+        })
+    );
+    // A midpoint that did not fit carries its own trial, which the
+    // finder asked for; with no such trial, no point is claimed.
+    let broken = || StretchAnswer::MidpointDoesNotFit {
+        midpoint: Value::length(0.005),
+    };
+    let midpoint_trial = [(Value::length(0.005), Vec::new())];
+    assert_eq!(
+        ask.clone().answered(broken(), &midpoint_trial)[1].1,
+        Decision::NotDecided(Reason::NoneFound {
+            stopped_by: StoppedBy::MidpointDoesNotFit,
+            tie: Vec::new(),
+            best: test_point(),
+        })
+    );
+    assert_eq!(
+        ask.answered(broken(), &[])[1].1,
+        Decision::NotDecided(Reason::NoneFound {
+            stopped_by: StoppedBy::MidpointDoesNotFit,
+            tie: Vec::new(),
+            best: None,
+        })
+    );
+}
+
+/// Two real unknowns left open are the rooms search's (#12086), a
+/// failure that covers the solve.
+#[test]
+fn two_real_unknowns_left_open_are_not_built_yet() {
+    let mut part = outcome(&[("a", R), ("b", R)]);
+    fit_all(
+        &mut part,
+        vec![
+            fits(vec![Value::length(0.002), Value::length(0.002)], &[]),
+            fits(vec![Value::length(0.004), Value::length(0.002)], &[]),
+            fits(vec![Value::length(0.002), Value::length(0.004)], &[]),
+        ],
+    );
+    let failure = failure(answer(part));
+    assert_eq!(
+        failure,
+        SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::SeveralTiedRealUnknowns
+        }
+    );
+    assert_eq!(failure.task(), Some(12086));
+}
+
+/// A discrete unknown left open makes every unknown still open not
+/// unique: the default never ranks candidates that differ in it. The
+/// real one is shown by what the default takes with each value of the
+/// discrete one held, one ask per holding in the order first held;
+/// where the default took fewer than two differing values, by the
+/// candidates left.
+#[test]
+fn a_discrete_unknown_left_open_leaves_a_real_one_open_not_unique() {
+    let mut part = listed(
+        &[("n", D), ("x", R)],
+        vec![
+            vec![Value::Int(1), Value::Int(2)],
+            vec![Value::length(0.002), Value::length(0.004), Value::length(0.006)],
+        ],
+    );
+    fit_all(
+        &mut part,
+        vec![
+            fits(vec![Value::Int(1), Value::length(0.004)], &[]),
+            fits(vec![Value::Int(2), Value::length(0.006)], &[]),
+            fits(vec![Value::Int(2), Value::length(0.004)], &[]),
+        ],
+    );
+    let Compared::Shown(shown) = answer(part).answer else {
+        panic!("the real unknown is shown by the default");
+    };
+    assert_eq!(shown.asks.len(), 1);
+    let (at, asks) = &shown.asks[0];
+    assert_eq!(*at, 1);
+    let held: Vec<Vec<Value>> = asks.iter().map(|ask| ask.left.clone()).collect();
+    assert_eq!(
+        held,
+        vec![
+            vec![Value::length(0.004)],
+            vec![Value::length(0.006), Value::length(0.004)]
+        ]
+    );
+    let n = ("n", not_unique([Value::Int(1), Value::Int(2)]));
+    assert_eq!(
+        shown.clone().answered(vec![vec![None, Some(Value::length(0.005))]]),
+        PartAnswer::Decisions(vec![
+            n.clone(),
+            ("x", not_unique([Value::length(0.004), Value::length(0.006)])),
+        ])
+    );
+    assert_eq!(
+        shown.answered(vec![vec![
+            Some(Value::length(0.003)),
+            Some(Value::length(0.005))
+        ]]),
+        PartAnswer::Decisions(vec![
+            n,
+            ("x", not_unique([Value::length(0.003), Value::length(0.005)])),
+        ])
+    );
+}
+
+fn objective(text: &str) -> ObjectiveLine {
+    ObjectiveLine {
+        writer: Writer::Below(vec![PathStep::Member(
+            PathName::new("a").expect("an identifier"),
+        )]),
+        line: text.into(),
+        sense: Sense::Minimize,
+        in_braces_of: None,
+    }
+}
+
+/// A term with the same value under every candidate, read directly by
+/// `readers`.
+fn flat_term(readers: &[&'static str]) -> TermReading<&'static str> {
+    TermReading {
+        used: UsedTerm {
+            objective: objective("minimize k"),
+            objective_at: 0,
+            term: 0,
+            text: None,
+        },
+        read: TermRead::Value(Value::Real(1.0)),
+        read_directly_by: readers.to_vec(),
+    }
+}
+
+/// A real unknown a used term reads directly and leaves with several
+/// values is not unique (2.2, "Third"); one it does not read directly is
+/// the default's.
+#[test]
+fn a_real_unknown_an_objective_reads_directly_is_not_unique() {
+    let with_readers = |readers: &[&'static str]| {
+        let mut part = listed(
+            &[("x", R)],
+            vec![[0.002, 0.004, 0.006, 0.008].map(Value::length).to_vec()],
+        );
+        fit_all(
+            &mut part,
+            [0.004, 0.006]
+                .map(|x| Fitting {
+                    values: vec![Value::length(x)],
+                    closeness: Closeness::missing(&[]),
+                    terms: vec![flat_term(readers)],
+                    verdicts: Vec::new(),
+                })
+                .to_vec(),
+        );
+        answer(part)
+    };
+    let answered = with_readers(&["x"]);
+    assert_eq!(
+        answered
+            .ranks
+            .iter()
+            .map(|rank| rank.did)
+            .collect::<Vec<_>>(),
+        vec![reify_eval_instances::RankDid::Flat]
+    );
+    assert_eq!(
+        decisions(answered),
+        vec![(
+            "x",
+            not_unique([Value::length(0.004), Value::length(0.006)])
+        )]
+    );
+    assert!(matches!(with_readers(&[]).answer, Compared::Default(_)));
+}
+
+/// The `==` comparison leaves a real unknown separate values where a
+/// fitting candidate agreeing on every other unknown is less close:
+/// not unique, and the default does not choose.
+#[test]
+fn a_real_unknown_the_equality_leaves_separate_values_is_not_unique() {
+    let mut part = listed(
+        &[("side", R)],
+        vec![vec![
+            Value::Real(-1.0),
+            Value::Real(0.9999999999),
+            Value::Real(1.0),
+        ]],
+    );
+    fit_all(
+        &mut part,
+        vec![
+            fits(vec![Value::Real(-1.0)], &[]),
+            fits(vec![Value::Real(0.9999999999)], &[0.5]),
+            fits(vec![Value::Real(1.0)], &[]),
+        ],
+    );
+    assert_eq!(
+        decisions(answer(part)),
+        vec![("side", not_unique([Value::Real(-1.0), Value::Real(1.0)]))]
+    );
+}
+
+/// A rank that conflicts stops the comparison: what has one value among
+/// the candidates left is decided, the rest have the reason.
+#[test]
+fn a_rank_that_conflicts_gives_every_unknown_still_open_its_reason() {
+    let mut part = outcome(&[("n", D), ("x", R)]);
+    let low = objective("minimize len");
+    let high = ObjectiveLine {
+        sense: Sense::Maximize,
+        ..objective("maximize h")
+    };
+    let reads = |line: &ObjectiveLine, value: f64| TermReading {
+        used: UsedTerm {
+            objective: line.clone(),
+            objective_at: 0,
+            term: 0,
+            text: None,
+        },
+        read: TermRead::Value(Value::length(value)),
+        read_directly_by: Vec::new(),
+    };
+    fit_all(
+        &mut part,
+        [(0.004, 0.004), (0.006, 0.006)]
+            .map(|(len, h)| Fitting {
+                values: vec![Value::Int(1), Value::length(len)],
+                closeness: Closeness::missing(&[]),
+                terms: vec![reads(&low, len), reads(&high, h)],
+                verdicts: Vec::new(),
+            })
+            .to_vec(),
+    );
+    let conflict = Decision::NotDecided(Reason::ObjectivesConflict {
+        rank: 0,
+        objectives: vec![low, high],
+    });
+    assert_eq!(
+        decisions(answer(part)),
+        vec![("n", pinned(Value::Int(1))), ("x", conflict)]
+    );
+}
+
+/// A real unknown with one value across the best is decided though a
+/// discrete one differs.
+#[test]
+fn a_real_unknown_with_one_value_across_the_best_is_decided() {
+    let mut part = outcome(&[("n", D), ("x", R)]);
+    fit_all(
+        &mut part,
+        vec![
+            fits(vec![Value::Int(1), Value::length(0.004)], &[]),
+            fits(vec![Value::Int(2), Value::length(0.004)], &[]),
+        ],
+    );
+    assert_eq!(
+        decisions(answer(part)),
+        vec![
+            ("n", not_unique([Value::Int(1), Value::Int(2)])),
+            ("x", pinned(Value::length(0.004))),
+        ]
+    );
+}
+
+/// C4: a trial that showed nothing gives "none found", whatever other
+/// candidates were turned down.
+#[test]
+fn a_trial_that_showed_nothing_with_no_fit_gives_none_found() {
+    let mut part = outcome(&[("u", R)]);
+    part.showed_nothing(
+        ints(&[1]),
+        ShowsNothing::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        },
+        Vec::new(),
+    );
+    let none_found = Decision::NotDecided(Reason::NoneFound {
+        stopped_by: StoppedBy::NoCandidates,
+        tie: Vec::new(),
+        best: test_point(),
+    });
+    assert_eq!(decisions(answer(part)), vec![("u", none_found)]);
+}
+
+/// C4: an inner solve's own failure is the part's answer where nothing
+/// fits, not "no value fits".
+#[test]
+fn a_trial_that_showed_an_inner_failure_with_no_fit_gives_that_failure() {
+    let mut part = outcome(&[("u", R)]);
+    let inner = SolveFailure::NotBuiltYet {
+        kind: UnbuiltSolve::RealSearch,
+    };
+    part.showed_nothing(ints(&[1]), ShowsNothing::Failure(inner.clone()), Vec::new());
+    assert_eq!(failure(answer(part)), inner);
+}
+
+// Reproduces review:11840:54e61e4a719e (spec Part 3, C4).
+/// C4: the outer solve may not count a candidate whose trial showed
+/// nothing as not fitting. Its closeness is unknown, so it could be the
+/// sole best, and deciding the candidate that fits could break C3: the
+/// part answers the inner solve's own failure whatever fits.
+#[test]
+fn a_trial_that_showed_an_inner_failure_answers_that_failure_though_another_candidate_fits() {
+    let mut part = outcome(&[("n", D)]);
+    fit_all(&mut part, vec![fits(ints(&[2]), &[])]);
+    let inner = SolveFailure::NotBuiltYet {
+        kind: UnbuiltSolve::RealSearch,
+    };
+    part.showed_nothing(ints(&[1]), ShowsNothing::Failure(inner.clone()), Vec::new());
+    assert_eq!(failure(answer(part)), inner);
+}
+
+// Reproduces review:11840:54e61e4a719e (spec Part 3, C4).
+/// C4: a trial whose inner solve answered "none found" shows nothing,
+/// so every unknown of the part answers "none found" whatever fits.
+#[test]
+fn a_trial_that_showed_none_found_answers_none_found_though_another_candidate_fits() {
+    let mut part = outcome(&[("a", D), ("b", R)]);
+    fit_all(
+        &mut part,
+        vec![fits(vec![Value::Int(3), Value::length(0.005)], &[])],
+    );
+    part.showed_nothing(
+        vec![Value::Int(4), Value::length(0.005)],
+        ShowsNothing::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        },
+        Vec::new(),
+    );
+    let none_found = Decision::NotDecided(Reason::NoneFound {
+        stopped_by: StoppedBy::NoCandidates,
+        tie: vec![],
+        best: test_point(),
+    });
+    assert_eq!(
+        decisions(answer(part)),
+        vec![("a", none_found.clone()), ("b", none_found)]
+    );
+}
+
+fn stopped_at(limit: u64) -> StoppedBy {
+    StoppedBy::Setting {
+        key: "discrete_combinations",
+        value: limit,
+    }
+}
+
+/// A search that stopped has not tried every candidate, so it cannot
+/// claim a best: every unknown of the part answers "none found",
+/// naming what stopped it, whatever fits.
+#[test]
+fn a_stopped_part_answers_none_found_naming_the_setting_whatever_fits() {
+    let mut part = stopped(&[("a", D), ("b", R)], stopped_at(4));
+    fit_all(
+        &mut part,
+        vec![fits(vec![Value::Int(3), Value::length(0.005)], &[])],
+    );
+    let none_found = Decision::NotDecided(Reason::NoneFound {
+        stopped_by: stopped_at(4),
+        tie: Vec::new(),
+        best: test_point(),
+    });
+    assert_eq!(
+        decisions(answer(part)),
+        vec![("a", none_found.clone()), ("b", none_found)]
+    );
+}
+
+/// A part answered before the ranks, by a setting's stop or by a trial
+/// that showed nothing (C4), records each rank its fitting candidates'
+/// terms show as not reached, so a report can tell it from a part with
+/// no objective; a part none of whose candidates fits records none.
+#[test]
+fn a_part_answered_before_the_ranks_records_them_not_reached() {
+    let reading = |len: f64| Fitting {
+        values: vec![Value::length(len)],
+        closeness: Closeness::missing(&[]),
+        terms: vec![flat_term(&[])],
+        verdicts: Vec::new(),
+    };
+    let not_reached = vec![reify_eval_instances::RankRecord {
+        terms: vec![objective("minimize k")],
+        did: reify_eval_instances::RankDid::NotReached,
+    }];
+
+    let mut part = stopped(&[("x", R)], stopped_at(2));
+    fit_all(&mut part, vec![reading(0.004), reading(0.006)]);
+    assert_eq!(answer(part).ranks, not_reached);
+
+    let mut shown_nothing = outcome(&[("x", R)]);
+    fit_all(&mut shown_nothing, vec![reading(0.004)]);
+    shown_nothing.showed_nothing(
+        vec![Value::length(0.006)],
+        ShowsNothing::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        },
+        Vec::new(),
+    );
+    assert_eq!(answer(shown_nothing).ranks, not_reached);
+
+    assert_eq!(answer(outcome(&[("x", R)])).ranks, Vec::new());
+}
+
+/// C4 is judged first: a trial that showed nothing gives the part its
+/// answer though the search also stopped.
+#[test]
+fn a_trial_that_showed_nothing_outranks_the_stop() {
+    let inner = SolveFailure::NotBuiltYet {
+        kind: UnbuiltSolve::RealSearch,
+    };
+    let mut part = stopped(&[("n", D)], stopped_at(4));
+    fit_all(&mut part, vec![fits(ints(&[2]), &[])]);
+    part.showed_nothing(ints(&[1]), ShowsNothing::Failure(inner.clone()), Vec::new());
+    assert_eq!(failure(answer(part)), inner);
+
+    let mut part = stopped(&[("n", D)], stopped_at(4));
+    part.showed_nothing(
+        ints(&[3]),
+        ShowsNothing::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        },
+        Vec::new(),
+    );
+    assert_eq!(
+        decisions(answer(part)),
+        vec![(
+            "n",
+            Decision::NotDecided(Reason::NoneFound {
+                stopped_by: StoppedBy::NoCandidates,
+                tie: Vec::new(),
+                best: test_point(),
+            })
+        )]
+    );
+}
+
+/// Of two trials that showed nothing, the first gives the part its
+/// answer (C4): a later one does not replace it, in either order.
+#[test]
+fn of_two_trials_that_showed_nothing_the_first_is_kept() {
+    let inner = SolveFailure::NotBuiltYet {
+        kind: UnbuiltSolve::RealSearch,
+    };
+    let none_found = ShowsNothing::NoneFound {
+        stopped_by: StoppedBy::NoCandidates,
+        tie: Vec::new(),
+    };
+
+    let mut part = outcome(&[("n", D)]);
+    part.showed_nothing(ints(&[1]), ShowsNothing::Failure(inner.clone()), Vec::new());
+    part.showed_nothing(ints(&[2]), none_found.clone(), Vec::new());
+    assert_eq!(failure(answer(part)), inner);
+
+    let mut part = outcome(&[("n", D)]);
+    part.showed_nothing(ints(&[1]), none_found, Vec::new());
+    part.showed_nothing(ints(&[2]), ShowsNothing::Failure(inner), Vec::new());
+    assert_eq!(
+        decisions(answer(part)),
+        vec![(
+            "n",
+            Decision::NotDecided(Reason::NoneFound {
+                stopped_by: StoppedBy::NoCandidates,
+                tie: Vec::new(),
+                best: test_point(),
+            })
+        )]
+    );
+}
+
+/// Fitting candidates are kept in the order their trials ran: an
+/// unknown left not unique shows the first fitting value first.
+#[test]
+fn fitting_candidates_are_kept_in_the_order_tried() {
+    let in_order = |first: i64, second: i64| {
+        let mut part = outcome(&[("n", D)]);
+        part.fits(fits(ints(&[first]), &[]));
+        part.fits(fits(ints(&[second]), &[]));
+        decisions(answer(part))
+    };
+    assert_eq!(
+        in_order(3, 1),
+        vec![("n", not_unique([Value::Int(3), Value::Int(1)]))]
+    );
+    assert_eq!(
+        in_order(1, 3),
+        vec![("n", not_unique([Value::Int(1), Value::Int(3)]))]
+    );
+}
+
+/// What "no value fits" names comes from the best points of the
+/// candidates turned down (leaf η #11843; `best_points`): a part whose
+/// candidates were turned down by no named constraint, only by an
+/// unnamed objection, names none.
+#[test]
+fn a_part_turned_down_only_unnamed_names_no_constraint() {
+    let mut part = outcome(&[("n", D)]);
+    part.turned_down(ints(&[1]), Vec::new(), true, Vec::new(), None);
+    part.turned_down(ints(&[2]), Vec::new(), true, Vec::new(), None);
+    assert_eq!(
+        decisions(answer(part)),
+        vec![(
+            "n",
+            Decision::NotDecided(Reason::NoValueFits {
+                turned_down: Vec::new(),
+                inner: None,
+            })
+        )]
+    );
+}
+
+/// A stopped search whose part had no candidate tried reached no point,
+/// so its "none found" carries none; one that tried a candidate carries
+/// the point it reached, a turned-down one where none fit.
+#[test]
+fn a_stopped_part_carries_the_best_point_it_reached() {
+    let none_found = |best| {
+        Decision::NotDecided(Reason::NoneFound {
+            stopped_by: stopped_at(1),
+            tie: Vec::new(),
+            best,
+        })
+    };
+    assert_eq!(
+        decisions(answer(stopped(&[("n", D)], stopped_at(1)))),
+        vec![("n", none_found(None))]
+    );
+    let mut part = stopped(&[("n", D)], stopped_at(1));
+    part.turned_down(ints(&[1]), Vec::new(), true, Vec::new(), None);
+    assert_eq!(
+        decisions(answer(part)),
+        vec![("n", none_found(test_point()))]
+    );
+}

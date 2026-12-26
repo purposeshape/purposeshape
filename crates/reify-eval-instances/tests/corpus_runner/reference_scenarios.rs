@@ -19,8 +19,9 @@ use reify_ir::Value;
 use crate::compile_step::{compiled, entry_file};
 use crate::corpus_tree::{self, LoadedEntry};
 use crate::debug_mode::assert_quiet;
+use crate::decision_nodes::{decision_node, summary_of};
 use crate::declared_roots::declared_roots;
-use crate::evaluate_step::{decision_node, entry_kinds, settings, summary_of};
+use crate::evaluate_step::{entry_kinds, settings};
 use crate::ordered_answers::{answers_on, candidates, mm};
 use crate::scenario_builders::{self, in_entry, path};
 use crate::scenario_corpus::scenario_corpus;
@@ -444,10 +445,12 @@ struct K4Model {
 }
 
 /// K4's models, each with its root and its unknown, of which one listed
-/// value fits. `{note}` is a literal no solve reads and `{bound}` one the
-/// solve reads, each edited from its first value to its second, which
-/// leaves the same value fitting. No solve is nested in either: `Beam` has
-/// no unknown of its own.
+/// value fits, between listed values that do not. `{note}` is a literal no
+/// solve reads and `{bound}` one the solve reads, each edited from its
+/// first value to its second, which leaves the same listed value fitting;
+/// the default halves to the stretch's ends, so the edit of the bound moves
+/// the value it takes. No solve is nested in either: `Beam` has no unknown
+/// of its own.
 const K4_MODELS: [K4Model; 2] = [
     K4Model {
         source: "structure def S { param t : Length = auto   constraint t >= {bound}   \
@@ -511,19 +514,23 @@ fn scenario_k4() {
             let edited = loaded.edit(&k4_source(model, edit.0, edit.1), &kinds, &roots, &settings);
             let counted = host.body_runs();
             let again: Vec<_> = asked.iter().map(|at| host.answer(&edited, at)).collect();
-            assert_eq!(
-                again, first,
-                "`{unknown}` answers as before the edit {edit:?}"
-            );
-            host.body_runs().since(&counted)
+            (again, host.body_runs().since(&counted))
         };
-        let unread = runs_after((edited_note, bound));
+        let (again, unread) = runs_after((edited_note, bound));
+        assert_eq!(
+            again, first,
+            "`{unknown}` answers as before the edit of a literal no solve reads"
+        );
         assert_eq!(
             unread.of_kind(SOLVE_KIND),
             0,
             "the edit of a literal no solve reads runs no body of `{root}`'s solve: {unread:?}"
         );
-        let read = runs_after((note, edited_bound));
+        let (again, read) = runs_after((note, edited_bound));
+        assert!(
+            matches!(&again[0], Ok(HostAnswer::Value(_))),
+            "`{unknown}` still has a value after the edit of a literal the solve reads: {again:?}"
+        );
         assert!(
             read.of_kind(SOLVE_KIND) > 0,
             "the edit of a literal `{root}`'s solve reads runs its body: {read:?}"
@@ -532,20 +539,25 @@ fn scenario_k4() {
     }
 }
 
-/// A K7 model: its source, its root, its candidates, its unknowns and the
-/// verdicts of its counting constraints.
+/// A K7 model: its source, its root, its candidates, its unknowns the
+/// solve decides, those it decides nothing for, and the verdicts of its
+/// counting constraints.
 struct K7Model {
     source: &'static str,
     root: &'static str,
     candidates: ReferenceCandidates,
     unknowns: Vec<&'static str>,
+    undecided: Vec<&'static str>,
     verdicts: Vec<&'static str>,
 }
 
 /// K7's models, each with its root, candidates, unknowns and the verdicts
 /// of its counting constraints. Every constraint of every instance counts
-/// for an unknown that is decided, so the last trial reads every verdict
-/// the summary reads.
+/// for an unknown of a solve, so the last trial reads every verdict the
+/// summary reads: for a decided unknown, under its value; for one the
+/// solve decided nothing for, under its cell carrying the reason as its
+/// cause, which the last trial supposes as the final state holds it (leaf
+/// η #11843).
 fn k7_models() -> Vec<K7Model> {
     vec![
         K7Model {
@@ -554,6 +566,7 @@ fn k7_models() -> Vec<K7Model> {
             root: "S",
             candidates: candidates(&[("S.t", &[mm(2.0), mm(5.0), mm(12.0)])]),
             unknowns: vec!["S.t"],
+            undecided: Vec::new(),
             verdicts: vec!["S/constraint[0]", "S/constraint[1]"],
         },
         K7Model {
@@ -563,6 +576,7 @@ fn k7_models() -> Vec<K7Model> {
             root: "Asm",
             candidates: candidates(&[("Asm.u", &[mm(5.0), mm(20.0), mm(40.0)])]),
             unknowns: vec!["Asm.u"],
+            undecided: Vec::new(),
             verdicts: vec!["Asm/constraint[0]", "Asm.b/constraint[0]"],
         },
         K7Model {
@@ -571,7 +585,26 @@ fn k7_models() -> Vec<K7Model> {
             root: "P",
             candidates: candidates(&[("P.a", &[mm(2.0), mm(4.0)]), ("P.b", &[mm(3.0), mm(6.0)])]),
             unknowns: vec!["P.a", "P.b"],
+            undecided: Vec::new(),
             verdicts: vec!["P/constraint[0]", "P/constraint[1]", "P/constraint[2]"],
+        },
+        K7Model {
+            source: "structure def L { param x : Length = auto   param y : Length = auto   \
+                     constraint x >= 5mm   constraint x <= 3mm   constraint y >= 2mm   \
+                     constraint y <= 2mm }\n",
+            root: "L",
+            candidates: candidates(&[
+                ("L.x", &[mm(2.0), mm(4.0), mm(6.0)]),
+                ("L.y", &[mm(2.0), mm(3.0)]),
+            ]),
+            unknowns: vec!["L.y"],
+            undecided: vec!["L.x"],
+            verdicts: vec![
+                "L/constraint[0]",
+                "L/constraint[1]",
+                "L/constraint[2]",
+                "L/constraint[3]",
+            ],
         },
     ]
 }
@@ -581,12 +614,15 @@ fn k7_models() -> Vec<K7Model> {
 /// no body of a kind of the instance crate that answering the unknowns
 /// ran: the final state finds what the trials left, so only a kind no
 /// trial ran (the summary's) runs. As a control, the verdicts did run
-/// while solving, and each unknown is decided: one the solve left
-/// undecided answers an undefined value, under which the final state's
-/// verdicts differ from every trial's. In these models each part's
-/// accepting trial already supposes what the final state holds for every
-/// node a counting verdict reads, so the scenario holds by that trial as
-/// well as by the last one.
+/// while solving, and each decided unknown is a defined value. One the
+/// solve decided nothing for (`L.x`, beside the decided `L.y` in another
+/// part of the same group) answers an undefined value whose cause is its
+/// reason, built by the one `cell_result` the last trial's supposed
+/// decision is built by, so the final state's verdicts that read it are the
+/// last trial's (leaf η #11843). In the models with every unknown decided
+/// each part's accepting trial already supposes what the final state holds
+/// for every node a counting verdict reads, so the scenario holds by that
+/// trial as well as by the last one.
 #[test]
 fn scenario_k7() {
     for K7Model {
@@ -594,6 +630,7 @@ fn scenario_k7() {
         root,
         candidates,
         unknowns,
+        undecided,
         verdicts,
     } in k7_models()
     {
@@ -612,6 +649,13 @@ fn scenario_k7() {
             assert!(
                 matches!(&answer, Ok(HostAnswer::Value(value)) if !value.is_undef()),
                 "`{unknown}` is decided, a defined value: {answer:?}"
+            );
+        }
+        for unknown in &undecided {
+            let answer = host.answer(&loaded, &path(unknown));
+            assert!(
+                matches!(&answer, Ok(HostAnswer::Value(value)) if value.is_undef()),
+                "`{unknown}` is decided nothing for, an undefined value: {answer:?}"
             );
         }
         let solving = host.body_runs().since(&start);

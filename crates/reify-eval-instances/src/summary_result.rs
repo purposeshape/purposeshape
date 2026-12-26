@@ -7,15 +7,26 @@
 //! members that failed, or whose presence is undetermined, each counted
 //! once with its class.
 //!
+//! Beside the groups, and outside their counts, a summary carries each
+//! unknown a solve tried and did not decide, with its reason (PRD
+//! solve-on-the-core 5.8, leaf η #11843): it shows in the design's summary
+//! in its own right, whether or not anything reads it, while the counts
+//! stay the constraints' (the F3 ruling's "summary 3 undetermined"). Its
+//! failure or presence, where it has one, is counted in the members group
+//! as any member's is.
+//!
 //! Each entry is the core steps from the summary's own instance down to
 //! what it counts: no path and no binding name, so a summary is equal at
 //! every place, and a parent merges a child's by putting one step in
 //! front.
 
+use std::hash::{Hash, Hasher};
+
 use reify_eval_core::{Hash128, Step};
 
 use crate::cause::Class;
 use crate::content::content_of;
+use crate::solve_reason::Reason;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SummaryResult {
@@ -23,6 +34,31 @@ pub(crate) struct SummaryResult {
     pub(crate) purposes: Group,
     pub(crate) arguments: Group,
     pub(crate) members: Group,
+    /// Each unknown its solve decided nothing for, with its reason.
+    pub(crate) undecided: Vec<Undecided>,
+}
+
+/// An unknown its solve decided nothing for, and the reason, which names
+/// what it names below the unknown's own instance.
+#[derive(Debug, Clone)]
+pub(crate) struct Undecided {
+    pub(crate) at: Below,
+    pub(crate) reason: Reason,
+}
+
+impl PartialEq for Undecided {
+    fn eq(&self, other: &Self) -> bool {
+        self.at == other.at && self.reason.content() == other.reason.content()
+    }
+}
+
+impl Eq for Undecided {}
+
+impl Hash for Undecided {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.at.hash(state);
+        self.reason.content().hash(state);
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -40,6 +76,11 @@ impl Below {
     /// What is at `step` of the instance itself.
     pub(crate) fn at(step: Step) -> Self {
         Self(vec![step])
+    }
+
+    /// The core steps, from the summary's own instance down.
+    pub(crate) fn steps(&self) -> &[Step] {
+        &self.0
     }
 
     /// The same, seen from the instance that holds this one at `step`.
@@ -60,6 +101,7 @@ impl SummaryResult {
         self.purposes.with_child(step, &child.purposes);
         self.arguments.with_child(step, &child.arguments);
         self.members.with_child(step, &child.members);
+        self.with_undecided(step, &child.undecided);
     }
 
     /// Adds every entry of `purpose`, the summary of the purpose instance
@@ -74,6 +116,17 @@ impl SummaryResult {
         ] {
             self.purposes.with_child(step, group);
         }
+        self.with_undecided(step, &purpose.undecided);
+    }
+
+    /// Adds each of `undecided`, of the instance at `step`, seen from this
+    /// instance.
+    fn with_undecided(&mut self, step: &Step, undecided: &[Undecided]) {
+        self.undecided
+            .extend(undecided.iter().map(|undecided| Undecided {
+                at: undecided.at.under(step),
+                reason: undecided.reason.clone(),
+            }));
     }
 
     pub(crate) fn content(&self) -> Hash128 {
@@ -99,8 +152,9 @@ impl Group {
 mod tests {
     use reify_eval_core::Step;
 
-    use super::{Below, SummaryResult};
+    use super::{Below, Group, SummaryResult, Undecided};
     use crate::cause::Class;
+    use crate::solve_reason::{Reason, StoppedBy};
     use crate::step_map;
 
     #[test]
@@ -128,6 +182,42 @@ mod tests {
             [Below::at(Step::named("x")), below_p(Step::named("t"))]
         );
         assert!(parent.purposes.violated.is_empty());
+    }
+
+    /// A child's undecided unknowns, and a purpose instance's, are carried
+    /// below its step with their reasons, outside every group's counts
+    /// (leaf η #11843).
+    #[test]
+    fn an_undecided_unknown_is_carried_below_the_step_of_its_instance() {
+        let reason = Reason::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+            best: None,
+        };
+        let mut child = SummaryResult::default();
+        child.undecided.push(Undecided {
+            at: Below::at(Step::named("x")),
+            reason: reason.clone(),
+        });
+        let mut parent = SummaryResult::default();
+        parent.with_child(&Step::named("p"), &child);
+        let purpose = step_map::purpose(0);
+        parent.with_purpose(&purpose, &child);
+        assert_eq!(
+            parent.undecided,
+            [
+                Undecided {
+                    at: Below(vec![Step::named("p"), Step::named("x")]),
+                    reason: reason.clone(),
+                },
+                Undecided {
+                    at: Below(vec![purpose, Step::named("x")]),
+                    reason,
+                },
+            ]
+        );
+        assert_eq!(parent.members, Group::default());
+        assert_eq!(parent.purposes, Group::default());
     }
 
     /// A purpose instance's summary is folded whole into the purposes

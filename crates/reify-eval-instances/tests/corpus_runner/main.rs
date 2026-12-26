@@ -5,6 +5,7 @@
 
 mod answer_check;
 mod bookkeeping;
+mod carried_check;
 mod children_limit;
 mod compile_step;
 mod connection_scenarios;
@@ -12,6 +13,7 @@ mod corpus_tree;
 mod counts_relation;
 mod debug_mode;
 mod decision_form;
+mod decision_nodes;
 mod declared_roots;
 mod display_forms;
 mod edit_sequence;
@@ -46,6 +48,8 @@ mod ready;
 mod reference_scenarios;
 mod relation_check;
 mod relation_forms;
+mod report_check;
+mod report_scenarios;
 mod row_placement;
 mod runs;
 mod scenario_builders;
