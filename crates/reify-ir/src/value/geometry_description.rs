@@ -103,13 +103,13 @@ pub struct DescriptionCall {
 
 impl DescriptionCall {
     /// The builtin's name.
-    // G-allow: read by placed reads (PRD geometry-on-the-core 5.5), built by γ #12296
+    // G-allow: read by the realize kind, which lowers a call by its builtin's name (PRD geometry-on-the-core 5.6, D8), built by ε #12298
     pub fn builtin(&self) -> &str {
         &self.builtin
     }
 
     /// The call's inputs, in parameter order; an operand is a `Value::Geometry`.
-    // G-allow: read by placed reads (PRD geometry-on-the-core 5.5), built by γ #12296
+    // G-allow: read by the realize kind, which lowers a call from its inputs (PRD geometry-on-the-core 5.6, D8), built by ε #12298
     pub fn inputs(&self) -> &[Value] {
         &self.inputs
     }
@@ -118,7 +118,7 @@ impl DescriptionCall {
         let mut h = ContentHash::of_str(&self.builtin)
             .combine(ContentHash::of_u64(self.inputs.len() as u64));
         for input in &self.inputs {
-            h = h.combine(input.exact_content_hash());
+            h = h.combine(input.content_hash());
         }
         h
     }
@@ -229,7 +229,6 @@ impl GeometryDescription {
     }
 
     /// `operand` placed by the transform `at`.
-    // G-allow: placed reads (PRD geometry-on-the-core 5.5) are built by γ #12296
     pub fn placed(at: Value, operand: GeometryDescription) -> Result<Self, DescriptionError> {
         check_inputs("placed", std::slice::from_ref(&at))?;
         if !matches!(at, Value::Transform { .. }) {
@@ -287,7 +286,7 @@ impl GeometryDescription {
     }
 
     /// The form of the description's root.
-    // G-allow: read by placed reads (PRD geometry-on-the-core 5.5), built by γ #12296
+    // G-allow: read by the realize kind, one node per operation of the tree (PRD geometry-on-the-core 5.6, D4), built by ε #12298
     pub fn form(&self) -> &DescriptionForm {
         &self.0.form
     }
@@ -399,7 +398,7 @@ fn content_of(form: &DescriptionForm) -> ContentHash {
     match form {
         DescriptionForm::Operation(call) => ContentHash::of(&[0]).combine(call.content()),
         DescriptionForm::Placed { at, operand } => ContentHash::of(&[1])
-            .combine(at.exact_content_hash())
+            .combine(at.content_hash())
             .combine(operand.content()),
         DescriptionForm::Selector { kind, query } => {
             let h = ContentHash::of(&[2, selector_kind_byte(*kind)]);

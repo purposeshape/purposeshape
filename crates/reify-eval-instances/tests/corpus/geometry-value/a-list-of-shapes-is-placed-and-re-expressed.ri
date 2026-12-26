@@ -1,0 +1,18 @@
+structure def Plate {
+    pub let body = box(100mm, 100mm, 5mm)
+}
+structure def Peg {
+    param w : Length = 10mm
+    pub let parts = [box(w, w, w)]
+}
+structure def Holder {
+    param parts : List<Solid>
+    let first = parts[0]
+}
+structure def Pair {
+    sub b : Peg at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))
+    sub plate : Plate
+    sub h : Holder { parts = [self.plate.body] } at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
+    let ups = self.b.parts
+    let up0 = ups[0]
+}

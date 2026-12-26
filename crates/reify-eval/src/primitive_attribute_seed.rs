@@ -39,10 +39,12 @@
 //!   BOTH `role` and `local_index`, so `Side/0` and `Side/1` are already
 //!   unambiguously addressable. `record_solid_attribute`'s doc records the
 //!   same trade-off being resolved the same way. Consequence worth knowing:
-//!   `cap_kind_translation("side")` yields `(Role::Side, 0)`, so `@face("side")`
+//!   `role_keyword("side")` yields `(Role::Side, 0)`, so `@face("side")`
 //!   on a tube resolves to the OUTER WALL — the intuitive default. There is no
 //!   `"bore"` surface label yet; `@face("bore")` would need a
-//!   `cap_kind_translation` entry mapping to `(Role::Side, 1)`.
+//!   `ROLE_KEYWORDS` row mapping it to `(Role::Side, 1)` — one row in the
+//!   table behind `crate::topology_attribute_resolver::role_keyword`, which
+//!   the not-a-role-keyword warning lists from too.
 //!
 //!   ACCEPTED DIAGNOSTIC FALSE POSITIVE — a tube trips the post-realization
 //!   tie scan. Both `Role::Side` faces are full 360° revolutions about the z
@@ -105,8 +107,6 @@
 //! ## Per-attribute invariants (task 1, PRD lines 52-66)
 //! - `feature_id` is the seeded primitive's `FeatureId` (derived from its
 //!   `RealizationNodeId` via `FeatureId::from(&realization_id)`).
-//! - `user_label` is always `None` here. The user-facing `name = "..."`
-//!   syntax (PRD line 50) is absorbed by later authoring layers.
 //! - `mod_history` is always empty. Splits/labels arrive in tasks 3-4.
 //!
 //! ## Shared-FeatureId limitation across primitives in one realization
@@ -398,8 +398,9 @@ pub fn seed_primitive_attributes(
             // the kernel layer, but it is a GeometryOp-level PRIMITIVE with
             // zero parents (`parent_handles_for_op` returns empty for it), so
             // it needs ORIGINATING seeding here rather than boolean history
-            // propagation. OCCT 7.8 emits exactly 4 analytic faces: the outer
-            // wall, the top annulus, the bottom annulus, and the bore.
+            // propagation. OCCT 7.8 (and 7.9.3, re-validated by #8269) emits
+            // exactly 4 analytic faces: the outer wall, the top annulus, the
+            // bottom annulus, and the bore.
             //
             // Queries per face:
             //  - FaceNormal, always. Its z-component splits the annuli
@@ -458,7 +459,7 @@ pub fn seed_primitive_attributes(
 
 /// Record every supplied face handle as `Role::Side` with construction-
 /// order `local_index` and the task-1 default metadata
-/// (`user_label = None`, `mod_history = Vec::new()`).
+/// (`mod_history = Vec::new()`).
 ///
 /// Shared by the Box and Sphere arms — neither primitive has a meaningful
 /// "Cap" classification (Box's 6 faces are all axis-aligned sides; Sphere
@@ -481,7 +482,6 @@ fn record_all_faces_as_side(
                 feature_id: feature_id.clone(),
                 role: Role::Side,
                 local_index: idx as u32,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -490,7 +490,7 @@ fn record_all_faces_as_side(
 
 /// Record one `TopologyAttribute` per face from a positionally-aligned
 /// `(Role, local_index)` assignment list, with the task-1 default metadata
-/// (`user_label = None`, `mod_history = Vec::new()`).
+/// (`mod_history = Vec::new()`).
 ///
 /// Shared by the arms whose faces carry a PER-FACE role — `Cylinder | Cone`
 /// and `Tube` — the way [`record_all_faces_as_side`] is shared by the arms
@@ -514,7 +514,6 @@ fn record_faces_with_roles(
                 feature_id: feature_id.clone(),
                 role,
                 local_index,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -532,7 +531,7 @@ fn query_face_normal_z(
 
 /// Record every supplied edge handle as `Role::NewEdge` with construction-
 /// order `local_index` and the task-1 default metadata
-/// (`user_label = None`, `mod_history = Vec::new()`).
+/// (`mod_history = Vec::new()`).
 ///
 /// Shared by the Box, Cylinder, and Sphere arms — all primitive constructors
 /// classify their construction edges uniformly as `NewEdge`. PRD line 66
@@ -555,7 +554,6 @@ fn record_all_edges_as_new_edge(
                 feature_id: feature_id.clone(),
                 role: Role::NewEdge,
                 local_index: idx as u32,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -766,7 +764,6 @@ fn record_box_corner_vertices(
                 feature_id: feature_id.clone(),
                 role: Role::CornerVertex { x, y, z },
                 local_index: pack_sign_bits(x, y, z),
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -794,7 +791,7 @@ fn pack_sign_bits(x: AxisSign, y: AxisSign, z: AxisSign) -> u32 {
 /// seed one entry per *face* (and edge/vertex), this records exactly one
 /// entry keyed by the SOLID handle itself: `KernelHandle{kernel_id,
 /// solid_handle} -> TopologyAttribute{feature_id, Role::Side, local_index: 0,
-/// user_label: None, mod_history: vec![]}`.
+/// mod_history: vec![]}`.
 ///
 /// Why this exists: `ManifoldKernel::propagate_attributes`'s `parent_map`
 /// lookup is keyed by the *solid* parent handle (Manifold's `original_id()`
@@ -942,7 +939,6 @@ pub fn record_solid_attribute(
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         },
     );
@@ -1342,7 +1338,8 @@ mod tests {
     // `AllErrorKernel`, false of the crate's shared mock.)
     //
     // The literal values below are MEASURED from a real OCCT 7.8 tube
-    // (outer_r = 10mm, inner_r = 5mm, height = 20mm): 4 faces — outer wall
+    // (outer_r = 10mm, inner_r = 5mm, height = 20mm), and re-validated on
+    // 7.9.3 by #8269 (topology_attribute_primitives_direct passes): 4 faces — outer wall
     // (nz = 0, bbox |xmin| = 0.010), top annulus (nz = +1), bottom annulus
     // (nz = -1), bore (nz = 0, bbox |xmin| = 0.005).
 
@@ -1503,7 +1500,8 @@ mod tests {
     // when OCCT degrades to stubs on a SONAME move (#6343), which would
     // silently skip the `OCCT_AVAILABLE`-gated integration test.
 
-    /// The four faces OCCT 7.8 emits for a tube, in measured TopExp order.
+    /// The four faces OCCT 7.8 emits for a tube, in measured TopExp order
+    /// (re-validated on 7.9.3 by #8269).
     /// Ids are arbitrary — the mock keys on them, nothing derives from them.
     const MOCK_OUTER_WALL: GeometryHandleId = GeometryHandleId(11);
     const MOCK_TOP_ANNULUS: GeometryHandleId = GeometryHandleId(12);
@@ -1581,7 +1579,6 @@ mod tests {
             "{what} must be seeded {expected:?}"
         );
         assert_eq!(attr.feature_id, feature_id(), "{what} feature_id");
-        assert_eq!(attr.user_label, None, "{what} user_label (task-1 invariant)");
         assert!(
             attr.mod_history.is_empty(),
             "{what} mod_history (task-1 invariant)"
@@ -1846,7 +1843,6 @@ mod tests {
         assert_eq!(attr.feature_id, fid);
         assert_eq!(attr.role, Role::Side);
         assert_eq!(attr.local_index, 0);
-        assert_eq!(attr.user_label, None);
 
         // An unrelated handle (not the solid handle) must have no entry —
         // record_solid_attribute must not seed any face/edge entries.

@@ -3,8 +3,9 @@
 // The beam of point_support_beam_static.ri (L = 200 mm, W = 20 mm, H = 10 mm)
 // rests on three valid neutral-axis points, plus one requested 490 mm above
 // the top face — farther from every mesh node than the longest element edge
-// (≈ 20.1 mm, the diagonal of a 1.667 × 20 × 1.667 mm synthetic hex), so it
-// provably lies off the body.
+// (≈ 2.887 mm, the diagonal of a 1.667 mm cubic hex of the 120 × 12 × 6 C8
+// grid, ζ #8252; ≈ 20.1 mm on the pre-ζ 120 × 1 × 6 grid), so it provably
+// lies off the body. The refusal comes before any solve.
 // The solve must fail with FeaPointOffBody naming the support, not snap it to
 // the nearest node.
 

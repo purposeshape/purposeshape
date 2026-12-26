@@ -141,17 +141,17 @@ fn term_units<'o>(table: &MemberTable, units_of: &'o Definition) -> Vec<Vec<&'o 
         .iter()
         .filter(|member| member.kind == MemberKind::Objective)
         .collect();
-    let affects = &table.reads().affects.objectives;
+    let affects = &table.affects().objectives;
     assert_eq!(objectives.len(), affects.len());
     objectives
         .iter()
         .zip(affects)
         .map(|(objective, affects)| {
             let unit = objective.unit.expect("an objective has a unit");
-            let terms =
-                table.reads().search.terms_of(unit).unwrap_or_else(|| {
-                    panic!("the objective's terms are recorded: {objective:#?}")
-                });
+            let terms = table
+                .search()
+                .terms_of(unit)
+                .unwrap_or_else(|| panic!("the objective's terms are recorded: {objective:#?}"));
             assert_eq!(terms.len(), affects.terms.len());
             terms.iter().map(|&id| units_of.units.get(id)).collect()
         })
@@ -187,7 +187,7 @@ fn constraints(table: &MemberTable) -> Vec<&Member> {
 /// each element of its list reads.
 fn measure(definition: &Definition, constraint: &Member) -> Option<Vec<BTreeSet<String>>> {
     let unit = constraint.unit.expect("the constraint has a unit");
-    let measure = definition.members.reads().search.measure_of(unit)?;
+    let measure = definition.members.search().measure_of(unit)?;
     let built = definition.units.get(measure.unit);
     assert_whole(built);
     let CompiledExprKind::ListLiteral(elements) = &built.tree.kind else {
@@ -300,8 +300,7 @@ fn a_constructor_call_in_a_side_keeps_its_site_in_the_new_tree() {
     let unit = constraint.unit.expect("the constraint has a unit");
     let measure = made
         .members
-        .reads()
-        .search
+        .search()
         .measure_of(unit)
         .expect("the constraint has a measure");
     let built = made.units.get(measure.unit);
@@ -354,12 +353,30 @@ fn a_built_unit_never_replaces_a_written_one() {
     let written = objective.unit.expect("an objective has a unit");
     let terms = frame
         .members
-        .reads()
-        .search
+        .search()
         .terms_of(written)
         .expect("the objective's terms are recorded");
     assert!(
         terms.iter().all(|&term: &UnitId| term > written),
         "the term units are appended after every unit a member names"
     );
+}
+
+#[test]
+fn a_table_records_what_its_sources_affect_and_what_a_search_reads_beside_its_reads() {
+    let output = accepted(&source());
+    let measured = &definition(&output, "Measured").members;
+    assert!(!measured.affects().sources.is_empty());
+    assert!(!measured.search().measures.is_empty());
+    let frame = &definition(&output, "Frame").members;
+    assert!(!frame.affects().objectives.is_empty());
+    assert!(!frame.search().terms.is_empty());
+    let holder = definition(&output, "Holder");
+    let braces = holder
+        .members
+        .iter()
+        .find_map(|member| member.braces.as_ref())
+        .expect("Holder writes s with braces");
+    assert!(!braces.affects().objectives.is_empty());
+    assert!(!braces.search().terms.is_empty());
 }

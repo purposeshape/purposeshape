@@ -48,8 +48,8 @@ pub(crate) fn relation_of(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> ProblemRelation {
-    let own = &*table.reads().affects;
-    let braced = braces.map(|braces| &*braces.table.reads().affects);
+    let own = table.affects();
+    let braced = braces.map(|braces| braces.table.affects());
     let names = Names::of(problem, arguments, braced);
     let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
     let unknowns: Vec<UnknownAffects> = names
@@ -120,8 +120,8 @@ pub(crate) fn links_of(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> Vec<LinkGuards> {
-    let own = &*table.reads().affects;
-    let braced = braces.map(|braces| &*braces.table.reads().affects);
+    let own = table.affects();
+    let braced = braces.map(|braces| braces.table.affects());
     let names = Names::of(problem, arguments, braced);
     problem
         .constraints

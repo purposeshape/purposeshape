@@ -32,10 +32,10 @@ fn generic_id_call_resolves_and_evaluates() {
     let v_expr = get_let_expr(&module, "v");
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "id");
+            assert_eq!(function_name.name(), "id");
             assert_eq!(args.len(), 1);
         }
         other => panic!("expected UserFunctionCall for id(5mm), got {other:?}"),
@@ -393,10 +393,10 @@ fn generic_default_padded_call_substitutes_return_type() {
     let v_expr = get_let_expr(&module, "v");
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "keep");
+            assert_eq!(function_name.name(), "keep");
             assert_eq!(args.len(), 2, "default-padding must supply `k`");
         }
         other => panic!("expected UserFunctionCall for keep(5mm), got {other:?}"),

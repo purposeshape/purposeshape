@@ -1,133 +1,32 @@
-//! The instance kind (PRD 5.4): one kind makes every instance, a root or a
-//! sub, from its definition's member table and the table of member kinds.
+//! The instance kind (PRD instances-on-the-core 5.4): one kind makes every
+//! instance, a root or a sub, from its definition's member table and the
+//! table of member kinds.
 //!
-//! An instance declares one child per named member, the names inside a
-//! group's branches included, at the place of the name's first declaration,
-//! evaluated as [`crate::member_evaluation`] says from every declaration of
-//! the name. A child is declared under the guard tests of each declaration
-//! of its name, and reads them before anything else to choose one, by rule
-//! E ([`crate::declaration_choice`]); a sub's instance then reads the
-//! table, definition, arguments and braces of the declaration chosen, and
-//! hands that position's to its `problem` and `constrained` nodes. A member
-//! with no name gets no child here: its steps belong to the kind that
-//! evaluates it. A root also declares `defs`, the definition table.
-//!
-//! An instance also declares `/constraint[k]` for each member that gives a
-//! verdict (PRD 5.3), numbered by its position among them in table order,
-//! the members inside branches included, so the members inherited from
-//! traits come first, as the member table lists them. A constraint is
-//! evaluated under its guard tests; one whose row is empty, or that has no
-//! unit, answers no-kind-supplied; each keeps its `k`, so a later kind numbers
-//! nothing anew. A forall block is numbered among them. It is evaluated by
-//! the forall-block kind where it ranges over a collection (below the
-//! instance, or, written in braces, below the writer), by the forall-values
-//! kind where it ranges over a range of `Int` or a list of values, and
-//! otherwise answers no-kind-supplied.
-//!
-//! A collection is declared as a sub of its elements' definition is, with
-//! its count cell, for a list, or its entries, for a keyed one, each entry
-//! with the arguments and the braces it writes for its element. An instance
-//! declares `/count[name]` for each list collection its count constraints
-//! give the count of: a cell of the count constraint's unit, declared under
-//! that constraint's guards, which gives no verdict and takes no `k`. Where
-//! more than one count constraint names one collection, its count cell
-//! fails `count-given-more-than-once`, under no guard.
-//!
-//! An instance declares `/guard[k]` for each guard its table numbers (PRD
-//! 5.4): a cell of the guard's unit, read at the instance, declared under
-//! the tests enclosing it. A guard with no unit answers, written in braces,
-//! the failure naming what was written with no unit, and in a definition's
-//! text no-kind-supplied.
-//!
-//! A sub's instance, or a keyed collection's element, also declares what
-//! its declarer wrote in its braces, by the same code as its definition's
-//! table, at the other site ([`crate::table_site`]): each member at
-//! `/braces.name`, each constraint at `/braces/constraint[k]`, numbered
-//! among the braces' constraints, and each guard a member there writes at
-//! `/braces/guard[k]`, beside the guard of each argument written under
-//! one: one `k` sequence. Their units are the writer's, keyed by the
-//! writer's definition, and read a bare name at the instance and `self` at
-//! the writer. Arguments are given only to the definition's members.
-//! Something written in braces that the second output built no unit for
-//! answers the failure naming it. Braces declare no count cell and no
-//! collection: a count written there is an ordinary constraint. They do
-//! declare forall blocks, numbered among the braces' constraints.
-//!
-//! Every instance declares `summary`, `arguments`, the built-in verdict on
-//! its arguments, `as-value`, itself read as a value, `problem`, what it
-//! tells a solve, which the summary does not read, and `solves`, the solve
-//! its unknowns read their decisions from ([`declarations::solves`]), which
-//! the summary reads only where the instance writes an unknown or an
-//! objective, judged from its declarations (PRD solve-on-the-core 5.4). It
-//! knows whether its declarer gave it that declarer's solve by a marker its
-//! declaration holds, never by reading that solve. A named unknown, a
-//! `param` whose default is `auto` given no argument or a typed `let` of
-//! `auto`, is a cell of the unknown kind ([`crate::unknown`]). So is each
-//! `auto` a table writes as an argument of a sub or a keyed entry, at
-//! `/auto[site]`, under the guards of the member it is written for and its
-//! own braces guard ([`crate::argument_unknowns`]); the parameter it is
-//! written for reads it there, and the summary counts it where it fails.
-//! The verdict is given the parameters its declarer wrote an argument
-//! for, each with its argument's braces guard and whether the instance's
-//! table declares it.
-//! The value is given the definition and each name of its table whose role
-//! is a parameter. Every instance also declares its member lists,
-//! `children`, `members` and `descendants`, each a list of member values
-//! ([`crate::member_lists`]) over the names of its table whose role is a sub
-//! or a collection, in declaration order; braces declare neither. A name's
-//! role is [`crate::member_evaluation`]'s to give.
-//! The summary is handed what it reads:
-//! each constraint, each forall block, each member that is an instance or a
-//! collection, each connector, every other named member, each guard, count
-//! and placement cell, and each purpose instance; it reads the verdict on
-//! arguments, a fixed child, untold.
-//!
-//! Every instance declares `/constrained[name]` for each name of its
-//! definition's own table, never its braces' ([`crate::constrained`]): one
-//! node per name, answering from that table, so a sub, a made instance and
-//! an opened value of one definition agree on it (D3).
-//!
-//! An instance declares `/purpose[k]` for each purpose its definition's
-//! own table applies ([`crate::applied_purpose`]): the instance kind again,
-//! over the purpose's table. A purpose instance holds the names of its
-//! subjects, and passes each subject's binding on to every node it declares
-//! that runs a unit ([`crate::subject_bindings`]); every other instance
-//! holds none.
-//!
-//! An instance declares `/connect[k]` for each typed connect of its
-//! definition's table, and `/braces/connect[k]` for each of its braces'
-//! ([`crate::connectors`]): the instance kind again, over the connector's
-//! table. A connector is no named member, so the member lists leave it out.
-//!
-//! An instance declares `/at[name]` for each single sub of its definition's
-//! own table written with `at` ([`crate::at_cells`]): a cell of the pose,
-//! or, for `at auto`, of its own unknown at `/auto[name/at]`.
-//!
-//! An instance declares `/term[o,j]` for each term of each objective its
-//! tables write ([`crate::term_cells`], leaf ε₁ #11838): a cell of the
-//! term's unit, under its objective's guards, which the summary does not
-//! read.
+//! The kind's `steps` states in its doc each child an instance declares,
+//! and each function that declares a child, or works out how one is
+//! evaluated, states that in its own doc.
 
 use reify_core::{AutoSite, DefinitionName, PathName};
-use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{
-    CollectionMember, InstanceQuery, Member, MemberKind, MemberTable, SearchReads,
-};
+use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
+use reify_eval_source::{CollectionMember, InstanceQuery, Member, MemberKind, MemberTable};
 
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::at_cells::{self, DeclaredAt};
 use crate::auto_sites::AutosAt;
+use crate::bodies;
 use crate::connectors::{self, DeclaredConnector};
-use crate::constraint_form::{ConstraintForm, collection_at};
+use crate::constraint_evaluation::{DeclaredConstraint, declared_constraints};
 use crate::content::content_of;
 use crate::core_seam;
 use crate::declaration_choice;
 use crate::declarations::{
-    self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, CollectionAt,
-    ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, MADE_ARGUMENTS, MEMBER_KINDS,
-    Position, SummaryReads, TABLE, UnitPlace,
+    self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, DEFINITION, GIVEN_SOLVES,
+    Given, GivenSolves, MADE_ARGUMENTS, MEMBER_KINDS, Position, SummaryReads, TABLE, UnitPlace,
 };
+use crate::display_list;
+use crate::drawn_members;
+use crate::export_set;
 use crate::failure::{CountFailure, InstanceFailure};
 use crate::given_arguments::GivenArguments;
 use crate::guards::GuardTest;
@@ -199,13 +98,6 @@ struct Declared {
     writes_unknown_or_objective: bool,
 }
 
-/// A constraint, and the guard cells it is declared under.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct DeclaredConstraint {
-    evaluated_by: ConstraintEvaluation,
-    guards: Vec<GuardTest>,
-}
-
 /// The count cell of the list collection `collection`, how it is
 /// evaluated, and the guard cells it is declared under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -222,27 +114,6 @@ struct DeclaredGuard {
     k: u64,
     evaluated_by: Evaluation,
     guards: Vec<GuardTest>,
-}
-
-/// How a constraint is evaluated.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum ConstraintEvaluation {
-    /// By the constraint kind, from `source`.
-    Constraint(ConstraintSource),
-    /// By the forall-block kind, from the body `body` names, over the
-    /// collection at `over`.
-    ForallBlock {
-        body: ConstraintSource,
-        over: CollectionAt,
-    },
-    /// By the forall-values kind, from the body `body` names, over the
-    /// values of the unit at `values`.
-    ForallValues {
-        body: ConstraintSource,
-        values: InputKey,
-    },
-    /// By no kind: the constraint answers this failure.
-    Failure(InstanceFailure),
 }
 
 impl Kind for InstanceKind {
@@ -279,6 +150,24 @@ impl Kind for InstanceKind {
         if *step == step_map::problem() {
             return Some(declarations::problem(out.position));
         }
+        if *step == step_map::tolerance() {
+            return Some(declarations::tolerance_class(&out.definition));
+        }
+        if *step == step_map::bodies() {
+            return Some(bodies::declaration(&bodies::candidates(&out.own.members)));
+        }
+        if *step == step_map::display() {
+            return Some(display_list::declaration(&drawn_members::of(
+                &out.own.members,
+                &out.own.ats,
+            )));
+        }
+        if *step == step_map::export_set() {
+            return Some(export_set::declaration(&drawn_members::of(
+                &out.own.members,
+                &out.own.ats,
+            )));
+        }
         if *step == step_map::solves() {
             let Solve {
                 kind,
@@ -303,6 +192,7 @@ impl Kind for InstanceKind {
             at_root: out.at_root,
             step,
             subjects: &out.subjects,
+            by_an_instance: true,
         };
         if let Some(k) = step_map::constraint_index(step) {
             return out.own.constraint(k, &place);
@@ -342,6 +232,46 @@ impl Kind for InstanceKind {
         out.braces.member(&name, &place)
     }
 
+    /// Every child the instance declares, in this order. A root declares
+    /// `defs`, the definition table. Each named member
+    /// ([`Declared::member`]) and each constraint ([`declared_constraints`]),
+    /// its definition's then its braces' ([`Written::present`]).
+    /// `/purpose[k]` for each purpose its definition's own table applies
+    /// ([`crate::applied_purpose`]): the instance kind again, over the
+    /// purpose's table. A purpose instance holds the names of its subjects
+    /// and passes each subject's binding on to every node it declares that
+    /// runs a unit ([`crate::subject_bindings`]); every other instance holds
+    /// none. Its connectors ([`PresentInstance::connector_steps`]).
+    /// `/count[name]` for each list collection its count constraints give
+    /// the count of ([`declared_counts`]). `/at[name]` for each single sub
+    /// of its definition's own table written with `at`
+    /// ([`crate::at_cells`]): a cell of the pose, or, for `at auto`, of its
+    /// own unknown at `/auto[name/at]`. Its guard cells
+    /// ([`declared_guards`]), then its braces'. Each unknown it writes as an
+    /// argument ([`Declared::auto`]). `/term[o,j]` for each term of each
+    /// objective its tables write ([`crate::term_cells`], leaf ε₁ #11838):
+    /// a cell of the term's unit, under its objective's guards, which the
+    /// summary does not read.
+    ///
+    /// Then its fixed children: `summary`, handed what it reads
+    /// ([`PresentInstance::summary_reads`]); `arguments`, the built-in
+    /// verdict on its arguments ([`declarations::arguments_verdict`]);
+    /// `as-value`, itself read as a value ([`Declared::as_value_reads`]);
+    /// `problem`, what it tells a solve, which the summary does not read;
+    /// `solves`, the solve its unknowns read their decisions from
+    /// ([`declarations::solves`]; PRD solve-on-the-core 5.4); `/tolerance`,
+    /// its tolerance class ([`crate::tolerance_class`]): its definition's
+    /// own, else the class its declaration gives it; `/bodies`, the members
+    /// of its definition's own table that are bodies ([`crate::bodies`]);
+    /// and `/display`, its display list ([`crate::display_list`], geometry
+    /// leaf ι #12303), and `/export-set`, its export set
+    /// ([`crate::export_set`]), both made from its own table's bodies and
+    /// single subs ([`crate::drawn_members`]). The summary reads none of the
+    /// last four. Then its member lists ([`Declared::member_values`]). Last,
+    /// `/constrained[name]` for each name of its definition's own table,
+    /// never its braces' ([`crate::constrained`]): one node per name,
+    /// answering from that table, so a sub, a made instance and an opened
+    /// value of one definition agree on it (D3).
     fn steps(out: &PresentInstance) -> impl Iterator<Item = Step> {
         let defs = out.at_root.then(step_map::defs);
         let members = out.member_steps().map(|(step, _)| step);
@@ -352,6 +282,10 @@ impl Kind for InstanceKind {
             step_map::as_value(),
             step_map::problem(),
             step_map::solves(),
+            step_map::tolerance(),
+            step_map::bodies(),
+            step_map::display(),
+            step_map::export_set(),
         ];
         let constrained = out
             .own
@@ -380,7 +314,12 @@ impl Kind for InstanceKind {
 }
 
 impl PresentInstance {
-    /// What the instance's summary reads.
+    /// What the instance's summary reads, which it hands the summary: each
+    /// constraint, each forall block, each member that declares a summary,
+    /// each connector, every other named member, each guard, count and
+    /// placement cell, each unknown written as an argument, and each
+    /// purpose instance; and `solves` where [`SummaryReads`] says. The
+    /// summary reads the verdict on arguments, a fixed child, untold.
     fn summary_reads(&self) -> SummaryReads {
         let (blocks, constraints): (Vec<_>, Vec<_>) = self
             .constraint_steps()
@@ -435,8 +374,11 @@ impl PresentInstance {
         own.chain(braces)
     }
 
-    /// The steps of the connectors the instance declares: its definition's,
-    /// then those written in its braces.
+    /// The steps of the connectors the instance declares: `/connect[k]` for
+    /// each typed connect of its definition's table, then
+    /// `/braces/connect[k]` for each of its braces' ([`crate::connectors`]),
+    /// each the instance kind again, over the connector's table. A connector
+    /// is no named member, so the member lists leave it out.
     fn connector_steps(&self) -> impl Iterator<Item = Step> + '_ {
         connectors::steps(&self.own.connectors, step_map::connect).chain(connectors::steps(
             &self.braces.connectors,
@@ -480,38 +422,12 @@ fn steps_of<T>(declared: Vec<(Step, T)>) -> Vec<Step> {
     declared.into_iter().map(|(step, _)| step).collect()
 }
 
-impl ConstraintEvaluation {
-    /// Whether a constraint evaluated so is a forall block, which gives no
-    /// verdict of its own and declares a `summary`.
-    fn is_a_forall_block(&self) -> bool {
-        match self {
-            ConstraintEvaluation::ForallBlock { .. }
-            | ConstraintEvaluation::ForallValues { .. } => true,
-            ConstraintEvaluation::Constraint(_) | ConstraintEvaluation::Failure(_) => false,
-        }
-    }
-
-    /// The constraint evaluated so, declared at `place`.
-    fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
-        match self {
-            ConstraintEvaluation::Constraint(source) => declarations::constraint(source, place),
-            ConstraintEvaluation::ForallBlock { body, over } => {
-                declarations::forall_block(body, over, place)
-            }
-            ConstraintEvaluation::ForallValues { body, values } => {
-                declarations::forall_values(body, values, place)
-            }
-            ConstraintEvaluation::Failure(failure) => declarations::unsupplied(failure),
-        }
-    }
-}
-
 /// The instance the body reads, or what it answers instead: a sub none of
 /// whose declarations is chosen by its guards is not there. It reads the
 /// table, definition, arguments and braces of the declaration chosen. It is
 /// a root where its declaration binds the root marker, which only a root's
 /// does, and is given its declarer's solve where its declaration binds that
-/// marker.
+/// marker, never by reading that solve.
 async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>> {
     let position = declaration_choice::choose(cx, InstanceKind::ID).await?;
     let chosen = |name: &str| Ref::binding(declarations::at_position(name, position));
@@ -554,9 +470,21 @@ struct Written<'w> {
 }
 
 impl Written<'_> {
-    /// The instance, a root or not, made from this with `member_kinds`. The
-    /// braces' guard cells are the arguments' and the braces members', in
-    /// the order of their `k`, which is the order they are written in.
+    /// The instance, a root or not, made from this with `member_kinds`. A
+    /// sub's instance, or a keyed collection's element, also declares what
+    /// its declarer wrote in its braces, by the same code as its
+    /// definition's table, at the other site ([`crate::table_site`]): each
+    /// member at `/braces.name`, each constraint at `/braces/constraint[k]`,
+    /// numbered among the braces' constraints, forall blocks included, and
+    /// each guard a member there writes at `/braces/guard[k]`. The braces'
+    /// guard cells are the arguments' and the braces members', one `k`
+    /// sequence, in the order of their `k`, which is the order they are
+    /// written in. Their units are the writer's, keyed by the writer's
+    /// definition, and read a bare name at the instance and `self` at the
+    /// writer. Arguments are given only to the definition's members.
+    /// Something written in braces that the second output built no unit for
+    /// answers the failure naming it. Braces declare no count cell and no
+    /// collection: a count written there is an ordinary constraint.
     ///
     /// # Panics
     ///
@@ -652,8 +580,11 @@ impl Declared {
         }
     }
 
-    /// The unknown written as an argument at `site`, at `place`, under the
-    /// guards of the member it is written for.
+    /// The unknown written as an argument at `site`, at `place`: a cell of
+    /// the unknown kind at `/auto[site]`, declared under the guards of the
+    /// member it is written for and its own braces guard
+    /// ([`crate::argument_unknowns`]). The parameter it is written for reads
+    /// it there, and the summary counts it where it fails.
     fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
         let auto = self.autos.iter().find(|auto| auto.site == *site)?;
         let declaration = declarations::unknown(place, auto.written_under.as_deref());
@@ -698,7 +629,9 @@ impl Declared {
     }
 
     /// What `query` lists of these members: each sub and collection, in
-    /// declaration order.
+    /// declaration order ([`crate::member_lists`]); a name's role is
+    /// [`crate::member_evaluation`]'s to give. An instance lists its
+    /// definition's own table only, so braces declare no member list.
     fn member_values(&self, query: InstanceQuery) -> member_lists::MemberValues {
         member_lists::of_members(
             query,
@@ -724,7 +657,18 @@ impl Declared {
         }
     }
 
-    /// The member `name`, at `place`, under its guards.
+    /// The member `name`, at `place`, under its guards. An instance declares
+    /// one child per named member, the names inside a group's branches
+    /// included, at the place of the name's first declaration, evaluated as
+    /// [`crate::member_evaluation`] says from every declaration of the
+    /// name. A child is declared under the guard tests of each declaration
+    /// of its name, and reads them before anything else to choose one, by
+    /// rule E ([`crate::declaration_choice`]); a sub's instance then reads
+    /// the declaration chosen ([`instance()`]). A member with no name gets
+    /// no child here: its steps belong to the kind that evaluates it. A
+    /// named unknown, a `param` whose default is `auto` given no argument
+    /// or a typed `let` of `auto`, is a cell of the unknown kind
+    /// ([`crate::unknown`]).
     fn member(&self, name: &PathName, place: &UnitPlace<'_>) -> Option<Declaration> {
         let member = self.members.iter().find(|member| member.name() == name)?;
         Some(member.declaration(place))
@@ -747,81 +691,14 @@ fn argument_guards(arguments: &WrittenArguments) -> impl Iterator<Item = Declare
     })
 }
 
-/// How each member of `table`, written at `site`, that gives a verdict is
-/// evaluated, in table order.
-fn declared_constraints(
-    table: &MemberTable,
-    member_kinds: &MemberKinds,
-    site: TableSite<'_>,
-) -> Vec<DeclaredConstraint> {
-    let mut constraints = Vec::new();
-    each_member(
-        table,
-        site,
-        &Placement::default(),
-        &mut |member, placement| {
-            if member.kind.gives_verdict() {
-                constraints.push(DeclaredConstraint {
-                    evaluated_by: constraint_evaluation(
-                        member,
-                        member_kinds,
-                        site,
-                        &table.reads().search,
-                    ),
-                    guards: placement.under(site, member.guard),
-                });
-            }
-        },
-    );
-    constraints
-}
-
-/// How the constraint `member`, written at `site`, is evaluated: by the
-/// constraint kind where its row gives that kind and it
-/// has a unit; where its row gives the forall-block kind and it has a unit,
-/// by what it is written as ([`ConstraintForm`]): by that kind when it
-/// ranges over a collection path, and by the forall-values kind when it
-/// ranges over the values of a unit.
-fn constraint_evaluation(
-    member: &Member,
-    member_kinds: &MemberKinds,
-    site: TableSite<'_>,
-    search: &SearchReads,
-) -> ConstraintEvaluation {
-    match (member_kinds.recipe(member.kind), member.unit) {
-        (Some(kind), Some(unit)) if kind == kind_ids::CONSTRAINT => {
-            ConstraintEvaluation::Constraint(site.constraint(unit, search))
-        }
-        (Some(kind), None) if kind == kind_ids::CONSTRAINT && site.in_braces() => {
-            ConstraintEvaluation::Failure(written_with_no_unit())
-        }
-        (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => {
-            match ConstraintForm::of(member) {
-                ConstraintForm::OverValues(values) => ConstraintEvaluation::ForallValues {
-                    body: site.constraint(unit, search),
-                    values: site.unit(values),
-                },
-                ConstraintForm::OverCollection(Some((root, steps))) => {
-                    match collection_at(root, steps) {
-                        Some(over) => ConstraintEvaluation::ForallBlock {
-                            body: site.constraint(unit, search),
-                            over,
-                        },
-                        None => ConstraintEvaluation::Failure(no_kind_supplied(member)),
-                    }
-                }
-                ConstraintForm::OverCollection(None) | ConstraintForm::Verdict => {
-                    ConstraintEvaluation::Failure(no_kind_supplied(member))
-                }
-            }
-        }
-        _ => ConstraintEvaluation::Failure(no_kind_supplied(member)),
-    }
-}
-
 /// The count cell of each list collection the count constraints of
 /// `table`, written at `site`, give the count of, in the order of each
-/// collection's first count constraint.
+/// collection's first count constraint: `/count[name]`, a cell of the
+/// count constraint's unit ([`count_evaluation`]), declared under that
+/// constraint's guards, which gives no verdict and takes no `k`. Where
+/// more than one count constraint names one collection, its count cell
+/// fails `count-given-more-than-once`, under no guard. The collection
+/// itself is declared as a sub is ([`declarations::collection`]).
 fn declared_counts(
     table: &MemberTable,
     member_kinds: &MemberKinds,
@@ -872,7 +749,8 @@ fn count_evaluation(
 }
 
 /// The guard cell of each guard `table`, written at `site`, numbers, under
-/// the tests enclosing it: a cell of its unit, read at the instance. With
+/// the tests enclosing it (PRD 5.4): `/guard[k]`, or `/braces/guard[k]` in
+/// braces, a cell of its unit, read at the instance. With
 /// no unit, a guard written in braces answers that its writer wrote it with
 /// none, and one of a definition's text that no kind evaluates it.
 fn declared_guards(table: &MemberTable, site: TableSite<'_>) -> Vec<DeclaredGuard> {
@@ -1032,6 +910,10 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
+                step_map::display(),
+                step_map::export_set(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1062,6 +944,10 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
+                step_map::display(),
+                step_map::export_set(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1093,6 +979,10 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
+                step_map::display(),
+                step_map::export_set(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1156,6 +1046,10 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
+                step_map::display(),
+                step_map::export_set(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1183,6 +1077,7 @@ mod tests {
                     at_root: true,
                     step: &step_map::count(&vents),
                     subjects: SubjectNames::NONE,
+                    by_an_instance: true,
                 }
             ))
         );

@@ -114,15 +114,18 @@ mod type_test_fixtures;
 mod type_unification;
 mod types;
 mod units;
+mod use_site_type_args;
 mod unresolved_function;
 mod variant_construct;
 mod written_types;
 
 pub use annotations::materialize::{
-    MaterializationAnnotationArg, MaterializationArgType, compile_materialization_annotation_args,
+    MaterializationAnnotationArg, compile_materialization_annotation_args,
 };
+pub use annotations::schema::MaterializationArgType;
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use module_dag::module_path_for_entry;
+pub use module_pragmas::parse_precision_pragma;
 pub use compile_builder::units_phase::seed_prelude_units;
 #[doc(hidden)]
 // G-allow: reify-eval-source's purpose-body constraint units desugar with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
@@ -194,84 +197,10 @@ pub use units::{UnitEntry, UnitRegistry, UnitResolveError, resolve_unit_expr};
 /// the union of every builtin-name family.
 pub use unresolved_function::is_known_builtin;
 
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use reify_core::SourceSpan;
 use reify_ir::ConstraintChecker;
-
-/// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
-///
-/// Carries a positional INDEX into the caller's `functions` slice rather than
-/// a `&CompiledFunction`, so the `pub(crate)` `OverloadResolution` type is not
-/// re-exported and no lifetime plumbing crosses the crate boundary. The index
-/// also gives the parity test its SELECTION-IDENTITY axis for free: eval-side
-/// `find_matching_compiled_function` returns a `&CompiledFunction`, which maps
-/// back to the same coordinate system by pointer-identity position lookup.
-///
-/// # Stability
-///
-/// This type is intentionally named for a single test consumer and is **not
-/// part of the public API**. It may be removed or changed at any time. Gated
-/// behind `feature = "test-support"` (or `cfg(test)` for in-crate tests).
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-// G-allow: test-support-gated parity shim (feature = "test-support"), consumed by
-// tests/harness_langcore/overload_resolution_compile_eval_parity.rs
-// (compile-vs-eval overload-resolution parity).
-pub enum ParityOverloadVerdict {
-    /// Exactly one candidate matched; `index` is its position in `functions`.
-    Resolved { index: usize },
-    /// No function with this name exists at all.
-    NoUserFunctions,
-    /// Same-name candidates exist but none matched the given arg types.
-    NoMatch,
-    /// Multiple candidates matched; `count` is how many.
-    Ambiguous { count: usize },
-}
-
-/// Expose `resolve_function_overload` to the compile-vs-eval
-/// overload-resolution parity integration test without widening the
-/// compiler's public API.
-///
-/// Both `resolve_function_overload` and its `OverloadResolution` return type
-/// are `pub(crate)`, so an integration test (a separate external crate)
-/// cannot reach them. This shim calls the resolver and projects its verdict
-/// onto the index-carrying [`ParityOverloadVerdict`].
-///
-/// # Stability
-///
-/// This function is intentionally named with `__` prefix to signal that it is
-/// an internal test shim and **not part of the public API**. It may be removed
-/// or changed at any time. Gated behind `feature = "test-support"` (or
-/// `cfg(test)` for in-crate tests); not part of the released public API.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-// G-allow: test-support-gated parity shim (feature = "test-support"), consumed by
-// tests/harness_langcore/overload_resolution_compile_eval_parity.rs
-// (compile-vs-eval overload-resolution parity).
-pub fn __resolve_function_overload_for_parity_test(
-    name: &str,
-    arg_types: &[reify_core::Type],
-    functions: &[reify_ir::CompiledFunction],
-) -> ParityOverloadVerdict {
-    match overload_resolution::resolve_function_overload(name, arg_types, functions) {
-        overload_resolution::OverloadResolution::Resolved(f) => ParityOverloadVerdict::Resolved {
-            index: functions
-                .iter()
-                .position(|c| std::ptr::eq(c, f))
-                .expect("resolved candidate must be an element of `functions`"),
-        },
-        overload_resolution::OverloadResolution::NoUserFunctions => {
-            ParityOverloadVerdict::NoUserFunctions
-        }
-        overload_resolution::OverloadResolution::NoMatch(_) => ParityOverloadVerdict::NoMatch,
-        overload_resolution::OverloadResolution::Ambiguous(v) => {
-            ParityOverloadVerdict::Ambiguous { count: v.len() }
-        }
-    }
-}
 
 /// Expose the compiler's single builtin-signature-registry entry point to the
 /// registry seam test without widening the compiler's public API.
@@ -456,34 +385,6 @@ pub fn compile_with_prelude_checked(
     compile_with_prelude_refs_checked(parsed, &refs, checker, None)
 }
 
-/// Merge user functions with an already-ordered FLAT list of prelude functions:
-/// all user functions first, then each prelude function whose key — a
-/// [`name_env::FunctionSignature`], name plus param types — no user function and no
-/// earlier prelude function claims. First-match-wins dispatch over the result
-/// therefore reaches the same function the key binds.
-///
-/// No production path calls this. A flat list carries no module origins, so it
-/// cannot apply NS-P1 tiering. The compiler builds its function table from the
-/// prelude MODULES through [`name_env`], in
-/// `compile_builder::functions_phase::build_resolution_functions`. Its one
-/// remaining caller is a reify-expr test
-/// (`find_matching_compiled_function_tests.rs`).
-pub fn merge_prelude_functions(
-    user: &[CompiledFunction],
-    prelude: &[CompiledFunction],
-) -> Vec<CompiledFunction> {
-    let mut claimed: HashSet<name_env::FunctionSignature> =
-        user.iter().map(name_env::Definition::key).collect();
-    user.iter()
-        .chain(
-            prelude
-                .iter()
-                .filter(|f| claimed.insert(name_env::Definition::key(*f))),
-        )
-        .cloned()
-        .collect()
-}
-
 /// Merge is_pub prelude purposes into the user module's compiled_purposes.
 ///
 /// Appends each prelude pub purpose that wins its name under NS-P1
@@ -626,7 +527,7 @@ fn compile_module_body(
     auto_cfg: &reify_config::AutoTypeParamsConfig,
     module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
-    let mut compile_ctx = compile_builder::ctx::CompilationCtx::new();
+    let mut compile_ctx = compile_builder::ctx::CompilationCtx::for_module(parsed.path.clone());
     compile_ctx.auto_type_params = auto_cfg.clone();
 
     compile_builder::pre_pass::forward_parse_errors(&mut compile_ctx, parsed);
@@ -719,11 +620,13 @@ fn compile_module_body(
     // resolved candidate rather than the synthetic `__auto_<bound>` placeholder.
     // The `checker` is threaded in from the caller; default entry points pass
     // `&CompileTimeIndeterminateChecker` (via the non-`_checked` wrappers).
-    compile_builder::auto_type_param_phase::phase_auto_type_param_resolution(
-        &mut compile_ctx,
-        prelude_refs,
-        checker,
-    );
+    // Each monomorph's origin is handed to the bound-check pass below.
+    let monomorph_origins =
+        compile_builder::auto_type_param_phase::phase_auto_type_param_resolution(
+            &mut compile_ctx,
+            prelude_refs,
+            checker,
+        );
 
     // Resolve deferred sub-instance-override `auto` / `auto(free)` cells raised
     // for forward-declared child structures (task 3806, step 10).  Runs after
@@ -738,7 +641,11 @@ fn compile_module_body(
     // `phase_pending_bound_checks`.
     compile_builder::entities_phase::phase_connect_auto_params(&mut compile_ctx, prelude_refs);
 
-    compile_builder::entities_phase::phase_pending_bound_checks(&mut compile_ctx, prelude_refs);
+    compile_builder::entities_phase::phase_pending_bound_checks(
+        &mut compile_ctx,
+        prelude_refs,
+        &monomorph_origins,
+    );
 
     // Definition-site validation guard for pub parametric type aliases (task #4796).
     // Runs immediately after phase_pending_bound_checks so that alias_registry,
@@ -875,9 +782,9 @@ pub fn compile_with_stdlib_with_config(
 
 /// The trait contracts `compile_entity` gives the entities of `parsed`, a
 /// module whose compile against `prelude` is `compiled`: every trait its scope
-/// binds, each with its member types. The module's resolution context is
-/// built as the full compile builds it, and its structure and trait names are
-/// those the entities phase resolves against.
+/// binds, each with its member types and each trait fn's signature as its
+/// trait's compile resolved it. The module's prelude references are built as
+/// the full compile builds them.
 #[doc(hidden)]
 // G-allow: reify-eval-source's ModuleContext::new calls this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub fn module_trait_contracts(
@@ -886,7 +793,7 @@ pub fn module_trait_contracts(
     compiled: &CompiledModule,
 ) -> TraitContracts {
     let resolution = compile_builder::resolution_context::resolution_context(
-        compile_builder::ctx::CompilationCtx::new(),
+        compile_builder::ctx::CompilationCtx::for_module(parsed.path.clone()),
         parsed,
         prelude,
     );
@@ -894,16 +801,7 @@ pub fn module_trait_contracts(
         &compiled.trait_defs,
         resolution.prelude_refs,
     );
-    TraitContracts::build(
-        &trait_registry,
-        &type_resolution::ResolutionCtx::module(
-            &resolution.ctx.alias_registry,
-            &resolution.ctx.resolution_ctors,
-            &resolution.ctx.resolution_trait_names,
-            &resolution.ctx.enum_shadow,
-        ),
-        |_| true,
-    )
+    TraitContracts::build(&trait_registry, |_| true)
 }
 
 /// Compile a parsed module with prelude definitions provided as references.

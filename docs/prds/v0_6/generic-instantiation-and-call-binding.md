@@ -361,6 +361,14 @@ The front end (S27 γ #8778, resolution-unification β #5516 `compile_program`) 
   does not exist yet (`phase_register_instance_assoc_fns` runs after `phase_entities`), and the two tables
   differ in order and length. `(name, params)` is unique by `phase_dup_sig_check` plus the shadow filter;
   `origin` is part of the key because a user fn shadowing a stdlib intrinsic must not be intercepted.
+
+  **Amendment (2026-12, from `docs/prds/v0_6/cross-module-lexical-scoping.md` D-12 and C-I7, task β #11484).**
+  `FnRef` is `{ def: DefRef, params: Vec<Type> }`. `def` names the callee's defining module (an absolute
+  `ModulePath`) and its name, and replaces `origin: Local | Prelude`. A relative origin stops being true once
+  compiled IR is copied between modules, as an import unit's function bodies are; a defining module stays
+  true wherever the node goes. A standard-library callee is one whose module is under `std`, so a user fn
+  shadowing a stdlib intrinsic is still not intercepted. Within a module the key is unique by
+  `phase_dup_sig_check`; the module makes it unique across the program.
 - **D10 — `content_hash` folds the callee always** (R6). S3 η #8677's "byte-identical" invariant is the
   node-hash *formula*; γ₁ moves one input once, deliberately. `topology_fingerprint` is unchanged.
 - **D11 — erasure is preserved.** `type_args` is compile-time metadata (generic-user-functions D1/INV-2):
@@ -632,6 +640,13 @@ The compiler's `build_user_function_call_expr` and the reify-test-support builde
 fold copies. S8 ζ's `intrinsic` field is deleted; its accessor becomes `fn intrinsic(callee: &FnRef) ->
 Option<StdlibIntrinsic>` (`origin == Prelude` and the stdlib intrinsic table holds `(name, params.len())`),
 and ζ's `classify_user_call` keeps its signature, fed by that projection.
+
+**Amendment (2026-12, task β #11484; cross-module-lexical-scoping D-12, C-I7).** As landed,
+`pub struct FnRef { pub def: DefRef, pub params: Vec<Type> }` (`crates/reify-ir/src/fn_ref.rs`) has no
+`FnOrigin` (D9's amendment). `DefRef { module: ModulePath, name }` lives in `reify-core` (`identity.rs`), and
+`FnRef::content_hash` folds `def.content_hash()` (the module segment by segment, then the name), then each
+param type by its `Display` spelling. In `intrinsic(callee)`, `origin == Prelude` becomes "the callee's module
+is under `std`". β lands the node as `UserFunctionCall { callee, args }`; `type_args` stays γ's (#9362).
 
 **Compiler**, new module `crates/reify-compiler/src/call_binding.rs`:
 

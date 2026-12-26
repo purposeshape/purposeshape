@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_audit.sh
 # Hermetic tests for scripts/warm-lane-audit.sh.
 #
@@ -24,6 +25,21 @@
 #       wins over it and --mount over both, the four retired alias names exit
 #       2, a mount-shaped --mount warns "looks like the XFS mount", and
 #       nothing resolving still exits 0 but warns "no worktrees dir resolved".
+#   W — scripts/lib_lane_entry.sh at its own seam (task 8641): each helper's
+#       answers called directly, and the lib's purity contract (sourcing and
+#       calling change no shell option, variable or function).
+#   X — scripts/warm_lane_records.py at its own seam (task 8647): the
+#       lane-state and plan readers' fields by position, one per line, and
+#       their 0/3/4/2 exit table.
+#   Y — the audit reads its records through warm_lane_records.py (task 8647):
+#       a done step writing "commit" before "status" still anchors, a plan with
+#       no task_id shifts no field, and with python3 off the audit's PATH or the
+#       reader missing beside it the records read UNKNOWN (reader-unavailable).
+#       A warning for a record the reader refused quotes its last stderr line.
+#   Z — HEADROOM: the table line and the JSON headroom object carry the same
+#       fields in the same order with the same values, and both begin with
+#       the 19 names consumers parse today (append-never-interpose; task 8647).
+#       An appended element naming an unset variable aborts the audit (Z4).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -152,15 +168,10 @@ _join_plan_entries() {
 # task_id/title/analysis/files/prerequisites/steps, with each entry carrying
 # id/type/description/status/commit).
 #
-# Two shape details are load-bearing rather than cosmetic:
-#   - a pending entry's `commit` is UNQUOTED `null`, exactly as the producer
-#     emits it. _record_scalar's required-quotes rule reads that as empty,
-#     which is the reading the anchor scan depends on -- a fixture that wrote
-#     `""` instead would never exercise it.
-#   - `prerequisites` is emitted BEFORE `steps`, because plain document order
-#     is what gives the anchor scan its prerequisites-then-steps traversal
-#     (see the R8 cases). A fixture that reordered them would silently make
-#     that traversal untestable.
+# Two shape details follow the producer: a pending entry's `commit` is
+# unquoted `null`, and `prerequisites` is emitted before `steps`. Block X pins
+# the reader on the shapes this helper does not write (commit before status,
+# steps before prerequisites, a done entry with a null commit).
 #
 # Each SPEC is  <array>:<id>:<status>:<commit>  with <array> in {prereq, step}
 # and an empty <commit> emitting `null`. Arbitrary-byte records (corrupt
@@ -447,8 +458,6 @@ _add_ahead_commit() {
 
 # leak-oracle.sh: given task-id $1, looks up status in ORACLE_MAP file (one
 # "id status" pair per line). Exits 0 with empty output for unknown ids.
-# Mirrors tests/infra/test_warm_lane_preflight.sh Block D / test_warm_lane_gc.sh
-# byte-for-byte (the shared task-4749 status-oracle contract).
 ORACLE_STUB_DIR="$(mktemp -d /tmp/test-warm-lane-audit-oracle-stub-XXXXXX)"
 _TMPDIRS+=("$ORACLE_STUB_DIR")
 cat > "$ORACLE_STUB_DIR/leak-oracle.sh" << 'STUB_EOF'
@@ -1257,7 +1266,7 @@ else
 fi
 
 # ── L10: with NO status oracle at all, a pinned lane's holder is unresolvable.
-# That is _task_status_raw's `unset STATUS_CMD` early return, a DIFFERENT branch
+# That is task_status_raw's empty-cmd early return (scripts/lib_task_status.sh), a DIFFERENT branch
 # from M9's failing-oracle path, and it must reach the same pin=unknown sentinel
 # rather than a blank column or an aborted run.
 REIFY_LANE_LEAK_STATUS_CMD= run_helper --mount "$L_MOUNT"
@@ -2142,31 +2151,53 @@ _r_commit() {
     git -C "$dir" commit -q -m "commit $tag"
 }
 
+# The two plan_sync fixture shapes, defined once: R1 and R2 build them here, and
+# Block Y builds them again for its own lanes. Each publishes the anchor's full
+# sha in R_LANE_ANCHOR.
+#
+# _r_ok_lane DIR BRANCH — two ahead-of-main commits, the anchor being the FIRST,
+# so the tip descends from it.
+R_LANE_ANCHOR=""
+_r_ok_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    _add_ahead_commit "$dir"
+    R_LANE_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
+    _add_ahead_commit "$dir"
+}
+
+# _r_stranded_lane DIR BRANCH — the foreign-tip clobber: the anchor is committed
+# on a side branch, BRANCH advances to an unrelated commit, and the side branch
+# is deleted, leaving the anchor dangling but present.
+_r_stranded_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    git -C "$dir" checkout -q -b _anchor-side
+    _r_commit "$dir" anchor-work
+    R_LANE_ANCHOR="$(git -C "$dir" rev-parse HEAD)"
+    git -C "$dir" checkout -q "$branch"
+    _r_commit "$dir" foreign-tip
+    git -C "$dir" branch -q -D _anchor-side
+}
+
 # ── R1 — OK: the anchor is an ancestor of HEAD.
-# Two ahead-of-main commits; the FIRST is recorded as the done step, so the
-# lane's tip genuinely descends from it. The recorded SHA is abbreviated to 10
-# chars, one of the two widths real plans carry.
-make_lane "$R_MOUNT/_lane-ok" "task/9001"
-_add_ahead_commit "$R_MOUNT/_lane-ok"
-R_OK_ANCHOR="$(git -C "$R_MOUNT/_lane-ok" rev-parse HEAD)"
-_add_ahead_commit "$R_MOUNT/_lane-ok"
+# _r_ok_lane's anchor is recorded as the done step, so the lane's tip genuinely
+# descends from it. The recorded SHA is abbreviated to 10 chars, one of the two
+# widths real plans carry.
+_r_ok_lane "$R_MOUNT/_lane-ok" task/9001
+R_OK_ANCHOR="$R_LANE_ANCHOR"
 make_plan "$R_MOUNT/_lane-ok" 9001 \
     "step:step-1:done:${R_OK_ANCHOR:0:10}" \
     "step:step-2:pending:"
 
 # ── R2 — STRANDED: the esc-5866-8 signature, reproduced.
-# The anchor is committed on a side branch, recorded as the done step, and the
-# lane's own branch is then advanced to an UNRELATED commit (the clobber);
-# deleting the side branch leaves the anchor dangling-but-present. That is the
-# exact pair the column keys off: `cat-file -e` succeeds (the object is right
-# there) while `merge-base --is-ancestor` fails (nothing reaches it).
-make_lane "$R_MOUNT/_lane-stranded" "task/9002"
-git -C "$R_MOUNT/_lane-stranded" checkout -q -b _anchor-side
-_r_commit "$R_MOUNT/_lane-stranded" anchor-work
-R_STRANDED_ANCHOR="$(git -C "$R_MOUNT/_lane-stranded" rev-parse HEAD)"
-git -C "$R_MOUNT/_lane-stranded" checkout -q task/9002
-_r_commit "$R_MOUNT/_lane-stranded" foreign-tip
-git -C "$R_MOUNT/_lane-stranded" branch -q -D _anchor-side
+# _r_stranded_lane's anchor is recorded as the done step, and the lane's own
+# branch then holds an UNRELATED tip (the clobber) while the anchor is dangling
+# but present. That is the exact pair the column keys off: `cat-file -e`
+# succeeds (the object is right there) while `merge-base --is-ancestor` fails
+# (nothing reaches it).
+_r_stranded_lane "$R_MOUNT/_lane-stranded" task/9002
+R_STRANDED_ANCHOR="$R_LANE_ANCHOR"
 make_plan "$R_MOUNT/_lane-stranded" 9002 \
     "step:step-1:done:${R_STRANDED_ANCHOR:0:10}" \
     "step:step-2:pending:"
@@ -3496,5 +3527,775 @@ done
 REIFY_WARM_LANE_MOUNT="$V_XFS" ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
 assert "V5: REIFY_WARM_LANE_MOUNT alone carries no unresolved-dir warning" \
     bash -c '! printf "%s\n" "$1" | grep -qF "no worktrees dir resolved"' _ "$ERR_OUT"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block W — scripts/lib_lane_entry.sh at its own seam (task 8641)
+#
+# The audit is the lib's one consumer, and Blocks E, U, S and the resident walk
+# reach its two helpers only through the CLI. If the audit stopped calling one,
+# that helper would lose all coverage, and none of them checks the lib header's
+# purity claims. W calls each helper directly in a fresh bash under
+# set -euo pipefail, the shell options the audit sources it under. PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D12 puts all
+# coverage beyond its one new member into existing members, so it lives here.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block W: lib_lane_entry.sh at its own seam ---"
+
+LANE_ENTRY_LIB="$REPO_ROOT/scripts/lib_lane_entry.sh"
+
+# run_lane_entry FN ARGS... — runs FN ARGS with the lib sourced under
+# set -euo pipefail, capturing W_OUT (stdout), W_ERR (stderr) and W_RC.
+run_lane_entry() {
+    local rc=0
+    > "$ERR_FILE"
+    W_OUT="$(bash -c 'set -euo pipefail; source "$1"; shift; "$@"' \
+        lane-entry "$LANE_ENTRY_LIB" "$@" 2>"$ERR_FILE")" || rc=$?
+    W_ERR="$(cat "$ERR_FILE")"
+    W_RC=$rc
+}
+
+# _w_answer RC — the last run_lane_entry returned RC and printed nothing at all.
+_w_answer() {
+    [ "$W_RC" -eq "$1" ] && [ -z "$W_OUT" ] && [ -z "$W_ERR" ] && return 0
+    printf 'rc=%s stdout=[%s] stderr=[%s]\n' "$W_RC" "$W_OUT" "$W_ERR"
+    return 1
+}
+
+# -- W(a): lane_entry_matches_glob <value> <comma-separated-globs> -------------
+run_lane_entry lane_entry_matches_glob data/queue/write_queue.db 'data/queue/*.db*'
+assert "W1: a value matching the one glob returns 0, printing nothing" _w_answer 0
+run_lane_entry lane_entry_matches_glob data/other/x 'data/queue/*.db*,data/other/*'
+assert "W2: a value matching a later element of a comma list returns 0" _w_answer 0
+run_lane_entry lane_entry_matches_glob README.md 'data/queue/*.db*,data/other/*'
+assert "W3: a value matching no element of a comma list returns 1, printing nothing" \
+    _w_answer 1
+run_lane_entry lane_entry_matches_glob README.md ''
+assert "W4: an empty glob list matches nothing (returns 1)" _w_answer 1
+
+# W5: CWD-independence at the seam (Block U is the CLI-level case). From W_CWD
+# the glob pathname-expands to the -shm/-wal files, so a split that expanded it
+# would compare write_queue.db against those two literals and miss.
+W_CWD="$(mktemp -d /tmp/test-warm-lane-audit-w-cwd-XXXXXX)"
+_TMPDIRS+=("$W_CWD")
+mkdir -p "$W_CWD/data/queue"
+touch "$W_CWD/data/queue/write_queue.db-shm" "$W_CWD/data/queue/write_queue.db-wal"
+assert "W5: fixture precondition — the glob really expands in W_CWD" \
+    bash -c 'cd "$1" && set -- data/queue/*.db* && [ "$1" != "data/queue/*.db*" ]' _ "$W_CWD"
+pushd "$W_CWD" >/dev/null
+run_lane_entry lane_entry_matches_glob data/queue/write_queue.db 'data/queue/*.db*'
+popd >/dev/null
+assert "W5: ...and from there the glob is still matched as a pattern (returns 0)" \
+    _w_answer 0
+
+assert "W6: lane_entry_matches_glob runs no external command (it matches with PATH=/nonexistent)" \
+    bash -c 'set -euo pipefail; source "$1"; PATH=/nonexistent; lane_entry_matches_glob a "x,a"' \
+    _ "$LANE_ENTRY_LIB"
+
+# -- W(b): lane_entry_is_git_worktree <dir> ------------------------------------
+W_REPO="$(mktemp -d /tmp/test-warm-lane-audit-w-repo-XXXXXX)"
+_TMPDIRS+=("$W_REPO")
+make_lane "$W_REPO/lane"
+mkdir "$W_REPO/plain"
+: > "$W_REPO/file"
+
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/lane"
+assert "W7: a git work tree returns 0, printing nothing" _w_answer 0
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/lane/.git"
+assert "W8: a git dir returns 0, printing nothing" _w_answer 0
+# The ceiling stops git's upward search at W_REPO, so the answer cannot depend
+# on whatever repository the temp dir happens to sit under.
+GIT_CEILING_DIRECTORIES="$W_REPO" run_lane_entry lane_entry_is_git_worktree "$W_REPO/plain"
+assert "W9: a directory git does not resolve returns 1, not git's own 128, and prints nothing" \
+    _w_answer 1
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/file"
+assert "W10: a regular file returns 1, printing nothing" _w_answer 1
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/missing"
+assert "W10: a missing path returns 1, printing nothing" _w_answer 1
+run_lane_entry lane_entry_is_git_worktree ""
+assert "W10: an empty argument returns 1, printing nothing" _w_answer 1
+
+# -- W(c): sourcing and calling the lib leave the sourcing shell unchanged -----
+# The three-stage probe of tests/infra/test_lib_task_status.py: the shell's
+# options, variables and functions are recorded before `source LIB`, after it
+# (sourced) and after `eval CALLS` (called). The snapshot function and every
+# name the probe itself creates exist before the first snapshot, so a name the
+# lib's source or one of its calls adds is the only diff. compgen exits 1 when
+# nothing matches, which pipefail would turn into the probe's own failure.
+W_PROBE='
+set -euo pipefail
+lib="$1" out="$2" calls="$3"
+snapshot() {
+    printf "%s\n" "$-" > "$out/flags.$1"
+    shopt -po > "$out/set-o.$1"
+    shopt -p > "$out/shopt.$1"
+    compgen -v | sort > "$out/vars.$1"
+    { compgen -A function || true; } | sort > "$out/fns.$1"
+}
+snapshot before
+source "$lib" > "$out/source.stdout" 2> "$out/source.stderr"
+snapshot sourced
+eval "$calls" > "$out/calls.stdout" 2> "$out/calls.stderr"
+snapshot called
+'
+W_PROBE_DIR="$(mktemp -d /tmp/test-warm-lane-audit-w-probe-XXXXXX)"
+_TMPDIRS+=("$W_PROBE_DIR")
+
+# _w_probe NAME LIB CALLS — runs the probe into $W_PROBE_DIR/NAME.
+_w_probe() {
+    mkdir -p "$W_PROBE_DIR/$1"
+    bash -c "$W_PROBE" purity-probe "$2" "$W_PROBE_DIR/$1" "$3"
+}
+
+# _w_unchanged NAME FROM TO STEM... — each snapshot STEM is identical at FROM and TO.
+_w_unchanged() {
+    local dir="$W_PROBE_DIR/$1" from="$2" to="$3" stem
+    shift 3
+    for stem in "$@"; do
+        cmp -s "$dir/$stem.$from" "$dir/$stem.$to" && continue
+        echo "$stem changed from $from to $to:"
+        diff "$dir/$stem.$from" "$dir/$stem.$to" || true
+        return 1
+    done
+}
+
+# _w_added NAME FROM TO STEM — the lines snapshot STEM gained from FROM to TO.
+_w_added() {
+    comm -13 "$W_PROBE_DIR/$1/$4.$2" "$W_PROBE_DIR/$1/$4.$3"
+}
+
+# _w_empty FILE... — every FILE is empty.
+_w_empty() {
+    local f
+    for f in "$@"; do
+        [ -s "$f" ] && { echo "$f is not empty:"; cat "$f"; return 1; }
+    done
+    return 0
+}
+
+: > "$W_PROBE_DIR/empty.sh"
+printf 'leaky_fn() { leaked=1; }\n' > "$W_PROBE_DIR/leaky.sh"
+# Every branch of both helpers once; a 1 answer is not a probe failure.
+W_CALLS="lane_entry_matches_glob data/queue/write_queue.db 'data/queue/*.db*'
+lane_entry_matches_glob README.md 'data/queue/*.db*,data/other/*' || true
+lane_entry_matches_glob README.md '' || true
+lane_entry_is_git_worktree '$W_REPO/lane'
+lane_entry_is_git_worktree '$W_REPO/file' || true
+lane_entry_is_git_worktree '$W_REPO/missing' || true"
+
+# _w_unchanged_throughout NAME STEM... — unchanged by the source and by the calls.
+_w_unchanged_throughout() {
+    local name="$1"
+    shift
+    _w_unchanged "$name" before sourced "$@" && _w_unchanged "$name" sourced called "$@"
+}
+
+assert "W11: control — the probe of an empty lib runs" \
+    _w_probe empty "$W_PROBE_DIR/empty.sh" ':'
+assert "W11: control — ...and sees no change at any stage, so a diff below is the lib's" \
+    _w_unchanged_throughout empty flags set-o shopt vars fns
+assert "W11: control — the probe of a lib whose function sets a global runs" \
+    _w_probe leaky "$W_PROBE_DIR/leaky.sh" 'leaky_fn'
+assert "W11: control — ...and the called snapshot sees exactly that global" \
+    bash -c '[ "$1" = "leaked" ]' _ "$(_w_added leaky sourced called vars)"
+
+assert "W12: the probe sources the lib and calls every helper under set -euo pipefail" \
+    _w_probe lib "$LANE_ENTRY_LIB" "$W_CALLS"
+assert "W12: sourcing the lib and calling its helpers print nothing" \
+    _w_empty "$W_PROBE_DIR/lib/source.stdout" "$W_PROBE_DIR/lib/source.stderr" \
+        "$W_PROBE_DIR/lib/calls.stdout" "$W_PROBE_DIR/lib/calls.stderr"
+assert "W13: no set flag, set -o option or shopt changes, by the source or by the calls" \
+    _w_unchanged_throughout lib flags set-o shopt
+assert "W14: sourcing adds no shell variable" \
+    bash -c '[ -z "$1" ]' _ "$(_w_added lib before sourced vars)"
+assert "W14: calling every helper leaves no variable behind (every working name is local)" \
+    bash -c '[ -z "$1" ]' _ "$(_w_added lib sourced called vars)"
+assert "W15: sourcing adds exactly the two helpers" \
+    bash -c '[ "$1" = "$2" ]' _ "$(_w_added lib before sourced fns)" \
+    "$(printf '%s\n' lane_entry_is_git_worktree lane_entry_matches_glob)"
+assert "W15: ...removes no function, and the calls define none" \
+    bash -c '[ -z "$1$2" ]' _ "$(_w_added lib sourced before fns)" \
+    "$(_w_added lib sourced called fns)"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block X — scripts/warm_lane_records.py at its own seam (task 8647)
+#
+# The audit reads dark-factory's two records -- <state_dir>/<lane>.json and a
+# lane's .task/plan.json -- through this one stdlib reader. Its contract is BY
+# FIELD POSITION, one field per line (lane-state: 1 state, 2 task_id; plan:
+# 1 task_id, 2 anchor_id, 3 anchor_commit), with an empty field written as an
+# empty line, and its exit table is 0 parsed / 3 unparseable / 4 unreadable /
+# 2 usage. Block Y covers the audit consuming it; X calls it directly. PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D12 puts the
+# coverage here, beside Block W.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block X: warm_lane_records.py at its own seam ---"
+
+READER="$REPO_ROOT/scripts/warm_lane_records.py"
+X_DIR="$(mktemp -d /tmp/test-warm-lane-audit-x-XXXXXX)"
+_TMPDIRS+=("$X_DIR")
+X_STDOUT="$X_DIR/stdout"
+X_RC=0
+
+# run_records KIND FILE — runs the reader, stdout to X_STDOUT (a FILE, so a
+# trailing empty field survives, where `$(...)` would strip it), stderr to
+# ERR_FILE, and the exit code in X_RC.
+run_records() {
+    local rc=0
+    > "$ERR_FILE"
+    python3 -I "$READER" "$@" > "$X_STDOUT" 2>"$ERR_FILE" || rc=$?
+    X_RC=$rc
+}
+
+# _x_seen — what the last run_records produced, for a failing assert's dump.
+_x_seen() {
+    printf 'rc=%s\nstdout bytes:\n' "$X_RC"
+    od -An -c "$X_STDOUT"
+    printf 'stderr=[%s]\n' "$(cat "$ERR_FILE")"
+}
+
+# _x_fields RC FIELD... — the last run exited RC and its stdout is EXACTLY one
+# line per FIELD, in order; an empty FIELD is asserted as an empty line.
+_x_fields() {
+    local want_rc="$1"
+    shift
+    printf '%s\n' "$@" > "$X_DIR/expected"
+    if [ "$X_RC" -eq "$want_rc" ] && cmp -s "$X_DIR/expected" "$X_STDOUT"; then
+        return 0
+    fi
+    printf 'want rc=%s, bytes:\n' "$want_rc"
+    od -An -c "$X_DIR/expected"
+    _x_seen
+    return 1
+}
+
+# _x_refused RC — the last run exited RC and wrote nothing on stdout.
+_x_refused() {
+    if [ "$X_RC" -eq "$1" ] && [ ! -s "$X_STDOUT" ]; then
+        return 0
+    fi
+    printf 'want rc=%s and empty stdout\n' "$1"
+    _x_seen
+    return 1
+}
+
+X_MOUNT="$X_DIR/mount"
+X_STATE="$X_MOUNT/.lane-state"
+
+# -- X(a): lane-state -----------------------------------------------------------
+make_lane_state "$X_MOUNT" _lane-x1 assigned 7001
+run_records lane-state "$X_STATE/_lane-x1.json"
+assert "X1: a producer-shaped record gives [state, task_id] one per line" \
+    _x_fields 0 assigned 7001
+
+make_lane_state "$X_MOUNT" _lane-x2 released
+run_records lane-state "$X_STATE/_lane-x2.json"
+assert "X2: a null task_id is an empty second line (bytes 'released\\n\\n')" \
+    _x_fields 0 released ""
+
+make_lane_state_raw "$X_MOUNT" _lane-x3 '{"task_id":"7001","state":"assigned"}'
+run_records lane-state "$X_STATE/_lane-x3.json"
+assert "X3: a compact record with task_id before state gives the same fields" \
+    _x_fields 0 assigned 7001
+
+# X4: each shape exits 3 (unparseable) and writes nothing.
+X4_CASES=(
+    'notjson|not json{'
+    'array|[]'
+    'state-null|{"state": null, "task_id": "7001"}'
+    'state-absent|{"task_id": "7001"}'
+    'state-number|{"state": 7, "task_id": "7001"}'
+    'task-number|{"state": "assigned", "task_id": 7001}'
+)
+for x_case in "${X4_CASES[@]}"; do
+    make_lane_state_raw "$X_MOUNT" "_lane-x4-${x_case%%|*}" "${x_case#*|}"
+    run_records lane-state "$X_STATE/_lane-x4-${x_case%%|*}.json"
+    assert "X4: lane-state '${x_case%%|*}' exits 3 with empty stdout" _x_refused 3
+done
+
+# X5: a control character inside an emitted field would break the one-field-
+# per-line contract, so it is refused rather than written.
+make_lane_state_raw "$X_MOUNT" _lane-x5-tab '{"state": "assi\tgned", "task_id": "7001"}'
+run_records lane-state "$X_STATE/_lane-x5-tab.json"
+assert "X5: a state holding a JSON \\t escape exits 3 with empty stdout" _x_refused 3
+make_lane_state_raw "$X_MOUNT" _lane-x5-lf '{"state": "assigned", "task_id": "70\n01"}'
+run_records lane-state "$X_STATE/_lane-x5-lf.json"
+assert "X5: a task_id holding a JSON \\n escape exits 3 with empty stdout" _x_refused 3
+
+# X6: a record that cannot be read at all exits 4.
+run_records lane-state "$X_STATE/_lane-x6-missing.json"
+assert "X6: a missing lane-state file exits 4 with empty stdout" _x_refused 4
+mkdir -p "$X_STATE/_lane-x6-dir.json"
+run_records lane-state "$X_STATE/_lane-x6-dir.json"
+assert "X6: a directory passed as the file exits 4 with empty stdout" _x_refused 4
+if [ "$(id -u)" -ne 0 ]; then
+    make_lane_state "$X_MOUNT" _lane-x6-mode000 assigned 7001
+    chmod 000 "$X_STATE/_lane-x6-mode000.json"
+    run_records lane-state "$X_STATE/_lane-x6-mode000.json"
+    chmod 644 "$X_STATE/_lane-x6-mode000.json"
+    assert "X6: a mode-000 file exits 4 with empty stdout" _x_refused 4
+else
+    echo "  SKIP: X6 mode-000 (running as root — mode 000 does not make a file unreadable)"
+fi
+
+# -- X(b): plan -----------------------------------------------------------------
+# Literal hex shas: the reader resolves nothing in git, so no repo is needed.
+X_A=0a1b2c3d4e
+X_B=1b2c3d4e5f
+X_C=2c3d4e5f60
+X_P=3d4e5f6071
+X_S=4e5f607182
+
+make_plan "$X_MOUNT/p7" 9001 \
+    "prereq:pre-1:done:$X_A" "step:step-1:done:$X_B" "step:step-2:pending:"
+run_records plan "$X_MOUNT/p7/.task/plan.json"
+assert "X7: the anchor is the last done entry with a commit: [task_id, id, commit]" \
+    _x_fields 0 9001 step-1 "$X_B"
+
+make_plan_raw "$X_MOUNT/p8" "$(printf '{
+  "task_id": "9001",
+  "prerequisites": [
+    {"id": "pre-1", "status": "done", "commit": "%s"}
+  ],
+  "steps": [
+    {"id": "step-1", "commit": "%s", "status": "done"},
+    {"id": "step-2", "status": "pending", "commit": null}
+  ]
+}' "$X_A" "$X_B")"
+run_records plan "$X_MOUNT/p8/.task/plan.json"
+assert "X8: a done step writing \"commit\" BEFORE \"status\" still anchors (X7's fields)" \
+    _x_fields 0 9001 step-1 "$X_B"
+
+make_plan_raw "$X_MOUNT/p9" "$(printf '{
+  "task_id": "9001",
+  "steps": [
+    {"id": "step-1", "status": "done", "commit": "%s"}
+  ],
+  "prerequisites": [
+    {"id": "pre-1", "status": "done", "commit": "%s"}
+  ]
+}' "$X_S" "$X_P")"
+run_records plan "$X_MOUNT/p9/.task/plan.json"
+assert "X9: steps written before prerequisites still anchor on the step (by key, not document order)" \
+    _x_fields 0 9001 step-1 "$X_S"
+
+make_plan_raw "$X_MOUNT/p10" "$(printf '{
+  "title": "no task_id key",
+  "steps": [
+    {"id": "step-1", "status": "done", "commit": "%s"}
+  ]
+}' "$X_C")"
+run_records plan "$X_MOUNT/p10/.task/plan.json"
+assert "X10: no task_id leaves an empty FIRST line, never a shifted field (bytes '\\nstep-1\\n<C>\\n')" \
+    _x_fields 0 "" step-1 "$X_C"
+
+make_plan "$X_MOUNT/p11" 9008 \
+    "prereq:pre-1:pending:" "step:step-1:pending:" "step:step-2:pending:"
+run_records plan "$X_MOUNT/p11/.task/plan.json"
+assert "X11: an all-pending plan gives exactly '9008\\n\\n\\n'" \
+    _x_fields 0 9008 "" ""
+
+make_plan_raw "$X_MOUNT/p12" "$(printf '{
+  "task_id": "9001",
+  "steps": [
+    {"id": "step-1", "status": "done", "commit": "%s"},
+    {"id": "step-2", "status": "done", "commit": null},
+    {"id": "step-3", "status": "done", "commit": ""}
+  ]
+}' "$X_B")"
+run_records plan "$X_MOUNT/p12/.task/plan.json"
+assert "X12: done entries with a null or empty commit are neither an anchor nor an error" \
+    _x_fields 0 9001 step-1 "$X_B"
+
+# X13: each shape exits 3 (unparseable) and writes nothing. The truncated
+# record is R5's, byte for byte.
+X13_CASES=(
+    'commit-number|{"task_id": "9001", "steps": [{"id": "step-1", "status": "done", "commit": 123}]}'
+    'task-number|{"task_id": 9001, "steps": []}'
+    'status-number|{"task_id": "9001", "steps": [{"id": "step-1", "status": 1, "commit": null}]}'
+    'steps-object|{"task_id": "9001", "steps": {"id": "step-1"}}'
+    'entry-string|{"task_id": "9001", "steps": ["step-1"]}'
+    'array|[{"task_id": "9001"}]'
+    'truncated|{
+  "task_id": "9005",
+  "steps": [
+    {
+      "id": "step-1",
+      "status": "done",
+      "com'
+)
+for x_case in "${X13_CASES[@]}"; do
+    make_plan_raw "$X_MOUNT/p13-${x_case%%|*}" "${x_case#*|}"
+    run_records plan "$X_MOUNT/p13-${x_case%%|*}/.task/plan.json"
+    assert "X13: plan '${x_case%%|*}' exits 3 with empty stdout" _x_refused 3
+done
+
+make_plan_raw "$X_MOUNT/p14-commit" \
+    '{"task_id": "9001", "steps": [{"id": "step-1", "status": "done", "commit": "0a1b\n2c3d"}]}'
+run_records plan "$X_MOUNT/p14-commit/.task/plan.json"
+assert "X14: an anchor commit holding a JSON \\n escape exits 3 with empty stdout" _x_refused 3
+make_plan_raw "$X_MOUNT/p14-id" \
+    '{"task_id": "9001", "steps": [{"id": "step\t1", "status": "done", "commit": "'"$X_B"'"}]}'
+assert "X14: fixture control — the anchor id carries a literal backslash-t escape" \
+    grep -qF 'step\t1' "$X_MOUNT/p14-id/.task/plan.json"
+run_records plan "$X_MOUNT/p14-id/.task/plan.json"
+assert "X14: an anchor id holding a JSON \\t escape exits 3 with empty stdout" _x_refused 3
+
+run_records plan "$X_MOUNT/p15-missing/.task/plan.json"
+assert "X15: a missing plan file exits 4 with empty stdout" _x_refused 4
+
+run_records nonsense "$X_MOUNT/p7/.task/plan.json"
+assert "X16: an unknown kind exits 2 (outside the audit's 0/3/4 contract) with empty stdout" \
+    _x_refused 2
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block Y — the audit reads its records through warm_lane_records.py (task 8647)
+#
+# Block X pins the reader's own contract. Y pins the audit's use of it: the
+# fields land in the right columns, and a reader that gives no answer degrades
+# the record to UNKNOWN with the cause reader-unavailable (A5/A6: never abort).
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block Y: the audit reads its records through warm_lane_records.py ---"
+
+Y_DIR="$(mktemp -d /tmp/test-warm-lane-audit-y-XXXXXX)"
+_TMPDIRS+=("$Y_DIR")
+
+# _y_cbs_plan TASK SHA — a plan whose done step writes "commit" BEFORE "status".
+_y_cbs_plan() {
+    printf '{
+  "task_id": "%s",
+  "prerequisites": [],
+  "steps": [
+    {
+      "id": "step-1",
+      "commit": "%s",
+      "status": "done"
+    },
+    {
+      "id": "step-2",
+      "status": "pending",
+      "commit": null
+    }
+  ]
+}' "$1" "$2"
+}
+
+# _y_row_has OUT LANE COLUMN=VALUE — LANE's table row carries COLUMN=VALUE.
+_y_row_has() {
+    printf '%s\n' "$1" | grep -qE "lane=$2 .*$3( |\$)"
+}
+
+# _y_warn_has ERR PREFIX NEEDLE — the stderr line holding PREFIX also holds NEEDLE.
+_y_warn_has() {
+    printf '%s\n' "$1" | grep -F "$2" | grep -qF "$3"
+}
+
+# ── Y1 — commit before status (the bug signal). The hand parser paired each
+# status with the FOLLOWING commit, so this shape read '-' and a stranded lane
+# dropped out of plan_stranded.
+Y1_MOUNT="$Y_DIR/y1"
+mkdir -p "$Y1_MOUNT"
+_r_ok_lane "$Y1_MOUNT/_lane-y-cbs-ok" task/9040
+make_plan_raw "$Y1_MOUNT/_lane-y-cbs-ok" "$(_y_cbs_plan 9040 "${R_LANE_ANCHOR:0:10}")"
+_r_stranded_lane "$Y1_MOUNT/_lane-y-cbs-str" task/9041
+Y1_STR_SHA10="${R_LANE_ANCHOR:0:10}"
+make_plan_raw "$Y1_MOUNT/_lane-y-cbs-str" "$(_y_cbs_plan 9041 "$Y1_STR_SHA10")"
+assert "Y1: fixture control — the stranded lane's anchor is present but not an ancestor of HEAD" \
+    bash -c 'git -C "$1" cat-file -e "$2^{commit}" && ! git -C "$1" merge-base --is-ancestor "$2" HEAD' \
+    _ "$Y1_MOUNT/_lane-y-cbs-str" "$R_LANE_ANCHOR"
+
+run_helper --mount "$Y1_MOUNT"
+assert "Y1: exit 0" test "$RC" -eq 0
+assert "Y1: commit-before-status on an ancestor anchor reports plan_sync=OK" \
+    _y_row_has "$OUT" _lane-y-cbs-ok plan_sync=OK
+assert "Y1: commit-before-status on a clobbered tip reports plan_sync=STRANDED" \
+    _y_row_has "$OUT" _lane-y-cbs-str plan_sync=STRANDED
+assert "Y1: HEADROOM counts it: plan_stranded=1" \
+    bash -c '[ "$1" = "1" ]' _ "$(_headroom_field "$OUT" plan_stranded)"
+assert "Y1: stderr warns STRANDED for the lane, naming step-1 and the anchor's 10-char sha" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-cbs-str: plan_sync=STRANDED" | grep -qF "(step-1 @ $2)"' \
+    _ "$ERR_OUT" "$Y1_STR_SHA10"
+
+# ── Y2 — a plan with no task_id and a done anchor (R7). The fields are read by
+# position, so an empty task_id must not shift the anchor id into its place:
+# that would read task_id=step-1 and report a false plan_task=MISMATCH.
+Y2_MOUNT="$Y_DIR/y2"
+mkdir -p "$Y2_MOUNT"
+_r_stranded_lane "$Y2_MOUNT/_lane-y-notask" task/9042
+Y2_SHA10="${R_LANE_ANCHOR:0:10}"
+make_plan_raw "$Y2_MOUNT/_lane-y-notask" "$(printf '{
+  "title": "a plan with no task_id key",
+  "prerequisites": [],
+  "steps": [
+    {
+      "id": "step-1",
+      "status": "done",
+      "commit": "%s"
+    }
+  ]
+}' "$Y2_SHA10")"
+
+run_helper --mount "$Y2_MOUNT"
+assert "Y2: exit 0" test "$RC" -eq 0
+assert "Y2: no task_id reports plan_task=- (no field shifted into it)" \
+    _y_row_has "$OUT" _lane-y-notask 'plan_task=-'
+assert "Y2: ...and the anchor is still read: plan_sync=STRANDED" \
+    _y_row_has "$OUT" _lane-y-notask plan_sync=STRANDED
+assert "Y2: the STRANDED warning names the right anchor (step-1 @ <sha10>)" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-notask: plan_sync=STRANDED" | grep -qF "(step-1 @ $2)"' \
+    _ "$ERR_OUT" "$Y2_SHA10"
+assert "Y2: HEADROOM plan_mismatch=0" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" plan_mismatch)"
+
+# ── Y3 — python3 absent from the audit's PATH. The farm holds one symlink per
+# /usr/bin and /bin entry except python*, so the host is reproduced minus the
+# interpreter, and command-not-found gives exit 127 in the real code path.
+Y_FARM="$Y_DIR/path-farm"
+mkdir -p "$Y_FARM"
+declare -A y_seen=()
+y_links=()
+for y_bin in /usr/bin/* /bin/*; do
+    y_base="${y_bin##*/}"
+    case "$y_base" in python*) continue ;; esac
+    [ -n "${y_seen[$y_base]+set}" ] && continue
+    y_seen[$y_base]=1
+    y_links+=("$y_bin")
+done
+ln -s -t "$Y_FARM" "${y_links[@]}"
+unset y_seen y_links y_bin y_base
+
+assert "Y3: fixture control — python3 is not on the farm PATH" \
+    bash -c '! PATH="$1" bash -c "command -v python3"' _ "$Y_FARM"
+# One name per `command -v`: given several names it returns 0 if any is found.
+assert "Y3: fixture control — git, flock, awk, sed, df and du are each on it" \
+    bash -c 'PATH="$1" bash -c "for c in git flock awk sed df du; do command -v \"\$c\" >/dev/null || exit 1; done"' \
+    _ "$Y_FARM"
+
+Y3_MOUNT="$Y_DIR/y3"
+mkdir -p "$Y3_MOUNT"
+_r_ok_lane "$Y3_MOUNT/_lane-y-plan" task/9043
+make_plan "$Y3_MOUNT/_lane-y-plan" 9043 \
+    "step:step-1:done:${R_LANE_ANCHOR:0:10}" "step:step-2:pending:"
+make_lane "$Y3_MOUNT/_lane-y-state" task/9044
+make_lane_state "$Y3_MOUNT" _lane-y-state assigned 9044
+make_lane "$Y3_MOUNT/_lane-y-bare" task/9045
+
+PATH="$Y_FARM" run_helper --mount "$Y3_MOUNT"
+assert "Y3: exit 0 with python3 off PATH (degrades, never aborts)" test "$RC" -eq 0
+assert "Y3: the plan-carrying lane reports plan_sync=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-plan plan_sync=UNKNOWN
+assert "Y3: ...and stderr names the cause reader-unavailable" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-plan: plan_sync=UNKNOWN (reader-unavailable)"' \
+    _ "$ERR_OUT"
+assert "Y3: ...and the warning quotes the shell's message naming python3" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-plan: plan_sync=UNKNOWN" | grep -qE "Reader stderr: \"[^\"]*python3"' \
+    _ "$ERR_OUT"
+assert "Y3: the lane with an assigned record reports assigned=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-state assigned=UNKNOWN
+assert "Y3: ...and stderr names the cause reader-unavailable" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-state: assignment state unknown (reader-unavailable)"' \
+    _ "$ERR_OUT"
+assert "Y3: ...and that warning quotes a message naming python3 too" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-state: assignment state unknown" | grep -qE "Reader stderr: \"[^\"]*python3"' \
+    _ "$ERR_OUT"
+assert "Y3: a lane with no record stays plan_sync=- (the reader is never consulted)" \
+    _y_row_has "$OUT" _lane-y-bare 'plan_sync=-'
+assert "Y3: HEADROOM is emitted with plan_unknown=1" \
+    bash -c '[ "$1" = "1" ]' _ "$(_headroom_field "$OUT" plan_unknown)"
+assert "Y3: the partition identity holds" \
+    _partition_holds \
+    "$(_headroom_field "$OUT" resident)" \
+    "$(_headroom_field "$OUT" live)" \
+    "$(_headroom_field "$OUT" pinned)" \
+    "$(_headroom_field "$OUT" quarantined)" \
+    "$(_headroom_field "$OUT" free)"
+
+# Control: the same mount on the normal PATH reads both records, so the UNKNOWN
+# above comes from the missing interpreter and not from the fixture.
+run_helper --mount "$Y3_MOUNT"
+assert "Y3: control — on the normal PATH the plan-carrying lane reports plan_sync=OK" \
+    _y_row_has "$OUT" _lane-y-plan plan_sync=OK
+assert "Y3: control — ...and the assigned record reports assigned=ASSIGNED" \
+    _y_row_has "$OUT" _lane-y-state assigned=ASSIGNED
+
+# ── Y4 — the reader script itself absent: the shape of a dark-factory vendored
+# copy of the audit (PRD §7), which carries the libs but not the reader.
+Y4_SCRIPTS="$Y_DIR/y4-scripts"
+mkdir -p "$Y4_SCRIPTS"
+cp "$REPO_ROOT/scripts/warm-lane-audit.sh" "$REPO_ROOT"/scripts/lib_*.sh "$Y4_SCRIPTS/"
+assert "Y4: fixture control — the private copy carries no warm_lane_records.py" \
+    test ! -e "$Y4_SCRIPTS/warm_lane_records.py"
+
+SCRIPT="$Y4_SCRIPTS/warm-lane-audit.sh" run_helper --mount "$Y3_MOUNT"
+assert "Y4: exit 0 with the reader missing beside the audit" test "$RC" -eq 0
+assert "Y4: the plan-carrying lane reports plan_sync=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-plan plan_sync=UNKNOWN
+assert "Y4: ...with the cause reader-unavailable" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-plan: plan_sync=UNKNOWN (reader-unavailable)"' \
+    _ "$ERR_OUT"
+assert "Y4: ...and the warning quotes python3's message naming the missing reader" \
+    bash -c 'printf "%s\n" "$1" | grep -F "lane=_lane-y-plan: plan_sync=UNKNOWN" | grep -qE "Reader stderr: \"[^\"]*warm_lane_records\.py"' \
+    _ "$ERR_OUT"
+
+# ── Y5 — the per-lane warning quotes the reader's last stderr line, so an
+# operator sees WHY a record read UNKNOWN without re-running the reader. The
+# cause column keeps its vocabulary. A record the reader parsed (exit 0) carries
+# no such clause, even when its state is unrecognized.
+Y5_MOUNT="$Y_DIR/y5"
+mkdir -p "$Y5_MOUNT"
+make_lane "$Y5_MOUNT/_lane-y-inttask" task/9046
+make_lane_state_raw "$Y5_MOUNT" _lane-y-inttask '{"state":"assigned","task_id":9046}'
+make_lane "$Y5_MOUNT/_lane-y-newstate" task/9047
+make_lane_state "$Y5_MOUNT" _lane-y-newstate some_future_state 9047
+
+run_helper --mount "$Y5_MOUNT"
+assert "Y5: exit 0" test "$RC" -eq 0
+assert "Y5: an integer task_id reads assigned=UNKNOWN" \
+    _y_row_has "$OUT" _lane-y-inttask assigned=UNKNOWN
+assert "Y5: ...and its warning keeps the cause unparseable-record" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-inttask: assignment state unknown (unparseable-record)"' \
+    _ "$ERR_OUT"
+assert "Y5: ...and quotes the reader's own message" \
+    _y_warn_has "$ERR_OUT" "lane=_lane-y-inttask: assignment state unknown" \
+    'Reader stderr: "warm_lane_records.py: '
+assert "Y5: ...which says why: task_id is an int" \
+    _y_warn_has "$ERR_OUT" "lane=_lane-y-inttask: assignment state unknown" \
+    "'task_id' is a int"
+assert "Y5: an unrecognized state still warns, with its own cause" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-y-newstate: assignment state unknown (unrecognized-state:some_future_state)"' \
+    _ "$ERR_OUT"
+assert "Y5: ...and, read by an exit-0 reader, quotes no reader message" \
+    bash -c '! printf "%s\n" "$1" | grep -F "lane=_lane-y-newstate:" | grep -qF "Reader stderr:"' \
+    _ "$ERR_OUT"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block Z — HEADROOM: table and JSON emit one ordered field list (task 8647)
+#
+# A characterization pin. dark-factory's _run_warm_lane_audit parses the
+# HEADROOM line, so its field order is a consumer contract: a new field is
+# APPENDED, never interposed. Z checks parity on three existing pools: the
+# table's HEADROOM keys equal the JSON headroom keys in order, every value is
+# equal, and the keys BEGIN with today's 19 names. That is a prefix check, so a
+# later appended field still passes while a reordered or interposed one fails.
+# Both runs use Block G's df stub, so free_gib and budget_gib cannot move
+# between the two runs.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block Z: HEADROOM table and JSON emit one ordered field list ---"
+
+Z_PY="$_PY_HELPER_DIR/z-headroom.py"
+cat > "$Z_PY" << 'PYEOF'
+import json, re, sys
+
+NAMES = ("resident live pinned quarantined free assigned state_unknown "
+         "reclaimable leaked leak_unknown divergent_gib free_gib budget_gib "
+         "plan_stranded plan_unknown plan_rewritten plan_mismatch "
+         "stash_entries stash_unknown").split()
+
+def no_duplicate_keys(pairs):
+    keys = [k for k, _ in pairs]
+    assert len(keys) == len(set(keys)), keys
+    return dict(pairs)
+
+line = sys.argv[1]
+assert "\n" not in line and line.startswith("HEADROOM "), repr(line)
+table = []
+for token in line[len("HEADROOM "):].split(" "):
+    key, sep, value = token.partition("=")
+    assert sep and re.fullmatch(r"[0-9]+", value), token
+    table.append((key, int(value)))
+
+headroom = json.load(sys.stdin, object_pairs_hook=no_duplicate_keys)["headroom"]
+table_keys = [k for k, _ in table]
+json_keys = list(headroom)
+assert table_keys == json_keys, ("key order", table_keys, json_keys)
+for key, value in table:
+    got = headroom[key]
+    assert type(got) is int and got == value, ("value", key, value, got)
+assert table_keys[:len(NAMES)] == NAMES, ("19-name prefix", table_keys)
+PYEOF
+
+# _z_pair MOUNT — one table run and one --format json run of the same pool.
+_z_pair() {
+    REIFY_WARM_LANE_AUDIT_DF="$G_DF_STUB_DIR/df-fake.sh" run_helper --mount "$1"
+    Z_TABLE_RC=$RC
+    Z_TABLE_OUT="$OUT"
+    Z_TABLE_LINE="$(printf '%s\n' "$OUT" | grep '^HEADROOM ' || true)"
+    REIFY_WARM_LANE_AUDIT_DF="$G_DF_STUB_DIR/df-fake.sh" run_helper --mount "$1" --format json
+    Z_JSON_RC=$RC
+    Z_JSON_OUT="$OUT"
+}
+
+# _z_parity — the last _z_pair's two runs exited 0 and the checker passes.
+_z_parity() {
+    [ "$Z_TABLE_RC" -eq 0 ] && [ "$Z_JSON_RC" -eq 0 ] \
+        && printf '%s' "$Z_JSON_OUT" | python3 "$Z_PY" "$Z_TABLE_LINE"
+}
+
+# _z_nonzero KEY — the last _z_pair's table carries a non-zero KEY, so parity
+# is proven on a value other than the default.
+_z_nonzero() {
+    local v
+    v="$(_headroom_field "$Z_TABLE_OUT" "$1")"
+    case "$v" in ''|*[!0-9]*) echo "$1=[$v]"; return 1 ;; esac
+    [ "$v" -gt 0 ]
+}
+
+_z_pair "$L_MOUNT"
+assert "Z1: L_MOUNT carries non-zero assigned" _z_nonzero assigned
+assert "Z1: L_MOUNT carries non-zero state_unknown" _z_nonzero state_unknown
+assert "Z1: L_MOUNT table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
+
+_z_pair "$R11_MOUNT"
+assert "Z2: R11_MOUNT (plan counters) carries non-zero plan_stranded" _z_nonzero plan_stranded
+assert "Z2: R11_MOUNT table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
+
+REIFY_WARM_LANE_AUDIT_STASH_REPO="$S_NOTGIT" _z_pair "$S_MOUNT"
+assert "Z3: S_MOUNT with a non-git stash repo carries stash_unknown=1" _z_nonzero stash_unknown
+assert "Z3: ...and its table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
+REIFY_WARM_LANE_AUDIT_STASH_REPO="$S_ALT/repo" _z_pair "$S_MOUNT"
+assert "Z3: S_MOUNT with the one-entry stash repo carries non-zero stash_entries" \
+    _z_nonzero stash_entries
+assert "Z3: ...and its table and JSON HEADROOM agree on keys, order and values, after the 19 names" \
+    _z_parity
+
+# ── Z4 — an appended HEADROOM_FIELDS element naming an unset variable (a typo in
+# the very edit the array invites) aborts the audit loudly in both formats. It
+# must not print a field-less `HEADROOM ` line or `"headroom":{}` and exit 0:
+# dark-factory's consumer takes any line starting with HEADROOM.
+Z4_SCRIPTS="$(mktemp -d /tmp/test-warm-lane-audit-z4-XXXXXX)"
+_TMPDIRS+=("$Z4_SCRIPTS")
+cp "$REPO_ROOT/scripts/warm-lane-audit.sh" "$REPO_ROOT"/scripts/lib_*.sh \
+    "$REPO_ROOT/scripts/warm_lane_records.py" "$Z4_SCRIPTS/"
+sed -i 's/^\(HEADROOM_FIELDS=(.*\))$/\1 z4_typo:Z4_NO_SUCH_HEADROOM_VAR)/' \
+    "$Z4_SCRIPTS/warm-lane-audit.sh"
+assert "Z4: fixture control — the private copy appends exactly one element naming an unset variable" \
+    bash -c '[ "$(grep -c "^HEADROOM_FIELDS=(.* z4_typo:Z4_NO_SUCH_HEADROOM_VAR)\$" "$1")" = "1" ]' \
+    _ "$Z4_SCRIPTS/warm-lane-audit.sh"
+
+SCRIPT="$Z4_SCRIPTS/warm-lane-audit.sh" run_helper --mount "$Y3_MOUNT"
+assert "Z4: table — the audit exits non-zero" test "$RC" -ne 0
+assert "Z4: table — stderr names the element" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "z4_typo:Z4_NO_SUCH_HEADROOM_VAR"' _ "$ERR_OUT"
+assert "Z4: table — stdout carries no HEADROOM line" \
+    bash -c '! printf "%s\n" "$1" | grep -q "^HEADROOM"' _ "$OUT"
+
+SCRIPT="$Z4_SCRIPTS/warm-lane-audit.sh" run_helper --mount "$Y3_MOUNT" --format json
+assert "Z4: json — the audit exits non-zero" test "$RC" -ne 0
+assert "Z4: json — stderr names the element" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "z4_typo:Z4_NO_SUCH_HEADROOM_VAR"' _ "$ERR_OUT"
+assert "Z4: json — stdout carries no headroom object" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "\"headroom\""' _ "$OUT"
+
+# Control: the unmodified audit over the same mount exits 0 with its HEADROOM.
+run_helper --mount "$Y3_MOUNT"
+assert "Z4: control — the unmodified audit exits 0 over the same mount" test "$RC" -eq 0
+assert "Z4: control — ...and prints a HEADROOM line carrying resident=" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HEADROOM resident=[0-9]+ "' _ "$OUT"
 
 test_summary

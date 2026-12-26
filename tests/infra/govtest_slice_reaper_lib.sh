@@ -72,7 +72,7 @@
 # between infra tests (cpu_load_fixture.sh, load_tolerance_lib.sh,
 # run-all-classification-lib.sh). It is also not a
 # `test_*.sh`, so run_all.sh's auto-discovery skips it and it needs no
-# run-all-classification.manifest row.
+# `# run-all-bucket:` pragma.
 #
 # WHY THE PREFIX IS A PROFILE AND NOT A CONSTANT (task 6386)
 # test_cpu_governed_exec_hostexcl.sh leaked its own five per-run units in the

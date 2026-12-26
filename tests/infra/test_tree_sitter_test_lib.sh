@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8725 (tree_sitter_test_lib.sh: the runner every
 # tree-sitter member runs its cases through).
 #

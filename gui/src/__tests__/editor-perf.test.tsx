@@ -6,6 +6,8 @@
  * 1. Deterministic spy-based invariant tests — always run.
  *    Verify that Editor.tsx's updateListener does NOT call store.updateFileContent
  *    or bridge.updateSource per keystroke; only the 300ms-debounced path does.
+ *    They run on a small document (the counts are size-independent); the
+ *    10k-line one serves the wall-clock guard and the load test.
  *
  * 2. Wall-clock latency guard — runs only under REIFY_GUI_PERF=1.
  *    Feeds 100 keystrokes into a 10k-line document and asserts the median
@@ -42,18 +44,27 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 import { Editor, EDITOR_DEBOUNCE_MS } from '../editor/Editor';
 
-// 10k-line synthetic document (~90KB).  All lines are comments so the
-// reify-language parser's lex cost is predictable and small.
-const LARGE_DOC = Array.from({ length: 10_000 }, (_, i) => `// line ${i + 1}`).join('\n');
+// Synthetic documents.  All lines are comments so the reify-language parser's
+// lex cost is predictable and small.
+function syntheticDoc(lineCount: number): string {
+  return Array.from({ length: lineCount }, (_, i) => `// line ${i + 1}`).join('\n');
+}
+
+// 10k-line document (~90KB).
+const LARGE_DOC = syntheticDoc(10_000);
 const LARGE_FILE: FileData = {
   path: '/project/src/large.ri',
   content: LARGE_DOC,
 };
+const SMALL_FILE: FileData = {
+  path: '/project/src/small.ri',
+  content: syntheticDoc(20),
+};
 
-/** Create an editorStore pre-loaded with the 10k-line file. */
-function setupLargeStore() {
+/** Create an editorStore pre-loaded with `file`. */
+function setupStore(file: FileData) {
   const store = createEditorStore();
-  store.openFile(LARGE_FILE);
+  store.openFile(file);
   return store;
 }
 
@@ -75,7 +86,7 @@ afterEach(() => {
 // ─── Per-keystroke store-sync invariants ──────────────────────────────────
 describe('Editor per-keystroke invariants', () => {
   it('store.updateFileContent is never called during 100 keystrokes (invariant guard)', () => {
-    const store = setupLargeStore();
+    const store = setupStore(SMALL_FILE);
     // Spy on store.updateFileContent — Editor.tsx updateListener must never invoke it
     const updateFileContentSpy = vi.spyOn(store, 'updateFileContent');
     // Mock bridge.updateSource to prevent invoke() failures when the debounce timer fires
@@ -101,7 +112,7 @@ describe('Editor per-keystroke invariants', () => {
 
   // bridge.updateSource must be debounced, not per-keystroke
   it('bridge.updateSource not called per-keystroke — coalesces to exactly one call after 300ms', () => {
-    const store = setupLargeStore();
+    const store = setupStore(SMALL_FILE);
     const updateSourceSpy = vi.spyOn(bridge, 'updateSource').mockResolvedValue(undefined as any);
 
     render(() => <Editor store={store} />);
@@ -109,7 +120,8 @@ describe('Editor per-keystroke invariants', () => {
     const view = getEditorView(container);
 
     // 100 rapid keystrokes under fake timers
-    for (let i = 0; i < 100; i++) {
+    const KEYSTROKES = 100;
+    for (let i = 0; i < KEYSTROKES; i++) {
       view.dispatch({ changes: { from: 0, insert: 'x' } });
     }
 
@@ -119,7 +131,7 @@ describe('Editor per-keystroke invariants', () => {
     // (b) All 100 keystrokes coalesce into exactly one debounced call after 300ms
     vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
     expect(updateSourceSpy).toHaveBeenCalledTimes(1);
-    expect(updateSourceSpy).toHaveBeenCalledWith(LARGE_FILE.path, expect.any(String));
+    expect(updateSourceSpy).toHaveBeenCalledWith(SMALL_FILE.path, 'x'.repeat(KEYSTROKES) + SMALL_FILE.content);
   });
 });
 
@@ -147,7 +159,7 @@ function requireRealTimers(caller: string): void {
  */
 function timeKeystrokes(extensions: Extension[] = []): number[] {
   requireRealTimers('timeKeystrokes');
-  const store = setupLargeStore();
+  const store = setupStore(LARGE_FILE);
   // Prevent bridge.updateSource from calling invoke (mock returns undefined → would fail)
   vi.spyOn(bridge, 'updateSource').mockResolvedValue(undefined as any);
 
@@ -205,7 +217,7 @@ describe.runIf(GUI_PERF_MODE)('Editor wall-clock latency (REIFY_GUI_PERF=1)', ()
 // ─── Combined store-sync integration under load ───────────────────────────
 describe('Editor store sync under load', () => {
   it('200 keystrokes: updateFileContent=0, markDirty=200, updateSource=0 sync then 1 after debounce', () => {
-    const store = setupLargeStore();
+    const store = setupStore(LARGE_FILE);
 
     const updateFileContentSpy = vi.spyOn(store, 'updateFileContent');
     const markDirtySpy = vi.spyOn(store, 'markDirty');

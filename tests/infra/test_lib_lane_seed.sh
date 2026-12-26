@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9611 (scripts/lib_lane_seed.sh, the probe behind
 # warm-lane-gc.sh's skip-unchanged gate).
 #

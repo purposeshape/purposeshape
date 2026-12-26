@@ -2,6 +2,7 @@
 
 use reify_core::hash::ContentHash;
 use reify_core::ty::SelectorKind;
+use crate::float_identity;
 use crate::geometry_id::{FeatureId, Role};
 
 // ── Topology-Selector substrate (task 4116 / α) ────────────────────────────
@@ -48,7 +49,10 @@ impl Eq for GeometryHandleRef {}
 /// MidSurfaceEdge → Edge; any other role accepts any kind).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LeafQuery {
-    /// Select by user-assigned label.  Accepts any kind.
+    /// Select by role keyword (top, bottom, start, end, side), resolved
+    /// against the body's recorded construction-history attributes; any other
+    /// label selects nothing. Accepts any kind. Compute targets also read the
+    /// same string by name as an FEA target.
     Named(String),
     /// Select all elements of the target kind.
     All,
@@ -387,10 +391,6 @@ impl SelectorValue {
     /// `Union`/`Intersect` children are sorted by their own hash values so
     /// that the two operations are recognised as commutative set operations.
     fn compute_content_hash(kind: SelectorKind, node: &SelectorNode) -> ContentHash {
-        fn nan_bits(v: f64) -> u64 {
-            if v.is_nan() { f64::NAN.to_bits() } else { v.to_bits() }
-        }
-
         // Task 3523: explicit FROZEN per-variant byte discriminants for the
         // FaceSurfaceKind / EdgeCurveKind enums embedded in BySurfaceKind /
         // ByCurveKind. As with `Role::content_hash_bytes` (reviewer suggestion 4
@@ -433,40 +433,40 @@ impl SelectorValue {
                 LeafQuery::ByNormal { dir, tol_rad } => {
                     let mut buf = [0u8; 33]; // 1 + 4×8
                     buf[0] = 2;
-                    buf[1..9].copy_from_slice(&nan_bits(dir[0]).to_le_bytes());
-                    buf[9..17].copy_from_slice(&nan_bits(dir[1]).to_le_bytes());
-                    buf[17..25].copy_from_slice(&nan_bits(dir[2]).to_le_bytes());
-                    buf[25..33].copy_from_slice(&nan_bits(*tol_rad).to_le_bytes());
+                    buf[1..9].copy_from_slice(&float_identity::bits(dir[0]).to_le_bytes());
+                    buf[9..17].copy_from_slice(&float_identity::bits(dir[1]).to_le_bytes());
+                    buf[17..25].copy_from_slice(&float_identity::bits(dir[2]).to_le_bytes());
+                    buf[25..33].copy_from_slice(&float_identity::bits(*tol_rad).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 LeafQuery::ByArea { min_m2, max_m2 } => {
                     let mut buf = [0u8; 17]; // 1 + 2×8
                     buf[0] = 3;
-                    buf[1..9].copy_from_slice(&nan_bits(*min_m2).to_le_bytes());
-                    buf[9..17].copy_from_slice(&nan_bits(*max_m2).to_le_bytes());
+                    buf[1..9].copy_from_slice(&float_identity::bits(*min_m2).to_le_bytes());
+                    buf[9..17].copy_from_slice(&float_identity::bits(*max_m2).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 LeafQuery::ByLength { min_m, max_m } => {
                     let mut buf = [0u8; 17]; // 1 + 2×8
                     buf[0] = 4;
-                    buf[1..9].copy_from_slice(&nan_bits(*min_m).to_le_bytes());
-                    buf[9..17].copy_from_slice(&nan_bits(*max_m).to_le_bytes());
+                    buf[1..9].copy_from_slice(&float_identity::bits(*min_m).to_le_bytes());
+                    buf[9..17].copy_from_slice(&float_identity::bits(*max_m).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 LeafQuery::ByHeight { z_m, tol_m } => {
                     let mut buf = [0u8; 17]; // 1 + 2×8
                     buf[0] = 5;
-                    buf[1..9].copy_from_slice(&nan_bits(*z_m).to_le_bytes());
-                    buf[9..17].copy_from_slice(&nan_bits(*tol_m).to_le_bytes());
+                    buf[1..9].copy_from_slice(&float_identity::bits(*z_m).to_le_bytes());
+                    buf[9..17].copy_from_slice(&float_identity::bits(*tol_m).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 LeafQuery::ByParallel { axis, tol_rad } => {
                     let mut buf = [0u8; 33]; // 1 + 4×8
                     buf[0] = 6;
-                    buf[1..9].copy_from_slice(&nan_bits(axis[0]).to_le_bytes());
-                    buf[9..17].copy_from_slice(&nan_bits(axis[1]).to_le_bytes());
-                    buf[17..25].copy_from_slice(&nan_bits(axis[2]).to_le_bytes());
-                    buf[25..33].copy_from_slice(&nan_bits(*tol_rad).to_le_bytes());
+                    buf[1..9].copy_from_slice(&float_identity::bits(axis[0]).to_le_bytes());
+                    buf[9..17].copy_from_slice(&float_identity::bits(axis[1]).to_le_bytes());
+                    buf[17..25].copy_from_slice(&float_identity::bits(axis[2]).to_le_bytes());
+                    buf[25..33].copy_from_slice(&float_identity::bits(*tol_rad).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 // Task 4536: fresh tag byte 7 (0–6 already taken by the leaves
@@ -482,10 +482,10 @@ impl SelectorValue {
                 LeafQuery::ByPerpendicular { axis, tol_rad } => {
                     let mut buf = [0u8; 33]; // 1 + 4×8
                     buf[0] = 8;
-                    buf[1..9].copy_from_slice(&nan_bits(axis[0]).to_le_bytes());
-                    buf[9..17].copy_from_slice(&nan_bits(axis[1]).to_le_bytes());
-                    buf[17..25].copy_from_slice(&nan_bits(axis[2]).to_le_bytes());
-                    buf[25..33].copy_from_slice(&nan_bits(*tol_rad).to_le_bytes());
+                    buf[1..9].copy_from_slice(&float_identity::bits(axis[0]).to_le_bytes());
+                    buf[9..17].copy_from_slice(&float_identity::bits(axis[1]).to_le_bytes());
+                    buf[17..25].copy_from_slice(&float_identity::bits(axis[2]).to_le_bytes());
+                    buf[25..33].copy_from_slice(&float_identity::bits(*tol_rad).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 LeafQuery::BySurfaceKind(k) => {
@@ -499,7 +499,7 @@ impl SelectorValue {
                     buf[0] = 11;
                     buf[1] = *axis_index;
                     buf[2] = *max as u8;
-                    buf[3..11].copy_from_slice(&nan_bits(*tol_m).to_le_bytes());
+                    buf[3..11].copy_from_slice(&float_identity::bits(*tol_m).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 LeafQuery::ByExtremalCentroid { axis_index, max, tol_m } => {
@@ -507,7 +507,7 @@ impl SelectorValue {
                     buf[0] = 12;
                     buf[1] = *axis_index;
                     buf[2] = *max as u8;
-                    buf[3..11].copy_from_slice(&nan_bits(*tol_m).to_le_bytes());
+                    buf[3..11].copy_from_slice(&float_identity::bits(*tol_m).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 // Task 4831 (P3β): fresh tag bytes 13–14 (0–12 already taken
@@ -528,10 +528,10 @@ impl SelectorValue {
                 LeafQuery::BoundaryOfFacesByNormal { dir, tol_rad } => {
                     let mut buf = [0u8; 33]; // 1 + 4×8
                     buf[0] = 15;
-                    buf[1..9].copy_from_slice(&nan_bits(dir[0]).to_le_bytes());
-                    buf[9..17].copy_from_slice(&nan_bits(dir[1]).to_le_bytes());
-                    buf[17..25].copy_from_slice(&nan_bits(dir[2]).to_le_bytes());
-                    buf[25..33].copy_from_slice(&nan_bits(*tol_rad).to_le_bytes());
+                    buf[1..9].copy_from_slice(&float_identity::bits(dir[0]).to_le_bytes());
+                    buf[9..17].copy_from_slice(&float_identity::bits(dir[1]).to_le_bytes());
+                    buf[17..25].copy_from_slice(&float_identity::bits(dir[2]).to_le_bytes());
+                    buf[25..33].copy_from_slice(&float_identity::bits(*tol_rad).to_le_bytes());
                     ContentHash::of(&buf)
                 }
                 // Task 5202: fresh tag byte 16. FROZEN — never renumber.
@@ -539,7 +539,7 @@ impl SelectorValue {
                     let mut buf = [0u8; 10]; // 1 + 1 + 8
                     buf[0] = 16;
                     buf[1] = convexity.content_hash_byte();
-                    buf[2..10].copy_from_slice(&nan_bits(*tol_rad).to_le_bytes());
+                    buf[2..10].copy_from_slice(&float_identity::bits(*tol_rad).to_le_bytes());
                     ContentHash::of(&buf)
                 }
             }

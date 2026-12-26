@@ -90,6 +90,7 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
   — ε converges check on the same rule via a shared helper. **[Amended 2026-10-20, τ #8758 BLK-1]**
   delivered check re-scoped from `crates/reify-cli/src/main.rs` to `crates/reify-cli/src`: `CHECK_ERROR_EXIT_ALLOWLIST` moved to `crates/reify-cli/src/check_verdict.rs`.
   **[Amended 2026-11-19, #10201]** delivered check re-pointed from `CHECK_ERROR_EXIT_ALLOWLIST` (deleted per Leo's 2026-11-18 ruling, esc-10174-1) to `fn check_gating_error\(`; task 5403's metadata row was updated to match.
+  **[Amended 2026-12-23, #12427]** `check_gating_error` was folded into `has_error_diagnostic`, the one exit-gate predicate every command calls; the delivered check was re-pointed to `fn has_error_diagnostic\(`, which task 5403's metadata row already reads.
 - `outlier-baseline-real` (signal premise) → PASS. `finish_check`
   (`main.rs:2719`) decides exit from constraint outcome alone; #5386's
   probe-anchored repro: `error: sub-component "j" references unknown
@@ -146,3 +147,15 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
   the unbound fixture exits 0 while printing `P.d = undef`.
 - `census-upstream` → PASS. DAG-direction: ι ← α (contains_undef census),
   ι ← β (check-side census) — deny binds to each command's default census.
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `infra-gate-registered-same-diff` (#5405): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_reify_audit_pdiag.sh`; pattern now `test_reify_audit_pdiag|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so the check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `infra-gate-registered-same-diff` (#5405): paths now `tests/infra/test_reify_audit_pdiag.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

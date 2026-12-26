@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for scripts/jobserver-canary.sh — dual-pool C2 sum invariant,
 # idle-leak reseed, and idle-only guard.
 #

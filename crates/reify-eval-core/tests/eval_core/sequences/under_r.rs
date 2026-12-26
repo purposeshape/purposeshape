@@ -3,10 +3,11 @@
 //! and bindings by named steps, and the reference once it has answered a
 //! probe.
 
+use super::case::{HostEvent, Then};
 use super::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Start, ToyKind, Val, cell, collection, constant,
     decl, declaration, declarer, index, input, inputs, int, members, named, passed, path, probe,
-    problem, root, scope, solve, solved_int, started_solve, step,
+    problem, root, scope, solve, solved_int, started_solve, step, warm_solve,
 };
 use super::reference::Reference;
 
@@ -24,6 +25,22 @@ pub fn r<'a>(
 /// The path `steps` down from r, each step named.
 pub fn at(steps: &[&str]) -> ModelPath {
     path("r", steps.iter().map(|name| step(name)))
+}
+
+/// A problem of one int unknown trying `ints` in order, with one
+/// constraint.
+pub fn counts(ints: &[i64]) -> Val {
+    problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1)
+}
+
+/// One evaluation demanding r/solve, on snapshot `on`.
+pub fn evaluate_solve(on: usize) -> HostEvent {
+    HostEvent::Evaluate {
+        on,
+        paths: vec![at(&["solve"])],
+        budget: None,
+        then: Then::End,
+    }
 }
 
 /// A binding to the place `steps` down from the declarer, each named.
@@ -44,7 +61,16 @@ pub fn probed(design: &Inputs, probe: &ModelPath) -> Reference {
 /// q = k + count - 4; the outer constraint ck = elems/[0]/k - 2 holds only
 /// where the element's solve chose 2 or more, under len = 2 first.
 pub fn len_k(start: Start) -> Inputs {
-    let counts = |ints: &[i64]| problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1);
+    len_k_beside(start, [], [])
+}
+
+/// `len_k(start)` with the members `held` in r beside its own, and the
+/// inputs `others` beside its own.
+pub fn len_k_beside<'a>(
+    start: Start,
+    held: impl IntoIterator<Item = (&'a str, Decl)>,
+    others: impl IntoIterator<Item = (Key, Val)>,
+) -> Inputs {
     let mut element = scope("elem.m");
     element
         .bindings
@@ -67,19 +93,37 @@ pub fn len_k(start: Start) -> Inputs {
         [read(&["len"])],
         [read(&["ck"])],
     );
+    let own = [
+        ("solve", outer),
+        ("len", solved_int(read(&["solve"]), 0)),
+        ("elems", collection(read(&["len"]), input("elem"))),
+        ("ck", cell([first_k, constant(int(-2))])),
+    ];
+    let own_inputs = [
+        (named("len.problem"), counts(&[3, 2, 1])),
+        (named("elem"), declaration(element)),
+        (named("elem.m"), element_members),
+        (named("k.problem"), counts(&[0, 1, 2, 3])),
+    ];
+    r(
+        own.into_iter().chain(held),
+        own_inputs.into_iter().chain(others),
+    )
+}
+
+/// Root scope r: the warm-started solve over n, trying 8 then 6, with the
+/// one constraint k = n - 6; its trials meet no view-opener.
+pub fn warm_solve_meeting_no_view_opener() -> Inputs {
     r(
         [
-            ("solve", outer),
-            ("len", solved_int(read(&["solve"]), 0)),
-            ("elems", collection(read(&["len"]), input("elem"))),
-            ("ck", cell([first_k, constant(int(-2))])),
+            (
+                "solve",
+                warm_solve(input("problem"), [read(&["n"])], [read(&["k"])]),
+            ),
+            ("n", solved_int(read(&["solve"]), 0)),
+            ("k", cell([read(&["n"]), constant(int(-6))])),
         ],
-        [
-            (named("len.problem"), counts(&[3, 2, 1])),
-            (named("elem"), declaration(element)),
-            (named("elem.m"), element_members),
-            (named("k.problem"), counts(&[0, 1, 2, 3])),
-        ],
+        [(named("problem"), counts(&[8, 6]))],
     )
 }
 

@@ -391,3 +391,58 @@ fn bound_satisfied_emits_no_type_arg_bound() {
         bound_errors
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Task 7839 — an applied type argument is bound-checked by its head structure
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// `Coupling<Wrapper<Prismatic>>`: the argument filling `P: HasMotion` is the
+/// applied `Wrapper<Prismatic>`, judged by its head `Wrapper`, which declares no
+/// `HasMotion`. `Coupling<MotionBox<Prismatic>>` is the conforming control:
+/// `MotionBox<T> : HasMotion`.
+#[test]
+fn applied_argument_bound_checked_by_its_head() {
+    let source = format!(
+        "{}
+        structure def Wrapper<T> {{}}
+        structure def MotionBox<T> : HasMotion {{}}
+        structure def UseBad {{ param c : Coupling<Wrapper<Prismatic>> }}
+        structure def UseOk {{ param c : Coupling<MotionBox<Prismatic>> }}",
+        base_source()
+    );
+    let module = bootstrap_compile_source(&source);
+
+    let bound_errors: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error && d.code == Some(DiagnosticCode::TypeArgBound))
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        bound_errors.len(),
+        1,
+        "Coupling<Wrapper<Prismatic>> must emit exactly one TypeArgBound error \
+         (Wrapper does not implement HasMotion); got: {bound_errors:?}"
+    );
+    assert!(
+        bound_errors[0].contains("'Wrapper'"),
+        "the TypeArgBound error must name the applied argument's head 'Wrapper'; got: {:?}",
+        bound_errors[0]
+    );
+    assert!(
+        !bound_errors.iter().any(|m| m.contains("MotionBox")),
+        "MotionBox<T> : HasMotion conforms, so no TypeArgBound error may name it; got: {bound_errors:?}"
+    );
+    // Unfiltered: the control cannot pass on a fixture that stopped compiling.
+    let all_errors: Vec<&str> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        all_errors.len(),
+        1,
+        "the one TypeArgBound error must be the module's only error; got: {all_errors:?}"
+    );
+}

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_slot_timeout_marker.sh
 #
 # Guard for task 6024 (the esc-5848-2 / esc-5893-3 infra-hold class): a
@@ -48,7 +49,7 @@
 #   incident (tests/infra/test_test_run_semaphore.sh:61-69, esc-3940-81).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
-# `pool` in tests/infra/run-all-classification.manifest (hermetic mktemp
+# `pool` by its `# run-all-bucket:` line (hermetic mktemp
 # fixtures, private lock paths, no cargo and no CPU burn).
 #
 # THE TEXT CONTRACT AND THE CHANNEL. With dark-factory ε deployed, a verify
@@ -64,6 +65,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SCRIPTS_DIR="$REPO_ROOT/scripts"
 RUN_ALL="$SCRIPT_DIR/run_all.sh"
+# The sanitizer rules' and their application sites' home (task 8689); A6
+# reads its source, while Sections C and H keep running $RUN_ALL itself.
+RUN_ALL_OUTPUT_LIB="$SCRIPT_DIR/run_all_output_lib.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh" >&2
@@ -71,6 +75,9 @@ RUN_ALL="$SCRIPT_DIR/run_all.sh"
 }
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
+# classification_stamp_bucket: stamps each fixture member's bucket pragma.
+# shellcheck source=tests/infra/run-all-classification-lib.sh
+source "$SCRIPT_DIR/run-all-classification-lib.sh"
 
 # The sentinel under test, assembled at runtime (see SELF-POLLUTION DISCIPLINE).
 # SP is the live prefix; SENTINEL is the whole token, which exists only as a
@@ -105,7 +112,7 @@ SENTINEL="${SP}TIMEOUT@@"
 #
 # CROSS-REPO: a transcription, never the source of truth. If either side moves
 # -- DF's allowlist growing past three basenames, or a wrapper's message
-# changing -- this anchor AND run_all.sh's $_RA_SLOT_BASENAME_SANITIZE must
+# changing -- this anchor AND run_all_output_lib.sh's $_RA_SLOT_BASENAME_SANITIZE must
 # both be re-verified against verify_classify.py.
 H_DF_ANCHOR='^[[:blank:]]*(ERROR: )?(lib_test_semaphore|cargo-test-occt-gated|lib_lane_x_flock)\.sh: failed to acquire .{1,40} within [^[:space:]]+s([^[:alnum:]]|$)'
 
@@ -142,12 +149,18 @@ _lacks_text() { ! grep -qF -- "$2" "$1"; }   # <file> <literal> -> 0 if ABSENT
 # CAUSALLY guarantees the holder owns `flock -x` before the contended acquire
 # starts -- without it the exactly-one-sentinel assertions can go green-on-a-lie
 # under host load. Modelled on tests/infra/test_verify_semaphore_e2e.sh:1119-1123.
-# The 45s hold deliberately outlives every outer `timeout` below.
+# The hold is tied to an EVENT, not to the clock: the holder `exec`s into a sleep
+# that only _reap_slot / the EXIT trap ends, so it outlives every outer `timeout`
+# below (Section C's nested run_all.sh runs under `timeout 300`) however slow the
+# host is. A fixed `sleep 45` could release before a throttled worker tried to
+# acquire, and C1/C5 would then see no contention (task 12844). The 1800s is only
+# an anti-hang cap for a holder orphaned by a SIGKILLed suite, above run_all's
+# 1200s member budget; no run reaches it.
 _HOLDER_PID=""
 _hold_slot() {  # <lock-base> <slot-n>
     local _lock="$1" _slot="$2" _ready="$1.ready-$2" _i=0
     rm -f "$_ready"
-    ( flock -x 9; : > "$_ready"; sleep 45 ) 9>>"${_lock}.slot-${_slot}" &
+    ( flock -x 9; : > "$_ready"; exec sleep 1800 ) 9>>"${_lock}.slot-${_slot}" &
     _HOLDER_PID=$!
     _HOLDERS+=("$_HOLDER_PID")
     while [ ! -e "$_ready" ]; do
@@ -337,7 +350,8 @@ assert "A5b: WAIT=unlimited emits NO sentinel (the deadline branch is unreachabl
 echo ""
 echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift guard) ---"
 
-# DERIVED from run_all.sh, never hardcoded -- that is what makes this a guard
+# DERIVED from run_all_output_lib.sh (the sanitizer's home since task 8689;
+# run_all.sh sources it), never hardcoded -- that is what makes this a guard
 # rather than a restatement. For a given sanitizing FUNCTION it recovers the
 # ORDERED list of rule VARIABLE NAMES that function actually applies, then
 # resolves each name to its own `^<NAME>='...'` definition. Keying off the
@@ -348,7 +362,7 @@ echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift
 # TWO SPELLINGS are resolved, so a refactor between them does not blind this:
 # an INLINE `sed -e "$NAME" -e "$NAME"` chain in the function body, and a
 # reference to the hoisted `"${_RA_SANITIZE_SED[@]}"` array (whose own
-# definition is then parsed for the same names). run_all.sh currently uses the
+# definition is then parsed for the same names). run_all_output_lib.sh uses the
 # hoisted form; the inline form is what it used when this guard was written.
 #
 # AND BOTH CAPTURED-OUTPUT SITES, not one. run_all sanitizes captured output
@@ -386,15 +400,41 @@ echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift
 # which A6a/A6e surface as RED rather than as a silent pass.
 _a6_rules_of() {
     local _a6_fn="$1" _a6_src
-    _a6_src="$(sed -n "/^${_a6_fn}() {\$/,/^}\$/p" "$RUN_ALL")"
-    if printf '%s\n' "$_a6_src" | grep -q -- '_RA_SANITIZE_SED\[@\]'; then
+    _a6_src="$(sed -n "/^${_a6_fn}() {\$/,/^}\$/p" "$RUN_ALL_OUTPUT_LIB")"
+    if [[ $_a6_src == *'_RA_SANITIZE_SED[@]'* ]]; then
         _a6_src="${_a6_src}
-$(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL" | head -1)"
+$(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL_OUTPUT_LIB" | head -1)"
     fi
     printf '%s\n' "$_a6_src" \
         | grep -oE -- '-e "\$[A-Za-z_][A-Za-z0-9_]*"' \
         | sed 's/^-e "\$//; s/"$//' || true
 }
+
+# A6i: the A6 derivation must be a pure predicate on the captured source. A
+# reader that quits early (grep -q) behind a printf, under this suite's
+# pipefail, reports a PRESENT array reference as absent via SIGPIPE 141. Real
+# sanitizing bodies are ~240 bytes, so they lose that race only under load; the
+# ~1.1 MB tail here overflows the 64 KiB pipe buffer, which makes it certain
+# (task 12844). Counts only in the description (SELF-POLLUTION DISCIPLINE).
+A6I_FIXTURE="$TMPA/a6i-run_all_output_lib.sh"
+{
+    printf '%s\n' \
+        "_A6I_A='s/x/X/'" \
+        "_A6I_B='s/y/Y/'" \
+        "_A6I_C='s/z/Z/'" \
+        '_RA_SANITIZE_SED=(-e "$_A6I_A" -e "$_A6I_B" -e "$_A6I_C")' \
+        '_a6i_sanitized() {' \
+        '    sed "${_RA_SANITIZE_SED[@]}" "$1"'
+    awk 'BEGIN{for(i=0;i<110000;i++) print "    : pad"}'
+    printf '%s\n' '}'
+} > "$A6I_FIXTURE"
+A6I_NAMES="$(RUN_ALL_OUTPUT_LIB="$A6I_FIXTURE" _a6_rules_of _a6i_sanitized)"
+A6I_N="$(grep -c . <<<"$A6I_NAMES" || true)"
+_a6i_names_ok() {  # <derived-list>
+    [ "$1" = "$(printf '%s\n%s\n%s' _A6I_A _A6I_B _A6I_C)" ]
+}
+assert "A6i: the derivation finds the hoisted chain behind a function body larger than a pipe buffer (derived $A6I_N)" \
+    _a6i_names_ok "$A6I_NAMES"
 
 A6_EMIT_NAMES="$(_a6_rules_of _ra_emit_sanitized)"
 A6_DETAIL_NAMES="$(_a6_rules_of _ra_collect_fail_detail)"
@@ -410,7 +450,7 @@ done < <(printf '%s\n' "$A6_EMIT_NAMES")
 # how an unwired or renamed rule is caught.
 A6_EXPRS=()
 for _a6_n in "${A6_RULE_NAMES[@]+"${A6_RULE_NAMES[@]}"}"; do
-    _a6_e="$(sed -n "s/^${_a6_n}='\(.*\)'\$/\1/p" "$RUN_ALL" | head -1)"
+    _a6_e="$(sed -n "s/^${_a6_n}='\(.*\)'\$/\1/p" "$RUN_ALL_OUTPUT_LIB" | head -1)"
     [ -n "$_a6_e" ] || continue
     A6_EXPRS+=("$_a6_e")
 done
@@ -450,7 +490,7 @@ assert "A6e: _ra_collect_fail_detail applies the SAME ordered rule chain as _ra_
 # on the `s/@@REIFY_/.../` broadening its own rationale block warns about --
 # a broadening that would collapse three separately-scoped, separately-
 # documented rules into one and silently take the basename half with it.
-RA_SANITIZE_EXPR="$(sed -n "s/^_RA_CLOCK_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL" | head -1)"
+RA_SANITIZE_EXPR="$(sed -n "s/^_RA_CLOCK_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL_OUTPUT_LIB" | head -1)"
 A6_OUT="$TMPA/a6.out"
 printf '%sTIMEOUT@@ reason=run_all_pool_starvation slots=1 waited=3 disposition=soft lock=/tmp/x.lock\n' "$SP" \
     | sed "${RA_SANITIZE_EXPR:-s/^//}" > "$A6_OUT"
@@ -499,7 +539,7 @@ echo "--- A6f/A6g: run_all's basename allowlist vs. reify's ACTUAL deadline emit
 # rule's own BRE alternation, and the emitter set out of scripts/*.sh. Scoped
 # to scripts/ deliberately -- run_all.sh's own H9 Lane-X line uses basename
 # `run_all.sh`, is outside DF's allowlist BY DESIGN, and must not be swept in.
-A6F_EXPR="$(sed -n "s/^_RA_SLOT_BASENAME_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL" | head -1)"
+A6F_EXPR="$(sed -n "s/^_RA_SLOT_BASENAME_SANITIZE='\(.*\)'\$/\1/p" "$RUN_ALL_OUTPUT_LIB" | head -1)"
 _a6f_alt="${A6F_EXPR#*'\('}"
 _a6f_alt="${_a6f_alt%%'\)'*}"
 A6F_ALLOWLIST="$(printf '%s\n' "$_a6f_alt" | sed 's/\\|/\n/g' | sed '/^$/d' | sort -u)"
@@ -676,7 +716,7 @@ fi
 
 TMPC="$(mktemp -d)"; _TMPDIRS+=("$TMPC")
 
-# One trivial passing fixture + a PRIVATE classification manifest, so discovery
+# One trivial passing fixture stamped `pool` in a private dir, so discovery
 # sees exactly this member and nothing from the real suite.
 cat > "$TMPC/test_marker_member.sh" <<'MEMBEREOF'
 #!/usr/bin/env bash
@@ -684,9 +724,6 @@ echo "marker member fixture ran"
 exit 0
 MEMBEREOF
 chmod +x "$TMPC/test_marker_member.sh"
-cat > "$TMPC/classification.manifest" <<'EOF'
-test_marker_member.sh pool
-EOF
 
 C_POOL_LOCK="$TMPC/pool.lock"
 RA_OUT="$TMPC/ra_out.txt"
@@ -700,8 +737,8 @@ _hold_slot "$C_POOL_LOCK" 1
 # member runs, so every one of them would still pass if a pool-slot deadline
 # became fatal (the regression run_all.sh's own soft-admission comment guards).
 C_RC=0
-RUN_ALL_CLASSIFICATION_MANIFEST="$TMPC/classification.manifest" \
-    REIFY_RUN_ALL_POOL_LOCK="$C_POOL_LOCK" \
+classification_stamp_bucket pool "$TMPC/test_marker_member.sh"
+REIFY_RUN_ALL_POOL_LOCK="$C_POOL_LOCK" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=1 \
     REIFY_RUN_ALL_POOL_WAIT=1 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
@@ -747,7 +784,7 @@ echo "=== H: run_all.sh neutralises the SLOT family in re-emitted member output 
 # live anchor.
 #
 # This is the exact two-layer framing the @@REIFY_CLOCK_ family already uses
-# (run_all.sh's _RA_CLOCK_SANITIZE block, about the per-source stderr-isolation
+# (run_all_output_lib.sh's _RA_CLOCK_SANITIZE block, about the per-source stderr-isolation
 # patches of tasks 4802/4887/4931 that could not close the assertion-text half).
 #
 # WHAT IS DELIBERATELY *NOT* NEUTRALIZED, and must not be: run_all's OWN pool
@@ -759,7 +796,7 @@ echo "=== H: run_all.sh neutralises the SLOT family in re-emitted member output 
 # sentinel is its ONLY classification route.
 #
 # Shape mirrors tests/infra/test_run_all_clock_marker_sanitize.sh (the same pin
-# for the clock family): temp fixture dir + PRIVATE classification manifest +
+# for the clock family): temp fixture dir of `pool`-stamped members +
 # the pool env knobs, with pool-path/fixture-ran preconditions asserted FIRST,
 # because H drives the deferred-replay site specifically.
 #
@@ -823,10 +860,6 @@ SLOTFIXEOF
     chmod +x "$1"
 }
 
-cat > "$TMPH/classification.manifest" <<'EOF'
-test_slot_pass.sh pool
-test_slot_flaky.sh pool
-EOF
 _write_slot_fixture "$TMPH/test_slot_pass.sh" 0
 # The FAILING twin drives the OTHER two re-emit shapes: the Phase-2.5 serial
 # retry's dual-attempt emission, and _ra_collect_fail_detail -> the Summary
@@ -835,8 +868,9 @@ _write_slot_fixture "$TMPH/test_slot_pass.sh" 0
 _write_slot_fixture "$TMPH/test_slot_flaky.sh" 1
 
 H_OUT="$TMPH/ra_out.txt"
-RUN_ALL_CLASSIFICATION_MANIFEST="$TMPH/classification.manifest" \
-    REIFY_RUN_ALL_POOL_LOCK="$TMPH/pool.lock" \
+classification_stamp_bucket pool "$TMPH/test_slot_pass.sh"
+classification_stamp_bucket pool "$TMPH/test_slot_flaky.sh"
+REIFY_RUN_ALL_POOL_LOCK="$TMPH/pool.lock" \
     REIFY_RUN_ALL_POOL_CONCURRENCY=2 \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     timeout 300 bash "$RUN_ALL" "$TMPH" > "$H_OUT" 2>&1 || true
@@ -975,7 +1009,7 @@ assert "H3d: ZERO lines in the FAILED-DETAIL region match DF's live basename-dea
 # gratuitous tightening -- it is the assertion shape the sibling pin for the
 # clock family uses for its CORE cases
 # (tests/infra/test_run_all_clock_marker_sanitize.sh, `_out_lacks`), for the
-# reason run_all.sh's own _RA_CLOCK_SANITIZE block states: the rewrite exists to
+# reason run_all_output_lib.sh's _RA_CLOCK_SANITIZE block states: the rewrite exists to
 # break BOTH substring and line-anchored matching, because DF's matcher was
 # HISTORICALLY substring-based and was only line-anchored later (Layer 2). A
 # quoted-in-prose live token in the one region DF's merge-gate block reason

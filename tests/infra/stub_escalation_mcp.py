@@ -29,6 +29,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 STUB_SESSION = "stub-session"
+# The caller-identity header, spelled here rather than imported from
+# scripts/escalation_mcp.py: the stub stands in for the server's wire
+# contract, so it must not agree with the client by construction.
+STUB_IDENTITY_HEADER = "X-Escalation-Identity"
 STUB_ESCALATION = {"id": "esc-audit-1", "status": "queued", "level": 0}
 STUB_PROMOTION = {
     "id": "esc-audit-l2-1",
@@ -98,6 +102,9 @@ class StubEscalationServer:
     answered. A tools/call naming one of stalled_tools (an attribute a test
     may reassign) answers an SSE stream that trickles keepalive comments and
     never carries a reply.
+
+    Each entry of `requests` is {"body", "session", "identity"}: identity is
+    the request's X-Escalation-Identity header, None when it is absent.
     """
 
     def __init__(self, sse=False, error_tools=(), payloads=None, hold_open=False,
@@ -132,9 +139,9 @@ class StubEscalationServer:
         with self._lock:
             self._live_sessions.clear()
 
-    def record(self, body, session):
+    def record(self, body, session, identity):
         with self._lock:
-            self.requests.append({"body": body, "session": session})
+            self.requests.append({"body": body, "session": session, "identity": identity})
 
     def open_session(self):
         """Open STUB_SESSION, as an answered initialize does."""
@@ -179,7 +186,7 @@ class StubEscalationServer:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length) or b"{}")
                 session = self.headers.get("mcp-session-id")
-                stub.record(body, session)
+                stub.record(body, session, self.headers.get(STUB_IDENTITY_HEADER))
                 method = body.get("method")
                 params = body.get("params", {})
                 if method == "initialize":

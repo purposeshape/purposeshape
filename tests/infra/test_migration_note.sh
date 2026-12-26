@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9737 (docs/prds/alpha-spine.md D8, B10): the
 # migration-note helper tests/infra/migration_note.py — the note grammar, the
 # automatic-fix marker, the release-tag reader and the fixture-behaviour
@@ -7,7 +8,7 @@
 # repositories and a fake reify handed over through REIFY_BIN.
 #
 # This wrapper is the member run_all.sh discovers (it globs `test_*.sh` only)
-# and the one that holds the run-all-classification.manifest row. The
+# and the one that carries the `# run-all-bucket:` pragma. The
 # assertions live in the sibling tests/infra/test_migration_note.py.
 #
 # Verifies that:

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_agent_cache_redirect.sh
 # Hermetic tests for scripts/setup-agent-cache-redirect.sh (task 5729).
 #
@@ -29,7 +30,7 @@
 #   I — setup-dev.sh wiring (structural grep on uncommented lines only)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
-# `pool` in tests/infra/run-all-classification.manifest.
+# `pool` by its `# run-all-bucket:` line.
 
 set -euo pipefail
 

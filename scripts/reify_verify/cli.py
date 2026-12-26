@@ -19,7 +19,7 @@ from reify_verify import admission, bashcall, build, confirm, execute, knobs, qu
 from reify_verify.diagnostics import ERROR, emit
 from reify_verify.invocation import Action, Invocation, PlanFormat, Query, Scope
 from reify_verify.plan import Refused
-from reify_verify.policy import ProfileSelection, UnknownRoleError, parse_role
+from reify_verify.policy import ROLE_TABLE, ProfileSelection, Role, UnknownRoleError, parse_role
 
 EX_USAGE = 64
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -104,6 +104,7 @@ USAGE = (
         f"--profile {_choices(ProfileSelection)}",
         "Build profile(s) to test; both = debug, then release.",
         "Default: the role's default_profile (DF_VERIFY_ROLE).",
+        "A role that forces both (merge) widens a narrower request to both.",
         "Ignored by lint and typecheck.",
     ),
     *_option(
@@ -268,6 +269,8 @@ def _validate(raw: dict, env: dict[str, str]) -> Invocation:
         role = parse_role(env.get("DF_VERIFY_ROLE"))
     except UnknownRoleError as err:
         raise CliError((f"{ERROR}{err}",)) from None
+    if confirm_failed:
+        _check_confirm_role(role)
     return Invocation(
         action=action,
         profile_arg=profile_arg,
@@ -338,6 +341,20 @@ def _check_confirm_failed(action: Action | None, env: dict[str, str]) -> None:
                 f"{ERROR}--confirm-failed conflicts with "
                 f"{knobs.RETRY_SCOPE.name}='{retry_scope}' (both drive the retry "
                 "subset pipeline; refusing rather than picking one silently)",
+            )
+        )
+
+
+def _check_confirm_role(role: Role) -> None:
+    """A role that forces --profile both would widen each recorded profile's one-profile rerun
+    (confirm._profile_invocation) to both passes writing one JUnit report, so the debug leg would be
+    answered from the release pass's report: refused rather than answered wrong."""
+    if ROLE_TABLE[role].force_profile_both:
+        raise CliError(
+            (
+                f"{ERROR}--confirm-failed is refused under DF_VERIFY_ROLE={role.value}: the role "
+                "forces --profile both, so each recorded profile's one-profile rerun would be "
+                "planned as both profiles writing one JUnit report, and answered from the wrong one",
             )
         )
 

@@ -1569,6 +1569,7 @@
         let consumer_fn = |target: Option<&str>| {
             let params = vec![("g".to_string(), Type::Geometry)];
             CompiledFunction {
+                module: reify_test_support::builders::test_module(),
                 name: "vm_probe".to_string(),
                 doc: None,
                 is_pub: false,
@@ -1600,7 +1601,7 @@
                 CompiledExpr::value_ref(ValueCellId::new("S", "body"), Type::Geometry);
             let probe_call = CompiledExpr {
                 kind: CompiledExprKind::UserFunctionCall {
-                    function_name: "vm_probe".to_string(),
+                    callee: consumer_fn(None).fn_ref(),
                     args: vec![probe_arg],
                 },
                 result_type: Type::Geometry,
@@ -1675,7 +1676,7 @@
             CompiledExpr::value_ref(ValueCellId::new("Other", "body"), Type::Geometry);
         let cross_call = CompiledExpr {
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "vm_probe".to_string(),
+                callee: consumer_fn(None).fn_ref(),
                 args: vec![cross_arg],
             },
             result_type: Type::Geometry,
@@ -1757,6 +1758,7 @@
         // `module.functions`.
         let params = vec![("g".to_string(), Type::Geometry)];
         let consumer_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "solve_probe".to_string(),
             doc: None,
             is_pub: false,
@@ -1785,7 +1787,7 @@
         let probe_arg = CompiledExpr::value_ref(ValueCellId::new("S", "body"), Type::Geometry);
         let probe_call = CompiledExpr {
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "solve_probe".to_string(),
+                callee: consumer_fn.fn_ref(),
                 args: vec![probe_arg],
             },
             result_type: Type::Geometry,

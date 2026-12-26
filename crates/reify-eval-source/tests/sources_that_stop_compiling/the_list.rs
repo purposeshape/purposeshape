@@ -6,13 +6,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use reify_test_support::examples_corpus::tracked_ri_paths;
 use reify_test_support::workspace_root::workspace_root;
 
 use crate::fixture_sources::{Fixture, both_refuse_by_a_ruling, census, part_one, part_two, union};
 use crate::fixture_tree::fixture_repo;
 use crate::report;
 use crate::sweep::{Category, RulingRow, Sweep, sweep};
-use crate::tracked;
 
 const OUT_VARIABLE: &str = "REIFY_SOURCES_SWEEP_OUT";
 
@@ -55,7 +55,7 @@ fn head_commit(root: &Path) -> String {
 fn assert_every_tracked_file_counted(root: &Path, sweep: &Sweep) {
     assert_eq!(
         sweep.census.tracked(),
-        tracked::tracked_ri_paths(root).len(),
+        tracked_ri_paths(root).len(),
         "the census counts every tracked file once"
     );
 }

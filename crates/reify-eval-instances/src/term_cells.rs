@@ -58,7 +58,7 @@ fn of_table(
     objectives: &mut usize,
     terms: &mut Vec<DeclaredTerm>,
 ) {
-    let search = &table.reads().search;
+    let search = table.search();
     each_member(
         table,
         site,

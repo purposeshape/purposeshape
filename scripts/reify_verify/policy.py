@@ -13,6 +13,7 @@ from types import MappingProxyType
 
 from reify_verify import knobs
 from reify_verify.diagnostics import WARNING
+from reify_verify.phase import Phase
 
 
 class Role(Enum):
@@ -129,11 +130,24 @@ def refuse_partial_dep_info_check(owner: str, dep_info_check: bool, force_scope_
         )
 
 
+def refuse_unforced_default_profile(
+    owner: str, force_profile_both: bool, default_profile: ProfileSelection
+) -> None:
+    """A role that widens every narrower --profile to both runs both when it is given none, too:
+    otherwise the forced profile would hang on whether the caller passed the flag."""
+    if force_profile_both and default_profile is not ProfileSelection.BOTH:
+        raise ValueError(
+            f"{owner}: a role that forces both profiles defaults to both "
+            f"(force_profile_both={force_profile_both}, default_profile={default_profile.value})"
+        )
+
+
 @dataclass(frozen=True)
 class RolePolicy:
     default_profile: ProfileSelection
     prio_class: PrioClass
     force_scope_all: bool
+    force_profile_both: bool
     jobserver: JobserverPool
     heavy: HeavyFilter
     runs_ignored_in: tuple[Profile, ...]
@@ -160,17 +174,43 @@ class RolePolicy:
             "RolePolicy", self.heavy is HeavyFilter.ONLY, bool(self.runs_ignored_in)
         )
         refuse_partial_dep_info_check("RolePolicy", self.harness_dep_info_check, self.force_scope_all)
+        refuse_unforced_default_profile("RolePolicy", self.force_profile_both, self.default_profile)
 
 
 @dataclass(frozen=True)
 class ProfilePolicy:
+    """build_wall_knob and build_phase are one opt-in, set together or not at all.
+
+    Set, the knob walls the pass's build as its own step, which the ledger logs
+    under build_phase: a cargo-bearing phase that is no nextest phase, so the
+    build counts no test and takes no JUnit split. Both None keep one wall over
+    the pass's build and run. Only the debug profile opts in today; another
+    profile opts in by setting both cells, its build phase added to phase.py.
+    """
+
     cargo_release_flag: str
     wall_knob: knobs.Knob
+    build_wall_knob: knobs.Knob | None
+    build_phase: Phase | None
     narrowable: bool
     confirm_manifest: knobs.Knob
     confirm_sidecar: knobs.Knob
     retry_filter_env: knobs.Knob
     confirm_id_suffix: str
+
+    def __post_init__(self):
+        knob = None if self.build_wall_knob is None else self.build_wall_knob.name
+        phase = None if self.build_phase is None else self.build_phase.value
+        if (knob is None) != (phase is None):
+            raise ValueError(
+                "ProfilePolicy: a build wall knob and a build phase are set together or not at all "
+                f"(build_wall_knob={knob}, build_phase={phase})"
+            )
+        if self.build_phase is not None and (not self.build_phase.cargo_bearing or self.build_phase.nextest):
+            raise ValueError(
+                "ProfilePolicy: a build phase bears cargo and is no nextest phase, since a build "
+                f"runs cargo and no test (build_phase={phase})"
+            )
 
 
 ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
@@ -179,6 +219,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.DEBUG,
             prio_class=TASK_PRIO,
             force_scope_all=False,
+            force_profile_both=False,
             jobserver=JobserverPool.TASK,
             heavy=HeavyFilter.EXCLUDE_ELIGIBLE,
             runs_ignored_in=(),
@@ -198,6 +239,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.BOTH,
             prio_class=MERGE_PRIO,
             force_scope_all=True,
+            force_profile_both=True,
             jobserver=JobserverPool.MERGE,
             heavy=HeavyFilter.EXCLUDE_ELIGIBLE,
             runs_ignored_in=(),
@@ -217,6 +259,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.BOTH,
             prio_class=IDLE_PRIO,
             force_scope_all=False,
+            force_profile_both=False,
             jobserver=JobserverPool.NONE,
             heavy=HeavyFilter.ONLY,
             runs_ignored_in=(Profile.RELEASE,),
@@ -236,6 +279,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.BOTH,
             prio_class=IDLE_PRIO,
             force_scope_all=True,
+            force_profile_both=False,
             jobserver=JobserverPool.TASK,
             heavy=HeavyFilter.NONE,
             runs_ignored_in=(),
@@ -259,6 +303,8 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
         Profile.DEBUG: ProfilePolicy(
             cargo_release_flag="",
             wall_knob=knobs.TEST_TIMEOUT,
+            build_wall_knob=knobs.TEST_BUILD_TIMEOUT,
+            build_phase=Phase.DEBUG_NEXTEST_BUILD,
             narrowable=True,
             confirm_manifest=knobs.CONFIRM_MANIFEST_DEBUG,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_DEBUG,
@@ -268,6 +314,8 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
         Profile.RELEASE: ProfilePolicy(
             cargo_release_flag="--release",
             wall_knob=knobs.TEST_TIMEOUT_RELEASE,
+            build_wall_knob=None,
+            build_phase=None,
             narrowable=False,
             confirm_manifest=knobs.CONFIRM_MANIFEST_RELEASE,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_RELEASE,
@@ -289,9 +337,52 @@ _check_keys(ROLE_TABLE, Role, "ROLE_TABLE")
 _check_keys(PROFILE_TABLE, Profile, "PROFILE_TABLE")
 
 
+class ProfileWidening(Enum):
+    """Why a run tests more profiles than its --profile named."""
+
+    ROLE_FORCES_BOTH = "role_forces_both"
+
+
+@dataclass(frozen=True)
+class ResolvedProfile:
+    """The profiles a run actually tests, why they widened (None: they did not), and the notices saying so."""
+
+    selection: ProfileSelection
+    widened: ProfileWidening | None
+    notices: tuple[str, ...]
+
+    def __post_init__(self):
+        if self.widened is not None and self.selection is not ProfileSelection.BOTH:
+            raise ValueError(f"ResolvedProfile: a widened profile is both ({self!r})")
+
+
+def resolve_profile(role: Role, profile_arg: ProfileSelection | None) -> ResolvedProfile:
+    """The --profile argument, or the role's default_profile; a force_profile_both role widens a
+    narrower argument to both, as a force_scope_all role widens a narrower scope."""
+    role_policy = ROLE_TABLE[role]
+    if profile_arg is None:
+        return ResolvedProfile(role_policy.default_profile, None, ())
+    if role_policy.force_profile_both and profile_arg is not ProfileSelection.BOTH:
+        notice = (
+            f"verify.sh: DF_VERIFY_ROLE={role.value} — forcing --profile both "
+            f"(was --profile {profile_arg.value})"
+        )
+        return ResolvedProfile(ProfileSelection.BOTH, ProfileWidening.ROLE_FORCES_BOTH, (notice,))
+    return ResolvedProfile(profile_arg, None, ())
+
+
 def test_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]) -> knobs.Resolution:
     """A test pass's outer wall: the profile's knob, whose default the role's test_wall_default replaces."""
     return knobs.resolve(PROFILE_TABLE[profile].wall_knob, env, role_policy.test_wall_default)
+
+
+def test_build_wall(
+    role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]
+) -> knobs.Resolution | None:
+    """A test pass's build wall, resolved as test_wall resolves the run's; None for a profile that
+    walls its build and run together."""
+    knob = PROFILE_TABLE[profile].build_wall_knob
+    return None if knob is None else knobs.resolve(knob, env, role_policy.test_wall_default)
 
 
 @dataclass(frozen=True)

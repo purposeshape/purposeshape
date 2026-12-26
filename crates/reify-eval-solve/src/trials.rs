@@ -11,7 +11,7 @@ use std::fmt::Debug;
 
 use reify_eval_core::Cx;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
-use reify_eval_instances::{Decision, Supposed, Trial, UnknownName};
+use reify_eval_instances::{Supposed, Trial, UnknownName};
 use reify_ir::Value;
 
 /// What a trial of `part` at `candidate` supposes of each of
@@ -50,7 +50,7 @@ pub(crate) fn supposed<U: PartialEq + Clone + Debug>(
                 .iter()
                 .position(|own| own == unknown)
                 .map_or(Supposed::NotAssigned, |at| {
-                    Supposed::Decision(Decision::decided(candidate[at].clone()))
+                    Supposed::Candidate(candidate[at].clone())
                 });
             (unknown.clone(), supposed)
         })
@@ -93,13 +93,13 @@ pub(crate) fn open<'a>(
 
 #[cfg(test)]
 mod tests {
-    use reify_eval_instances::{Decision, Supposed};
+    use reify_eval_instances::Supposed;
     use reify_ir::Value;
 
     use super::supposed;
 
     fn decided(value: i64) -> Supposed {
-        Supposed::Decision(Decision::decided(Value::Int(value)))
+        Supposed::Candidate(Value::Int(value))
     }
 
     #[test]

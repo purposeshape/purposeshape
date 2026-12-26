@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_jcodemunch_index_units.sh
 # Hermetic tests for the reify-owned jcodemunch index-warming units + installer
 # (task 6920, PRD docs/prds/jcodemunch-substrate-restoration.md tasks ζ and η).
@@ -138,7 +139,7 @@ assert "A3: service declares Type=oneshot" \
 
 # A4: exactly ONE ExecStart=, and it is the bare script with no trailing flags.
 # Guards the "invoke the script, never re-derive its command" invariant
-# (esc-6107-7): scripts/jcodemunch-index-reify.sh owns the project root and the
+# (#6107): scripts/jcodemunch-index-reify.sh owns the project root and the
 # identity lever, so any flag pinned here would be a second, drifting copy.
 assert "A4: exactly one ExecStart=, bare scripts/jcodemunch-index-reify.sh with no flags" \
     bash -c '
@@ -482,7 +483,7 @@ assert "D6: missing source is reported even with no bus (pre-flight precedes fai
 #       legitimately carry `jcodemunch-serve` in their own basenames and bodies,
 #       so a repo-wide absence grep for that token false-REDs a healthy tree.
 #       E3 already carves them out by name for exactly this reason.
-#   (b) docs/legibility/confusion-codebook.yaml:13890 — an absence-check test
+#   (b) docs/legibility/confusion-codebook.yaml entry `cand-20260821-8` — a test
 #       that itself carries the forbidden token becomes the only remaining source
 #       occurrence, and so self-defeats a manifest `expect: absent` grep the
 #       moment that grep is broadened. THIS FILE carries every token banned
@@ -511,11 +512,11 @@ assert "E2: no tracked file under deploy/ names jcodemunch-serve" \
 # ".service" suffix, not the bare stem, because scripts/smoke-jcodemunch-serve.sh
 # and scripts/with-jcodemunch-serve.sh legitimately keep their own basenames.
 #
-# with-jcodemunch-serve.sh is excluded by name: its header line 11 reads
+# with-jcodemunch-serve.sh is excluded by name: its header reads
 # "D5 retires the persistent `deploy/systemd/jcodemunch-serve.service` unit" —
 # prose ABOUT this retirement, which stays accurate once η lands rather than
 # becoming a dangling pointer, and which belongs to δ's design rationale rather
-# than to η. That file is also outside this task's assigned scope (esc-6920-6).
+# than to η.
 assert "E3: no tracked file under scripts/ names jcodemunch-serve.service (except with-jcodemunch-serve.sh's own retirement note)" \
     bash -c '
         hits=$(git -C "$1" grep -l "jcodemunch-serve[.]service" -- scripts/ 2>/dev/null \
@@ -581,7 +582,7 @@ assert "E-DOC4: activation doc names the forced lever JCODEMUNCH_GIT_ROOT_IDENTI
 # superseded sentence is DESCRIBED above and deliberately never spelled: a check's
 # own text is raw content like any other, so spelling a banned literal here would
 # make this file the occurrence that defeats a later broadened absence scan
-# (docs/legibility/confusion-codebook.yaml:13890).
+# (docs/legibility/confusion-codebook.yaml entry `cand-20260821-8`).
 #
 # The capability manifest separately RECORDS that absence as
 # `stale-degradation-contract-removed`
@@ -642,7 +643,7 @@ assert "E-CLI3: cli-invocation.md documents the E_JC_INDEX_* refusal codes" \
     bash -c 'git -C "$1" grep -q "E_JC_INDEX_" -- .claude/skills/audit/references/cli-invocation.md' _ "$REPO_ROOT"
 
 # E-MODES1 bans the retired unit named AS A UNIT, not the `\.service` suffix —
-# modes.md:137 asserted it by bare name ("all require `jcodemunch-serve` to be
+# modes.md asserted it by bare name ("all require `jcodemunch-serve` to be
 # running"), which a suffixed pattern would sail straight past.
 #
 # The pattern is the bare token with a hyphen excluded on BOTH sides, which is
@@ -690,9 +691,9 @@ echo ""
 echo "--- Block F: smoke-script hint contract ---"
 
 # F1: the script builds NO inline jcodemunch invocation, of any vintage.
-# scripts/with-jcodemunch-serve.sh:248-257 enumerates the four sites that copy
-# the pin and warns against a fifth. Every token banned here is one a fifth copy
-# would have to use, and none of them is a version literal — so this assertion
+# scripts/lib_jcodemunch_pin.sh is the single definition site of the pin and
+# the interpreter (JC_PIN / JC_PYTHON); a copy anywhere else would drift. Every
+# token banned here is one such a copy would have to use, and none of them is a version literal — so this assertion
 # never needs editing when the pin moves.
 assert "F1: smoke script builds no inline jcodemunch invocation (no uvx / --from / == pin / --python / git+ source)" \
     bash -c '
@@ -993,7 +994,7 @@ assert "G1: setup-dev.sh invokes install-jcodemunch-index-units.sh" \
 
 # G2: the invocation is non-fatal — a failed unit install must never abort dev
 # setup, which is the whole point of the if/then-ok/else-warn shape used at
-# setup-dev.sh:283-287 for the warm-lane installer.
+# setup-dev.sh for the warm-lane installer.
 assert "G2: the invocation is non-fatal (else + warn, and no exit in the failure branch)" \
     bash -c '
         block=$(grep -A8 "install-jcodemunch-index-units.sh" "$1")

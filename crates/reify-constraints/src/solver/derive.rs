@@ -137,12 +137,12 @@ pub(super) fn extract_initial_point(problem: &ResolutionProblem, table: &DomainT
 /// component's autos and constraints, or the synthesised floor rows) names
 /// that part here instead of building an owned [`ResolutionProblem`].
 #[derive(Clone, Copy)]
-pub(crate) struct ProblemParts<'a> {
-    pub(crate) autos: &'a [AutoParam],
-    pub(crate) constraints: &'a [(ConstraintNodeId, CompiledExpr)],
-    pub(crate) dependent_cells: &'a [(ValueCellId, CompiledExpr)],
-    pub(crate) values: &'a ValueMap,
-    pub(crate) functions: &'a [CompiledFunction],
+pub struct ProblemParts<'a> {
+    pub autos: &'a [AutoParam],
+    pub constraints: &'a [(ConstraintNodeId, CompiledExpr)],
+    pub dependent_cells: &'a [(ValueCellId, CompiledExpr)],
+    pub values: &'a ValueMap,
+    pub functions: &'a [CompiledFunction],
 }
 
 impl<'a> From<&'a ResolutionProblem> for ProblemParts<'a> {
@@ -350,7 +350,8 @@ fn constant_operand_value(expr: &CompiledExpr, ctx: &DerivationCtx<'_>) -> Optio
 ///
 /// The dimension-default box (`default_bounds_for`) is not part of either
 /// proof: a box it empties has no constraint to name.
-pub(crate) fn derive_domains<'a>(
+// G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+pub fn derive_domains<'a>(
     parts: impl Into<ProblemParts<'a>>,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
 ) -> Result<DomainTable, Refuted> {
@@ -381,7 +382,7 @@ pub(super) fn sides_over(
 struct Derivation {
     sides: Vec<Sides>,
     /// Autos some leaf MENTIONS (via `CompiledExpr::collect_value_refs`) while
-    /// bounding them on neither side (task #5711, esc-5711-3).
+    /// bounding them on neither side (#5711).
     blind_spots: HashSet<usize>,
 }
 
@@ -440,13 +441,13 @@ impl Walk<'_> {
 /// ([`default_bounded_strict`]) needs in order to reserve an ENTRY for
 /// params positively confirmed unbounded.
 ///
-/// ACCEPTED CONSEQUENCE (review, robustness): because the rule is general, a γ
+/// ACCEPTED CONSEQUENCE: because the rule is general, a γ
 /// model carrying ONE unreadable constraint abstains for every strict auto that
 /// constraint mentions — including one whose sides really are
 /// `default_bounds_for`'s. That over-abstention is the deliberate direction of
 /// error: it can only turn a `ConstraintNonUnique` error into a `Solved`
 /// verdict, never the reverse, and the alternative (reading a blind spot as
-/// evidence) was MEASURED to reject valid, bounded models. Narrowing it means
+/// evidence) would reject valid, bounded models. Narrowing it means
 /// teaching the derivation the missing shapes, not tightening the test here.
 /// PINNED in `tests/cost_robustness_tradeoff_blend.rs`:
 /// `gamma_one_sided_plus_unreadable_conjunct_abstains_to_solved` builds the
@@ -874,7 +875,8 @@ pub(super) enum Determinedness {
 /// `docs/reify-implementation-architecture.md` §11.6 test (2) ("uniquely
 /// optimal under the applicable objective") for the γ `cost_robustness_tradeoff`
 /// path, where the perturbation machinery `verify_uniqueness` normally uses is
-/// structurally inapplicable (see that function's doc for the measured ruling).
+/// structurally inapplicable (see that function's doc, section "The γ
+/// `cost_robustness_tradeoff` path", for the ruling).
 /// Its second consumer, `centrality_corner_picks` (#6692), projects it onto
 /// the one-sided entries the solve landed on the default edge of.
 ///
@@ -889,7 +891,7 @@ pub(super) enum Determinedness {
 ///   Returning the bound is what lets `finalise_uniqueness` name the
 ///   measured cause.
 /// - A side missing but the param one of `table`'s blind spots ⇒ ABSTAIN,
-///   omitting the param (esc-5711-3). The missing side there is a derivation
+///   omitting the param. The missing side there is a derivation
 ///   BLIND SPOT, not evidence about the user's model. Whatever a leaf's
 ///   per-leaf HC4 revise cannot read is invisible to the derivation — `Eq`, coupled,
 ///   sum, `Or` and dispatch-backed predicates among them, as EXAMPLES rather
@@ -897,11 +899,12 @@ pub(super) enum Determinedness {
 ///   rule). Letting one
 ///   masquerade as "the user did not bound this side" converts a valid, bounded
 ///   γ model into a user-facing `error: strict auto parameter resolution is not
-///   uniquely determined`. MEASURED before the fix, on this branch: γ +
-///   `1mm<x<4mm ∧ y>1mm ∧ y < 5mm - x` reported `ConstraintNonUnique` even
-///   though the region is bounded (x>1mm ⇒ y<4mm) and the plain-`Minimize` path
-///   accepted the IDENTICAL constraints. An ENTRY is thereby reserved for params
-///   the derivation POSITIVELY confirms are constraint-unbounded on a side.
+///   uniquely determined`. For example, γ + `1mm<x<4mm ∧ y>1mm ∧
+///   y < 5mm - x` is bounded (x>1mm ⇒ y<4mm), and the plain-`Minimize` path
+///   accepts the IDENTICAL constraints; reading its blind spot as a missing
+///   side would report `ConstraintNonUnique`. An ENTRY is thereby reserved
+///   for params the derivation POSITIVELY confirms are constraint-unbounded on
+///   a side.
 ///
 /// Abstention is checked per-param against a MISSING SIDE, not against "no
 /// interval data at all": in the coupled example above `x` has a readable
@@ -920,11 +923,11 @@ pub(super) enum Determinedness {
 /// The two paths therefore give opposite verdicts on the same §11.6 question,
 /// and that divergence is ACCEPTED here rather than fixed:
 ///
-/// - the widening is MONOTONE. Before #5711 amendment 2 the γ path was 100%
-///   `ConstraintNonUnique` for every strict auto (see the A/B table on
-///   `verify_uniqueness`), so a flat-blend model reported an error then and
-///   reports `Solved` now — no previously-`Solved` γ model changes verdict, and
-///   no non-γ verdict is touched at all;
+/// - this rule is MONOTONE against the pre-#5711 γ path, which decided by
+///   perturbation and reported every strict auto `ConstraintNonUnique`: it
+///   can only turn a γ `ConstraintNonUnique` into `Solved`. No
+///   previously-`Solved` γ model changes verdict, and no non-γ verdict is
+///   touched at all;
 /// - closing it means evaluating the blend, and the blend is exactly the
 ///   seed-dependent dispatch this branch exists to route AROUND. Sampling it at
 ///   the interval endpoints would re-introduce a weaker version of the
@@ -1001,7 +1004,7 @@ mod tests {
         }
     }
 
-    // ---- default_bounded_strict tests (task #5711, amendment 2) ----
+    // ---- default_bounded_strict tests ----
     //
     // `default_bounded_strict` is the pure evidence function behind the γ
     // (`cost_robustness_tradeoff`) branch of `verify_uniqueness`. The
@@ -1222,7 +1225,7 @@ mod tests {
         );
     }
 
-    // ---- abstention on an UNREADABLE constraint (esc-5711-3) ----
+    // ---- abstention on an UNREADABLE constraint ----
     //
     // The derivation reads order relations one leaf at a time, so `Eq`,
     // coupled and opaque bounds all derive no side. Those missing sides are
@@ -1389,7 +1392,7 @@ mod tests {
     /// no bound". `Or` compiles to no relation and is NOT split like `And`, so
     /// `q >= 1 OR q <= 4` bounds nothing while mentioning
     /// `q`. Pins the true reach of the abstention rather than leaving it
-    /// inferred from the enumeration (review, robustness).
+    /// inferred from the enumeration.
     #[test]
     fn blind_spots_flags_or_disjunction() {
         use reify_core::Type;
@@ -1521,21 +1524,6 @@ mod tests {
     /// is which sides and which blind spots the derivation produces for this
     /// model, and a hand-built table would pin the prediction instead of the
     /// behaviour.
-    ///
-    /// MEASURED, same fixture, by flipping only
-    /// `DerivationCtx::varies_with_solve` back to its pre-#6146 body
-    /// (`auto_index.contains_key(id)`) and re-running:
-    ///
-    /// | | `a`'s interval | abstention set | γ verdict |
-    /// |---|---|---|---|
-    /// | BEFORE | `lo = Some((0.0075, false))`, `hi = None` | `{}` | `ConstraintNonUnique` |
-    /// | AFTER  | `lo = None`, `hi = None` | `{0}` | `Solved` |
-    ///
-    /// BEFORE, the bogus bound populated `lo`, so the blind-spot walk
-    /// saw a readable side and withheld the abstention — and the model errored
-    /// on the strength of a bound the user never wrote. AFTER, `a` derives
-    /// neither side, lands in the blind spots, and the esc-5711-3 abstention
-    /// counts it as bracketed.
     ///
     /// The direction is MONOTONE, which is the test's actual point: the fix
     /// only GROWS the blind-spot set, and a blind spot can only move a param
@@ -2585,7 +2573,7 @@ mod tests {
         );
     }
 
-    // ---- extract_initial_point derived seeding (task #5618, step-3/step-4) ----
+    // ---- extract_initial_point derived seeding ----
 
     /// Length auto param.
     fn length_auto(id: reify_core::ValueCellId) -> reify_ir::AutoParam {

@@ -6,97 +6,99 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_ir::ExportFormat;
 
-use crate::args::split_cfg_args_or_usage;
+use crate::args::{extra_positional, missing_value, split_cfg_args_or_usage, unknown_flag};
 use crate::artifact_triangles::{stl_triangle_count, threemf_triangle_count};
+use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::{finish_build, report_eval_output};
 use crate::help::BUILD_USAGE;
-use crate::module_capabilities::module_has_isosurface;
+use crate::module_capabilities::{build_acquires_manifold_for, module_has_isosurface};
 use crate::{configured_check_build_engine, parse_and_prepare_program};
+
+/// `reify build`'s flags and its one file path.
+struct BuildOptions {
+    file: String,
+    /// `-o <output>`: imperative single-output mode, writing to this path.
+    output: Option<String>,
+    /// `--out-dir <dir>`: the base for declarative mode's relative output paths.
+    out_dir: Option<String>,
+    verbose: bool,
+}
+
+impl BuildOptions {
+    /// Parse the flags and the one file path, in any order. Any other `-`-prefixed
+    /// token, a second positional, or `-o` / `--out-dir` with no value (or a
+    /// flag-shaped one) is refused, so a typo never runs as if it were absent;
+    /// every refusal has already printed its error and the usage.
+    fn parse(args: &[String]) -> Result<Self, ExitCode> {
+        let mut output = None;
+        let mut out_dir = None;
+        let mut verbose = false;
+        let mut file: Option<&str> = None;
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--verbose" => verbose = true,
+                "-o" => output = Some(flag_value("-o", args.next())?),
+                "--out-dir" => out_dir = Some(flag_value("--out-dir", args.next())?),
+                flag if flag.starts_with('-') => {
+                    return Err(unknown_flag("build", flag, BUILD_USAGE));
+                }
+                path => {
+                    if file.is_some() {
+                        return Err(extra_positional(path, BUILD_USAGE));
+                    }
+                    file = Some(path);
+                }
+            }
+        }
+        let Some(file) = file else {
+            eprintln!("{BUILD_USAGE}");
+            return Err(ExitCode::FAILURE);
+        };
+        Ok(Self {
+            file: file.to_owned(),
+            output,
+            out_dir,
+            verbose,
+        })
+    }
+}
+
+/// The value `flag` takes: the next token, unless it is missing or flag-shaped.
+fn flag_value(flag: &str, next: Option<&String>) -> Result<String, ExitCode> {
+    next.filter(|value| !value.starts_with('-'))
+        .cloned()
+        .ok_or_else(|| missing_value(flag, BUILD_USAGE))
+}
 
 pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let (cfg, rest) = match split_cfg_args_or_usage(args, BUILD_USAGE) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let args = rest.as_slice();
-    if args.is_empty() {
-        eprintln!("{BUILD_USAGE}");
-        return ExitCode::FAILURE;
-    }
-
-    // Detect `--verbose` anywhere in the args.
-    let verbose = args.iter().any(|a| a == "--verbose");
-
-    // Pre-compute the index of the value that follows `-o` (if present and
-    // followed by an argument).  This is reused both to build `output_path`
-    // and to exclude the `-o` value from the positional-file scan below so
-    // that `reify build -o out.step file.ri` doesn't mistakenly treat
-    // `out.step` as the input file.
-    let o_value_pos: Option<usize> = args.iter().position(|a| a == "-o").and_then(|i| {
-        if i + 1 < args.len() {
-            Some(i + 1)
-        } else {
-            None
-        }
-    });
-
-    // Likewise for `--out-dir <dir>` (declarative mode's CI escape hatch): its
-    // value must be excluded from the positional-file scan so it is never
-    // mistaken for the input file. The following token only counts as the
-    // directory value when it is NOT itself a flag, so `--out-dir` immediately
-    // followed by another flag (or appearing as the last token) is treated as
-    // "no value given": `out_dir_value_pos` stays None, and the malformed
-    // override is warned about + dropped below rather than silently consuming a
-    // flag like `--verbose` as the directory.
-    let out_dir_present = args.iter().any(|a| a == "--out-dir");
-    let out_dir_value_pos: Option<usize> =
-        args.iter().position(|a| a == "--out-dir").and_then(|i| {
-            if i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                Some(i + 1)
-            } else {
-                None
-            }
-        });
-
-    // Pick the first positional token: not a flag (`-`-prefixed) and not the
-    // value following `-o` or `--out-dir`.  This makes flag ordering irrelevant,
-    // so both `reify build file.ri --verbose` and `reify build --verbose file.ri`
-    // correctly identify the input file.
-    let file = match args.iter().enumerate().find(|(i, a)| {
-        !a.starts_with('-') && Some(*i) != o_value_pos && Some(*i) != out_dir_value_pos
-    }) {
-        Some((_, f)) => f,
-        None => {
-            eprintln!("{BUILD_USAGE}");
-            return ExitCode::FAILURE;
-        }
+    let options = match BuildOptions::parse(&rest) {
+        Ok(options) => options,
+        Err(code) => return code,
     };
+    let file = &options.file;
+    let verbose = options.verbose;
 
     // `-o` present selects imperative single-output mode; its absence selects
     // the declarative occurrence-driven driver (which writes nothing when the
     // design declares no `: Output` occurrences). Either mode is valid with or
     // without `--verbose` — the historical "no -o requires --verbose" guard is
     // gone now that a bare `reify build f.ri` runs the driver.
-    let output_path: Option<&String> = o_value_pos.map(|i| &args[i]);
-
-    // `--out-dir` only affects the declarative (no-`-o`) driver. Warn rather than
-    // silently discard the user's intent when it can have no effect (`-o` present)
-    // or is malformed (no directory argument follows).
-    if out_dir_present {
-        if output_path.is_some() {
-            eprintln!(
-                "warning: --out-dir is ignored when -o is given \
-                 (imperative single-output mode writes to the -o path)"
-            );
-        } else if out_dir_value_pos.is_none() {
-            eprintln!(
-                "warning: --out-dir was given without a directory argument; ignoring it \
-                 (relative output paths resolve against the design file's directory)"
-            );
-        }
+    //
+    // `--out-dir` only affects the declarative (no-`-o`) driver: warn rather than
+    // silently discard the user's intent when `-o` makes it have no effect.
+    if options.out_dir.is_some() && options.output.is_some() {
+        eprintln!(
+            "warning: --out-dir is ignored when -o is given \
+             (imperative single-output mode writes to the -o path)"
+        );
     }
 
-    let output_target: Option<(&String, ExportFormat)> = match output_path {
+    let output_target: Option<(&String, ExportFormat)> = match &options.output {
         None => None,
         Some(path) => match export_format_for_output_path(path) {
             Ok(format) => Some((path, format)),
@@ -113,12 +115,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
 
-    if program
-        .evaluated()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.evaluated().diagnostics) {
         return ExitCode::FAILURE;
     }
 
@@ -132,6 +129,15 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     // thickness-DFM gate). A registry without "openvdb" makes this a no-op.
     if module_has_isosurface(&evaluated) {
         engine.ensure_openvdb_kernel();
+    }
+    // Task 5317: a Mode (A) build that passes the static gate acquires Manifold, so the batch
+    // difference realizes in one `batch_difference` call. The gate keeps every other module,
+    // every format Manifold cannot export, and Mode (B) (`: Output` exports through the
+    // default kernel, #6366) on the single-pick OCCT engine.
+    if let Some((_, format)) = output_target
+        && build_acquires_manifold_for(format, &evaluated)
+    {
+        engine.ensure_manifold_kernel();
     }
     match output_target {
         // ===== Mode (A): imperative single-output (`-o` present). Back-compat
@@ -210,8 +216,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         None => {
             // CI escape hatch: --out-dir overrides the design-file directory as
             // the base for relative occurrence paths.
-            let out_dir_override =
-                out_dir_value_pos.map(|i| std::path::Path::new(args[i].as_str()));
+            let out_dir_override = options.out_dir.as_deref().map(std::path::Path::new);
             // design_dir = the .ri file's parent (B7: occurrence paths are
             // design-file-relative, not cwd-relative). A bare "foo.ri" (empty
             // parent) resolves against ".".
@@ -332,4 +337,44 @@ fn export_format_for_output_path(path: &str) -> Result<ExportFormat, String> {
                 accepted.join(", ")
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(tokens: &[&str]) -> BuildOptions {
+        let args: Vec<String> = tokens.iter().map(|t| t.to_string()).collect();
+        BuildOptions::parse(&args).unwrap_or_else(|_| panic!("{tokens:?} should parse"))
+    }
+
+    #[test]
+    fn the_output_flag_reads_the_same_before_or_after_the_file() {
+        for argv in [["-o", "out.step", "f.ri"], ["f.ri", "-o", "out.step"]] {
+            let options = parse(&argv);
+            assert_eq!(options.file, "f.ri", "argv: {argv:?}");
+            assert_eq!(
+                options.output.as_deref(),
+                Some("out.step"),
+                "argv: {argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn verbose_reads_the_same_before_or_after_the_file() {
+        for argv in [["--verbose", "f.ri"], ["f.ri", "--verbose"]] {
+            let options = parse(&argv);
+            assert_eq!(options.file, "f.ri", "argv: {argv:?}");
+            assert!(options.verbose, "argv: {argv:?}");
+        }
+    }
+
+    #[test]
+    fn the_out_dir_value_is_never_read_as_the_file() {
+        let options = parse(&["--out-dir", "d", "f.ri"]);
+        assert_eq!(options.file, "f.ri");
+        assert_eq!(options.out_dir.as_deref(), Some("d"));
+        assert_eq!(options.output, None);
+    }
 }

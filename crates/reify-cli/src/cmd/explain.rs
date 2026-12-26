@@ -3,9 +3,9 @@
 use std::process::ExitCode;
 
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::Severity;
 
 use crate::args::{parse_single_file_arg, split_cfg_args_or_usage};
+use crate::check_verdict::has_error_diagnostic;
 use crate::help::EXPLAIN_USAGE;
 use crate::{configured_eval_engine, parse_and_compile_program};
 
@@ -37,12 +37,7 @@ pub(crate) fn cmd_explain(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
 
-    if program
-        .entry()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.entry().diagnostics) {
         return ExitCode::FAILURE;
     }
 
@@ -101,11 +96,7 @@ pub(crate) fn cmd_explain(args: &[String]) -> ExitCode {
         eprintln!("{}: {}", diag.severity, diag.message);
     }
 
-    if result
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&result.diagnostics) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

@@ -34,10 +34,10 @@ reflect a real run on this host.
 
 | Shape | Changed file | Override | scope=all | scope=branch |
 |-------|-------------|---------|-----------|--------------|
-| (a) docs-only | `docs/note.md` | — | 20 | 0 |
-| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 20 | 20 |
-| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 20 | 20 |
-| (d) gui-only | `gui/src/editor/foo.ts` | — | 20 | 3 |
+| (a) docs-only | `docs/note.md` | — | 22 | 0 |
+| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 22 | 22 |
+| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 22 | 22 |
+| (d) gui-only | `gui/src/editor/foo.ts` | — | 22 | 3 |
 
 Machine-parseable sentinel block for `tests/infra/test_verify_throughput.sh`'s
 drift guard.  Update by re-running the regeneration commands in the section
@@ -46,10 +46,10 @@ below and replacing the counts; then re-run the test to confirm it passes.
 <!-- THROUGHPUT-COUNTS:BEGIN -->
 | shape | all | branch |
 |-------|-----|--------|
-| docs-only  | 20 |  0 |
-| reify-doc  | 20 | 20 |
-| reify-eval | 20 | 20 |
-| gui-only   | 20 |  3 |
+| docs-only  | 22 |  0 |
+| reify-doc  | 22 | 22 |
+| reify-eval | 22 | 22 |
+| gui-only   | 22 |  3 |
 <!-- THROUGHPUT-COUNTS:END -->
 
 _Counts bumped 2026-06-25 (task 4839): `add_test_passes()` emitted one
@@ -309,6 +309,31 @@ are docs-only (0) and gui-only (3), which touch no swept path. Re-measured with
 `tests/infra/test_verify_throughput.sh`, whose failing run reported exactly
 `note(19) == live(20)` for those two cells and nothing else._
 
+_Counts bumped 2026-12-21 (task 12319): `scripts/reify_verify/build.py` gains
+the `mesh worker prebuild` emitter, one
+`cargo build -p reify-mesh-worker --features fault-injection` leaf (guarded on
+`crates/reify-mesh-worker/Cargo.toml`) placed immediately before the test
+region whenever the plan has one, unless the caller's environment already sets
+`REIFY_MESH_WORKER`. The tests that spawn the mesh worker find it through that
+variable, which `gen-nextest-config.sh` names to every test. Net change: +1
+non-comment plan line wherever the plan has a test region, which is every
+`scope=all` plan and the shape (b)/(c) `scope=branch` plans, so those six cells
+move 20 → 21. docs-only branch stays 0 and gui-only branch stays 3, because
+neither has a test region. Re-measured with
+`tests/infra/test_verify_throughput.sh`. Its failing run reported exactly
+`note(20) == live(21)` for those six cells and nothing else._
+
+_Counts bumped 2026-12-25 (task 12901): the debug nextest pass builds as its
+own step, `cargo nextest run --no-run <selector> --config-file <cfg>` under
+`REIFY_VERIFY_TEST_BUILD_TIMEOUT`, immediately before the run step and inside
+the held test slot (`docs/notes/debug-nextest-build-budget.md`). Net change: +1
+non-comment plan line wherever the plan has a debug pass, which is every
+`scope=all` plan and the shape (b)/(c) `scope=branch` plans, so those six cells
+move 21 → 22. docs-only branch stays 0 and gui-only branch stays 3, because
+neither has a test region. Re-measured with `tests/infra/test_verify_throughput.sh`,
+whose failing run reported exactly `note(21) == live(22)` for those six cells
+and nothing else._
+
 ## Heavy-Work Narrowed Markers
 
 `scope=all` always produces: `cargo clippy --workspace` and
@@ -331,7 +356,7 @@ For shape (c), the scope=branch plan equals scope=all minus: replacing
 `--workspace` with `-p reify-eval` in clippy/nextest (narrowing). Task 4451:
 the gated pass is gone; reify-eval runs in the single nextest pool.
 
-For shape (d), 17 of the 20 scope=all steps are Rust; branch scope drops
+For shape (d), 19 of the 22 scope=all steps are Rust; branch scope drops
 all of them and retains only the 3 GUI npm steps.
 
 ## Wall-Clock Measurements
@@ -347,7 +372,7 @@ real  0.233 s
 
 The branch scope detects that only docs were changed, produces an empty plan
 (0 steps), and exits immediately.  The equivalent scope=all run would proceed
-to execute all 20 steps including `cargo clippy --workspace` (≈ 20 s warm)
+to execute all 22 steps including `cargo clippy --workspace` (≈ 20 s warm)
 and `cargo nextest run --workspace` (≈ 10+ min warm; task 4451: OCCT crates
 are now in the pool, bounded by the nextest occt group max-threads=4).
 

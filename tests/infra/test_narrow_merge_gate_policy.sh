@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11729: the narrow merge gate's docs allowlist in
 # dark-factory-orchestrator.yaml is reader-censused. Every live read of an
 # admitted docs path is forced to the full gate or covered by an infra-map row

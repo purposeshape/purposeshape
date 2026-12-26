@@ -1,76 +1,54 @@
 //! Declarative annotation schema registry for `validate_annotations`.
 //!
-//! This module defines the [`AnnotationSchema`] type, a const-initialized slice
-//! of all known annotations (`SCHEMAS`), and the [`validate_via_schema`] dispatcher
-//! that replaces the per-annotation match-arm in `annotations.rs`.
+//! `SCHEMAS` lists every annotation a build knows. Each [`AnnotationSchema`]
+//! entry gives the annotation's valid contexts, the label of its
+//! context-mismatch diagnostic, its `arg_check` (the one home of compile-time
+//! argument shape and severity), and its `materialization_args` (the arguments
+//! evaluated at instance materialization, read by materialize.rs).
+//! [`validate_via_schema`] dispatches over the table; a name it does not list
+//! is an unknown annotation.
 //!
-//! ## Phase-1 hybrid: registry + per-annotation helpers
+//! Test-only entries are compiled only into test builds (cfg(test) or the
+//! `test-support` feature), so every entry in a shipped build names an
+//! annotation a user may write.
 //!
-//! The schema struct is pure declarative data (valid contexts, staged fields for
-//! later phases). Per-annotation arg-shape rules live in three private helper
-//! functions (`check_optimized_args`, `check_shell_args`, `check_solid_args`)
-//! stored as fn-pointer fields (`arg_check`) on each schema entry and dispatched
-//! via `if let Some(check) = schema.arg_check` in [`validate_via_schema`]. This is
-//! a deliberate Phase-1 trade-off: the registry centralises cross-cutting metadata
-//! while the helpers preserve bit-for-bit wording from the legacy match-arm.
-//! Later phases (δ, ζ, η) can migrate rules into the schema struct.
-//!
-//! See `docs/prds/annotation-args.md` §4 (Phase-1 scope) for the full rationale.
+//! The original design sketch is `docs/prds/annotation-args.md` §4.
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::Annotation;
 
 // ─── Schema types ────────────────────────────────────────────────────────────
 
-/// Evaluation time of an annotation argument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Phase-1 scaffold; consumed in later phases (δ, ζ, ι).
-pub(crate) enum EvalTime {
-    /// Argument must be a compile-time constant expression.
-    CompileConst,
-    /// Argument may be deferred to materialization time.
-    AtMaterialization,
-}
-
-/// Policy for extra positional arguments beyond those declared in `args`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Phase-1 scaffold; `Error` variant consumed in later phases.
-pub(crate) enum ExtraArgsPolicy {
-    /// Extra arguments are an error.
-    Error,
-    /// Extra arguments emit a warning and are ignored.
-    WarnIgnore,
-}
-
-/// Argument type for a declared annotation parameter.
+/// Expected value kind of a materialization-time annotation argument.
 ///
-/// Phase-1 subset per PRD §4. `Field<X,Y>` is deferred to task ι.
+/// Declared in the schema table (`MaterializationArgDecl::expected`) and
+/// checked by the eval driver after evaluation. Re-exported from the crate root
+/// as `reify_compiler::MaterializationArgType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Phase-1 scaffold; consumed in later phases (δ, ζ, ι).
-pub(crate) enum ArgType {
+pub enum MaterializationArgType {
+    /// The arg must evaluate to a `Value::String`.
     String,
+    /// The arg must evaluate to a `Value::Int`.
     Int,
+    /// The arg must evaluate to a `Value::Real`.
     Real,
+    /// The arg must evaluate to a `Value::Bool`.
     Bool,
-    /// Length-typed numeric (placeholder — dispatched as `Int | Real` until ι).
+    /// The arg must evaluate to a dimensioned scalar (Length).
     Length,
+    /// Any value kind is accepted.
     Any,
 }
 
-/// Declaration of a single named annotation parameter.
+/// Declaration of one annotation argument evaluated at instance materialization.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Phase-1 scaffold; fields consumed in later phases (δ, ζ, ι).
-pub(crate) struct ArgSchema {
-    /// Parameter name (for named-arg syntax in future phases).
+pub(crate) struct MaterializationArgDecl {
+    /// Argument name, reported on the compiled slot (e.g. `"value"`).
     pub(crate) name: &'static str,
-    /// 0-based positional index.
+    /// 0-based positional index of the argument in the annotation's arg list.
     pub(crate) positional_index: usize,
-    /// Whether this argument is required.
-    pub(crate) required: bool,
-    /// Expected argument type.
-    pub(crate) ty: ArgType,
-    /// When this argument is evaluated.
-    pub(crate) eval_time: EvalTime,
+    /// Value kind the evaluated argument must have.
+    pub(crate) expected: MaterializationArgType,
 }
 
 /// Registry entry for a single known annotation.
@@ -79,19 +57,15 @@ pub(crate) struct ArgSchema {
 /// `valid_contexts` lists the `context` strings (passed to `validate_annotations`)
 /// on which this annotation is allowed.
 #[derive(Debug)]
-#[allow(dead_code)] // `args`, `flag_set`, `on_extra` are Phase-1 scaffold; used in later phases.
 pub(crate) struct AnnotationSchema {
     /// Canonical annotation name (e.g. `"test"`, `"deprecated"`).
     pub(crate) name: &'static str,
     /// Contexts in which this annotation is valid.
     pub(crate) valid_contexts: &'static [&'static str],
-    /// Declared argument schemas (Phase-1 mostly empty — arg-shape rules live
-    /// in per-annotation helpers until later phases migrate them here).
-    pub(crate) args: &'static [ArgSchema],
-    /// Optional flag-set (e.g. for `@allow(shadowing)` in task β). `None` in Phase 1.
-    pub(crate) flag_set: Option<&'static [&'static str]>,
-    /// Policy for extra positional arguments beyond `args`.
-    pub(crate) on_extra: ExtraArgsPolicy,
+    /// The arguments evaluated at instance materialization (read by
+    /// materialize.rs). Compile-time argument shape and severity belong to
+    /// `arg_check`.
+    pub(crate) materialization_args: &'static [MaterializationArgDecl],
     /// `@<name>` label string used in context-mismatch diagnostics.
     /// Stored as a `&'static str` literal to eliminate the `format!("@{}", name)`
     /// formatting and to pin the label to a single source of truth alongside `name`.
@@ -127,8 +101,8 @@ const TEST_CONTEXTS: &[&str] = &["structure", "occurrence", "function", "constra
 
 /// Const-initialized slice of all known annotation schemas.
 ///
-/// Linear scan over n=6 entries is faster than HashMap probing at this scale
-/// (no hash computation, no OnceLock barrier, cache-friendly layout). Adding a
+/// A linear scan is faster than HashMap probing at this scale (no hash
+/// computation, no OnceLock barrier, cache-friendly layout). Adding a
 /// new annotation requires only a new entry here — no separate `build_registry`
 /// edit needed.
 const SCHEMAS: &[AnnotationSchema] = &[
@@ -137,9 +111,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::TEST_ANNOTATION,
         label: "@test",
         valid_contexts: TEST_CONTEXTS,
-        args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: None,
     },
     // @allow_indeterminate — valid wherever @test is (bare marker — no args)
@@ -147,9 +119,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::ALLOW_INDETERMINATE_ANNOTATION,
         label: "@allow_indeterminate",
         valid_contexts: TEST_CONTEXTS,
-        args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: Some(check_allow_indeterminate_args),
     },
     // @deprecated — valid on any context
@@ -157,9 +127,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::DEPRECATED_ANNOTATION,
         label: "@deprecated",
         valid_contexts: ALL_VALID_CONTEXTS,
-        args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: None,
     },
     // @optimized — valid on structure, occurrence, constraint_def, function
@@ -167,9 +135,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::OPTIMIZED_ANNOTATION,
         label: "@optimized",
         valid_contexts: &["structure", "occurrence", "constraint_def", "function"],
-        args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: Some(check_optimized_args),
     },
     // @solver_hint — valid on structure, occurrence, param, let
@@ -177,9 +143,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::SOLVER_HINT_ANNOTATION,
         label: "@solver_hint",
         valid_contexts: &["structure", "occurrence", "param", "let"],
-        args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: None,
     },
     // @shell — valid on structure, occurrence (zero or one Length-typed thickness arg)
@@ -187,9 +151,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::SHELL_ANNOTATION,
         label: "@shell",
         valid_contexts: &["structure", "occurrence"],
-        args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: Some(check_shell_args),
     },
     // @solid — valid on structure, occurrence (bare marker — no args)
@@ -197,52 +159,40 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: reify_core::SOLID_ANNOTATION,
         label: "@solid",
         valid_contexts: &["structure", "occurrence"],
-        args: &[],
-        flag_set: None,
-        // WarnIgnore matches the Warning severity emitted by check_solid_args.
-        // Error is reserved for a future phase that intentionally upgrades severity.
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: Some(check_solid_args),
     },
     // @display("unit") — valid on param, let (the param/let subset of
     // @solver_hint's contexts). One required string-literal unit label,
     // evaluated at compile time. `check_display_args` validates the arg SHAPE
-    // (Warning severity, matching on_extra: WarnIgnore); the separate
-    // dimension-mismatch pass (annotations/display.rs) validates that the label
-    // is a rung in the binding dimension's ladder (Error severity).
+    // (Warning severity); the separate dimension-mismatch pass
+    // (annotations/display.rs) validates that the label is a rung in the
+    // binding dimension's ladder (Error severity).
     AnnotationSchema {
         name: reify_core::DISPLAY_ANNOTATION,
         label: "@display",
         valid_contexts: &["param", "let"],
-        args: &[ArgSchema {
-            name: "unit",
-            positional_index: 0,
-            required: true,
-            ty: ArgType::String,
-            eval_time: EvalTime::CompileConst,
-        }],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: Some(check_display_args),
     },
-    // @test_eval(value) — test-only annotation for annotation-args ε (#3556).
-    // One `AtMaterialization` arg named "value" of type Real at positional_index 0.
+    // @test_eval(value) — a test-only annotation that drives the
+    // materialization-time evaluation path in tests. Compiled only into test
+    // builds (cfg(test) or the test-support feature), so a shipped build reports
+    // it as an unknown annotation.
+    // One materialization-time arg named "value" of type Real at positional_index 0.
     // `arg_check: None` so any arg shape validates cleanly at compile time; the
-    // materialization driver (reify-eval, task ε) evaluates the Expr at instance
+    // materialization driver in reify-eval evaluates the Expr at instance
     // construction and type-checks the result against Real.
+    #[cfg(any(test, feature = "test-support"))]
     AnnotationSchema {
         name: "test_eval",
         label: "@test_eval",
         valid_contexts: &["structure", "occurrence"],
-        args: &[ArgSchema {
+        materialization_args: &[MaterializationArgDecl {
             name: "value",
             positional_index: 0,
-            required: true,
-            ty: ArgType::Real,
-            eval_time: EvalTime::AtMaterialization,
+            expected: MaterializationArgType::Real,
         }],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: None,
     },
     // @version(N) — structure-def integer-versioning annotation (task 3540
@@ -260,9 +210,7 @@ const SCHEMAS: &[AnnotationSchema] = &[
         name: "version",
         label: "@version",
         valid_contexts: ALL_VALID_CONTEXTS,
-        args: &[],
-        flag_set: None,
-        on_extra: ExtraArgsPolicy::WarnIgnore,
+        materialization_args: &[],
         arg_check: Some(check_version_args),
     },
 ];
@@ -270,8 +218,8 @@ const SCHEMAS: &[AnnotationSchema] = &[
 /// Look up the schema for a known annotation by its canonical name.
 ///
 /// Returns `None` for names that are not registered (i.e. unknown annotations).
-/// Linear scan over the 6-entry `SCHEMAS` const slice — faster than HashMap
-/// at this scale (no hashing, no OnceLock barrier).
+/// Linear scan over the `SCHEMAS` const slice — faster than HashMap at this
+/// scale (no hashing, no OnceLock barrier).
 // G-allow: task #3530 (done) const-slice/OnceLock AnnotationSchema registry; consumer is the schema-delegating validate_annotations rewrite (task #3530 step-10, done)
 pub(crate) fn lookup_schema(name: &str) -> Option<&'static AnnotationSchema> {
     SCHEMAS.iter().find(|s| s.name == name)
@@ -335,10 +283,10 @@ fn check_shell_args(ann: &Annotation, _context: &str, diagnostics: &mut Vec<Diag
 
 /// Check @display arg shape (task 5233). Mirrors `check_shell_args`: match the
 /// arg slice and push a Warning for any shape other than a single string
-/// literal. All warnings (matching `on_extra: WarnIgnore`) — a malformed
-/// `@display` degrades to ignored. The semantic "does this label fit the
-/// binding's dimension?" check is a SEPARATE Error-severity pass
-/// (`annotations/display.rs`), because `arg_check` has no binding-type context.
+/// literal. All Warning severity — a malformed `@display` degrades to ignored.
+/// The semantic "does this label fit the binding's dimension?" check is a
+/// SEPARATE Error-severity pass (`annotations/display.rs`), because `arg_check`
+/// has no binding-type context.
 ///
 /// Only called when context is valid (param/let); the caller's `else` branch
 /// enforces the short-circuit so this never fires on wrong-context.

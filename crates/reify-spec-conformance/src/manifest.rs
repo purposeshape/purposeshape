@@ -110,7 +110,7 @@ pub fn render(manifest: &Manifest) -> String {
 }
 
 /// The cases of `tier` — the per-tier subset is a manifest query.
-// G-allow: the merge-gate subset query: #6909's verify wiring selects `tier == fast` through it; no non-test caller until then
+// G-allow: the per-tier subset query (external callers: tests/real_corpus.rs and tests/parity_gate.rs select the fast tier, tests/heavy_tier.rs the kernel and geometry tiers); the bins select no tier
 pub fn select(manifest: &Manifest, tier: Tier) -> Vec<&ManifestCase> {
     manifest.cases.iter().filter(|c| c.tier == tier).collect()
 }

@@ -54,9 +54,10 @@ three finite `Length` components.
     for the static solve, `ModalOptions.boundary_conditions` for modal), and
     the Error is labelled at the support's construction site. From `.ri`
     source the compiler's type check already refuses a `Point2` or `Vector3`
-    for `at : Point3<Length>`, so the decoder's arity check is a backstop; a
-    non-finite `at` does reach it (a `Length` product that overflows
-    evaluates to `inf m`).
+    for `at : Point3<Length>`, so the decoder's arity check is a backstop.
+    Its finiteness check is a backstop too: `+`, `-` and `*` give undef for
+    a non-finite result, so a `Length` product that overflows is undef and
+    reaches the decoder as an unresolved `at` (introduced by #12214).
   - A component or radius that is not a `Length` stays
     `DimensionedArgRejected`.
   - An unresolved (`Undef`) field fails quietly, as every unresolved input
@@ -121,7 +122,7 @@ coordinates, the nearest-node distance, and `h_max`.
     already pins at least 3 non-collinear nodes.
 - **Validation runs on the solve mesh**: the realized mesh, or the synthetic
   box built by the same function and grid as the single-shot solve
-  (`synthetic_cantilever_mesh` at `synthetic_grid_counts`), so the node sets
+  (`synthetic_cantilever_mesh` at `synthetic_grid`), so the node sets
   checked are the node sets solved. Every refusal flows through the solve's one
   pre-solve refusal site.
 - **Shell route.** The MITC3 shell path realizes only a root-edge clamp, so a
@@ -149,6 +150,15 @@ coordinates, the nearest-node distance, and `h_max`.
 - There is **no rigid-body guard** (coordinate-target-fea C5). Free and
   partially free modal analysis is legitimate, and it is already reported by
   `W_ModalRigidBodyMode` (or `E_ModalNoModesComputed`).
+- A Completed modal solve reports where each point resolved (ζ #8252,
+  coordinate-target-fea §11): one `FeaPointTargetResolved` Info per point,
+  naming `PointSupport #<i>` (its 0-based position in `boundary_conditions`),
+  its `at`, the patch's node count and centroid (both points printed in mm
+  to 3 decimals), with the same facts at full SI precision as a
+  structured `FeaDetail::PointTargetResolved` payload the GUI lists. The
+  patch is resolved over the order-correct node set (P2 midside nodes
+  included). A refused or failed solve reports none. The static solve does
+  not emit it yet.
 
 ## Diagnostic codes
 
@@ -160,16 +170,27 @@ coordinates, the nearest-node distance, and `h_max`.
 | `FeaPointTargetRequiresTet` | Error | static only: points on a solve forced onto the shell route |
 | `FeaPointTargetShellFallback` | Warning | static only: a shell-classified body with points, routed to tets under `Auto` |
 | `FeaAdaptiveDeclinedPointTarget` | Warning | static only: `adaptive: true` with points |
+| `FeaSyntheticGridCapped` | Warning | static and modal: a point's synthetic grid capped at the DOF ceiling (see Limits) |
+| `FeaPointTargetResolved` | Info | modal only: where each point resolved on a Completed solve |
 
 support-realization-policy δ #9383 folds `FeaPointSupportsUnderRestrained`
 into `FeaSupportsUnderRestrained`.
 
 ## Limits
 
-- **Synthetic boxes are one element wide.** The static dims overloads and all
-  modal solves use a box with `ny = 1`. A `y` coordinate therefore snaps to the
-  `y = 0` or `y = W` edge. A true 2-D plate on three points needs the static
-  `body : Solid` overload, whose realized mesh resolves `y` properly.
+- **Synthetic boxes resolve `y` only with a coordinate kind, up to a DOF
+  ceiling** (coordinate-target-fea C8, ζ #8252;
+  `compute_targets/synthetic_grid.rs`). Without a point support the static
+  dims overloads and every modal solve keep the one-element-wide box
+  (`ny = 1`). With one, the box gains elements across `y` at the `x` spacing
+  (`ny = round(W·nx/L)`), and a thin P2 modal plate (H / min(L, W) < 0.2)
+  takes two quadratic layers at an in-plane size of at most 5H/2. A grid above
+  `SYNTHETIC_GRID_DOF_CEILING` (40,000 order-correct DOFs) is coarsened
+  in-plane to the finest common size that fits, with a
+  `FeaSyntheticGridCapped` Warning naming both grids; a point then resolves
+  on that coarser grid, and may no longer sit on a node. Above
+  `PARALLEL_DOF_THRESHOLD` (10,000) a static solve is bit-stable across
+  thread counts only under `deterministic: true` until ξ #8375.
 - **Pinned points off the neutral plane stiffen bending.** Restraining all
   three translations at points away from mid-thickness adds membrane (arching)
   stiffness. Place resting-support points at mid-thickness, or use no more than

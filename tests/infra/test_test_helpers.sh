@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Unit tests for tests/infra/test_helpers.sh shared test helper module.
 # Uses bare bash conditionals (not the assert function being tested) to avoid
 # circular dependency.

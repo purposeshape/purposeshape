@@ -8,8 +8,9 @@ use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{
-    GeometryHandleId, KernelHandle, KernelId, QueryCapability, ReprKind, SolveFailure,
-    TopologyAttributeTable, UndefCause, UnitVec3, Value,
+    AnalyticDatum, CapKind, FeatureId, GeometryHandleId, KernelHandle, KernelId, QueryCapability,
+    ReprKind, Role, SolveFailure, TopologyAttribute, TopologyAttributeTable, UndefCause, UnitVec3,
+    Value,
 };
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
@@ -39,6 +40,44 @@ fn plane_value(origin: [f64; 3], normal: [f64; 3]) -> Value {
     Value::Plane {
         origin: Box::new(point(origin)),
         normal: Box::new(unit_dir(normal)),
+    }
+}
+
+fn unit(v: [f64; 3]) -> UnitVec3 {
+    UnitVec3::from_vector(v).expect("test direction is non-degenerate")
+}
+
+/// A planar face's kernel answer.
+fn plane_datum(origin: [f64; 3], normal: [f64; 3]) -> AnalyticDatum {
+    AnalyticDatum::Plane {
+        origin,
+        normal: unit(normal),
+    }
+}
+
+/// A circular edge's kernel answer (radius 20 mm).
+fn circle_datum(centre: [f64; 3], axis: [f64; 3]) -> AnalyticDatum {
+    AnalyticDatum::Circle {
+        centre,
+        axis: unit(axis),
+        radius: 0.02,
+    }
+}
+
+/// A straight edge's kernel answer.
+fn line_datum(origin: [f64; 3], direction: [f64; 3]) -> AnalyticDatum {
+    AnalyticDatum::Line {
+        origin,
+        direction: unit(direction),
+    }
+}
+
+/// A cylindrical face's kernel answer (radius 3 mm).
+fn cylinder_datum(origin: [f64; 3], axis: [f64; 3]) -> AnalyticDatum {
+    AnalyticDatum::Cylinder {
+        origin,
+        axis: unit(axis),
+        radius: 0.003,
     }
 }
 
@@ -145,19 +184,19 @@ impl Fixture {
             .with_extracted_edges(feature, vec![GeometryHandleId(20), GeometryHandleId(21)])
             .with_face_analytic_datum_result(
                 GeometryHandleId(11),
-                plane_value([0.0, 0.0, h], [0.0, 0.0, 1.0]),
+                plane_datum([0.0, 0.0, h], [0.0, 0.0, 1.0]),
             )
             .with_face_analytic_datum_result(
                 GeometryHandleId(12),
-                plane_value([0.0, 0.0, -h], [0.0, 0.0, 1.0]),
+                plane_datum([0.0, 0.0, -h], [0.0, 0.0, 1.0]),
             )
             .with_edge_analytic_datum_result(
                 GeometryHandleId(20),
-                axis_value([0.0, 0.0, h], [0.0, 0.0, 1.0]),
+                circle_datum([0.0, 0.0, h], [0.0, 0.0, 1.0]),
             )
             .with_edge_analytic_datum_result(
                 GeometryHandleId(21),
-                axis_value([0.0, 0.0, -h], [0.0, 0.0, -1.0]),
+                circle_datum([0.0, 0.0, -h], [0.0, 0.0, -1.0]),
             );
         let mut fixture = Self::new(kernel);
         fixture.swept_kinds.record(
@@ -172,8 +211,8 @@ impl Fixture {
         fixture
     }
 
-    /// A box-like feature: two non-coaxial straight edges, no history, so its
-    /// `.axis` is ambiguous.
+    /// A box-like feature: two straight edges, which are no symmetry axis, and
+    /// no history, so its `.axis` has no candidate and is ambiguous.
     fn box_like(feature: GeometryHandleId) -> Self {
         Self::new(
             MockGeometryKernel::new()
@@ -181,11 +220,11 @@ impl Fixture {
                 .with_extracted_edges(feature, vec![GeometryHandleId(30), GeometryHandleId(31)])
                 .with_edge_analytic_datum_result(
                     GeometryHandleId(30),
-                    axis_value([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+                    line_datum([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
                 )
                 .with_edge_analytic_datum_result(
                     GeometryHandleId(31),
-                    axis_value([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+                    line_datum([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
                 ),
         )
     }
@@ -198,9 +237,78 @@ impl Fixture {
                 .with_extracted_faces(face, vec![face])
                 .with_face_analytic_datum_result(
                     face,
-                    axis_value([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                    cylinder_datum([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
                 ),
         )
+    }
+
+    /// A body with two faces whose forms have no lattice datum: a torus face
+    /// (10) and an unparameterized surface face (11).
+    fn refused_faces(body: GeometryHandleId) -> Self {
+        let (torus, other) = (GeometryHandleId(10), GeometryHandleId(11));
+        Self::new(
+            MockGeometryKernel::new()
+                .with_extracted_faces(body, vec![torus, other])
+                .with_extracted_faces(torus, vec![torus])
+                .with_extracted_faces(other, vec![other])
+                .with_face_analytic_datum_result(
+                    torus,
+                    AnalyticDatum::Torus {
+                        origin: [0.0, 0.0, 0.0],
+                        axis: unit([0.0, 0.0, 1.0]),
+                        major_radius: 0.02,
+                        minor_radius: 0.005,
+                    },
+                )
+                .with_face_analytic_datum_result(
+                    other,
+                    AnalyticDatum::Unparameterized(reify_ir::DatumForm::Surface(
+                        reify_ir::FaceSurfaceKind::Other,
+                    )),
+                ),
+        )
+    }
+
+    /// A body with three faces whose construction history names them by role:
+    /// 10 is the side, 11 the top cap (a plane on world Z at `z = 0.005`) and
+    /// 12 the bottom cap. The attributes are recorded under the BRep kernel's
+    /// scope, as the realization walk records them.
+    fn role_keyword_cylinder(body: GeometryHandleId) -> Self {
+        let mut fixture = Self::new(
+            MockGeometryKernel::new()
+                .with_extracted_faces(
+                    body,
+                    vec![
+                        GeometryHandleId(10),
+                        GeometryHandleId(11),
+                        GeometryHandleId(12),
+                    ],
+                )
+                .with_extracted_faces(GeometryHandleId(11), vec![GeometryHandleId(11)])
+                .with_face_analytic_datum_result(
+                    GeometryHandleId(11),
+                    plane_datum([0.0, 0.0, 0.005], [0.0, 0.0, 1.0]),
+                ),
+        );
+        for (id, role) in [
+            (10, Role::Side),
+            (11, Role::Cap(CapKind::Top)),
+            (12, Role::Cap(CapKind::Bottom)),
+        ] {
+            fixture.attributes.record(
+                KernelHandle {
+                    kernel: KernelId::Occt,
+                    id: GeometryHandleId(id),
+                },
+                TopologyAttribute {
+                    feature_id: FeatureId::realization("Body", 0),
+                    role,
+                    local_index: 0,
+                    mod_history: vec![],
+                },
+            );
+        }
+        fixture
     }
 
     fn world<'w>(&'w mut self, walk: &'w RealizedWalk) -> RealizedWorld<'w> {
@@ -446,6 +554,36 @@ fn a_realized_selector_receiver_answers_its_datum() {
         panic!("a realized selector's .axis must resolve; got {answer:?}");
     };
     assert_axis_on_world_z(&axis);
+}
+
+/// The selector arm unions the refused forms of every sub-handle: a selector
+/// over a torus face and an unparameterized face reports the ambiguity and one
+/// `W_DATUM_ATTRIBUTE_UNAVAILABLE` warning per form.
+#[test]
+fn a_selector_receiver_names_every_sub_handle_refused_form() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::refused_faces(body);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+
+    let answer = resolve_realized(&AXIS, &[all_faces_of("Body", Some(body))], &world);
+
+    assert!(is_datum_failure(&answer), "{answer:?}");
+    let reported = world.take_diagnostics();
+    assert_eq!(ambiguous_count(&reported), 1, "{reported:?}");
+    let unavailable: Vec<&Diagnostic> = reported
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::DatumAttributeUnavailable))
+        .collect();
+    assert_eq!(unavailable.len(), 2, "{reported:?}");
+    assert!(
+        unavailable.iter().all(|d| d.severity == Severity::Warning),
+        "{unavailable:?}"
+    );
+    assert!(
+        unavailable.iter().any(|d| d.message.contains("Torus")),
+        "{unavailable:?}"
+    );
 }
 
 // ── (b) a selector coerced to geometry ──────────────────────────────────────
@@ -764,6 +902,91 @@ fn each_union_leaf_is_gated_on_its_own_target_repr() {
     );
     let reasons = world.take_selection_failures();
     assert!(reasons.is_empty(), "{reasons:?}");
+}
+
+// ── a role-keyword selector's datum: one answer in both realized consumers ──
+
+/// `face(b, "top")` as a datum receiver (review:4829:f3e732bc762f).
+fn named_top(body: GeometryHandleId) -> Value {
+    Value::Selector(face_leaf("Body", body, LeafQuery::Named("top".into())))
+}
+
+/// A role keyword's datum resolves through the body's recorded construction
+/// history, as its geometry coercion does: `face(b, "top").plane` is the top
+/// cap's plane, and nothing is reported.
+#[test]
+fn a_named_role_keyword_selector_answers_its_datum_from_the_attribute_table() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::role_keyword_cylinder(body);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("Body", 0), ReprKind::BRep);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+
+    let answer = resolve_realized(
+        &RealizedQueryKind::FeatureDatum(FeatureDatumMember::Plane),
+        &[named_top(body)],
+        &world,
+    );
+
+    assert_eq!(
+        answer,
+        RealizedAnswer::Value(plane_value([0.0, 0.0, 0.005], [0.0, 0.0, 1.0]))
+    );
+    let reported = world.take_diagnostics();
+    assert!(
+        reported.is_empty(),
+        "a role keyword with recorded history reports nothing \
+         (no TopologyTagStale, TopologyAttributeStale or FeatureDatumAmbiguous); \
+         got {reported:?}"
+    );
+}
+
+/// The datum path refuses a role keyword on a Mesh body at the same per-leaf
+/// repr gate as the geometry coercion
+/// (`a_coercion_the_repr_gate_refuses_keeps_the_gate_error_as_its_reason`):
+/// one QueryNotSupportedOnRepr error naming the ctor the user wrote, and no
+/// kernel-side diagnostic.
+#[test]
+fn a_named_role_keyword_datum_on_a_mesh_body_is_refused_at_the_repr_gate() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::role_keyword_cylinder(body);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("Body", 0), ReprKind::Mesh);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+
+    let answer = resolve_realized(
+        &RealizedQueryKind::FeatureDatum(FeatureDatumMember::Plane),
+        &[named_top(body)],
+        &world,
+    );
+
+    assert!(
+        matches!(
+            answer,
+            RealizedAnswer::Failed(UndefCause::OpContractFailed {
+                code: DiagnosticCode::QueryNotSupportedOnRepr,
+                ..
+            })
+        ),
+        "a refused datum answers the repr gate's cause; got {answer:?}"
+    );
+    let reported = world.take_diagnostics();
+    match reported.as_slice() {
+        [gate]
+            if gate.severity == Severity::Error
+                && gate.code == Some(DiagnosticCode::QueryNotSupportedOnRepr) =>
+        {
+            assert!(gate.message.contains("face(\"top\")"), "{}", gate.message);
+        }
+        other => panic!(
+            "exactly one QueryNotSupportedOnRepr error expected \
+             (no TopologyTagStale, no FeatureDatumAmbiguous); got {other:?}"
+        ),
+    }
 }
 
 #[test]

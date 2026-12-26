@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Unit tests for scripts/reify-bin-freshness.sh — the one home of the reify
 # binary trust rule: refuse a verdict against a binary whose provenance is
 # unproven, e.g. a cross-candidate leftover left behind in the shared

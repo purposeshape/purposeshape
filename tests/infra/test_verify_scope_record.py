@@ -2,7 +2,8 @@
 """
 test_verify_scope_record.py — the `scope` section of the Python --print-scope
 record: the CLI surface, the effective scope, the scope decision, the D6
-fixture coupling and a failing bash library call (S18 β, task 9097; PRD
+fixture coupling, the language spec's coupling (task 6909) and a failing bash
+library call (S18 β, task 9097; PRD
 docs/prds/v0_6/verify-structured-plan-and-role-table.md D5, D6, D11, B7).
 
 Every check drives a public seam as a subprocess: `python3 -I -B
@@ -66,6 +67,16 @@ REVIEWED_MARKER = "pg-drift:allow"
 DIR_MARKER = "pg-drift-dir:allow"
 GUI_PINS = "gui/src/__tests__/reifyGrammarCorpus.expected-clean.json"
 OCCT_DECLARED_LIST = "scripts/occt-touching-crates.txt"
+SPEC = "docs/reify-language-spec.md"
+SPEC_TOMBSTONES = "docs/reify-language-spec.tombstones"
+# A note about the conformance suite itself: the coupling is the two spec
+# paths, not the topic or the docs/ tree.
+PROSE_DOC = "docs/notes/conformance-scope-boundary-draft.md"
+SPEC_SEED_CLOSURE = frozenset({"reify-spec-conformance", "reify-audit"})
+# The crates whose own tests read the spec: tree-sitter-reify include_str!s it,
+# reify-syntax's keyword test reads its §2.10.
+SPEC_UNIONED = frozenset({"tree-sitter-reify", "reify-syntax"})
+CARGO_STEP = re.compile(r"\bcargo (?:build|check|clippy|nextest|test)\b")
 
 
 def tearDownModule():
@@ -241,6 +252,22 @@ STAGED_SCENARIOS = {
     "frontend source": (lambda c: c.stage("gui/src/bridge.ts"), {}),
     "gui readme (gui beats inert)": (lambda c: c.stage("gui/README.md"), {"run_gui": 1}),
     "docs": (lambda c: c.stage(DOCS_PATH), {"run_rust": 0, "run_gui": 0}),
+    "language spec (spec-coupled beats inert)": (
+        lambda c: c.stage(SPEC),
+        {"run_rust": 1, "run_gui": 1, "run_occt_gate": 0},
+    ),
+    "spec tombstones (spec-coupled beats inert)": (
+        lambda c: c.stage(SPEC_TOMBSTONES),
+        {"run_rust": 1, "run_gui": 1, "run_occt_gate": 0},
+    ),
+    "language spec renamed": (
+        lambda c: c.git("mv", SPEC, "docs/zz-scope-record-spec.md"),
+        {"run_rust": 1},
+    ),
+    "a prose doc beside the spec stays docs-only": (
+        lambda c: c.stage(PROSE_DOC),
+        {"run_rust": 0, "run_gui": 0, "run_occt_gate": 0},
+    ),
     "root markdown": (lambda c: c.stage("README.md"), {}),
     "yaml": (lambda c: c.stage("dark-factory-orchestrator.yaml"), {}),
     "gui event channels edited": (
@@ -325,6 +352,63 @@ class TestScopeDecisionMatchesPlanHeader(InClone):
                     record["scope"]["changed_paths"], sorted({path, UNCOMMITTED_EDIT}), label
                 )
                 self.assert_record_stderr_within_plan_stderr(py, shim, label)
+
+
+def cargo_steps(plan_stdout):
+    """The text plan's command lines that run a cargo build or test step."""
+    return [
+        line for line in plan_stdout.splitlines()
+        if not line.startswith("#") and CARGO_STEP.search(line)
+    ]
+
+
+class TestSpecCoupling(InClone):
+    """The spec and its tombstones are compiled-test inputs, though inert prose (#6909).
+
+    Two facts in two layers, each probed here so dropping either reds: verify's
+    policy arm (a staged edit runs Rust and the gui), and the path attribution's
+    seeds (a branch edit narrows to the spec-coupled closure). Rule:
+    docs/prds/verify-scope-contract.md §3.
+    """
+
+    def branch_narrowing(self, path):
+        self.clone.reset()
+        self.clone.start_branch()
+        self.clone.commit_change(path)
+        record, _, shim = self.side_by_side("branch")
+        self.assert_record_flags_match_plan_header(record, shim, path)
+        self.assertEqual(record["scope"]["changed_paths"], [path])
+        self.assertEqual((record["scope"]["run_rust"], record["scope"]["run_gui"]), (1, 1), path)
+        narrowing = record["narrowing"]
+        self.assertNotIn("ALL", narrowing["closure"], f"{path}: the closure fails wide")
+        self.assertEqual((narrowing["from_diff"], narrowing["narrow_active"]), (1, 1), f"{path}: {narrowing}")
+        self.assertEqual(narrowing["packages"], narrowing["closure"], path)
+        return set(narrowing["closure"])
+
+    def test_a_branch_spec_edit_narrows_to_the_spec_coupled_closure(self):
+        spec = self.branch_narrowing(SPEC)
+        self.assertLessEqual(SPEC_SEED_CLOSURE | SPEC_UNIONED, spec)
+        tombstones = self.branch_narrowing(SPEC_TOMBSTONES)
+        self.assertLessEqual(SPEC_SEED_CLOSURE, tombstones)
+        self.assertFalse(
+            SPEC_UNIONED & tombstones,
+            "premise: the conformance crate's closure lacks the spec's other readers, so the union discriminates",
+        )
+        self.assertEqual(
+            spec, tombstones | SPEC_UNIONED,
+            "the spec unions exactly its other readers into its seed's closure, never seeds them",
+        )
+
+    def test_a_staged_spec_edit_plans_cargo_and_a_prose_doc_does_not(self):
+        planned = {}
+        for path in (SPEC, PROSE_DOC):
+            self.clone.reset()
+            self.clone.stage(path)
+            record, _, shim = self.side_by_side("staged")
+            self.assert_record_flags_match_plan_header(record, shim, path)
+            planned[path] = cargo_steps(shim.stdout)
+        self.assertTrue(planned[SPEC], "a spec edit runs the workspace test pass")
+        self.assertEqual(planned[PROSE_DOC], [], "a prose doc keeps the docs-only plan: no cargo step")
 
 
 def directly_before(lines, first, second):

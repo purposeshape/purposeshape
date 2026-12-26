@@ -1046,7 +1046,6 @@ fn fixture_history_table() -> (
             feature_id: f1.clone(),
             role: Role::Cap(CapKind::Top),
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         },
     );
@@ -1056,7 +1055,6 @@ fn fixture_history_table() -> (
             feature_id: f2.clone(),
             role: Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: vec![ModEntry {
                 splitting_feature_id: f3.clone(),
                 split_index: 0,
@@ -1069,7 +1067,6 @@ fn fixture_history_table() -> (
             feature_id: f2.clone(),
             role: Role::Side,
             local_index: 1,
-            user_label: None,
             mod_history: vec![
                 ModEntry {
                     splitting_feature_id: f3.clone(),

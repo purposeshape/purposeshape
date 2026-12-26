@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7899 (self-referential fd-probe guard).
 #
 # This wrapper is the member run_all.sh actually discovers (it globs

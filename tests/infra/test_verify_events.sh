@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8685: the REIFY_VERIFY_EVENT_LOG verify event
 # channel (PRD docs/prds/v0_6/run-all-runner-infra-harness.md §4).
 #

@@ -1,6 +1,8 @@
 //! The pass that records what each source of a member table can affect
 //! ([`TableAffects`], PRD 5.3 item 1, leaf γ₁ #11836), run right after
-//! [`crate::can_read::record`], whose fields it never changes.
+//! [`crate::can_read::record`]. It records into the table's own
+//! [`MemberTable::affects`], beside what the table can read, which it never
+//! changes.
 //!
 //! Each table records, per source, the constraints it can affect, and each
 //! instance one level below it reaches: whole, where the source can affect
@@ -56,21 +58,15 @@ pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
             .collect()
     };
     for (definition, recorded) in definitions.iter_mut().zip(recorded) {
-        set_affects(&mut definition.members, recorded.own);
+        definition.members.set_affects(recorded.own);
         let mut braces = recorded.braces.into_iter();
         each_braces_mut(&mut definition.members, &mut |held| {
             let affects = braces
                 .next()
                 .expect("one recorded affects per braces table, in walk order");
-            set_affects(held, affects);
+            held.set_affects(affects);
         });
     }
-}
-
-fn set_affects(table: &mut MemberTable, affects: TableAffects) {
-    let mut reads = table.reads().clone();
-    reads.affects = Box::new(affects);
-    table.set_reads(reads);
 }
 
 /// What one definition's tables' sources affect: its own, then each braces

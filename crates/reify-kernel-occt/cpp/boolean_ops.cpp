@@ -20,7 +20,6 @@
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
-#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopTools_ListOfShape.hxx>
@@ -159,7 +158,7 @@ uint64_t parallel_bop_build_count() {
 // accepting the (pre-existing) COMPOUND symptoms for that shape rather than
 // losing geometry to fix them.
 //
-// MEASURED (OCCT 7.8, through the kernel's own API — see
+// MEASURED (OCCT 7.8; the test re-validated on 7.9.3 by #8269 — see
 // `empty_boolean_results_stay_untouched_compounds`): no solid-solid boolean in
 // this kernel reaches the mixed case TODAY. `BRepAlgoAPI_Common` on cubes that
 // touch at a face or an edge returns an EMPTY compound rather than the free
@@ -388,7 +387,8 @@ TopoDS_Shape normalize_boolean_result_optional_history(const TopoDS_Shape& raw,
     // The single-solid case, which is the overwhelmingly common binary boolean
     // and the one unification exists for, never takes this branch.
     //
-    // MEASURED (release build, OCCT 7.8, `fuse_all` over N unit boxes, 3 reps;
+    // MEASURED (release build, OCCT 7.8, before #8269; not re-timed on 7.9.3;
+    // `fuse_all` over N unit boxes, 3 reps;
     // the host was concurrently loaded, hence the spread — the disjoint-arm
     // ratio is stable across every rep):
     //
@@ -561,7 +561,8 @@ void build_bop_algorithm(BRepAlgoAPI_BuilderAlgo& op, const char* failure_messag
 }
 
 // The one Build() site, and so the one pass-counter increment, for every OCCT
-// boolean. In OCCT 7.8.1 the operand-bearing BRepAlgoAPI constructors already
+// boolean. In OCCT 7.8.1, and 7.9.3 (re-validated by #8269 through
+// boolean_single_build_guard), the operand-bearing BRepAlgoAPI constructors already
 // Build(), and Build() clears and reruns, so every boolean default-constructs
 // and comes through here. Two guards keep an eagerly built op out: the
 // IsDone() precondition below at runtime, and

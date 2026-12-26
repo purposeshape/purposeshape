@@ -35,7 +35,7 @@ use reify_eval::persistent_cache::{
 
 /// Upper bound on a single tar entry's body size (header + compressed body).
 /// 256 MiB is the workstation-scale ceiling — an `ElasticResult` uncompressed
-/// body caps at ~256 MiB per `persistent_cache.rs` (2 × MAX_F64_ELEMENTS × 8
+/// body caps at ~256 MiB per `persistent_cache.rs` (2 × MAX_SLAB_ELEMENTS × 8
 /// bytes for displacement+stress) and the compressed body is bounded below
 /// that.  Defends against a tar-bomb that claims a huge size in its header.
 const IMPORT_ENTRY_MAX_BYTES: usize = ENTRY_HEADER_ENCODED_LEN + 256 * 1024 * 1024;

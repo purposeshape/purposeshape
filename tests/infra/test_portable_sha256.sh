@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Unit tests for portable_sha256() from scripts/lib_portable.sh.
 # Tests that lib_portable.sh is sourceable and portable_sha256 produces
 # correct SHA-256 hashes across platforms (sha256sum / shasum fallback).

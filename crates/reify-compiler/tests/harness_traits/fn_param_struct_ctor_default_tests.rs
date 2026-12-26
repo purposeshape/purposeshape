@@ -147,11 +147,11 @@ structure def App {
         .expect("App's `v` cell must have a compiled expression");
     match &v_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
             assert_eq!(
-                function_name, "run",
+                function_name.name(), "run",
                 "App's `v` must call `run`; got function_name: {}",
                 function_name
             );

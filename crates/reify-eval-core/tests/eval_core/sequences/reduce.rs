@@ -186,6 +186,7 @@ fn value_size(value: &Val) -> u64 {
             let part_size = |part: &Part| match part {
                 Part::Int(value) => 1 + value.unsigned_abs(),
                 Part::Flag(value) => 1 + u64::from(*value),
+                Part::Absent | Part::Unassigned => 1,
             };
             let candidates: u64 = problem
                 .candidates

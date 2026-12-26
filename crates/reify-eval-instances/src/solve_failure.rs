@@ -44,8 +44,6 @@ pub enum UnbuiltSolve {
     SeveralTiedRealUnknowns,
     /// The report for a loop, where a solve answered "cycle" (#11843).
     LoopReport,
-    /// A written objective, or the default, over real unknowns (#11842).
-    WrittenObjectiveOrDefault,
     /// The default over real numbers (#11849).
     DefaultOverRealNumbers,
     /// Discrete and real unknowns in one part (#11851).
@@ -77,6 +75,22 @@ impl SolveFailure {
 
     pub fn content(&self) -> Hash128 {
         content_of(self)
+    }
+
+    /// The failure as the solve of an instance above would name it, where
+    /// `instance` is the typed steps, below that outer instance, of the
+    /// instance whose solve answered it: a `Blocked`'s steps prefixed by
+    /// `instance`, since they are below the solving instance; every other
+    /// failure unchanged. The one home of the rule, for the trial walk
+    /// ([`crate::trial_walk`]), which alone knows the solving instance
+    /// where it reads an inner solve's own failure (C4).
+    pub(crate) fn below(self, instance: &[PathStep]) -> SolveFailure {
+        match self {
+            SolveFailure::Blocked { by } => SolveFailure::Blocked {
+                by: instance.iter().cloned().chain(by).collect(),
+            },
+            not_built @ SolveFailure::NotBuiltYet { .. } => not_built,
+        }
     }
 
     /// `failure` as a solve's own, which a node reading the solve answers
@@ -131,7 +145,6 @@ impl UnbuiltSolve {
                 "several tied real unknowns that no objective reads"
             }
             UnbuiltSolve::LoopReport => "the report for a loop",
-            UnbuiltSolve::WrittenObjectiveOrDefault => "a written objective or the default",
             UnbuiltSolve::DefaultOverRealNumbers => "the default over real numbers",
             UnbuiltSolve::DiscreteAndRealInOnePart => "discrete and real unknowns in one part",
             UnbuiltSolve::DiscreteSearch => "the search over discrete unknowns",
@@ -149,7 +162,6 @@ impl UnbuiltSolve {
             UnbuiltSolve::PoseUnknowns => 11860,
             UnbuiltSolve::SeveralTiedRealUnknowns => 12086,
             UnbuiltSolve::LoopReport => 11843,
-            UnbuiltSolve::WrittenObjectiveOrDefault => 11842,
             UnbuiltSolve::DefaultOverRealNumbers => 11849,
             UnbuiltSolve::DiscreteAndRealInOnePart => 11851,
             UnbuiltSolve::DiscreteSearch => 11847,
@@ -259,6 +271,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn name(text: &str) -> PathStep {
+        PathStep::Member(PathName::new(text).expect("a test name is a name"))
+    }
+
+    /// An inner solve's `Blocked` re-answered by an outer solve names its
+    /// steps below the outer instance: the solving instance's steps first.
+    #[test]
+    fn a_blocked_failure_below_an_instance_is_prefixed_by_its_steps() {
+        let blocked = SolveFailure::Blocked {
+            by: vec![name("blank")],
+        };
+        assert_eq!(
+            blocked.below(&[name("a"), name("b")]),
+            SolveFailure::Blocked {
+                by: vec![name("a"), name("b"), name("blank")],
+            }
+        );
+    }
+
+    /// "Not built yet" names a kind, not a place: below any instance it is
+    /// the same failure.
+    #[test]
+    fn a_not_built_yet_below_an_instance_is_unchanged() {
+        let not_built = SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::RealSearch,
+        };
+        assert_eq!(not_built.clone().below(&[name("a")]), not_built);
+    }
+
+    /// Below no steps, the outer instance is the solving one: nothing
+    /// changes.
+    #[test]
+    fn a_failure_below_no_steps_is_unchanged() {
+        let blocked = SolveFailure::Blocked {
+            by: vec![name("blank")],
+        };
+        assert_eq!(blocked.clone().below(&[]), blocked);
     }
 
     /// The report for a loop is not built yet, and leaf η builds it.

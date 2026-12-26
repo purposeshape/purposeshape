@@ -683,7 +683,8 @@ pub fn build_trace_map_and_fields(
 /// Extract dependency ValueCellIds from a CompiledGeometryOp's argument expressions.
 ///
 /// Walks all expression arguments in Primitive, Modify, and Transform ops.
-/// Boolean ops have no expression arguments (just geometry refs).
+/// Boolean and BatchDifference ops have no expression arguments (just
+/// geometry refs).
 pub fn extract_realization_dependencies(
     ops: &[reify_compiler::CompiledGeometryOp],
 ) -> DependencyTrace {
@@ -699,7 +700,8 @@ pub fn extract_realization_dependencies(
             | reify_compiler::CompiledGeometryOp::Profile { args, .. }
             | reify_compiler::CompiledGeometryOp::Surface { args, .. }
             | reify_compiler::CompiledGeometryOp::Isosurface { args, .. } => args,
-            reify_compiler::CompiledGeometryOp::Boolean { .. } => continue,
+            reify_compiler::CompiledGeometryOp::Boolean { .. }
+            | reify_compiler::CompiledGeometryOp::BatchDifference { .. } => continue,
         };
         for (_, expr) in args {
             reads.extend(expr.collect_value_refs());
@@ -875,6 +877,17 @@ fn extract_realization_edges(
                     result.push(rid);
                 }
                 // GeomRef::Step → skip (intra-node, no cross-realization edge)
+            }
+            reify_compiler::CompiledGeometryOp::BatchDifference { base, tools } => {
+                for geom_ref in std::iter::once(base).chain(tools) {
+                    if let reify_compiler::GeomRef::Sub(ref name) = *geom_ref
+                        && let Some(rid) =
+                            resolve_geom_sub_edge(name, consuming_entity, member_index)
+                    {
+                        result.push(rid);
+                    }
+                    // GeomRef::Step → skip (intra-node, no cross-realization edge)
+                }
             }
             // Primitive/Curve/Profile carry no GeomRef targets → no edges.
             _ => {}

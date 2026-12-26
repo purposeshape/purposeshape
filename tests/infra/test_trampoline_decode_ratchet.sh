@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Trampoline-decode and result-build construct ratchets (PRD
 # docs/prds/v0_6/trampoline-decode-and-result-build.md §4 C6). This wrapper is
 # the member run_all.sh discovers (classification_discovered_set globs test_*.sh

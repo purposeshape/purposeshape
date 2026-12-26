@@ -58,16 +58,16 @@ use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto, compile_entit
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::name_env;
-use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
+use crate::template_substitution::MonomorphOrigin;
 use crate::type_arg_bounds::{
     BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
 };
 use crate::type_compat::implicitly_converts_to;
 use crate::type_resolution::{
-    ResolutionCtx, check_applied_type_arg_bounds, resolve_type_expr, walk_type_for_applied,
+    ResolutionCtx, check_applied_nodes_in, check_substituted_applied_nodes, resolve_type_expr,
 };
 use crate::type_unification::unify;
 use crate::types::{
@@ -245,6 +245,7 @@ pub(crate) fn phase_entities(
         ),
         ctx.local_structure_def_names(),
         &ctx.unit_registry,
+        &ctx.module,
     );
 
     // The order the loop compiles in: entities after the local entities they
@@ -281,6 +282,7 @@ pub(crate) fn phase_entities(
                     &mut ctx.templates,
                     &mut rejected_param_defaults,
                     &prelude_registries,
+                    &ctx.module,
                 );
                 continue;
             }
@@ -857,6 +859,8 @@ fn compile_entity_decl(
     // `types::PreludeRegistries` for why they travel as one named-field value
     // rather than as adjacent same-typed positional parameters.
     prelude_registries: &PreludeRegistries<'_, '_>,
+    // The module being compiled (C-I4, C-I7).
+    module: &reify_core::ModulePath,
 ) {
     let (template, rejected) = compile_entity(
         &entity_ref,
@@ -877,6 +881,7 @@ fn compile_entity_decl(
         diagnostics,
         templates,
         prelude_registries,
+        module,
     );
     templates.push(template);
     rejected_param_defaults.absorb(rejected);
@@ -888,7 +893,12 @@ fn compile_entity_decl(
 ///
 /// The `trait_registry` and `template_registry` are rebuilt phase-locally
 /// from `ctx.trait_defs` (plus `prelude` trait defs) and `ctx.templates`.
-pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
+/// `monomorph_origins` is what the auto phase made each monomorph from.
+pub(crate) fn phase_pending_bound_checks(
+    ctx: &mut CompilationCtx,
+    prelude: &[&CompiledModule],
+    monomorph_origins: &HashMap<String, MonomorphOrigin>,
+) {
     // task 3540 (SIR-α): seed with prelude `structure def` templates first,
     // then overlay local `ctx.templates` (local overrides prelude on name
     // collision — same "prelude first, then local" composition as
@@ -914,6 +924,10 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     // per-element elaboration (the vector only grows here, so the indices stay
     // valid). The window is the check's own `forall_decl`; see that field.
     let mut ctor_named_arg_kept: Vec<(SourceSpan, usize)> = Vec::new();
+    let registries = TypeArgBoundRegistries {
+        templates: &template_registry,
+        traits: &trait_registry,
+    };
     let pending_bound_checks = std::mem::take(&mut ctx.pending_bound_checks);
     for check in pending_bound_checks {
         match check {
@@ -922,6 +936,13 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                 target_name,
                 span,
             } => {
+                // An applied structure written in a type argument
+                // (`Box<Pair<Widget>>()`) is checked against its own bounds,
+                // whatever the outer target turns out to be.
+                for arg in &type_args {
+                    let binding = BuiltinBinding::Evidence;
+                    check_applied_nodes_in(arg, binding, registries, &mut ctx.diagnostics, span);
+                }
                 // Resolve type_params from the template registry now that
                 // all structures are compiled.
                 let type_params = if let Some(target) = template_registry.get(target_name.as_str())
@@ -940,10 +961,7 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     &type_args,
                     &target_name,
                     BuiltinBinding::Evidence,
-                    TypeArgBoundRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
-                    },
+                    registries,
                     &mut ctx.diagnostics,
                     span,
                 );
@@ -954,18 +972,23 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                 target_name,
                 span,
             } => {
+                for arg in &type_args {
+                    let binding = BuiltinBinding::Evidence;
+                    check_applied_nodes_in(arg, binding, registries, &mut ctx.diagnostics, span);
+                }
                 check_type_param_bounds(
                     &type_params,
                     &type_args,
                     &target_name,
                     BuiltinBinding::Evidence,
-                    TypeArgBoundRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
-                    },
+                    registries,
                     &mut ctx.diagnostics,
                     span,
                 );
+            }
+            PendingBoundCheck::TypeParamDefault { default, span } => {
+                let binding = BuiltinBinding::Evidence;
+                check_applied_nodes_in(&default, binding, registries, &mut ctx.diagnostics, span);
             }
             PendingBoundCheck::TraitArgConformance {
                 target_name,
@@ -1029,36 +1052,30 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
         }
     }
 
-    // Task 4603 γ: arity/bound walk for Type::Applied nodes in structure
-    // value-cell types (annotated, or inferred for an un-annotated `let`).
-    //
-    // After the pending-check drain above, iterate every locally-compiled
-    // structure template's value_cells.  For each cell_type, recursively
-    // enumerate any `Type::Applied{name, args}` nodes and call
-    // `check_applied_type_arg_bounds`, which checks arity and per-arg bounds.
-    //
-    // The `template_registry` and `trait_registry` built above are reused;
-    // diagnostics are collected into a local vec first so that the shared
-    // borrow of ctx.templates (through template_registry) and the mutable
-    // borrow of ctx.diagnostics stay in separate regions.
-    let registries = TypeArgBoundRegistries {
-        templates: &template_registry,
-        traits: &trait_registry,
-    };
+    // Task 4603 γ: check the Type::Applied nodes of every local template's
+    // value-cell types (annotated, or inferred for an un-annotated `let`). A
+    // monomorph cell is judged only for the nodes its substitution created.
+    // Diagnostics go to a local vec: template_registry borrows ctx.templates.
     let mut applied_type_diagnostics: Vec<Diagnostic> = Vec::new();
     for template in &ctx.templates {
-        for vc in &template.value_cells {
+        let origin = monomorph_origins.get(&template.name);
+        for (index, vc) in template.value_cells.iter().enumerate() {
             let binding = value_cell_builtin_binding(vc, &ctx.resolution_functions);
-            walk_type_for_applied(&vc.cell_type, &mut |name, args| {
-                check_applied_type_arg_bounds(
-                    name,
-                    args,
+            let diagnostics = &mut applied_type_diagnostics;
+            let span = vc.span;
+            match origin.and_then(|o| Some((o.written_cell_type(index)?, o.substitution()))) {
+                Some((written, substitution)) => check_substituted_applied_nodes(
+                    written,
+                    substitution,
                     binding,
                     registries,
-                    &mut applied_type_diagnostics,
-                    vc.span,
-                );
-            });
+                    diagnostics,
+                    span,
+                ),
+                None => {
+                    check_applied_nodes_in(&vc.cell_type, binding, registries, diagnostics, span)
+                }
+            }
         }
     }
     ctx.diagnostics.extend(applied_type_diagnostics);
@@ -1572,7 +1589,8 @@ pub(crate) fn phase_fn_arg_conformance(
 }
 
 /// Walk a single `CompiledExpr` tree and, for each `UserFunctionCall` node,
-/// resolve the overload **once** then perform two checks from the shared result:
+/// look its callee up **exactly** (module, name and parameter types; C-I7) then
+/// perform two checks from the found function:
 ///
 /// 1. **Trait-object arg conformance** (D4, task-4232 γ): for every param whose
 ///    type carries a trait object, verify the arg's concrete type conforms,
@@ -1582,13 +1600,13 @@ pub(crate) fn phase_fn_arg_conformance(
 ///    true and the resolved fn has ≥1 bounded type-param, re-derive the type-arg
 ///    substitution via [`unify`] and call [`check_type_param_bounds`].
 ///
-/// Using a single walk with one `resolve_function_overload` call per node avoids
-/// the O(2×|fns|) overhead of two separate walks (reviewer_comprehensive
-/// performance/code_duplication notes, task-4232 amendment pass).
+/// Using a single walk with one lookup per node avoids the O(2×|fns|) overhead
+/// of two separate walks (reviewer_comprehensive performance/code_duplication
+/// notes, task-4232 amendment pass).
 ///
-/// Only `OverloadResolution::Resolved` is acted upon; `NoMatch`, `Ambiguous`,
-/// and `NoUserFunctions` are skipped (each has its own diagnostic or is an
-/// eval-builtin that carries no user-fn semantics).
+/// A callee absent from `functions` is skipped: it is not one of this module's
+/// functions (e.g. a library's private helper inlined through a constructor
+/// default) and was checked where it was compiled.
 ///
 /// Reuses the structure-side bound diagnostic message (no new `DiagnosticCode`
 /// — PRD §7.3).  The caller (`phase_fn_arg_conformance`) already owns the
@@ -1604,21 +1622,15 @@ fn check_expr_fn_calls(
     diagnostics: &mut Vec<reify_core::Diagnostic>,
 ) {
     expr.walk(&mut |node: &CompiledExpr| {
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &node.kind
-        else {
+        let CompiledExprKind::UserFunctionCall { callee, args } = &node.kind else {
             return;
         };
 
-        // Re-resolve the overload once using the args' result_types.
-        // This disambiguates same-name overloads and skips eval-builtins
-        // (NoUserFunctions) and already-diagnosed failures (NoMatch / Ambiguous).
-        let arg_result_types: Vec<Type> = args.iter().map(|a| a.result_type.clone()).collect();
-        let f = match resolve_function_overload(function_name, &arg_result_types, functions) {
-            OverloadResolution::Resolved(f) => f,
-            _ => return,
+        // The callee the compiler matched, looked up exactly (C-I7). A callee
+        // not among this module's functions (e.g. a library's private helper
+        // inlined through a constructor default) is skipped.
+        let Some(f) = functions.iter().find(|f| f.is(callee)) else {
+            return;
         };
 
         // ── Check 1: trait-object arg conformance ──────────────────────────
@@ -1683,7 +1695,7 @@ fn check_expr_fn_calls(
             check_type_param_bounds(
                 &f.type_params,
                 &type_args,
-                function_name,
+                callee.name(),
                 BuiltinBinding::MayBePlaceholder,
                 TypeArgBoundRegistries {
                     templates: registries.templates,
@@ -1846,8 +1858,9 @@ fn for_each_template_root_expr(
         }
     }
 
-    // Realizations: geometry-op argument expressions. The Boolean arm has no
-    // inline `CompiledExpr` args (its operands are `GeomRef`s).
+    // Realizations: geometry-op argument expressions. The Boolean and
+    // BatchDifference arms have no inline `CompiledExpr` args (their operands
+    // are `GeomRef`s).
     for realization in &template.realizations {
         for op in &realization.operations {
             match op {
@@ -1864,7 +1877,8 @@ fn for_each_template_root_expr(
                         f(arg, realization.span);
                     }
                 }
-                CompiledGeometryOp::Boolean { .. } => {}
+                CompiledGeometryOp::Boolean { .. }
+                | CompiledGeometryOp::BatchDifference { .. } => {}
             }
         }
     }

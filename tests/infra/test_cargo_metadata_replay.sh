@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11384: tests/infra/cargo_metadata_replay.py, the
 # PATH farm whose `cargo` replays a `cargo metadata` answer captured earlier in
 # the same run, only while the argv, cwd, cargo-relevant env, the tree's path

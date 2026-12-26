@@ -617,22 +617,19 @@ structure def Gravity : Load {
 // whose `options` field is `none` (i.e. `Value::Option(None)`).  A case
 // that sets `options : some(...)` uses its own override instead.
 //
-// Dispatch site: the real implementation lives in
-// `crates/reify-expr/src/lib.rs::eval_solve_load_cases` (alongside
-// `eval_worst_case_dispatch` / `flat_map` / `map` — all EvalContext-aware
-// builtins that require `ctx` to re-invoke other functions per element).
-// This contract body is the inline fallback for the rare case where the
-// lib.rs interceptor declines (wrong arity / shape); normal call paths
-// never reach it.  Mirrors the `solve_elastic_static` / `worst_case`
-// dual-dispatch pattern (contract body here, real impl in lib.rs or
-// engine_eval.rs).
+// Implementation: the `solver::multi_case` trampoline
+// (`crates/reify-eval/src/compute_targets/multi_case.rs`) is the only one.
+// This body runs when no dispatcher answers the target (none attached, or
+// the target unregistered) or after a failed dispatch, and returns an empty
+// `MultiCaseResult`
+// (docs/prds/v0_6/builtin-registry-migration-and-interception-classifier.md
+// D10).
 //
-// Failure modes (silent-Undef per PRD task #10 deferral):
-//   - arity != 6 (after default-padding: the 6th arg `options` defaults to
-//     `ElasticOptions()`)
-//   - cases list is empty
-//   - any element of `cases` is not a `LoadCase` StructureInstance
-//   - any `LoadCase.name` is not a String
+// Failure modes (the trampoline's):
+//   - cases list is empty: a `MultiLoadEmptyCases` Error
+//   - any element of `cases` is not a `LoadCase`, or any `LoadCase.name` is
+//     not a String: an Error
+//   - two cases share a name: a Warning, and the later result wins
 //
 // `options : ElasticOptions = ElasticOptions()` uses the fn-param-default
 // grammar (task 3449) so callers may omit the shared options and receive
@@ -657,9 +654,9 @@ pub fn solve_load_cases(
     cases    : List<LoadCase>,
     options  : ElasticOptions = ElasticOptions()
 ) -> MultiCaseResult {
-    // Contract body — inline fallback only (see dispatch-site comment above).
-    // Returns an empty MultiCaseResult; the lib.rs interceptor provides the
-    // real per-case iteration and result assembly.
+    // Contract body — fallback only (see the implementation comment above).
+    // Returns an empty MultiCaseResult; the trampoline provides the real
+    // per-case iteration and result assembly.
     MultiCaseResult(cases: map{})
 }
 
@@ -692,9 +689,9 @@ pub fn solve_load_cases(
 // 3/4-arg body call resolves here unambiguously and existing 5/6-arg dims calls
 // are untouched.
 //
-// Body discipline: same as the dims overload — `MultiCaseResult(cases: map{})`
-// is the inline fallback; the trampoline is always registered and never runs
-// the body.
+// Body discipline: see the dims overload's "Implementation:" paragraph above;
+// this body runs under the same conditions and returns the same empty
+// `MultiCaseResult`.
 @optimized("solver::multi_case")
 pub fn solve_load_cases(
     material : ConstitutiveLaw,

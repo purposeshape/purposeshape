@@ -31,7 +31,7 @@ Task ids were stamped by `commit_planning` on 2026-10-12:
 | capability | binding | verdict | delivered_check |
 |---|---|---|---|
 | six-spawn-five-fail-sites-today | grep at 8e6ffcac9d: reify_git_env_scrub bash\|env spawn sites in H9, subset, pool phase 1/2/2.5, legacy = 6; non-comment `RESULT: FAIL` echoes = 5. Premise of the ratchet ceilings (1 and 1). | PASS | grep `^_ra_run_member\(\) \{` present in `tests/infra/run_all.sh` |
-| recorder-exists | deliverable; D1 _ra_record_result. | OPEN | grep `^_ra_record_result\(\) \{` present in `tests/infra/run_all.sh` |
+| recorder-exists | deliverable; D1 _ra_record_result. | OPEN | grep `^_ra_record_result\(\) \{` present in `tests/infra/run_all.sh`, `tests/infra/run_all_*.sh` |
 | framing-consumed-by-dark-factory | dark-factory orchestrator/verify_classify.py::_redact_passed_suite_blocks keys on `--- Running: <name> ---` / `  RESULT: (PASS\|FAIL\|SKIP) (<name>)`; merge_lane/shadow.py::_RUN_ALL_FAILED_MARKER_RE parses `FAILED <names>`. C1 keeps both byte-stable; B6 is the reify-side cover. | PASS | manual: byte-stability across four branches is a behavioural property asserted by B6, not a grep. |
 
 ## γ (#8685) — REIFY_VERIFY_EVENT_LOG verify-tree JSON-lines channel (run_all records, slot_timeout record, member isolation, stdlib reader)

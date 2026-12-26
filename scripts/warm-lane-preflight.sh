@@ -21,12 +21,16 @@
 #   1. Volume mounted   (mountpoint -q <mount>)
 #   2. Reflink-capable  (cp --reflink=always probe inside the mount)
 #   3. Base present     (<base_dir> exists and is non-empty)
-#   4. Invocation match (<base_dir>.invocation stamp == expected)
-#   5. RUSTFLAGS match  (<base_dir>.rustflags stamp == ${RUSTFLAGS:-})
+#   4. Invocation match (INVOCATION= of the build-config stamp == expected)
+#   5. RUSTFLAGS match  (RUSTFLAGS= of the build-config stamp == ${RUSTFLAGS:-})
 #
 # On any failure: non-zero exit + actionable stderr naming the remediation script.
-# Sidecar stamp convention: <base_dir>.rustflags and <base_dir>.invocation are
-# siblings of <base_dir> (NOT inside it), written by refresh-warm-base.sh.
+# Sidecar stamp convention: Checks 4/5 read ONE build-config stamp,
+# <resolved base>.buildconfig, where <resolved base> is `readlink -f <base_dir>`
+# (the concrete <base>.gen.<N> a symlinked base points at). It is a sibling of
+# that gen (NOT inside it), written by refresh-warm-base.sh before the swap. An
+# absent stamp fails Check 4 ("no build-config stamp"); a legacy
+# <base_dir>.rustflags/.invocation pair is never read.
 
 set -euo pipefail
 
@@ -38,6 +42,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # is a worktrees dir.
 # shellcheck source=scripts/lib_warm_lane_worktrees.sh
 source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
+
+# The status-oracle consumer contract (raw read, terminal bucket, task/NNNN
+# parse) that Check 6 reads its oracle through.
+# shellcheck source=scripts/lib_task_status.sh
+source "$SCRIPT_DIR/lib_task_status.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -68,8 +77,10 @@ Usage: $(basename "$0") [--mount DIR] [--base-dir DIR] [--invocation FP]
     1. Volume mounted     (mountpoint -q <mount>)
     2. Reflink-capable    (cp --reflink=always probe)
     3. Base present       (<base_dir> exists and is non-empty)
-    4. Invocation match   (<base_dir>.invocation stamp == expected)
-    5. RUSTFLAGS match    (<base_dir>.rustflags stamp == \${RUSTFLAGS:-})
+    4. Invocation match   (INVOCATION= of the build-config stamp == expected)
+    5. RUSTFLAGS match    (RUSTFLAGS= of the build-config stamp == \${RUSTFLAGS:-})
+  The build-config stamp is <resolved base>.buildconfig (readlink -f <base_dir>),
+  written by refresh-warm-base.sh before the swap; its absence fails Check 4.
 EOF
 }
 
@@ -149,42 +160,68 @@ if [ ! -d "$BASE_DIR" ] || [ -z "$(ls -A "$BASE_DIR" 2>/dev/null)" ]; then
 fi
 ok "Check 3: base present."
 
+# ── Checks 4/5 read the live gen's build-config stamp ──────────────────────────
+# refresh-warm-base.sh writes ONE stamp per gen, <base>.gen.<N>.buildconfig,
+# before the swap: a RUSTFLAGS= and an INVOCATION= line. Resolve <base_dir>
+# first: a gen symlink resolves to its concrete .gen.N, a real dir to itself,
+# so the stamp read is the one of the gen a seed would clone right now.
+_base_gen="$(readlink -f "$BASE_DIR")"
+_stamp="${_base_gen}.buildconfig"
+
+# _stamp_value <KEY>: print the rest of the first `KEY=` line of $_stamp;
+# return 1 when there is no such line. No pipeline, so pipefail cannot bite.
+_stamp_value() {
+    local line
+    line="$(grep -m1 -- "^$1=" "$_stamp" 2>/dev/null)" || return 1
+    printf '%s\n' "${line#"$1"=}"
+}
+
+_refresh_hint() {
+    hint "scripts/refresh-warm-base.sh <advancing_target_dir> $BASE_DIR --landed-commit <sha>"
+    err "  (refresh-warm-base.sh writes the build-config stamp for every gen it promotes.)"
+}
+
 # ── Check 4: invocation stamp match ───────────────────────────────────────────
-info "Check 4: invocation stamp match ..."
-_stamp_inv="$BASE_DIR.invocation"
-if [ ! -f "$_stamp_inv" ]; then
-    err "Invocation stamp missing: $_stamp_inv"
-    err "Expected invocation: '$INVOCATION'"
-    err "The base may have been seeded without an invocation stamp."
-    hint "scripts/refresh-warm-base.sh <advancing_target_dir> $BASE_DIR --invocation '$INVOCATION'"
+info "Check 4: invocation match against the build-config stamp $_stamp ..."
+if [ ! -f "$_stamp" ]; then
+    err "no build-config stamp: $_stamp is absent."
+    err "  Base gen: $_base_gen (resolved from $BASE_DIR)"
+    err "  Expected invocation: '$INVOCATION'"
+    err "The base predates the stamp, or was not promoted by refresh-warm-base.sh."
+    _refresh_hint
     exit 1
 fi
-_actual_inv="$(cat "$_stamp_inv")"
+if ! _actual_inv="$(_stamp_value INVOCATION)"; then
+    err "Build-config stamp has no INVOCATION= line: $_stamp"
+    err "  Expected invocation: '$INVOCATION'"
+    _refresh_hint
+    exit 1
+fi
 if [ "$_actual_inv" != "$INVOCATION" ]; then
     err "Invocation mismatch: base was built with '$_actual_inv', expected '$INVOCATION'."
+    err "  Build-config stamp: $_stamp"
     err "A mismatched invocation means the base may contain a different build configuration."
-    hint "scripts/refresh-warm-base.sh <advancing_target_dir> $BASE_DIR --invocation '$INVOCATION'"
+    _refresh_hint
     exit 1
 fi
 ok "Check 4: invocation match."
 
 # ── Check 5: RUSTFLAGS stamp match ────────────────────────────────────────────
-info "Check 5: RUSTFLAGS stamp match ..."
-_stamp_rf="$BASE_DIR.rustflags"
+info "Check 5: RUSTFLAGS match against the build-config stamp $_stamp ..."
 _expected_rf="${RUSTFLAGS:-}"
-if [ ! -f "$_stamp_rf" ]; then
-    err "RUSTFLAGS stamp missing: $_stamp_rf"
-    err "Expected RUSTFLAGS: '$_expected_rf'"
+if ! _actual_rf="$(_stamp_value RUSTFLAGS)"; then
+    err "Build-config stamp has no RUSTFLAGS= line: $_stamp"
+    err "  Expected RUSTFLAGS: '$_expected_rf'"
     err "Using the base with a different RUSTFLAGS risks a cold rebuild of all crates."
-    hint "scripts/refresh-warm-base.sh <advancing_target_dir> $BASE_DIR"
+    _refresh_hint
     exit 1
 fi
-_actual_rf="$(cat "$_stamp_rf")"
 if [ "$_actual_rf" != "$_expected_rf" ]; then
     err "RUSTFLAGS mismatch: base was built with RUSTFLAGS='$_actual_rf',"
     err "  but the current environment has RUSTFLAGS='$_expected_rf'."
+    err "  Build-config stamp: $_stamp"
     err "Using the base with a different RUSTFLAGS risks a cold rebuild of all crates (D4)."
-    hint "scripts/refresh-warm-base.sh <advancing_target_dir> $BASE_DIR"
+    _refresh_hint
     exit 1
 fi
 ok "Check 5: RUSTFLAGS match."
@@ -193,8 +230,9 @@ ok "warm-lane-preflight: all checks passed."
 
 # ── Check 6 (advisory, opt-in): terminal-task lane-leak detector ───────────────
 # Enable by setting REIFY_LANE_LEAK_STATUS_CMD to a command that accepts a task
-# id ($1) and prints its status (e.g. "done", "cancelled", "pending") to stdout,
-# exiting 0. A non-zero exit or empty output is treated as unknown (non-terminal).
+# id ($1) and prints its status (e.g. "done", "cancelled", "pending") to stdout.
+# How its answer is read, and which answers are terminal: the contract in
+# scripts/lib_task_status.sh.
 # REIFY_WARM_LANE_WORKTREES overrides the default scan directory
 # (<mount>/worktrees, where MOUNT is this script's own resolved XFS mount); the
 # retired REIFY_LANE_LEAK_WORKTREES was refused (exit 2) right after parsing.
@@ -210,23 +248,15 @@ if [ -n "$_leak_status_cmd" ] && [ -d "$_leak_worktrees" ]; then
         [ -d "$_lane" ] || continue
         # Guard: non-zero exit from symbolic-ref (detached HEAD, non-git dir) → skip.
         _br="$(git -C "$_lane" symbolic-ref --short HEAD 2>/dev/null || true)"
-        case "$_br" in
-            task/*) _tid="${_br#task/}" ;;
-            *) continue ;;
-        esac
-        # Guard: task id must be purely numeric (no alpha/punct).
-        case "$_tid" in
-            ''|*[!0-9]*) continue ;;
-        esac
-        # Guard: non-zero oracle exit or empty output → treat as unknown (non-terminal).
-        _st="$("$_leak_status_cmd" "$_tid" 2>/dev/null | tr -d '[:space:]' || true)"
-        case "$_st" in
-            done|cancelled)
-                _leak_count=$((_leak_count + 1))
-                _leak_table="${_leak_table}$(printf '  %-12s -> task %-6s status=%s' \
-                    "$(basename "$_lane")" "$_tid" "$_st")"$'\n'
-                ;;
-        esac
+        # Guard: only a task/NNNN branch with a purely numeric id is checked.
+        _tid="$(task_branch_id "$_br")"
+        [ -n "$_tid" ] || continue
+        _st="$(task_status_raw "$_leak_status_cmd" "$_tid")"
+        if [ "$(task_status_bucket "$_st")" = terminal ]; then
+            _leak_count=$((_leak_count + 1))
+            _leak_table="${_leak_table}$(printf '  %-12s -> task %-6s status=%s' \
+                "$(basename "$_lane")" "$_tid" "$_st")"$'\n'
+        fi
     done
     if [ "$_leak_count" -gt 0 ]; then
         err "Check 6 (advisory): LANE LEAK detected — $_leak_count lane(s) checked out on a terminal task branch."

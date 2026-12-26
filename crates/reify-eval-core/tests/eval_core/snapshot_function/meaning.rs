@@ -177,6 +177,23 @@ impl Meaning {
         &self.fresh(inputs, demanded).answered
     }
 
+    /// Every path read, as a node or through a declarer it read a passed
+    /// binding through, by a path a fresh reference answers for `inputs`
+    /// answering each of `demanded`: what those answers, kept, keep by
+    /// their reads alone.
+    pub fn read_by_answered<'a>(
+        &mut self,
+        inputs: &Inputs,
+        demanded: impl IntoIterator<Item = &'a ModelPath>,
+    ) -> BTreeSet<ModelPath> {
+        let fresh = self.fresh(inputs, demanded);
+        let read = fresh.answered.iter().flat_map(|path| {
+            let reads = Reads::of(&fresh.reference, path);
+            reads.nodes.into_iter().chain(reads.declarers)
+        });
+        read.collect()
+    }
+
     /// The kind of each node a fresh reference answers for `inputs`
     /// answering each of `demanded`, by its path: the paths of
     /// `answered_for` at which a node is declared.

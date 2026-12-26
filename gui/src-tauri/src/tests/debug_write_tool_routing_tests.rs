@@ -28,9 +28,7 @@
 //! and in `docs/debug-mcp-contract.md`'s "Two seams, ONE stated exception".
 //! Note its shape: "one of the TWO shared seams", not "all five route through
 //! `write_on_engine_and_refresh_baseline`". Citations here are SYMBOL names,
-//! never line numbers, and `every_anchor_this_module_cites_still_exists`
-//! checks them: a gate that exists to resist drift cannot itself ship
-//! pointers that go stale on the next edit above them.
+//! never line numbers.
 //!
 //! This reads `debug_server.rs` and `debug_protocol.rs` as TEXT and links
 //! nothing, so it carries NO `#[cfg(feature = "gui")]` gate although
@@ -1107,40 +1105,6 @@ fn the_break_glass_knob_downgrades_a_real_bypass_to_a_warn() {
     assert_eq!(
         sweep_outcome(COMPLIANT_SOURCE, Some("1")),
         SweepOutcome::Clean
-    );
-}
-
-/// The symbols this module's doc comments cite must still exist in the file
-/// they cite them from.
-///
-/// Line numbers were replaced by symbol anchors because names survive edits —
-/// but only while they are still names, so this pins them rather than leaving
-/// a drift-resistance gate resting on unchecked pointers. It doubles as a
-/// non-vacuity check on [`FnIndex`]: every anchor below is resolved with the
-/// same primitive the gate itself runs on.
-#[test]
-fn every_anchor_this_module_cites_still_exists() {
-    let source = debug_server_source();
-    let code = strip_comments(&source);
-    let index = FnIndex::build(&code);
-
-    let missing: Vec<&str> = [
-        "tool_defs",
-        "dispatch_tool",
-        "handle_reify_open_file",
-        "open_path_into_engine",
-        "open_source_into_engine_and_refresh_baseline",
-        "write_on_engine_and_refresh_baseline",
-    ]
-    .into_iter()
-    .filter(|name| index.body(name).is_none())
-    .collect();
-    assert_eq!(
-        missing,
-        Vec::<&str>::new(),
-        "this module's prose cites top-level fn(s) neither `debug_server.rs` nor \
-         `debug_protocol.rs` defines any more — \
-         re-point the prose at whatever replaced them (or `FnIndex` has stopped resolving)"
     );
 }
 

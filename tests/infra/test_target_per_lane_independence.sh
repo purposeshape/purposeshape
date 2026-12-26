@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_target_per_lane_independence.sh
 # Drift-guard for task #4948: makes EXECUTABLE the invariant the run_all
 # host-infra partition (H1 #4921) silently rests on -- each concurrent
@@ -26,11 +27,10 @@
 #   REGISTRATION (always runs) -- a single presence check that this test is
 #                wired into scripts/verify-pipeline-infra-tests.txt (the
 #                fail-fast pole for seed-warm-lane.sh edits). Does NOT
-#                re-assert this file's tests/infra/run-all-classification.manifest
-#                entry: that presence is already fully enforced by
-#                test_run_all_classification.sh's Test 5 (declared-union
-#                across all buckets must equal the live discovered test_*.sh
-#                set), so re-checking it here would be pure duplication.
+#                re-assert this file's `# run-all-bucket:` line: that is
+#                already fully enforced by scripts/check-infra-classification-
+#                manifest.sh, verify's first plan entry, so re-checking it
+#                here would be pure duplication.
 #   BEHAVIORAL   (substrate-gated; SKIPs with a prominent WARN when no
 #                reflink FS is available; runs LAST) -- seeds two lanes from
 #                a common base via the REAL seed-warm-lane.sh and asserts a
@@ -66,9 +66,8 @@ source "$SCRIPT_DIR/test_helpers.sh"
 echo "=== per-lane target/ independence drift-guard (task #4948) ==="
 
 # ── Resolved paths for the systems-under-test (read-only) ───────────────────
-# Note: no MANIFEST path here -- the REGISTRATION group below deliberately
-# does not re-check tests/infra/run-all-classification.manifest; see its
-# comment for why.
+# Note: the REGISTRATION group below deliberately does not re-check this
+# file's bucket pragma; see its comment for why.
 SEED_SCRIPT="$REPO_ROOT/scripts/seed-warm-lane.sh"
 GC_SCRIPT="$REPO_ROOT/scripts/gc-worktree-targets.sh"
 VP_MAP="$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt"
@@ -277,12 +276,9 @@ assert "gc-worktree-targets.sh never symlinks a shared worktree target (no ln -s
 # REGISTRATION group (always runs): a single presence check that this test is
 # wired into the verify-pipeline artifact map (fail-fast pole for
 # seed-warm-lane.sh edits). Deliberately does NOT also re-assert this file's
-# tests/infra/run-all-classification.manifest bucket entry here: that
-# presence is ALREADY fully enforced by test_run_all_classification.sh's
-# Test 5 (the declared union across all buckets must equal the live
-# discovered test_*.sh set) -- this file existing without a manifest entry
-# would independently fail that Test 5, so re-checking it here would be pure
-# duplication with no additional coverage. The verify-pipeline-infra-tests.txt
+# `# run-all-bucket:` line here: scripts/check-infra-classification-manifest.sh
+# already fails verify on a member without one, so re-checking it here would
+# be pure duplication with no additional coverage. The verify-pipeline-infra-tests.txt
 # mapping has no equivalent centralized completeness check, so it keeps a
 # local guard. Placed BEFORE the substrate-gated BEHAVIORAL block (below) so
 # it always executes even when _skip() exits early for lack of a reflink FS.
@@ -331,11 +327,12 @@ _BASE_TARGET="$_BASE_WS/target"
 mkdir -p "$_BASE_TARGET" "$_LANE_A" "$_LANE_B"
 printf 'original-base-content\n' > "$_BASE_TARGET/base_file"
 
-# Stamp the base sidecar with the CURRENT env so the seed calls' fail-closed
-# RUSTFLAGS/INVOCATION guards pass regardless of ambient RUSTFLAGS (design
-# decision: record-base + reset-in-place, see .task/plan.json).
+# Write the base's build-config stamp from the CURRENT env, so the seed calls'
+# fail-closed RUSTFLAGS/INVOCATION guards pass regardless of ambient RUSTFLAGS
+# (the stamp is what refresh-warm-base.sh writes beside every gen; task 9317
+# replaced the former `seed-warm-lane.sh --record-base` call here).
 #
-# All three invocations run with REIFY_WARM_LANE_MOUNT unset. When
+# Both seed invocations run with REIFY_WARM_LANE_MOUNT unset. When
 # detect_reflink_substrate falls through to the rung-2 TMPDIR scratch probe
 # (e.g. a caller-supplied REIFY_WARM_LANE_MOUNT is set but its own reflink
 # probe failed), _GATE_DIR resolves under TMPDIR while the ambient
@@ -345,7 +342,8 @@ printf 'original-base-content\n' > "$_BASE_TARGET/base_file"
 # guard today, but unsetting the var decouples the fixture from that
 # mode-specific exemption holding forever (belt-and-suspenders) rather than
 # risk a spurious hard failure under `set -e` if it's ever tightened.
-env -u REIFY_WARM_LANE_MOUNT bash "$SEED_SCRIPT" --record-base "$_BASE_TARGET" >/dev/null
+_write_build_config_stamp "$_BASE_TARGET" \
+    "RUSTFLAGS=${RUSTFLAGS:-}" "INVOCATION=${REIFY_WARM_LANE_INVOCATION:-}"
 
 # Seed both lanes from the same base via the REAL script into cold empty
 # mktemp lanes (--reset-in-place exercises ONLY the reflink clone, no

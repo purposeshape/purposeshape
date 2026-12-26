@@ -148,12 +148,12 @@ impl EnumFallback {
 /// what a shadowed name means, or trait conformance and overload resolution
 /// reject the mismatched pair (esc-5429-1).
 ///
-/// The generic members are read only by [`convert_type_params`]: a
+/// The generic members are read only by [`provisional_type_params`]: a
 /// type-parameter default naming one keeps the `StructureRef` fallback, because
 /// a bare `Type::Enum` would fill none of the enum's defaults and check no
 /// arity, so a declaration whose direct spelling is rejected would pass
-/// silently (#6399). Lowering such a default through the full resolver is
-/// #5994's.
+/// silently (#6399). The full lowering, [`lower_type_params`], applies the
+/// bare-generic-enum arity rule to such a default instead (#5994).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EnumShadow {
     names: HashSet<String>,
@@ -168,21 +168,25 @@ impl EnumShadow {
 }
 
 /// The names a type expression resolves against: the module's aliases,
-/// structures and traits, and the type and dimension-kinded parameters in
-/// scope (#8643).
+/// structures and traits, and the type parameters in scope (#8643), declared
+/// or bound by an alias body being instantiated ([`TypeParamEnv`]).
 ///
 /// Every resolver takes one by reference. A narrower or wider scope is a
-/// context DERIVED by value ([`Self::with_type_params`], [`Self::with_aliases`]),
-/// so deriving never changes the context derived from: a callee cannot leak a
-/// scope back to its caller, and nothing needs restoring afterwards.
+/// context DERIVED by value ([`Self::with_type_params`], [`Self::with_aliases`],
+/// [`Self::with_bound`]), so deriving never changes the context derived from:
+/// a callee cannot leak a scope back to its caller, and nothing needs
+/// restoring afterwards.
 #[derive(Clone, Copy)]
 pub(crate) struct ResolutionCtx<'a> {
     aliases: &'a TypeAliasRegistry,
     /// The structures and enums in scope, with their declared type parameters.
     ctors: &'a TypeCtorTable,
     traits: &'a HashSet<String>,
-    type_params: &'a HashSet<String>,
-    dim_params: &'a HashSet<String>,
+    /// The type parameters in scope: see [`TypeParamEnv`].
+    type_params: TypeParamEnv<'a>,
+    /// Where every label this context raises is anchored, set inside an alias
+    /// body: see [`Self::anchor`].
+    use_site_span: Option<SourceSpan>,
     /// The enums a bare name falls back to; `None` means not installed:
     /// see [`Self::with_enum_fallback`].
     enum_fallback: Option<&'a EnumFallback>,
@@ -196,12 +200,71 @@ pub(crate) struct ResolutionCtx<'a> {
     written_defaults: WrittenDefaults,
 }
 
+/// A set of type-parameter names, of which `dim_params` are the
+/// dimension-kinded ones (`Q: Dimension`).
+#[derive(Clone, Copy)]
+pub(crate) struct DeclaredParams<'a> {
+    type_params: &'a HashSet<String>,
+    dim_params: &'a HashSet<String>,
+}
+
+impl DeclaredParams<'static> {
+    /// No parameter.
+    fn none() -> Self {
+        DeclaredParams {
+            type_params: &NO_NAMES,
+            dim_params: &NO_NAMES,
+        }
+    }
+}
+
+impl<'a> DeclaredParams<'a> {
+    /// The same names, none of them dimension-kinded.
+    fn without_dims(self) -> Self {
+        DeclaredParams {
+            dim_params: &NO_NAMES,
+            ..self
+        }
+    }
+
+    /// How a dimension slot reads the parameter `name`: dimension-kinded,
+    /// a type parameter that is not, or neither.
+    fn classify_dim_slot<'n>(&self, name: &'n str) -> DimSlotClass<'n> {
+        if self.dim_params.contains(name) {
+            DimSlotClass::DimParam(name)
+        } else if self.type_params.contains(name) {
+            DimSlotClass::KindMisuse(name)
+        } else {
+            DimSlotClass::Concrete
+        }
+    }
+}
+
+/// The type parameters a [`ResolutionCtx`] resolves (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.4).
+///
+/// - `Declared`: the parameters a written type expression may name, at a use
+///   site (a generic structure's or fn's own).
+/// - `Bound`: inside an alias body being instantiated. A name the binding Σ
+///   binds resolves to its bound type, and no other parameter is visible.
+///   `use_site` is the declared pair the binding's arguments were resolved in.
+///   It is read only to classify a value Σ already bound (a dimension slot
+///   bound to a use-site parameter), never to resolve a name the body writes.
+#[derive(Clone, Copy)]
+pub(crate) enum TypeParamEnv<'a> {
+    Declared(DeclaredParams<'a>),
+    Bound {
+        sigma: &'a Sigma<'a>,
+        use_site: DeclaredParams<'a>,
+    },
+}
+
 /// How [`ctor_type_params`] reads a local constructor's written defaults.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WrittenDefaults {
     /// Through the full resolver (PRD D2), falling back to the lowering.
     Resolve,
-    /// By [`convert_type_params`]'s lowering only: a constructor padded while
+    /// By [`provisional_type_params`]'s lowering only: a constructor padded while
     /// one of its own defaults is being resolved, so a self-referential
     /// default (`structure def A<T, U = A<T>>`) terminates.
     Lower,
@@ -232,8 +295,8 @@ impl<'a> ResolutionCtx<'a> {
             aliases: &NO_ALIASES,
             ctors: &NO_CTORS,
             traits: &NO_NAMES,
-            type_params: &NO_NAMES,
-            dim_params: &NO_NAMES,
+            type_params: TypeParamEnv::Declared(DeclaredParams::none()),
+            use_site_span: None,
             enum_fallback: None,
             shadow: &NO_SHADOW,
             alias_stack: None,
@@ -253,8 +316,8 @@ impl<'a> ResolutionCtx<'a> {
             aliases,
             ctors,
             traits,
-            type_params: &NO_NAMES,
-            dim_params: &NO_NAMES,
+            type_params: TypeParamEnv::Declared(DeclaredParams::none()),
+            use_site_span: None,
             enum_fallback: None,
             shadow,
             alias_stack: None,
@@ -264,7 +327,8 @@ impl<'a> ResolutionCtx<'a> {
 
     /// This context with `type_params` in scope, of which the `dim_params` are
     /// dimension-kinded (`Q: Dimension`): such a name resolves in a dimension
-    /// slot (`Scalar<Q>`) and is a kind error as a bare type.
+    /// slot (`Scalar<Q>`) and is a kind error as a bare type. Replaces the
+    /// environment it had, a binding included.
     pub(crate) fn with_type_params<'b>(
         &self,
         type_params: &'b HashSet<String>,
@@ -274,8 +338,10 @@ impl<'a> ResolutionCtx<'a> {
         'a: 'b,
     {
         ResolutionCtx {
-            type_params,
-            dim_params,
+            type_params: TypeParamEnv::Declared(DeclaredParams {
+                type_params,
+                dim_params,
+            }),
             ..*self
         }
     }
@@ -379,15 +445,104 @@ impl<'a> ResolutionCtx<'a> {
         }
     }
 
+    /// This context resolving an alias body under the binding `sigma`, for a
+    /// use of the alias written at `use_site`.
+    ///
+    /// It REPLACES the type-parameter environment (hygiene): inside the body
+    /// a name `sigma` binds resolves to its bound type, and no parameter of
+    /// the use site is visible. The use site's declared pair is kept only to
+    /// classify a value `sigma` bound to one of its parameters; nested
+    /// bindings keep the outermost use site's. Every label raised under the
+    /// result is anchored at `use_site` ([`Self::anchor`]). Every other name
+    /// set is this context's, unchanged: the caller chooses what the body
+    /// resolves against.
+    pub(crate) fn with_bound<'b>(
+        &self,
+        sigma: &'b Sigma<'b>,
+        use_site: SourceSpan,
+    ) -> ResolutionCtx<'b>
+    where
+        'a: 'b,
+    {
+        let use_site_params = match self.type_params {
+            TypeParamEnv::Declared(params) => params,
+            TypeParamEnv::Bound { use_site, .. } => use_site,
+        };
+        ResolutionCtx {
+            type_params: TypeParamEnv::Bound {
+                sigma,
+                use_site: use_site_params,
+            },
+            use_site_span: Some(use_site),
+            ..*self
+        }
+    }
+
     /// This context with no parameter in scope.
     fn without_params(&self) -> Self {
         self.with_type_params(&NO_NAMES, &NO_NAMES)
     }
 
     /// This context with its type parameters kept and none of them
-    /// dimension-kinded.
+    /// dimension-kinded: under a binding, the use site's pair loses its
+    /// dimension kinds.
     fn without_dim_params(&self) -> Self {
-        self.with_type_params(self.type_params, &NO_NAMES)
+        let type_params = match self.type_params {
+            TypeParamEnv::Declared(params) => TypeParamEnv::Declared(params.without_dims()),
+            TypeParamEnv::Bound { sigma, use_site } => TypeParamEnv::Bound {
+                sigma,
+                use_site: use_site.without_dims(),
+            },
+        };
+        ResolutionCtx {
+            type_params,
+            ..*self
+        }
+    }
+
+    /// The context a parametric alias's written type arguments resolve in.
+    /// At a use site, the use site's with none of its parameters
+    /// dimension-kinded, so a bare dimension parameter binds as its
+    /// `TypeParam`. Inside an alias body this context itself: no parameter
+    /// name is visible there to strip.
+    fn for_alias_args(&self) -> Self {
+        match self.type_params {
+            TypeParamEnv::Declared(_) => self.without_dim_params(),
+            TypeParamEnv::Bound { .. } => *self,
+        }
+    }
+
+    /// The parameters a type expression may NAME here: the declared pair, or
+    /// none inside an alias body.
+    fn declared(&self) -> DeclaredParams<'a> {
+        match self.type_params {
+            TypeParamEnv::Declared(params) => params,
+            TypeParamEnv::Bound { .. } => DeclaredParams::none(),
+        }
+    }
+
+    /// Whether this context resolves an alias body under its binding.
+    fn is_bound(&self) -> bool {
+        matches!(self.type_params, TypeParamEnv::Bound { .. })
+    }
+
+    /// The type an alias body's binding binds `name` to; `None` outside an
+    /// alias body.
+    fn bound(&self, name: &str) -> Option<&'a Type> {
+        match self.type_params {
+            TypeParamEnv::Bound { sigma, .. } => sigma.get(name),
+            TypeParamEnv::Declared(_) => None,
+        }
+    }
+
+    /// The span a label for `own` is placed at: the alias use site inside an
+    /// alias body, else `own`.
+    ///
+    /// A diagnostic raised while resolving an alias body joins the CONSUMER's
+    /// diagnostics, but spans carry no module identity, so a prelude body's
+    /// own span is an offset into a file the reader never opened (#6477).
+    fn anchor(&self, own: SourceSpan) -> SourceSpan {
+        self.use_site_span.unwrap_or(own)
     }
 
     pub(crate) fn aliases(&self) -> &'a TypeAliasRegistry {
@@ -433,15 +588,14 @@ fn resolve_fallback_bare_enum(
 /// docs/prds/v0_6/generic-instantiation-and-call-binding.md §5 D2).
 ///
 /// A prelude constructor's compiled parameters are borrowed. A local one starts
-/// from [`convert_type_params`]'s lowering (bounds and the fallback defaults);
+/// from [`provisional_type_params`]'s lowering (bounds and the fallback defaults);
 /// each written default is then resolved through the full resolver, with the
-/// earlier sibling parameters in scope as plain type parameters, and replaces
-/// the lowering when it resolves. An unresolved default keeps the lowering (an
-/// unknown name stays a `StructureRef`). The diagnostics raised here are
-/// discarded: no declaration site validates a written default through the
-/// full resolver yet (`convert_type_params` only lowers it), so a malformed
-/// default pads silently. Declaration-site default validation is owned by
-/// #5994.
+/// earlier sibling parameters in scope, each kinded as written (see
+/// [`resolve_written_defaults`]), and replaces the lowering when it resolves.
+/// An unresolved default keeps the lowering (an unknown name stays a
+/// `StructureRef`). The diagnostics raised here are
+/// discarded: declaration-site default validation is the type_param_defaults
+/// phase's (#5994), which reports a malformed default once, at the default.
 fn ctor_type_params<'p>(
     params: &'p CtorTypeParams,
     rctx: &ResolutionCtx,
@@ -450,35 +604,128 @@ fn ctor_type_params<'p>(
         CtorTypeParams::Compiled(compiled) => return Cow::Borrowed(compiled),
         CtorTypeParams::Written(decls) => decls,
     };
-    let mut lowered = convert_type_params(decls, rctx);
+    let mut lowered = provisional_type_params(decls, rctx);
     if rctx.written_defaults == WrittenDefaults::Lower {
         return Cow::Owned(lowered);
     }
-    // A constructor with no written default has nothing to resolve (the common
-    // case), and a parameter after the last default is never in scope for one,
-    // so the loop stops there and a defaultless constructor builds no set.
+    for written in resolve_written_defaults(decls, rctx) {
+        if let Some(resolved) = written.resolved {
+            lowered[written.index].default = Some(resolved);
+        }
+    }
+    Cow::Owned(lowered)
+}
+
+/// The full lowering of a written type-parameter list: each default resolves
+/// as the same type written in an annotation would under `rctx`, with only the
+/// earlier sibling parameters in scope, and a default that names nothing is one
+/// coded `UnresolvedType` error at the default, lowered to `Type::Error`.
+/// [`provisional_type_params`] is the other lowering, used where the module's
+/// entity names are not bound yet.
+pub(crate) fn lower_type_params(
+    decls: &[reify_ast::TypeParamDecl],
+    rctx: &ResolutionCtx,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<reify_ir::TypeParam> {
+    let mut lowered: Vec<reify_ir::TypeParam> = decls
+        .iter()
+        .map(|decl| reify_ir::TypeParam {
+            name: decl.name.clone(),
+            bounds: trait_bounds_of(decl),
+            default: None,
+        })
+        .collect();
+    for mut written in resolve_written_defaults(decls, rctx) {
+        let decl = &decls[written.index];
+        let Some(default) = decl.default.as_ref() else {
+            continue;
+        };
+        // A qualified associated-type default is not resolved here: it lowers
+        // to `None`, with no diagnostic.
+        if matches!(default.kind, reify_ast::TypeExprKind::QualifiedAssoc { .. }) {
+            continue;
+        }
+        let reported = written
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == reify_core::Severity::Error);
+        diagnostics.append(&mut written.diagnostics);
+        lowered[written.index].default = Some(written.resolved.unwrap_or_else(|| {
+            if !reported {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "unresolved type in the default of type parameter '{}': {default}",
+                        decl.name
+                    ))
+                    .with_code(DiagnosticCode::UnresolvedType)
+                    .with_label(DiagnosticLabel::new(default.span, "unknown type")),
+                );
+            }
+            Type::Error
+        }));
+    }
+    lowered
+}
+
+/// One written default resolved by [`resolve_written_defaults`].
+struct WrittenDefault {
+    /// The parameter's position in its list.
+    index: usize,
+    /// The resolver's result; `None` when the default did not resolve.
+    resolved: Option<Type>,
+    /// What the resolver reported while resolving it.
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// Each written default of `decls` resolved through the full resolver under
+/// `rctx`'s names, with only the parameters declared EARLIER in scope, each
+/// kinded as written (a `Dimension`-bounded sibling is dimension-kinded, as a
+/// fn signature kinds it). Constructors named inside a default are
+/// padded by the lowering only, so a self-referential default terminates.
+fn resolve_written_defaults(
+    decls: &[reify_ast::TypeParamDecl],
+    rctx: &ResolutionCtx,
+) -> Vec<WrittenDefault> {
+    // A list with no written default has nothing to resolve (the common case),
+    // and a parameter after the last default is never in scope for one, so the
+    // loop stops there and a defaultless list builds no set.
     let Some(last_defaulted) = decls.iter().rposition(|decl| decl.default.is_some()) else {
-        return Cow::Owned(lowered);
+        return Vec::new();
     };
     let base = rctx.without_params().lowering_written_defaults();
     // The parameters declared before the one being resolved, grown as the loop
     // advances. A parameter joins only AFTER its own default is resolved, so a
     // default never sees its own parameter or a later sibling.
     let mut earlier: HashSet<String> = HashSet::with_capacity(last_defaulted);
-    for (i, decl) in decls[..=last_defaulted].iter().enumerate() {
+    // The dimension-kinded subset of `earlier`.
+    let mut earlier_dim: HashSet<String> = HashSet::new();
+    let mut written = Vec::new();
+    for (index, decl) in decls[..=last_defaulted].iter().enumerate() {
         if let Some(default) = decl.default.as_ref() {
-            let mut scratch = Vec::new();
-            if let Some(resolved) = resolve_type_expr(
+            let mut diagnostics = Vec::new();
+            let resolved = resolve_type_expr(
                 default,
-                &base.with_plain_type_params(&earlier),
-                &mut scratch,
-            ) {
-                lowered[i].default = Some(resolved);
-            }
+                &base.with_type_params(&earlier, &earlier_dim),
+                &mut diagnostics,
+            );
+            written.push(WrittenDefault {
+                index,
+                resolved,
+                diagnostics,
+            });
+        }
+        if is_dimension_kinded(decl) {
+            earlier_dim.insert(decl.name.clone());
         }
         earlier.insert(decl.name.clone());
     }
-    Cow::Owned(lowered)
+    written
+}
+
+/// Whether a written type parameter is dimension-kinded: declared with a
+/// `Dimension` bound (`Q: Dimension`).
+pub(crate) fn is_dimension_kinded(decl: &reify_ast::TypeParamDecl) -> bool {
+    decl.bounds.iter().any(|b| b == "Dimension")
 }
 
 /// A registry entry's identity for the alias cycle checks: its address.
@@ -574,7 +821,7 @@ impl TypeAliasEntry {
     /// `type_expr` is cloned from the `CompiledTypeAlias` body so that parametric
     /// prelude aliases (e.g. `Rate<Q: Dimension> = Q / Time`) carry their body
     /// across the module boundary.  This enables `resolve_parameterized_alias` to
-    /// instantiate them at use sites via `resolve_type_alias_expr_with_subst`.
+    /// instantiate them at use sites.
     ///
     /// An UNRESOLVED non-parametric alias (`resolved_type: None`) also carries
     /// its body across (task 6259). Such an entry is an alias whose body names
@@ -680,6 +927,23 @@ impl TypeAliasRegistry {
         self.entries
             .get(name)
             .filter(|e| !self.seeded_names.contains(&e.name))
+    }
+
+    /// Replace the type-parameter head of the alias this module declares as
+    /// `name` at `span`. A prelude seed, and a duplicate declaration (whose
+    /// span is not the registered entry's), are left untouched.
+    pub(crate) fn set_declared_type_params(
+        &mut self,
+        name: &str,
+        span: SourceSpan,
+        type_params: Vec<reify_ir::TypeParam>,
+    ) {
+        if self.seeded_names.contains(name) {
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(name).filter(|e| e.span == span) {
+            entry.type_params = type_params;
+        }
     }
 
     /// Iterate over user-declared alias entries (excluding prelude-seeded entries),
@@ -1258,7 +1522,7 @@ pub(crate) fn resolve_type_with_params(
 /// declaration, so a non-parametric one's body cannot name a type or dimension
 /// parameter; resolving it in the caller's scope would be capture.
 pub(crate) fn resolve_type_with_aliases(name: &str, rctx: &ResolutionCtx) -> Option<Type> {
-    if let Some(ty) = resolve_type_with_params(name, rctx.type_params) {
+    if let Some(ty) = resolve_type_with_params(name, rctx.declared().type_params) {
         return Some(ty);
     }
     // Check alias registry for non-parameterized aliases
@@ -1630,7 +1894,7 @@ pub(crate) fn resolve_qualified_assoc_type(
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Type> {
-    let type_param_names = rctx.type_params;
+    let type_param_names = rctx.declared().type_params;
     // base must be a bare structure name (`Named` with no type args). The
     // lowering always produces this shape; the guarded arms give a defined
     // diagnostic should a future grammar extension produce something else.
@@ -1879,9 +2143,8 @@ pub(crate) fn resolve_enum_type_with_args(
 ///   re-emit the errors, so they must surface immediately.
 /// - [`Defer`][AliasInnerDiagPolicy::Defer]: parametric alias body
 ///   (e.g. `type Bad<Q> = Scalar<Q>`); the alias body is re-resolved at each
-///   use site via `resolve_type_alias_expr_with_subst`, whose builtins go
-///   through the alias-body path of [`resolve_parameterized_builtin_type`]
-///   and emit inner-arg diagnostics on the substituted body.  See task #2766.
+///   use site by [`resolve_parameterized_alias`], under its binding, and
+///   its inner-arg diagnostics are emitted there.  See task #2766.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AliasInnerDiagPolicy {
     /// Propagate inner-arg errors — non-parametric alias, no instantiation step.
@@ -1957,22 +2220,15 @@ pub(crate) fn resolve_type_alias_expr(
             // immediately because `resolve_alias_dfs` passes `Propagate` for
             // aliases with no type params.
             let mut tmp_diags: Vec<Diagnostic> = Vec::new();
-            let left_dim =
-                resolve_type_alias_expr_to_dimension(left, alias_registry, None, &mut tmp_diags);
-            let right_dim =
-                resolve_type_alias_expr_to_dimension(right, alias_registry, None, &mut tmp_diags);
+            let left_dim = resolve_type_alias_expr_to_dimension(left, rctx, &mut tmp_diags);
+            let right_dim = resolve_type_alias_expr_to_dimension(right, rctx, &mut tmp_diags);
             match (left_dim, right_dim) {
                 (Some(ld), Some(rd)) => {
                     // Both succeeded: real errors (if any from partial resolution
                     // side-effects) still surface.
                     diagnostics.extend(tmp_diags);
-                    let result_dim = if matches!(op, reify_ast::DimOp::Mul) {
-                        ld.mul(&rd)
-                    } else {
-                        ld.div(&rd)
-                    };
                     Some(Type::Scalar {
-                        dimension: result_dim,
+                        dimension: combine_dimensions(*op, ld, rd),
                     })
                 }
                 _ => {
@@ -1998,7 +2254,6 @@ pub(crate) fn resolve_type_alias_expr(
                     name,
                     type_args,
                     rctx,
-                    None,
                     &mut tmp_diags,
                     type_expr.span,
                 ) {
@@ -2015,7 +2270,7 @@ pub(crate) fn resolve_type_alias_expr(
             // Use temporary diagnostics: during DFS pre-pass, type args may
             // contain unresolved type params (e.g. Container<T>) — we must not
             // emit errors for those; the alias body will be fully resolved at
-            // instantiation time via resolve_type_alias_expr_with_subst.
+            // each use site's instantiation.
             //
             // Trait-name resolution is NOT applied during alias DFS: trait
             // names aren't known until compile_trait has populated the trait
@@ -2039,7 +2294,6 @@ pub(crate) fn resolve_type_alias_expr(
                     type_args,
                     rctx,
                     &mut tmp_diags,
-                    0,
                     // The DFS resolves a body of THIS module, so this
                     // module's own span is the right anchor.
                     type_expr.span,
@@ -2054,8 +2308,8 @@ pub(crate) fn resolve_type_alias_expr(
                 // simple-name tail below, which answers `P`'s own body when
                 // that body resolved whole (`type P<T> = List<Length>`), so
                 // `W` would silently become it. The use-site instantiation
-                // (A2 in resolve_type_alias_expr_with_subst) reports the coded
-                // error once, at the use span.
+                // (resolve_parameterized_alias, under the use's binding)
+                // reports the coded error once, at the use span.
                 match bound {
                     Some(ty) if ty.is_error() => {
                         if inner_diag_policy == AliasInnerDiagPolicy::Propagate {
@@ -2068,7 +2322,13 @@ pub(crate) fn resolve_type_alias_expr(
                         }
                         return None;
                     }
-                    Some(ty) => return Some(ty),
+                    // A body that resolved surfaces what it raised, as the
+                    // builtin branch above does: a nested instantiation can
+                    // resolve with an error inside it (`Map<Int, Error>`).
+                    Some(ty) => {
+                        diagnostics.extend(tmp_diags);
+                        return Some(ty);
+                    }
                     None => {}
                 }
                 // see AliasInnerDiagPolicy: propagate iff Propagate.
@@ -2083,8 +2343,7 @@ pub(crate) fn resolve_type_alias_expr(
                 // wrong-type cascade at use sites (see task #2843).
                 // Under Defer (parametric callers), inner-arg diagnostics about
                 // unresolved type params (e.g. `T`) are expected and must be discarded;
-                // substitution at use-site instantiation via resolve_type_alias_expr_with_subst
-                // will resolve them correctly.
+                // the use-site instantiation binds them.
                 propagate_inner_diags_if_needed(inner_diag_policy, tmp_diags, diagnostics)?;
                 // Defer: silently return None — deferred to instantiation time
             }
@@ -2152,38 +2411,32 @@ pub(crate) fn resolve_type_alias_expr(
 /// Returns None if the type cannot be resolved to a dimension.
 ///
 /// For a `Named` type expr, checks builtins (`resolve_dimension_type`, which
-/// scans `reify_core::NAMED_DIMENSIONS`) BEFORE the alias registry — the
+/// scans `reify_core::NAMED_DIMENSIONS`) BEFORE `rctx`'s alias registry — the
 /// dimension-algebra half of the builtin-before-alias precedence also
 /// documented on `resolve_type_with_aliases` above. Regression oracle:
 /// `tests::builtin_dimension_shadows_same_named_alias_in_dimension_resolution`
 /// (task #5892).
 ///
-/// `sigma` is the binding of the alias body being instantiated, or `None`
-/// outside one. A `Named` operand it binds to `Type::Scalar { dimension }`
-/// resolves to that dimension before anything else is consulted.
+/// Inside an alias body ([`ResolutionCtx::with_bound`]), a `Named` operand the
+/// binding binds to `Type::Scalar { dimension }` resolves to that dimension
+/// before anything else is consulted, and every label is anchored at the use
+/// site ([`ResolutionCtx::anchor`]).
 pub(crate) fn resolve_type_alias_expr_to_dimension(
     type_expr: &reify_ast::TypeExpr,
-    alias_registry: &TypeAliasRegistry,
-    sigma: Option<&HashMap<String, Type>>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<DimensionVector> {
     match &type_expr.kind {
         // A function / arrow type `(T) -> U` (task 4595) has no dimension.
         reify_ast::TypeExprKind::Function { .. } => None,
         reify_ast::TypeExprKind::DimensionalOp { op, left, right } => {
-            let left_dim =
-                resolve_type_alias_expr_to_dimension(left, alias_registry, sigma, diagnostics)?;
-            let right_dim =
-                resolve_type_alias_expr_to_dimension(right, alias_registry, sigma, diagnostics)?;
-            Some(if matches!(op, reify_ast::DimOp::Mul) {
-                left_dim.mul(&right_dim)
-            } else {
-                left_dim.div(&right_dim)
-            })
+            let left_dim = resolve_type_alias_expr_to_dimension(left, rctx, diagnostics)?;
+            let right_dim = resolve_type_alias_expr_to_dimension(right, rctx, diagnostics)?;
+            Some(combine_dimensions(*op, left_dim, right_dim))
         }
         reify_ast::TypeExprKind::Named { name, .. } => {
             // An alias param bound to a dimension (`Q := Length`).
-            if let Some(Type::Scalar { dimension }) = sigma.and_then(|s| s.get(name.as_str())) {
+            if let Some(Type::Scalar { dimension }) = rctx.bound(name) {
                 return Some(*dimension);
             }
             // Try resolve_dimension_type for known dimension names
@@ -2193,7 +2446,7 @@ pub(crate) fn resolve_type_alias_expr_to_dimension(
                 return Some(dim);
             }
             // Check alias registry: if the alias resolves to Scalar{dim}, use that dimension
-            if let Some(entry) = alias_registry.lookup(name)
+            if let Some(entry) = rctx.aliases.lookup(name)
                 && let Some(Type::Scalar { dimension }) = &entry.resolved_type
             {
                 return Some(*dimension);
@@ -2204,7 +2457,10 @@ pub(crate) fn resolve_type_alias_expr_to_dimension(
                     "cannot resolve '{}' to a dimension type in alias expression",
                     name
                 ))
-                .with_label(DiagnosticLabel::new(type_expr.span, "not a dimension type")),
+                .with_label(DiagnosticLabel::new(
+                    rctx.anchor(type_expr.span),
+                    "not a dimension type",
+                )),
             );
             None
         }
@@ -2215,7 +2471,7 @@ pub(crate) fn resolve_type_alias_expr_to_dimension(
                     n
                 ))
                 .with_label(DiagnosticLabel::new(
-                    type_expr.span,
+                    rctx.anchor(type_expr.span),
                     "expected a dimension name",
                 )),
             );
@@ -2227,6 +2483,19 @@ pub(crate) fn resolve_type_alias_expr_to_dimension(
         // Qualified assoc-type refs cannot be resolved to a dimension here;
         // resolution deferred to task ιₑ.
         reify_ast::TypeExprKind::QualifiedAssoc { .. } => None,
+    }
+}
+
+/// `left op right` for a dimensional type expression's operator.
+fn combine_dimensions(
+    op: reify_ast::DimOp,
+    left: DimensionVector,
+    right: DimensionVector,
+) -> DimensionVector {
+    if matches!(op, reify_ast::DimOp::Mul) {
+        left.mul(&right)
+    } else {
+        left.div(&right)
     }
 }
 
@@ -2244,44 +2513,12 @@ fn names_shadowing_enum(
 /// Resolve a type NAME against all four entity namespaces, applying the
 /// enum shadowing precedence.
 ///
-/// The single definition of "what does this name denote here?", shared by the
-/// direct spelling (`resolve_type_expr`) and by a
-/// parametric alias BODY (`resolve_type_alias_expr_with_subst`). That sharing
-/// is the point, not an incidental refactor: #6259 recorded the decision that
-/// alias bodies get NO separate name-resolution rule — a body resolves through
-/// the identical path the direct spelling takes, at the same use site,
-/// including under shadowing. One function is how that decision stops being a
-/// convention two call sites have to keep in sync. Pinned by
-/// `parametric_alias_body_shadow_parity`.
-///
-/// "Identical path" is a claim about THIS function, not about the two callers
-/// end to end: each keeps arms of its own below it, and the alias-body caller
-/// has neither of the `resolve_type_expr` caller's two. The E_BARE_SCALAR guard is
-/// deliberately absent. The DEFERRED non-parametric alias arm (#6259) is a real
-/// parity GAP, not a deliberate exclusion: a body naming an entity INDIRECTLY,
-/// through a non-parametric alias that is itself entity-bodied
-/// (`resolved_type: None`), fails where the direct spelling succeeds —
-/// `type Inner = Zq` + `type Outer<T> = Option<Inner>` used as `Outer<Real>`
-/// reports `unresolved type: Outer<Real>` where direct `Option<Inner>` lowers
-/// to `Option(Enum("Zq"))`. Loud rather than silently wrong, and not a
-/// regression; pinned as a known gap by
-/// `parametric_alias_deferred_alias_body_known_gap`.
-///
-/// That sharing covers APPLIED names (`N<Args>`) as well as bare ones, and
-/// only since task #6477. The two applied arms used to sit in
-/// `resolve_type_expr`, so the alias-body caller silently
-/// lacked them and `type W<U> = Box2<U>` dropped its argument at every use
-/// site — precisely the silent drop arm 1 exists to prevent, reintroduced by
-/// the arm's PLACEMENT. They live here now, which is what makes the paragraph
-/// above structurally true rather than aspirational. Pinned by the applied
-/// rows of `parametric_alias_entity_body_use_site`.
-///
-/// The two callers differ in exactly one thing: how a type ARGUMENT recurses.
-/// That is `resolve_arg` — the direct spelling recurses through
-/// `resolve_type_expr` with the use site's parameter
-/// scope; an alias body recurses through `resolve_type_alias_expr_with_subst`
-/// with its `subst`, so the alias's own params stay bound inside its arguments
-/// and nothing ambient leaks in.
+/// The name step of [`resolve_type_expr`], which also resolves alias bodies,
+/// under [`ResolutionCtx::with_bound`], so an alias body and its direct
+/// spelling resolve a name alike (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.4; pinned by
+/// `parametric_alias_body_direct_parity`). Each type argument recurses through
+/// `resolve_type_expr` under the same context.
 ///
 /// Order, and why each step is where it is:
 ///
@@ -2349,19 +2586,16 @@ fn names_shadowing_enum(
 ///
 /// `None` means the name is unknown in every namespace — in APPLIED position
 /// as well as bare, since steps 1-3a decide those here now; no caller-level
-/// enum arm keys on that `None` any more (task 9358 α₁). Beyond
-/// that, the `resolve_type_expr` caller keeps two arms of its own below this function —
-/// the deferred non-parametric alias body, the E_BARE_SCALAR guard — which the
-/// alias-body caller does NOT have; see the parity note above for which of the
-/// two absences is deliberate and which is a known gap. Both callers emit their
-/// own `unresolved type` diagnostic.
+/// enum arm keys on that `None` any more (task 9358 α₁). `resolve_type_expr`
+/// then tries its own arms below this step (the deferred non-parametric alias
+/// body, the E_BARE_SCALAR guard, the parametric alias), and its caller
+/// reports `unresolved type`.
 fn resolve_entity_name_with_shadowing(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
-    resolve_arg: &mut dyn FnMut(&reify_ast::TypeExpr, &mut Vec<Diagnostic>) -> Option<Type>,
 ) -> Option<Type> {
     // Step 1 — structure-with-args arm (task 4603 γ — un-drop fix; padded and
     // checked since task 9358 α₁).
@@ -2373,7 +2607,7 @@ fn resolve_entity_name_with_shadowing(
     // making `Coupling<Prismatic>` and `Coupling<Revolute>` identical. This arm
     // intercepts that case first.
     //
-    // Each arg is resolved recursively through the caller-supplied `resolve_arg`
+    // Each arg is resolved recursively through `resolve_type_expr` under `rctx`
     // (the same recursion that `List<T>`, `Map<K,V>`, etc. use for their own
     // args). An arg that resolves to `None` becomes `Type::Error` (anti-cascade
     // sentinel — the diagnostic was already pushed). The args are then bound
@@ -2390,7 +2624,7 @@ fn resolve_entity_name_with_shadowing(
     {
         let args: Vec<Type> = type_args
             .iter()
-            .map(|arg_expr| resolve_arg(arg_expr, diagnostics).unwrap_or(Type::Error))
+            .map(|arg_expr| resolve_type_expr(arg_expr, rctx, diagnostics).unwrap_or(Type::Error))
             .collect();
         let params = ctor_type_params(entry, rctx);
         let ctor = TypeCtor {
@@ -2470,7 +2704,7 @@ fn resolve_entity_name_with_shadowing(
     //
     // When `name` is an enum in the constructor table AND `type_args` is
     // non-empty (`Ge<Real>`, `Result<T, E>`), the arguments are resolved
-    // through `resolve_arg` exactly as step 1 resolves a structure's, and bound
+    // through `resolve_type_expr` exactly as step 1 resolves a structure's, and bound
     // against the enum's declared parameters by `type_args::bind_type_args`: a
     // count in range is the `Applied` padded with the trailing defaults, a
     // count out of range (including any argument to a non-generic enum) is one
@@ -2489,7 +2723,7 @@ fn resolve_entity_name_with_shadowing(
     {
         let args: Vec<Type> = type_args
             .iter()
-            .map(|arg_expr| resolve_arg(arg_expr, diagnostics).unwrap_or(Type::Error))
+            .map(|arg_expr| resolve_type_expr(arg_expr, rctx, diagnostics).unwrap_or(Type::Error))
             .collect();
         let params = ctor_type_params(entry, rctx);
         return Some(bind_enum_annotation(name, &params, args, diagnostics, span));
@@ -2501,19 +2735,16 @@ fn resolve_entity_name_with_shadowing(
     // `Int`, `Length` or `Orientation`) takes no type arguments, so the written
     // ones are one coded arity error, not silently dropped. A parametric alias
     // falls through to step 3, while an unknown applied name returns `None`
-    // here, leaving each caller's own unresolved handling to report it. In the
-    // `resolve_type_expr` caller a parametric alias reaching here is
-    // instantiated by that caller's parametric-alias arm, since step 3 below
-    // hides its entry. That includes one whose body the alias DFS resolved
-    // whole because the body names no parameter (`type Gq<T> = List<Length>`).
-    // The alias-body caller (`resolve_type_alias_expr_with_subst`) binds an
-    // applied parametric alias in its own arm before calling this helper, so
-    // none reaches here from it.
+    // here, leaving each caller's own unresolved handling to report it. A
+    // parametric alias reaching here is instantiated by `resolve_type_expr`'s
+    // parametric-alias arm, since step 3 below hides its entry. That includes
+    // one whose body the alias DFS resolved whole because the body names no
+    // parameter (`type Gq<T> = List<Length>`).
     //
     // The one alias lookup serves this step and step 3.
     let alias = rctx.aliases.lookup(name);
     if !type_args.is_empty() {
-        let kind = if rctx.type_params.contains(name) {
+        let kind = if rctx.declared().type_params.contains(name) {
             Some(TypeCtorKind::TypeParam)
         } else if let Some(entry) = alias {
             entry.type_params.is_empty().then_some(TypeCtorKind::Alias)
@@ -2539,11 +2770,8 @@ fn resolve_entity_name_with_shadowing(
     // traits. A parametric alias's entry is hidden from this simple-name step:
     // the name resolves in a context with no aliases, so a type parameter,
     // structure or builtin of the same name still wins, and otherwise the name
-    // falls through. In the `resolve_type_expr` caller its parametric-alias arm
-    // then instantiates the use, deciding both its count and its bare form. In
-    // the alias-body caller an applied parametric alias was already bound by
-    // that caller's own arm, and a bare one falls through to `None`, just as a
-    // bare alias whose body names its parameter does.
+    // falls through. `resolve_type_expr`'s parametric-alias arm then
+    // instantiates the use, deciding both its count and its bare form.
     let simple = match alias {
         Some(entry) if !entry.type_params.is_empty() => {
             resolve_type_with_aliases(name, &rctx.with_aliases(&NO_ALIASES))
@@ -2585,8 +2813,8 @@ fn resolve_entity_name_with_shadowing(
 ///
 /// Enums answer through the context's enum fallback, so a caller that cares
 /// about them must derive one ([`ResolutionCtx::with_enum_fallback`]) — the same
-/// channel the `resolve_type_expr` and alias-body tails read, rather than a second
-/// plumbing axis for the same question.
+/// channel `resolve_type_expr` reads (alias bodies included), rather than a
+/// second plumbing axis for the same question.
 ///
 /// Two disjuncts stay OUTSIDE the resolver, neither of them drift:
 ///
@@ -2614,15 +2842,18 @@ fn type_name_is_known(name: &str, rctx: &ResolutionCtx) -> bool {
         &rctx.without_params(),
         &mut Vec::new(),
         SourceSpan::empty(0),
-        &mut |_, _| None,
     )
     .is_some()
 }
 
-/// Resolve a full TypeExpr at a use site, handling parameterized aliases.
+/// Resolve a full TypeExpr under `rctx`: at a use site, or inside a parametric
+/// alias body, which [`resolve_parameterized_alias`] resolves here under the
+/// body's binding ([`ResolutionCtx::with_bound`]), so an alias body and its
+/// direct spelling are one resolution (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.4).
 ///
-/// Falls through: builtins → type params → non-parameterized aliases →
-/// parameterized aliases → trait names.
+/// Falls through: a bound alias parameter → builtins → type params →
+/// non-parameterized aliases → parameterized aliases → trait names.
 /// Returns None if the type cannot be resolved (caller handles "unresolved" error).
 ///
 /// The dimension-kinded type parameters in `rctx` (params declared with
@@ -2639,6 +2870,9 @@ pub(crate) fn resolve_type_expr(
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Type> {
+    // Every label below, and every span passed down, is anchored: inside an
+    // alias body it is the use site's (see `ResolutionCtx::anchor`).
+    let span = rctx.anchor(type_expr.span);
     let (name, type_args) = match &type_expr.kind {
         reify_ast::TypeExprKind::Named { name, type_args } => (name.as_str(), type_args.as_slice()),
         // Arrow / function type `(T) -> U` (task 4595): recursively resolve each
@@ -2663,14 +2897,28 @@ pub(crate) fn resolve_type_expr(
                 return_type: Box::new(resolved_return),
             });
         }
-        reify_ast::TypeExprKind::DimensionalOp { .. } => return None,
+        // A dimensional type expression (`Q / Time`): the grammar admits one
+        // only as an alias body, and a parametric body resolves it here under
+        // its binding. Anywhere else (an AST built by hand) it is no type, so
+        // the caller reports it. `None` too when either operand names no
+        // dimension.
+        reify_ast::TypeExprKind::DimensionalOp { op, left, right } => {
+            if !rctx.is_bound() {
+                return None;
+            }
+            let left_dim = resolve_type_alias_expr_to_dimension(left, rctx, diagnostics)?;
+            let right_dim = resolve_type_alias_expr_to_dimension(right, rctx, diagnostics)?;
+            return Some(Type::Scalar {
+                dimension: combine_dimensions(*op, left_dim, right_dim),
+            });
+        }
         reify_ast::TypeExprKind::IntegerLiteral(n) => {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "integer literal `{}` is only allowed as a type argument of `Tensor` or `Matrix`",
                     n
                 ))
-                .with_label(DiagnosticLabel::new(type_expr.span, "integer literal not allowed in this position")),
+                .with_label(DiagnosticLabel::new(span, "integer literal not allowed in this position")),
             );
             return None;
         }
@@ -2681,16 +2929,28 @@ pub(crate) fn resolve_type_expr(
         // resolution deferred to task ιₑ.
         reify_ast::TypeExprKind::QualifiedAssoc { .. } => return None,
     };
+    // A parameter an alias body's binding binds: its bound type, ahead of
+    // every namespace, so an alias's own parameter shadows any other name
+    // inside its body. A bound parameter takes no type arguments, as a
+    // declared one does not (step 3a of `resolve_entity_name_with_shadowing`).
+    if let Some(ty) = rctx.bound(name) {
+        if type_args.is_empty() {
+            return Some(ty.clone());
+        }
+        let ctor = TypeCtor {
+            kind: TypeCtorKind::TypeParam,
+            name,
+        };
+        if let Err(diagnostic) = check_type_arity(&TypeArity::Fixed(0), type_args.len(), ctor, span)
+        {
+            diagnostics.push(diagnostic);
+        }
+        return Some(Type::Error);
+    }
     // Check parameterized builtins (List<T>, Set<T>, Map<K,V>, Option<T>)
     if !type_args.is_empty()
-        && let Some(ty) = resolve_parameterized_builtin_type(
-            name,
-            type_args,
-            rctx,
-            None,
-            diagnostics,
-            type_expr.span,
-        )
+        && let Some(ty) =
+            resolve_parameterized_builtin_type(name, type_args, rctx, diagnostics, span)
     {
         return Some(ty);
     }
@@ -2708,7 +2968,7 @@ pub(crate) fn resolve_type_expr(
     // Non-bare usages (Q<…>) fall through to the concrete path as before.
     // A context with no dimension-kinded param (every one not derived with
     // them) never takes this arm.
-    if type_args.is_empty() && rctx.dim_params.contains(name) {
+    if type_args.is_empty() && rctx.declared().dim_params.contains(name) {
         diagnostics.push(
             Diagnostic::error(format!(
                 "dimension-kinded type parameter '{}' used as an ordinary type; \
@@ -2718,7 +2978,7 @@ pub(crate) fn resolve_type_expr(
             ))
             .with_code(DiagnosticCode::DimParamKind)
             .with_label(DiagnosticLabel::new(
-                type_expr.span,
+                span,
                 "dimension-kinded parameter cannot be used as an ordinary type",
             )),
         );
@@ -2726,21 +2986,9 @@ pub(crate) fn resolve_type_expr(
     }
 
     // Name resolution across all four namespaces — applied forms included,
-    // then the bare-name steps with the enum shadowing precedence.
-    // Shared with the parametric alias-body path so an alias body and the
-    // direct spelling cannot drift (see the helper's doc).
-    //
-    // `resolve_arg` is the only thing the two callers differ in: here, each
-    // type argument recurses through this same resolver, so the use
-    // site's type/dim parameter scope and namespaces apply to it.
-    if let Some(ty) = resolve_entity_name_with_shadowing(
-        name,
-        type_args,
-        rctx,
-        diagnostics,
-        type_expr.span,
-        &mut |arg_expr, arg_diagnostics| resolve_type_expr(arg_expr, rctx, arg_diagnostics),
-    ) {
+    // then the bare-name steps with the enum shadowing precedence. Each type
+    // argument recurses through this same resolver under `rctx`.
+    if let Some(ty) = resolve_entity_name_with_shadowing(name, type_args, rctx, diagnostics, span) {
         return Some(ty);
     }
 
@@ -2856,7 +3104,7 @@ pub(crate) fn resolve_type_expr(
                  like `Length`",
             )
             .with_code(DiagnosticCode::BareScalarType)
-            .with_label(DiagnosticLabel::new(type_expr.span, "bare `Scalar` type")),
+            .with_label(DiagnosticLabel::new(span, "bare `Scalar` type")),
         );
         return Some(Type::Error);
     }
@@ -2865,14 +3113,7 @@ pub(crate) fn resolve_type_expr(
     if let Some(alias_entry) = rctx.aliases.lookup(name)
         && !alias_entry.type_params.is_empty()
     {
-        return resolve_parameterized_alias(
-            alias_entry,
-            type_args,
-            rctx,
-            diagnostics,
-            0,
-            type_expr.span,
-        );
+        return resolve_parameterized_alias(alias_entry, type_args, rctx, diagnostics, span);
     }
 
     None
@@ -2994,47 +3235,38 @@ pub(crate) fn unresolved_alias_body_name(name: &str, reg: &TypeAliasRegistry) ->
     hopped.map(str::to_string)
 }
 
-/// Maximum recursion depth for parameterized alias instantiation.
-/// Prevents stack overflow from recursive type aliases like `type A<T> = List<A<T>>`.
-const MAX_ALIAS_INSTANTIATION_DEPTH: usize = 64;
-
-/// Instantiate a parameterized alias by substituting type arguments.
+/// Instantiate a parameterized alias at a use: bind the written type
+/// arguments, then resolve the alias body under that binding through the one
+/// resolver, [`resolve_type_expr`] under [`ResolutionCtx::with_bound`].
 ///
-/// Builds a substitution map from param names to concrete types, then
-/// resolves the alias body with those substitutions applied.
+/// `use_span` is where the use is written, in the source the diagnostics will
+/// be rendered against: every label the body raises is anchored there.
 ///
-/// `rctx` is what the type arguments and the body's entity names resolve
-/// against, and `use_span` is where the caller is written; it is forwarded
-/// unchanged into the body, so every diagnostic the body raises lands at an
-/// offset in the caller's own source. See
-/// [`resolve_type_alias_expr_with_subst`].
-pub(crate) fn resolve_parameterized_alias(
-    alias_entry: &TypeAliasEntry,
+/// The body's names are `rctx`'s, the context the caller passes, except that
+/// its ALIAS names resolve in the entry's `body_registry`. No module logic is
+/// added here, so the caller chooses what a body resolves against.
+///
+/// Recursion is bounded by `rctx`'s alias stack, which keys on the alias
+/// ENTRY: re-entering an entry already being instantiated is one `circular
+/// type alias` error at the use and `Some(Type::Error)`. The check runs before
+/// the arguments resolve, and they resolve under `rctx` itself, so `P<P<X>>`
+/// is not a cycle.
+pub(crate) fn resolve_parameterized_alias<'a>(
+    alias_entry: &'a TypeAliasEntry,
     type_args: &[reify_ast::TypeExpr],
-    rctx: &ResolutionCtx,
+    rctx: &ResolutionCtx<'a>,
     diagnostics: &mut Vec<Diagnostic>,
-    depth: usize,
     use_span: SourceSpan,
 ) -> Option<Type> {
-    if depth > MAX_ALIAS_INSTANTIATION_DEPTH {
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "type alias '{}' exceeds maximum instantiation depth (recursive type alias)",
-                alias_entry.name
-            ))
-            .with_label(DiagnosticLabel::new(
-                alias_entry.span,
-                "recursive expansion",
-            )),
-        );
-        return None;
-    }
+    let Some(frame) = rctx.alias_frame(alias_entry) else {
+        diagnostics.push(circular_alias_diagnostic(&alias_entry.name, use_span));
+        return Some(Type::Error);
+    };
     // Resolve each written type argument to a concrete Type, then bind them
     // through the one binder (PRD
     // docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.1): it checks
-    // the count and fills the trailing defaults. The arguments resolve in the
-    // caller's scope, with none of its type parameters dimension-kinded.
-    let arg_ctx = rctx.without_dim_params();
+    // the count and fills the trailing defaults.
+    let arg_ctx = rctx.for_alias_args();
     let mut args: Vec<Type> = Vec::with_capacity(type_args.len());
     for arg_expr in type_args {
         let resolved = resolve_type_expr(arg_expr, &arg_ctx, diagnostics);
@@ -3047,7 +3279,10 @@ pub(crate) fn resolve_parameterized_alias(
                     arg_expr, alias_entry.name
                 ))
                 .with_code(DiagnosticCode::UnresolvedType)
-                .with_label(DiagnosticLabel::new(arg_expr.span, "unknown type")),
+                .with_label(DiagnosticLabel::new(
+                    rctx.anchor(arg_expr.span),
+                    "unknown type",
+                )),
             );
             return None;
         }
@@ -3058,21 +3293,19 @@ pub(crate) fn resolve_parameterized_alias(
     };
     // An arity error is the whole verdict: `Type::Error`, so the caller adds no
     // `unresolved type`.
-    let subst = match bind_type_args(
+    let sigma = match bind_type_args(
         TypeArity::Declared(&alias_entry.type_params),
         args,
         ctor,
         use_span,
     ) {
-        Ok(sigma) => sigma.as_map(),
+        Ok(sigma) => sigma,
         Err(diagnostic) => {
             diagnostics.push(diagnostic);
             return Some(Type::Error);
         }
     };
 
-    // Apply substitution to alias body.
-    //
     // A None body means a parametric alias arrived at substitution without its
     // TypeExpr, which is a programming error at the construction site (normally
     // `from_compiled_for_prelude` always clones the body for parametric aliases).
@@ -3091,19 +3324,18 @@ pub(crate) fn resolve_parameterized_alias(
         );
         return None;
     };
-    // The body sees the caller's entity namespaces — which at a use site are
-    // the real ones, and during the alias-DFS pre-pass are deliberately empty
-    // (task 6477; see `resolve_type_alias_expr_with_subst`) — and the caller's span, so a body
-    // diagnostic is anchored in the source it will be rendered against rather
-    // than in the (possibly PRELUDE) source the body was written in.
-    resolve_type_alias_expr_with_subst(
-        body,
-        &rctx.with_aliases(alias_entry.body_registry(rctx.aliases)),
-        &subst,
-        diagnostics,
-        depth + 1,
-        use_span,
-    )
+    let body_ctx = rctx
+        .with_aliases(alias_entry.body_registry(rctx.aliases()))
+        .with_bound(&sigma, use_span)
+        .entering(&frame);
+    resolve_type_expr(body, &body_ctx, diagnostics)
+}
+
+/// The one diagnostic for an alias that reaches itself: at its declaration
+/// (the alias DFS) or at a use that re-enters it ([`resolve_parameterized_alias`]).
+fn circular_alias_diagnostic(name: &str, span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(format!("circular type alias '{}'", name))
+        .with_label(DiagnosticLabel::new(span, "forms a cycle"))
 }
 
 /// Hard cap on the number of Projection-binding reductions that
@@ -3622,285 +3854,10 @@ pub(crate) fn substitute_expr_result_types(expr: &mut CompiledExpr, subst: &Hash
     expr.for_each_child_mut(&mut |child| substitute_expr_result_types(child, subst));
 }
 
-/// Resolve a type alias body TypeExpr with parameter substitutions applied.
-///
-/// Like `resolve_type_alias_expr`, but checks the substitution map first so
-/// type parameters in the alias body get replaced with concrete types.
-///
-/// The `depth` parameter tracks alias expansion depth to prevent stack overflow
-/// from recursive parameterized type aliases.
-///
-/// What the USE SITE contributes to resolving the body (task 6477) is `rctx`'s
-/// entity names, which the body may reference, and `use_span`, the offset its
-/// diagnostics belong at; `rctx`'s ALIAS names are the body's own scope. See
-/// the terminal `Named` arm below.
-///
-/// `rctx`'s structure and trait sets are EMPTY on the alias-DFS pre-pass path,
-/// and that emptiness is a load-bearing DEFERRAL rather than a limitation:
-/// structures, traits and enums are not compiled when `phase_aliases` runs, so
-/// a body naming one legitimately leaves that phase `resolved_type: None` and
-/// is resolved at each use site instead. See `aliases_phase.rs`'s module
-/// header — that path "must not be 'fixed' to take the name sets".
-///
-/// `use_span` is the span of the type expression that triggered this
-/// instantiation, in the source of the module the resulting diagnostics will
-/// be rendered against.
-///
-/// Why the body's OWN span is not usable for that: a diagnostic raised
-/// while resolving a body joins the CONSUMER module's diagnostic list, but
-/// `Diagnostic`/`DiagnosticLabel` carry no module identity — so for a
-/// PRELUDE alias a label built from a body span is a raw byte offset into
-/// a file the reader never opened. Measured: a 253-byte prelude declaring
-/// `pub type W<U> = Hq<U>` produced a label at bytes 247..252 in a 37-byte
-/// consumer, ~7x past its end. A consumer that feeds the first label's
-/// span straight to `byte_offset_to_line_col` (as reify-cli's
-/// since-deleted `mcp_context` did, #6665) trips its
-/// `debug_assert!(offset <= source.len())` in debug builds and reports a
-/// silently wrong line/col in release.
-///
-/// No secondary "in alias body, defined here" label accompanies it: spans
-/// carry no module identity, so there is no way to tell the same-module
-/// body (where such a label would help) from the prelude one (where it
-/// would reintroduce exactly the offset this parameter exists to avoid).
-///
-/// Two residues of the same hazard class are deliberately left alone,
-/// both pre-dating this parameter: `resolve_parameterized_alias` anchors its
-/// internal-error label at `alias_entry.span`, and the message text still
-/// echoes the body's arguments AS WRITTEN (`given 'U'` where the direct
-/// spelling says `given 'Real'`).
-pub(crate) fn resolve_type_alias_expr_with_subst(
-    type_expr: &reify_ast::TypeExpr,
-    rctx: &ResolutionCtx,
-    subst: &HashMap<String, Type>,
-    diagnostics: &mut Vec<Diagnostic>,
-    depth: usize,
-    use_span: SourceSpan,
-) -> Option<Type> {
-    if depth > MAX_ALIAS_INSTANTIATION_DEPTH {
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "type alias '{}' exceeds maximum instantiation depth (recursive type alias)",
-                type_expr
-            ))
-            .with_label(DiagnosticLabel::new(type_expr.span, "recursive expansion")),
-        );
-        return None;
-    }
-    match &type_expr.kind {
-        // Arrow / function type `(T) -> U` (task 4595): recurse over params +
-        // return via this same subst-aware resolver and build `Type::Function`,
-        // threading `subst` so substituted type params resolve. `?` short-circuits
-        // to None if any sub-part is unresolvable (deferred like an unresolved
-        // alias body).
-        reify_ast::TypeExprKind::Function {
-            params,
-            return_type,
-        } => {
-            let mut resolved_params = Vec::with_capacity(params.len());
-            for p in params {
-                resolved_params.push(resolve_type_alias_expr_with_subst(
-                    p,
-                    rctx,
-                    subst,
-                    diagnostics,
-                    depth,
-                    use_span,
-                )?);
-            }
-            let resolved_return = resolve_type_alias_expr_with_subst(
-                return_type,
-                rctx,
-                subst,
-                diagnostics,
-                depth,
-                use_span,
-            )?;
-            Some(Type::Function {
-                params: resolved_params,
-                return_type: Box::new(resolved_return),
-            })
-        }
-        reify_ast::TypeExprKind::DimensionalOp { op, left, right } => {
-            let left_dim =
-                resolve_type_alias_expr_to_dimension(left, rctx.aliases, Some(subst), diagnostics)?;
-            let right_dim = resolve_type_alias_expr_to_dimension(
-                right,
-                rctx.aliases,
-                Some(subst),
-                diagnostics,
-            )?;
-            let result_dim = if matches!(op, reify_ast::DimOp::Mul) {
-                left_dim.mul(&right_dim)
-            } else {
-                left_dim.div(&right_dim)
-            };
-            Some(Type::Scalar {
-                dimension: result_dim,
-            })
-        }
-        reify_ast::TypeExprKind::Named { name, type_args } => {
-            // Check substitution map first (type parameters)
-            if let Some(ty) = subst.get(name.as_str()) {
-                return Some(ty.clone());
-            }
-            // A parameterized builtin (`List<T>`, `Vector3<Q>`, …) resolves
-            // through the one builtin resolver's alias-body path: its slots
-            // see this body's bindings, and a dimension slot bound to a use-site
-            // type parameter is classified against the use site's parameters.
-            if !type_args.is_empty()
-                && let Some(ty) = resolve_parameterized_builtin_type(
-                    name,
-                    type_args,
-                    rctx,
-                    Some(AliasBodySubst {
-                        sigma: subst,
-                        depth,
-                        use_span,
-                    }),
-                    diagnostics,
-                    use_span,
-                )
-            {
-                return Some(ty);
-            }
-            // Check for user-defined parameterized alias instantiation
-            if !type_args.is_empty()
-                && let Some(alias_entry) = rctx.aliases.lookup(name)
-                && !alias_entry.type_params.is_empty()
-            {
-                // Resolve type args with current substitutions applied, then
-                // bind them through the one binder (anchored at the use site,
-                // #6477's rule) to build the inner substitution for the target
-                // alias body.
-                let mut args: Vec<Type> = Vec::with_capacity(type_args.len());
-                for arg_expr in type_args {
-                    args.push(resolve_type_alias_expr_with_subst(
-                        arg_expr,
-                        rctx,
-                        subst,
-                        diagnostics,
-                        depth,
-                        use_span,
-                    )?);
-                }
-                let ctor = TypeCtor {
-                    kind: TypeCtorKind::Alias,
-                    name: &alias_entry.name,
-                };
-                let inner_subst = match bind_type_args(
-                    TypeArity::Declared(&alias_entry.type_params),
-                    args,
-                    ctor,
-                    use_span,
-                ) {
-                    Ok(sigma) => sigma.as_map(),
-                    Err(diagnostic) => {
-                        diagnostics.push(diagnostic);
-                        return Some(Type::Error);
-                    }
-                };
-                let body = alias_entry.type_expr.as_ref()?;
-                return resolve_type_alias_expr_with_subst(
-                    body,
-                    &rctx.with_aliases(alias_entry.body_registry(rctx.aliases)),
-                    &inner_subst,
-                    diagnostics,
-                    depth + 1,
-                    use_span,
-                );
-            }
-            // Builtins, the alias registry, and the USE SITE's entity
-            // namespaces (task 6477).
-            //
-            // These sets used to be hard-coded EMPTY here, under a comment
-            // asserting an alias body "should only refer to builtins/aliases".
-            // That premise was never true — `type AL<T> = Option<SomeEnum>` is
-            // legal — and #6259 already invalidated it for the NON-parametric
-            // path. Until it was corrected here, every parametric alias whose
-            // body named any of the four entity kinds failed at every use site
-            // with `unresolved type: AL<Args>`, module-locally as well as
-            // across the prelude boundary.
-            //
-            // Resolving against the USE SITE's namespaces (rather than a
-            // snapshot taken where the alias was declared) is the correct rule,
-            // not capture: #6259 recorded the governing decision that alias
-            // bodies get NO separate name-resolution rule — the body resolves
-            // through the same path the direct spelling takes, at the same use
-            // site, including under shadowing. `parametric_alias_entity_body_\
-            // use_site` and `parametric_alias_body_shadow_parity` pin it.
-            // That rule covers the ENTITY namespaces only: the body's ALIAS
-            // names resolve in `rctx`'s aliases, which for an imported
-            // parametric alias is the defining module's captured
-            // `body_registry` (#10297).
-            //
-            // The alias-DFS pre-pass passes empty sets and so is unaffected;
-            // the emptiness there is a deferral, not a gap.
-            //
-            // Enum names come from `rctx`'s enum fallback below, the same
-            // channel the
-            // non-parametric `resolve_type_expr` tail uses.
-            //
-            // The span handed to the resolver is the USE SITE's, not this
-            // body's: the E_TYPE_ARG_ON_TRAIT label it can raise joins the
-            // consumer module's diagnostics, and a prelude body's span is a
-            // raw offset into a file that reader never opened (see
-            // `use_span` in this function's doc).
-            //
-            // The alias's own params arrive through `subst`, checked at the top
-            // of this arm, so the context passed here has NO parameter in
-            // scope: a body must never see the use site's parameter scope
-            // (pinned by `parametric_alias_body_param_hygiene`).
-            //
-            // `resolve_arg` recurses through THIS resolver, so an applied
-            // entity's type arguments keep arriving with `subst` bound — the
-            // alias's own params stay resolvable inside them, and nothing
-            // ambient leaks in. The argument recursion counts as a level
-            // (`depth + 1`) rather than reusing `depth`: it re-enters this
-            // same resolver, so counting it keeps the guard a true upper bound
-            // on nesting, and MAX_ALIAS_INSTANTIATION_DEPTH (64) is far above
-            // any nesting a real alias body carries.
-            resolve_entity_name_with_shadowing(
-                name,
-                type_args,
-                &rctx.without_params(),
-                diagnostics,
-                use_span,
-                &mut |arg_expr, arg_diagnostics| {
-                    resolve_type_alias_expr_with_subst(
-                        arg_expr,
-                        rctx,
-                        subst,
-                        arg_diagnostics,
-                        depth + 1,
-                        use_span,
-                    )
-                },
-            )
-        }
-        reify_ast::TypeExprKind::IntegerLiteral(n) => {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "integer literal `{}` is only allowed as a type argument of `Tensor` or `Matrix`",
-                    n
-                ))
-                .with_label(DiagnosticLabel::new(type_expr.span, "integer literal not allowed in this position")),
-            );
-            None
-        }
-        // Auto type-args cannot be resolved to a concrete type here;
-        // `auto:` is resolved only at sub-component call-sites (auto_type_param_phase.rs).
-        reify_ast::TypeExprKind::Auto { .. } => None,
-        // Qualified assoc-type refs cannot be resolved here;
-        // resolution deferred to task ιₑ.
-        reify_ast::TypeExprKind::QualifiedAssoc { .. } => None,
-    }
-}
-
 /// Outcome of classifying the argument of a dimension slot
 /// ([`SlotKind::Dimension`]: `Scalar<_>`, `Vector3<_>`, `Point3<_>`), task ε.
 ///
-/// Produced by [`classify_dim_slot`] on both paths of
-/// [`resolve_parameterized_builtin_type`].
+/// Produced by [`classify_dim_slot`] for [`resolve_parameterized_builtin_type`].
 enum DimSlotClass<'a> {
     /// The arg names a dimension-kinded type parameter (value: its name); the
     /// slot resolves to `ScalarParam(name)`.
@@ -3915,14 +3872,14 @@ enum DimSlotClass<'a> {
 }
 
 /// Classify a dimension slot's argument against `rctx`'s type parameters, the
-/// one classifier for every [`SlotKind::Dimension`] row on both paths (task ε).
+/// one classifier for every [`SlotKind::Dimension`] row (task ε).
 ///
-/// At a use site (`sigma` is `None`) a bare `Named` arg is checked by its own
-/// name. In an alias body (`sigma` is the body's binding) a bare arg is a
-/// parameter only when the body binds it to one:
+/// Under a declared environment a bare `Named` arg is checked by its own name.
+/// Inside an alias body ([`ResolutionCtx::with_bound`]) a bare arg is a
+/// parameter only when the body's binding binds it to one:
 ///
 /// - bound to `Type::TypeParam(n)`, it is checked by `n`, a use-site name,
-///   against `rctx`'s use-site parameters;
+///   against the use site's parameters;
 /// - bound to `Type::ScalarParam(n)`, which an outer alias binds when it passes
 ///   a dimension-kinded `n` through a dimension slot of its own
 ///   (`type W<P> = A<Scalar<P>>`), it is `DimParam(n)`: that form is only ever
@@ -3932,8 +3889,7 @@ enum DimSlotClass<'a> {
 /// parameter it was not handed (hygiene).
 fn classify_dim_slot<'a>(
     type_arg: &'a reify_ast::TypeExpr,
-    rctx: &ResolutionCtx,
-    sigma: Option<&'a HashMap<String, Type>>,
+    rctx: &ResolutionCtx<'a>,
 ) -> DimSlotClass<'a> {
     let reify_ast::TypeExprKind::Named {
         name: n,
@@ -3945,52 +3901,36 @@ fn classify_dim_slot<'a>(
     if !inner.is_empty() {
         return DimSlotClass::Concrete;
     }
-    let n = match sigma {
-        None => n.as_str(),
-        Some(sigma) => match sigma.get(n.as_str()) {
-            Some(Type::TypeParam(bound)) => bound.as_str(),
-            Some(Type::ScalarParam(bound)) => return DimSlotClass::DimParam(bound),
-            _ => return DimSlotClass::Concrete,
+    match rctx.type_params {
+        TypeParamEnv::Declared(params) => params.classify_dim_slot(n),
+        TypeParamEnv::Bound { sigma, use_site } => match sigma.get(n) {
+            Some(Type::TypeParam(bound)) => use_site.classify_dim_slot(bound),
+            Some(Type::ScalarParam(bound)) => DimSlotClass::DimParam(bound),
+            _ => DimSlotClass::Concrete,
         },
-    };
-    if rctx.dim_params.contains(n) {
-        DimSlotClass::DimParam(n)
-    } else if rctx.type_params.contains(n) {
-        DimSlotClass::KindMisuse(n)
-    } else {
-        DimSlotClass::Concrete
     }
-}
-
-/// The alias body being instantiated: its params' bindings, the instantiation
-/// depth and the use site's span.
-#[derive(Clone, Copy)]
-pub(crate) struct AliasBodySubst<'a> {
-    sigma: &'a HashMap<String, Type>,
-    depth: usize,
-    use_span: SourceSpan,
 }
 
 /// Resolve `name<type_args>` when `name` is a parameterized builtin type
 /// constructor (a row of
-/// [`PARAMETERIZED_BUILTIN_TYPES`](crate::parameterized_builtins::PARAMETERIZED_BUILTIN_TYPES)), at a use site
-/// (`subst` is `None`) or inside an alias body being instantiated (`subst` is
-/// that body's [`AliasBodySubst`]).
+/// [`PARAMETERIZED_BUILTIN_TYPES`](crate::parameterized_builtins::PARAMETERIZED_BUILTIN_TYPES)),
+/// under `rctx`: at a use site, or inside an alias body under its binding
+/// ([`ResolutionCtx::with_bound`]).
 ///
-/// Each type argument resolves by its row's [`SlotKind`], the same way on both
-/// paths except for which full-type resolver a full-type slot recurses into:
+/// Each type argument resolves by its row's [`SlotKind`]:
 ///
-/// - [`SlotKind::Type`]: [`resolve_type_expr`] at a use site,
-///   [`resolve_type_alias_expr_with_subst`] in an alias body;
+/// - [`SlotKind::Type`]: [`resolve_type_expr`] under `rctx`;
 /// - [`SlotKind::TypeWithoutDimParams`] (`Range`): the same, with no
 ///   dimension-kinded parameter in scope;
 /// - [`SlotKind::IntLiteral`] (`Tensor`, `Matrix`): an integer literal;
 /// - [`SlotKind::Dimension`] (`Scalar`, `Vector3`, `Point3`): classified by
 ///   [`classify_dim_slot`]. A dimension-kinded parameter gives
 ///   `Type::ScalarParam`; a parameter that is not dimension-kinded gives one
-///   `DimParamKind` error and `Some(Type::Error)`, labelled at the argument at
-///   a use site and at the use site's span in an alias body; anything else
-///   resolves through [`resolve_type_alias_expr_to_dimension`].
+///   `DimParamKind` error and `Some(Type::Error)`; anything else resolves
+///   through [`resolve_type_alias_expr_to_dimension`].
+///
+/// Every label is anchored by [`ResolutionCtx::anchor`]: at the argument at a
+/// use site, at the use site's span inside an alias body.
 ///
 /// Returns `None` without a diagnostic when `name` is not a row. A count of
 /// `type_args` that does not match the row's arity is one coded
@@ -4004,7 +3944,6 @@ pub(crate) fn resolve_parameterized_builtin_type(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
     rctx: &ResolutionCtx,
-    subst: Option<AliasBodySubst<'_>>,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) -> Option<Type> {
@@ -4019,17 +3958,13 @@ pub(crate) fn resolve_parameterized_builtin_type(
         diagnostics.push(diagnostic);
         return Some(Type::Error);
     }
-    let sigma = subst.map(|s| s.sigma);
     let mut values = Vec::with_capacity(type_args.len());
     for (kind, arg) in row.slots.iter().zip(type_args) {
         let value = match *kind {
-            SlotKind::Type => {
-                SlotValue::Type(resolve_full_type_slot(arg, rctx, subst, diagnostics)?)
-            }
-            SlotKind::TypeWithoutDimParams => SlotValue::Type(resolve_full_type_slot(
+            SlotKind::Type => SlotValue::Type(resolve_type_expr(arg, rctx, diagnostics)?),
+            SlotKind::TypeWithoutDimParams => SlotValue::Type(resolve_type_expr(
                 arg,
                 &rctx.without_dim_params(),
-                subst,
                 diagnostics,
             )?),
             SlotKind::IntLiteral(slot) => SlotValue::Int(expect_integer_literal_type_arg(
@@ -4037,8 +3972,9 @@ pub(crate) fn resolve_parameterized_builtin_type(
                 row.name,
                 slot,
                 diagnostics,
+                rctx.anchor(arg.span),
             )?),
-            SlotKind::Dimension => match classify_dim_slot(arg, rctx, sigma) {
+            SlotKind::Dimension => match classify_dim_slot(arg, rctx) {
                 DimSlotClass::DimParam(n) => SlotValue::Type(Type::ScalarParam(n.to_string())),
                 DimSlotClass::KindMisuse(n) => {
                     diagnostics.push(
@@ -4049,19 +3985,14 @@ pub(crate) fn resolve_parameterized_builtin_type(
                         ))
                         .with_code(DiagnosticCode::DimParamKind)
                         .with_label(DiagnosticLabel::new(
-                            subst.map_or(arg.span, |s| s.use_span),
+                            rctx.anchor(arg.span),
                             "this type parameter is not dimension-kinded",
                         )),
                     );
                     return Some(Type::Error);
                 }
                 DimSlotClass::Concrete => {
-                    let dimension = resolve_type_alias_expr_to_dimension(
-                        arg,
-                        rctx.aliases,
-                        sigma,
-                        diagnostics,
-                    )?;
+                    let dimension = resolve_type_alias_expr_to_dimension(arg, rctx, diagnostics)?;
                     SlotValue::Type(Type::Scalar { dimension })
                 }
             },
@@ -4071,30 +4002,16 @@ pub(crate) fn resolve_parameterized_builtin_type(
     Some(row.instantiate(values))
 }
 
-/// Resolve a full-type slot of a parameterized builtin with the full-type
-/// resolver of the path `subst` names.
-fn resolve_full_type_slot(
-    arg: &reify_ast::TypeExpr,
-    rctx: &ResolutionCtx,
-    subst: Option<AliasBodySubst<'_>>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<Type> {
-    match subst {
-        None => resolve_type_expr(arg, rctx, diagnostics),
-        Some(s) => {
-            resolve_type_alias_expr_with_subst(arg, rctx, s.sigma, diagnostics, s.depth, s.use_span)
-        }
-    }
-}
-
 /// Pull an unsigned integer out of a type-arg position that requires one
 /// (`Tensor<rank, n, Q>`, `Matrix<m, n, Q>`). Emits a diagnostic and returns
-/// `None` when the arg is not a `TypeExprKind::IntegerLiteral`.
+/// `None` when the arg is not a `TypeExprKind::IntegerLiteral`; the
+/// diagnostic is labelled at `label_span`.
 fn expect_integer_literal_type_arg(
     type_expr: &reify_ast::TypeExpr,
     constructor: &str,
     slot: &str,
     diagnostics: &mut Vec<Diagnostic>,
+    label_span: SourceSpan,
 ) -> Option<usize> {
     match &type_expr.kind {
         reify_ast::TypeExprKind::IntegerLiteral(n) => Some(*n as usize),
@@ -4104,10 +4021,7 @@ fn expect_integer_literal_type_arg(
                     "`{}` expects an integer literal for `{}`, found `{}`",
                     constructor, slot, type_expr
                 ))
-                .with_label(DiagnosticLabel::new(
-                    type_expr.span,
-                    "expected integer literal",
-                )),
+                .with_label(DiagnosticLabel::new(label_span, "expected integer literal")),
             );
             None
         }
@@ -4196,12 +4110,9 @@ pub(crate) fn resolve_alias_dfs(
     };
     // Cycle detected: name is already being resolved up the call stack
     if !resolving.insert(name.to_string()) {
-        diagnostics.push(
-            Diagnostic::error(format!("circular type alias '{}'", name))
-                .with_label(DiagnosticLabel::new(decl.span, "forms a cycle")),
-        );
+        diagnostics.push(circular_alias_diagnostic(name, decl.span));
         // Register placeholder to prevent re-processing
-        let type_params = convert_type_params(&decl.type_params, &shadow_only);
+        let type_params = provisional_type_params(&decl.type_params, &shadow_only);
         let entry = TypeAliasEntry {
             name: name.to_string(),
             resolved_type: None,
@@ -4246,7 +4157,7 @@ pub(crate) fn resolve_alias_dfs(
         diagnostics,
         inner_diag_policy,
     );
-    let type_params = convert_type_params(&decl.type_params, &shadow_only);
+    let type_params = provisional_type_params(&decl.type_params, &shadow_only);
     let entry = TypeAliasEntry {
         name: name.to_string(),
         resolved_type: resolved,
@@ -4263,18 +4174,25 @@ pub(crate) fn resolve_alias_dfs(
     resolving.remove(name);
 }
 
-/// The lowering of a type-parameter default naming no builtin: the shadowing
-/// enum when the shadow set holds the bare name, the enum is not generic (see
-/// [`EnumShadow`]) and no sibling parameter in `params`
-/// takes the name (a type parameter outranks the shadow, as in the resolver),
-/// else a `StructureRef`.
+/// The lowering of the default of `params[index]` when it names no builtin: a
+/// type parameter when it is a bare name of a parameter declared EARLIER in
+/// `params`; else the shadowing enum when the shadow set holds the bare name,
+/// the enum is not generic (see [`EnumShadow`]) and neither this parameter nor
+/// a later one takes the name (a type parameter outranks the shadow, as in the
+/// resolver); else a `StructureRef`.
 fn non_builtin_default(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
     params: &[reify_ast::TypeParamDecl],
+    index: usize,
     rctx: &ResolutionCtx,
 ) -> Type {
-    let is_sibling = params.iter().any(|p| p.name == name);
+    let (earlier, own_or_later) = params.split_at(index);
+    let is_earlier_sibling = earlier.iter().any(|p| p.name == name);
+    if is_earlier_sibling && type_args.is_empty() {
+        return Type::TypeParam(name.to_string());
+    }
+    let is_sibling = is_earlier_sibling || own_or_later.iter().any(|p| p.name == name);
     let is_generic_shadowing_enum = rctx.shadow.generic.contains(name);
     if !is_sibling && !is_generic_shadowing_enum && names_shadowing_enum(name, type_args, rctx) {
         Type::Enum(name.to_string())
@@ -4283,37 +4201,48 @@ fn non_builtin_default(
     }
 }
 
-/// Convert parsed TypeParamDecl to compiled TypeParam structs.
-pub(crate) fn convert_type_params(
+/// A written type parameter's bounds, each a trait reference with no arguments.
+fn trait_bounds_of(decl: &reify_ast::TypeParamDecl) -> Vec<reify_ir::TraitBound> {
+    decl.bounds
+        .iter()
+        .map(|b| reify_ir::TraitBound {
+            trait_ref: reify_ir::TraitRef {
+                name: b.clone(),
+                type_args: vec![],
+            },
+        })
+        .collect()
+}
+
+/// The provisional lowering of a written type-parameter list, made without the
+/// module's entity names: a default is a builtin, an earlier sibling, a shadowing
+/// non-generic enum, or else a guessed `StructureRef`. It is read only where
+/// those names are not bound yet (the enum-head seed, the alias DFS) and as
+/// [`ctor_type_params`]' Lower-mode and unresolved fallback; [`lower_type_params`]
+/// is the full lowering.
+pub(crate) fn provisional_type_params(
     decls: &[reify_ast::TypeParamDecl],
     rctx: &ResolutionCtx,
 ) -> Vec<reify_ir::TypeParam> {
     decls
         .iter()
-        .map(|d| {
-            let bounds = d
-                .bounds
-                .iter()
-                .map(|b| reify_ir::TraitBound {
-                    trait_ref: reify_ir::TraitRef {
-                        name: b.clone(),
-                        type_args: vec![],
-                    },
-                })
-                .collect();
-            // Resolve a named default: a builtin type first; then a bare
-            // non-generic shadowing enum from the shadow set, unless a sibling
-            // type parameter has that name; else a StructureRef (a concrete name,
-            // not a type variable). Lowering through the full resolver is #5994's.
+        .enumerate()
+        .map(|(index, d)| {
+            let bounds = trait_bounds_of(d);
+            // Resolve a named default: a builtin type first; then a bare earlier
+            // sibling as a type parameter; then a bare non-generic shadowing enum
+            // from the shadow set, unless a sibling type parameter has that name;
+            // else a StructureRef (a concrete name, not a type variable).
             // DimensionalOp/IntegerLiteral/Auto cannot appear as type-parameter defaults —
             // the grammar restricts those to type_arg_list slots, so those arms are unreachable.
             // QualifiedAssoc defaults (e.g. `T = Beam::Material`) are valid grammar but
             // resolution to a concrete Type is deferred to task ιₑ; they produce None here.
             let default = d.default.as_ref().and_then(|te| match &te.kind {
-                reify_ast::TypeExprKind::Named { name, type_args } => Some(
-                    resolve_type_name(name)
-                        .unwrap_or_else(|| non_builtin_default(name, type_args, decls, rctx)),
-                ),
+                reify_ast::TypeExprKind::Named { name, type_args } => {
+                    Some(resolve_type_name(name).unwrap_or_else(|| {
+                        non_builtin_default(name, type_args, decls, index, rctx)
+                    }))
+                }
                 reify_ast::TypeExprKind::DimensionalOp { .. } => {
                     unreachable!(
                         "dimensional operator cannot appear as a type-parameter default; \
@@ -4359,48 +4288,61 @@ pub(crate) fn convert_type_params(
 /// `f` is called for the outer `Applied` node first, then for any `Applied`
 /// nodes inside its `args` (depth-first pre-order).
 ///
-/// Used by `phase_pending_bound_checks` (entities_phase.rs) to sweep each
-/// structure template's `value_cell.cell_type` for applied-structure nodes
-/// that need arity and bound validation.
+/// Used by [`check_applied_nodes_in`] and [`check_substituted_applied_nodes`]
+/// to find the applied-structure nodes of a type that need arity and bound
+/// validation.
 pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str, &'a [Type])) {
+    walk_type_for_applied_where(ty, &|_, _, _| false, f);
+}
+
+/// [`walk_type_for_applied`], except that it does not descend into an
+/// argument for which `skip(head, position, arg)` holds (the node itself is
+/// still passed to `f`).
+fn walk_type_for_applied_where<'a>(
+    ty: &'a Type,
+    skip: &impl Fn(&str, usize, &Type) -> bool,
+    f: &mut impl FnMut(&'a str, &'a [Type]),
+) {
     match ty {
         Type::Applied { name, args } => {
             f(name, args);
-            for arg in args {
-                walk_type_for_applied(arg, f);
+            for (position, arg) in args.iter().enumerate() {
+                if !skip(name, position, arg) {
+                    walk_type_for_applied_where(arg, skip, f);
+                }
             }
         }
         Type::List(inner) | Type::Set(inner) | Type::Option(inner) | Type::Keyed(inner)
         | Type::Range(inner) | Type::Complex(inner) => {
-            walk_type_for_applied(inner, f);
+            walk_type_for_applied_where(inner, skip, f);
         }
         Type::Map(key, val) => {
-            walk_type_for_applied(key, f);
-            walk_type_for_applied(val, f);
+            walk_type_for_applied_where(key, skip, f);
+            walk_type_for_applied_where(val, skip, f);
         }
         Type::Field { domain, codomain } => {
-            walk_type_for_applied(domain, f);
-            walk_type_for_applied(codomain, f);
+            walk_type_for_applied_where(domain, skip, f);
+            walk_type_for_applied_where(codomain, skip, f);
         }
         Type::Point { quantity, .. }
         | Type::Vector { quantity, .. }
         | Type::Tensor { quantity, .. }
         | Type::Matrix { quantity, .. } => {
-            walk_type_for_applied(quantity, f);
+            walk_type_for_applied_where(quantity, skip, f);
         }
         Type::Union(variants) => {
             for v in variants {
-                walk_type_for_applied(v, f);
+                walk_type_for_applied_where(v, skip, f);
             }
         }
         Type::Function { params, return_type } => {
             for p in params {
-                walk_type_for_applied(p, f);
+                walk_type_for_applied_where(p, skip, f);
             }
-            walk_type_for_applied(return_type, f);
+            walk_type_for_applied_where(return_type, skip, f);
         }
         Type::Projection { base, .. } => {
-            walk_type_for_applied(base, f);
+            walk_type_for_applied_where(base, skip, f);
         }
         // Leaf types — no inner types to recurse into.
         Type::Bool
@@ -4471,35 +4413,171 @@ pub(crate) fn check_applied_type_arg_bounds(
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
-    let target = match registries.templates.get(name) {
-        Some(t) => t,
-        None => return, // External / unknown structure — skip without error.
-    };
+    match judge_applied_type_args(name, args, |_| true, binding, registries, span) {
+        Ok(violations) => diagnostics.extend(violations),
+        Err(arity) => diagnostics.push(arity),
+    }
+}
 
+/// Bind `args` to `name`'s type parameters and judge, with
+/// `type_arg_bound_violations`, each bound argument whose position `judged`
+/// selects: the one home of the `DiagnosticCode::TypeArgBound` coding.
+///
+/// `Err` carries the arity diagnostic when the arguments do not bind; an
+/// unknown (external) `name` judges nothing.
+fn judge_applied_type_args(
+    name: &str,
+    args: &[Type],
+    judged: impl Fn(usize) -> bool,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    span: SourceSpan,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let Some(target) = registries.templates.get(name) else {
+        return Ok(Vec::new()); // External / unknown structure — skip without error.
+    };
     let ctor = TypeCtor {
         kind: TypeCtorKind::Structure,
         name,
     };
-    let sigma = match bind_type_args(
+    let sigma = bind_type_args(
         TypeArity::Declared(&target.type_params),
         args.to_vec(),
         ctor,
         span,
-    ) {
-        Ok(sigma) => sigma,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
+    )?;
+    Ok(sigma
+        .args()
+        .iter()
+        .zip(&target.type_params)
+        .enumerate()
+        .filter(|(position, _)| judged(*position))
+        .flat_map(|(_, (arg, tp))| {
+            type_arg_bound_violations(arg, tp, name, binding, registries, span)
+        })
+        .map(|d| d.with_code(DiagnosticCode::TypeArgBound))
+        .collect())
+}
+
+/// Check every `Type::Applied` node in `ty`, at any depth, with
+/// [`check_applied_type_arg_bounds`]: the one walk-and-check over a type's
+/// applied structures.
+///
+/// `phase_pending_bound_checks` (entities_phase.rs) runs it over each
+/// structure value-cell type and over each type argument written at a sub or
+/// trait-bound use site, so `Box<Pair<Widget>>()` has its inner `Pair<Widget>`
+/// checked against `Pair`'s own bounds. A resolver-built `Applied` is already
+/// arity-bound, and one whose arity failed resolved to `Type::Error`, which
+/// holds no node to walk, so no arity error is reported twice.
+///
+/// ## Where each applied node's verdict lives
+///
+/// The one statement of this rule; the other bound-check items point here.
+/// Each applied node is judged in exactly one home:
+///
+/// - **Use-site walk** (this function, over a value-cell type or a sub or
+///   trait-bound type argument): every node written there, with the use's
+///   span, except inside a position that holds its head's concrete declared
+///   default ([`is_concrete_declared_default`]: the default carries no type
+///   parameter). The argument in that position is still judged against its
+///   own parameter's bounds by the node's check. A default that forwards a
+///   parameter (`B = Pair<A>`) changes verdict per use, so it is never
+///   skipped: where the resolver pads it into a use (#9358,
+///   `param c : H4<Widget>` for `H4<X, B = Pair<X>>`), this walk judges it,
+///   per use.
+/// - **Generic sweep**: a generic's own value cells take the use-site walk.
+///   A forwarded argument (`T`, or a projection over one) is unjudged there.
+/// - **Monomorph forwarded positions**: a monomorph's value cell goes to
+///   [`check_substituted_applied_nodes`] instead, which judges only the
+///   arguments the generic wrote as a forwarded parameter, now substituted.
+///   Nothing else in the cell changes verdict under the substitution: a
+///   concrete argument and an applied one (judged by its head) were judged
+///   by the generic sweep, which also reported any arity error, and a node
+///   inside a substituted value was judged at the use site that wrote it or
+///   at a default's declaration (that function walks the written type, where
+///   the value is a type-parameter leaf).
+///   That rests on a seeded value being concrete: one that still carries a
+///   type parameter is never seeded (`classify_non_auto_type_args`, #6854).
+/// - **Concrete default at its declaration**:
+///   `PendingBoundCheck::TypeParamDefault` judges a declared default's nodes
+///   once, at the type parameter's declaration, whether a use omits the
+///   argument, the resolver pads it in (`H2<Bolt>` for
+///   `H2<A, B = Pair<Widget>>`), it is seeded into an `auto:` monomorph, or
+///   it is never used. An explicitly written argument equal to the concrete
+///   default is skipped by the use-site walk too: its verdicts are the
+///   declaration's, reported once.
+///
+/// Not covered: a sub use site does not pad its type arguments, so a
+/// forwarding default it omits has its effective value judged nowhere
+/// (`sub b = B5<Widget>()` for `B5<A, T = Pair<A>>` never judges
+/// `Pair<Widget>`).
+pub(crate) fn check_applied_nodes_in(
+    ty: &Type,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+    span: SourceSpan,
+) {
+    let skip = |head: &str, position: usize, arg: &Type| {
+        is_concrete_declared_default(head, position, arg, registries)
+    };
+    walk_type_for_applied_where(ty, &skip, &mut |name, args| {
+        check_applied_type_arg_bounds(name, args, binding, registries, diagnostics, span);
+    });
+}
+
+/// Whether `arg`, at `position` of an applied `head`, is `head`'s declared
+/// default for that position and that default carries no type parameter
+/// (the skip of [`check_applied_nodes_in`]'s use-site walk).
+fn is_concrete_declared_default(
+    head: &str,
+    position: usize,
+    arg: &Type,
+    registries: TypeArgBoundRegistries<'_>,
+) -> bool {
+    registries
+        .templates
+        .get(head)
+        .and_then(|template| template.type_params.get(position))
+        .and_then(|tp| tp.default.as_ref())
+        .is_some_and(|default| {
+            default == arg && !default.any_descendant(&|t| matches!(t, Type::TypeParam(_)))
+        })
+}
+
+/// Judge, in a monomorph's value cell, only the arguments its generic wrote
+/// as a forwarded type parameter (`T`, or a projection over one) that
+/// `substitution` replaces, each as its substituted value (`Widget` for
+/// `Pair` in `param px : Pair<T>`, `T := Widget`): the "monomorph forwarded
+/// positions" home of [`check_applied_nodes_in`]'s rule.
+pub(crate) fn check_substituted_applied_nodes(
+    written: &Type,
+    substitution: &HashMap<String, Type>,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+    span: SourceSpan,
+) {
+    walk_type_for_applied(written, &mut |name, args| {
+        let substituted: Vec<Type> = args
+            .iter()
+            .map(|arg| substitute_type_params(arg, substitution))
+            .collect();
+        let rejudged = |position: usize| {
+            args.get(position).is_some_and(|written_arg| {
+                matches!(written_arg, Type::TypeParam(_) | Type::Projection { .. })
+                    && substituted[position] != *written_arg
+            })
+        };
+        if !(0..args.len()).any(rejudged) {
             return;
         }
-    };
-
-    for (arg, tp) in sigma.args().iter().zip(&target.type_params) {
-        diagnostics.extend(
-            type_arg_bound_violations(arg, tp, name, binding, registries, span)
-                .into_iter()
-                .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
-        );
-    }
+        if let Ok(violations) =
+            judge_applied_type_args(name, &substituted, rejudged, binding, registries, span)
+        {
+            diagnostics.extend(violations);
+        }
+    });
 }
 
 // ─── task 4796 — def-site validation guard for pub parametric aliases ─────────
@@ -4728,7 +4806,6 @@ pub(crate) fn validate_pub_parametric_alias_def_site(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parameterized_builtins::{PARAMETERIZED_BUILTIN_TYPES, ParamBuiltin, SlotKind};
 
     /// A module context over the given names, with no enum shadow.
     fn module_ctx<'a>(
@@ -5352,7 +5429,11 @@ mod tests {
         let reg = one_entry_alias_registry("Velocity", DimensionVector::MASS, true);
         let expr = named_type_expr("Velocity");
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let dim = resolve_type_alias_expr_to_dimension(&expr, &reg, None, &mut diags);
+        let dim = resolve_type_alias_expr_to_dimension(
+            &expr,
+            &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
+            &mut diags,
+        );
 
         assert_eq!(
             dim,
@@ -5375,8 +5456,7 @@ mod tests {
         let mut non_builtin_diags: Vec<Diagnostic> = Vec::new();
         let non_builtin_dim = resolve_type_alias_expr_to_dimension(
             &non_builtin_expr,
-            &non_builtin_reg,
-            None,
+            &module_ctx(&non_builtin_reg, &TypeCtorTable::default(), &HashSet::new()),
             &mut non_builtin_diags,
         );
         assert_eq!(
@@ -5654,7 +5734,6 @@ mod tests {
             "Keyed",
             &args,
             &module_ctx(&reg, &structure_names, &trait_names),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -5671,7 +5750,6 @@ mod tests {
             "List",
             &args,
             &module_ctx(&reg, &structure_names, &trait_names),
-            None,
             &mut list_diags,
             SourceSpan::new(0, 0),
         );
@@ -5688,310 +5766,6 @@ mod tests {
                 Box::new(Type::String),
                 Box::new(Type::StructureRef("Vent".into())),
             )),
-        );
-    }
-
-    #[test]
-    fn resolve_parameterized_builtin_type_in_alias_body_resolves_keyed_distinct_from_list() {
-        let reg = TypeAliasRegistry::new();
-        // No use site here, so no entity names are in scope — the same empty
-        // bundle the alias-DFS pre-pass passes. The inner type arg is supplied
-        // through the alias body's binding instead, which is exactly what the
-        // alias-body path exists to exercise: `Keyed<T>` with `T := Vent`.
-        let no_entities = HashSet::new();
-        let no_ctors = TypeCtorTable::default();
-        let use_site = module_ctx(&reg, &no_ctors, &no_entities);
-        let mut subst = HashMap::new();
-        subst.insert("T".to_string(), Type::StructureRef("Vent".into()));
-        let args = [named_type_expr("T")];
-        let alias_body = AliasBodySubst {
-            sigma: &subst,
-            depth: 0,
-            use_span: SourceSpan::empty(0),
-        };
-
-        let mut diags = Vec::new();
-        let keyed = resolve_parameterized_builtin_type(
-            "Keyed",
-            &args,
-            &use_site,
-            Some(alias_body),
-            &mut diags,
-            SourceSpan::new(0, 0),
-        );
-        assert_eq!(
-            keyed,
-            Some(Type::Keyed(Box::new(Type::StructureRef("Vent".into())))),
-            "Keyed<T>[T:=Vent] (alias-body path) should resolve to the keyed-collection kind",
-        );
-        assert!(diags.is_empty(), "no diagnostics expected; got {:?}", diags);
-
-        let mut list_diags = Vec::new();
-        let list = resolve_parameterized_builtin_type(
-            "List",
-            &args,
-            &use_site,
-            Some(alias_body),
-            &mut list_diags,
-            SourceSpan::new(0, 0),
-        );
-        assert_eq!(
-            list,
-            Some(Type::List(Box::new(Type::StructureRef("Vent".into())))),
-        );
-        assert_ne!(
-            keyed, list,
-            "Keyed<Vent> must be distinct from List<Vent> (alias-body path)",
-        );
-    }
-
-    // ── task 8903 (S8-ο): one table-driven resolver for both paths ────────────
-
-    /// An integer-literal type argument with a synthetic zero span.
-    fn int_literal_type_expr(n: u32) -> reify_ast::TypeExpr {
-        reify_ast::TypeExpr {
-            kind: reify_ast::TypeExprKind::IntegerLiteral(n),
-            span: reify_core::SourceSpan::new(0, 0),
-        }
-    }
-
-    /// One argument per slot of `row`: an integer literal for an IntLiteral
-    /// slot, `dimension` for a Dimension slot and `full_type` for the others.
-    fn args_for_row(
-        row: &ParamBuiltin,
-        full_type: &str,
-        dimension: &str,
-    ) -> Vec<reify_ast::TypeExpr> {
-        row.slots
-            .iter()
-            .map(|kind| match kind {
-                SlotKind::IntLiteral(_) => int_literal_type_expr(3),
-                SlotKind::Type | SlotKind::TypeWithoutDimParams => named_type_expr(full_type),
-                SlotKind::Dimension => named_type_expr(dimension),
-            })
-            .collect()
-    }
-
-    /// Every row resolves its concrete spelling at the use site to what its
-    /// alias-body spelling (each non-literal slot a param bound in sigma to the
-    /// concrete arg's type) resolves to: a row that works on one path only reds.
-    #[test]
-    fn every_parameterized_builtin_row_resolves_alike_at_use_site_and_in_alias_body() {
-        let reg = TypeAliasRegistry::new();
-        let no_names = HashSet::new();
-        let no_ctors = TypeCtorTable::default();
-        let rctx = module_ctx(&reg, &no_ctors, &no_names);
-        for row in PARAMETERIZED_BUILTIN_TYPES {
-            let concrete = args_for_row(row, "Real", "Length");
-            let mut diags = Vec::new();
-            let at_use_site = resolve_parameterized_builtin_type(
-                row.name,
-                &concrete,
-                &rctx,
-                None,
-                &mut diags,
-                SourceSpan::new(0, 0),
-            );
-
-            let mut sigma = HashMap::new();
-            let body_args: Vec<_> = concrete
-                .iter()
-                .enumerate()
-                .map(|(i, arg)| {
-                    if matches!(arg.kind, reify_ast::TypeExprKind::IntegerLiteral(_)) {
-                        return arg.clone();
-                    }
-                    let param = format!("P{i}");
-                    let bound = resolve_type_expr(arg, &rctx, &mut diags)
-                        .unwrap_or_else(|| panic!("`{}` slot {i}: {arg} must resolve", row.name));
-                    sigma.insert(param.clone(), bound);
-                    named_type_expr(&param)
-                })
-                .collect();
-            let subst = AliasBodySubst {
-                sigma: &sigma,
-                depth: 0,
-                use_span: SourceSpan::empty(0),
-            };
-            let in_alias_body = resolve_parameterized_builtin_type(
-                row.name,
-                &body_args,
-                &rctx,
-                Some(subst),
-                &mut diags,
-                SourceSpan::new(0, 0),
-            );
-
-            assert!(
-                at_use_site.is_some(),
-                "`{}` must resolve at the use site",
-                row.name
-            );
-            assert_eq!(
-                at_use_site, in_alias_body,
-                "`{}`: the two paths disagree",
-                row.name
-            );
-            assert!(
-                diags.is_empty(),
-                "`{}`: no diagnostics expected, got {diags:?}",
-                row.name
-            );
-        }
-    }
-
-    /// In an alias body, a Dimension slot whose arg the alias binds to a use-site
-    /// type param classifies that param as the direct spelling does; a name the
-    /// alias does not bind is never read as a use-site param.
-    #[test]
-    fn alias_body_dimension_slot_classifies_a_bound_type_param() {
-        let reg = TypeAliasRegistry::new();
-        let no_names = HashSet::new();
-        let type_params: HashSet<String> = ["L".to_string(), "T".to_string()].into();
-        let dim_params: HashSet<String> = ["L".to_string()].into();
-        let no_ctors = TypeCtorTable::default();
-        let rctx =
-            module_ctx(&reg, &no_ctors, &no_names).with_type_params(&type_params, &dim_params);
-        let use_span = SourceSpan::new(40, 44);
-        let dimension_rows = PARAMETERIZED_BUILTIN_TYPES
-            .iter()
-            .filter(|row| row.slots.contains(&SlotKind::Dimension));
-        for row in dimension_rows {
-            let mut use_site_diags = Vec::new();
-            let direct = resolve_parameterized_builtin_type(
-                row.name,
-                &args_for_row(row, "Real", "L"),
-                &rctx,
-                None,
-                &mut use_site_diags,
-                SourceSpan::new(0, 0),
-            );
-            assert!(
-                use_site_diags.is_empty(),
-                "`{}<L>`: {use_site_diags:?}",
-                row.name
-            );
-            let body_args = args_for_row(row, "Real", "Q");
-            let in_body = |sigma: &HashMap<String, Type>, args: &[reify_ast::TypeExpr]| {
-                let mut diags = Vec::new();
-                let subst = AliasBodySubst {
-                    sigma,
-                    depth: 0,
-                    use_span,
-                };
-                let ty = resolve_parameterized_builtin_type(
-                    row.name,
-                    args,
-                    &rctx,
-                    Some(subst),
-                    &mut diags,
-                    SourceSpan::new(0, 0),
-                );
-                (ty, diags)
-            };
-
-            // Bound to the dimension-kinded L: the ScalarParam form.
-            let sigma = HashMap::from([("Q".to_string(), Type::TypeParam("L".to_string()))]);
-            let (ty, diags) = in_body(&sigma, &body_args);
-            assert_eq!(
-                ty, direct,
-                "`{}`: Q := L must resolve like `{}<L>`",
-                row.name, row.name
-            );
-            assert!(
-                diags.is_empty(),
-                "`{}`: Q := L must be clean, got {diags:?}",
-                row.name
-            );
-
-            // Bound to L's ScalarParam form, as an outer alias that passed L
-            // through its own dimension slot binds it: the same ScalarParam form.
-            let sigma = HashMap::from([("Q".to_string(), Type::ScalarParam("L".to_string()))]);
-            let (ty, diags) = in_body(&sigma, &body_args);
-            assert_eq!(
-                ty, direct,
-                "`{}`: Q := ScalarParam(L) must resolve like `{}<L>`",
-                row.name, row.name
-            );
-            assert!(
-                diags.is_empty(),
-                "`{}`: Q := ScalarParam(L) must be clean, got {diags:?}",
-                row.name
-            );
-
-            // Bound to the plain T: one DimParamKind naming T, at the use site.
-            let sigma = HashMap::from([("Q".to_string(), Type::TypeParam("T".to_string()))]);
-            let (ty, diags) = in_body(&sigma, &body_args);
-            assert_eq!(ty, Some(Type::Error), "`{}`: Q := T must poison", row.name);
-            assert_eq!(
-                diags.len(),
-                1,
-                "`{}`: one diagnostic expected, got {diags:?}",
-                row.name
-            );
-            assert_eq!(diags[0].code, Some(DiagnosticCode::DimParamKind));
-            assert!(
-                diags[0].message.contains("'T'"),
-                "got {:?}",
-                diags[0].message
-            );
-            assert_eq!(
-                diags[0].labels[0].span, use_span,
-                "`{}`: label at the use site",
-                row.name
-            );
-
-            // Hygiene: the body's own unbound `L` is not the use site's `L`.
-            let (ty, diags) = in_body(&HashMap::new(), &args_for_row(row, "Real", "L"));
-            assert_ne!(
-                ty, direct,
-                "`{}`: the body captured the use site's `L`",
-                row.name
-            );
-            assert!(
-                !diags.is_empty(),
-                "`{}`: an unbound body name must error",
-                row.name
-            );
-        }
-    }
-
-    /// The one alias-to-dimension resolver reads a dimension bound in sigma.
-    #[test]
-    fn resolve_type_alias_expr_to_dimension_reads_the_alias_body_binding() {
-        let reg = TypeAliasRegistry::new();
-        let q_per_time = reify_ast::TypeExpr {
-            kind: reify_ast::TypeExprKind::DimensionalOp {
-                op: reify_ast::DimOp::Div,
-                left: Box::new(named_type_expr("Q")),
-                right: Box::new(named_type_expr("Time")),
-            },
-            span: reify_core::SourceSpan::new(0, 0),
-        };
-        let sigma = HashMap::from([(
-            "Q".to_string(),
-            Type::Scalar {
-                dimension: DimensionVector::LENGTH,
-            },
-        )]);
-
-        let mut diags = Vec::new();
-        let bound =
-            resolve_type_alias_expr_to_dimension(&q_per_time, &reg, Some(&sigma), &mut diags);
-        assert_eq!(
-            bound,
-            Some(DimensionVector::LENGTH.div(&DimensionVector::TIME))
-        );
-        assert!(diags.is_empty(), "no diagnostics expected, got {diags:?}");
-
-        let mut diags = Vec::new();
-        let unbound = resolve_type_alias_expr_to_dimension(&q_per_time, &reg, None, &mut diags);
-        assert_eq!(unbound, None);
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("cannot resolve 'Q'")),
-            "expected the unresolved-dimension error, got {diags:?}"
         );
     }
 
@@ -6021,7 +5795,6 @@ mod tests {
             "Keyed",
             &args,
             &module_ctx(&reg, &structure_names, &trait_names),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -6039,10 +5812,10 @@ mod tests {
     }
 
     /// `structure def Foo<T = Beam::Material>` parses to a `QualifiedAssoc` default.
-    /// `convert_type_params` must defer gracefully (default = None) rather than
+    /// `provisional_type_params` must defer gracefully (default = None) rather than
     /// panicking — resolution is deferred to task ιₑ.
     #[test]
-    fn convert_type_params_qualified_assoc_default_defers_to_none() {
+    fn provisional_type_params_qualified_assoc_default_defers_to_none() {
         let span = reify_core::SourceSpan::new(0, 0);
         let decl = reify_ast::TypeParamDecl {
             name: "T".into(),
@@ -6057,7 +5830,7 @@ mod tests {
             }),
             span,
         };
-        let result = convert_type_params(&[decl], &ResolutionCtx::empty());
+        let result = provisional_type_params(&[decl], &ResolutionCtx::empty());
         assert_eq!(result.len(), 1, "expected one TypeParam");
         assert_eq!(result[0].name, "T");
         assert_eq!(
@@ -6320,7 +6093,6 @@ mod tests {
             "Range",
             &args,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -6343,7 +6115,6 @@ mod tests {
             "Range",
             &args,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(0, 0),
         );
@@ -6364,7 +6135,6 @@ mod tests {
             "Range",
             &[],
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(3, 9),
         );
@@ -6391,7 +6161,6 @@ mod tests {
             "Range",
             &args,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags,
             SourceSpan::new(3, 9),
         );
@@ -6495,8 +6264,8 @@ mod tests {
     }
 
     /// A default that names an earlier type parameter below its top level
-    /// (`<A = Length, B = Option<A>>`, in the `TypeParam` form #5994 lowers the
-    /// name to) takes that parameter's filled argument at depth.
+    /// (`<A = Length, B = Option<A>>`, in the `TypeParam` form the full lowering
+    /// gives the name, #5994) takes that parameter's filled argument at depth.
     #[test]
     fn argless_enum_annotation_fills_nested_earlier_param_default() {
         let defaulted = |name: &str, default: Type| reify_ir::TypeParam {
@@ -6583,12 +6352,18 @@ mod tests {
         let te_dimensionless = named_type_expr("Dimensionless");
 
         let mut diags_real = Vec::new();
-        let result_real =
-            resolve_type_alias_expr_to_dimension(&te_real, &reg, None, &mut diags_real);
+        let result_real = resolve_type_alias_expr_to_dimension(
+            &te_real,
+            &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
+            &mut diags_real,
+        );
 
         let mut diags_dim = Vec::new();
-        let result_dim =
-            resolve_type_alias_expr_to_dimension(&te_dimensionless, &reg, None, &mut diags_dim);
+        let result_dim = resolve_type_alias_expr_to_dimension(
+            &te_dimensionless,
+            &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
+            &mut diags_dim,
+        );
 
         assert!(
             diags_real.is_empty(),
@@ -6640,7 +6415,6 @@ mod tests {
             "Vector3",
             &args_real,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_v3_real,
             SourceSpan::new(0, 0),
         );
@@ -6650,7 +6424,6 @@ mod tests {
             "Vector3",
             &args_dim,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_v3_dim,
             SourceSpan::new(0, 0),
         );
@@ -6675,7 +6448,6 @@ mod tests {
             "Scalar",
             &args_real,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_sc_real,
             SourceSpan::new(0, 0),
         );
@@ -6685,7 +6457,6 @@ mod tests {
             "Scalar",
             &args_dim,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
-            None,
             &mut diags_sc_dim,
             SourceSpan::new(0, 0),
         );
@@ -7686,11 +7457,11 @@ mod tests {
     /// a generic shadowing enum keeps the `StructureRef` fallback, and a sibling
     /// type parameter outranks the shadow.
     #[test]
-    fn convert_type_params_generic_shadowing_default_keeps_structure_ref() {
+    fn provisional_type_params_generic_shadowing_default_keeps_structure_ref() {
         let shadow = EnumShadow::new(name_set(&["G", "P"]), name_set(&["G"]));
         let rctx = ResolutionCtx::empty().with_enum_shadow(&shadow);
         let defaults = |decls: &[reify_ast::TypeParamDecl]| {
-            convert_type_params(decls, &rctx)
+            provisional_type_params(decls, &rctx)
                 .into_iter()
                 .map(|tp| tp.default)
                 .collect::<Vec<_>>()
@@ -7774,7 +7545,7 @@ mod tests {
     }
 
     /// A constructor with no written default resolves nothing: its parameters
-    /// come back exactly as `convert_type_params` lowered them, and a parameter
+    /// come back exactly as `provisional_type_params` lowered them, and a parameter
     /// after the last default keeps its (absent) default.
     #[test]
     fn ctor_type_params_without_a_default_is_the_lowering() {
@@ -7789,10 +7560,124 @@ mod tests {
         assert_eq!(resolved[0], Some(Type::List(Box::new(Type::Int))));
         assert_eq!(
             resolved[1],
-            convert_type_params(&trailing, &rctx)[1].default
+            provisional_type_params(&trailing, &rctx)[1].default
+        );
+    }
+
+    // ── task 7839: the use-site walk's concrete-default skip ─────────────────
+
+    /// A structure template `name` with `type_params` and nothing else.
+    fn template_with_type_params(
+        name: &str,
+        type_params: Vec<reify_ir::TypeParam>,
+    ) -> TopologyTemplate {
+        TopologyTemplate {
+            name: name.to_string(),
+            doc: None,
+            entity_kind: crate::types::EntityKind::Structure,
+            visibility: crate::types::Visibility::Public,
+            type_params,
+            trait_bounds: vec![],
+            value_cells: vec![],
+            constraints: vec![],
+            realizations: vec![],
+            sub_components: vec![],
+            relations: vec![],
+            ports: vec![],
+            connections: vec![],
+            guarded_groups: vec![],
+            structure_controlling: HashSet::new(),
+            objective: None,
+            meta: HashMap::new(),
+            content_hash: ContentHash(0),
+            is_recursive: false,
+            annotations: vec![],
+            pragmas: vec![],
+            match_arm_groups: vec![],
+            forall_templates: vec![],
+            assoc_fns: vec![],
+            assoc_types: vec![],
+        }
+    }
+
+    /// An unbounded type parameter `name` with `default`.
+    fn defaulted_param(name: &str, default: Option<Type>) -> reify_ir::TypeParam {
+        reify_ir::TypeParam {
+            name: name.to_string(),
+            bounds: vec![],
+            default,
+        }
+    }
+
+    /// `Pair<arg>` as the resolver builds it.
+    fn pair_of(arg: Type) -> Type {
+        Type::Applied {
+            name: "Pair".to_string(),
+            args: vec![arg],
+        }
+    }
+
+    /// `is_concrete_declared_default` holds only for a position whose declared
+    /// default carries no type parameter and equals the argument there:
+    /// `H2<A, B = Pair<Widget>>` skips `Pair<Widget>` at position 1 (padded or
+    /// written explicitly, the argument is the same), while `H4<X, B = Pair<X>>`
+    /// never skips its forwarding default, and a position with no default or
+    /// holding a different argument is never skipped.
+    #[test]
+    fn concrete_declared_default_is_the_only_skipped_position() {
+        let widget = Type::StructureRef("Widget".to_string());
+        let h2 = template_with_type_params(
+            "H2",
+            vec![
+                defaulted_param("A", None),
+                defaulted_param("B", Some(pair_of(widget.clone()))),
+            ],
+        );
+        let x = Type::TypeParam("X".to_string());
+        let h4 = template_with_type_params(
+            "H4",
+            vec![
+                defaulted_param("X", None),
+                defaulted_param("B", Some(pair_of(x.clone()))),
+            ],
+        );
+        let templates: HashMap<String, &TopologyTemplate> =
+            [("H2".to_string(), &h2), ("H4".to_string(), &h4)]
+                .into_iter()
+                .collect();
+        let traits: HashMap<String, &CompiledTrait> = HashMap::new();
+        let registries = TypeArgBoundRegistries {
+            templates: &templates,
+            traits: &traits,
+        };
+        let skipped = |head: &str, position: usize, arg: &Type| {
+            is_concrete_declared_default(head, position, arg, registries)
+        };
+
+        assert!(
+            skipped("H2", 1, &pair_of(widget.clone())),
+            "H2's concrete default Pair<Widget> at position 1 must be skipped"
+        );
+        assert!(
+            !skipped("H4", 1, &pair_of(x)),
+            "H4's forwarding default Pair<X> must never be skipped"
+        );
+        assert!(
+            !skipped("H2", 0, &Type::StructureRef("Bolt".to_string())),
+            "H2's position 0 declares no default, so it is never skipped"
+        );
+        assert!(
+            !skipped("H2", 1, &pair_of(Type::StructureRef("Bolt".to_string()))),
+            "an argument other than the default at a defaulted position is not skipped"
         );
     }
 }
 
 #[cfg(test)]
 mod ctor_default_tests;
+
+#[cfg(test)]
+mod type_param_default_tests;
+
+#[cfg(test)]
+mod type_param_env_tests;

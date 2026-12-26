@@ -20,7 +20,7 @@ use reify_ir::{AutoParam, Completeness, RankedSolveResult, SolveResult, Value, d
 /// `leaf_verdicts`, the checker's own exact comparison), which rejects a
 /// landing on a strict bound whatever box the solve clamped into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StrictBound {
+pub enum StrictBound {
     /// SEED boxes: the bound's own value — a start point may sit on it.
     Kept,
     /// The general CLAMP box: the side is dropped, so the clamp edge is never
@@ -69,7 +69,7 @@ pub(crate) fn default_bounds_for(ty: &Type) -> (f64, f64) {
 
 /// What set one side of a domain.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum BoundSource {
+pub enum BoundSource {
     /// A constraint of the model, read by the derivation.
     Constraint(ConstraintNodeId),
 }
@@ -77,24 +77,26 @@ pub(crate) enum BoundSource {
 /// One side of a domain: closed (`>=`/`<=`) or open (`>`/`<`), with the source
 /// that set it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Endpoint {
+pub enum Endpoint {
     Closed { value: f64, source: BoundSource },
     Open { value: f64, source: BoundSource },
 }
 
 impl Endpoint {
-    pub(crate) fn value(&self) -> f64 {
+    // G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+    pub fn value(&self) -> f64 {
         match self {
             Endpoint::Closed { value, .. } | Endpoint::Open { value, .. } => *value,
         }
     }
 
-    pub(crate) fn is_open(&self) -> bool {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn is_open(&self) -> bool {
         matches!(self, Endpoint::Open { .. })
     }
 
-    #[expect(dead_code, reason = "read once a second bound source exists")] // debt: task 5470
-    pub(crate) fn source(&self) -> &BoundSource {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn source(&self) -> &BoundSource {
         match self {
             Endpoint::Closed { source, .. } | Endpoint::Open { source, .. } => source,
         }
@@ -103,7 +105,7 @@ impl Endpoint {
 
 /// Whether an auto ranges over the reals or the integers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Integrality {
+pub enum Integrality {
     Real,
     Integer,
 }
@@ -127,7 +129,7 @@ pub(crate) fn fits_i64(value: f64) -> bool {
 /// An explicit set of the values an auto may take: non-empty, free of
 /// `Value::Undef`, and free of duplicates, in first-occurrence order.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct FiniteDomain {
+pub struct FiniteDomain {
     members: Vec<Value>,
 }
 
@@ -156,7 +158,8 @@ impl FiniteDomain {
         Ok(Self { members: unique })
     }
 
-    pub(crate) fn members(&self) -> &[Value] {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn members(&self) -> &[Value] {
         &self.members
     }
 }
@@ -164,7 +167,7 @@ impl FiniteDomain {
 /// The sides one auto has gathered so far: the accumulator every source of
 /// sides is merged through, and the one home of the tie rule.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Sides {
+pub struct Sides {
     lo: Option<Endpoint>,
     hi: Option<Endpoint>,
 }
@@ -200,11 +203,13 @@ impl Sides {
         })
     }
 
-    pub(crate) fn lo(&self) -> Option<&Endpoint> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn lo(&self) -> Option<&Endpoint> {
         self.lo.as_ref()
     }
 
-    pub(crate) fn hi(&self) -> Option<&Endpoint> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn hi(&self) -> Option<&Endpoint> {
         self.hi.as_ref()
     }
 }
@@ -215,7 +220,7 @@ impl Sides {
 /// acceptance, so an empty box is a proof; crossing sides alone are no such
 /// proof (see [`ParamDomain`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Refuted {
+pub struct Refuted {
     narrowing: ConstraintNodeId,
 }
 
@@ -224,8 +229,8 @@ impl Refuted {
         Self { narrowing }
     }
 
-    #[cfg(test)]
-    pub(crate) fn narrowing(&self) -> &ConstraintNodeId {
+    // G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+    pub fn narrowing(&self) -> &ConstraintNodeId {
         &self.narrowing
     }
 
@@ -251,7 +256,7 @@ impl Refuted {
 
 /// Why [`ParamDomain::int_range`] has no integer range to give.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IntRangeRefusal {
+pub enum IntRangeRefusal {
     /// The auto is not integer-valued.
     NotInteger,
     /// A side is missing.
@@ -277,7 +282,7 @@ pub(crate) enum IntRangeRefusal {
 /// (`ConstraintUnsatisfiable`). A degenerate domain has no seed box, clamps to
 /// the base box, holds no integer, and reports no default-bounded side.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ParamDomain {
+pub struct ParamDomain {
     lo: Option<Endpoint>,
     hi: Option<Endpoint>,
     integrality: Integrality,
@@ -298,28 +303,31 @@ impl ParamDomain {
         }
     }
 
-    pub(crate) fn lo(&self) -> Option<&Endpoint> {
+    // G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+    pub fn lo(&self) -> Option<&Endpoint> {
         self.lo.as_ref()
     }
 
-    pub(crate) fn hi(&self) -> Option<&Endpoint> {
+    // G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+    pub fn hi(&self) -> Option<&Endpoint> {
         self.hi.as_ref()
     }
 
-    #[cfg(test)]
-    pub(crate) fn integrality(&self) -> Integrality {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn integrality(&self) -> Integrality {
         self.integrality
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "the explicit value-set slot; populated by the discrete domain channel"))] // debt: task 5470
-    pub(crate) fn finite(&self) -> Option<&FiniteDomain> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn finite(&self) -> Option<&FiniteDomain> {
         self.finite.as_ref()
     }
 
     /// The SEED box ([`StrictBound::Kept`]): the sides, each missing one taken
     /// from the base box. `None` when no side is known or the composition is
     /// not a finite `lo < hi` box.
-    pub(crate) fn seed_box(&self) -> Option<(f64, f64)> {
+    // G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+    pub fn seed_box(&self) -> Option<(f64, f64)> {
         if self.lo.is_none() && self.hi.is_none() {
             return None;
         }
@@ -328,7 +336,8 @@ impl ParamDomain {
 
     /// The CLAMP box under `policy`, falling back to the base box WHOLESALE
     /// when the composition is not a finite `lo < hi` box.
-    pub(crate) fn clamp_box(&self, policy: StrictBound) -> (f64, f64) {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn clamp_box(&self, policy: StrictBound) -> (f64, f64) {
         self.composed(policy).unwrap_or(self.base)
     }
 
@@ -348,7 +357,8 @@ impl ParamDomain {
     /// inward (`ceil` below, `floor` above), an open side `c` excludes `c`
     /// (`floor(c) + 1` below, `ceil(c) − 1` above). Uncapped: how large a
     /// range a consumer accepts is the consumer's budget.
-    pub(crate) fn int_range(&self) -> Result<(i64, i64), IntRangeRefusal> {
+    // G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+    pub fn int_range(&self) -> Result<(i64, i64), IntRangeRefusal> {
         if self.integrality != Integrality::Integer {
             return Err(IntRangeRefusal::NotInteger);
         }
@@ -377,7 +387,8 @@ impl ParamDomain {
 
     /// The base-box value standing in for each MISSING side — the bound a
     /// solve over this domain falls back to where no source bounded it.
-    pub(crate) fn default_bounded_sides(&self) -> DefaultBoundedSides {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn default_bounded_sides(&self) -> DefaultBoundedSides {
         (
             self.lo.is_none().then_some(self.base.0),
             self.hi.is_none().then_some(self.base.1),
@@ -387,14 +398,14 @@ impl ParamDomain {
 
 /// The base-box value standing in for each side no source bounded, `(lo, hi)`;
 /// see [`ParamDomain::default_bounded_sides`].
-pub(crate) type DefaultBoundedSides = (Option<f64>, Option<f64>);
+pub type DefaultBoundedSides = (Option<f64>, Option<f64>);
 
 /// One [`ParamDomain`] per auto param, in auto order, plus the derivation's
 /// blind spots: the autos some constraint mentions but the derivation could
 /// not read as a bound on them (esc-5711-3). A missing side of a blind-spot
 /// auto is no evidence that the model left it unbounded.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DomainTable {
+pub struct DomainTable {
     domains: Vec<ParamDomain>,
     blind_spots: HashSet<usize>,
 }
@@ -423,7 +434,8 @@ impl DomainTable {
     }
 
     /// The domain of the auto at index `i`.
-    pub(crate) fn get(&self, i: usize) -> Option<&ParamDomain> {
+    // G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+    pub fn get(&self, i: usize) -> Option<&ParamDomain> {
         self.domains.get(i)
     }
 
@@ -434,7 +446,8 @@ impl DomainTable {
     /// When `autos` does not hold one entry per domain: `autos` must be the
     /// auto list this table was derived for, and pairing any other list would
     /// silently truncate to the shorter of the two.
-    pub(crate) fn for_autos<'t>(
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn for_autos<'t>(
         &'t self,
         autos: &'t [AutoParam],
     ) -> impl Iterator<Item = (&'t AutoParam, &'t ParamDomain)> {
@@ -449,13 +462,14 @@ impl DomainTable {
     }
 
     /// The autos the derivation could not read a bound from (abstention).
-    #[cfg(test)]
-    pub(crate) fn blind_spots(&self) -> &HashSet<usize> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn blind_spots(&self) -> &HashSet<usize> {
         &self.blind_spots
     }
 
     /// Every auto's [`ParamDomain::seed_box`], its base box where it has none.
-    pub(crate) fn seed_boxes(&self) -> Vec<(f64, f64)> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn seed_boxes(&self) -> Vec<(f64, f64)> {
         self.domains
             .iter()
             .map(|domain| domain.seed_box().unwrap_or(domain.base))
@@ -463,7 +477,8 @@ impl DomainTable {
     }
 
     /// Every auto's [`ParamDomain::clamp_box`] under `policy`.
-    pub(crate) fn clamp_boxes(&self, policy: StrictBound) -> Vec<(f64, f64)> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn clamp_boxes(&self, policy: StrictBound) -> Vec<(f64, f64)> {
         self.domains
             .iter()
             .map(|domain| domain.clamp_box(policy))
@@ -520,14 +535,16 @@ impl DomainTable {
     }
 
     /// Every auto's base box, ignoring its sides.
-    pub(crate) fn default_boxes(&self) -> Vec<(f64, f64)> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn default_boxes(&self) -> Vec<(f64, f64)> {
         self.domains.iter().map(|domain| domain.base).collect()
     }
 
     /// The autos with a side no source bounded, each with
     /// [`ParamDomain::default_bounded_sides`]. A two-sided auto is omitted,
     /// and so is a blind spot: its missing side is no evidence (abstention).
-    pub(crate) fn default_bounded_sides(&self) -> Vec<(usize, DefaultBoundedSides)> {
+    // G-allow: solve-on-the-core κ₁ made it public for the searches' bounds; no caller outside the crate until κ₂ #11847, λ #11848
+    pub fn default_bounded_sides(&self) -> Vec<(usize, DefaultBoundedSides)> {
         self.domains
             .iter()
             .enumerate()

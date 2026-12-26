@@ -84,107 +84,58 @@ fn hash_equality_invariant_real() {
     }
 }
 
-/// Documents the **deliberate exception** to the hash-equality invariant for
-/// NaN payloads.
+/// Two NaNs whose payloads differ are one value: `PartialEq` and the content
+/// hash both read every NaN as the canonical `f64::NAN`, so the hash-equality
+/// invariant (`a == b  ⟹  content_hash(a) == content_hash(b)`) holds for NaN
+/// with no exception.
 ///
-/// The standard invariant is: `a == b  ⟹  content_hash(a) == content_hash(b)`
-/// (equivalently: `content_hash(a) != content_hash(b)  ⟹  a != b`).
-///
-/// For NaN-bearing variants, `content_hash()` intentionally **collapses** all
-/// NaN bit patterns to the canonical `f64::NAN` bit pattern (see the method
-/// doc on `content_hash()` for the rationale).  `PartialEq`, by contrast, uses
-/// `to_bits()` and therefore distinguishes NaN values that differ only in
-/// payload.  This creates the exception:
-///
-///   `a != b`  yet  `content_hash(a) == content_hash(b)`
-///
-/// **Contrast with -0.0/+0.0**: those variants *do* maintain the invariant —
-/// `-0.0 != +0.0` (via `to_bits()`) AND their hashes differ.  See
-/// `real_neg_zero_hash_differs_from_pos_zero`, `scalar_neg_zero_hash_differs_from_pos_zero`,
-/// and `hash_equality_invariant_real` for those tests.
-///
-/// **Caller guidance**: content-addressed lookups for NaN-bearing values should
-/// treat a hash-hit as "possibly equal" and re-check `PartialEq` when exact
-/// bit-pattern identity matters.
+/// **Contrast with -0.0/+0.0**: those stay two values — `-0.0 != +0.0` AND
+/// their hashes differ.  See `real_neg_zero_hash_differs_from_pos_zero`,
+/// `scalar_neg_zero_hash_differs_from_pos_zero`, and `hash_equality_invariant_real`.
 #[test]
-fn nan_payload_hash_equality_invariant_exception() {
+fn nan_payloads_are_one_value_under_eq_and_the_content_hash() {
     // Build a non-canonical NaN: same NaN class, distinct low-mantissa bit.
     let non_canon_nan = f64::from_bits(f64::NAN.to_bits() ^ 1);
     assert!(non_canon_nan.is_nan(), "non_canon_nan must still be NaN");
 
-    // (1) Value::Real
-    {
-        let a = Value::Real(f64::NAN);
-        let b = Value::Real(non_canon_nan);
-        // PartialEq uses to_bits() → they are NOT equal
-        assert_ne!(
-            a, b,
-            "Real: NaN values with different payloads must be unequal via PartialEq"
-        );
-        // content_hash collapses both to canonical NaN → they DO hash equally
+    let pairs = [
+        ("Real", Value::Real(f64::NAN), Value::Real(non_canon_nan)),
+        (
+            "Scalar",
+            Value::Scalar {
+                si_value: f64::NAN,
+                dimension: DimensionVector::DIMENSIONLESS,
+            },
+            Value::Scalar {
+                si_value: non_canon_nan,
+                dimension: DimensionVector::DIMENSIONLESS,
+            },
+        ),
+        (
+            "Complex re",
+            Value::Complex {
+                re: f64::NAN,
+                im: 0.0,
+                dimension: DimensionVector::DIMENSIONLESS,
+            },
+            Value::Complex {
+                re: non_canon_nan,
+                im: 0.0,
+                dimension: DimensionVector::DIMENSIONLESS,
+            },
+        ),
+        (
+            "Orientation w",
+            orient(f64::NAN, 0.0, 0.0, 0.0),
+            orient(non_canon_nan, 0.0, 0.0, 0.0),
+        ),
+    ];
+    for (name, a, b) in pairs {
+        assert_eq!(a, b, "{name}: NaN values with different payloads are equal");
         assert_eq!(
             a.content_hash(),
             b.content_hash(),
-            "Real: NaN values with different payloads must hash equally (invariant exception)"
-        );
-    }
-
-    // (2) Value::Scalar
-    {
-        let a = Value::Scalar {
-            si_value: f64::NAN,
-            dimension: DimensionVector::DIMENSIONLESS,
-        };
-        let b = Value::Scalar {
-            si_value: non_canon_nan,
-            dimension: DimensionVector::DIMENSIONLESS,
-        };
-        assert_ne!(
-            a, b,
-            "Scalar: NaN values with different payloads must be unequal via PartialEq"
-        );
-        assert_eq!(
-            a.content_hash(),
-            b.content_hash(),
-            "Scalar: NaN values with different payloads must hash equally (invariant exception)"
-        );
-    }
-
-    // (3) Value::Complex (re field)
-    {
-        let a = Value::Complex {
-            re: f64::NAN,
-            im: 0.0,
-            dimension: DimensionVector::DIMENSIONLESS,
-        };
-        let b = Value::Complex {
-            re: non_canon_nan,
-            im: 0.0,
-            dimension: DimensionVector::DIMENSIONLESS,
-        };
-        assert_ne!(
-            a, b,
-            "Complex re: NaN values with different payloads must be unequal via PartialEq"
-        );
-        assert_eq!(
-            a.content_hash(),
-            b.content_hash(),
-            "Complex re: NaN values with different payloads must hash equally (invariant exception)"
-        );
-    }
-
-    // (4) Value::Orientation (w field)
-    {
-        let a = orient(f64::NAN, 0.0, 0.0, 0.0);
-        let b = orient(non_canon_nan, 0.0, 0.0, 0.0);
-        assert_ne!(
-            a, b,
-            "Orientation: NaN values with different payloads must be unequal via PartialEq"
-        );
-        assert_eq!(
-            a.content_hash(),
-            b.content_hash(),
-            "Orientation: NaN values with different payloads must hash equally (invariant exception)"
+            "{name}: NaN values with different payloads hash equally"
         );
     }
 }
@@ -715,15 +666,13 @@ fn test_assert_ord_consistent_real_nan() {
 
 #[test]
 fn test_assert_ord_consistent_real_nan_distinct_payloads() {
-    // Meta-test: exercises the to_bits()-based PartialEq path for bare
-    // Value::Real with two distinct NaN bit patterns.
+    // Meta-test: exercises PartialEq and Ord for bare Value::Real with two
+    // distinct NaN bit patterns.
     // Canonical NaN (0x7ff8_0000_0000_0000) vs payload NaN (0x7ff8_0000_0000_0001).
-    // PartialEq uses to_bits(): distinct bit patterns → not equal.
-    // Under f64::total_cmp(), canonical NaN < payload NaN (compared by bit representation),
-    // so pass the canonical NaN as the smaller value first.
+    // Every NaN is the canonical NaN under both, so the two are equal.
     let canonical_nan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0000));
     let payload_nan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0001));
-    assert_ord_consistent(&canonical_nan, &payload_nan, false);
+    assert_ord_consistent(&canonical_nan, &payload_nan, true);
 }
 
 #[test]
@@ -804,25 +753,26 @@ fn test_assert_boundary_set_iteration_order_variant_mismatch() {
 
 #[test]
 fn value_ord_real_negative_nan() {
-    // Under f64::total_cmp() (IEEE 754 totalOrder), negative NaN bit patterns
-    // sort before -Infinity: neg_qNaN < neg_sNaN < -Inf < ... < +Inf < pos_sNaN < pos_qNaN.
+    // Every NaN is the canonical NaN under the order, so a negative NaN bit
+    // pattern sorts where every NaN does: after +Infinity, not before
+    // -Infinity as IEEE 754 totalOrder would put it.
     //
     // Negative quiet NaN: sign bit set, exponent all-1s, quiet bit set (0xfff8_0000_0000_0000).
     let neg_qnan = Value::Real(f64::from_bits(0xfff8_0000_0000_0000));
     let neg_inf = Value::Real(f64::NEG_INFINITY);
+    let pos_inf = Value::Real(f64::INFINITY);
     let pos_qnan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0000));
 
-    // neg_qnan < neg_inf under f64::total_cmp().
-    assert_ord_consistent(&neg_qnan, &neg_inf, false);
-    // neg_qnan < pos_qnan (cross-sign NaN pair).
-    assert_ord_consistent(&neg_qnan, &pos_qnan, false);
+    assert_ord_consistent(&neg_inf, &neg_qnan, false);
+    assert_ord_consistent(&pos_inf, &neg_qnan, false);
+    // A cross-sign NaN pair is one value.
+    assert_ord_consistent(&neg_qnan, &pos_qnan, true);
 }
 
 #[test]
 fn value_ord_real_signaling_nan() {
-    // Under f64::total_cmp() (IEEE 754 totalOrder), signaling NaN (quiet bit CLEAR)
-    // sits between infinity and quiet NaN on each side:
-    //   neg_qnan < neg_snan < -Inf < ... < +Inf < pos_snan < pos_qnan
+    // A signaling NaN (quiet bit CLEAR), of either sign, is the canonical NaN
+    // under the order too: it sorts after +Infinity and equals every other NaN.
     //
     // Positive sNaN: sign=0, exp=all-1s, quiet=0, non-zero mantissa.
     // Negative sNaN: sign=1, exp=all-1s, quiet=0, non-zero mantissa.
@@ -833,14 +783,11 @@ fn value_ord_real_signaling_nan() {
     let pos_qnan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0000));
     let neg_qnan = Value::Real(f64::from_bits(0xfff8_0000_0000_0000));
 
-    // assert_ord_consistent for the pos_inf < pos_snan pair.
     assert_ord_consistent(&pos_inf, &pos_snan, false);
-    // assert_ord_consistent for the neg_qnan < neg_snan pair.
-    assert_ord_consistent(&neg_qnan, &neg_snan, false);
-    // assert_ord_consistent for the neg_snan < neg_inf boundary (neg_snan is smaller).
-    assert_ord_consistent(&neg_snan, &neg_inf, false);
-    // assert_ord_consistent for the pos_snan < pos_qnan boundary (pos_snan is smaller).
-    assert_ord_consistent(&pos_snan, &pos_qnan, false);
+    assert_ord_consistent(&pos_inf, &neg_snan, false);
+    assert_ord_consistent(&neg_inf, &neg_snan, false);
+    assert_ord_consistent(&neg_qnan, &neg_snan, true);
+    assert_ord_consistent(&pos_snan, &pos_qnan, true);
 }
 
 #[test]
@@ -880,7 +827,7 @@ fn value_scalar_bit_identity_neg_zero_and_nan_consistent() {
     assert!(nan_a > inf);
 
     // --- distinct NaN payloads: canonical NaN vs payload NaN ---
-    // Strengthens the to_bits() contract: not all NaN values are equivalent.
+    // Every NaN is the canonical NaN under both PartialEq and Ord.
     // 0x7ff8_0000_0000_0000 is canonical quiet NaN; 0x7ff8_0000_0000_0001 differs by 1 bit.
     let nan_canonical = Value::Scalar {
         si_value: f64::NAN, // 0x7ff8_0000_0000_0000
@@ -890,15 +837,7 @@ fn value_scalar_bit_identity_neg_zero_and_nan_consistent() {
         si_value: f64::from_bits(0x7ff8_0000_0000_0001),
         dimension: DimensionVector::LENGTH,
     };
-    // PartialEq uses to_bits(): different bit patterns → not equal.
-    assert_ne!(nan_canonical, nan_payload);
-    // Ord must also distinguish them (different total_cmp ordering).
-    assert_ne!(nan_canonical.cmp(&nan_payload), std::cmp::Ordering::Equal);
-    // Antisymmetry.
-    assert_eq!(
-        nan_canonical.cmp(&nan_payload),
-        nan_payload.cmp(&nan_canonical).reverse()
-    );
+    assert_ord_consistent(&nan_canonical, &nan_payload, true);
 }
 
 // --- Option tests (step-11) ---
@@ -4018,21 +3957,35 @@ mod feature {
     }
 }
 
-// ── exact_content_hash: the content hash with NaN payloads kept (task 11684) ──
+// ── Every NaN is one value: `==`, the order, the content hash and a set's member key ──
 //
-// A set keeps two NaNs of different payloads as two members, so a key that
-// names a set's member must tell them apart where `content_hash` merges them.
-mod exact_content_hash {
+// A float of a value is told apart by its bits, every NaN being the one
+// canonical NaN, so a set holds one member however many NaN payloads it is
+// given, and its key does not depend on which payload it saw first.
+mod every_nan_is_one_value {
     use super::*;
-    use crate::value::MATERIALIZED_ANNOTATIONS_KEY;
+    use crate::value::{GeometryDescription, MATERIALIZED_ANNOTATIONS_KEY, members_by_element_key};
+    use std::cmp::Ordering;
 
     type NamedLeaf = (&'static str, fn(f64) -> Value);
     type NamedWrap = (&'static str, fn(Value) -> Value);
 
-    fn other_nan() -> f64 {
-        let nan = f64::from_bits(0x7ff8_0000_0000_0001);
-        assert!(nan.is_nan() && nan.to_bits() != f64::NAN.to_bits());
-        nan
+    /// NaNs whose bits differ from `f64::NAN`'s: a payload bit, the sign bit
+    /// (`-f64::NAN`, the x86-64 default NaN 0xFFF8_0000_0000_0000) and a
+    /// signalling NaN.
+    fn other_nans() -> [(&'static str, f64); 3] {
+        let others = [
+            ("payload NaN", f64::from_bits(f64::NAN.to_bits() ^ 1)),
+            ("negative NaN", -f64::NAN),
+            ("signalling NaN", f64::from_bits(0x7ff0_0000_0000_0001)),
+        ];
+        for (name, nan) in others {
+            assert!(
+                nan.is_nan() && nan.to_bits() != f64::NAN.to_bits(),
+                "{name}"
+            );
+        }
+        others
     }
 
     fn structure_with(field: Value) -> Value {
@@ -4046,69 +3999,130 @@ mod exact_content_hash {
         }))
     }
 
-    fn complex(re: f64) -> Value {
+    fn complex(re: f64, im: f64) -> Value {
         Value::Complex {
             re,
-            im: 0.0,
+            im,
             dimension: DimensionVector::DIMENSIONLESS,
         }
     }
 
-    fn affine_map(scale: f64) -> Value {
+    fn affine_map(scale: f64, shift: f64) -> Value {
         Value::AffineMap {
             linear: [[scale, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            translation: [0.0, 0.0, 0.0],
+            translation: [shift, 0.0, 0.0],
         }
     }
 
-    fn sampled_field(sample: f64) -> Value {
+    fn sampled_field(edit: impl FnOnce(&mut crate::value::SampledField)) -> Value {
         let mut field = sample_field_1d_fixture();
-        field.data[1] = sample;
+        edit(&mut field);
         Value::SampledField(field)
     }
 
-    /// Pairs that differ only in a NaN's payload, top-level and nested.
-    fn nan_payload_pairs() -> Vec<(&'static str, Value, Value)> {
-        let leaves: Vec<NamedLeaf> = vec![
+    fn a_box(width: f64) -> GeometryDescription {
+        GeometryDescription::operation(
+            "box",
+            vec![Value::Real(width), Value::Real(0.04), Value::Real(0.005)],
+        )
+        .expect("a box description with a NaN width is well formed")
+    }
+
+    fn placed_at(x: f64) -> Value {
+        let at = Value::Transform {
+            rotation: Box::new(orient(1.0, 0.0, 0.0, 0.0)),
+            translation: Box::new(Value::Vector(vec![
+                Value::length(x),
+                Value::length(0.0),
+                Value::length(0.0),
+            ])),
+        };
+        Value::Geometry(
+            GeometryDescription::placed(at, a_box(0.04)).expect("a placed box is well formed"),
+        )
+    }
+
+    /// Every place a float of a value can hold a NaN.
+    fn leaves() -> Vec<NamedLeaf> {
+        vec![
             ("Real", Value::Real),
             ("Scalar", Value::length),
-            ("Complex", complex),
-            ("Orientation", |w| orient(w, 0.0, 0.0, 0.0)),
-            ("AffineMap", affine_map),
-            ("SampledField", sampled_field),
-        ];
-        let mut pairs = Vec::new();
-        for (name, leaf) in leaves {
-            pairs.push((name, leaf(f64::NAN), leaf(other_nan())));
-        }
-        let nested: Vec<NamedWrap> = vec![
+            ("Complex re", |nan| complex(nan, 0.0)),
+            ("Complex im", |nan| complex(0.0, nan)),
+            ("Orientation w", |nan| orient(nan, 0.0, 0.0, 0.0)),
+            ("Orientation x", |nan| orient(1.0, nan, 0.0, 0.0)),
+            ("Orientation y", |nan| orient(1.0, 0.0, nan, 0.0)),
+            ("Orientation z", |nan| orient(1.0, 0.0, 0.0, nan)),
+            ("AffineMap linear", |nan| affine_map(nan, 0.0)),
+            ("AffineMap translation", |nan| affine_map(1.0, nan)),
+            ("SampledField data", |nan| {
+                sampled_field(|f| f.data[1] = nan)
+            }),
+            ("SampledField bounds_min", |nan| {
+                sampled_field(|f| f.bounds_min[0] = nan)
+            }),
+            ("SampledField spacing", |nan| {
+                sampled_field(|f| f.spacing[0] = nan)
+            }),
+            ("Geometry input", |nan| Value::Geometry(a_box(nan))),
+            ("Geometry placement", placed_at),
+        ]
+    }
+
+    /// Every container a NaN-bearing value can sit in.
+    fn wraps() -> Vec<NamedWrap> {
+        vec![
             ("List", |v| Value::List(vec![Value::Int(1), v])),
             ("Set", |v| Value::Set(BTreeSet::from([Value::Int(1), v]))),
+            ("Map key", |v| {
+                Value::Map(BTreeMap::from([(v, Value::String("a".into()))]))
+            }),
+            ("Option", |v| Value::Option(Some(Box::new(v)))),
+            ("Enum payload", |v| Value::Enum {
+                type_name: "Shape".into(),
+                variant: "Round".into(),
+                payload: vec![("r".into(), v)],
+            }),
             ("StructureInstance field", structure_with),
-        ];
-        for (name, wrap) in nested {
-            pairs.push((
-                name,
-                wrap(Value::length(f64::NAN)),
-                wrap(Value::length(other_nan())),
-            ));
+        ]
+    }
+
+    /// Pairs `(name, a, b)` where `a` holds `f64::NAN` and `b` another NaN
+    /// at the same place, top-level and nested.
+    fn nan_pairs() -> Vec<(String, Value, Value)> {
+        let mut pairs = Vec::new();
+        for (nan_name, nan) in other_nans() {
+            for (leaf_name, leaf) in leaves() {
+                pairs.push((
+                    format!("{leaf_name}, {nan_name}"),
+                    leaf(f64::NAN),
+                    leaf(nan),
+                ));
+            }
+            for (wrap_name, wrap) in wraps() {
+                pairs.push((
+                    format!("{wrap_name} of a Scalar, {nan_name}"),
+                    wrap(Value::length(f64::NAN)),
+                    wrap(Value::length(nan)),
+                ));
+            }
         }
         pairs
     }
 
     #[test]
-    fn nan_payloads_are_kept_where_content_hash_merges_them() {
-        for (name, a, b) in nan_payload_pairs() {
-            assert_ne!(a, b, "{name}: the two NaN payloads must be unequal");
+    fn two_nans_are_one_value_under_eq_the_order_both_keys_and_a_set() {
+        for (name, a, b) in nan_pairs() {
+            assert_eq!(a, b, "{name}: a == b");
+            assert_eq!(b, a, "{name}: b == a");
+            assert_eq!(a.cmp(&b), Ordering::Equal, "{name}: a.cmp(b)");
+            assert_eq!(b.cmp(&a), Ordering::Equal, "{name}: b.cmp(a)");
+            assert_eq!(a.content_hash(), b.content_hash(), "{name}: content hash");
+            assert_eq!(a.element_key(), b.element_key(), "{name}: element key");
             assert_eq!(
-                a.content_hash(),
-                b.content_hash(),
-                "{name}: content_hash still merges NaN payloads"
-            );
-            assert_ne!(
-                a.exact_content_hash(),
-                b.exact_content_hash(),
-                "{name}: exact_content_hash keeps NaN payloads apart"
+                BTreeSet::from([a.clone(), b.clone()]).len(),
+                1,
+                "{name}: a set of both holds one member"
             );
         }
     }
@@ -4148,35 +4162,42 @@ mod exact_content_hash {
     }
 
     #[test]
-    fn without_nan_it_agrees_with_content_hash() {
-        for value in nan_free_sample() {
-            assert_eq!(
-                value.exact_content_hash(),
-                value.content_hash(),
-                "a NaN-free value hashes the same under both policies: {value:?}"
-            );
+    fn a_set_given_every_nan_keys_each_member_once() {
+        let mut members: BTreeSet<Value> = nan_free_sample().into_iter().collect();
+        for (_, a, b) in nan_pairs() {
+            members.insert(a);
+            members.insert(b);
+        }
+        let keyed = members_by_element_key(&members);
+        assert_eq!(keyed.len(), members.len(), "one key per member");
+    }
+
+    #[test]
+    fn a_negative_nan_sorts_after_infinity_as_every_nan_does() {
+        let negative_nan = Value::Real(-f64::NAN);
+        assert!(negative_nan > Value::Real(f64::INFINITY));
+        assert!(negative_nan > Value::Real(f64::NEG_INFINITY));
+        for (name, nan) in other_nans() {
+            assert!(Value::Real(nan) > Value::Real(f64::INFINITY), "{name}");
         }
     }
 
     #[test]
-    fn a_set_s_members_have_pairwise_distinct_exact_hashes() {
-        let mut members: BTreeSet<Value> = nan_free_sample().into_iter().collect();
-        for (_, a, b) in nan_payload_pairs() {
-            members.insert(a);
-            members.insert(b);
+    fn negative_and_positive_zero_stay_two_values() {
+        for (name, leaf) in leaves() {
+            let (negative, positive) = (leaf(-0.0), leaf(0.0));
+            assert_ne!(negative, positive, "{name}: -0.0 != +0.0");
+            assert_ne!(negative.cmp(&positive), Ordering::Equal, "{name}: order");
+            assert_ne!(
+                negative.content_hash(),
+                positive.content_hash(),
+                "{name}: content hash"
+            );
         }
-        let mut seen: std::collections::HashMap<ContentHash, &Value> =
-            std::collections::HashMap::new();
-        for member in &members {
-            if let Some(previous) = seen.insert(member.exact_content_hash(), member) {
-                panic!("two members of one set share an exact hash: {previous:?} and {member:?}");
-            }
-        }
-        assert_eq!(seen.len(), members.len());
     }
 }
 
-// ── Value::Geometry: equality, order and both hashes read the description's content ──
+// ── Value::Geometry: equality, order, the content hash and the element key read the description's content ──
 mod geometry {
     use super::*;
     use crate::value::GeometryDescription;
@@ -4202,7 +4223,7 @@ mod geometry {
         assert_eq!(a, b);
         assert_eq!(a.cmp(&b), Ordering::Equal);
         assert_eq!(a.content_hash(), b.content_hash());
-        assert_eq!(a.exact_content_hash(), b.exact_content_hash());
+        assert_eq!(a.element_key(), b.element_key());
     }
 
     #[test]
@@ -4212,7 +4233,7 @@ mod geometry {
         assert_ne!(a.cmp(&b), Ordering::Equal);
         assert_eq!(a.cmp(&b), b.cmp(&a).reverse(), "the order is antisymmetric");
         assert_ne!(a.content_hash(), b.content_hash());
-        assert_ne!(a.exact_content_hash(), b.exact_content_hash());
+        assert_ne!(a.element_key(), b.element_key());
     }
 
     #[test]

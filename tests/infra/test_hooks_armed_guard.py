@@ -363,7 +363,8 @@ class SeedWiring(GuardFixture):
         base = self.tmpdir / "base"
         self.base_target = base / "target"
         self.base_target.mkdir(parents=True)
-        (base / ".warm-base-meta").write_text("RUSTFLAGS=\nINVOCATION=\n")
+        # The build-config stamp refresh-warm-base.sh writes beside each gen.
+        Path(f"{self.base_target}.buildconfig").write_text("RUSTFLAGS=\nINVOCATION=\n")
         stub_bin = self.tmpdir / "stub-bin"
         stub_bin.mkdir()
         # No reflink on a tmp fs: the stub stands in for the clone.

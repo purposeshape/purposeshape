@@ -309,7 +309,7 @@ fn voxel_boolean_rejects_mesh_handle_operand() {
     let mut kernel = OpenVdbKernel::new();
     let a = ingest(&mut kernel, OFFSET_A, H);
     let mesh = kernel
-        .register_mesh_handle(&box_mesh(1e-3, 1e-3, 1e-3))
+        .register_mesh_handle(&reify_test_support::validated(box_mesh(1e-3, 1e-3, 1e-3)))
         .expect("register_mesh_handle")
         .id;
     match kernel.execute(&GeometryOp::Union {
@@ -371,3 +371,83 @@ fn voxel_boolean_rejects_fog_volume_operand() {
     }
 }
 
+/// A third sphere on the shared lattice, inside the lattice's extent (x spans
+/// −2.5..3.5 mm against the block's ±4.5 mm): it covers the lens and keeps
+/// clear of `P_A_ONLY` (4 mm from its centre, one millimetre outside its
+/// surface).
+const OFFSET_C: [f64; 3] = [0.5e-3, 0.0, 0.0];
+
+/// `BatchDifference` (task 5317) shares the `BooleanDifference` classifier,
+/// so this kernel executes it: `a` minus `b` minus `c`, voxel for voxel the
+/// fold `Difference(Difference(a, b), c)` on fresh handles.
+#[test]
+fn voxel_batch_difference_matches_the_folded_binary_difference() {
+    use fixture::*;
+    use reify_ir::GeometryOp;
+    use reify_kernel_openvdb::OpenVdbKernel;
+
+    let mut kernel = OpenVdbKernel::new();
+    let (a, b) = overlapping_pair(&mut kernel);
+    let c = ingest(&mut kernel, OFFSET_C, H);
+    let batched = run(
+        &mut kernel,
+        &GeometryOp::BatchDifference {
+            operands: vec![a, b, c],
+        },
+    );
+    assert!(
+        batched != a && batched != b && batched != c,
+        "the batch difference must be a FRESH handle, not alias an operand"
+    );
+
+    let (a2, b2) = overlapping_pair(&mut kernel);
+    let c2 = ingest(&mut kernel, OFFSET_C, H);
+    let a_minus_b = run(&mut kernel, &GeometryOp::Difference { left: a2, right: b2 });
+    let folded = run(
+        &mut kernel,
+        &GeometryOp::Difference {
+            left: a_minus_b,
+            right: c2,
+        },
+    );
+
+    let (ib, if_) = (
+        interior_voxels(&mut kernel, batched),
+        interior_voxels(&mut kernel, folded),
+    );
+    assert!(ib > 0, "a∖b∖c keeps A's far side, so it is non-empty");
+    assert_eq!(
+        ib, if_,
+        "the batch difference must hold exactly the fold's interior voxels"
+    );
+    for (name, p) in [
+        ("P_A_ONLY", P_A_ONLY),
+        ("P_LENS", P_LENS),
+        ("P_B_ONLY", P_B_ONLY),
+    ] {
+        let (sb, sf) = (sdf_at(&kernel, batched, p), sdf_at(&kernel, folded, p));
+        assert_eq!(
+            sb < 0.0,
+            sf < 0.0,
+            "{name} {p:?}: batch sdf {sb} and fold sdf {sf} must agree on inside/outside"
+        );
+    }
+    assert!(sdf_at(&kernel, batched, P_A_ONLY) < 0.0, "P_A_ONLY survives a∖b∖c");
+}
+
+#[test]
+fn voxel_batch_difference_rejects_a_lone_operand() {
+    use fixture::*;
+    use reify_ir::{GeometryError, GeometryKernel, GeometryOp};
+    use reify_kernel_openvdb::OpenVdbKernel;
+
+    let mut kernel = OpenVdbKernel::new();
+    let a = ingest(&mut kernel, OFFSET_A, H);
+    match kernel.execute(&GeometryOp::BatchDifference { operands: vec![a] }) {
+        Err(GeometryError::OperationFailed(msg)) => assert!(
+            msg.contains("a base and at least one tool"),
+            "the refusal must name the operand invariant, got {msg:?}"
+        ),
+        other => panic!("a one-operand BatchDifference must be OperationFailed, got {other:?}"),
+    }
+}

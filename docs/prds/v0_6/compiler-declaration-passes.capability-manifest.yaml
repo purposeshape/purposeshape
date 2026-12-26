@@ -10,10 +10,10 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: test_compiler_decl_pass_ratchets\.sh
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       expect: present
       paths:
-      - tests/infra/run-all-classification.manifest
+      - tests/infra/test_compiler_decl_pass_ratchets.sh
   - name: baselines-measured
     binding: 'measured on main 8e6ffcac9d (2026-10-12) — R1 = 17 non-comment call lines of is_geometry_let( / classify_geometry_list_let( / is_selector_expr( in crates/reify-compiler/src/{entity.rs,guards.rs}; R2 = 4 non-comment "__connector_ literals in crates/*/src production code (connect.rs mint, engine_eval.rs x2, resolve_order.rs; its #[cfg(test)] use excluded); R3 = 10 `args.len() == 3` in relation_signatures.rs above its #[cfg(test)] module.'
     verdict: PASS

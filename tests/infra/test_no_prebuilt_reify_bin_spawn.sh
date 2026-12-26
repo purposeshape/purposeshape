@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_no_prebuilt_reify_bin_spawn.sh
 #
 # Structural build-edge guard (task #5718).
@@ -41,8 +42,9 @@
 #   1: `git ls-files` enumeration is non-empty (guard is not vacuously green)
 #   2: (a) no filesystem-path resolution of a `reify` binary outside reify-cli
 #   3: (b) no `cargo` subprocess spawn used to obtain/run the reify binary
-#   4: positive control — the patterns DO match a synthetic violating file, and
-#      the `reify-bin-spawn:allow` marker suppresses a marked line
+#   4: positive control — the patterns DO match a synthetic violating file, the
+#      `reify-bin-spawn:allow` marker suppresses a marked line, and a git grep
+#      error fails the scan instead of reading as "no hits"
 #   5: `crates/reify-cli/` really is exempt (the sanctioned home has spawns)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -105,19 +107,25 @@ _tracked_rs_outside_cli() {
 
 # _scan <regex> [root] — print `path:line:text` for every match of <regex> in
 # the tracked .rs files outside reify-cli, rooted at [root] (default REPO_ROOT).
-# Lines carrying the PAT_ALLOW marker are suppressed. Exits 0 regardless of
-# whether anything matched; callers inspect the output.
+# Lines carrying the PAT_ALLOW marker are suppressed. Exits 0 whether or not
+# anything matched (callers inspect the output); returns non-zero ONLY when
+# git grep itself fails, with git's own message left on stderr.
 _scan() {
     local regex="$1"
     local root="${2:-$REPO_ROOT}"
-    local f
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        [ -f "$root/$f" ] || continue
-        grep -HnE "$regex" "$root/$f" 2>/dev/null \
-            | grep -vE "$PAT_ALLOW" \
-            | sed "s|^$root/||" || true
-    done < <(_tracked_rs_outside_cli "$root")
+    local raw rc=0
+    # One git grep for the whole tree (not one fork pipeline per file: that was
+    # ~3 forks x ~3.9k files x 2 scans and hit run_all's member budget under
+    # host load). git grep prints repo-relative `path:line:text`. `-I` skips
+    # binary files. git grep exits 1 for "no match" and >=2 for a real error
+    # (bad regex, unreadable repo, thread/fd exhaustion under host load); only
+    # the latter fails the scan, so an error can never read as "no hits" and
+    # green checks 2-3. The shape mirrors _scan_unguarded in
+    # test_tree_sitter_parse_isolation.sh.
+    raw="$(git -C "$root" grep -InE "$regex" -- '*.rs' ":!${EXEMPT_PREFIX}")" || rc=$?
+    [ "$rc" -le 1 ] || return "$rc"
+    [ -n "$raw" ] || return 0
+    printf '%s\n' "$raw" | grep -vE "$PAT_ALLOW" || true
 }
 
 # _report_and_fail <label> <hits> — print the violating path:line list plus the
@@ -160,7 +168,7 @@ echo "--- Check 2: no .join(\"reify\") / .join(\"debug\").join(\"reify\") outsid
 
 _no_path_join_resolution() {
     local hits
-    hits="$(_scan "$PAT_PATH_JOIN")"
+    hits="$(_scan "$PAT_PATH_JOIN")" || { echo "ERROR: the path-join scan itself failed (git grep error), so no verdict is possible"; return 1; }
     [ -z "$hits" ] || _report_and_fail "path-join resolution" "$hits"
 }
 
@@ -175,7 +183,7 @@ echo "--- Check 3: no Command::new(env!(\"CARGO\")) / Command::new(\"cargo\") ou
 
 _no_cargo_spawn() {
     local hits
-    hits="$(_scan "$PAT_CARGO_SPAWN")"
+    hits="$(_scan "$PAT_CARGO_SPAWN")" || { echo "ERROR: the cargo-spawn scan itself failed (git grep error), so no verdict is possible"; return 1; }
     [ -z "$hits" ] || _report_and_fail "cargo subprocess spawn" "$hits"
 }
 
@@ -188,9 +196,9 @@ assert "no tracked .rs outside ${EXEMPT_PREFIX} shells out to cargo to run the r
 # Without this, a typo in either regex would make checks 2-3 vacuously green
 # forever. The fixture is a real git repo scanned through `_scan` ITSELF (with
 # its `root` argument pointed at the fixture), so this control exercises the
-# whole path checks 2-3 depend on — the `git ls-files` enumeration, the
-# EXEMPT_PREFIX exclusion, the file-existence filter, the while-read loop, the
-# PAT_ALLOW suppression and the regexes — rather than a hand-rolled restatement
+# whole path checks 2-3 depend on — the `git grep` enumeration, the
+# EXEMPT_PREFIX pathspec exclusion, the PAT_ALLOW suppression and the
+# regexes — rather than a hand-rolled restatement
 # of them. A restatement would leave the plumbing with no positive control at
 # all: if enumeration or filtering broke, `_scan` would return empty, checks 2-3
 # would report PASS on a real violation, and a private fixture scanner would
@@ -242,6 +250,26 @@ assert "positive control: Command::new(env!(\"CARGO\")) is detected" _pc_cargo_e
 assert "positive control: Command::new(\"cargo\") is detected" _pc_cargo_literal_fires
 assert "positive control: a \`reify-bin-spawn:allow\` line is NOT reported" \
     _pc_allow_marker_suppresses
+
+# Error leg: a git grep failure must surface as a non-zero _scan return (which
+# checks 2-3 turn into FAIL), not as an empty "no hits" result. `(` is an
+# unmatched-parenthesis regex, which makes git grep exit 128.
+_pc_scan_error_propagates() {
+    local rc=0
+    _scan '(' "$PC_REPO" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ]
+}
+# ...and the converse: a clean "no match" (git grep exit 1) is NOT an error.
+_pc_scan_no_match_is_clean() {
+    local out rc=0
+    out="$(_scan 'never_matches_anything_zzz' "$PC_REPO")" || rc=$?
+    [ "$rc" -eq 0 ] && [ -z "$out" ]
+}
+
+assert "positive control: a git grep error makes _scan fail, not report no hits" \
+    _pc_scan_error_propagates
+assert "positive control: a pattern with no matches makes _scan succeed with no output" \
+    _pc_scan_no_match_is_clean
 
 # ==============================================================================
 # Check 5: the exemption is real, not vacuous — crates/reify-cli/ genuinely

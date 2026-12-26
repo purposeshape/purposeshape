@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: temp fixtures run serially (subset branch, host-exclusive members) or under private pool locks; no real CPU burn, no cgroups.
+#
 # Tests for tests/infra/run_all.sh's member-subset knob and FAIL-detail
 # re-emission (split out of test_run_all.sh by task 8696): the
 # REIFY_RUN_ALL_MEMBER_SUBSET knob, clock-marker sanitization on the subset
@@ -47,7 +50,9 @@ printf '#!/usr/bin/env bash\ntouch "%s/ran_beta"\nexit 1\n' "$TMPDIR_T28A" > "$T
 chmod +x "$TMPDIR_T28A/test_alpha.sh" "$TMPDIR_T28A/test_beta.sh"
 
 t26a_rc=0
-t26a_out="$(REIFY_RUN_ALL_MEMBER_SUBSET="test_alpha.sh" bash "$RUN_ALL" "$TMPDIR_T28A" 2>&1)" || t26a_rc=$?
+classification_stamp_bucket host-exclusive "$TMPDIR_T28A/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T28A/test_beta.sh"
+t26a_out="$(REIFY_RUN_ALL_MEMBER_SUBSET="test_alpha.sh" env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T28A" 2>&1)" || t26a_rc=$?
 
 assert "T28a: alpha (named in subset) was actually invoked (sentinel exists)" \
     test -f "$TMPDIR_T28A/ran_alpha"
@@ -97,8 +102,10 @@ chmod +x "$TMPDIR_T28B/test_alpha.sh" "$TMPDIR_T28B/test_beta.sh"
 
 T28B_STDERR="$TMPDIR_T28B/stderr.txt"
 t26b_rc=0
+classification_stamp_bucket host-exclusive "$TMPDIR_T28B/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T28B/test_beta.sh"
 REIFY_RUN_ALL_MEMBER_SUBSET="test_alpha.sh test_ghost.sh" \
-    bash "$RUN_ALL" "$TMPDIR_T28B" >/dev/null 2>"$T28B_STDERR" || t26b_rc=$?
+    env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T28B" >/dev/null 2>"$T28B_STDERR" || t26b_rc=$?
 
 if grep -q 'WARNING' "$T28B_STDERR" && grep -q 'test_ghost.sh' "$T28B_STDERR"; then
     assert "T28b: unmatched subset member 'test_ghost.sh' emits a stderr WARNING" true
@@ -117,10 +124,12 @@ printf '#!/usr/bin/env bash\ntouch "%s/ran_beta"\nexit 1\n' "$TMPDIR_T28C" > "$T
 chmod +x "$TMPDIR_T28C/test_alpha.sh" "$TMPDIR_T28C/test_beta.sh"
 
 t26c_rc=0
+classification_stamp_bucket host-exclusive "$TMPDIR_T28C/test_alpha.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T28C/test_beta.sh"
 t26c_out="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T28C/pool.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
-    bash "$RUN_ALL" "$TMPDIR_T28C" 2>&1)" || t26c_rc=$?
+    env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T28C" 2>&1)" || t26c_rc=$?
 
 assert "T28c: knob unset -- alpha invoked (sentinel exists)" \
     test -f "$TMPDIR_T28C/ran_alpha"
@@ -165,7 +174,8 @@ MARKEREOF
 chmod +x "$TMPDIR_T29/test_marker.sh"
 
 t27_rc=0
-t27_out="$(REIFY_RUN_ALL_MEMBER_SUBSET="test_marker.sh" bash "$RUN_ALL" "$TMPDIR_T29" 2>&1)" || t27_rc=$?
+classification_stamp_bucket host-exclusive "$TMPDIR_T29/test_marker.sh"
+t27_out="$(REIFY_RUN_ALL_MEMBER_SUBSET="test_marker.sh" env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T29" 2>&1)" || t27_rc=$?
 
 if [[ "$t27_out" == *"${T29_QP}STOP@@"* ]]; then
     assert "T29a: subset branch output contains the sanitized QUOTED_CLOCK form" true
@@ -209,7 +219,7 @@ assert "T29c: run_all.sh exits 0" \
 echo ""
 echo "--- Test 30: failed sub-test structured FAIL-detail re-emission ---"
 
-# -- 30a: non-retried `.out` site -- unclassified fail-safe-serial member,
+# -- 30a: non-retried `.out` site -- a host-exclusive (serial, never retried) member,
 # canonical HARNESS_KLOC_CAP structured verdict + assert FAIL: lines ------
 TMPDIR_T30A="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T30A")
@@ -223,7 +233,8 @@ MOCKEOF
 chmod +x "$TMPDIR_T30A/test_kloc.sh"
 
 t30a_rc=0
-t30a_out="$(bash "$RUN_ALL" "$TMPDIR_T30A" 2>&1)" || t30a_rc=$?
+classification_stamp_bucket host-exclusive "$TMPDIR_T30A/test_kloc.sh"
+t30a_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T30A" 2>&1)" || t30a_rc=$?
 
 if [[ "$t30a_out" == *"INFO: run_all.sh pool: N="* ]]; then
     assert "T30a: pool path was actually taken (INFO: run_all.sh pool: N= present)" true
@@ -259,8 +270,6 @@ fi
 TMPDIR_T30F="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T30F")
 
-MANIFEST_T30F="$TMPDIR_T30F/classification.manifest"
-printf 'test_pool_kloc.sh pool\n' > "$MANIFEST_T30F"
 
 cat > "$TMPDIR_T30F/test_pool_kloc.sh" <<'MOCKEOF'
 #!/usr/bin/env bash
@@ -270,7 +279,8 @@ MOCKEOF
 chmod +x "$TMPDIR_T30F/test_pool_kloc.sh"
 
 t30f_rc=0
-t30f_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T30F" \
+classification_stamp_bucket pool "$TMPDIR_T30F/test_pool_kloc.sh"
+t30f_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T30F/pool-30f.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$TMPDIR_T30F" 2>&1)" || t30f_rc=$?
@@ -317,7 +327,8 @@ _TMPDIRS+=("$TMPDIR_T30B")
 chmod +x "$TMPDIR_T30B/test_many_fails.sh"
 
 t30b_rc=0
-t30b_out="$(bash "$RUN_ALL" "$TMPDIR_T30B" 2>&1)" || t30b_rc=$?
+classification_stamp_bucket host-exclusive "$TMPDIR_T30B/test_many_fails.sh"
+t30b_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T30B" 2>&1)" || t30b_rc=$?
 
 if [[ "$t30b_out" == *"INFO: run_all.sh pool: N="* ]]; then
     assert "T30b: pool path was actually taken (INFO: run_all.sh pool: N= present)" true
@@ -348,7 +359,9 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T30C/test_ok1.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T30C/test_ok2.sh"
 chmod +x "$TMPDIR_T30C/test_ok1.sh" "$TMPDIR_T30C/test_ok2.sh"
 
-t30c_out="$(bash "$RUN_ALL" "$TMPDIR_T30C" 2>&1)" || true
+classification_stamp_bucket host-exclusive "$TMPDIR_T30C/test_ok1.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T30C/test_ok2.sh"
+t30c_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T30C" 2>&1)" || true
 
 if [[ "$t30c_out" == *"INFO: run_all.sh pool: N="* ]]; then
     assert "T30c: pool path was actually taken (INFO: run_all.sh pool: N= present)" true
@@ -369,7 +382,8 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T30D/test_silent_fail.sh"
 chmod +x "$TMPDIR_T30D/test_silent_fail.sh"
 
 t30d_rc=0
-t30d_out="$(bash "$RUN_ALL" "$TMPDIR_T30D" 2>&1)" || t30d_rc=$?
+classification_stamp_bucket host-exclusive "$TMPDIR_T30D/test_silent_fail.sh"
+t30d_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T30D" 2>&1)" || t30d_rc=$?
 
 if [[ "$t30d_out" == *"INFO: run_all.sh pool: N="* ]]; then
     assert "T30d: pool path was actually taken (INFO: run_all.sh pool: N= present)" true
@@ -426,7 +440,8 @@ MOCKEOF
 chmod +x "$TMPDIR_T30E/test_clockmark.sh"
 
 t30e_rc=0
-t30e_out="$(bash "$RUN_ALL" "$TMPDIR_T30E" 2>&1)" || t30e_rc=$?
+classification_stamp_bucket host-exclusive "$TMPDIR_T30E/test_clockmark.sh"
+t30e_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T30E" 2>&1)" || t30e_rc=$?
 
 if [[ "$t30e_out" == *"INFO: run_all.sh pool: N="* ]]; then
     assert "T30e: pool path was actually taken (INFO: run_all.sh pool: N= present)" true
@@ -470,7 +485,9 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T30H/test_other.sh"
 chmod +x "$TMPDIR_T30H/test_other.sh"
 
 t30h_rc=0
-t30h_out="$(REIFY_RUN_ALL_MEMBER_SUBSET="test_subset_kloc.sh" bash "$RUN_ALL" "$TMPDIR_T30H" 2>&1)" || t30h_rc=$?
+classification_stamp_bucket host-exclusive "$TMPDIR_T30H/test_subset_kloc.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T30H/test_other.sh"
+t30h_out="$(REIFY_RUN_ALL_MEMBER_SUBSET="test_subset_kloc.sh" env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T30H" 2>&1)" || t30h_rc=$?
 
 if [[ "$t30h_out" == *"  RESULT: SKIP (test_other.sh)"* ]]; then
     assert "T30h: subset branch was actually taken (sibling reported SKIP)" true
@@ -538,9 +555,11 @@ chmod +x "$TMPDIR_T31A/test_ra_co_present.sh" "$TMPDIR_T31A/test_ra_co_other.sh"
 # (the honesty case: a stale/renamed basename must not inflate the count).
 
 t31a_rc=0
+classification_stamp_bucket host-exclusive "$TMPDIR_T31A/test_ra_co_present.sh"
+classification_stamp_bucket host-exclusive "$TMPDIR_T31A/test_ra_co_other.sh"
 t31a_out="$(REIFY_RUN_ALL_SUBSET_COUNT_ONLY=1 \
     REIFY_RUN_ALL_MEMBER_SUBSET="test_ra_co_present.sh test_ra_co_bogus.sh" \
-    bash "$RUN_ALL" "$TMPDIR_T31A" 2>&1)" || t31a_rc=$?
+    env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T31A" 2>&1)" || t31a_rc=$?
 
 if [[ "$t31a_out" == *"@@REIFY_RUN_ALL_SUBSET_MATCHED=1@@"* ]]; then
     assert "T31a: count-only token reports matched=1 (present-and-named counted, bogus dropped)" true
@@ -578,9 +597,10 @@ printf '#!/usr/bin/env bash\ntouch "%s/ran_present"\nexit 0\n' \
 chmod +x "$TMPDIR_T31B/test_ra_co_present.sh"
 
 t31b_rc=0
+classification_stamp_bucket host-exclusive "$TMPDIR_T31B/test_ra_co_present.sh"
 t31b_out="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET \
     REIFY_RUN_ALL_SUBSET_COUNT_ONLY=1 \
-    bash "$RUN_ALL" "$TMPDIR_T31B" 2>&1)" || t31b_rc=$?
+    env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA bash "$RUN_ALL" "$TMPDIR_T31B" 2>&1)" || t31b_rc=$?
 
 if [[ "$t31b_out" == *"@@REIFY_RUN_ALL_SUBSET_MATCHED=0@@"* ]]; then
     assert "T31b: empty subset under count-only reports matched=0" true

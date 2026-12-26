@@ -155,9 +155,6 @@ discrete_combinations = 100000
 integer_domain_values = 1000
 mixed_discrete_combinations = 64
 real_range = { length = { low = "0.001 mm", high = "10 m" }, angle = { low = "-360 deg", high = "360 deg" }, other = { low = "-1000000", high = "1000000" } }
-default_scan_steps = 32
-default_scan_steps_per_decade = 8
-default_stretch_ends = 64
 
 [[candidates.unknown]]
 path = "Asm/auto[a.len]"
@@ -241,15 +238,6 @@ settings = { integer_domain_values = 10 }
 [[expect]]
 path = "Asm.s"
 decision = { word = "none-found", stopped_by = "no-candidates" }
-
-[[expect]]
-path = "Asm.q"
-value = "10.5 mm"
-settings = { default_scan_steps = 16 }
-
-[[expect]]
-path = "Asm.q"
-decision = { word = "none-found", stopped_by = { setting = "default_stretch_ends", value = 64 } }
 
 [[expect]]
 path = "Asm.r"
@@ -563,6 +551,107 @@ fn an_unknown_setting_is_refused_by_name() {
         "an unknown setting in `stopped_by`",
         &in_stopped_by,
         &["real_steps"],
+    );
+}
+
+/// The three rows section 5.10 adds for the default are the table's once
+/// leaf μ (#11849) adds them; until then each is refused wherever a setting
+/// is named, naming the key and its owner, never as an unknown name.
+#[test]
+fn each_setting_leaf_mu_adds_is_refused_naming_its_owner() {
+    for key in [
+        "default_scan_steps",
+        "default_scan_steps_per_decade",
+        "default_stretch_ends",
+    ] {
+        let in_table = solve_entry(
+            EVERY_SOLVE_WORD,
+            &format!("[settings]\n{key} = 5\n"),
+            &single_row(r#"verdict = "satisfied""#),
+        );
+        refused_naming(
+            &format!("`{key}` in `[settings]`"),
+            &in_table,
+            &[key, "#11849"],
+        );
+
+        let in_row = solve_entry(
+            EVERY_SOLVE_WORD,
+            "",
+            &single_row(&format!(
+                "verdict = \"satisfied\"\nsettings = {{ {key} = 5 }}"
+            )),
+        );
+        refused_naming(
+            &format!("`{key}` in a row's `settings`"),
+            &in_row,
+            &[key, "#11849"],
+        );
+
+        let in_stopped_by = solve_entry(
+            EVERY_SOLVE_WORD,
+            "",
+            &single_row(&format!(
+                r#"decision = {{ word = "none-found", stopped_by = {{ setting = "{key}", value = 5 }} }}"#
+            )),
+        );
+        refused_naming(
+            &format!("`{key}` in `stopped_by`"),
+            &in_stopped_by,
+            &[key, "#11849"],
+        );
+    }
+}
+
+/// A value the settings table cannot take is refused where the entry is
+/// read, whether or not the entry is ready (this one needs words no leaf
+/// has built): a `real_range` whose low is not below its high, in
+/// `[settings]` and in a row's `settings`, naming the setting, the side and
+/// why.
+#[test]
+fn a_range_the_table_cannot_take_is_refused_where_the_entry_is_read() {
+    let range = r#"real_range = { length = { low = "2 m", high = "1 mm" } }"#;
+    let named = ["`real_range`", "its `length` low", "is not below its high"];
+    let in_table = solve_entry(
+        EVERY_SOLVE_WORD,
+        &format!("[settings]\n{range}\n"),
+        &single_row(r#"verdict = "satisfied""#),
+    );
+    refused_naming(
+        "a `real_range` the table cannot take in `[settings]`",
+        &in_table,
+        &named,
+    );
+
+    let in_row = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(&format!(
+            "verdict = \"satisfied\"\nsettings = {{ {range} }}"
+        )),
+    );
+    refused_naming(
+        "a `real_range` the table cannot take in a row's `settings`",
+        &in_row,
+        &named,
+    );
+}
+
+/// An edited session keeps the inputs it was loaded with, so a row asked
+/// after an edit cannot be asked under settings of its own.
+#[test]
+fn a_row_after_an_edit_cannot_set_settings() {
+    let text = solve_entry(
+        EVERY_SOLVE_WORD,
+        "[[edits]]\ndefinition = \"A\"\nreplace = \"1mm\"\nby = \"2mm\"\n",
+        &single_row(
+            "verdict = \"satisfied\"\nafter_edit = 1\nsettings = { discrete_combinations = 5 }",
+        ),
+    );
+    refused_naming(
+        "a row after an edit with settings",
+        &text,
+        &["after_edit", "settings"],
     );
 }
 

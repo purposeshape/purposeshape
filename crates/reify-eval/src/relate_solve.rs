@@ -35,11 +35,13 @@ use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, InfeasibilityCertificate, JointKind, NonFiniteEvaluation,
-    ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, DatumAttrs, InfeasibilityCertificate, JointKind,
+    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
 use crate::Engine;
+
+mod operand_attrs;
 
 /// One `at auto` Frame unknown in a relate-solve scope.
 ///
@@ -172,9 +174,12 @@ pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
 /// "shank_axis")` → a `Value::Axis`. Each entry is the operand's datum realized in
 /// its sub's OWN frame (single-shot, pose-independent): the assembly placement is
 /// applied later (step-18, `ApplyTransform`), never baked into these local datums.
+/// Each datum's analytic attributes ride beside it, never in its `Value`
+/// ([`RealizedDatums::attrs`]).
 #[derive(Debug, Clone, Default)]
 pub struct RealizedDatums {
     operands: HashMap<(String, String), Value>,
+    attrs: HashMap<(String, String), DatumAttrs>,
 }
 
 impl RealizedDatums {
@@ -182,6 +187,15 @@ impl RealizedDatums {
     /// realized (`None` if no relation references it).
     pub fn get(&self, sub: &str, member: &str) -> Option<&Value> {
         self.operands.get(&(sub.to_string(), member.to_string()))
+    }
+
+    /// The analytic attributes of `sub.member`'s source surface or curve (radius,
+    /// semi-angle, apex, minor radius; PRD
+    /// docs/prds/v0_6/geometry-algebra-solver-unification.md §7.1), or `None`
+    /// when the operand was not realized or its datum has no analytic source
+    /// the realization can re-derive.
+    pub fn attrs(&self, sub: &str, member: &str) -> Option<&DatumAttrs> {
+        self.attrs.get(&(sub.to_string(), member.to_string()))
     }
 
     /// The number of distinct `(sub, member)` operands realized.
@@ -303,6 +317,9 @@ fn structure_closure(root: &str, module: &CompiledModule) -> HashSet<String> {
 /// pose-independence is the guarantee the step-5 test pins (two distinct seed
 /// Frames ⇒ identical local datums); the parameter is kept to match the
 /// relate-solve's call shape and make the contract explicit at the type level.
+///
+/// Each operand's analytic attributes are re-derived right after the sub-build
+/// and ride beside its datum, not in it ([`RealizedDatums::attrs`]).
 pub fn realize_operand_datums(
     scope: &RelateScope,
     module: &CompiledModule,
@@ -316,13 +333,13 @@ pub fn realize_operand_datums(
     // Decode this scope's operands, realize their structures in ONE filtered
     // sub-build, then resolve each operand to its realized local datum. (The
     // build-pass entry [`solve_scopes`] shares a SINGLE such build across every
-    // relate scope; this single-scope path is the same two helpers over one scope.)
+    // relate scope; this single-scope path is the same helpers over one scope.)
     let refs = scope_operand_refs(scope);
     if refs.is_empty() {
         return RealizedDatums::default();
     }
-    let values = realize_structures(&refs, module, engine);
-    resolve_operands(&refs, &values)
+    let realized = realize_operands(&refs, module, engine);
+    resolve_operands(&refs, &realized)
 }
 
 /// Decode every relation operand in `scope` into its `(sub, structure, member)`
@@ -368,20 +385,55 @@ fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut
     engine.realize_for_check(&sub_module).values
 }
 
-/// Resolve each operand `ref` to its realized LOCAL datum from a built `values` map.
+/// One realize-only sub-build of the structures a set of operands names
+/// ([`realize_operands`]): its value map, and each operand's analytic attributes
+/// re-derived from that same build, keyed `(structure, member)` like the cells.
+struct RealizedStructures {
+    values: ValueMap,
+    attrs: HashMap<(String, String), DatumAttrs>,
+}
+
+/// Realize every structure `refs` names in ONE sub-build ([`realize_structures`])
+/// and re-derive each operand's analytic attributes from it
+/// ([`operand_attrs::derive`]). The derivation reads the build's live kernel
+/// shapes and swept-kind table, so the two run in this one call: no caller can
+/// skip the derivation or put another build between them.
+fn realize_operands(
+    refs: &[OperandRef],
+    module: &CompiledModule,
+    engine: &mut Engine,
+) -> RealizedStructures {
+    let values = realize_structures(refs, module, engine);
+    let cells = refs
+        .iter()
+        .map(|r| (r.structure.as_str(), r.member.as_str()));
+    let attrs = operand_attrs::derive(cells, module, &values, engine);
+    RealizedStructures { values, attrs }
+}
+
+/// Resolve each operand `ref` to its realized LOCAL datum from a built value map.
 /// A structure's local datum cell is keyed `ValueCellId { entity: <Struct>, member:
 /// <datum> }`; the result is re-keyed by `(sub-instance, member)` for the solve. An
-/// operand whose structure datum is absent resolves to `Value::Undef`.
-fn resolve_operands(refs: &[OperandRef], values: &ValueMap) -> RealizedDatums {
+/// operand whose structure datum is absent resolves to `Value::Undef`. The
+/// attributes, keyed `(structure, member)` like the cells, are re-keyed the same way.
+fn resolve_operands(refs: &[OperandRef], realized: &RealizedStructures) -> RealizedDatums {
     let mut operands = HashMap::new();
+    let mut operand_attrs = HashMap::new();
     for r in refs {
-        let datum = values
+        let datum = realized
+            .values
             .get(&ValueCellId::new(&r.structure, &r.member))
             .cloned()
             .unwrap_or(Value::Undef);
         operands.insert((r.sub.clone(), r.member.clone()), datum);
+        if let Some(a) = realized.attrs.get(&(r.structure.clone(), r.member.clone())) {
+            operand_attrs.insert((r.sub.clone(), r.member.clone()), *a);
+        }
     }
-    RealizedDatums { operands }
+    RealizedDatums {
+        operands,
+        attrs: operand_attrs,
+    }
 }
 
 // ── Per-scope relate-solve orchestration (ζ steps 14/16/18) ──────────────────
@@ -1431,7 +1483,7 @@ pub fn solve_scopes(
     let scope_refs: Vec<Vec<OperandRef>> =
         scopes.iter().map(|(_, s)| scope_operand_refs(s)).collect();
     let all_refs: Vec<OperandRef> = scope_refs.iter().flatten().cloned().collect();
-    let values = realize_structures(&all_refs, module, engine);
+    let realized_structures = realize_operands(&all_refs, module, engine);
 
     // Process each scope against the shared realized datums. Zero-auto scopes join
     // the SAME union sub-build rather than getting one of their own — which is what
@@ -1440,7 +1492,7 @@ pub fn solve_scopes(
         .iter()
         .zip(scope_refs.iter())
         .map(|((name, scope), refs)| {
-            let realized = resolve_operands(refs, &values);
+            let realized = resolve_operands(refs, &realized_structures);
             let solution = if scope.auto_unknowns.is_empty() {
                 // Nothing to determine — render a verdict on the fixed placements.
                 verify_static_scope(scope, &realized)
@@ -1572,14 +1624,17 @@ fn relation_instance(
                 .get(&opref.sub, &opref.member)
                 .cloned()
                 .unwrap_or(Value::Undef);
+            let attrs = realized.attrs(&opref.sub, &opref.member).copied();
             operands.push(Operand {
                 sub: Some(opref.sub),
                 datum,
+                attrs,
             });
         } else if let Some(scalar) = scalar_operand(arg) {
             operands.push(Operand {
                 sub: None,
                 datum: scalar,
+                attrs: None,
             });
         }
         // An arg decoding as neither is silently absent from `operands` — a
@@ -2190,7 +2245,7 @@ structure MechFixed {
 mod test_fixtures {
     use std::collections::HashMap;
 
-    use reify_ir::Value;
+    use reify_ir::{DatumAttrs, Value};
     use reify_test_support::{direction_val, bootstrap_parse_and_compile_with_stdlib};
 
     use super::{RealizedDatums, RelateScope, collect_relate_scope};
@@ -2236,7 +2291,30 @@ mod test_fixtures {
         for (sub, member, v) in entries {
             operands.insert(((*sub).to_string(), (*member).to_string()), v.clone());
         }
-        RealizedDatums { operands }
+        RealizedDatums {
+            operands,
+            attrs: HashMap::new(),
+        }
+    }
+
+    /// [`realized`] with each operand's analytic attributes beside its datum.
+    pub(super) fn realized_with_attrs(
+        entries: &[(&str, &str, Value, Option<DatumAttrs>)],
+    ) -> RealizedDatums {
+        let mut realized = realized(
+            &entries
+                .iter()
+                .map(|(sub, member, v, _)| (*sub, *member, v.clone()))
+                .collect::<Vec<_>>(),
+        );
+        for (sub, member, _, attrs) in entries {
+            if let Some(attrs) = attrs {
+                realized
+                    .attrs
+                    .insert(((*sub).to_string(), (*member).to_string()), *attrs);
+            }
+        }
+        realized
     }
 
     /// Collect the scope of `source`'s template `name`, panicking with the

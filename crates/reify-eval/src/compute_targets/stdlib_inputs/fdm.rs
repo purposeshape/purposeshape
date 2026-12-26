@@ -1,18 +1,20 @@
-//! The FDM structure family's decoders: `FDMProcess`, `AsPrintedOptions`
-//! and `FDMCouponOverride`.
+//! The FDM structure family's decoders: `FDMProcess`, `AsPrintedOptions`,
+//! `FDMSliceOptions` and `FDMCouponOverride`.
 //!
 //! Undef policy (ruling R5 B1; PRD `dimension-checked-readers.md` decision 2
 //! / row B6): every position is `Unresolved` on `Undef`, so a trampoline fails
 //! quietly through `into_failed`.
 
-use reify_fdm::{BaseElastic, CouponOverride, InfillPattern};
-use reify_ir::{StructureInstanceData, UnitVec3};
+use std::sync::LazyLock;
+
+use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
+use reify_ir::{StructureInstanceData, UnitVec3, Value};
 use reify_solver_elastic::IsotropicElastic;
 
 use super::{
     DecodeStdlibInput, InputDecodeError, optional_field, required_bool, required_count,
     required_direction, required_enum, required_field, required_finite_field, required_structure,
-    spellings_of,
+    required_value, spellings_of, unexpected_value,
 };
 use crate::arg_acceptance::{density_spec, dimensionless_spec, length_spec, pressure_spec};
 
@@ -107,13 +109,46 @@ fn base_material(material: &StructureInstanceData) -> Result<BaseElastic, InputD
     })
 }
 
+/// The `target_fidelity` Int of `data`, part of `input`, as the fidelity
+/// [`Rung`] it names. Every Int naming no rung in [`Rung::ALL`], negative or
+/// above the top rung, is the same `WrongShape` listing the valid fidelities —
+/// never capped to the top rung. A non-Int is a `WrongShape` with that
+/// expectation too, `Undef` is `Unresolved` and an absent field `Missing`.
+fn required_rung(
+    data: &StructureInstanceData,
+    input: &'static str,
+) -> Result<Rung, InputDecodeError> {
+    const KEY: &str = "target_fidelity";
+    let expected = FIDELITY_RUNGS.as_str();
+    match required_value(data, input, KEY)? {
+        Value::Int(n) => Rung::from_fidelity(*n).ok_or_else(|| {
+            InputDecodeError::wrong_shape(input, Some(KEY), expected, n.to_string())
+        }),
+        other => Err(unexpected_value(other, input, KEY, expected)),
+    }
+}
+
+/// The `WrongShape` expectation of [`required_rung`], derived from
+/// [`Rung::ALL`] (e.g. "a fidelity rung: 0 (RFast) or 1 (R0)").
+static FIDELITY_RUNGS: LazyLock<String> = LazyLock::new(|| {
+    let valid = Rung::ALL
+        .iter()
+        .map(|r| format!("{} ({r:?})", r.fidelity()))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    format!("a fidelity rung: {valid}")
+});
+
 /// The `AsPrintedOptions` params the as-printed trampolines read, in SI.
-/// `target_fidelity` is not decoded (#7087).
+///
+/// `target_fidelity` is the rung the `fdm::as_printed_material` ladder
+/// computes; each rung producer IS one rung and ignores it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AsPrintedOptions {
     pub(crate) line_width: f64,
     pub(crate) coupon: CouponOverride,
     pub(crate) orthotropic: bool,
+    pub(crate) target_fidelity: Rung,
 }
 
 impl DecodeStdlibInput for AsPrintedOptions {
@@ -128,6 +163,25 @@ impl DecodeStdlibInput for AsPrintedOptions {
                 "coupon",
             )?)?,
             orthotropic: required_bool(data, Self::STRUCTURE, "orthotropic")?,
+            target_fidelity: required_rung(data, Self::STRUCTURE)?,
+        })
+    }
+}
+
+/// The `FDMSliceOptions` params `fdm_slice` reads. `target_fidelity` is
+/// validated (it must name a [`Rung`]) and not otherwise used: the slice is the
+/// same whatever the rung, so it stays out of the slice cache key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FdmSliceOptions {
+    pub(crate) target_fidelity: Rung,
+}
+
+impl DecodeStdlibInput for FdmSliceOptions {
+    const STRUCTURE: &'static str = "FDMSliceOptions";
+
+    fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
+        Ok(FdmSliceOptions {
+            target_fidelity: required_rung(data, Self::STRUCTURE)?,
         })
     }
 }
@@ -155,20 +209,33 @@ impl DecodeStdlibInput for CouponOverride {
 #[cfg(test)]
 mod tests {
     use reify_core::{DiagnosticCode, DimensionVector};
-    use reify_fdm::{BaseElastic, CouponOverride, InfillPattern};
+    use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
     use reify_ir::{UnitVec3, Value};
 
     use super::super::test_support::{
-        as_printed_options, assert_one_coded_error, coupon_none, fdm_process, hand_built_material,
-        with_field, without_field,
+        as_printed_options, assert_one_coded_error, coupon_none, fdm_process, fdm_slice_options,
+        hand_built_material, with_field, without_field,
     };
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
-    use super::{AsPrintedOptions, FdmProcess};
+    use super::{AsPrintedOptions, FdmProcess, FdmSliceOptions};
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
 
     fn at(input: &'static str, key: &'static str, failure: DecodeFailure) -> InputDecodeError {
         InputDecodeError::new(input, Some(key), failure)
+    }
+
+    /// The refusal of `input.target_fidelity = off`, an Int naming no rung:
+    /// the same expectation, listing every valid fidelity, whatever `off` is.
+    fn off_ladder(input: &'static str, off: i64) -> InputDecodeError {
+        at(
+            input,
+            "target_fidelity",
+            DecodeFailure::WrongShape {
+                expected: super::FIDELITY_RUNGS.as_str(),
+                got: off.to_string(),
+            },
+        )
     }
 
     fn process_with(key: &str, field: Value) -> Value {
@@ -422,14 +489,70 @@ mod tests {
     }
 
     #[test]
-    fn complete_options_decode_every_field_but_the_target_fidelity() {
+    fn complete_options_decode_every_field() {
         assert_eq!(
             AsPrintedOptions::decode(&as_printed_options()),
             Ok(AsPrintedOptions {
                 line_width: 4.0e-4,
                 coupon: CouponOverride::default(),
                 orthotropic: false,
+                target_fidelity: Rung::RFast,
             })
+        );
+    }
+
+    #[test]
+    fn a_target_fidelity_of_one_decodes_to_r0() {
+        assert_eq!(
+            AsPrintedOptions::decode(&options_with("target_fidelity", Value::Int(1)))
+                .map(|o| o.target_fidelity),
+            Ok(Rung::R0)
+        );
+    }
+
+    /// An Int naming no implemented rung, negative or above the top rung, is
+    /// refused at its path with the one expectation listing the valid
+    /// fidelities, never capped to R0, and reaches the user as one coded error
+    /// naming that path.
+    #[test]
+    fn a_target_fidelity_off_the_ladder_is_a_wrong_shape_naming_its_path() {
+        for off in [-1, 2] {
+            assert_eq!(
+                AsPrintedOptions::decode(&options_with("target_fidelity", Value::Int(off))),
+                Err(off_ladder("AsPrintedOptions", off)),
+            );
+            let err = AsPrintedOptions::decode(&options_with("target_fidelity", Value::Int(off)))
+                .expect_err("an off-ladder fidelity is refused");
+            assert_one_coded_error(
+                &err.into_failed("as_printed_material"),
+                DiagnosticCode::ComputeInputMalformed,
+                "AsPrintedOptions.target_fidelity",
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_undef_or_absent_target_fidelity_fails_at_its_path() {
+        assert_wrong_shape_at(
+            AsPrintedOptions::decode(&options_with("target_fidelity", Value::Real(1.0))),
+            "AsPrintedOptions",
+            "target_fidelity",
+        );
+        assert_eq!(
+            AsPrintedOptions::decode(&options_with("target_fidelity", Value::Undef)),
+            Err(at(
+                "AsPrintedOptions",
+                "target_fidelity",
+                DecodeFailure::Unresolved
+            ))
+        );
+        assert_eq!(
+            AsPrintedOptions::decode(&without_field(as_printed_options(), "target_fidelity")),
+            Err(at(
+                "AsPrintedOptions",
+                "target_fidelity",
+                DecodeFailure::Missing
+            ))
         );
     }
 
@@ -471,6 +594,54 @@ mod tests {
             AsPrintedOptions::decode(&options_with("orthotropic", Value::Int(1))),
             "AsPrintedOptions",
             "orthotropic",
+        );
+    }
+
+    // ── FDMSliceOptions ──────────────────────────────────────────────────────
+
+    fn slice_options_with(key: &str, field: Value) -> Value {
+        with_field(fdm_slice_options(), key, field)
+    }
+
+    #[test]
+    fn complete_slice_options_decode_their_target_fidelity() {
+        assert_eq!(
+            FdmSliceOptions::decode(&fdm_slice_options()),
+            Ok(FdmSliceOptions {
+                target_fidelity: Rung::RFast,
+            })
+        );
+        assert_eq!(
+            FdmSliceOptions::decode(&slice_options_with("target_fidelity", Value::Int(1))),
+            Ok(FdmSliceOptions {
+                target_fidelity: Rung::R0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_slice_target_fidelity_off_the_ladder_undef_or_absent_fails_at_its_path() {
+        for off in [-1, 2] {
+            assert_eq!(
+                FdmSliceOptions::decode(&slice_options_with("target_fidelity", Value::Int(off))),
+                Err(off_ladder("FDMSliceOptions", off)),
+            );
+        }
+        assert_eq!(
+            FdmSliceOptions::decode(&slice_options_with("target_fidelity", Value::Undef)),
+            Err(at(
+                "FDMSliceOptions",
+                "target_fidelity",
+                DecodeFailure::Unresolved
+            ))
+        );
+        assert_eq!(
+            FdmSliceOptions::decode(&without_field(fdm_slice_options(), "target_fidelity")),
+            Err(at(
+                "FDMSliceOptions",
+                "target_fidelity",
+                DecodeFailure::Missing
+            ))
         );
     }
 

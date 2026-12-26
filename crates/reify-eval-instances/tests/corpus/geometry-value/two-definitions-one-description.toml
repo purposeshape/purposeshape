@@ -1,0 +1,18 @@
+tests = "two definitions of different names that write one geometry call give their members one description: a description is equal by content, whatever instance or definition evaluates it."
+rule = "docs/prds/geometry-on-the-core.md 5.4 (\"A description holds no definition name, no path, no source position and no kernel number. Its content is a hash of the tree\") and section 10's scenario C3 (\"Two places give one content\": equal descriptions)."
+provenance = "geometry-on-the-core leaf γ (#12296), scenario C3 (descriptions)."
+needs = ["instance", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.4 and C3. `A.b` and `B.b` each evaluate `box(10mm, 10mm, 10mm)`: the description of the operation `box` with three inputs of 10 mm, printed as its call with each input by `Value`'s Display, `box(0.01 m, 0.01 m, 0.01 m)`. "A description holds no definition name, no path", so the two paths answer one description although `A` and `B` are different definitions.'''
+
+[[expect]]
+path = "A.b"
+description = "box(0.01 m, 0.01 m, 0.01 m)"
+
+[[expect]]
+path = "B.b"
+description = "box(0.01 m, 0.01 m, 0.01 m)"
+
+[[expect]]
+path = "B.b"
+same_as = "A.b"

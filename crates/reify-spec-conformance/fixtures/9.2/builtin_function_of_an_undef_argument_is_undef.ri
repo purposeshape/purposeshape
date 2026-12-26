@@ -1,0 +1,16 @@
+//@ anchors: sc-677679
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.7: a built-in function called with an undefined argument is not
+// run, and its result is `undef`.
+
+module builtin_function_of_an_undef_argument_is_undef
+
+structure def BuiltinOfUndef {
+    param u : Length
+    let r : Bool = abs(u) == 1mm
+}

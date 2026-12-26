@@ -182,26 +182,51 @@ pub enum FaceSurfaceKind {
 }
 
 impl FaceSurfaceKind {
+    /// Every kind in declaration order, so `ALL[k.index() as usize] == k`.
+    pub const ALL: [FaceSurfaceKind; 9] = [
+        FaceSurfaceKind::Plane,
+        FaceSurfaceKind::Cylinder,
+        FaceSurfaceKind::Cone,
+        FaceSurfaceKind::Sphere,
+        FaceSurfaceKind::Torus,
+        FaceSurfaceKind::BezierSurface,
+        FaceSurfaceKind::BSplineSurface,
+        FaceSurfaceKind::OffsetSurface,
+        FaceSurfaceKind::Other,
+    ];
+
+    /// This kind's position in declaration order, its discriminant: the one
+    /// ordering the OCCT kernel's C++ kind byte, its FFI decode and the
+    /// analytic-datum wire share. [`Self::ALL`] lists it.
+    pub const fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// The canonical name [`FaceSurfaceKind::try_from_str`] decodes.
+    pub const fn name(self) -> &'static str {
+        match self {
+            FaceSurfaceKind::Plane => "Plane",
+            FaceSurfaceKind::Cylinder => "Cylinder",
+            FaceSurfaceKind::Cone => "Cone",
+            FaceSurfaceKind::Sphere => "Sphere",
+            FaceSurfaceKind::Torus => "Torus",
+            FaceSurfaceKind::BezierSurface => "BezierSurface",
+            FaceSurfaceKind::BSplineSurface => "BSplineSurface",
+            FaceSurfaceKind::OffsetSurface => "OffsetSurface",
+            FaceSurfaceKind::Other => "Other",
+        }
+    }
+
     /// Decode a canonical surface-kind name into a [`FaceSurfaceKind`].
     ///
     /// Mirrors the wire format produced by
     /// [`GeometryQuery::FaceSurfaceKind`](crate::geometry::GeometryQuery::FaceSurfaceKind) and consumed by
     /// `selector_vocabulary_v2::faces_by_surface_kind`. Returns the
     /// originating string (so callers can embed it in error diagnostics)
-    /// when the name is not one of the documented canonical strings.
+    /// when the name is not one of the documented canonical strings. It
+    /// searches [`Self::ALL`] by [`Self::name`], the one name table.
     pub fn try_from_str(s: &str) -> Result<Self, &str> {
-        match s {
-            "Plane" => Ok(FaceSurfaceKind::Plane),
-            "Cylinder" => Ok(FaceSurfaceKind::Cylinder),
-            "Cone" => Ok(FaceSurfaceKind::Cone),
-            "Sphere" => Ok(FaceSurfaceKind::Sphere),
-            "Torus" => Ok(FaceSurfaceKind::Torus),
-            "BezierSurface" => Ok(FaceSurfaceKind::BezierSurface),
-            "BSplineSurface" => Ok(FaceSurfaceKind::BSplineSurface),
-            "OffsetSurface" => Ok(FaceSurfaceKind::OffsetSurface),
-            "Other" => Ok(FaceSurfaceKind::Other),
-            _ => Err(s),
-        }
+        Self::ALL.into_iter().find(|k| k.name() == s).ok_or(s)
     }
 }
 
@@ -229,26 +254,50 @@ pub enum EdgeCurveKind {
 }
 
 impl EdgeCurveKind {
+    /// Every kind in declaration order, so `ALL[k.index() as usize] == k`.
+    pub const ALL: [EdgeCurveKind; 9] = [
+        EdgeCurveKind::Line,
+        EdgeCurveKind::Circle,
+        EdgeCurveKind::Ellipse,
+        EdgeCurveKind::Hyperbola,
+        EdgeCurveKind::Parabola,
+        EdgeCurveKind::BezierCurve,
+        EdgeCurveKind::BSplineCurve,
+        EdgeCurveKind::OffsetCurve,
+        EdgeCurveKind::Other,
+    ];
+
+    /// This kind's position in declaration order, its discriminant (see
+    /// [`FaceSurfaceKind::index`]). [`Self::ALL`] lists it.
+    pub const fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// The canonical name [`EdgeCurveKind::try_from_str`] decodes.
+    pub const fn name(self) -> &'static str {
+        match self {
+            EdgeCurveKind::Line => "Line",
+            EdgeCurveKind::Circle => "Circle",
+            EdgeCurveKind::Ellipse => "Ellipse",
+            EdgeCurveKind::Hyperbola => "Hyperbola",
+            EdgeCurveKind::Parabola => "Parabola",
+            EdgeCurveKind::BezierCurve => "BezierCurve",
+            EdgeCurveKind::BSplineCurve => "BSplineCurve",
+            EdgeCurveKind::OffsetCurve => "OffsetCurve",
+            EdgeCurveKind::Other => "Other",
+        }
+    }
+
     /// Decode a canonical curve-kind name into an [`EdgeCurveKind`].
     ///
     /// Mirrors the wire format produced by
     /// [`GeometryQuery::EdgeCurveKind`](crate::geometry::GeometryQuery::EdgeCurveKind) and consumed by
     /// `selector_vocabulary_v2::edges_by_curve_kind`. Returns the
     /// originating string (so callers can embed it in error diagnostics)
-    /// when the name is not one of the documented canonical strings.
+    /// when the name is not one of the documented canonical strings. It
+    /// searches [`Self::ALL`] by [`Self::name`], the one name table.
     pub fn try_from_str(s: &str) -> Result<Self, &str> {
-        match s {
-            "Line" => Ok(EdgeCurveKind::Line),
-            "Circle" => Ok(EdgeCurveKind::Circle),
-            "Ellipse" => Ok(EdgeCurveKind::Ellipse),
-            "Hyperbola" => Ok(EdgeCurveKind::Hyperbola),
-            "Parabola" => Ok(EdgeCurveKind::Parabola),
-            "BezierCurve" => Ok(EdgeCurveKind::BezierCurve),
-            "BSplineCurve" => Ok(EdgeCurveKind::BSplineCurve),
-            "OffsetCurve" => Ok(EdgeCurveKind::OffsetCurve),
-            "Other" => Ok(EdgeCurveKind::Other),
-            _ => Err(s),
-        }
+        Self::ALL.into_iter().find(|k| k.name() == s).ok_or(s)
     }
 }
 
@@ -328,6 +377,53 @@ mod surface_curve_kind_tests {
         let k = EdgeCurveKind::Line;
         let copied: EdgeCurveKind = k;
         let _ = format!("{:?}", copied);
+    }
+
+    /// `index()` is the one ordering the C++ kind byte, the FFI decode and the
+    /// analytic-datum wire share: declaration order, and `ALL` is its inverse.
+    #[test]
+    fn face_surface_kind_index_is_declaration_order_and_all_inverts_it() {
+        for (i, k) in FaceSurfaceKind::ALL.iter().enumerate() {
+            assert_eq!(k.index() as usize, i, "{k:?} sits at ALL[{i}]");
+            assert_eq!(FaceSurfaceKind::ALL[k.index() as usize], *k);
+        }
+        assert_eq!(FaceSurfaceKind::Plane.index(), 0);
+        assert_eq!(FaceSurfaceKind::Cylinder.index(), 1);
+        assert_eq!(FaceSurfaceKind::Cone.index(), 2);
+        assert_eq!(FaceSurfaceKind::Sphere.index(), 3);
+        assert_eq!(FaceSurfaceKind::Torus.index(), 4);
+        assert_eq!(FaceSurfaceKind::BezierSurface.index(), 5);
+        assert_eq!(FaceSurfaceKind::BSplineSurface.index(), 6);
+        assert_eq!(FaceSurfaceKind::OffsetSurface.index(), 7);
+        assert_eq!(FaceSurfaceKind::Other.index(), 8);
+    }
+
+    #[test]
+    fn edge_curve_kind_index_is_declaration_order_and_all_inverts_it() {
+        for (i, k) in EdgeCurveKind::ALL.iter().enumerate() {
+            assert_eq!(k.index() as usize, i, "{k:?} sits at ALL[{i}]");
+            assert_eq!(EdgeCurveKind::ALL[k.index() as usize], *k);
+        }
+        assert_eq!(EdgeCurveKind::Line.index(), 0);
+        assert_eq!(EdgeCurveKind::Circle.index(), 1);
+        assert_eq!(EdgeCurveKind::Ellipse.index(), 2);
+        assert_eq!(EdgeCurveKind::Hyperbola.index(), 3);
+        assert_eq!(EdgeCurveKind::Parabola.index(), 4);
+        assert_eq!(EdgeCurveKind::BezierCurve.index(), 5);
+        assert_eq!(EdgeCurveKind::BSplineCurve.index(), 6);
+        assert_eq!(EdgeCurveKind::OffsetCurve.index(), 7);
+        assert_eq!(EdgeCurveKind::Other.index(), 8);
+    }
+
+    /// `name()` is the inverse of `try_from_str` for every variant.
+    #[test]
+    fn kind_name_round_trips_through_try_from_str() {
+        for k in FaceSurfaceKind::ALL {
+            assert_eq!(FaceSurfaceKind::try_from_str(k.name()), Ok(k));
+        }
+        for k in EdgeCurveKind::ALL {
+            assert_eq!(EdgeCurveKind::try_from_str(k.name()), Ok(k));
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7896 (scripts/cargo-test-tally.py, one captured
 # test log in, every count out).
 #

@@ -23,7 +23,7 @@ use crate::annotations::{
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumFallback, ResolutionCtx, convert_type_params, resolve_enum_type, resolve_type_expr,
+    EnumFallback, ResolutionCtx, lower_type_params, resolve_enum_type, resolve_type_expr,
     unresolved_alias_body_name,
 };
 use crate::types::{CompiledConstraintDef, CompiledConstraintParam, CompiledModule};
@@ -76,8 +76,9 @@ fn compile_constraint_def(
     validate_annotations(&annotations, "constraint_def", diagnostics);
     validate_pragmas(&c.pragmas, "constraint_def", diagnostics);
 
-    // Convert syntax TypeParamDecls to compiled TypeParams.
-    let type_params = convert_type_params(&c.type_params, rctx);
+    // Lower the written type parameters; a default is reported once, by the
+    // type_param_defaults phase.
+    let type_params = lower_type_params(&c.type_params, rctx, &mut Vec::new());
 
     // Build a set of type parameter names so param type resolution can accept them.
     let type_param_names: std::collections::HashSet<String> =

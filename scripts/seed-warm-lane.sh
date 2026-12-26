@@ -80,9 +80,6 @@
 #     FAULT). Mutually exclusive with --lane-lock (passing both exits USAGE).
 #     Every exit code, by name: `seed-warm-lane.sh --exit-codes`.
 #
-# Usage (record-base mode):
-#   sidecar=$(scripts/seed-warm-lane.sh --record-base <base_target_dir>)
-#
 # Stdout (seed mode):   resolved <lane_dir>/target path on success.
 #
 #   CALLER OBLIGATION on an EMPTY stdout. Non-empty stdout is the ONLY signal
@@ -107,35 +104,32 @@
 #
 #   PIPE-SAFE (task #6219): every DETACHED child this script forks (the
 #   orphan-trash sweep and the reseed-trash rm) holds NO descriptor of the
-#   caller's: fd 0, fd 1 and fd 2 are ALL redirected away EXPLICITLY
-#   (`</dev/null >/dev/null 2>&1` on the whole group -- the stdin half is
-#   spelled out rather than left to bash's async-list default, which does not
-#   reach a detach nested inside a redirected construct; see
-#   `_close_inherited_fds`'s doc-comment for the measurement, not restated
-#   here), and every OTHER inherited descriptor is
-#   closed generically by `_close_inherited_fds` (defined with the log
-#   helpers below) -- so ANY lock FD a caller holds is closed in the child,
-#   not just the lane lock's FD 8 (LANE_LOCK_FD) that seed's own acquire,
-#   thin-warm-lane.sh's --reseed and warm-lane-gc.sh's reclaim hold today.
-#   So a caller may capture this stdout through a
-#   pipe -- `$(...)`, `| consumer`, or the `2>&1 | while read` shape
-#   warm-lane-gc.sh:648-649 uses -- without blocking on that background rm of
-#   a possibly large tree, and without the rm silently outliving the
-#   caller's own lock release. A future caller's lock FD is covered
-#   automatically, with no closer to edit (task #6219 amendment).
+#   caller's: fd 0, fd 1 and fd 2 are redirected away explicitly
+#   (`</dev/null >/dev/null 2>&1` on the whole group), and every other
+#   inherited descriptor is closed by `_close_inherited_fds` (defined with the
+#   log helpers below), so any lock FD a caller holds, now or in future, is
+#   closed in the child. So a caller may capture this stdout through a pipe --
+#   `$(...)`, `| consumer`, or the `2>&1 | while read` pipe
+#   `warm-lane-gc.sh::_reseed_lane` reads `_reseed_lane_pinned`'s output
+#   through -- without blocking on that background rm of a possibly large
+#   tree, and without the rm outliving the caller's own lock release.
 #
-# Stdout (record mode): resolved sidecar path on success.
 # Stderr:               all diagnostics, progress messages, and errors.
 #   Every successful seed ends with one `REIFY_SEED_TIMING {json}` stderr line
 #   (task 11508); fields, grammar and reader: scripts/seed_timing_record.py.
 #
 # Guards (seed mode, checked before any work):
-#   D4/B5: ${RUSTFLAGS:-} must match the RUSTFLAGS recorded in the sidecar beside
-#          base_target_dir ($(dirname base_target_dir)/.warm-base-meta). Missing
-#          sidecar → defaults recorded value to "" (§9.2).
-#   S1:    ${REIFY_WARM_LANE_INVOCATION:-} must match the recorded invocation
-#          fingerprint.  Mismatch → actionable stderr, non-zero exit, nothing on
-#          stdout, no cp invoked.
+#   D4/B5: ${RUSTFLAGS:-} must match the RUSTFLAGS= line of the gen's build-config
+#          stamp <base_target_dir>.buildconfig, which refresh-warm-base.sh writes
+#          beside every gen it promotes, before its swap (§9.2).
+#   S1:    ${REIFY_WARM_LANE_INVOCATION:-} must match that stamp's INVOCATION=
+#          fingerprint.  Mismatch → actionable stderr naming both values, FAILED,
+#          nothing on stdout, no cp invoked.  An absent stamp, or a stamp without
+#          one of the two keys, → FAILED the same way ("no build-config stamp").
+#          One bounded migration exception (_legacy_build_config): an unstamped
+#          <base>.gen.<digits> beside BOTH legacy <base>.rustflags and
+#          <base>.invocation of a pre-stamp refresh is checked against those,
+#          with a [warn]; refresh removes them after its next swap.
 #
 # Clone (S2):
 #   cp -a --reflink=always <base_target_dir> <lane_dir>/target
@@ -153,7 +147,8 @@
 #                     then touch delta (--touch paths + git diff --name-only <base_commit>) to now.
 #                     Delta paths that do not exist are skipped, never created: silently
 #                     for a git-diff deletion, with a [warn] for an explicit --touch path.
-#                     No base resolved from any of the three tiers → nothing is
+#                     No base resolved from either tier (--base-commit, then the
+#                     gen's <base_target_dir>.basecommit) → nothing is
 #                     delta-touched, so every tracked source keeps the 2020-01-01
 #                     stamp; warns, and `_assert_delta_touch_base_substantiated`
 #                     then REFUSES if the clone carries recorded prior
@@ -269,60 +264,42 @@ ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
 warn()  { printf '\033[1;33m[warn]\033[0m  %s\n' "$*" >&2; }
 err()   { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; }
 
-# _close_inherited_fds (task #6219 amendment) -- closes every file descriptor
-# >= 3 open in the calling shell. Called as the FIRST statement inside every
-# detached background job this script forks (the orphan-trash sweep, the
-# reseed-trash rm), so the child holds NO descriptor inherited from its
-# caller -- whatever it may be, present or future -- instead of enumerating
-# each caller's private FD-locking convention by number at every call site.
-# Seed's own acquire, thin-warm-lane.sh's --reseed and warm-lane-gc.sh's
-# reclaim all hold the lane lock on FD 8 (LANE_LOCK_FD, scripts/
-# lib_lane_lock.sh) today, but they once used two numbers; before this
-# function existed, each convention needed its own numbered close added at
-# both call sites below -- an inverted dependency (the callee needing to
-# track every caller's private implementation detail) that had already
-# produced the same class of leak twice (FD 9 in #5705, FD 8 in #6219). See
-# the LANE-LOCK RELEASE CONTRACT block in scripts/lib_lane_lock.sh for why an
-# inherited dup of a caller's flock'd descriptor
-# matters at all (short version: a flock is attached to the OPEN FILE
-# DESCRIPTION, not the descriptor, so a detached child holding a dup keeps
-# the caller's lock held for the child's entire lifetime, even after the
-# caller itself releases and exits).
-# fd 0/1/2 are deliberately EXCLUDED (-ge 3): the group this runs inside
-# applies its own `</dev/null >/dev/null 2>&1` redirect to the WHOLE group
-# before any statement in the group body runs, so by the time this loop runs
-# those three descriptors are already the group's own, not the caller's --
-# closing them here would break the pipe-safety this exists to provide rather
-# than help it.
-# The stdin half is spelled EXPLICITLY at both call sites rather than left to
-# bash's async-list /dev/null default (amendment 2, correcting this
-# doc-comment's earlier claim that the default sufficed): that default applies
-# only "in the absence of any explicit redirections", and the orphan-sweep
-# detach lives inside `while IFS= read ... done < <(find ...)`, so without an
-# explicit `</dev/null` its child inherits the LOOP's redirected stdin
-# instead. MEASURED with the shipped shape: the non-loop reseed-trash detach
-# reports fd 0 = /dev/null, the loop-nested one reports fd 0 = pipe:[...] (the
-# process substitution). Benign in itself -- that pipe is seed's own,
-# already-exhausted find, not the caller's -- but it made the invariant this
-# design leans on ("a future caller's lock FD is covered automatically") false
-# for fd 0, so a future detach placed inside a construct whose stdin IS the
-# caller's would have silently reintroduced the leak class. The explicit
-# redirect makes it true by construction; Block V's V14-V17 in
-# tests/infra/test_seed_warm_lane.sh pin it behaviourally and structurally.
-#
-# `2>/dev/null` sits OUTSIDE the eval'd string, scoping it to the eval builtin
-# (amendment 2). Inside the string it is a redirection on an `exec` with NO
-# command, which bash applies PERMANENTLY to the shell that runs it --
-# silently destroying this script's whole diagnostic channel (the header's
-# "Stderr: all diagnostics, progress messages, and errors" contract, err()
-# included) for any future caller of this helper that does not already
-# pre-redirect fd 2, which the doc above actively invites. Masked until now
-# only because both call sites wrap the helper in a group that is itself
-# already `>/dev/null 2>&1`. The suppression is belt-and-braces either way:
-# bash returns 0 silently when closing an unopened descriptor. Block V's V18
-# in tests/infra/test_seed_warm_lane.sh pins this against the SHIPPED body
-# (extracted from this file, not retyped), with a mutation control that
-# re-inserts the old spelling and asserts it goes red.
+# _report_clone_failure <cp_rc> <cp_stderr>: one err line per cause cp's own errors name.
+_report_clone_failure() {
+    local rc="$1" text="$2" found=0 n
+    case "$text" in *"Operation not supported"*|*"Invalid cross-device link"*)
+        found=1
+        err "Reflink clone FAILED (cp exit $rc): cause=no-reflink — the filesystem does not support reflinks between base and lane — seeding aborted (S2: no silent full-copy fallback)." ;;
+    esac
+    case "$text" in *"No space left on device"*)
+        found=1
+        err "Reflink clone FAILED (cp exit $rc): cause=no-space — the volume filled during the clone." ;;
+    esac
+    case "$text" in *"File exists"*)
+        found=1
+        n="$(grep -c -F 'File exists' <<<"$text" || true)"
+        err "Reflink clone FAILED (cp exit $rc): cause=concurrent-writer — $n path(s) already existed. The seed emptied <lane>/target before cloning, so another process created paths in it during the clone: the lane has a live consumer while it is being re-seeded, which breaks one-consumer-per-lane (docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.2). Not a filesystem fault." ;;
+    esac
+    if [ "$found" -eq 0 ] && [ -n "$text" ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp's own errors above name the cause."
+    elif [ "$found" -eq 0 ] && [ "$rc" -gt 128 ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp printed no error: it was killed by signal $((rc - 128)) ($(kill -l "$((rc - 128))" 2>/dev/null || echo unknown))."
+    elif [ "$found" -eq 0 ]; then
+        err "Reflink clone FAILED (cp exit $rc): cause=unclassified — cp printed no error."
+    fi
+}
+
+# _close_inherited_fds -- closes every file descriptor >= 3 open in the
+# calling shell. It runs as the FIRST statement of every detached group this
+# script forks, so the child holds no descriptor of its caller's, whatever the
+# caller's FD-locking convention. That group must itself redirect
+# `</dev/null >/dev/null 2>&1` explicitly: bash's async-list /dev/null stdin
+# default does not apply to a detach nested inside a redirected construct,
+# such as the orphan sweep's `while ... done < <(find ...)`. fd 0-2 are left
+# to that redirect. `2>/dev/null` stays OUTSIDE the eval'd string: inside it,
+# an argument-less `exec` redirection would permanently redirect this shell's
+# stderr. Why an inherited dup of a caller's flock'd descriptor matters: the
+# LANE-LOCK RELEASE CONTRACT block in scripts/lib_lane_lock.sh.
 _close_inherited_fds() {
     local _fd _n
     for _fd in /proc/self/fd/*; do
@@ -338,7 +315,6 @@ Usage:
   seed-warm-lane.sh <base_target_dir> <lane_dir> (--fresh-checkout|--reset-in-place) \
       [--base-commit <sha>] [--touch <path>]... [--lane-lock] [--assume-lane-lock-held] \
       [--distinct-lock-refusal-rc]
-  seed-warm-lane.sh --record-base <base_target_dir>
   seed-warm-lane.sh --capabilities
   seed-warm-lane.sh --exit-codes
 
@@ -406,16 +382,13 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
                       dark-factory arm) lives in ONE place — see
                       docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.11.
                       ACCEPTED-BUT-INERT wherever no refusal is reachable
-                      (--assume-lane-lock-held, --record-base, WAIT=unlimited) --
+                      (--assume-lane-lock-held, WAIT=unlimited) --
                       never exits USAGE, so a caller may pass it unconditionally
                       without replicating this script's internal mode logic.
                       INDEPENDENT of this flag, both refusal arms ALWAYS prefix
                       `LANE_LOCK_CONTENDED:` onto the first stderr line, so
                       `grep LANE_LOCK_CONTENDED` separates lock contention from disk
                       pressure even on a fleet still receiving LANE_LOCK_REFUSED.
-
-Record-base mode: stamp provenance beside the base target dir.
-  --record-base dir   Write sidecar at $(dirname dir)/.warm-base-meta; print path on stdout.
 
 Capabilities mode: print the optional flags a caller must probe per lane vintage.
   --capabilities      Print the capability-gated flags, one per line, on stdout and
@@ -432,12 +405,15 @@ Exit-codes mode: print this script's exit-code table.
 Options:
   -h, --help          Print this message and exit (0).
 
-Stdout:  resolved <lane_dir>/target (seed mode) or sidecar path (record-base mode).
+Stdout:  resolved <lane_dir>/target (seed mode).
 Stderr:  all diagnostics.
 
 Guards (seed mode, fail-closed before any work):
-  B5/D4: ${RUSTFLAGS:-} must equal recorded RUSTFLAGS (default "").
-  S1:    ${REIFY_WARM_LANE_INVOCATION:-} must equal recorded invocation (default "").
+  B5/D4: ${RUSTFLAGS:-} must equal the RUSTFLAGS= of the gen's build-config stamp
+         <base_target_dir>.buildconfig, written by refresh-warm-base.sh before
+         its swap.
+  S1:    ${REIFY_WARM_LANE_INVOCATION:-} must equal that stamp's INVOCATION=.
+         An absent stamp (or key) is FAILED: no build-config stamp.
   S2:    clone uses cp --reflink=always; non-reflink FS is a hard error.
          --fresh-checkout: non-empty <lane_dir>/target is replaced (mv+cp+rm).
          Trash sidecar: dirname(lane_dir)/.reseed-trash/basename(lane_dir).PID
@@ -468,7 +444,7 @@ EOF
 # tests/infra/test_seed_warm_lane.sh checks this by running seed (rule: PRD
 # docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
 # dark-factory's git_ops._seed_script_supports still probes by substring search of this file's text until dark_factory:6855 lands: keep every capability flag spelled literally here.
-readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch --record-base)
+readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch)
 readonly CAPABILITIES=(--assume-lane-lock-held --distinct-lock-refusal-rc)
 
 # _seed_flag_known <flag>: 0 iff <flag> is listed in BASE_FLAGS or CAPABILITIES.
@@ -494,12 +470,10 @@ for _arg in "$@"; do
     esac
 done
 
-MODE=""             # set to "seed" or "record-base" after validation
 FRESH_CHECKOUT=""
 RESET_IN_PLACE=""
 BASE_COMMIT=""
 TOUCH_PATHS=()
-RECORD_BASE_DIR=""
 LANE_LOCK_OPT=""
 ASSUME_LANE_LOCK_HELD=""
 DISTINCT_LOCK_REFUSAL_RC=""
@@ -550,12 +524,6 @@ while [ $# -gt 0 ]; do
             TOUCH_PATHS+=("$2")
             shift 2
             ;;
-        --record-base)
-            [ $# -ge 2 ] || { err "--record-base requires a value"; exit "$RC_USAGE"; }
-            RECORD_BASE_DIR="$2"
-            MODE="record-base"
-            shift 2
-            ;;
         -*)
             # Reached only by a flag BASE_FLAGS or CAPABILITIES lists with no
             # arm above: the script itself is miswired.
@@ -569,74 +537,85 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# ── validate mode + args ──────────────────────────────────────────────────────
-if [ "$MODE" = "record-base" ]; then
-    # record-base mode: no positionals or mode flags allowed
-    if [ "${#_POSITIONALS[@]}" -gt 0 ]; then
-        err "--record-base mode: unexpected positional arguments: ${_POSITIONALS[*]}"
-        exit "$RC_USAGE"
-    fi
-    if [ -n "$FRESH_CHECKOUT" ] || [ -n "$RESET_IN_PLACE" ]; then
-        err "--record-base mode: --fresh-checkout/--reset-in-place are invalid here"
-        exit "$RC_USAGE"
-    fi
-else
-    # seed mode: require exactly 2 positionals + exactly one of the mode flags
-    MODE="seed"
-    if [ "${#_POSITIONALS[@]}" -lt 2 ]; then
-        err "seed mode requires <base_target_dir> and <lane_dir> as positional arguments"
-        err "Run '$(basename "$0") --help' for usage."
-        exit "$RC_USAGE"
-    fi
-    if [ "${#_POSITIONALS[@]}" -gt 2 ]; then
-        err "seed mode: unexpected extra positional arguments: ${_POSITIONALS[*]:2}"
-        exit "$RC_USAGE"
-    fi
-    if [ -n "$FRESH_CHECKOUT" ] && [ -n "$RESET_IN_PLACE" ]; then
-        err "Specify exactly one of --fresh-checkout or --reset-in-place, not both."
-        exit "$RC_USAGE"
-    fi
-    if [ -z "$FRESH_CHECKOUT" ] && [ -z "$RESET_IN_PLACE" ]; then
-        err "Specify exactly one of --fresh-checkout or --reset-in-place."
-        err "Run '$(basename "$0") --help' for usage."
-        exit "$RC_USAGE"
-    fi
-    # --assume-lane-lock-held (opt-out for callers that already hold the lane
-    # lock) and --lane-lock (tell seed to acquire it) are contradictory: one
-    # asserts the caller already holds ${LANE_DIR}.lock so seed must NOT acquire,
-    # the other tells seed to acquire it. Reject loudly (naming BOTH flags)
-    # rather than silently pick a precedence — a both-passed argv is caller
-    # confusion, exactly what this guard exists to surface (esc-5214/task 5354).
-    if [ -n "$ASSUME_LANE_LOCK_HELD" ] && [ -n "$LANE_LOCK_OPT" ]; then
-        err "--assume-lane-lock-held and --lane-lock are mutually exclusive: --assume-lane-lock-held asserts the caller already holds \${LANE_DIR}.lock (seed must NOT acquire), while --lane-lock tells seed to acquire it. Pass at most one."
-        err "Run '$(basename "$0") --help' for usage."
-        exit "$RC_USAGE"
-    fi
-
-    BASE_TARGET_DIR="${_POSITIONALS[0]}"
-    LANE_DIR="${_POSITIONALS[1]}"
+# ── validate args ─────────────────────────────────────────────────────────────
+# Seed mode is the only mode: require exactly 2 positionals + exactly one of
+# the mode flags.
+if [ "${#_POSITIONALS[@]}" -lt 2 ]; then
+    err "seed mode requires <base_target_dir> and <lane_dir> as positional arguments"
+    err "Run '$(basename "$0") --help' for usage."
+    exit "$RC_USAGE"
+fi
+if [ "${#_POSITIONALS[@]}" -gt 2 ]; then
+    err "seed mode: unexpected extra positional arguments: ${_POSITIONALS[*]:2}"
+    exit "$RC_USAGE"
+fi
+if [ -n "$FRESH_CHECKOUT" ] && [ -n "$RESET_IN_PLACE" ]; then
+    err "Specify exactly one of --fresh-checkout or --reset-in-place, not both."
+    exit "$RC_USAGE"
+fi
+if [ -z "$FRESH_CHECKOUT" ] && [ -z "$RESET_IN_PLACE" ]; then
+    err "Specify exactly one of --fresh-checkout or --reset-in-place."
+    err "Run '$(basename "$0") --help' for usage."
+    exit "$RC_USAGE"
+fi
+# --assume-lane-lock-held (opt-out for callers that already hold the lane
+# lock) and --lane-lock (tell seed to acquire it) are contradictory: one
+# asserts the caller already holds ${LANE_DIR}.lock so seed must NOT acquire,
+# the other tells seed to acquire it. Reject loudly (naming BOTH flags)
+# rather than silently pick a precedence — a both-passed argv is caller
+# confusion, exactly what this guard exists to surface (esc-5214/task 5354).
+if [ -n "$ASSUME_LANE_LOCK_HELD" ] && [ -n "$LANE_LOCK_OPT" ]; then
+    err "--assume-lane-lock-held and --lane-lock are mutually exclusive: --assume-lane-lock-held asserts the caller already holds \${LANE_DIR}.lock (seed must NOT acquire), while --lane-lock tells seed to acquire it. Pass at most one."
+    err "Run '$(basename "$0") --help' for usage."
+    exit "$RC_USAGE"
 fi
 
-# ── sidecar helpers ───────────────────────────────────────────────────────────
-# Sidecar lives BESIDE the base target dir: $(dirname base_target_dir)/.warm-base-meta
-_sidecar_path() {
-    local base_target_dir="$1"
-    echo "$(dirname "$base_target_dir")/.warm-base-meta"
+BASE_TARGET_DIR="${_POSITIONALS[0]}"
+LANE_DIR="${_POSITIONALS[1]}"
+
+# ── per-gen stamp readers ─────────────────────────────────────────────────────
+# _build_config_value <stamp> <KEY>: print the rest of the first `KEY=` line of
+# the build-config stamp refresh-warm-base.sh writes beside every gen it
+# promotes (<gen>.buildconfig, its header item 4b); return 1 when there is no
+# such line. No '' default and no absence handling: the caller decides.
+_build_config_value() {
+    local line
+    line="$(grep -m1 -- "^$2=" "$1" 2>/dev/null)" || return 1
+    printf '%s\n' "${line#"$2"=}"
 }
 
-# Read a KEY from the sidecar; print "" if sidecar absent or key missing.
-_sidecar_read() {
-    local sidecar="$1"
-    local key="$2"
-    if [ ! -f "$sidecar" ]; then
-        echo ""
-        return
-    fi
-    local val
-    # Match "KEY=<rest of line>" (key names are UPPER_SNAKE_CASE)
-    val="$(grep -m1 "^${key}=" "$sidecar" 2>/dev/null || true)"
-    # Strip the KEY= prefix
-    echo "${val#${key}=}"
+# _legacy_build_config <gen_dir>: the bounded MIGRATION grandfather of a
+# pre-stamp base (task 9317). When <gen_dir> is a concrete <base>.gen.<digits>
+# and BOTH legacy base-level files <base>.rustflags and <base>.invocation a
+# pre-stamp refresh-warm-base.sh wrote exist, set RECORDED_RUSTFLAGS and
+# RECORDED_INVOCATION from them and warn; else return 1 and set nothing. Called
+# only when <gen_dir>.buildconfig is absent. Self-closing: refresh no longer
+# writes those files and removes any it finds after its swap, so once the first
+# stamped gen is live this branch is unreachable, and #9456 deletes this
+# function whole.
+_legacy_build_config() {
+    local gen_dir="$1" legacy
+    case "$(basename "$gen_dir")" in
+        *.gen.*) ;;
+        *) return 1 ;;
+    esac
+    case "${gen_dir##*.gen.}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    legacy="${gen_dir%.gen.*}"
+    [ -f "${legacy}.rustflags" ] && [ -f "${legacy}.invocation" ] || return 1
+    # Each read fails the function on its own `|| return 1`: the caller runs it
+    # as `if ! _legacy_build_config`, which turns errexit off for this whole
+    # body, so a failed cat (an unreadable file, or refresh's post-swap rm
+    # landing between the -f test and the read) would otherwise go on with ''
+    # and accept the seed against values nobody recorded. Read into locals
+    # first so a failure sets nothing.
+    local rustflags invocation
+    rustflags="$(cat "${legacy}.rustflags")" || return 1
+    invocation="$(cat "${legacy}.invocation")" || return 1
+    RECORDED_RUSTFLAGS="$rustflags"
+    RECORDED_INVOCATION="$invocation"
+    warn "no build-config stamp for $gen_dir: its build config is taken from ${legacy}.rustflags and ${legacy}.invocation, written by a pre-stamp scripts/refresh-warm-base.sh; the next refresh writes the stamp and removes them (migration grandfather, task 9317)."
 }
 
 # Read the authoritative per-gen landed-commit stamp written by refresh-warm-base.sh.
@@ -646,8 +625,8 @@ _sidecar_read() {
 # concrete gen path before passing base_target_dir here, so this is a direct file
 # read with no symlink traversal.  Returns "" if the stamp is absent (pre-fix base
 # or any mode where refresh has not yet run the Step 4b write).
-# Consumed by the EFFECTIVE_BASE_COMMIT resolution below with higher priority than
-# the drift-prone .warm-base-meta BASE_COMMIT (see esc-3468-75 and design decisions).
+# Consumed by the EFFECTIVE_BASE_COMMIT resolution below as its second and last
+# tier, after CLI --base-commit (docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.9).
 _read_basecommit_stamp() {
     local base_target_dir="$1"
     local stamp="${base_target_dir}.basecommit"
@@ -657,15 +636,10 @@ _read_basecommit_stamp() {
         # Trim trailing whitespace: a stamp write interrupted mid-`printf`
         # (refresh-warm-base.sh Step 4b) or padded with a stray trailing
         # newline/space must not smuggle a whitespace-only value past the
-        # caller's [ -n ] check as a falsely-resolved base (task 5632
-        # amendment). The caller's presence-vs-empty attribution for this
-        # stamp is built at the resolve site below, not here: this reader
-        # returns a VALUE, the resolver owns presence-vs-empty.
-        # Pinned from both sides by Block U — U4b (a whitespace-only stamp must
-        # not resolve) and U4d (a real sha padded with trailing whitespace must
-        # still resolve, trimmed). U4d's pad is a SPACE, not a newline, because
-        # $(...) already strips trailing newlines and a newline-only fixture
-        # would stay green with this trim deleted.
+        # caller's [ -n ] check as a falsely-resolved base. The caller's
+        # presence-vs-empty attribution for this stamp is built at the resolve
+        # site below, not here: this reader returns a VALUE, the resolver owns
+        # presence-vs-empty.
         printf '%s' "${content%"${content##*[![:space:]]}"}"
     else
         echo ""
@@ -704,8 +678,8 @@ _sed_escape() {
 # Seed-time post-condition: assert no file listed by `git diff --name-only <sha>`
 # still carries the 2020-01-01 bulk-stamp epoch after the delta-touch.
 # This is defense-in-depth against any future regression of _touch_git_delta
-# (path with spaces, symlink quirk, partial touch) — the exact failure class
-# that produced esc-3468-75.
+# (path with spaces, symlink quirk, partial touch) — the failure class
+# docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.9 records.
 #
 # Implementation:
 #   - The bulk-stamp epoch is computed via `date -d 2020-01-01T00:00:00 +%s`,
@@ -760,8 +734,7 @@ _assert_no_stale_delta_stamp() {
 # Implementation notes (local to this site):
 #   - Compares with bash's `-nt`, NOT `stat -c '%Y'` integers: `-nt` resolves at
 #     nanosecond precision and calls an exact tie "not newer", matching cargo's
-#     strict `>`. Pinned by Block S/S2e (tie) and S2f (sub-second) — an integer
-#     comparison keeps S2a/S2d green while re-opening both holes.
+#     strict `>`.
 #   - `-maxdepth 5`: the same bound and rationale as the relocation sweep's walk
 #     (depth 4 for <profile>/build/<pkg>-<hash>/output, depth 5 for a
 #     cross-compile <triple>/ prefix), so the guard's coverage cannot drift apart
@@ -769,10 +742,7 @@ _assert_no_stale_delta_stamp() {
 #     a newest-`output` tracked inside the sweep loop: the guard's whole value is
 #     observing the FINAL mtimes, and a value captured before the later
 #     mtime-mutating steps would be blind to exactly the class of regression it
-#     exists to catch. Measured cost on a 185 GB lane target (53.6k entries under
-#     the depth bound, 219 `output` files): 0.27–0.64 s, and a build-dir-scoped
-#     two-stage walk measured no faster (0.24–0.41 s) — dentry-cache-warm from
-#     the sweep either way, so the simpler final-state walk stands.
+#     exists to catch.
 #   - Skips vacuously (info, return 0) when there is no delta path on disk or no
 #     `output` file: nothing was rescued from the bulk stamp, so there is no
 #     inversion to detect and nothing to assert.
@@ -827,9 +797,10 @@ _assert_delta_newer_than_build_outputs() {
     return 1
 }
 
-# Seed-time post-condition (task 5632): under --fresh-checkout, when all three
-# delta-touch-base resolution tiers come back empty, the seed must REFUSE
-# rather than return a lane whose freshness claim it cannot substantiate.
+# Seed-time post-condition (task 5632): under --fresh-checkout, when both
+# delta-touch-base resolution tiers (--base-commit, <base_target_dir>.basecommit)
+# come back empty, the seed must REFUSE rather than return a lane whose
+# freshness claim it cannot substantiate.
 # Sibling of _assert_no_stale_delta_stamp and _assert_delta_newer_than_build_outputs
 # above, same defense-in-depth posture.
 #
@@ -839,12 +810,7 @@ _assert_delta_newer_than_build_outputs() {
 # above), and the operator remedy — lives in ONE place —
 # docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13 — deliberately NOT
 # restated here (G7 no-lockstep-duplication), exactly as
-# _assert_delta_newer_than_build_outputs points at inv.12. Pinned by Block U:
-# U1/U1b the .fingerprint gate, U1e the probe's own find-traversal-failure
-# branch (find exits non-zero without ever assigning fingerprint_dir),
-# U1c/U1d the -maxdepth 3 bound, U2/U2b what the guard keys on, U3/U3b/U3c the
-# opt-out knob's exact-"1" contract, U4/U4b/U4c the per-tier attribution this
-# err shares with the resolve site's warn.
+# _assert_delta_newer_than_build_outputs points at inv.12.
 #
 # Implementation notes (local to this site):
 #   - -maxdepth 3 mirrors the non-relocatable build-dir deletion sweep's walk
@@ -1051,7 +1017,7 @@ _relocate_baked_build_root() {
                     # not evidence the build script ran, and `sed -i` replaces
                     # via temp+rename so the file would otherwise land at SEED
                     # time, above the sources delta-touched two find-walks
-                    # earlier. Pinned by Block S/S1c.
+                    # earlier.
                     # `stat -c '%y'` + GNU `touch -d` round-trip full sub-second
                     # precision: required, since cargo compares at nanosecond
                     # resolution. Deliberately NOT `|| true`-guarded — under
@@ -1118,9 +1084,8 @@ _relocate_depinfo_inputs() {
 # DIFFERENT worktree, the frozen 2020-01-01 source mtime makes cargo treat
 # the test/bench binary as Fresh and it keeps serving the BASE's baked
 # path — a deterministic runtime NotFound (Cargo.toml missing) once that
-# worktree is deleted or holds different content (esc-4906-57; confirmed
-# manual fix: touching the offending sources forces cargo to recompile and
-# relink).
+# worktree is deleted or holds different content (confirmed manual fix:
+# touching the offending sources forces cargo to recompile and relink).
 #
 # Fix: touch (to now) only the seeded tests/ and benches/ .rs sources that
 # contain one of these macros, forcing cargo to recompile+relink ONLY those
@@ -1158,8 +1123,8 @@ _relink_env_path_tests() {
     # _lane-K, so these roots always DIFFER and the relink below fires on
     # every acquire — correctly, because the baked path is never the lane's
     # own, and trusting that the base's original build worktree still exists
-    # with identical content is exactly the esc-4906-57 failure mode (that
-    # worktree gets refreshed or deleted out from under the stale baked
+    # with identical content is exactly the failure mode this relink fixes
+    # (that worktree gets refreshed or deleted out from under the stale baked
     # path). ABSENT (no stamp — pre-fix base, or refresh has not yet run the
     # Step 4b write) fails safe and relinks too, since the baked path's
     # provenance is unknown. Only an EXACT match (the base was built under
@@ -1245,50 +1210,23 @@ _drop_canon_invocation_files() {
     fi
 }
 
-# ── main: record-base mode ────────────────────────────────────────────────────
-if [ "$MODE" = "record-base" ]; then
-    SIDECAR="$(_sidecar_path "$RECORD_BASE_DIR")"
-    info "Recording base provenance at $SIDECAR ..."
-
-    # Resolve base commit: prefer CLI --base-commit, else git rev-parse HEAD
-    RESOLVED_BASE_COMMIT="${BASE_COMMIT:-}"
-    if [ -z "$RESOLVED_BASE_COMMIT" ]; then
-        RESOLVED_BASE_COMMIT="$(git -C "$RECORD_BASE_DIR" rev-parse HEAD 2>/dev/null || true)"
-    fi
-
-    # Write sidecar atomically (write to tmp, then move into place)
-    SIDECAR_TMP="${SIDECAR}.tmp.$$"
-    {
-        printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
-        printf 'INVOCATION=%s\n' "${REIFY_WARM_LANE_INVOCATION:-}"
-        [ -n "$RESOLVED_BASE_COMMIT" ] && printf 'BASE_COMMIT=%s\n' "$RESOLVED_BASE_COMMIT"
-    } > "$SIDECAR_TMP"
-    mv "$SIDECAR_TMP" "$SIDECAR"
-
-    ok "Base provenance recorded at $SIDECAR"
-    # STDOUT contract: print sidecar path on success
-    echo "$SIDECAR"
-    exit "$RC_OK"
-fi
-
 # ── main: seed mode ───────────────────────────────────────────────────────────
 
 info "seed-warm-lane.sh: base=$BASE_TARGET_DIR  lane=$LANE_DIR"
 
-# ── Base-absent guard (distinct from reflink-unsupported; esc-triaged 2026-07-03) ──
+# ── Base-absent guard (distinct from reflink-unsupported) ──
 # A MISSING CoW base (absent dir / removed-or-dangling base symlink / non-dir) is
 # NOT a reflink-capability fault. Fail with a distinct code (RC_BASE_ABSENT) and an accurate
 # diagnostic BEFORE the clone so operators + DF's BASE_ABSENT discriminant are not
 # sent down a reflink/filesystem dead-end (the actual cp error would be
 # "cannot stat <base>/target: No such file or directory").
 #
-# MUST run before the sidecar read / RUSTFLAGS / invocation guards below: on a
-# full teardown (base parent dir — and its sidecar — gone entirely, not just the
-# target dir), _sidecar_read would see a missing sidecar and default both
-# recorded values to "". Under a typical non-empty env RUSTFLAGS, that would
-# make the RUSTFLAGS guard fire first with a misleading "RUSTFLAGS mismatch"
-# message instead of the true "base is missing" cause — exactly the wrong signal
-# for DF's BASE_ABSENT discriminant this guard exists to serve.
+# MUST run before the build-config stamp read / RUSTFLAGS / invocation guards
+# below: on a full teardown (the gen dir — and its sibling stamp — gone
+# entirely), the stamp read would find no stamp and refuse with a misleading
+# "no build-config stamp" (FAILED) instead of the true "base is missing" cause
+# (BASE_ABSENT) — exactly the wrong signal for DF's BASE_ABSENT discriminant this
+# guard exists to serve.
 if [ ! -d "$BASE_TARGET_DIR" ]; then
     err "Warm base target dir absent/unresolvable: $BASE_TARGET_DIR"
     err "The warm base is missing — run scripts/refresh-warm-base.sh (or scripts/seed-warm-base-initial.sh for first standup) to (re)establish it."
@@ -1296,26 +1234,51 @@ if [ ! -d "$BASE_TARGET_DIR" ]; then
     exit "$RC_BASE_ABSENT"
 fi
 
-# ── read sidecar ──────────────────────────────────────────────────────────────
-SIDECAR="$(_sidecar_path "$BASE_TARGET_DIR")"
-RECORDED_RUSTFLAGS="$(_sidecar_read "$SIDECAR" "RUSTFLAGS")"
-RECORDED_INVOCATION="$(_sidecar_read "$SIDECAR" "INVOCATION")"
+# ── read the gen's build-config stamp (fail-closed, before any work) ─────────
+# The one stamp refresh-warm-base.sh writes for every gen it promotes, before
+# its swap: <gen>.buildconfig, a RUSTFLAGS= and an INVOCATION= line. Per the D8
+# resolve convention BASE_TARGET_DIR is the concrete gen, so this is the same
+# derivation as _read_basecommit_stamp and reads THIS gen's own build config.
+BUILD_CONFIG_STAMP="${BASE_TARGET_DIR}.buildconfig"
+if [ ! -f "$BUILD_CONFIG_STAMP" ]; then
+    # The one exception, a bounded migration: an unstamped gen of a pre-stamp
+    # refresh, beside both of that refresh's legacy files.
+    if ! _legacy_build_config "$BASE_TARGET_DIR"; then
+        err "no build-config stamp: $BUILD_CONFIG_STAMP is absent, so the base's RUSTFLAGS and invocation fingerprint are unknown."
+        err "scripts/refresh-warm-base.sh writes it beside every gen it promotes; re-promote the base with it."
+        err "A caller that passes the <base> symlink instead of its concrete <base>.gen.<N> breaks the D8 resolve convention: the stamp sits beside the gen, not the link."
+        exit "$RC_FAILED"
+    fi
+    BUILD_CONFIG_SOURCE="the legacy ${BASE_TARGET_DIR%.gen.*}.rustflags / .invocation of a pre-stamp base"
+else
+    BUILD_CONFIG_SOURCE="the base gen's build-config stamp $BUILD_CONFIG_STAMP"
+    if ! RECORDED_RUSTFLAGS="$(_build_config_value "$BUILD_CONFIG_STAMP" RUSTFLAGS)"; then
+        err "Build-config stamp has no RUSTFLAGS= line: $BUILD_CONFIG_STAMP"
+        err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
+        exit "$RC_FAILED"
+    fi
+    if ! RECORDED_INVOCATION="$(_build_config_value "$BUILD_CONFIG_STAMP" INVOCATION)"; then
+        err "Build-config stamp has no INVOCATION= line: $BUILD_CONFIG_STAMP"
+        err "Re-promote the base with scripts/refresh-warm-base.sh, which writes both RUSTFLAGS= and INVOCATION=."
+        exit "$RC_FAILED"
+    fi
+fi
 
 # ── B5/D4: RUSTFLAGS guard (fail-closed, before any work) ────────────────────
 ENV_RUSTFLAGS="${RUSTFLAGS:-}"
 if [ "$ENV_RUSTFLAGS" != "$RECORDED_RUSTFLAGS" ]; then
-    err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but base recorded RUSTFLAGS=${RECORDED_RUSTFLAGS@Q}"
+    err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but ${BUILD_CONFIG_SOURCE} records RUSTFLAGS=${RECORDED_RUSTFLAGS@Q}"
     err "The base artifact was built with different RUSTFLAGS — seeding would produce a cold rebuild."
-    err "Re-build the warm base with matching RUSTFLAGS, or update the base sidecar via --record-base."
+    err "Re-promote the base with scripts/refresh-warm-base.sh under the RUSTFLAGS the lanes use, or seed under the recorded one."
     exit "$RC_FAILED"
 fi
 
 # ── S1: invocation fingerprint guard (fail-closed, before any work) ──────────
 ENV_INVOCATION="${REIFY_WARM_LANE_INVOCATION:-}"
 if [ "$ENV_INVOCATION" != "$RECORDED_INVOCATION" ]; then
-    err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but base recorded INVOCATION=${RECORDED_INVOCATION@Q}"
+    err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but ${BUILD_CONFIG_SOURCE} records INVOCATION=${RECORDED_INVOCATION@Q}"
     err "The base artifact was built with a different invocation fingerprint — seeding would produce a cold rebuild."
-    err "Re-build the warm base with matching REIFY_WARM_LANE_INVOCATION, or update via --record-base."
+    err "Re-promote the base with scripts/refresh-warm-base.sh under the fingerprint the lanes use, or seed under the recorded one."
     exit "$RC_FAILED"
 fi
 
@@ -1404,8 +1367,8 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
         LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_CONTENDED"
     fi
     # The flag is ACCEPTED-BUT-INERT, never a usage error, wherever no refusal
-    # is reachable (--assume-lane-lock-held, --record-base, WAIT=unlimited), so
-    # a caller may pass it unconditionally. (Q11d/Q11e/Q11f pin the inert
+    # is reachable (--assume-lane-lock-held, WAIT=unlimited), so
+    # a caller may pass it unconditionally. (Q11d/Q11f pin the inert
     # paths; contrast --assume-lane-lock-held + --lane-lock, which IS a usage
     # error because those two contradict each other.) The `LANE_LOCK_CONTENDED:`
     # stderr prefix both arms emit (lane_lock_acquire prints it) is
@@ -1532,7 +1495,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     # Crash-safe ordering: rename-then-clone-then-rm ensures a crash leaves a
     # recoverable trash dir, never a half-seeded target.
     #
-    # WHY THE SIBLING PATH (#4896, esc-4892-99):
+    # WHY THE SIBLING PATH (#4896):
     #   1. SAME XFS MOUNT — dirname(LANE_DIR) already holds the lane on the same
     #      filesystem, so `mv` stays a pure atomic rename (a cross-FS path would
     #      silently degrade mv to a slow non-atomic copy+delete).
@@ -1570,25 +1533,15 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         # <lane>.<pid> entry under RESEED_TRASH_DIR cannot be from a concurrent live
         # seed — it is always a prior-crash orphan and is safe to reclaim now.
         # Background rm mirrors the main rm (large tree, must not block acquire).
-        # _close_inherited_fds (task #6219 amendment): see its own doc-comment
-        # near the log helpers for the full argument -- not restated here
-        # (G7). Closes any lane-lock FD this or another caller may hold,
-        # generically. It only NARROWS the fork-to-close window and cannot
-        # close it entirely -- see the LANE-LOCK RELEASE CONTRACT block in
-        # scripts/lib_lane_lock.sh (#5705).
-        # </dev/null >/dev/null 2>&1 (task #6219): same rationale as the
-        # reseed-trash rm below (see its comment for the full fd-1/fd-2
-        # argument) -- this detached child must not hold a descriptor of a
-        # pipe-capturing caller either. A failed rm here is still surfaced:
-        # this very sweep re-finds and re-warns about the entry on the lane's
-        # next seed, and warm-lane-gc-sweep.sh's _reap_stale_trash reaps it
+        # Detached per `_close_inherited_fds`'s contract. The close only
+        # NARROWS the fork-to-close window -- see the LANE-LOCK RELEASE
+        # CONTRACT block in scripts/lib_lane_lock.sh (#5705). The explicit
+        # </dev/null is LOAD-BEARING here: this detach is nested inside the
+        # `while ... done < <(find ...)` below, so the child would otherwise
+        # inherit the loop's redirected stdin. A failed rm is still surfaced:
+        # this sweep re-finds and re-warns about the entry on the lane's next
+        # seed, and warm-lane-gc-sweep.sh's _reap_stale_trash reaps it
         # pool-wide.
-        # The </dev/null half is LOAD-BEARING AT THIS SITE SPECIFICALLY
-        # (amendment 2): this detach is nested inside the `while ... done <
-        # <(find ...)` below, so bash's async-list /dev/null stdin default
-        # does not apply and the child would otherwise inherit the loop's
-        # redirected stdin. Measurement and the general argument live in
-        # `_close_inherited_fds`'s doc-comment -- not restated here (G7).
         while IFS= read -r -d '' _rp_orphan; do
             warn "Sweeping orphaned trash entry (prior-crash recovery): $_rp_orphan"
             { _close_inherited_fds; rm -rf "$_rp_orphan"; } </dev/null >/dev/null 2>&1 &
@@ -1631,9 +1584,15 @@ fi
 
 _CLONE_STARTED_AT="${EPOCHREALTIME/,/.}"
 info "Cloning $BASE_TARGET_DIR → $LANE_TARGET (--reflink=always) ..."
-if ! cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET"; then
-    err "Reflink clone FAILED: cp -a --reflink=always $BASE_TARGET_DIR $LANE_TARGET"
-    err "The filesystem does not support reflinks — seeding aborted (S2: no silent full-copy fallback)."
+clone_rc=0
+# LC_ALL=C: _report_clone_failure matches GNU coreutils' C-locale wording.
+# tee streams cp's errors to stderr as cp writes them (so each log line keeps its
+# own time, and a kill mid-clone keeps them) and to the capture. Not
+# `tee /dev/fd/2`: that open fails when stderr is a socket, as journald's is.
+clone_err="$(LC_ALL=C cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET" 2>&1 >/dev/null \
+    | tee >(cat) >&2; exit "${PIPESTATUS[0]}")" || clone_rc=$?
+if [ "$clone_rc" -ne 0 ]; then
+    _report_clone_failure "$clone_rc" "$clone_err"
     exit "$RC_FAILED"
 fi
 _CLONE_ENDED_AT="${EPOCHREALTIME/,/.}"
@@ -1671,33 +1630,23 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         _touch_explicit_delta "${TOUCH_PATHS[@]}"
     fi
 
-    # Resolve the delta-touch base commit with 3-tier priority (esc-3468-75):
+    # Resolve the delta-touch base commit with 2-tier priority (§9.5 inv.9):
     #   1. CLI --base-commit (highest trust: caller is explicit)
     #   2. <base_target_dir>.basecommit (authoritative, refresh-written, gen-bound,
     #      TOCTOU-free; see refresh-warm-base.sh Step 4b)
-    #   3. .warm-base-meta BASE_COMMIT (legacy fallback; drift-prone)
     # An empty result means no base is known → no delta-touch (Block D unchanged).
     EFFECTIVE_BASE_COMMIT=""
-    # Per-tier attribution for tiers 2/3, threaded into the no-base warn/err
-    # messages below so an operator is told "present but empty" rather than a
-    # false "absent" when a stamp/sidecar file exists but its value read back
-    # blank (e.g. a write truncated mid-printf) — the file is right there, and
-    # the fix is to inspect it, not to `ls` for something already present
-    # (task 5632 amendment). Pinned by Block U's U4/U4b/U4c.
+    # Tier-2 attribution, threaded into the no-base warn/err messages below so
+    # an operator is told "present but empty" rather than a false "absent" when
+    # the stamp file exists but its value read back blank (e.g. a write
+    # truncated mid-printf) — the file is right there, and the fix is to
+    # inspect it, not to `ls` for something already present.
     #
-    # set -e SAFETY of the two `[ -f X ] && VAR=...` promotions below — measured,
-    # not assumed. In an `A && B` list a failing A is exempt from errexit (only
-    # the command after the FINAL && is not), so a false `[ -f X ]` leaves the
-    # status at "absent" and execution continues; verified against the exact
-    # nested if/else shape used here. That exemption is POSITIONAL, not a
-    # property of the idiom: the same list as the LAST command of a function
-    # makes the function return non-zero, and errexit then kills the seed at the
-    # CALL site (measured: `set -e; g(){ [ -f /nonexistent ] && FOO=1; }; g`
-    # exits 1 without reaching the next statement). So no `|| true` is needed
-    # where these lines sit today, but moving either one to a function's tail
-    # makes one mandatory.
+    # set -e SAFETY of the `[ -f X ] && VAR=...` promotion below: a false
+    # `[ -f X ]` in an `&&` list is exempt from errexit only where the list is
+    # not a function's last command, so moving the promotion to a function's
+    # tail makes a `|| true` mandatory.
     _BASE_COMMIT_TIER2_STATUS="absent"
-    _BASE_COMMIT_TIER3_STATUS="absent"
     if [ -n "$BASE_COMMIT" ]; then
         EFFECTIVE_BASE_COMMIT="$BASE_COMMIT"
         # Tier 1 (CLI --base-commit): source is self-evident; logged below.
@@ -1708,16 +1657,6 @@ if [ -n "$FRESH_CHECKOUT" ]; then
             info "delta-touch base from authoritative .basecommit: $EFFECTIVE_BASE_COMMIT"
         else
             [ -f "${BASE_TARGET_DIR}.basecommit" ] && _BASE_COMMIT_TIER2_STATUS="present but empty"
-            EFFECTIVE_BASE_COMMIT="$(_sidecar_read "$SIDECAR" "BASE_COMMIT")"
-            if [ -n "$EFFECTIVE_BASE_COMMIT" ]; then
-                # Tier 3: legacy fallback.  Stamp absent means either a pre-fix base
-                # (refresh has not yet written Step 4b) or the caller passed an
-                # unresolved symlink instead of the concrete .gen.N path (D8 seam
-                # contract violation).  Either way, this is diagnosable from logs.
-                warn "delta-touch base from legacy .warm-base-meta BASE_COMMIT (authoritative stamp absent — caller may have passed an unresolved symlink): $EFFECTIVE_BASE_COMMIT"
-            else
-                [ -f "$SIDECAR" ] && grep -q "^BASE_COMMIT=" "$SIDECAR" 2>/dev/null && _BASE_COMMIT_TIER3_STATUS="present but empty"
-            fi
         fi
     fi
     # Single attribution string shared by the warn below and by
@@ -1725,7 +1664,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     # "present but empty" instead of "absent" for a tier whose file exists
     # sends an operator to inspect the file's CONTENT, not to hunt for a file
     # that was there all along.
-    _BASE_COMMIT_ATTRIBUTION="--base-commit absent, ${BASE_TARGET_DIR}.basecommit ${_BASE_COMMIT_TIER2_STATUS}, .warm-base-meta BASE_COMMIT ${_BASE_COMMIT_TIER3_STATUS}"
+    _BASE_COMMIT_ATTRIBUTION="--base-commit absent, ${BASE_TARGET_DIR}.basecommit ${_BASE_COMMIT_TIER2_STATUS}"
 
     if [ -n "$EFFECTIVE_BASE_COMMIT" ]; then
         info "Touching git diff --name-only $EFFECTIVE_BASE_COMMIT paths to now ..."
@@ -1735,7 +1674,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         # epoch. Violations abort the seed (fail-closed → stdout empty → cold rebuild).
         _assert_no_stale_delta_stamp "$EFFECTIVE_BASE_COMMIT"
     else
-        # All three resolution tiers came back empty, so NOTHING is delta-touched
+        # Both resolution tiers came back empty, so NOTHING is delta-touched
         # and every tracked source keeps the 2020-01-01 bulk stamp above. Report
         # the condition and what it implies; do not diagnose why it happened,
         # then refuse via _assert_delta_touch_base_substantiated immediately
@@ -1788,33 +1727,25 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     # race that the prune alone would leave open (task 4715 async-trash fix).
     # On cp failure RESEED_TRASH is unset (no rename happened), so this block is skipped.
     # Background by default (production: large lane rm must not block acquire).
-    # Foreground when REIFY_WARM_LANE_RESEED_TRASH_SYNC=1 (test-determinism knob).
-    # _close_inherited_fds (task #6219 amendment): see its own doc-comment
-    # near the log helpers for the full argument -- not restated here (G7).
-    # The SYNC (foreground) branch needs no change: it completes before seed
-    # exits either way, so it never forks a detached child to close anything
-    # for. As at the orphan sweep above, the close only NARROWS the
-    # fork-to-close window -- see the LANE-LOCK RELEASE CONTRACT block in
+    # Foreground when REIFY_WARM_LANE_RESEED_TRASH_SYNC=1 (test-determinism knob);
+    # that branch completes before seed exits, so it forks no detached child.
+    # The background branch is detached per `_close_inherited_fds`'s contract;
+    # as at the orphan sweep above, the close only NARROWS the fork-to-close
+    # window -- see the LANE-LOCK RELEASE CONTRACT block in
     # scripts/lib_lane_lock.sh (#5705).
-    # </dev/null >/dev/null 2>&1 (task #6219): this script's stdout is a single-use
-    # machine-readable result channel -- exactly one echo "$LANE_TARGET" at
-    # the very end (see the Stdout contract in the header) -- so a detached
-    # child must never hold a descriptor of it. Without this redirect, a
-    # caller that captures stdout through a PIPE rather than a file (e.g.
-    # scripts/warm-lane-gc.sh:648-649's `2>&1 | while IFS= read -r line; do
-    # ...; done`) blocks until this background rm of a possibly large tree
-    # ALSO exits, defeating the point of detaching it. Applied after the fd
-    # close so a lock-fd leak can never masquerade as a stdout leak; a failed
-    # rm here is no longer observable on this fd, but a leaked entry is
-    # still reported by two other mechanisms: the orphan-trash sweep above
-    # re-finds and re-warns about it on this lane's next seed, and
+    # >/dev/null 2>&1: this script's stdout is a single-use machine-readable
+    # result channel -- exactly one echo "$LANE_TARGET" at the very end (see
+    # the Stdout contract in the header) -- so a detached child must never
+    # hold a descriptor of it. Without this redirect, a caller that captures
+    # stdout through a pipe (e.g. the `2>&1 | while read` pipe in
+    # warm-lane-gc.sh::_reseed_lane) blocks until this background rm of a
+    # possibly large tree ALSO exits. A failed rm here is not observable on
+    # this fd, but a leaked entry is still reported: the orphan-trash sweep
+    # above re-finds and re-warns about it on this lane's next seed, and
     # warm-lane-gc-sweep.sh's _reap_stale_trash reaps it pool-wide.
-    # The </dev/null half is redundant HERE -- this detach is not nested in a
-    # redirected construct, so bash's async-list default already gives it
-    # /dev/null -- and is spelled anyway so the two sites share ONE shape that
-    # V17's structural guard can require uniformly, rather than one that holds
-    # by construction and one that holds by a conditional bash default (see
-    # `_close_inherited_fds`'s doc-comment, amendment 2; not restated, G7).
+    # The </dev/null half is redundant HERE (this detach is not nested in a
+    # redirected construct), and is spelled anyway so both sites share one
+    # shape.
     if [ -n "$RESEED_TRASH" ] && [ -d "$RESEED_TRASH" ]; then
         info "Removing reseed trash: $(basename "$RESEED_TRASH") ..."
         if [ "${REIFY_WARM_LANE_RESEED_TRASH_SYNC:-}" = "1" ]; then
@@ -1842,8 +1773,7 @@ fi
 # pool caller.  The history (the merge-spec pool seeded --reset-in-place until
 # dark_factory:5380) is normative in PRD §9.5's 2026-09-11 and 2026-10-11 ledger
 # entries — amend it THERE, not here.
-# Resolve both by SYMBOL, never by line number: the cross-repo coordinates this note
-# used to carry drifted 26 lines in twelve days, which is why they are gone.
+# Resolve both by SYMBOL, never by line number.
 # Whether the `_spec-` pool runs at all is deployment state that can flip: re-read
 # `git.merge_spec_warm_lane_pool` in `dark-factory-orchestrator.yaml` (cited by KEY;
 # that file is tracked in THIS repo, so one grep re-checks it), never trust a date.
@@ -1866,13 +1796,13 @@ _drop_canon_invocation_files
 # own (it has exactly zero today, by design, as a CoW-clone + mtime-stamping
 # primitive); it only decides WHEN the guard runs.
 #
-# WHY HERE: .git/rr-cache is a git COMMON path, so all 254 linked worktrees of
-# this store share ONE unlocked resolution cache and one .git/config. scripts/
+# WHY HERE: .git/rr-cache is a git COMMON path, so every linked worktree of this
+# store shares ONE unlocked resolution cache and one .git/config. scripts/
 # setup-dev.sh already calls the guard, but at DEVELOPER-SETUP cadence — nothing
-# re-pins the shared config between two setup runs. Measured on the live store,
-# that window is too wide: the shared config was found ARMED twice on a single
-# day (2026-08-30 07:06:11 and 11:44:46). An ACQUIRE is the natural narrower
-# cadence, and it costs a read-only sweep in the steady state.
+# re-pins the shared config between two setup runs, and that window is too wide
+# (measured re-arms: docs/notes/git-rerere-shared-worktree-hazard.md §7, the
+# 2026-08-30 entry). An ACQUIRE is the natural narrower cadence, and it costs a
+# read-only sweep in the steady state.
 #
 # PLACEMENT: after every fail-closed post-condition above
 # (_assert_no_stale_delta_stamp and siblings) and immediately before the terminal
@@ -1882,7 +1812,7 @@ _drop_canon_invocation_files
 # EXISTENCE GATE: a checkout without the guard degrades to one stderr warning.
 #
 # FAIL-OPEN, ALWAYS: an ACQUIRE must never fail because the shared store could
-# not be pinned. 254 lanes contend for one .git/config, so a lost race on
+# not be pinned. Every lane contends for one .git/config, so a lost race on
 # .git/config.lock is a live possibility, and this defence is advisory.
 #
 # EXIT-CODE CONTRACT — normative in the guard's header; read it there before
@@ -1892,25 +1822,22 @@ _drop_canon_invocation_files
 #
 # STDOUT: the >/dev/null is structural, not defensive style. This script's stdout
 # is a single-use machine-readable channel — exactly the one echo below (see the
-# Stdout contract in the header, pinned by C5/C6/E3/H1c/I3). The guard is
-# stderr-only today; the redirect makes that a property of this call site rather
-# than a property inherited from the callee.
+# Stdout contract in the header). The redirect makes the guard's stderr-only
+# output a property of this call site rather than one inherited from the callee.
 #
 # OPT-OUT — REIFY_WARM_LANE_RERERE_ARM=0 skips this block entirely. This is an
-# operator escape hatch, not a tuning knob: the call now runs on EVERY acquire
-# across 254 linked worktrees that share ONE .git/config, so if lane-cadence
-# arming ever produced .git/config.lock contention under fleet load, the
-# alternative to a switch would be an emergency revert. It also lets the seed
-# suite exercise both directions of this branch (Block W's W5-W7).
+# operator escape hatch, not a tuning knob: the call runs on EVERY acquire, and
+# every linked worktree shares ONE .git/config, so if lane-cadence arming ever
+# produced .git/config.lock contention under fleet load, the alternative to a
+# switch would be an emergency revert.
 # Skipped when and ONLY when the value is exactly `0` (the
 # REIFY_WARM_LANE_RESEED_TRASH_SYNC / REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT exact-
 # match idiom), so unset and every other value keep the defence armed — the
 # failure direction must be "still protected", never "silently off".
 # COST, so nobody reaches for the switch reflexively: the steady state takes no
-# .git/config.lock at all. cmd_arm compares against the current --local value and
-# skips the write when that set is exactly one `false` (git-rerere-guard.sh:735-758),
-# so once the store is pinned each acquire pays only a read-only sweep — measured
-# at 0.249s from a lane on the live 254-worktree store.
+# .git/config.lock at all. git-rerere-guard.sh::cmd_arm compares against the
+# current --local value and skips the write when that set is exactly one
+# `false`, so once the store is pinned each acquire pays only a read-only sweep.
 #
 # MODE GATE — $FRESH_CHECKOUT, not a new flag. It reuses the discriminator this
 # script already switches on at the three sites above rather than inventing a

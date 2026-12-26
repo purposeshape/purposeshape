@@ -624,24 +624,17 @@ fn resolve_leaf_all_vertices_extracts_all_vertices() {
     );
 }
 
-/// Interim D8 Named-leaf contract for the kind-generic `LeafQuery::Named`
-/// arm, instantiated with `SelectorKind::Vertex`: `resolve()` must return
-/// `Ok(Vec::new())` (empty selection) and push exactly one
-/// `TopologyTagStale` WARNING diagnostic.  The Named arm in `resolve_leaf`
-/// is kind-generic (it does NOT inspect `kind`), so the test name reflects
-/// the arm's generic behavior rather than any Vertex-specific logic; the
-/// Vertex kind is the instantiation vehicle, not the subject under test.
+/// Non-keyword Named-leaf contract for the kind-generic `LeafQuery::Named`
+/// arm, instantiated with `SelectorKind::Vertex`: `"tip"` is not a role
+/// keyword, so `resolve()` must return `Ok(Vec::new())` (empty selection) and
+/// push exactly one `TopologyTagStale` WARNING diagnostic. String names
+/// select no region; only the five role keywords resolve, through the
+/// attribute table. The Vertex kind is the instantiation vehicle, not the
+/// subject under test.
 ///
 /// The test specifically pins that the arm never issues a kernel
-/// `extract_vertices` call (the label is unresolvable without
-/// persistent-naming-v2, so the arm short-circuits before any kernel
-/// query).
-///
-/// Characterization test: GREEN against the pre-existing kind-generic Named
-/// arm (topology_selectors.rs `LeafQuery::Named`, task 4368 / interim D8).
-/// A future persistent-naming-v2 implementation that changes this contract
-/// (empty→resolved, warning→none/different) will see this test fail and be
-/// reminded to update the characterization.
+/// `extract_vertices` call for a non-keyword label: it short-circuits
+/// before any kernel query.
 #[test]
 fn resolve_leaf_named_kind_generic_arm_warns_stale_and_resolves_empty() {
     use reify_core::Severity;
@@ -656,11 +649,10 @@ fn resolve_leaf_named_kind_generic_arm_warns_stale_and_resolves_empty() {
     // (1) resolve must succeed (Ok), not panic.
     let got = result.expect("resolve(Named/Vertex) must return Ok (not Err)");
 
-    // (2) Interim D8 contract: empty selection.
+    // (2) A non-keyword label selects nothing.
     assert!(
         got.is_empty(),
-        "Named/Vertex must resolve to empty (interim D8 contract before persistent-naming-v2); \
-         got: {got:?}"
+        "Named/Vertex(\"tip\") must resolve to empty (not a role keyword); got: {got:?}"
     );
 
     // (3) Exactly one TopologyTagStale warning pushed.
@@ -684,12 +676,220 @@ fn resolve_leaf_named_kind_generic_arm_warns_stale_and_resolves_empty() {
     );
 
     // (4) No kernel queries issued — the Named arm short-circuits before any
-    //     extract_vertices call (kernel-free interim D8 path).
+    //     extract_vertices call for a non-keyword label.
     assert_eq!(
         kernel.extract_vertices_calls(),
         0,
         "Named/Vertex must NOT call extract_vertices (Named arm is kernel-free)"
     );
+}
+
+// (b-named) Named leaves: role keywords resolve through the attribute resolver
+//
+// A Face `Named(label)` leaf whose label is a role keyword (`role_keyword`)
+// enumerates the faces and resolves the unique one recorded under that role,
+// exactly the `@face("top")` path. Any other label, and a role keyword on an
+// Edge, Vertex or Body leaf, is kernel-free empty plus one `TopologyTagStale`.
+
+/// Faces 10/11/12 recorded under `KernelId::Occt` as Cap(Top)/Cap(Bottom)/Side,
+/// the shape the cylinder seeder writes.
+fn cylinder_cap_table() -> TopologyAttributeTable {
+    let mut table = TopologyAttributeTable::default();
+    for (id, role) in [
+        (10, Role::Cap(CapKind::Top)),
+        (11, Role::Cap(CapKind::Bottom)),
+        (12, Role::Side),
+    ] {
+        table.record(
+            KernelHandle {
+                kernel: KernelId::Occt,
+                id: GeometryHandleId(id),
+            },
+            role_attr(role, 0),
+        );
+    }
+    table
+}
+
+fn cylinder_faces() -> Vec<GeometryHandleId> {
+    vec![GeometryHandleId(10), GeometryHandleId(11), GeometryHandleId(12)]
+}
+
+#[test]
+fn resolve_with_attributes_named_role_keyword_resolves_via_attribute_table() {
+    let table = cylinder_cap_table();
+    for (label, expected) in [("top", 10), ("bottom", 11)] {
+        let mut kernel = CountingKernel::new().with_faces(cylinder_faces());
+        let sv = body_sv(SelectorKind::Face, LeafQuery::Named(label.into()));
+        let mut diags = Vec::new();
+        let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
+            .expect("resolve_with_attributes ok");
+        assert_eq!(
+            got,
+            vec![GeometryHandleId(expected)],
+            "Named({label:?}) must resolve to the face recorded under that role"
+        );
+        assert!(diags.is_empty(), "a unique role match pushes no diagnostic; got {diags:?}");
+        assert_eq!(
+            kernel.extract_faces_calls(),
+            1,
+            "a role-keyword Named face leaf enumerates its candidates exactly once"
+        );
+    }
+}
+
+#[test]
+fn resolve_named_non_keyword_label_is_kernel_free_empty_with_one_tag_stale() {
+    use reify_core::Severity;
+    let table = cylinder_cap_table();
+    let mut kernel = CountingKernel::new().with_faces(cylinder_faces());
+    let sv = body_sv(SelectorKind::Face, LeafQuery::Named("x_min".into()));
+    let mut diags = Vec::new();
+    let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
+        .expect("resolve_with_attributes ok");
+    assert!(got.is_empty(), "a non-keyword Named leaf selects nothing; got {got:?}");
+    assert_eq!(diags.len(), 1, "exactly one diagnostic; got {diags:#?}");
+    assert_eq!(diags[0].severity, Severity::Warning);
+    assert_eq!(diags[0].code, Some(DiagnosticCode::TopologyTagStale));
+    assert_eq!(
+        kernel.extract_faces_calls(),
+        0,
+        "a non-keyword Named leaf must not call extract_faces"
+    );
+}
+
+#[test]
+fn resolve_named_role_keyword_without_construction_history_is_empty_with_one_tag_stale() {
+    use reify_core::Severity;
+    // The table-free `resolve()` sees no recorded history for any candidate,
+    // so the attribute resolver reports FallbackToComputed.
+    let mut kernel = CountingKernel::new().with_faces(cylinder_faces());
+    let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
+    let mut diags = Vec::new();
+    let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
+    assert!(got.is_empty(), "no construction history selects nothing; got {got:?}");
+    assert_eq!(diags.len(), 1, "exactly one diagnostic; got {diags:#?}");
+    assert_eq!(diags[0].severity, Severity::Warning);
+    assert_eq!(diags[0].code, Some(DiagnosticCode::TopologyTagStale));
+}
+
+#[test]
+fn resolve_with_attributes_named_role_keyword_unresolved_pushes_one_attribute_stale() {
+    use reify_core::Severity;
+    // History is recorded for the candidates, but none carries Cap(Top).
+    let mut table = TopologyAttributeTable::default();
+    for (id, role) in [(10, Role::Cap(CapKind::Bottom)), (11, Role::Side)] {
+        table.record(
+            KernelHandle {
+                kernel: KernelId::Occt,
+                id: GeometryHandleId(id),
+            },
+            role_attr(role, 0),
+        );
+    }
+    let mut kernel =
+        CountingKernel::new().with_faces(vec![GeometryHandleId(10), GeometryHandleId(11)]);
+    let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
+    let mut diags = Vec::new();
+    let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
+        .expect("resolve_with_attributes ok");
+    assert!(got.is_empty(), "an unresolved role keyword selects nothing; got {got:?}");
+    assert_eq!(diags.len(), 1, "exactly one diagnostic; got {diags:#?}");
+    assert_eq!(diags[0].severity, Severity::Warning);
+    assert_eq!(diags[0].code, Some(DiagnosticCode::TopologyAttributeStale));
+}
+
+#[test]
+fn resolve_with_attributes_named_role_keyword_split_cluster_pushes_one_split_warning() {
+    use reify_core::Severity;
+    // Faces 10 and 11 are the split children of one Cap(Top)/0 parent: the
+    // same parent key, distinct mod_history.
+    let mut table = TopologyAttributeTable::default();
+    for (id, split_index) in [(10, 0), (11, 1)] {
+        let mut attr = role_attr(Role::Cap(CapKind::Top), 0);
+        attr.mod_history = vec![ModEntry {
+            splitting_feature_id: FeatureId::realization("Fuse", 0),
+            split_index,
+        }];
+        table.record(
+            KernelHandle {
+                kernel: KernelId::Occt,
+                id: GeometryHandleId(id),
+            },
+            attr,
+        );
+    }
+    let mut kernel =
+        CountingKernel::new().with_faces(vec![GeometryHandleId(10), GeometryHandleId(11)]);
+    let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
+    let mut diags = Vec::new();
+    let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
+        .expect("resolve_with_attributes ok");
+    assert!(
+        got.is_empty(),
+        "a split role keyword selects nothing; got {got:?}"
+    );
+    assert_eq!(
+        diags.len(),
+        1,
+        "only the resolver's warning; got {diags:#?}"
+    );
+    assert_eq!(diags[0].severity, Severity::Warning);
+    assert_eq!(
+        diags[0].code,
+        Some(DiagnosticCode::TopologyAttributeAmbiguousAfterSplit)
+    );
+}
+
+/// Role keywords name faces only: no seeder records a Cap or Side role on an
+/// edge or a vertex (edges are `NewEdge`, vertices corner roles), and a body
+/// has no sub-shape role at all. So a role keyword on an Edge, Vertex or Body
+/// Named leaf selects nothing, kernel-free, with one warning saying so —
+/// even over a table that (synthetically) records the role on that kind.
+#[test]
+fn resolve_named_role_keyword_on_a_non_face_kind_is_kernel_free_empty_with_one_tag_stale() {
+    use reify_core::Severity;
+    let ids = vec![GeometryHandleId(10), GeometryHandleId(11)];
+    let mut table = TopologyAttributeTable::default();
+    table.record(
+        KernelHandle {
+            kernel: KernelId::Occt,
+            id: GeometryHandleId(10),
+        },
+        role_attr(Role::Cap(CapKind::Top), 0),
+    );
+    for kind in [SelectorKind::Edge, SelectorKind::Vertex, SelectorKind::Body] {
+        let mut kernel = CountingKernel::new()
+            .with_faces(ids.clone())
+            .with_edges(ids.clone())
+            .with_vertices(ids.clone());
+        let sv = body_sv(kind, LeafQuery::Named("top".into()));
+        let mut diags = Vec::new();
+        let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
+            .unwrap_or_else(|e| panic!("[{kind:?}] a non-face role keyword must be Ok: {e:?}"));
+        assert!(got.is_empty(), "[{kind:?}] selects nothing; got {got:?}");
+        assert_eq!(
+            diags.len(),
+            1,
+            "[{kind:?}] exactly one diagnostic; got {diags:#?}"
+        );
+        assert_eq!(diags[0].severity, Severity::Warning);
+        assert_eq!(diags[0].code, Some(DiagnosticCode::TopologyTagStale));
+        assert!(
+            diags[0].message.contains("role keywords name faces only"),
+            "[{kind:?}] the warning must say role keywords name faces; got {:?}",
+            diags[0].message
+        );
+        assert_eq!(
+            (
+                kernel.extract_faces_calls(),
+                kernel.extract_edges_calls(),
+                kernel.extract_vertices_calls()
+            ),
+            (0, 0, 0),
+            "[{kind:?}] a non-face role keyword must not enumerate sub-shapes"
+        );
+    }
 }
 
 // (b') ByRole leaves resolve against the TopologyAttributeTable ───────────
@@ -708,7 +908,6 @@ fn role_attr(role: Role, local_index: u32) -> TopologyAttribute {
         feature_id: FeatureId::realization("body", 0),
         role,
         local_index,
-        user_label: None,
         mod_history: vec![],
     }
 }
@@ -801,8 +1000,8 @@ fn resolve_with_attributes_byrole_empty_table_is_empty_ok() {
 fn resolve_backcompat_wrapper_byrole_resolves_empty() {
     // The legacy resolve() (no table param) delegates with an empty default
     // table, so a ByRole leaf resolves to empty — harmless for the
-    // external/legacy callers (tests/selector_boundary_gate.rs,
-    // eval_selector_feature_datum), which never build ByRole leaves.
+    // external/legacy callers (tests/selector_boundary_gate.rs), which never
+    // build ByRole leaves.
     let mut kernel = CountingKernel::new();
     let sv = SelectorValue::leaf(
         SelectorKind::Face,
@@ -834,7 +1033,7 @@ fn feature_attr(
     local_index: u32,
     mod_history: Vec<ModEntry>,
 ) -> TopologyAttribute {
-    TopologyAttribute { feature_id, role, local_index, user_label: None, mod_history }
+    TopologyAttribute { feature_id, role, local_index, mod_history }
 }
 
 #[test]
@@ -1125,7 +1324,7 @@ fn resolve_intersect_empty_when_disjoint() {
 
 // ── region_gated_leaves: per-leaf gate classification (tasks #4812, #12409) ──
 //
-// `region_gated_leaves(sv)` yields, for every non-Named leaf in left-most order,
+// `region_gated_leaves(sv)` yields, for every gated leaf in left-most order,
 // the capability the fail-closed gate needs, the `.ri` helper name for the
 // diagnostic, and the leaf's own target. The per-leaf capability match is
 // EXHAUSTIVE — every LeafQuery variant must be covered, so a future variant
@@ -1134,7 +1333,8 @@ fn resolve_intersect_empty_when_disjoint() {
 // Classification:
 //   - geometric-predicate/bulk leaves + All → BRepAndMesh
 //   - ByRole / CreatedByFeature / SplitByFeature → BRepOnly
-//   - Named(_)                              → not gated (omitted, PRD §7)
+//   - Face Named(role keyword)              → BRepOnly
+//   - any other Named leaf                  → not gated (omitted)
 //
 // A compound selector is gated leaf by leaf, never by its first leaf alone.
 
@@ -1380,15 +1580,42 @@ fn gated_leaf_name_split_by_feature_contains_name() {
 }
 
 #[test]
-fn gated_leaves_omit_a_named_leaf_ungated() {
-    // Named → un-gated: PRD §7 forbids P0 from touching the Named substrate
-    // (task 3523 / P2 owns it); its existing TopologyTagStale+empty path is
-    // preserved.
+fn gated_leaf_capability_named_role_keyword_is_brep_only() {
+    // A role keyword reads construction history, like ByRole.
+    use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
+    assert_eq!(gated_capabilities(&sv), [QueryCapability::BRepOnly]);
+}
+
+#[test]
+fn gated_leaves_omit_a_named_non_keyword_leaf() {
+    // A non-keyword label never reads geometry, so it is not gated; its
+    // TopologyTagStale+empty path holds on every repr.
+    let sv = body_sv(SelectorKind::Face, LeafQuery::Named("x_min".into()));
     assert!(
         crate::realized_world::region_gated_leaves(&sv).is_empty(),
-        "Named leaf must not be gated (PRD §7)"
+        "a non-keyword Named leaf must not be gated"
     );
+}
+
+#[test]
+fn gated_leaves_omit_a_role_keyword_named_leaf_of_a_non_face_kind() {
+    // Role keywords name faces only, so an Edge/Vertex/Body role keyword
+    // reads no construction history and, like any non-keyword label, is not
+    // gated: `vertex(body, "top")` is not refused on a mesh body.
+    for kind in [SelectorKind::Edge, SelectorKind::Vertex, SelectorKind::Body] {
+        let sv = body_sv(kind, LeafQuery::Named("top".into()));
+        assert!(
+            crate::realized_world::region_gated_leaves(&sv).is_empty(),
+            "[{kind:?}] a non-face role-keyword Named leaf must not be gated"
+        );
+    }
+}
+
+#[test]
+fn gated_leaf_name_named_names_the_ctor_the_user_wrote() {
+    let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
+    assert_eq!(gated_names(&sv), ["face(\"top\")"]);
 }
 
 #[test]
@@ -1442,9 +1669,10 @@ fn gated_leaves_of_an_all_brep_and_mesh_union_are_all_brep_and_mesh() {
 
 #[test]
 fn gated_leaves_skip_a_named_first_leaf_but_keep_a_later_geometric_one() {
-    // A Named first leaf does not hide a later gated leaf.
+    // An un-gated (non-keyword) Named first leaf does not hide a later gated
+    // leaf.
     use reify_ir::QueryCapability;
-    let first = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
+    let first = body_sv(SelectorKind::Face, LeafQuery::Named("x_min".into()));
     let second = body_sv(SelectorKind::Face, LeafQuery::All);
     let sv = SelectorValue::union(vec![first, second]).expect("union");
     assert_eq!(gated_capabilities(&sv), [QueryCapability::BRepAndMesh]);

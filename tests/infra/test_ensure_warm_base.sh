@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_ensure_warm_base.sh
 # Hermetic tests for scripts/ensure-warm-base.sh (task 4988).
 #

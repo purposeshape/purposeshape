@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 2000.
 # Validates that the OCCT-touching crate list is correct and that
 # dark-factory-orchestrator.yaml routes exactly those crates through the flock gate.

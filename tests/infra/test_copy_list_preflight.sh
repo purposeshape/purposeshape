@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5154.
 #
 # Hermetic unit test for the transitive source-closure walk

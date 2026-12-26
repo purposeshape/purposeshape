@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4626.
 # Drift guard for scripts/verify-pipeline-guard.sh — verifies the classifier's
 # decision contract (load-bearing vs fast-path-safe paths).

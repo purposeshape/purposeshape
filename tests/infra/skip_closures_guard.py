@@ -111,7 +111,6 @@ IMPLICIT = (
     "run_all.sh",
     "run-all-classification-lib.sh",
     "load_tolerance_lib.sh",
-    "run-all-classification.manifest",
     "run-all-ambient-vars.manifest",
 )
 

@@ -1,7 +1,7 @@
 // datum_units_eta_bare.ri — CLI eval fixture: every BARE construction-datum
 // POSITION operand is rejected (units-length η, task 6591). Read only by
 // `eval_bare_datum_constructors_exit_nonzero_with_units_errors` in
-// crates/reify-cli/tests/harness_cli/cli_eval_datum_units.rs, whose doc carries
+// crates/reify-cli/tests/harness_cli_eval/cli_eval_datum_units.rs, whose doc carries
 // the rationale for every row below.
 //
 // Lives in tests/fixtures/ (NOT examples/) since it intentionally fails, and

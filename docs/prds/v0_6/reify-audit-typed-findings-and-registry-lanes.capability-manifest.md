@@ -172,3 +172,17 @@ Evidence vocabulary: `grep:<file> <symbol>` (present on main) · `run:` (a comma
 
 - §K9-D9 B (`plans/gap-fill-deliberation-reify-20261016.md` §K9-D9): ε #8811's two tasks.db checks are rewritten (three writes): `tasks-db-handle-in-task-rows` → `status-source-handle-in-task-rows`, `schema-probed-open` → `no-direct-tasks-db-read`.
 - §K9-D8 B (§K9-D8): new leaf ε₂ #9266 (runs.db handle) — 19 blocks now; δ #8810 gains `ptodo-gen-help-exits-2`.
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `pregistry-gate-registered` (#8821; ξ creates the member, so the check stays red until ξ lands): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_reify_audit_pregistry.sh`; pattern now `test_reify_audit_pregistry\.sh|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+- `plinecite-gate-registered` (#8822): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_reify_audit_plinecite.sh`; pattern now `test_reify_audit_plinecite\.sh|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so each check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `pregistry-gate-registered` (#8821): paths now `tests/infra/test_reify_audit_pregistry.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+- `plinecite-gate-registered` (#8822): paths now `tests/infra/test_reify_audit_plinecite.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

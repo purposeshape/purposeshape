@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Unit tests for portable_mtime() from scripts/lib_portable.sh.
 # Tests that lib_portable.sh is sourceable and portable_mtime returns
 # the file's modification time as a Unix epoch integer, portably

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for the refs/stash arm of hooks/reference-transaction —
 # the fail-closed guard against `git stash` in a shared checkout (task 5981).
 #

@@ -2,8 +2,9 @@
 //! read ([`crate::can_read`]) and what its sources can affect
 //! ([`crate::can_affect`]) share: a table's members in order, into
 //! branches; the instances a member writes; the units of a member's own
-//! text; the braces tables a table holds; and the definitions a program
-//! reaches. It imports neither pass.
+//! text; the braces tables a table holds; the definitions a program
+//! reaches; and the rounds that iterate a pass to its fixpoint. It imports
+//! neither pass.
 
 use std::collections::{HashMap, HashSet};
 
@@ -243,4 +244,152 @@ pub(crate) fn reachable<'d>(
         }
     }
     order
+}
+
+/// Each definition of `program` and `stdlib` by its name.
+pub(crate) fn definitions_by_name<'d>(
+    program: &'d [Definition],
+    stdlib: &'d [Definition],
+) -> HashMap<&'d DefinitionName, &'d Definition> {
+    program
+        .iter()
+        .chain(stdlib)
+        .map(|definition| (&definition.name, definition))
+        .collect()
+}
+
+/// What a pass keeps of one item and grows round by round.
+pub(crate) trait Absorb: Default {
+    /// Adds `fresh`; whether anything grew.
+    fn absorb(&mut self, fresh: Self) -> bool;
+}
+
+/// A pass [`settle`] iterates to its fixpoint: each round rebuilds every
+/// item's closures from the closures of all as they stand, and adds them to
+/// what the item has.
+pub(crate) trait Settling {
+    type Item: Copy;
+    type Closures: Absorb;
+
+    /// Called as each round begins, with the items in the order the round
+    /// visits them.
+    fn begin_round(&mut self, _order: &[Self::Item]) {}
+
+    /// `item`'s closures, rebuilt from the closures of all.
+    fn closures_of_new(&self, item: Self::Item) -> Self::Closures;
+
+    /// The closures `item` has, empty where it has none yet.
+    fn closure_mut(&mut self, item: Self::Item) -> &mut Self::Closures;
+}
+
+/// Runs rounds of `pass` over `order` until a round in which no item's
+/// closures grew.
+pub(crate) fn settle<P: Settling>(pass: &mut P, order: &[P::Item]) {
+    loop {
+        pass.begin_round(order);
+        let mut grew = false;
+        for &item in order {
+            let fresh = pass.closures_of_new(item);
+            grew |= pass.closure_mut(item).absorb(fresh);
+        }
+        if !grew {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::{Absorb, Settling, settle};
+
+    /// A closure of nodes: grows by union.
+    impl Absorb for BTreeSet<usize> {
+        fn absorb(&mut self, fresh: Self) -> bool {
+            let before = self.len();
+            self.extend(fresh);
+            self.len() > before
+        }
+    }
+
+    /// A pass with no definition: each node's closure is every node it
+    /// reaches over `successors`. It counts the rounds it is told begin.
+    #[derive(Default)]
+    struct Reach {
+        successors: BTreeMap<usize, Vec<usize>>,
+        closures: BTreeMap<usize, BTreeSet<usize>>,
+        rounds: usize,
+    }
+
+    impl Reach {
+        fn over(edges: &[(usize, usize)]) -> Self {
+            let mut successors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for &(from, to) in edges {
+                successors.entry(from).or_default().push(to);
+                successors.entry(to).or_default();
+            }
+            Self {
+                successors,
+                ..Self::default()
+            }
+        }
+
+        fn closure(&self, node: usize) -> BTreeSet<usize> {
+            self.closures.get(&node).cloned().unwrap_or_default()
+        }
+    }
+
+    impl Settling for Reach {
+        type Item = usize;
+        type Closures = BTreeSet<usize>;
+
+        fn begin_round(&mut self, _order: &[usize]) {
+            self.rounds += 1;
+        }
+
+        fn closures_of_new(&self, node: usize) -> BTreeSet<usize> {
+            let mut fresh = BTreeSet::new();
+            for &next in &self.successors[&node] {
+                fresh.insert(next);
+                fresh.extend(self.closure(next));
+            }
+            fresh
+        }
+
+        fn closure_mut(&mut self, node: usize) -> &mut BTreeSet<usize> {
+            self.closures.entry(node).or_default()
+        }
+    }
+
+    #[test]
+    fn settle_reaches_every_node_of_a_cycle() {
+        let mut pass = Reach::over(&[(0, 1), (1, 2), (2, 0)]);
+        settle(&mut pass, &[0, 1, 2]);
+        for node in 0..3 {
+            assert_eq!(pass.closure(node), BTreeSet::from([0, 1, 2]), "{node}");
+        }
+    }
+
+    #[test]
+    fn settle_stops_after_the_first_round_in_which_nothing_grew() {
+        let mut pass = Reach::over(&[(0, 1), (1, 2)]);
+        settle(&mut pass, &[0, 1, 2]);
+        assert_eq!(pass.closure(0), BTreeSet::from([1, 2]));
+        assert_eq!(pass.closure(1), BTreeSet::from([2]));
+        assert_eq!(pass.closure(2), BTreeSet::new());
+        // Round 1: 0 takes {1} (1's closure is still empty), 1 takes {2}.
+        // Round 2: 0 takes 1's {2}. Round 3: nothing grows, so it is the
+        // last.
+        assert_eq!(pass.rounds, 3);
+    }
+
+    #[test]
+    fn absorb_reports_growth_only_when_something_was_added() {
+        let mut closure = BTreeSet::from([1]);
+        assert!(closure.absorb(BTreeSet::from([2])));
+        assert!(!closure.absorb(BTreeSet::from([1, 2])));
+        assert!(!closure.absorb(BTreeSet::new()));
+        assert_eq!(closure, BTreeSet::from([1, 2]));
+    }
 }

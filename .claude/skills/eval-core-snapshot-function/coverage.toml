@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+blob = '134a8b0ce60e9ef6cacccaf748ff7ed44672f8c5'
 what = '''
 `Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`,
 `wait`, `run`, `drain`, `trim`: the calls the moves make; `Core::reads` and
@@ -22,118 +22,245 @@ what = '''
 `Edited`, the tokens by which a held value keeps its snapshot's index;
 `impl Fingerprinted for SnapshotTokens` and for `SnapshotId`: what each
 describes of itself and what it leaves out by name, judged by the soundness
-test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
-off ("The fingerprint")'''
+test and `tests/eval_core/fingerprint.rs`, and by the walks, which
+merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
-a node of `awaited_work` is on it; a node in progress on a dropped snapshot is
-`index::lost`, since every place a node loses a waiter runs a drop pass, which
-keeps only `awaited_work`), `demand`, `needed`, `awaited_work` (the one reach
-every drop pass keeps, `drop_work_not_awaited`, and `prune` keeps indexes for:
-from the nodes `needed` and the nodes `break_rings` last started again,
-`restarted`, which the next `drop_unwanted_work` lets go of), `turn`, `wait`,
-`run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`, `answer_again`,
-`walk_on`, `walk_on_snapshot`, `walk_ended`, `drop_unwanted_work`,
-`drop_work_not_awaited`, `drop_work_if_unwanted` (the work dropped where a node
-has just lost a waiter, if that node is now unwanted), the `Ask::Read` arm of
-`advance` (a run's joiners released at its request, and the run dropped there
-when nothing else waits on it), `break_rings`, `refuse_stuck`,
-`charge_resolution`, `end_exhausted` (since #10573: how a budget ends a
-request), `keep_store_within_budgets` (since #10573: a store budget met by
-trimming only where trimming all it may would meet it, else its request ended
-with nothing dropped for it, then a prune; no walk offers a store budget),
-`trim` (since #10573), `tell`; `reads` and `readers` (since #10576), which find
-the path without interning it (`PathTable::find`); since #10574 `walk_ended`
-(it asserts that its end answers no node a live request is owed, told pending:
-such a node is told its final where it is answered, by `finish::released`, and
-is worked out for none of them on that account), `end_outside` (a pending
-answer carrying `Indexes::last_final`) and `last_final`'''
+a node a demanded path waits on is on it, which since #11524 it asks of the
+wait relation after `sync_roots`, `Waits::awaits_work_on`, where it built
+`awaited_work` before; a node in progress on a dropped snapshot is
+`index::lost`, looked for only when an index is dropped, since every place a
+node loses its last demanded waiter withdraws the work no demanded path waits
+on), `demand`, `needed` (the roots `cycle::broken` walks from), `sync_roots`
+(since #11524: the turn roots, `Mark::Turn`, set from `Confirming::current`,
+and the restart roots of nodes no longer in progress taken off, before the wait
+relation is asked which work is awaited), `hand_in` (since #11524's ruling F,
+esc-11524-8: the one way into `loose`; a node handed in joins it only where it
+is in progress and no demanded path waits on it, two lookups no counter counts,
+so what joins depends on the state and not on how often a history handed it
+back), `note_started` (a node hands itself in at each way into progress: a
+lookup, a body (`start`), a re-check, a path waiting on its parent, a node
+deferring (`defer`)), `settled` (since the ruling's S: a node answered, by
+`pass_on` and by the wanted nodes `walk_ended` settles, or failed outside the
+inputs, by `end_outside`, leaves `loose`), `state_fingerprint` (since the
+ruling's C it describes `loose`, since how many bookkeeping steps the next drop
+counts turns on it; judged by `tests/eval_core/fingerprint.rs`, and by the
+walks, which merge), `turn`,
+`wait`, `run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`,
+`answer_again`, `walk_on`, `walk_on_snapshot`, `walk_ended`,
+`drop_unawaited_work` and `drop_loose_work` (since #11524, in place of
+`drop_unwanted_work` and `drop_work_not_awaited` and called where they were:
+the restart roots let go of, then each node of `loose`, every node handed in
+while in progress and undemanded, taken out and counted a bookkeeping step (a
+leftover, awaited again or out of progress since, too) and withdrawn while it
+is in progress and `Waits::is_demanded` is false, what each withdrawal loosens
+taken the same way until `loose` is empty; at rest every node in progress that no demanded path waits on is in
+`loose`, so a drop withdraws what the whole pass did; since #11524's review,
+with debug assertions on, `check_loose` checks exactly that as each drop
+starts, and `check_wanted_marks`, as `sync_roots` starts, that the nodes
+`Mark::Wanted` is on are the nodes live requests want, each panicking where it
+does not hold and moving no counter), `drop_work_if_unwanted` (the work dropped
+where a node has just lost a waiter, if that node is now unwanted), the
+`Ask::Read` arm of `advance` (a run's joiners released at its request, and the
+run dropped there when nothing else waits on it), `break_rings` (since #11524
+the lookups and re-checks it made to miss are marked `Mark::Restarted` in the
+wait relation, in place of those it last marked, where they were the executor's
+`restarted`; then `drop_loose_work`), `refuse_stuck`, `charge_resolution`,
+`end_exhausted` (since #10573: how a budget ends a request),
+`keep_store_within_budgets` (since #10573: a store budget met by trimming only
+where trimming all it may would meet it, else its request ended with nothing
+dropped for it, then a prune; no walk offers a store budget), `trim` (since
+#10573), `tell`; `reads` and `readers` (since #10576), which find the path
+without interning it (`PathTable::find`); since #10574 `walk_ended` (it asserts
+that its end answers no node a live request is owed, told pending: such a node
+is told its final where it is answered, by `finish::released`, and is worked
+out for none of them on that account), `end_outside` (a pending answer carrying
+`Indexes::last_final`; since #11524 what its failure's waiters loosened goes to
+`loose`, and it drops where a wait was released, by `drop_unawaited_work`) and
+`last_final`; since #12076 `finish` first measures a run's outcome
+(`finish::measured`) and ends the run through `end_outside` where the kind's
+`content` or `size` panics on it, which no walk's kind does; since #12070
+`evaluate` hands the paths an inheriting snapshot's first request newly demands
+to `Confirming::start` in place of keeping them before it, `end` and
+`end_exhausted` let a snapshot's last request go by `let_go_ended` (in one step
+where the snapshot's walk has ended, `Indexes::let_go_kept`, its precondition
+asserted under debug assertions; by `release` otherwise), `work` counts the
+bookkeeping steps an answer's filing took, and `trim` and
+`keep_store_within_budgets` take their keepers from `Indexes::trim_keepers`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
-blob = 'cb8cdf03db615131c89d569de92de01a84b5d6d4'
+blob = '52e27bf625560a10d8719589859146a43414922d'
 what = '''
-`inherits`, `take_over`'''
+`inherits`, `take_over` (since #12070: the roots test, worked out once as the
+roots of the inherited set the demand drops (`Index::dropped_roots`), keeps the
+whole set where it drops none; else a remembered result that still holds for
+the same demand is taken; else the race, handed the dropped roots for its
+removing loop; then, as before, the left-out entries and those whose
+limit check may come out otherwise are removed and the orphans found; with
+debug assertions on, the exactness check and the place of the roots are
+asserted)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
+blob = 'a8a170e055bf791136050ce1b0ff3c0384869f85'
 what = '''
-`Walk`: `start` (what it takes over of a source walk that had not ended),
-`behind`, `next`, `decide` (a kept reader that declared the entry, by
+`Walk`: `start` (what it takes over of a source walk that had not ended, and,
+since #12070, the bookkeeping steps it returns for that: each altered node it
+copies and each entry that walk had still to check, `behind`, which change
+nothing it takes over), `behind`, `next`, `decide` (a kept reader that declared the entry, by
 `Entry::declared_child`), `as_it_was_before`, `as_it_was`, `defer`, `settled`,
 `passed_over`, `left_index`; `Change::between`; `Confirmer::check` (with
 `declares_again`, by `Entry::declared_child`); `impl Fingerprinted for Walk`
 and for `Confirmer`: what each describes of itself and what it leaves out by
-name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, not by
-the walks while merging is off ("The fingerprint")'''
+name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, and by
+the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '791b93ede23ad57bfba635b777eaf20136522b01'
+blob = '0e592690c3aa0d399e0989468ed5c57d5cd1c680'
 what = '''
 `Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`,
 `dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
 describes of itself and what it leaves out by name, judged by the soundness
-test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
-off ("The fingerprint")'''
+test and `tests/eval_core/fingerprint.rs`, and by the walks, which
+merge ("The fingerprint"); with the confirmations left out of the
+fingerprint, `fingerprint::a_confirmation_under_way_from_another_source_is_in_the_fingerprint`
+fails ("Shown to fail"); since #12070 `start` takes over for the first
+request's demand (`kept::take_over`) and counts what it returns once, and the
+steps `Walk::start` returns for taking over an unfinished walk, and `walk_on`
+counts each entry of a remembered result's list a bookkeeping step'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
 what = '''
-`Indexes::inherit`, `keep_demand`, `release_keeper`, `remove_unconfirmed`,
-`not_live`, `prune`; `Index::add_keeper`, `remove_keeper`, `keep`, `unkeep`,
-`file`, `entry` (an inherited entry not yet confirmed is not served), `Order`,
-`kept_readers`, `left_out`; `Entry::declared_child`, the one rule that a node
-one step below an answer, at a step its run declared, is a child it declared,
-which `Walk::decide`, `Confirmer::declares_again` and `Index::reads` call;
+`Indexes::inherit` (since #12070 it copies the part of the source's kept set a
+new snapshot inherits, never its demands), `keep_demand`, `release_keeper`,
+`remove_unconfirmed`, `not_live`, `prune`; since #12070 the take-over's entry
+points, `dropped_roots`, `keep_whole`, `take_by_race` (handed the dropped
+roots; its result is remembered on the source's index, `Index::remembered`, in
+place of what was),
+`has_remembered`, `take_remembered`, `take_left_unconfirmed`, and the one-step
+end's `kept_only_by` and `let_go_kept`; `trim_keepers`, which lets go every
+remembered result that no longer holds before it gives a trim its keepers;
+`Index::add_demand`, `remove_demand`, `add_read_keepers` and
+`remove_read_keepers` (in place of `add_keeper` and `remove_keeper` since
+#12070), `keep`, `unkeep`, `file` (since #12070 the reads of the kept answer
+and of the new one compared as sets, `Compared`, a read keeper and a reader
+link moved only for a read gained or lost, gained before lost), `entry` (an
+inherited entry not yet confirmed is not served), `kept_readers`, `left_out`;
 `Index::reads` and `readers`, by one naming function (`told_reads`, whose
 `Told` gives the path a read is at apart from the host's value, so that
 `readers` names no path), with the members of what a view-opener's trials
 rested on (`Entry::rested_on`) after its own reads (since #10576);
-`Entry::stored_at`, the key of the stored result an answer is, none for one no
-body produced, which `Indexes::failure_and_absent_keys` hands a trim (since
-#11996, in place of `failure_and_absent_contents`): `is_kept` keeps a failure
-or an absent result only while an entry of an open index was answered from its
-key, never by its content; `Indexes::last_final` (since #10574), which a
-pending answer carries and `Core::last_final` gives;
-`impl Fingerprinted for ViewId`, for `StateId`, for `NodeKey`, for `Place`, for
-`Views`, for `Entry`, for `Declared`, for `Kept`, for `Index`, for `Indexes`,
-for `Last`, for `LastResult` and for `Order`: what each describes of itself and
-what it leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
-fingerprint")'''
+`Indexes::failure_and_absent_keys`, which hands a trim the keys entries were
+answered from (since #11996, in place of `failure_and_absent_contents`):
+`is_kept` keeps a failure or an absent result only while an entry of an open
+index was answered from its key, never by its content; `Indexes::last_final`
+(since #10574), which a pending answer carries and `Core::last_final` gives;
+`impl Fingerprinted for ViewId`, for `StateId`, for `NodeKey`, for `Declared`,
+for `Index` (with its remembered result, since #12070, and its two lists of
+entries left not yet confirmed described apart, since esc-12070-42), for
+`Indexes`, for
+`Last` and for `LastResult`: what each describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+and by the walks, which merge ("The fingerprint"). An entry and what it read
+moved to `entry.rs`, and the kept set to `kept_set.rs`, with #12070'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/entry.rs'
+blob = '6f90f82db5a5ea689a65b0f8e28f83da12fbcc7b'
+what = '''
+since #12070, out of `index.rs`: `Entry::declared_child`, the one rule that a
+node one step below an answer, at a step its run declared, is a child it
+declared, which `Walk::decide`, `Confirmer::declares_again` and `Index::reads`
+call; `Entry::stored_at`, the key of the stored result an answer is, none for
+one no body produced (since #11996); `Entry::is_inheritable`; `Order`;
+`classified_read` and `classified_count`, by which the race takes an entry's
+reads one at a time, and `classified_reads`, `linked_reads`, `back_reads` and
+`kept_path`, built on them; `impl Fingerprinted for Place`, for `Views`, for
+`Entry` and for `Order`: what each describes of itself and what it leaves out
+by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, and
+by the walks, which merge ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/kept_set.rs'
+blob = '8bd02938d814cd822b7074a73eeb228cfa50135d'
+what = '''
+since #12070: `Kept`, a snapshot's live demands, never inherited, beside the
+part a new snapshot inherits (`Inherited`: read keepers, roots, entries,
+readers, back readers, unkept targets, left out), a path kept while a demand or
+a read keeper is on it, and the roots (a demand and no read keeper) kept up to
+date by `add_demand`, `remove_demand`, `add_read_keeper` and
+`remove_read_keeper`; `keep` and `unkeep`, built on the single steps the race
+shares with them, `take_in` and `let_go` (an entry let go while a kept entry
+back-reads it an unkept target), beside the race's own `drop_root` (a dropped
+root, asserted under debug assertions to be kept by nothing),
+`is_unkept_target` and `Inherited::entry`; `put`, `amend`, `refiled`,
+`add_back_reader` (an unkept target only at a node or a declaration site, as
+`is_back_read` and `orphans` read them), `forget_back_reader`, `orphans`,
+`left_out`; `Kept::inheriting` and `with_demand`; `Inherited::dropped_by`, the
+roots test (the roots a demand drops, none where it covers them), and
+`same_maps`, each map the very one by pointer, by which
+`Remembered::holds` decides; `Remembered` and `taken`; the exactness check,
+`differences` and `entries_beside` against an independent rebuild (`Rebuilt`),
+which `kept::take_over` asserts under debug assertions, and `misplaced_roots`;
+`impl Fingerprinted for Kept` and for `Inherited`, judged by the soundness test
+and `tests/eval_core/fingerprint.rs` ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/kept_race.rs'
+blob = '4609811dd8d404c04e5ba9de3418247020ba4078'
+what = '''
+since #12070: `race`, the two loops a first request whose demand drops a root
+of the kept set it inherits runs in turn, one step each (a path, an entry, or
+one read, `next_read`): `Removing`, which lets go from a copy of the inherited
+part what each dropped root alone kept, taking only the roots the demand drops
+(`Inherited::dropped_by`), and `Collecting`, which takes into a
+kept set of its own what the new demand keeps; the first to finish gives
+`Raced`: the kept set, the entries that left while a kept entry back-reads
+them, the entries the winner removed or took in, and every other step of both
+loops. A sibling of `kept_set.rs` since #12070's review (it was
+`kept_set/race.rs`), it names no field of `Kept` or `Inherited`: each step goes
+through `Kept::drop_root`, `let_go`, `take_in` and `is_unkept_target` and
+`Inherited::entry`, the steps `keep` and `unkeep` are built on'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
+blob = '7349f3023d2b8dffd242e4ab2b1d38f33f041809'
 what = '''
 `Requests`: `open`, `demand`, `want`, `settle`, `replace_demand`, `end`,
-`charge`, `any_on`, `demands_on`; since #10574 the live requests told pending
+`charge`, `any_on` (its `demands_on` lost its last caller with #12070: a first
+request no longer reads its source's demand); since #10574 the live requests told pending
 at a node they still demand (`note_told_pending`, `is_owed_final`,
 `owed_final`, `owed_in`, `unowe`), cleared on `end_id` and for a node
-`replace_demand` drops; `impl Fingerprinted for RequestId` and for `Requests`:
+`replace_demand` drops; since #11524 `want`, `settle`, `replace_demand`, `end`
+and `end_id` keep `Mark::Wanted` on the nodes live requests want, handing back
+what taking it off loosened; `impl Fingerprinted for RequestId` and for `Requests`:
 what each describes of itself and what it leaves out by name, judged by the
-soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
-merging is off ("The fingerprint")'''
+soundness test and `tests/eval_core/fingerprint.rs`, and by the walks, which
+merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+blob = '5a969de621f07f9aba20d0a5b445cb677d772edc'
 what = '''
 since #10574: `finish::failed_outside` (the requests told pending, each owed
 the final from then on, none told pending there twice) and `finish::released`
-(those owed told the final with those that want it)'''
+(those owed told the final with those that want it), each handing back since
+#11524 what its changes to the waits and the wanted roots loosened; since
+#12070 `Answered` carries the bookkeeping steps filing the answer took
+(`Indexes::file`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
-blob = 'bc30c86e20590049e5855af17aa7076f26772504'
+blob = '7a2dcd86e37591a1d95cdacc3b4e4b5e780a6b16'
 what = '''
 since #10574: `Intermediates`, the outcome each node shows and its origins:
 never judged as answers (`Told::Shown`), and never what `Core::last_final`
@@ -141,7 +268,7 @@ gives (P11)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/display.rs'
-blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+blob = '8b207ced491725149d1be2cc7e22a9f8b791fcaf'
 what = '''
 since #10574: `display::publish`, the display runs that show a reader's
 outcome: never judged as answers (`Told::Shown`), and never what
@@ -154,7 +281,7 @@ what = '''
 `Budget`, `Allowance::spend_path`, `bounds_paths`;
 `impl Fingerprinted for Allowance`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -177,7 +304,7 @@ content'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '09263bc1dc547c6cf2ea64122a4770d94be4ab60'
 what = '''
 since #10573: `Store::reached`, `results`, `remove_results`, `size` (the
 running total `charge.rs` keeps, in bytes, which P10 recounts), and the reach
@@ -186,12 +313,12 @@ key `file` and `file_rested_on` report for the result they keep
 (`store::Answering`, since #11996); `impl Fingerprinted for StoredResult`, for
 `Reach`, for `Marks`, for `Stored`, for `Entry` and for `Store`: what each
 describes of itself and what it leaves out by name, judged by the soundness
-test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
-off ("The fingerprint")'''
+test and `tests/eval_core/fingerprint.rs`, and by the walks, which
+merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/charge.rs'
-blob = '2437071228bbaa92bc21de64be4b6a1f9b6d1981'
+blob = '37ed24257f64ab2fa4ec080cd2bd4c3e1cc44058'
 what = '''
 since #10573: `Charge`, the running total in bytes that `Store::size` reads
 and P10 recounts (`total`, kept by `add` and `remove`; each allocation counted
@@ -199,26 +326,54 @@ once); the "Trimming" row of "Shown to fail" breaks `Charge::remove`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/limit_check.rs'
-blob = '2b95ec99a4a464511a51f7fa63d23ff7b336e517'
+blob = '9d9177e95ad317160a434181338daabddc542e05'
 what = '''
 `changed_by_settings`; `children`, which since #11996 clears `Entry::stored_at`
-where it turns an answer into `TooManyChildren`'''
+where it turns an answer into `TooManyChildren`, and since #12076 does the same
+where the count meets a panic in the kind's `steps`, in the iterator it gave or
+in that iterator's drop, turning the answer into `Failure::FunctionPanicked`
+(`declares_more_than`, counting through `ErasedKind::for_each_step`, gives the
+panic); and
+`comes_out_otherwise`, which since #12076 counts that failure with
+`TooManyChildren` when the children setting changes. No walk's kind panics'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/cycle.rs'
-blob = 'a80efc2e70679852023e73130956651823003618'
+blob = '87065539fe596cab856c838fa730ffedd56e8a51'
 what = '''
 rings of waits broken at rest'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
-blob = '0b485218f25278bda5bb96f334f65b2a27b070dd'
+blob = '83b0c0a0aeaee670a67bc9e37638f6d348d93802'
 what = '''
-what a live request waits on (`Waits::reach`); `Waits::reaches`, which keeps a
-lookup from joining a run that waits on it; both walk the wait relation by one
-stack walk, `walk`; `impl Fingerprinted for Waits`: what it describes of itself
-and what it leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`Waits::reaches`, which keeps a lookup from joining a run that waits on it, by
+the stack walk `walk`; since #11524, in place of the reach `Waits::reach` gave
+`awaited_work`, which nodes a demanded path waits on, kept up to date as waits
+and root marks (`Mark::Wanted`, `Turn`, `Restarted`) come and go by the support
+forest of `waits/demanded.rs` (each demanded node hangs from one root or one
+demanded waiter; a cut repairs only what hung below it, waits and roots that
+end together cut as one, and hands back what it loosened): `Waits::is_demanded`
+and `awaits_work_on` (a count of demanded nodes per snapshot), each a lookup;
+`impl Fingerprinted for Waits`: what it describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+and by the walks, which merge ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = '8816e5fed5989e96c8616576e9559fd480fdcaf3'
+what = '''
+`Waits::reaches`, which keeps a lookup from joining a run that waits on it, by
+the stack walk `walk`; since #11524, in place of the reach `Waits::reach` gave
+`awaited_work`, which nodes a demanded path waits on, kept up to date as waits
+and root marks (`Mark::Wanted`, `Turn`, `Restarted`) come and go by the support
+forest of `waits/demanded.rs` (each demanded node hangs from one root or one
+demanded waiter; a cut repairs only what hung below it, waits and roots that
+end together cut as one, and hands back what it loosened): `Waits::is_demanded`
+and `awaits_work_on` (a count of demanded nodes per snapshot), each a lookup;
+`impl Fingerprinted for Demanded` and for `Support`: what each describes of
+itself and what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -230,15 +385,29 @@ follows (the request a run made there) or joins (a run standing there), on
 whichever snapshot: a join is a wait, lookup → run, released as the run makes
 its request there or ends; `impl Fingerprinted for InProgress` and for `Run`:
 what each describes of itself and what it leaves out by name, judged by the
-soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
-merging is off ("The fingerprint")'''
+soundness test and `tests/eval_core/fingerprint.rs`, and by the walks, which
+merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '4eb23cdc1675b45fb4dd4512120e76d943efaf84'
+blob = 'a285b612d30a392cb4f072c625aea0b2e2ade11f'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
-`results_trimmed`, which the work checks and counts read'''
+`results_trimmed`, which the work checks and counts read; `bookkeeping_steps`
+(since #11524), which the bench's bounds read
+(`tests/eval_core/adverse_designs/`) and no walk does, counted by the readers
+of the wait relation and of a walk's sets themselves (in `confirm.rs`,
+`Walk::decide`'s frontier fold and the recorded reads `as_it_was_before`
+examines, and the altered nodes `Walk::start` copies and, since #12070, each
+entry the source walk had still to check; in `confirming.rs`, the
+stalled filter); the `Bookkeeping` tally also counts the steps of telling a
+note of progress or a partial result a resource's thread sent, in whichever of
+`turn`, `wait` or `drain` takes the report in (contract 2.4); since #12070
+`index_entries_touched` and `bookkeeping_steps` also count a first request's
+take-over (the entries the race's winner removed or took in; every other step
+of both loops, and each entry of a remembered result's list the walk handles)
+and each read compared where a kept answer is filed again, their doc comments
+in the words Leo approved on 2026-12-23 (contract 4.4's amendment log)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/fingerprint.rs'
@@ -252,16 +421,16 @@ that `git grep -l 'impl.*Fingerprinted for' -- crates/reify-eval-core/src`
 lists has an entry of its own in this record; an impl added in a file this
 record does not list needs an entry here, since the gate sees only listed
 files), with `Intermediates::describe` and `task::describe_partials`. Judged by
-the soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
-merging is off ("The fingerprint")'''
+the soundness test and `tests/eval_core/fingerprint.rs`, and by the walks, which
+merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+blob = '63de1b841503a4f31aded716a5bd56dd1266c198'
 what = '''
 `impl Fingerprinted for Content`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -270,7 +439,7 @@ blob = 'ec721b99c4160091956d1e837499970ccd1d64dc'
 what = '''
 `impl Fingerprinted for Declaration`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -279,8 +448,8 @@ blob = 'a87433d2fd059fa2d8e331407e6ca3eef0f723cd'
 what = '''
 `impl Fingerprinted for ChildDeclarations`, for `RunDeclarers` and for
 `DeclaredChildren`: what each describes of itself and what it leaves out by
-name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, not by
-the walks while merging is off ("The fingerprint")'''
+name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, and by
+the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/dependence.rs'
@@ -288,16 +457,16 @@ blob = 'f7bc4668a2db08c22c4d7f6fc9c0e40f90f23ead'
 what = '''
 `impl Fingerprinted for Dependence`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/failure.rs'
-blob = '5a262bc789ee96268a92b4119b512e3b42d58d18'
+blob = 'b6a9d3b0056785923cccac677d58dcfa2db407fc'
 what = '''
 `impl Fingerprinted for ResourceDeath`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -306,7 +475,7 @@ blob = 'f691fe9629da854197deacfc3920cdb865bab98c'
 what = '''
 `impl Fingerprinted for InputKey`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -315,16 +484,16 @@ blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
 what = '''
 `impl Fingerprinted for Key` and for `Chain`: what each describes of itself and
 what it leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+blob = '2063889a5d4de4361f3fc4c970fd8bb275cb794a'
 what = '''
 `impl Fingerprinted for Lookup` and for `Check`: what each describes of itself
 and what it leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -333,7 +502,7 @@ blob = '924a6a9f268634ec97d30559fc720e8f4b9474d5'
 what = '''
 `impl Fingerprinted for Mailbox` and for `Asked`: what each describes of itself
 and what it leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -342,7 +511,7 @@ blob = '60de2d8628e4bc762d7f46d91b4d4ae2682e3dc1'
 what = '''
 `impl Fingerprinted for PathId` and for `PathTable`: what each describes of
 itself and what it leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -351,17 +520,17 @@ blob = '13ee074e20f948a4e19cddc8eb17c557fd812eb7'
 what = '''
 `impl Fingerprinted for Given` and for `Pointer`: what each describes of itself
 and what it leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint"); and `Pointer::resolves`, read-only, which the fingerprint
 needs'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/produced.rs'
-blob = '5dd6fc6d09ccab08f3b0aebd3dfe5e92beb0f444'
+blob = 'e2172b9548e3b8c9ee35b627a43c4e643a971d5c'
 what = '''
 `impl Fingerprinted for Claim`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
-not by the walks while merging is off ("The fingerprint")'''
+and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/ready.rs'
@@ -369,25 +538,27 @@ blob = 'e43c904b78179102187cdc60c6e6f4c4a3ab6b18'
 what = '''
 `impl Fingerprinted for ReadyQueue`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/record.rs'
-blob = '54f0d56b2c44a84344af37b852868c111a9cbd59'
+blob = '544c37c512c84904b97a59c3b80672586e393fbb'
 what = '''
 `impl Fingerprinted for Answer`, for `Slot` and for `Reading`: what each
 describes of itself and what it leaves out by name, judged by the soundness
-test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
-off ("The fingerprint")'''
+test and `tests/eval_core/fingerprint.rs`, and by the walks, which
+merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
-blob = '1cc5f7aef70298ce4670a79ca9f453b0c59804f6'
+blob = '0529dae0e08e4ec5462284a1728157b53a1c3677'
 what = '''
-`impl Fingerprinted for Reruns`: what it describes of itself and what it leaves
-out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
-not by the walks while merging is off ("The fingerprint")'''
+`impl Fingerprinted for Reruns` and, since #11889, `for Sample`, which says
+which run offered next each of the two debug-mode samples draws: what they
+describe of themselves and what they leave out by name, judged by the soundness
+test and `tests/eval_core/fingerprint.rs`,
+and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resource.rs'
@@ -395,7 +566,7 @@ blob = '44b981aa74bee5a89a023a9b8c3e67d07b1776f3'
 what = '''
 `impl Fingerprinted for Resources`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint")'''
 
 [[file]]
@@ -404,8 +575,8 @@ blob = 'e99b2a36d2ae366b71b987e55b7d233756452130'
 what = '''
 `impl Fingerprinted for Read`, for `Site`, for `RestedOn`, for `Trials` and for
 `Recording`: what each describes of itself and what it leaves out by name,
-judged by the soundness test and `tests/eval_core/fingerprint.rs`, not by the
-walks while merging is off ("The fingerprint")'''
+judged by the soundness test and `tests/eval_core/fingerprint.rs`, and by the
+walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/serve/section.rs'
@@ -413,16 +584,18 @@ blob = '19061f63217d0bf78af4aad5692e76678d1c3533'
 what = '''
 `impl Fingerprinted for InFlight`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
-`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
-fingerprint")'''
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
+fingerprint"); with its whole description left out,
+`fingerprint::a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint`
+fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+blob = '93838a6c5bee3c1b5e2a61797a98776dd67af83a'
 what = '''
 `impl Fingerprinted for Task`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
-not by the walks while merging is off ("The fingerprint"); and
+and by the walks, which merge ("The fingerprint"); and
 `task::describe_partials`, read-only, which the fingerprint needs'''
 
 [[file]]
@@ -431,7 +604,7 @@ blob = 'c048514061c1e54a3a163af79ed9739626af4f96'
 what = '''
 `impl Fingerprinted for Mark`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
-not by the walks while merging is off ("The fingerprint")'''
+and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/wanted.rs'
@@ -439,7 +612,7 @@ blob = '6b099e9ba1b254a42e93c7a11d3fe96603164e18'
 what = '''
 `impl Fingerprinted for Wanted`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
-not by the walks while merging is off ("The fingerprint")'''
+and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/account.rs'
@@ -451,10 +624,13 @@ merging may skip'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/merging.rs'
-blob = '90372f15000082001c58e40941c65bf7c0f24cdc'
+blob = 'f017deef0bc14126913a78ec711e3100b68aa3f4'
 what = '''
-the test bed: the soundness test and its narrowed walks; a change to it changes
-what merging may skip'''
+the test bed: the soundness check, which its dev tests and their release twins
+in `snapshot_function_wider.rs` share; the walks it holds, those of every gate
+test (`gate::WALKS`, `gate_runs::WALKS`), each to its length in `LONGEST`,
+which fails where a walk has no length or a length names no walk; and its
+narrowed walks; a change to it changes what merging may skip'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/session.rs'

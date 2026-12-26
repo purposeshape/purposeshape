@@ -25,4 +25,5 @@ mod cli_check_quantity_slot_dimensionless_arg;
 mod cli_check_relate_family_exit;
 mod cli_check_result_prelude;
 mod cli_check_std_mount;
+mod cli_check_test_eval_annotation;
 mod cli_check_variant_construction;

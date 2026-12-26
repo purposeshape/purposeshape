@@ -36,15 +36,20 @@
 //!   not taken (σ, #10574); every `Disagreed` and `ClaimFailed` the core
 //!   tells meanwhile, while it runs or as the request ends, of this request
 //!   or of any run, is kept as a `CoreReport` (φ, #10665);
-//! - `value_at`, in tests only: the value of a type a test names at one
-//!   path, taken from a final answer as `answer` takes one; none where the
-//!   final answer is no such value or the answer is pending (first used by
-//!   β, #11835);
+//! - `value_at`: the value of a type a reader names at one path, taken
+//!   from a final answer as `answer` takes one; none where the final
+//!   answer is no such value or the answer is pending (first used by β,
+//!   #11835, in tests; public since solve-on-the-core κ₁, #11846);
 //! - `take_reports`: every report kept since they were last taken, in the
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
 //! - `this_crates_kinds` adds the measure kind of leaf ε₁ (#11838) with one
-//!   more `Registered::kind` call;
+//!   more `Registered::kind` call, and the geometry member kind of
+//!   geometry-on-the-core γ (#12296) with another, always registered
+//!   (that plan's 5.1), and γ's tolerance-class and bodies kinds with one
+//!   more each, and geometry leaf ι's (#12303) display-list and export-set
+//!   kinds with one more each, and solve-on-the-core κ₁'s (#11846) unit
+//!   kind with one more;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -72,15 +77,19 @@ use reify_eval_core::{
 use crate::ambiguous_declaration::AmbiguousDeclaration;
 use crate::arguments_verdict::ArgumentsVerdictKind;
 use crate::as_value::AsValueKind;
+use crate::bodies::BodiesKind;
 use crate::cell::CellKind;
 use crate::collection::CollectionKind;
 use crate::constrained::ConstrainedKind;
 use crate::constraint::ConstraintKind;
 use crate::core_seam::Read;
 use crate::definition_table::DefinitionTableKind;
+use crate::display_list::DisplayListKind;
+use crate::export_set::ExportSetKind;
 use crate::failure::InstanceFailure;
 use crate::forall_block::ForallBlockKind;
 use crate::forall_values::ForallValuesKind;
+use crate::geometry_member::GeometryMemberKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
 use crate::host::core_counts::CoreCounts;
@@ -96,6 +105,8 @@ use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::solve_failure::SolveFailure;
 use crate::summary::SummaryKind;
+use crate::tolerance_class::ToleranceClassKind;
+use crate::unit_node::UnitKind;
 use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
 
@@ -141,7 +152,6 @@ impl Registered {
 /// Kinds and resources a host's core is built with beside this crate's
 /// kinds, given from outside the crate: the solve crate's, say (PRD
 /// solve-on-the-core 5.1).
-// G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
 pub struct Registration {
     kinds: Vec<AddKind>,
     resources: Vec<AddResource>,
@@ -156,7 +166,7 @@ type AddResource = Box<dyn FnOnce(&mut Core) + Send>;
 
 impl Registration {
     /// No kind and no resource.
-    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+    // G-allow: reify-eval-solve registers its kinds through it, and the corpus runner builds its hosts with it
     pub fn new() -> Self {
         Self {
             kinds: Vec::new(),
@@ -165,7 +175,6 @@ impl Registration {
     }
 
     /// This registration with the kind `K` too.
-    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
     pub fn kind<K: Kind>(mut self) -> Self {
         self.kinds.push(Registered::kind::<K>);
         self
@@ -231,13 +240,17 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
     Registered::default()
         .kind::<ArgumentsVerdictKind>()
         .and_then(Registered::kind::<AsValueKind>)
+        .and_then(Registered::kind::<BodiesKind>)
         .and_then(Registered::kind::<CellKind>)
         .and_then(Registered::kind::<CollectionKind>)
         .and_then(Registered::kind::<ConstrainedKind>)
         .and_then(Registered::kind::<ConstraintKind>)
         .and_then(Registered::kind::<DefinitionTableKind>)
+        .and_then(Registered::kind::<DisplayListKind>)
+        .and_then(Registered::kind::<ExportSetKind>)
         .and_then(Registered::kind::<ForallBlockKind>)
         .and_then(Registered::kind::<ForallValuesKind>)
+        .and_then(Registered::kind::<GeometryMemberKind>)
         .and_then(Registered::kind::<InstanceKind>)
         .and_then(Registered::kind::<MadeListKind>)
         .and_then(Registered::kind::<MeasureKind>)
@@ -246,6 +259,8 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<PortKind>)
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
+        .and_then(Registered::kind::<ToleranceClassKind>)
+        .and_then(Registered::kind::<UnitKind>)
         .and_then(Registered::kind::<UnknownKind>)
         .and_then(Registered::kind::<UnsuppliedKind>)
 }
@@ -349,7 +364,6 @@ impl OnCore {
     /// # Panics
     ///
     /// As `answer`.
-    #[cfg(test)]
     pub(crate) fn value_at<T: reify_eval_core::Value>(
         &mut self,
         snapshot: &Snapshot,
@@ -495,7 +509,8 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         | Failure::OfKind { .. }
         | Failure::ConflictingChild { .. }
         | Failure::NotSupposable { .. }
-        | Failure::ReadOutsideView => AnswerFailure::Fault(format!("{failure:?}")),
+        | Failure::ReadOutsideView
+        | Failure::FunctionPanicked { .. } => AnswerFailure::Fault(format!("{failure:?}")),
     }
 }
 
@@ -506,7 +521,7 @@ mod tests {
 
     use reify_core::{DimensionVector, InstancePath};
     use reify_eval_core::{
-        ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
+        BesideBody, ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
     };
     use reify_eval_source::MemberKind;
     use reify_ir::Value;
@@ -619,6 +634,27 @@ mod tests {
             description: Description::of(instance.clone(), instance.content()),
         };
         assert_eq!(answer_failure(described), AnswerFailure::Instance(instance));
+    }
+
+    /// A panic in a function a kind supplies beside its body, on a result
+    /// already stored, is a failure the core gives in the snapshot's index
+    /// only (contract 9; Leo's ruling of 2026-12-20, esc-12076-3): a bug in
+    /// the kind, so the host answers it as a fault, naming the function and
+    /// carrying the panic's message.
+    #[test]
+    fn a_kind_s_panic_beside_its_body_on_a_stored_result_is_answered_as_a_fault_naming_the_function()
+     {
+        let panicked = Failure::FunctionPanicked {
+            function: BesideBody::Declares,
+            message: "toy declares broke".into(),
+        };
+        match answer_failure(panicked) {
+            AnswerFailure::Fault(text) => {
+                assert!(text.contains("Declares"), "{text}");
+                assert!(text.contains("toy declares broke"), "{text}");
+            }
+            other => panic!("expected a fault, got {other:?}"),
+        }
     }
 
     /// A kind registered from outside that this crate already registers is

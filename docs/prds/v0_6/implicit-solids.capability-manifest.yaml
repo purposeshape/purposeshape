@@ -717,21 +717,19 @@ tasks:
       (not the generic trait-default text).
     verdict: PASS
     delivered_check:
-      kind: grep
-      pattern: fn ingest_dense_sdf\(
-      expect: present
-      paths:
-      - crates/reify-kernel-openvdb/src/kernel.rs
+      kind: manual
+      reason: 'Retired 2026-12-25 (Leo): kernel-interface R5 removed builds without OpenVDB, so #8935 deleted the stub.'
   - name: single-kernel-holder-delegation
     binding: producer-self (R19) — crates/reify-geometry/src/lib.rs::SingleKernelHolder
       gains the delegating ingest_dense_sdf; parity test tests::delegates_all_capability_methods_to_inner_kernel.
     verdict: PASS
+    # Re-anchored 2026-12-24: the holder forwards the Voxelization capability, which carries ingest_dense_sdf.
     delivered_check:
       kind: grep
-      pattern: fn ingest_dense_sdf\(
-      expect: present
+      pattern: 'fn voxelization\(&mut self\)'
       paths:
       - crates/reify-geometry/src/lib.rs
+      expect: present
   - name: activation-policy-pinned
     binding: producer-self (R19, D-8) — every voxel of the padded block stays ACTIVE
       (no prune, no tolerance deactivation); band_voxels is both the per-side padding

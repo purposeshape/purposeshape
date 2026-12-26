@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8812: scripts/audit-orphan-producers.sh reads
 # `// G-allow:` markers by the shared grammar in
 # tests/infra/fixtures/g_allow_grammar.txt.

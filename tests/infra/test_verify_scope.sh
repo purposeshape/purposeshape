@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 3766.
 # Drift catcher for scripts/verify.sh's --scope staged picker.
 #
@@ -26,6 +27,8 @@
 #                             runs only when RUN_GUI_VITEST=1: a frontend-read
 #                             path changed, or the affected-crate closure
 #                             reaches reify-gui (or is unavailable) — task 7427
+#
+# Selective-infra wall: see scripts/reify_verify/selection.py (LONG_LEAF_WALLS) and docs/notes/verify-pipeline-knobs.md, "Selective-infra leaf walls".
 #
 # SOURCE MODE: `source`-ing this file turns on set -euo pipefail, defines every
 # helper and returns before the first scenario. No fixture is built and no EXIT

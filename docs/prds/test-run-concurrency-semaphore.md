@@ -34,6 +34,8 @@ _Update (task 4839 / esc-4837-6 — compile-outside-slot, 2026-06-25):_ The init
 
 _**Reversal (task 4862, 2026-06-27):** The compile-outside-slot split is removed — see D6 reversal note. The build+execution block runs again as one unified slot-held pass per profile._
 
+_Update (task 12901, 2026-12-25): the debug profile's block is now two consecutive steps INSIDE the held slot: a `cargo nextest run --no-run` build under its own wall (`REIFY_VERIFY_TEST_BUILD_TIMEOUT`), then the run under `REIFY_VERIFY_TEST_TIMEOUT`. The slot still wraps the whole build+execution block, so 4862's memory serialization is unchanged; only the wall is split, because a slow build was killing the run (`docs/notes/debug-nextest-build-budget.md`). The release and gui-feature passes stay one combined step each._
+
 **(B) Raise the `occt` nextest test-group cap 4 → 24, env-driven.** With concurrent runs now hard-bounded to ≤2 (1 task + 1 exempt merge), the intra-run OCCT RSS budget can rise: worst case 2 runs × 24 OCCT × ~2 GiB = 96 GiB < 125 GiB host — guaranteed no swap, while the occt group stays a *real* (non-inert) RSS backstop below the nproc=32 global. `.config/nextest.toml` literal → 24; `verify.sh` passes `--config 'test-groups.occt.max-threads=${REIFY_OCCT_NEXTEST_MAX_THREADS:-24}'` so it's dialable without editing tracked config.
 
 **Coupling (the load-bearing ordering):** (B) is safe **only** once (A) is live in `verify.sh`. Raising the per-run OCCT cap without the hard cross-run bound would let `(24+1)` runs each spawn up to 24 OCCT processes — worse than today's cap=4 floor. The decomposition encodes this as a dependency edge (γ depends on β), not a comment.

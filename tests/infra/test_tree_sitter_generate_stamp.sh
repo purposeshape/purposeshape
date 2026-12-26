@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# test_tree_sitter_generate_stamp.sh (task #11181): every case drives the real
+# tree-sitter-generate.sh in a mk_ts_generate_fixture copy, or reads the lane's
+# git index and .gitignore. None writes a tracked file, the lane's target/ or
+# tree-sitter-reify/src.
+# ts_case (tree_sitter_test_lib.sh) FAILs any case that moves, rewrites or
+# replaces a lane build input.
 #
 # scripts/tree-sitter-generate.sh — the script that writes tree-sitter-reify/src
 # for the `tree-sitter parse` CLI: that it runs and refuses to run without a

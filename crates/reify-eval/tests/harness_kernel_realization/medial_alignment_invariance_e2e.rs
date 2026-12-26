@@ -59,7 +59,7 @@ fn plate_sdf(z0: f32) -> reify_ir::value::SampledField {
     let mut kernel = OpenVdbKernel::new();
     let handle = Voxelization::ingest_mesh_at_resolution(
         &mut kernel,
-        &plate,
+        &reify_test_support::validated(plate),
         VoxelResolution::MinFeature(PLATE_THICKNESS),
     )
     .expect("MinFeature(1.0) on a valid closed plate must succeed");

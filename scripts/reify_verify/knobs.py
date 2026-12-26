@@ -98,11 +98,17 @@ def resolve(knob: Knob, env: Mapping[str, str], default: str | None = None) -> R
 
 TEST_TIMEOUT = Knob(
     "REIFY_VERIFY_TEST_TIMEOUT", Parser.DURATION, "60m",
-    "outer wall of the debug (--workspace) cargo nextest pass; a role's test_wall_default replaces this default",
+    "outer wall of the debug (--workspace) cargo nextest pass's test run, its build excluded; "
+    "a role's test_wall_default replaces this default",
 )
 TEST_TIMEOUT_RELEASE = Knob(
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", Parser.DURATION, "90m",
     "outer wall of the release cargo nextest pass; a role's test_wall_default replaces this default",
+)
+TEST_BUILD_TIMEOUT = Knob(
+    "REIFY_VERIFY_TEST_BUILD_TIMEOUT", Parser.DURATION, "60m",
+    "outer wall of the debug nextest pass's build (cargo nextest run --no-run); "
+    "a role's test_wall_default replaces this default",
 )
 PREBUILD_TIMEOUT = Knob(
     "REIFY_VERIFY_PREBUILD_TIMEOUT", Parser.DURATION, "45m",
@@ -279,9 +285,10 @@ CONFIRM_EVENTS_GUI = Knob(
     "REIFY_VERIFY_CONFIRM_EVENTS_GUI", Parser.TEXT, "target/reify-confirm-gui-events.jsonl",
     "event stream the gui vitest reporter appends during a recording run",
 )
-CONFIRM_JUNIT = Knob(
-    "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT, "target/nextest/default/reify-confirm.xml",
-    "JUnit report nextest writes for the recording and confirm passes",
+CONFIRM_REPORT_TEST_SEAM = Knob(
+    "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT,
+    DerivedDefault("<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report"),
+    "test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes",
 )
 CONFIRM_LOG = Knob(
     "REIFY_VERIFY_CONFIRM_LOG", Parser.TEXT,

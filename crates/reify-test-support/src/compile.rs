@@ -11,7 +11,16 @@ use crate::diagnostics::collect_errors;
 /// Panics if there are any parse errors.
 #[track_caller]
 fn parse_or_panic_named(source: &str, module_name: &str) -> reify_ast::ParsedModule {
-    let parsed = reify_syntax::parse(source, ModulePath::single(module_name));
+    parse_or_panic_at(source, ModulePath::single(module_name))
+}
+
+/// Parse `source` as the module at `path`, asserting no parse errors.
+///
+/// # Panics
+/// Panics if there are any parse errors.
+#[track_caller]
+fn parse_or_panic_at(source: &str, path: ModulePath) -> reify_ast::ParsedModule {
+    let parsed = reify_syntax::parse(source, path);
     assert!(
         parsed.errors.is_empty(),
         "parse errors: {:?}",
@@ -20,13 +29,14 @@ fn parse_or_panic_named(source: &str, module_name: &str) -> reify_ast::ParsedMod
     parsed
 }
 
-/// Parse `source` with the canonical `"test"` module path, asserting no parse errors.
+/// Parse `source` with the canonical `"test"` module path
+/// ([`crate::builders::test_module`]), asserting no parse errors.
 ///
 /// # Panics
 /// Panics if there are any parse errors.
 #[track_caller]
 fn parse_or_panic(source: &str) -> reify_ast::ParsedModule {
-    parse_or_panic_named(source, "test")
+    parse_or_panic_at(source, crate::builders::test_module())
 }
 
 /// Parse `source` with the canonical `"test"` module path AND pre-seed the
@@ -38,7 +48,7 @@ fn parse_or_panic(source: &str) -> reify_ast::ParsedModule {
 /// Panics if there are any parse errors.
 #[track_caller]
 fn parse_with_stdlib_or_panic(source: &str) -> reify_ast::ParsedModule {
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
+    let parsed = reify_compiler::parse_with_stdlib(source, crate::builders::test_module());
     assert!(
         parsed.errors.is_empty(),
         "parse errors: {:?}",
@@ -149,15 +159,20 @@ pub fn bootstrap_compile_source_with_stdlib(source: &str) -> reify_compiler::Com
 /// which this crate's featureless surface cannot call (`reify-eval` is behind
 /// the `eval-helpers` feature). That table binds ONE function per
 /// `(name, param_types)` signature, first wins: the entry's own, then each
-/// direct import's `pub` surface, then the prelude. A prelude fn a user fn
-/// shadows is therefore absent from it, as it is from
-/// [`reify_compiler::merge_prelude_functions`], the compile-time overload table.
+/// direct import's `pub` surface, then the prelude. After those winners it
+/// lists every other function of the program's modules and of the prelude
+/// (PRD cross-module-lexical-scoping C-I9), so a prelude fn a user fn shadows
+/// follows the winners. The compile-time overload table
+/// (`compile_builder::functions_phase::build_resolution_functions`) holds one
+/// function per signature, so a shadowed prelude fn is absent from it.
 ///
-/// This helper keeps the shadowed entry instead: user fns first, then the whole
-/// prelude, unfiltered. That was reify-eval's own runtime shape until task
-/// #5524 folded it into `DefEnv::function_table`. The two shapes are
-/// dispatch-EQUIVALENT: dispatch is a first-match-wins linear scan, and user
-/// functions stay FIRST, so a shadowed prelude entry is unreachable in either.
+/// This helper keeps the shadowed entry too, right after the module's own:
+/// user fns first, then the whole prelude, unfiltered. That was reify-eval's
+/// own runtime shape until task #5524 folded it into
+/// `DefEnv::function_table`. The two shapes are dispatch-EQUIVALENT: dispatch
+/// looks the call's callee up by module, name and param types (C-I8), so a
+/// call reaches the function the compiler named in either, a shadowed prelude
+/// function included.
 ///
 /// # Example
 ///
@@ -205,7 +220,7 @@ pub fn prelude_backed_functions(
 /// produced, so downstream invariants like "the offending unit is NOT
 /// registered" remain observable.
 pub fn bootstrap_compile_source_allow_parse_errors(source: &str) -> reify_compiler::CompiledModule {
-    reify_compiler::compile(&reify_syntax::parse(source, ModulePath::single("test")))
+    reify_compiler::compile(&reify_syntax::parse(source, crate::builders::test_module()))
 }
 
 /// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
@@ -223,7 +238,7 @@ pub fn bootstrap_compile_source_with_stdlib_allow_parse_errors(
 ) -> reify_compiler::CompiledModule {
     reify_compiler::compile_with_stdlib(&reify_compiler::parse_with_stdlib(
         source,
-        ModulePath::single("test"),
+        crate::builders::test_module(),
     ))
 }
 

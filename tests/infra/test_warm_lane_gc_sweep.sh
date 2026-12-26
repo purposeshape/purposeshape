@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_gc_sweep.sh
 # Hermetic tests for scripts/warm-lane-gc-sweep.sh (task 4863).
 #

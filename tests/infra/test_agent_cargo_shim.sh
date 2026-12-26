@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_agent_cargo_shim.sh — integration tests for scripts/agent-bin/cargo PSI shim.
 #
 # Drives the cargo shim in isolation with injected PSI fixtures and a hermetic

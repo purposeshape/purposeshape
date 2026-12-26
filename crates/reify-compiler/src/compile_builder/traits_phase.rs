@@ -188,6 +188,7 @@ fn register_trait_static_fns(
             declared_callable_names: &declared_callables,
             // A local trait's static fns compile in the trait's own module.
             unit_registry: &ctx.unit_registry,
+            module: &ctx.module,
         };
         if let Some(f) = compile_function(
             &namespaced_fn,
@@ -215,7 +216,7 @@ fn body_carrying_static_fns(traits: &[CompiledTrait]) -> impl Iterator<Item = (&
             .defaults
             .iter()
             .filter_map(move |default| match &default.kind {
-                DefaultKind::Fn(fn_def)
+                DefaultKind::Fn { fn_def, .. }
                     if fn_def.body.is_some() && !fn_def.params.iter().any(|p| p.is_self) =>
                 {
                     Some((compiled_trait.name.as_str(), fn_def))

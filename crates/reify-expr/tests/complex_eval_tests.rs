@@ -355,7 +355,8 @@ fn complex_div_complex_by_zero_returns_undef() {
 /// Operator-path overflow propagates as an Inf-bearing Complex (no sanitize_value by design).
 /// denom = 0.25; re = MAX/0.25 = Inf; im = 0/0.25 = 0.
 /// Pins the deliberate operator-vs-builtin divergence: the complex_div builtin sanitizes
-/// (Inf→Undef), but the operator arm does not — matching eval_mul Complex*Complex convention.
+/// (Inf→Undef), but the operator arm does not. It is the one arithmetic arm whose
+/// non-finite result is kept; every other arm of every arithmetic operator gives Undef.
 #[test]
 fn complex_div_complex_overflow_propagates_infinity() {
     let result = eval_binop(

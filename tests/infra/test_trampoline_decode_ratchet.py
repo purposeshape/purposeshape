@@ -244,15 +244,7 @@ RESULT_TYPE_LITERALS = tuple((f"result-type-literal-{slug}", structure, owner, l
                              for slug, structure, owner, lowered_by in RESULT_TYPE_STRUCTURES)
 
 # The rows a measured residual holds above 0: row id -> (baseline, target, lowered_by).
-# reify-expr's invoke_solve_elastic_static writes an empty ElasticResult as its
-# contract-body fallback; reify-expr sits below reify-eval, so it cannot call the
-# builder. The residual is counted, not excluded: excluding crates/reify-expr/src/lib.rs
-# would hide a second ElasticResult write there.
-RESULT_TYPE_RESIDUALS = {
-    "result-type-literal-elastic-result": (
-        1, 0, "#5961 deletes reify-expr's invoke_solve_elastic_static contract-body "
-              "ElasticResult fallback"),
-}
+RESULT_TYPE_RESIDUALS = {}
 
 
 def result_type_literal_rows(root):
@@ -326,7 +318,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-literal",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=rcr.scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
+                paths=rcr.scan_set(root, (RUST_SOURCES,), EXCLUSIONS, SRC_TEST_ONLY_NAMES),
                 baseline=1, target=0,
                 lowered_by="#9899 lowers modal_ops.rs's DisplacementTimeHistory literal; "
                            "ε #8690, ζ₀ #9287 and ζ #8693 lowered it"),

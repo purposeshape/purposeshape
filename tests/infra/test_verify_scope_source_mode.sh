@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8476: the source mode of test_verify_scope.sh.
 #
 # This wrapper is the member run_all.sh actually discovers (it globs

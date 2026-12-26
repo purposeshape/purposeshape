@@ -42,28 +42,38 @@ pub fn is_anchor_id(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
 }
 
+/// The id an anchor line carries: the whole line is exactly
+/// `<!-- sc-anchor: sc-XXXXXX -->`, unindented. The ONE recognizer of the
+/// anchor line grammar; callers walk the spec through [`unfenced_lines`], since
+/// an anchor-shaped line inside a fence is an example, not an anchor.
+pub fn anchor_on_line(line: &str) -> Option<&str> {
+    line.strip_prefix("<!-- sc-anchor: ")
+        .and_then(|r| r.strip_suffix(" -->"))
+        .filter(|id| is_anchor_id(id))
+}
+
+/// `(1-based line, text)` for every spec line outside a ```` ``` ```` or
+/// `~~~` fence. A fence delimiter line toggles the fence and is itself not
+/// yielded.
+pub fn unfenced_lines(spec: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut in_fence = false;
+    spec.lines().enumerate().filter_map(move |(idx, line)| {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            return None;
+        }
+        (!in_fence).then_some((idx + 1, line))
+    })
+}
+
 impl AnchorIndex {
     /// Build the index from the spec text and the tombstone sidecar text.
-    fn from_texts(spec: &str, tombstones: &str) -> Result<AnchorIndex, Vec<HarnessError>> {
-        let mut live = BTreeSet::new();
-        let mut in_fence = false;
-        for line in spec.lines() {
-            let t = line.trim_start();
-            if t.starts_with("```") || t.starts_with("~~~") {
-                in_fence = !in_fence;
-                continue;
-            }
-            if in_fence {
-                continue;
-            }
-            if let Some(id) = line
-                .strip_prefix("<!-- sc-anchor: ")
-                .and_then(|r| r.strip_suffix(" -->"))
-                .filter(|id| is_anchor_id(id))
-            {
-                live.insert(id.to_string());
-            }
-        }
+    pub fn parse(spec: &str, tombstones: &str) -> Result<AnchorIndex, Vec<HarnessError>> {
+        let live: BTreeSet<String> = unfenced_lines(spec)
+            .filter_map(|(_, line)| anchor_on_line(line))
+            .map(str::to_string)
+            .collect();
 
         let mut tombstoned = BTreeSet::new();
         let mut errors = Vec::new();
@@ -102,7 +112,7 @@ impl AnchorIndex {
         };
         let spec = read(SPEC_PATH)?;
         let tombstones = read(TOMBSTONES_PATH)?;
-        AnchorIndex::from_texts(&spec, &tombstones)
+        AnchorIndex::parse(&spec, &tombstones)
     }
 
     /// Resolve a cited id by its literal text.
@@ -119,13 +129,12 @@ impl AnchorIndex {
 
 #[cfg(test)]
 impl AnchorIndex {
-    /// The index built from in-memory texts, for other modules' unit tests;
-    /// production code reads the repository through [`AnchorIndex::load`].
+    /// The index built from in-memory texts, for other modules' unit tests.
     pub(crate) fn in_memory(
         spec: &str,
         tombstones: &str,
     ) -> Result<AnchorIndex, Vec<HarnessError>> {
-        AnchorIndex::from_texts(spec, tombstones)
+        AnchorIndex::parse(spec, tombstones)
     }
 }
 
@@ -195,7 +204,7 @@ sc-0dead1 2026-09-01 clause dropped
 
     #[test]
     fn live_set_is_exact_anchor_lines_outside_fences() {
-        let idx = AnchorIndex::from_texts(SPEC, TOMBSTONES).expect("valid texts");
+        let idx = AnchorIndex::parse(SPEC, TOMBSTONES).expect("valid texts");
         for id in ["sc-000a01", "sc-f3d1cd"] {
             assert_eq!(idx.resolve(id), AnchorStatus::Live, "{id}");
         }
@@ -210,7 +219,7 @@ sc-0dead1 2026-09-01 clause dropped
 
     #[test]
     fn tombstone_rows_give_the_retired_set() {
-        let idx = AnchorIndex::from_texts(SPEC, TOMBSTONES).expect("valid texts");
+        let idx = AnchorIndex::parse(SPEC, TOMBSTONES).expect("valid texts");
         for id in ["sc-0dead0", "sc-0dead1"] {
             assert_eq!(idx.resolve(id), AnchorStatus::Tombstoned, "{id}");
         }
@@ -223,7 +232,7 @@ sc-0dead1 2026-09-01 clause dropped
 
     #[test]
     fn resolve_is_by_literal_id() {
-        let idx = AnchorIndex::from_texts(SPEC, TOMBSTONES).expect("valid texts");
+        let idx = AnchorIndex::parse(SPEC, TOMBSTONES).expect("valid texts");
         assert_eq!(idx.resolve("sc-f3d1cd"), AnchorStatus::Live);
         assert_eq!(idx.resolve("sc-0dead1"), AnchorStatus::Tombstoned);
         assert_eq!(idx.resolve("sc-abcdef"), AnchorStatus::Missing);
@@ -245,7 +254,7 @@ sc-0dead1 2026-09-01 clause dropped
             ("sc-0dead0 2026-13-01 why\n", 1),     // implausible month
             ("sc-0dead0  2026-08-27 why\n", 1),    // double space
         ] {
-            let errs = AnchorIndex::from_texts(SPEC, text).expect_err(text);
+            let errs = AnchorIndex::parse(SPEC, text).expect_err(text);
             assert_eq!(errs.len(), 1, "{text:?}: {errs:#?}");
             match &errs[0] {
                 HarnessError::MalformedArtifact { path, line, .. } => {
@@ -262,6 +271,45 @@ sc-0dead1 2026-09-01 clause dropped
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let idx = AnchorIndex::load(&root).expect("the real anchor substrate loads");
         assert_eq!(idx.resolve("sc-f3d1cd"), AnchorStatus::Live);
+    }
+
+    #[test]
+    fn anchor_on_line_recognizes_exactly_the_anchor_line() {
+        assert_eq!(
+            anchor_on_line("<!-- sc-anchor: sc-f3d1cd -->"),
+            Some("sc-f3d1cd")
+        );
+        for (line, why) in [
+            ("  <!-- sc-anchor: sc-f3d1cd -->", "indented"),
+            ("<!-- sc-anchor: sc-f3d1cd --> trailing", "trailing text"),
+            ("<!-- sc-anchor: sc-F3D1CD -->", "upper-case hex"),
+            ("<!-- sc-anchor: sc-f3d1c -->", "five hex digits"),
+            ("<!--  sc-anchor: sc-f3d1cd -->", "double space"),
+            ("Prose naming sc-f3d1cd inline.", "prose"),
+            ("", "blank"),
+        ] {
+            assert_eq!(anchor_on_line(line), None, "{why}: {line:?}");
+        }
+    }
+
+    #[test]
+    fn unfenced_lines_skip_fences_and_their_delimiters() {
+        let text = "a\n```text\nb\n```\nc\n~~~\nd\n~~~\ne\n";
+        let lines: Vec<(usize, &str)> = unfenced_lines(text).collect();
+        assert_eq!(lines, vec![(1, "a"), (5, "c"), (9, "e")]);
+    }
+
+    #[test]
+    fn parse_builds_the_index_load_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join(SPEC_PATH), SPEC).unwrap();
+        std::fs::write(dir.path().join(TOMBSTONES_PATH), TOMBSTONES).unwrap();
+        let loaded = AnchorIndex::load(dir.path()).expect("valid texts on disk");
+        let parsed = AnchorIndex::parse(SPEC, TOMBSTONES).expect("valid texts");
+        assert_eq!(parsed, loaded);
+        assert_eq!(parsed.resolve("sc-f3d1cd"), AnchorStatus::Live);
+        assert_eq!(parsed.resolve("sc-0dead0"), AnchorStatus::Tombstoned);
     }
 
     #[test]

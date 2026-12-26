@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_canon_cache_host.sh (task #10232) enters mount namespaces with /usr/bin/bwrap,
+# runs real sccache servers and a private rclone store, and compiles scratch
+# workspaces at a per-test CANON; PRD §6 classifies such members intra-run-serial.
+#
 # Infrastructure test for task 10232 (the canonical-build-path primitive's cache
 # half end to end: scripts/canon_run.py with scripts/canon_cache.py, real cargo
 # and a real sccache at CANON in mount namespaces, against a private

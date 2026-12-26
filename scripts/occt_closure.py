@@ -1,41 +1,47 @@
 #!/usr/bin/env python3
-"""Walk an ELF's resolved NEEDED closure and hold its OCCT copies to the
-interim split (task #7440).
+"""Walk an ELF's resolved NEEDED closure and hold it to ONE OCCT (tasks
+#7440, #8269).
 
 WHAT IT WALKS. `ldd <elf>` run BARE: LD_LIBRARY_PATH, LD_PRELOAD and LD_AUDIT
 are removed from its environment, so the answer is the closure a bare launch
 gets from RUNPATH, $ORIGIN and ld.so.cache, whatever the caller's shell holds.
 Only `libTKernel.so.*` lines are read: every OCCT toolkit depends on TKernel,
 so one libTKernel per OCCT copy in the closure. A copy's version is the suffix
-of the real file its resolved path names (libTKernel.so.7.8.1,
-libTKernel.so.7.9.3).
+of the real file its resolved path names (libTKernel.so.8.0.2).
 
-THE INTERIM RULE. The reify process maps two OCCT builds: system OCCT through
-reify's own NEEDED entries, and the deps tree's OCCT through libgmsh
-(docs/notes/occt-dual-load.md). Until that split is removed, it is held
-exactly:
+THE RULE. The reify process maps exactly one OCCT: the deps tree's build
+(/opt/reify-deps, pinned in environment.yml and environment.linux-64.lock),
+which reify-kernel-occt links directly and libgmsh loads too
+(docs/notes/occt-dual-load.md records the 7.8/7.9 split #8269 removed):
   * gmsh-lib ELF: libgmsh's closure holds exactly one OCCT copy, at exactly
-    INTERIM_GMSH_OCCT. check-manifold-deps.sh runs this before any compile.
-  * binary ELF --linked VER: the closure's set of OCCT major.minor equals
-    {major.minor(VER), major.minor(INTERIM_GMSH_OCCT)}, one copy each, and the
-    copy at the pin's major.minor is exactly INTERIM_GMSH_OCCT unless that is
-    also the linked side's. VER is reify_kernel_occt::occt_soname(), passed by
-    the rpath_smoke tests of the workspace binaries after the build.
-The system side is never restated here: before the build it is
-check-manifold-deps.sh's OCCT_ACCEPTED_SONAMES, after it the linked SONAME.
+    PROCESS_OCCT. check-manifold-deps.sh runs this before any compile.
+  * binary ELF --linked VER: the closure holds exactly one OCCT copy; that
+    copy is exactly PROCESS_OCCT; and major.minor(VER) is the pin's. VER is
+    reify_kernel_occt::occt_soname(), passed by the rpath_smoke tests of the
+    workspace binaries after the build. A second copy (the old system 7.8
+    beside gmsh's 7.9.3) and a linked SONAME off the pin are each a problem.
+Before the build, the linked side is check-manifold-deps.sh's
+OCCT_ACCEPTED_SONAMES; tests/infra/test_occt_deps_preflight.sh holds that,
+environment.yml, the lock and PROCESS_OCCT to one version.
 
-WHAT CHANGES THE RULE. B1 (#8269) moves reify onto the deps tree's OCCT, so
-linked and pin share a major.minor and the binary rule collapses to "exactly
-one OCCT" by data alone. The switch (#10551) replaces the interim form with a
-per-binary one.
+WHAT CHANGES THE RULE. A gmsh worker binary that links no OCCT of its own
+makes the rule one OCCT per PROCESS rather than per workspace binary. An OCCT
+bump (#12857 moved 7.9.3 to 8.0.2) is a coordinated change of PROCESS_OCCT,
+the accepted SONAMEs, environment.yml and the lock, after re-validating the
+kernel.
 
 EXIT CONTRACT. 0: the rule holds; one record line on stdout. 1: the rule is
 broken; each problem on stderr names expected and found and every copy's path.
 2: the closure could not be walked (ldd failed, a NEEDED libTKernel is not
 found, an unrecognised libTKernel line); the reason on stderr.
 
-`pinned` prints INTERIM_GMSH_OCCT, so tests derive the pin instead of
-restating it. Stdlib only; callers run it as `python3 -I`.
+`pinned` prints PROCESS_OCCT, so tests derive the pin instead of restating
+it. `lock-version <pkg>` prints the version environment.linux-64.lock pins for
+one conda package, read from its URL's `<name>-<version>-<build>` file name;
+comment lines and lookalike names (`libocct-…` for occt) do not count, and a
+package the lock holds zero or several times is exit 2. It is the lock reader
+scripts/setup-dev.sh's deps detection uses (#12857). Stdlib only; callers run
+it as `python3 -I`.
 """
 
 import argparse
@@ -45,10 +51,12 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-# The EXACT OCCT that conda's gmsh 4.15.2 bundles into /opt/reify-deps/lib.
-# This file's one pin: widening it is a reviewed one-line diff, after
-# re-validating the dual-load process against the new copy.
-INTERIM_GMSH_OCCT = "7.9.3"
+# The EXACT OCCT the deps tree ships into /opt/reify-deps/lib: the one OCCT
+# reify-kernel-occt links and conda's gmsh 4.15.2 loads. This file's one pin:
+# moving it is a reviewed change, after re-validating the kernel against the
+# new copy, made together with environment.yml, environment.linux-64.lock and
+# check-manifold-deps.sh's OCCT_ACCEPTED_SONAMES.
+PROCESS_OCCT = "8.0.2"
 
 TKERNEL_PREFIX = "libTKernel.so."
 
@@ -56,6 +64,15 @@ TKERNEL_PREFIX = "libTKernel.so."
 LOADER_ENV = ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT")
 
 _RESOLVED = re.compile(r"^(?P<path>\S.*?) \(0x[0-9a-fA-F]+\)$")
+
+# The committed explicit lock setup-dev.sh creates /opt/reify-deps from.
+DEFAULT_LOCK = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "environment.linux-64.lock"
+)
+
+# A conda package file name ends in one of these; what precedes it is
+# `<name>-<version>-<build>`, where only <name> may contain a `-`.
+_CONDA_SUFFIXES = (".conda", ".tar.bz2")
 
 
 class WalkError(RuntimeError):
@@ -143,41 +160,81 @@ def _found(copies):
 
 def gmsh_lib_problems(copies):
     """libgmsh must bring exactly one OCCT, at exactly the pin."""
-    if len(copies) == 1 and copies[0].version == INTERIM_GMSH_OCCT:
+    if len(copies) == 1 and copies[0].version == PROCESS_OCCT:
         return []
     return [
-        "libgmsh's closure must map exactly OCCT {} (the interim gmsh pin, "
-        "scripts/occt_closure.py INTERIM_GMSH_OCCT); found {}".format(
-            INTERIM_GMSH_OCCT, _found(copies)
+        "libgmsh's closure must map exactly OCCT {} (the process OCCT pin, "
+        "scripts/occt_closure.py PROCESS_OCCT); found {}".format(
+            PROCESS_OCCT, _found(copies)
         )
     ]
 
 
 def binary_problems(copies, linked):
-    """A workspace binary maps exactly {linked, pin} at major.minor."""
+    """A workspace binary maps exactly one OCCT, the pin, linked at its
+    major.minor."""
     problems = []
-    pin_mm = major_minor(INTERIM_GMSH_OCCT)
-    expected = sorted({major_minor(linked), pin_mm})
-    found = sorted({major_minor(c.version) for c in copies})
-    if found != expected or len(copies) != len(found):
+    if len(copies) != 1:
         problems.append(
-            "the OCCT closure must be exactly major.minor {{{}}} (linked {}, gmsh pin {}), "
-            "one copy each; found {{{}}}: {}".format(
-                ", ".join(expected),
-                linked,
-                INTERIM_GMSH_OCCT,
-                ", ".join(found),
-                _found(copies),
+            "the OCCT closure must hold exactly one OCCT copy (OCCT {}, the process "
+            "OCCT pin); found {}: {}".format(PROCESS_OCCT, len(copies), _found(copies))
+        )
+    off_pin = [c for c in copies if c.version != PROCESS_OCCT]
+    if off_pin:
+        problems.append(
+            "every OCCT copy must be exactly {} (the process OCCT pin, "
+            "scripts/occt_closure.py PROCESS_OCCT); found {}".format(
+                PROCESS_OCCT, _found(off_pin)
             )
         )
-    if pin_mm != major_minor(linked):
-        for copy in copies:
-            if major_minor(copy.version) == pin_mm and copy.version != INTERIM_GMSH_OCCT:
-                problems.append(
-                    "the gmsh-side OCCT must be exactly {} (the interim gmsh pin); "
-                    "found {}".format(INTERIM_GMSH_OCCT, copy.describe())
-                )
+    if major_minor(linked) != major_minor(PROCESS_OCCT):
+        problems.append(
+            "the linked OCCT SONAME must be at major.minor {} (the process OCCT pin {}); "
+            "linked {}; the closure maps {}".format(
+                major_minor(PROCESS_OCCT), PROCESS_OCCT, linked, _found(copies)
+            )
+        )
     return problems
+
+
+def lock_versions(lock_text, pkg):
+    """Every version the explicit lock text pins for conda package `pkg`."""
+    versions = []
+    for raw in lock_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "@")):
+            continue
+        filename = line.split("#", 1)[0].rsplit("/", 1)[-1]
+        for suffix in _CONDA_SUFFIXES:
+            if filename.endswith(suffix):
+                filename = filename[: -len(suffix)]
+                break
+        else:
+            continue
+        parts = filename.rsplit("-", 2)
+        if len(parts) == 3 and parts[0] == pkg:
+            versions.append(parts[1])
+    return versions
+
+
+def _lock_version(pkg, lock):
+    try:
+        with open(lock, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as err:
+        print("occt_closure: lock-version: cannot read {}: {}".format(lock, err), file=sys.stderr)
+        return 2
+    versions = lock_versions(text, pkg)
+    if len(versions) != 1:
+        print(
+            "occt_closure: lock-version: {} pins {} '{}' package(s), expected exactly one: {}".format(
+                lock, len(versions), pkg, ", ".join(versions) or "none"
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    print(versions[0])
+    return 0
 
 
 def _report(elf, copies, problems, record):
@@ -191,20 +248,25 @@ def _report(elf, copies, problems, record):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Hold an ELF's OCCT closure to the interim split (task #7440)."
+        description="Hold an ELF's OCCT closure to one OCCT (tasks #7440, #8269)."
     )
     sub = parser.add_subparsers(dest="command", required=True)
     gmsh = sub.add_parser("gmsh-lib", help="libgmsh maps exactly the pinned OCCT")
     gmsh.add_argument("elf")
-    binary = sub.add_parser("binary", help="a workspace binary maps exactly {linked, pin}")
+    binary = sub.add_parser("binary", help="a workspace binary maps exactly one OCCT, the pin")
     binary.add_argument("elf")
     binary.add_argument("--linked", required=True, help="the SONAME version the build links")
-    sub.add_parser("pinned", help="print the interim gmsh OCCT pin")
+    sub.add_parser("pinned", help="print the process OCCT pin")
+    lock = sub.add_parser("lock-version", help="print the version the deps lock pins for a package")
+    lock.add_argument("pkg")
+    lock.add_argument("--lock", default=DEFAULT_LOCK, help="the explicit lock (default: the repo's)")
     args = parser.parse_args(argv)
 
     if args.command == "pinned":
-        print(INTERIM_GMSH_OCCT)
+        print(PROCESS_OCCT)
         return 0
+    if args.command == "lock-version":
+        return _lock_version(args.pkg, args.lock)
     try:
         copies = occt_copies(bare_ldd(args.elf))
     except WalkError as err:
@@ -215,16 +277,16 @@ def main(argv=None):
             args.elf,
             copies,
             gmsh_lib_problems(copies),
-            "libgmsh {} maps {} (the interim gmsh pin {})".format(
-                args.elf, _found(copies), INTERIM_GMSH_OCCT
+            "libgmsh {} maps {} (the process OCCT pin {})".format(
+                args.elf, _found(copies), PROCESS_OCCT
             ),
         )
     return _report(
         args.elf,
         copies,
         binary_problems(copies, args.linked),
-        "{} maps {} (linked {}, interim gmsh pin {})".format(
-            args.elf, _found(copies), args.linked, INTERIM_GMSH_OCCT
+        "{} maps {} (linked {}, the process OCCT pin {})".format(
+            args.elf, _found(copies), args.linked, PROCESS_OCCT
         ),
     )
 

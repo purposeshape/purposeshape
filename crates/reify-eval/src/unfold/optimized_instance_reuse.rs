@@ -116,13 +116,13 @@ pub(crate) fn optimized_target_of(
     optimized_names: &OptimizedNameIndex<'_>,
 ) -> Option<String> {
     let reify_ir::CompiledExprKind::UserFunctionCall {
-        function_name,
+        callee: function_name,
         args,
     } = &expr.kind
     else {
         return None;
     };
-    if !optimized_names.names().contains(function_name.as_str()) {
+    if !optimized_names.names().contains(function_name.name()) {
         return None;
     }
     reify_expr::find_matching_compiled_function(optimized_names.functions, function_name, args)

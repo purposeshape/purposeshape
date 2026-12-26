@@ -175,7 +175,7 @@ subprojects:
       machine-written commits. Merge-gate integrity is review priority #1.
 
     key_scenarios:
-      - "A task branch lands via the merge queue: DF_VERIFY_ROLE=merge forces --scope all --profile both through hooks/pre-merge-commit, release-only tests actually execute, and the main-gate sentinel is marked only on success"
+      - "A task branch lands via the merge queue: DF_VERIFY_ROLE=merge forces --scope all --profile both through the role table (force_scope_all, force_profile_both), not only through hooks/pre-merge-commit's arguments, release-only tests actually execute, and the main-gate sentinel is marked only on success"
       - "Native-dep absence fails the build: every build.rs that detects OCCT/Gmsh/OpenVDB calls reify_build_utils::require, which panics naming the dep, its overrides and scripts/setup-dev.sh (kernel-interface β₁ #8935). scripts/check-manifold-deps.sh is the fast first failure BEFORE cargo runs (the fail-closed rule in its header). Presence is fatal for OCCT/Gmsh/OpenVDB; only OCCT's SONAME is pinned (7.8)"
       - "A docs-only change (docs/, *.md, *.yaml) lands directly on main through hooks/pre-commit → project-checks, which scopes docs to no heavy checks — but a .md under crates/ is CODE for landing purposes (include_str!'d chunks ran a 25k-test gate). TEMPORARY (Leo 2026-09-26): while the train CAS-retry fix is unlanded, route docs through the merge queue on a planning_mode docs-vehicle task instead, because any direct main move under an in-flight verify forces a full re-verify"
       - "Unattended writers (nightly legibility trickle/census) land via hook-gated `git commit --only`, never push, commit as `<writer-id>@automation.reify.invalid`, and a refused commit must not corrupt census-state or leave main dirty — docs/notes/unattended-writers-of-main.md, docs/legibility/landing-contract.md"
@@ -205,6 +205,8 @@ subprojects:
         why: "A reify binary loads BOTH; STEP exports carry 'processor 7.8'. Reason about the STEP writer from 7.8 headers. reify-build-utils pins the exact .so filename and materializes a tbb-pin RUNPATH dir so bare ./reify launches resolve oneTBB without LD_LIBRARY_PATH."
       - decision: "Role timeouts are SILENCE bounds, not wall-clock bounds; the lane flock is a reseed mutex, not a liveness oracle"
         why: "A silent cargo call is killed as idle. Liveness is a per-lane live process-reference gate (warm-lane-gc.sh, thin-warm-lane.sh), not the flock."
+      - decision: "reify-build-utils carries the workspace-wide gate tests besides its native-dep helpers"
+        why: "A change to any per-crate manifest (crates/*/Cargo.toml, gui/src-tauri/Cargo.toml) unions reify-build-utils into the task-scoped affected set (DAG_GATE_CRATE in scripts/reify_path_attribution.py; docs/prds/verify-scope-contract.md §3), so the crate-DAG and feature-activation liveness gates hosted there run at task scope. Moving them out of the crate loses that trigger."
 
     known_gaps:
       - what: "Native test_*.py discovery (retiring the .sh-wrapper idiom) and Python-aware wall-clock ratchet grammar"
@@ -243,7 +245,7 @@ subprojects:
       builtin signature registry), reify-compute-contract (the OCCT-free
       ComputeFn contract severed from reify-eval), reify-spec-conformance
       (the language-spec fixture corpus) and what remains of reify-runtime
-      (commitment / priority-promotion policy only).
+      (commitment policy plus Priority / traits_to_priority only).
 
     key_scenarios:
       - "A .ri file is parsed, compiled and evaluated: param defaults propagate, let bindings compute in dependency order, constraints report satisfied/violated/indeterminate"
@@ -273,7 +275,7 @@ subprojects:
       - decision: "Custom incremental engine instead of Salsa; immutable im-rs HAMT snapshots with O(1) clone"
         why: "docs/research/salsa-fit-gap-analysis.md — the snapshot model, two-phase resolution and topology-changing guards don't fit Salsa. NodeCache clone intentionally drops warm_state."
       - decision: "reify-runtime's async ConcurrentScheduler / ConcurrentEvalAdapter were DELETED as dead code (task 5065, 2026-07-18)"
-        why: "Zero production callers. The crate is now commitment.rs plus lib.rs's Priority / traits_to_priority, and a sequential SequentialScheduler / NodeEvaluator pair that nothing outside the crate's own unit tests uses (warm_startable_assert.rs was deleted by #9270, as PriorityPromoter / priority_promotion.rs was by #9211). Its only production consumer is reify-cli's display-only dev inspect-node, which reads commitment's override types and traits_to_priority / Priority; reify-eval uses the crate as a dev-dependency. Do not flag the missing concurrent scheduler as a regression, and do not resurrect it without a consumer. WarmStatePool lives in reify-eval; its drain_events are journaled and consumed by the GUI's EngineSession (task 3582)."
+        why: "Zero production callers. The crate is now commitment.rs plus lib.rs's Priority / traits_to_priority only (warm_startable_assert.rs was deleted by #9270, as PriorityPromoter / priority_promotion.rs was by #9211; the sequential SequentialScheduler / NodeEvaluator / Task scaffold, which nothing outside the crate's own unit tests used, was deleted for the same reason by #11163). Its only production consumer is reify-cli's display-only dev inspect-node, which reads commitment's override types and traits_to_priority / Priority; reify-eval uses the crate as a dev-dependency. Do not flag the missing concurrent scheduler as a regression, and do not resurrect it without a consumer. WarmStatePool lives in reify-eval; its drain_events are journaled and consumed by the GUI's EngineSession (task 3582)."
       - decision: "Type::Real was deleted (task 4373); Real is a resolver spelling of the dimensionless scalar"
         why: "Canonicalisation is complete, not partial — there is one dimensionless cell."
       - decision: "reify-builtins is an enum-keyed registry (BuiltinRow/BuiltinId) that holds no Value and no fn pointers, depends on reify-core only, and has migrated only the α seed"
@@ -292,9 +294,9 @@ subprojects:
       - what: "reify-builtins registry covers only the Parse/Analysis families; reify-expr still string-dispatches the rest"
         why: "Staged migration by PRD leg; each leg is its own task."
         tracking: "docs/prds/v0_6/builtin-signature-registry.md legs β…ω"
-      - what: "reify-spec-conformance has its directive/annotation harness, generated manifest.json, results.json and divergence baseline, but no in-tree driver observes any tier, so every fixture is UNPROVABLE; the baseline's lane (d) reports UNARMED"
-        why: "No driver is registered until the check-faithful rung lands (#6908) and the §9.2 slice wires it (#6909); lane (d) arms only when #6909 adds the SEEDING_MARKER line."
-        tracking: "#6908, #6909"
+      - what: "reify-spec-conformance observes only its fast tier, and only from its own test targets: §9.2 is the one anchored and corpus-covered section, the bins report the fast tier UNPROVABLE, and every kernel/geometry, cli/cross-driver and determinacy-reading (`phase: eval`) case is UNPROVABLE; the parity gate's binary side is UNPROVABLE too. The divergence baseline is seeded (lane (d) ARMED), with three BASELINED §9.2 rows"
+        why: "The fast-tier check and value runners (the check-faithful rung and reify-expr's eval_expr, introduced by #6908 and #6909) live in the dev-only reify-test-support, so a [[bin]] cannot register them; the other tiers have no runner built, and `reify check` emits no structured diagnostics yet. A BASELINED row is a known divergence with a live owner, not a regression; a row added after seeding needs an L2 ruling (`:: l2: esc-N-N`)."
+        tracking: "#12143 (fast tier in the bins), #6912 (heavy runners), #6913 (external drivers), #6773 (engine-backed eval), #6800 (`reify check --json`); baseline owners #12744, #12745, #6020"
       - what: "Async-recalc Phase A gating hooks in reify-eval (gating.rs) are retained dead code"
         why: "Awaiting that phase."
         tracking: "#5023 (deferred — confirm its flip trigger)"
@@ -468,7 +470,7 @@ subprojects:
       - "ElasticResult.frame and shell_channels are Undef on solid tets BY CONTRACT ('I-3 honest absence' for elements without through-thickness data) — not a gap"
       - "Mesh morph under a shape edit: the eligibility classifier picks Laplacian / elasticity / remesh-fallback; the elasticity path meets the calibrated quality floor and warm-starts FEA"
       - "Shell extraction T1–T4 + remesh: thin solid → voxel medial axis → mid-surface → pruning → region segmentation → shell mesh with a shell/tet interface partition"
-      - "FDM: as_printed_material(body, proc) returns a Field<Point3, AnisotropicMaterial> immediately from R-fast, and refines to R0 when PrusaSlicer is on PATH (subprocess, SIGTERM→grace→SIGKILL cancel, golden-locked deterministic Toolpath)"
+      - "FDM: as_printed_material(body, proc) returns a Field<Point3, AnisotropicMaterial> from R-fast by default, and from R0 synchronously when target_fidelity = 1 and PrusaSlicer is on PATH (subprocess, SIGTERM→grace→SIGKILL cancel, golden-locked deterministic Toolpath); progressive refinement (R-fast first, then R0 with no edit) is pending #11931"
 
     what_working_means:
       - "Reference-element kernels (P1/P2 tet, P1 hex/wedge) produce correct shape functions and stiffness; CG converges on synthetic systems"
@@ -502,9 +504,9 @@ subprojects:
       - what: "FDM R1–R3 rungs and GUI zone/contour visualization"
         why: "R1–R3 are stub PRDs marked deferred; no FDM viz exists under gui/."
         tracking: "docs/prds/v0_5/fdm-print-{mesostructure-r1,rve-homogenization-r2,thermal-bondsag-r3}.md"
-      - what: "FDM as_printed_material from .ri is R-fast only; R0 pending #7087"
-        why: "select_rungs and rung_compute_key have no production caller, so no .ri reaches the R0 rung; fdm_progressive_refinement_e2e.rs calls both trampolines directly and is a seam-level test, not reachability proof. The key_scenarios 'refines to R0' line describes the intended ladder, not today's DSL path (gap-fill 2026-10-16 K5-6, plans/gap-fill-deliberation-reify-20261016.md)."
-        tracking: "#7087 (wire-or-delete ruling for target_fidelity and the rung ladder)"
+      - what: "FDM progressive refinement: R-fast preview first, then R0 replaces it with no edit"
+        why: "target_fidelity = 1 reaches R0 synchronously through the fdm::as_printed_material ladder node (as_printed_fidelity_ladder_e2e.rs drives it from .ri), but the async-completion substrate that the progressive refresh needs does not exist on the old core."
+        tracking: "#11931 (held behind #10510)"
       - what: "Shell/tet interface partition is unit-tested only, pending #6371"
         why: "reify_shell_extract::partition_body produces the ShellTetInterface but has no production caller; its only consumer build_mixed_region_mesh is unwired. The key_scenarios 'shell/tet interface partition' line is not yet reachable from a .ri solve (gap-fill 2026-10-16 K5-7 R8)."
         tracking: "#6371"
@@ -519,8 +521,10 @@ subprojects:
       User-facing tools: the CLI (check, test, build, run/eval, report, doc,
       lsp, gui, gui-debug, explain, dev, cache), an LSP server
       with cross-file rename/references/goto-def and workspace-wide doc
-      indexing, an MCP server exposing read/write/navigation tools plus the
-      language-reference chunks that design agents read, the reify.toml
+      indexing, the reify-mcp crate providing the MCP tool registry
+      (read/write/navigation tools), the JSON-RPC envelope and the
+      language-reference chunks that design agents read, which the GUI's
+      endpoints host (reify-mcp no longer ships a server), the reify.toml
       manifest crate, and the doc generator (reify-doc / reify-doc-build).
 
     key_scenarios:
@@ -535,7 +539,7 @@ subprojects:
     what_working_means:
       - "check/test/build exit codes match the contract above; build produces non-empty STEP"
       - "LSP diagnostics carry correct spans; rename across files applies atomically"
-      - "MCP tools/list returns the advertised set; set_parameter is visible in subsequent get_parameters; tool errors use isError:true in the result body"
+      - "On the live reify-debug endpoint (gui debug_server handle_mcp, REIFY_DEBUG=1): tools/list returns the tool_defs() set; set_parameter is visible in subsequent get_parameters; tool errors use isError:true in the result body; a notification gets HTTP 202 with no body (rule: reify_mcp::jsonrpc::classify)"
       - "reify-config's `Manifest::from_toml_str` rejects a malformed reify.toml with a clear diagnostic (library-level only; no binary loads the file, so a CLI probe proves nothing — see docs/notes/reify-toml-schema.md)"
       - "Doc output is deterministic across re-runs"
       - "All tests pass for reify-lsp, reify-mcp, reify-cli, reify-config, reify-doc, reify-doc-build"

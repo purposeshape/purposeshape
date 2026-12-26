@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_run_all_ambient_isolation_lib.sh — unit test for the three
 # functions in run_all_ambient_isolation_lib.sh: ambient_isolation_check_one()
 # (task 5259, PRD docs/prds/merge-gate-health.md W4c; sub-cases A-D),

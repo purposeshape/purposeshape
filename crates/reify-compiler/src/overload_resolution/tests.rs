@@ -22,6 +22,7 @@ fn make_fn(name: &str, params: Vec<(&str, Type)>) -> CompiledFunction {
         .collect();
     let param_defaults = CompiledFunction::no_defaults_for(&params);
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -134,6 +135,7 @@ fn stub_body_real() -> CompiledFnBody {
 fn try_default_padding_new_signature_returns_padded_fn() {
     let default_expr = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
     let cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -184,6 +186,7 @@ fn try_default_padding_new_signature_returns_padded_fn() {
 fn try_default_padding_debug_assert_fires_on_misaligned_param_defaults() {
     // Deliberately bad shape: params has 1 entry, param_defaults is empty.
     let bad_cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "bad".to_string(),
         doc: None,
         is_pub: false,
@@ -310,6 +313,7 @@ fn overload_selects_generic_with_field_param() {
 fn try_default_padding_resolves_when_leading_param_is_trait_carrying() {
     let default_expr = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -363,6 +367,7 @@ fn try_default_padding_exact_match_wins_over_wildcard() {
     let default_a = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let default_b = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
     let cand_a = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -379,6 +384,7 @@ fn try_default_padding_exact_match_wins_over_wildcard() {
         type_params: vec![],
     };
     let cand_b = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -421,6 +427,7 @@ fn try_default_padding_exact_match_wins_over_wildcard() {
 fn try_default_padding_concrete_mismatch_still_returns_none() {
     let default_expr = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "g".to_string(),
         doc: None,
         is_pub: false,
@@ -464,6 +471,7 @@ fn try_default_padding_all_wildcard_ambiguity_returns_none() {
     let default_a = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let default_b = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
     let cand_a = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -480,6 +488,7 @@ fn try_default_padding_all_wildcard_ambiguity_returns_none() {
         type_params: vec![],
     };
     let cand_b = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -549,6 +558,7 @@ fn try_default_padding_specificity_prefers_more_exact_matching_prefix() {
 
     // Candidate A: first param is a trait object (ConstitutiveLaw).
     let cand_a = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "solve_elastic_static".to_string(),
         doc: None,
         is_pub: false,
@@ -581,6 +591,7 @@ fn try_default_padding_specificity_prefers_more_exact_matching_prefix() {
 
     // Candidate B: first param is the concrete Field type.
     let cand_b = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "solve_elastic_static".to_string(),
         doc: None,
         is_pub: false,
@@ -690,6 +701,7 @@ fn try_default_padding_equal_exact_count_returns_none() {
     let default_q = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
 
     let cand_p = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "h".to_string(),
         doc: None,
         is_pub: false,
@@ -707,6 +719,7 @@ fn try_default_padding_equal_exact_count_returns_none() {
         type_params: vec![],
     };
     let cand_q = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "h".to_string(),
         doc: None,
         is_pub: false,
@@ -747,6 +760,7 @@ fn try_default_padding_equal_exact_count_returns_none() {
     // Some(cand_r).
     let default_r = CompiledExpr::literal(Value::Real(3.0), Type::dimensionless_scalar());
     let cand_r = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "h".to_string(),
         doc: None,
         is_pub: false,
@@ -993,15 +1007,14 @@ fn overload_leaky_headed_arg_excludes_non_generic_candidate() {
     }
 }
 
-/// Compile-side pin for the mixed generic / non-generic overload set that
-/// eval-side
-/// `mixed_set_head_mismatched_generic_yields_to_non_generic_trait_object`
-/// (crates/reify-expr/tests/find_matching_compiled_function_tests.rs)
-/// asserts against. That test claims its promotion "is what compile-side
-/// `resolve_function_overload` resolves to"; since the whole point of #5685
-/// is compile/eval agreement, the claim is pinned here rather than left as
-/// prose. `resolve_function_overload` is `pub(crate)` in a private module,
-/// so this half can only live compiler-side.
+/// Compile-side pin for the mixed generic / non-generic overload set that an
+/// eval-side test,
+/// `mixed_set_head_mismatched_generic_yields_to_non_generic_trait_object`,
+/// asserted against until evaluation stopped selecting overloads (C-I8). That
+/// test claimed its promotion "is what compile-side
+/// `resolve_function_overload` resolves to"; the claim is pinned here.
+/// `resolve_function_overload` is `pub(crate)` in a private module, so the pin
+/// can only live compiler-side.
 ///
 /// Both candidates land in `matches` (the generic one via
 /// `type_carries_type_param`, the non-generic one via its trait object), so
@@ -1077,8 +1090,8 @@ fn overload_bare_type_param_arg_still_resolves() {
 }
 
 // ── β #8014 (PRD generic-enum-type-arg-retention §7 C-4): tier 3 arg side ─
-// Compile twins of the eval-side pins in
-// crates/reify-expr/tests/find_matching_compiled_function_tests.rs.
+// These had eval-side twins until evaluation stopped selecting overloads
+// (C-I8).
 
 /// R1 unbound-placeholder shorthand.
 fn ph(name: &str) -> Type {
@@ -1155,7 +1168,7 @@ fn overload_bare_placeholder_arg_rejects_a_concrete_candidate() {
 }
 
 // ── γ #8015 (PRD generic-enum-type-arg-retention §4 step 5): tier 1 ─────
-// Eval twin in crates/reify-expr/tests/find_matching_compiled_function_tests.rs.
+// It had an eval twin until evaluation stopped selecting overloads (C-I8).
 
 /// Tier 1 (EXACT) treats an R1 placeholder slot as unknown: a concrete
 /// `f(r: Result<Length, String>)` is an exact match for a `Result<Length, ?E>`

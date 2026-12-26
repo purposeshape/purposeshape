@@ -40,6 +40,13 @@ closed_enum! {
     /// The oracle regime of a value assertion (PRD D14).
     Regime { ClosedForm => "closed-form", Iterative => "iterative" }
 }
+closed_enum! {
+    /// What a value query expects the queried cell to be. The set is closed:
+    /// a value that is not a Bool or undef is asserted by reducing it to a
+    /// Bool in the fixture's own source (`let r : Bool = (…) == 5mm`), so the
+    /// judge compares typed values and never parses a literal.
+    ExpectedValue { Undef => "undef", True => "true", False => "false" }
+}
 
 /// A unit-carrying tolerance (`1e-6 mm`).
 #[derive(Debug, Clone, PartialEq)]
@@ -48,11 +55,12 @@ pub struct Tolerance {
     pub unit: String,
 }
 
-/// A value query `<ident> == <expected>`.
+/// A value query `<ident> == <undef|true|false>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
+    /// The queried cell.
     pub name: String,
-    pub expected_text: String,
+    pub expected: ExpectedValue,
 }
 
 /// `deferred: #NNNN <reason>` — the fixture is WAIVED until the cited task.
@@ -349,6 +357,11 @@ fn shape_violations(
         if !has("query") {
             out.push("value-needs-query: a value fixture declares the `query` it asserts");
         }
+        if d.regime == Some(Regime::Iterative) {
+            out.push(
+                "value-is-exact: a Bool/undef expectation is exact, so a value fixture's `regime` is `closed-form`",
+            );
+        }
     }
     if d.regime == Some(Regime::Iterative) && !has("tolerance") {
         out.push(
@@ -364,8 +377,34 @@ fn shape_violations(
     out
 }
 
+/// The `anchors:` value's ids, in the order written. The one splitter, shared
+/// by [`parse_anchors`] (which resolves them) and [`cited_anchors`] (which
+/// does not).
+fn split_anchor_list(v: &str) -> Vec<&str> {
+    v.split(',').map(str::trim).collect()
+}
+
+/// `(1-based line, id)` for every id a fixture's `//@ anchors:` directive
+/// lists, UNRESOLVED and unvalidated: a dangling, tombstoned or malformed id is
+/// still returned, so a static reader (PSPEC's cite lane) can classify a cite
+/// that would stop [`Fixture::from_source`]. The line grammar is
+/// [`syntax::parse_lines`]'s; its errors are not this function's to report.
+pub fn cited_anchors(text: &str) -> Vec<(usize, String)> {
+    let (lines, _) = syntax::parse_lines("", text);
+    lines
+        .directives
+        .iter()
+        .filter(|d| d.key == "anchors")
+        .flat_map(|d| {
+            split_anchor_list(&d.value)
+                .into_iter()
+                .map(move |id| (d.line, id.to_string()))
+        })
+        .collect()
+}
+
 fn parse_anchors(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
-    let ids: Vec<&str> = v.split(',').map(str::trim).collect();
+    let ids: Vec<&str> = split_anchor_list(v);
     if let Some(bad) = ids.iter().find(|id| !is_anchor_id(id)) {
         return Err(cx.malformed(
             "anchors",
@@ -495,9 +534,17 @@ fn parse_query(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessEr
         .map(|(n, e)| (n.trim(), e.trim()))
         .filter(|(n, e)| is_ident(n) && !e.is_empty())
         .ok_or_else(|| cx.malformed("query", format!("`{v}` is not `<ident> == <expected>`")))?;
+    let expected = closed(
+        "query",
+        expected,
+        cx,
+        ExpectedValue::parse,
+        ExpectedValue::ALL,
+        ExpectedValue::as_str,
+    )?;
     d.query = Some(Query {
         name: name.to_string(),
-        expected_text: expected.to_string(),
+        expected,
     });
     Ok(())
 }
@@ -632,6 +679,39 @@ mod tests {
     }
 
     #[test]
+    fn cited_anchors_lists_every_id_with_its_line_unresolved() {
+        let text = "// a fixture\n\
+                    //@ anchors: sc-f3d1cd, sc-0dead0,sc-999999\n\
+                    //@ tier: fast\n\
+                    //@ driver: check\n\
+                    //@ mode: accept\n\
+                    let x = 1\n";
+        assert_eq!(
+            cited_anchors(text),
+            vec![
+                (2, "sc-f3d1cd".to_string()),
+                (2, "sc-0dead0".to_string()),
+                (2, "sc-999999".to_string()),
+            ],
+            "a tombstoned (sc-0dead0) and a dangling (sc-999999) id are still returned"
+        );
+        // The same splitter as `parse_anchors`: the typed fixture lists the
+        // same ids for the ids that resolve.
+        let typed = Fixture::from_source(FILE, &accept_with("", ""), &index()).expect("valid");
+        let raw: Vec<String> = cited_anchors(&accept_with("", ""))
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(raw, typed.anchors);
+    }
+
+    #[test]
+    fn cited_anchors_of_a_file_with_no_anchors_directive_is_empty() {
+        assert!(cited_anchors("//@ tier: fast\nlet x = 1\n").is_empty());
+        assert!(cited_anchors("let x = 1\n// anchors: sc-f3d1cd\n").is_empty());
+    }
+
+    #[test]
     fn unknown_key_is_rejected_by_name() {
         match only_error(&accept_with("//@ colour: blue", "")) {
             HarnessError::UnknownDirective { key, .. } => assert_eq!(key, "colour"),
@@ -710,6 +790,7 @@ mod tests {
         assert_eq!(Mode::ALL.len(), 5);
         assert_eq!(Phase::ALL.len(), 3);
         assert_eq!(Regime::ALL.len(), 2);
+        assert_eq!(ExpectedValue::ALL.len(), 3);
         for t in Tier::ALL {
             assert_eq!(Tier::parse(t.as_str()), Some(*t));
         }
@@ -735,6 +816,7 @@ mod tests {
         assert_wire_round_trip(Mode::ALL, Mode::as_str);
         assert_wire_round_trip(Phase::ALL, Phase::as_str);
         assert_wire_round_trip(Regime::ALL, Regime::as_str);
+        assert_wire_round_trip(ExpectedValue::ALL, ExpectedValue::as_str);
         assert!(serde_json::from_str::<Tier>("\"warp\"").is_err());
         assert!(serde_json::from_str::<Mode>("\"maybe\"").is_err());
     }
@@ -810,7 +892,7 @@ mod tests {
         assert_shape(&accept_with("//@ phase: check", ""), "phase-only-on-reject");
         assert_shape(
             &format!(
-                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == 5mm\n//@ phase: eval\nlet x = 5mm\n"
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == true\n//@ phase: eval\nlet x = true\n"
             ),
             "phase-only-on-reject",
         );
@@ -822,7 +904,7 @@ mod tests {
         );
         assert_shape(
             &format!(
-                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == 5mm\nlet x = 5mm\n//~ ERROR E_FALLBACK_TYPE\n"
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == true\nlet x = true\n//~ ERROR E_FALLBACK_TYPE\n"
             ),
             "error-annotation-only-on-reject",
         );
@@ -841,29 +923,40 @@ mod tests {
         )
         .expect("phase and an ERROR annotation are valid on reject");
         assert_shape(
-            &format!("{VALUE_HEAD}//@ query: x == 5mm\nlet x = 5mm\n"),
+            &format!("{VALUE_HEAD}//@ query: x == true\nlet x = true\n"),
             "value-needs-regime",
         );
         assert_shape(
-            &format!("{VALUE_HEAD}//@ regime: closed-form\nlet x = 5mm\n"),
+            &format!("{VALUE_HEAD}//@ regime: closed-form\nlet x = true\n"),
             "value-needs-query",
         );
+        // A Bool/undef expectation is exact, so a value fixture is never
+        // iterative, even with the tolerance an iterative regime needs.
         assert_shape(
-            &format!("{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\nlet x = 5mm\n"),
+            &format!(
+                "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == true\n//@ tolerance: 1e-6 mm\nlet x = true\n"
+            ),
+            "value-is-exact",
+        );
+        assert_shape(
+            &accept_with("//@ regime: iterative", ""),
             "iterative-needs-tolerance",
         );
         assert_shape(
             &accept_with("//@ tolerance: 1e-6 mm", ""),
             "tolerance-needs-query",
         );
-        assert_shape(&accept_with("//@ query: x == 1", ""), "query-only-on-value");
+        assert_shape(
+            &accept_with("//@ query: x == true", ""),
+            "query-only-on-value",
+        );
     }
 
     #[test]
     fn malformed_values_are_rejected() {
         let value = |extra: &str| {
             format!(
-                "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n{extra}\nlet x = 5mm\n"
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == true\n{extra}\nlet x = true\n"
             )
         };
         assert_malformed(&value("//@ tolerance: 0.001"), "tolerance");
@@ -873,7 +966,7 @@ mod tests {
         );
         assert_malformed(&value("//@ tolerance: -1 mm"), "tolerance");
         assert_malformed(
-            &format!("{VALUE_HEAD}//@ regime: closed-form\n//@ query: x is 5mm\nlet x = 5mm\n"),
+            &format!("{VALUE_HEAD}//@ regime: closed-form\n//@ query: x is true\nlet x = true\n"),
             "query",
         );
         assert_malformed(
@@ -917,17 +1010,17 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_iterative_value_fixture_parses() {
+    fn a_valid_value_fixture_parses() {
         let text = format!(
-            "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n//@ tolerance: 1e-6 mm\n//@ feature: units, solver-fixpoint\n//@ annex: tessellation\n//@ deferred: #6909 value-mode driver\nlet x = 5mm\n"
+            "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == undef\n//@ tolerance: 1e-6 mm\n//@ feature: units, solver-fixpoint\n//@ annex: tessellation\n//@ deferred: #6773 engine-backed eval\nlet x = true and u\n"
         );
         let f = Fixture::from_source(FILE, &text, &index()).expect("valid value fixture");
-        assert_eq!(f.regime, Some(Regime::Iterative));
+        assert_eq!(f.regime, Some(Regime::ClosedForm));
         assert_eq!(
             f.query,
             Some(Query {
                 name: "x".into(),
-                expected_text: "5mm".into()
+                expected: ExpectedValue::Undef,
             })
         );
         let tol = f.tolerance.expect("tolerance");
@@ -940,10 +1033,54 @@ mod tests {
         assert_eq!(
             f.deferred,
             Some(Deferred {
-                task: 6909,
-                reason: "value-mode driver".into()
+                task: 6773,
+                reason: "engine-backed eval".into()
             })
         );
+    }
+
+    #[test]
+    fn a_value_query_resolves_its_expectation_through_the_closed_set() {
+        for (text, expected) in [
+            ("undef", ExpectedValue::Undef),
+            ("true", ExpectedValue::True),
+            ("false", ExpectedValue::False),
+        ] {
+            let source = format!(
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: r == {text}\nlet r = true\n"
+            );
+            let f = Fixture::from_source(FILE, &source, &index()).expect("valid value fixture");
+            assert_eq!(
+                f.query,
+                Some(Query {
+                    name: "r".into(),
+                    expected,
+                }),
+                "{text}"
+            );
+            assert_eq!(ExpectedValue::parse(text), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_value_query_outside_the_closed_set_is_malformed_naming_the_set() {
+        for bad in ["5mm", "True", "1", "undefined"] {
+            let source = format!(
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: r == {bad}\nlet r = true\n"
+            );
+            match only_error(&source) {
+                HarnessError::MalformedDirective { why, line, .. } => {
+                    assert!(why.contains("query"), "why must name `query`: {why}");
+                    assert!(why.contains(bad), "why must quote `{bad}`: {why}");
+                    assert!(
+                        why.contains("undef, true, false"),
+                        "why must name the closed set: {why}"
+                    );
+                    assert_eq!(line, 6);
+                }
+                other => panic!("{bad}: expected MalformedDirective, got {other:?}"),
+            }
+        }
     }
 
     #[test]

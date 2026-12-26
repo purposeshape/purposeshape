@@ -1105,11 +1105,20 @@ fn parts_uri() -> Url {
     Url::parse("file:///project/parts.ri").unwrap()
 }
 
-/// Helper: build a mock resolver from a HashMap of (import_path -> (uri, source))
-fn mock_resolver(
+/// Helper: build a mock locator from a HashMap of (import_path -> (uri, source))
+fn mock_locator(
     map: std::collections::HashMap<String, (Url, String)>,
 ) -> impl Fn(&str) -> Option<(Url, String)> {
     move |path: &str| map.get(path).cloned()
+}
+
+/// Helper: a mock resolver that follows every import through
+/// [`mock_locator`], keyed on the import's path.
+fn mock_resolver(
+    map: std::collections::HashMap<String, (Url, String)>,
+) -> impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)> {
+    let locate = mock_locator(map);
+    move |import: &reify_ast::ImportDecl| locate(&import.path)
 }
 
 #[test]
@@ -1347,7 +1356,7 @@ fn cross_file_cursor_on_module_import_navigates_to_file_start() {
 /// `Bolt` and a jump to the file start are distinguishable.
 const WASHER_THEN_BOLT: &str = "structure Washer {\n    param t: Length = 1mm\n}\nstructure Bolt {\n    param length: Length = 20mm\n}";
 
-fn washer_then_bolt_resolver() -> impl Fn(&str) -> Option<(Url, String)> {
+fn washer_then_bolt_resolver() -> impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)> {
     let mut map = std::collections::HashMap::new();
     map.insert(
         "parts".to_string(),
@@ -1394,6 +1403,79 @@ fn cross_file_cursor_on_destructured_import_path_navigates_to_file_start() {
     );
 }
 
+// --- cfg-gated imports: only the import the session cfg keeps is followed ---
+
+fn parts_a_uri() -> Url {
+    Url::parse("file:///project/parts_a.ri").unwrap()
+}
+
+fn parts_b_uri() -> Url {
+    Url::parse("file:///project/parts_b.ri").unwrap()
+}
+
+#[test]
+fn cross_file_goto_def_follows_only_the_cfg_active_import() {
+    use crate::multi_file_fixtures::{
+        CFG_GATED_PAIR_ENTRY, PARTS_A_PULLEY, PARTS_B_PULLEY, feature_b_cfg,
+    };
+    let source = CFG_GATED_PAIR_ENTRY;
+    let cfg = feature_b_cfg();
+    let resolver = crate::workspace::cfg_gated_import_resolver(
+        &cfg,
+        mock_locator(std::collections::HashMap::from([
+            (
+                "parts_a".to_string(),
+                (parts_a_uri(), PARTS_A_PULLEY.to_string()),
+            ),
+            (
+                "parts_b".to_string(),
+                (parts_b_uri(), PARTS_B_PULLEY.to_string()),
+            ),
+        ])),
+    );
+    let parsed = parse_document(source, &test_uri());
+    let pulleys = occurrences(source, "Pulley");
+    let use_site = *pulleys.last().expect("the entry uses `Pulley`");
+
+    let loc = compute_goto_definition_cross_file_with_parsed(
+        &parsed,
+        source,
+        &test_uri(),
+        crate::convert::offset_to_position(source, use_site as u32),
+        &resolver,
+    )
+    .expect("goto-def on `Pulley` must follow the feature-b import");
+    let b_decl = occurrences(PARTS_B_PULLEY, "Pulley")[0];
+    let parts_b_pulley = Location {
+        uri: parts_b_uri(),
+        range: span_to_range(
+            PARTS_B_PULLEY,
+            crate::test_fixtures::span_of(b_decl, "Pulley"),
+        ),
+    };
+    assert_eq!(
+        loc, parts_b_pulley,
+        "under feature=b the use site must land on parts_b's `Pulley` name token"
+    );
+
+    // Phase 0: the cursor on the gated-off `import parts_a.{Pulley}` line.
+    let on_gated_import = crate::convert::offset_to_position(source, pulleys[0] as u32);
+    let phase_0 = compute_goto_definition_cross_file_with_parsed(
+        &parsed,
+        source,
+        &test_uri(),
+        on_gated_import,
+        &resolver,
+    );
+    assert_eq!(
+        phase_0,
+        Some(parts_b_pulley),
+        "phase 0 must skip the import the session cfg gates off, so the name under \
+         the cursor falls through to phase 2 and resolves through the feature-b \
+         import to parts_b's `Pulley` name token"
+    );
+}
+
 // --- verification / regression tests ---
 
 #[test]
@@ -1423,7 +1505,7 @@ fn cross_file_sub_component_type_resolves_through_entity_import() {
 fn cross_file_unresolvable_import_returns_none_without_panic() {
     // Verify: when the resolver returns None, we get None back with no panic.
     let source = "import nonexistent.Foo\nstructure S {\n    sub f = Foo()\n}";
-    let resolver = |_: &str| -> Option<(Url, String)> { None };
+    let resolver = |_: &reify_ast::ImportDecl| -> Option<(Url, String)> { None };
 
     // Cursor on 'Foo' in 'sub f = Foo'
     let position = Position::new(2, 12);
@@ -1458,7 +1540,7 @@ fn cross_file_single_file_behavior_unchanged_with_resolver() {
     // Verify: existing single-file goto-def behavior is unchanged when
     // a cross-file resolver is present.
     let source = reify_test_support::bracket_source();
-    let resolver = |_: &str| -> Option<(Url, String)> { None };
+    let resolver = |_: &reify_ast::ImportDecl| -> Option<(Url, String)> { None };
 
     // Test 1: thickness ref in constraint → param declaration
     let loc =

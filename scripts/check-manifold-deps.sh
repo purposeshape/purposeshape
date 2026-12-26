@@ -36,12 +36,13 @@
 #      fail-closed through NATIVE_DEP_ARMS: an unreadable table, a row with no
 #      arm, or an arm with no row reds the guard before arm 1 runs.
 #
-#      occt (task #6343). Presence, plus a version pin: reify pins OCCT
-#      nowhere else in-tree, so a distro upgrade that moves the version
-#      relinks the kernel with nothing louder than a `cargo:warning`. The XDE toolkits build.rs links for
-#      the STEP assembly reader (the row's xde_toolkits) are fatal when absent
-#      and recorded when present; gmsh loads its own 7.9 copies of them beside
-#      these in-process (hazard: docs/prds/v0_6/step-assembly-import.md §3.1).
+#      occt (tasks #6343, #8269). Presence, plus a version pin: no Cargo.toml
+#      pins OCCT, so an env refresh or a fallback candidate that moves the
+#      version relinks the kernel with nothing louder than a `cargo:warning`.
+#      The row leads with /opt/reify-deps since #8269: reify links the conda
+#      OCCT that gmsh loads, so these are the process's only OCCT toolkits.
+#      The XDE toolkits build.rs links for the STEP assembly reader (the
+#      row's xde_toolkits) are fatal when absent and recorded when present.
 #
 #      gmsh (task #6493). Presence again, one dep over. PRESENCE is fatal; the
 #      resolved SONAME is RECORDED but deliberately NOT pinned to an accepted
@@ -51,15 +52,16 @@
 #      openvdb (task #6493). The third instance of gmsh's shape. Presence
 #      fatal, SONAME recorded and not pinned, same reasons.
 #
-#   4. OCCT closure (task #7440). The reify process maps two OCCT builds:
-#      system OCCT through reify's own NEEDED entries, and the deps tree's
-#      through libgmsh. This arm walks the resolved libgmsh's NEEDED closure
-#      with bare ldd (scripts/occt_closure.py) and requires exactly one OCCT
-#      there, at the walker's one exact pin, so a conda refresh cannot change
-#      the OCCT gmsh loads into the process silently. It runs after the row
-#      arms because it walks the libgmsh the gmsh arm resolved; no workspace
-#      binary exists yet, so the binaries' closures are walked after the build
-#      by their rpath_smoke tests. Hazard and guards: docs/notes/occt-dual-load.md.
+#   4. OCCT closure (tasks #7440, #8269). The reify process maps exactly one
+#      OCCT: the deps tree's, which reify-kernel-occt links and libgmsh loads.
+#      This arm walks the resolved libgmsh's NEEDED closure with bare ldd
+#      (scripts/occt_closure.py) and requires exactly one OCCT there, at the
+#      walker's one exact pin (PROCESS_OCCT), so a conda refresh cannot change
+#      the process's OCCT silently. It runs after the row arms because it walks
+#      the libgmsh the gmsh arm resolved; no workspace binary exists yet, so
+#      the binaries' closures (one OCCT, at the pin, linked at its major.minor)
+#      are walked after the build by their rpath_smoke tests. Record and
+#      guards: docs/notes/occt-dual-load.md.
 #
 # Arms run in order — manifold, tbb pin, the table rows in table order, then
 # the OCCT closure —
@@ -198,10 +200,14 @@ fi
 
 # ---------- TBB pin dir preflight (task #5192, mechanism A'') ----------
 #
-# Each workspace binary needs a direct NEEDED libtbb.so.12 resolved via this
-# tbb-ONLY pin dir (prepended first in the binary's own RUNPATH) so it loads
-# before the transitive libTKernel->libtbb edge — DT_RUNPATH is non-transitive
-# and cannot redirect that edge otherwise. See CLAUDE.md "Native deps" and
+# Each workspace binary carries a direct NEEDED libtbb.so.12 resolved via this
+# tbb-ONLY pin dir (prepended first in the binary's own RUNPATH), so the deps
+# libtbb.so.12 (DEPS_LIBTBB below) is the copy every later libtbb.so.12 need
+# binds. Written for system OCCT 7.8's transitive libTKernel->libtbb edge,
+# which a non-transitive DT_RUNPATH could not redirect; since #8269 no OCCT
+# toolkit NEEDs libtbb, and the pin's live reason is an inherited
+# LD_LIBRARY_PATH, which outranks every RUNPATH. Measurement:
+# docs/notes/occt-dual-load.md, "printer.ri and the tbb pin". Mechanism:
 # crates/reify-build-utils/src/lib.rs's emit_tbb_pin_for_bins/_for_tests.
 TBB_PIN_DIR="/opt/reify-deps/tbb-pin"
 TBB_PIN_LIB="$TBB_PIN_DIR/libtbb.so.12"
@@ -280,23 +286,23 @@ esac
 # either shape: widening it with a conda-shaped `7.9.3` yields `7.9`, which is
 # what a resolved `7.9.3` projects to as well.
 #
-# WHY THIS IS A HARD PIN, not a warning: reify pins OCCT nowhere else in-tree
-# (there is no version constraint in any Cargo.toml, and nothing else in the
-# verify plan looks at OCCT at all), so a plain distro `apt upgrade` silently
-# relinks the kernel against a new OCCT. That is the exact event build.rs's
-# read_soname_version fallback anticipates, and a suite that passes against
-# the new OCCT says nothing about which version it ran on.
+# WHY THIS IS A HARD PIN, not a warning: no Cargo.toml pins OCCT, so a
+# re-solved deps env, or a host where the row's deps-tree candidate is absent
+# and a system/snap fallback resolves instead, silently relinks the kernel
+# against another OCCT. That is the exact event build.rs's read_soname_version
+# fallback anticipates, and a suite that passes against the new OCCT says
+# nothing about which version it ran on.
 #
-# ON A LEGITIMATE BUMP: widening this array is the sanctioned response — but
+# ON A LEGITIMATE BUMP: moving this array is the sanctioned response — but
 # only AFTER re-validating the OCCT-sensitive pins against the new version
 # (task 6184's STEP plane-angle unit pin, and the reify-kernel-occt geometry
 # suites). An array rather than a scalar so an operator can accept two
-# versions during a migration; either way, widening it is a one-line diff a
-# reviewer sees. scripts/setup-dev.sh's OCCT block provisions from the same
-# expectation (at major.minor — its dpkg parse is `grep -oP '\d+\.\d+'`), and
-# tests/infra/test_occt_deps_preflight.sh asserts that value still projects
-# into this set — bump the two together.
-OCCT_ACCEPTED_SONAMES=(7.8)
+# versions during a migration; either way, moving it is a one-line diff a
+# reviewer sees. The same OCCT is named by environment.yml's `occt=`, the
+# environment.linux-64.lock package scripts/setup-dev.sh installs, and
+# scripts/occt_closure.py's PROCESS_OCCT; tests/infra/test_occt_deps_preflight.sh
+# holds all four to one version (this set at major.minor) — bump them together.
+OCCT_ACCEPTED_SONAMES=(8.0)
 
 # occt_majmin <version> — the MAJOR.MINOR projection acceptance compares on.
 # BOTH the resolved SONAME and every OCCT_ACCEPTED_SONAMES entry go through it,
@@ -307,11 +313,10 @@ occt_majmin() {
 }
 
 occt_install_hint() {
-    err "Install the OCCT ${OCCT_ACCEPTED_SONAMES[0]} dev packages — scripts/setup-dev.sh's OCCT block does exactly this:"
-    err "    sudo add-apt-repository -y ppa:freecad-maintainers/occt-releases"
-    err "    sudo apt-get install -y libocct-foundation-dev libocct-modeling-algorithms-dev \\"
-    err "                            libocct-modeling-data-dev libocct-data-exchange-dev"
-    err "Or point $OCCT_INCLUDE_ENV / $OCCT_LIB_ENV at an existing install."
+    err "Provision the conda-forge reify-deps env — scripts/setup-dev.sh creates /opt/reify-deps"
+    err "from environment.linux-64.lock, which carries OCCT ${OCCT_ACCEPTED_SONAMES[0]} (the OCCT gmsh loads too):"
+    err "    ./scripts/setup-dev.sh"
+    err "Or point $OCCT_INCLUDE_ENV / $OCCT_LIB_ENV at an existing OCCT ${OCCT_ACCEPTED_SONAMES[0]} install."
 }
 
 occt_hint() {
@@ -550,8 +555,8 @@ dep_presence_arm() {
 # NOT SHARED WITH OCCT, deliberately: occt_hint/occt_install_hint stay on
 # their own. OCCT is reached from three failure paths (both halves
 # unresolved, undeterminable SONAME, SONAME drift) with genuinely different
-# prose per path, and it is apt-provisioned rather than conda-forge — it
-# shares no sentence with these two.
+# prose per path, and its hint names the accepted SONAME rather than a
+# conda/apt version pair.
 #
 # The surfaces clause is taken as TRAILING VARARGS, one per output line, so each
 # dep keeps its own hand-wrapping instead of rendering as a single over-long
@@ -563,7 +568,7 @@ dep_hint() {
     local cfg="${!cfg_ref}" line
 
     err "Provision the conda-forge reify-deps env — scripts/setup-dev.sh's"
-    err "'conda-forge env: gmsh + openvdb' block does exactly this, installing"
+    err "'conda-forge env: gmsh + openvdb + occt' block does exactly this, installing"
     err "$row $conda_ver into /opt/reify-deps (apt's $row is stale at $apt_ver):"
     err "    ./scripts/setup-dev.sh"
     err "Or point ${!inc_env_ref} / ${!lib_env_ref} at an existing install."
@@ -654,9 +659,10 @@ occt_arm() {
         occt_install_hint
         err "If it WAS intended: re-validate the OCCT-sensitive pins against $soname_ver"
         err " (the STEP plane-angle unit pin, the reify-kernel-occt geometry suites), then"
-        err " widen OCCT_ACCEPTED_SONAMES in scripts/check-manifold-deps.sh and bump"
-        err " scripts/setup-dev.sh's OCCT block to match — tests/infra/"
-        err " test_occt_deps_preflight.sh asserts the two agree."
+        err " move OCCT_ACCEPTED_SONAMES in scripts/check-manifold-deps.sh together with"
+        err " environment.yml's occt=, environment.linux-64.lock and PROCESS_OCCT in"
+        err " scripts/occt_closure.py — tests/infra/test_occt_deps_preflight.sh asserts"
+        err " the four agree."
         exit 1
     fi
 
@@ -682,7 +688,6 @@ occt_arm() {
         err "WHY THIS IS FATAL: crates/reify-kernel-occt/build.rs links it verbatim, so its absence is a"
         err " cryptic link failure of every OCCT-touching crate deep in the build; it carries the XDE"
         err " document framework the STEP assembly reader uses."
-        err "TKXCAF ships in libocct-data-exchange-<ver>, TKLCAF in libocct-ocaf-<ver>."
         occt_install_hint
         exit 1
     fi
@@ -715,7 +720,7 @@ openvdb_arm() {
     dep_presence_arm openvdb OpenVDB openvdb_hint
 }
 
-# ---------- 4. OCCT closure (task #7440) ----------
+# ---------- 4. OCCT closure (tasks #7440, #8269) ----------
 #
 # Not a table row: the closure has no include/lib dirs of its own, it is a
 # property of the libgmsh the gmsh row resolves. The gmsh arm has already
@@ -739,13 +744,14 @@ occt_closure_arm() {
             ok "OCCT closure: $record"
             ;;
         1)
-            err "manifold-deps guard: the interim OCCT split is broken at $libgmsh."
-            err "                     libgmsh must carry exactly the OCCT pinned as INTERIM_GMSH_OCCT"
-            err "                     in scripts/occt_closure.py; it loads that OCCT into the reify"
-            err "                     process beside reify's own, so a conda refresh that moves it is"
+            err "manifold-deps guard: the OCCT closure is broken at $libgmsh."
+            err "                     libgmsh must carry exactly the OCCT pinned as PROCESS_OCCT in"
+            err "                     scripts/occt_closure.py: the one OCCT of the reify process, which"
+            err "                     reify-kernel-occt links too, so a conda refresh that moves it is"
             err "                     a silent change of the OCCT running in-process."
             err "                     Restore the deps env (scripts/setup-dev.sh), or re-validate the"
-            err "                     new OCCT and bump INTERIM_GMSH_OCCT (docs/notes/occt-dual-load.md)."
+            err "                     new OCCT and bump PROCESS_OCCT with environment.yml, the lock and"
+            err "                     OCCT_ACCEPTED_SONAMES together (docs/notes/occt-dual-load.md)."
             exit 1
             ;;
         *)

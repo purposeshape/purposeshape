@@ -3,10 +3,16 @@
 """PATH trampoline for cargo (canonical-build-path PRD C7).
 
 Inside a tree (a directory holding Cargo.lock and scripts/canon_run.py) it
-execs that tree's canon_run.py, which decides where cargo runs; anywhere else
-it execs the real cargo untouched. Installed copies live outside any tree, so
-this file imports nothing from one: resolve_real_cargo copies canon_run.py's.
+execs that tree's canon_run.py, which decides where cargo runs. Outside any
+tree, under an active primitive (REIFY_CANON_ACTIVE naming a tree), it execs
+that tree's canon_run.py, so the outer supervisor's cache policy reaches cargo;
+anywhere else it execs the real cargo untouched. So every process that inherits
+that record runs each outside-tree cargo through the named tree's canon_run.py,
+and nothing checks that the record's supervisor is still alive. Installed copies
+live outside any tree, so this file imports nothing from one: resolve_real_cargo
+copies canon_run.py's.
 """
+import json
 import os
 import sys
 
@@ -27,19 +33,39 @@ def caller_environ():
     return environ
 
 
+def tree_canon_run(directory):
+    """directory's scripts/canon_run.py when directory is a tree root, else None."""
+    script = os.path.join(directory, "scripts", "canon_run.py")
+    if os.path.isfile(os.path.join(directory, "Cargo.lock")) and os.path.isfile(script):
+        return script
+    return None
+
+
 def enclosing_canon_run():
     try:
         directory = os.getcwd()
     except OSError:
         return None
     while True:
-        script = os.path.join(directory, "scripts", "canon_run.py")
-        if os.path.isfile(os.path.join(directory, "Cargo.lock")) and os.path.isfile(script):
+        script = tree_canon_run(directory)
+        if script is not None:
             return script
         parent = os.path.dirname(directory)
         if parent == directory:
             return None
         directory = parent
+
+
+def active_canon_run(environ):
+    """The canon_run.py of the tree REIFY_CANON_ACTIVE's real_root names, or None."""
+    try:
+        record = json.loads(environ.get("REIFY_CANON_ACTIVE") or "")
+    except ValueError:
+        return None
+    real_root = record.get("real_root") if isinstance(record, dict) else None
+    if not isinstance(real_root, str) or not os.path.isabs(real_root):
+        return None
+    return tree_canon_run(real_root)
 
 
 def is_trampoline(path):
@@ -65,7 +91,7 @@ def resolve_real_cargo(path_value):
 
 def main():
     environ = caller_environ()
-    canon_run = enclosing_canon_run()
+    canon_run = enclosing_canon_run() or active_canon_run(environ)
     if canon_run is not None:
         file, argv = PYTHON, [PYTHON, "-I", canon_run, "cargo", *sys.argv[1:]]
     else:

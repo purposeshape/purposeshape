@@ -152,7 +152,6 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
     **_entries(
         INPUT,
         ("crates/reify-audit/src/pdoccover.rs", "docs/prds/v0_6/doc-chunk-truth-enforcement.md"),
-        ("scripts/test_reify_overlap_detector.py", "README.md"),
         ("tests/infra/scope_record_harness.py", "docs/getting-started.md"),
         ("tests/infra/test_affected_crates_lib.sh", "CLAUDE.md"),
         ("tests/infra/test_verify_pipeline_guard.sh", "docs/notes/spec-anchor-contract.md"),
@@ -169,6 +168,7 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
     **_entries(
         POINTER,
         ("crates/reify-audit/src/bin/*.rs", "docs/notes/diagnostic-severity-policy.md"),
+        ("crates/reify-audit/src/cli/args.rs", "docs/notes/diagnostic-severity-policy.md"),
         ("crates/reify-audit/src/pdiag.rs", "docs/notes/diagnostic-severity-policy.md"),
         ("crates/reify-audit/src/poldcore.rs", "docs/notes/old-evaluation-core-hold.md"),
         ("crates/reify-audit/src/test_support.rs", "README.md"),
@@ -206,7 +206,6 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("gui/vitest-partition-guard.ts", "docs/notes/gui-vitest-shared-workers.md"),
         ("scripts/audit-orphan-producers.sh", "docs/architecture-audit/g-reviewer-tool-session-prompt.md"),
         ("scripts/check-compute-trampoline-registration.sh", "docs/prds/compute-fea-hardening.md"),
-        ("scripts/check-infra-classification-manifest.sh", "docs/prds/run-all-host-infra-partition.md"),
         ("scripts/check-jcodemunch-fixtures.sh", "README.md"),
         ("scripts/check-manifold-deps.sh", "CLAUDE.md"),
         ("scripts/check-manifold-deps.sh", "docs/notes/occt-dual-load.md"),

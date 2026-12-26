@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Meta-test for scripts/audit-orphan-producers.sh: name==module collision
 # detection.
 #

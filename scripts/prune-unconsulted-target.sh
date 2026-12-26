@@ -9,13 +9,15 @@
 #                                       [--lock FILE]...
 #                                       [--free-floor-gib G --protect-hours H]
 #                                       [--prune-dead-unit-records]
+#                                       [--evidence-target TARGET_DIR]...
 #                                       PROFILE_DIR...
 #
 # Callers:
 #   - scripts/refresh-warm-base.sh Step 3b: the warm-lane base's staging copy,
-#     with --prune-dead-unit-records.
+#     with --prune-dead-unit-records and one --evidence-target per sibling
+#     checkout's target (the lanes the base seeds).
 #   - deploy/systemd/reify-merge-verify-trim.service: leo-laptop's persistent
-#     _merge-verify target, without --prune-dead-unit-records.
+#     _merge-verify target, without --prune-dead-unit-records or evidence.
 #     dark_factory's install_laptop_merge_verify_trim.sh installs THIS FILE
 #     ALONE into ~/.local/lib/reify-verify-host/, so it must never source a
 #     sibling.
@@ -25,10 +27,17 @@
 #   in `-<16 lowercase hex>` belongs to that cargo unit hash. It is deleted iff
 #   the hash has a <profile>/.fingerprint/<pkg>-<hash> dir AND
 #   last_use < anchor - window, where
-#     last_use = max(atime, mtime) over that dir's files: cargo reads them on
-#                every build whose graph holds the unit, and a rebuild rewrites
-#                them, so a unit still being built is consulted continuously
-#                whatever its artefact mtime;
+#     last_use = the newest of every file's mtime in that dir and the atime
+#                of its hash files (names with no '.' that do not begin with
+#                'dep-': lib-<crate>, run-build-script-build-script-build, ...).
+#                Cargo reads the hash file on every freshness check of a build
+#                whose graph holds the unit, and a rebuild rewrites the dir's
+#                files, so a unit still being built is consulted continuously
+#                whatever its artefact mtime. No other atime counts:
+#                refresh-warm-base.sh Step 3c (evict-dirty-target-units.py)
+#                reads every *.json of the staging copy, whose times every
+#                seeded lane inherits, and relocate-depinfo-paths.py reads
+#                every lane dep-*, so their atime is no consult;
 #     anchor   = the newest last_use in THIS profile that is not in the future.
 #                Anchoring on the tree, not on wall clock, means an idle target
 #                ages nothing; anchoring per profile keeps a rarely built
@@ -36,6 +45,23 @@
 #   Never deleted: a hashed file with no fingerprint dir, a name outside the
 #   grammar, anything below deps/ depth 1, build/, and (unless
 #   --prune-dead-unit-records) .fingerprint itself.
+#
+# Evidence, under --evidence-target TARGET_DIR only (repeatable): for each
+# PROFILE_DIR, the evidence profile is <TARGET_DIR>/<basename PROFILE_DIR>
+# (<lane>/target/debug for a .../debug). A unit's last_use is the newest of its
+# own and of every evidence profile's last_use for the same hash, each under
+# the rule above, so a unit another target's builds still consult is kept.
+# Evidence never moves the anchor, never makes a deps file a candidate (the hash
+# still needs its own fingerprint dir in PROFILE_DIR), and is read stat-only
+# (find -printf), so reading it moves no atime. It is best-effort: an absent
+# target or profile, an unreadable .fingerprint, or a file a racing build
+# removes loses only that target's evidence and never fails the prune.
+# Evidence only ever raises a unit's last_use. So in the age pass it can only
+# shrink the victim set. The eviction pass still never evicts a unit that this
+# profile or any evidence target consulted within H hours of the anchor, but
+# it does not only shrink: a unit evidence lifts out of the ranking, or moves
+# later in it, leaves the deficit to the units after it, which can be other
+# units and more bytes.
 #
 # Eviction, under --free-floor-gib G --protect-hours H only, after the age pass
 # above has run on every profile. For each PROFILE_DIR in argument order:
@@ -99,6 +125,9 @@
 #                       deletes more.
 #   --prune-dead-unit-records
 #                       Also delete record victims (above).
+#   --evidence-target TARGET_DIR
+#                       Repeatable. Another cargo target dir whose consults
+#                       count as liveness evidence (Evidence, above).
 #   -h, --help          Print usage and exit 0.
 #
 # Output: nothing on stdout. stderr, per profile the age pass pruned:
@@ -107,7 +136,12 @@
 #   prune deps=<deps dir> files=N victim_bytes=N records=N dwo=N free_floor_gib=G protect_hours=H
 # files and victim_bytes (summed apparent size) count the deps/ victims only;
 # records and dwo count the deleted fingerprint dirs and shards, and are 0
-# without --prune-dead-unit-records.
+# without --prune-dead-unit-records. With at least one --evidence-target, each
+# pass that reads a profile also writes
+#   evidence deps=<deps dir> targets=N with_records=R failed=F elapsed_s=S
+# N targets given, R of them holding that profile's .fingerprint, F of those R
+# whose read failed (their rows read before the failure still count), and S the
+# whole seconds the evidence read took.
 #
 # Exit: 0 pruned, skipped, or a --lock held elsewhere; 1 failure (a --lock
 # that cannot be taken, victim selection failed, or a deps, shard or record
@@ -125,12 +159,13 @@ _usage() {
     cat >&2 <<EOF
 Usage: $(basename "$0") --window-days N [--atime-probe PATH] [--lock FILE]...
            [--free-floor-gib G --protect-hours H] [--prune-dead-unit-records]
-           PROFILE_DIR...
+           [--evidence-target TARGET_DIR]... PROFILE_DIR...
 
   Delete the deps/ files of cargo units whose .fingerprint was last consulted
   more than N days before the profile's newest consult; with a floor, then
   evict the least recently consulted units older than H hours until G GiB are
-  available. Rule, skips and exit codes: this script's header.
+  available. Consults recorded in each --evidence-target's same-named profile
+  also count. Rule, skips and exit codes: this script's header.
 EOF
 }
 
@@ -151,6 +186,7 @@ LOCKS=()
 FREE_FLOOR_GIB=""
 PROTECT_HOURS=""
 PRUNE_RECORDS=0
+EVIDENCE_TARGETS=()
 PROFILE_DIRS=()
 
 while [ $# -gt 0 ]; do
@@ -174,6 +210,9 @@ while [ $# -gt 0 ]; do
             PROTECT_HOURS="$2"; shift 2 ;;
         --prune-dead-unit-records)
             PRUNE_RECORDS=1; shift ;;
+        --evidence-target)
+            [ $# -ge 2 ] && [ -n "$2" ] || _usage_error "--evidence-target requires a path"
+            EVIDENCE_TARGETS+=("$2"); shift 2 ;;
         --)
             shift; PROFILE_DIRS+=("$@"); break ;;
         -*)
@@ -229,7 +268,8 @@ _mount_tracks_atime() {
 }
 
 # A profile is read in three stages, each its own function:
-#   _scan_units    find + the ONE copy of the unit-hash grammar -> a scan table;
+#   _scan_units    find (+ the _scan_evidence rows) + the ONE copy of the
+#                  unit-hash and consult-witness grammars -> a scan table;
 #   a predicate    scan table -> the chosen unit hashes, one per line
 #                  (_select_aged or _select_lru_prefix);
 #   _emit_victims  scan table + chosen hashes -> the deps, dwo and records NUL
@@ -242,7 +282,34 @@ _mount_tracks_atime() {
 #   S <hash> <shard file name>        one depth-1 .dwo shard (prune_records only)
 #   B <hash>                          one build/ dir         (prune_records only)
 
-# _scan_units <profile_dir> <prune_records>: the scan table on stdout.
+# _scan_evidence <profile_dir>: every --evidence-target's fingerprint files for
+# this profile, one `E<TAB>atime<TAB>mtime<TAB><unit dir>/<file>` row each, on
+# stdout, read stat-only. The rows stream straight into _scan_units's awk, which
+# keeps at most one time per primary unit hash, so no temp file holds a row per
+# evidence file. Best-effort: a target with no such .fingerprint adds nothing,
+# and a find that fails (unreadable, or a file a racing build removed) keeps the
+# rows it printed and is counted, never fatal. elapsed_s is the read's wall
+# time in whole seconds, the awk's consumption of the rows included.
+_scan_evidence() {
+    local profile="$1" base target fp started
+    local targets=0 with_records=0 failed=0
+    [ "${#EVIDENCE_TARGETS[@]}" -ge 1 ] || return 0
+    started="$(date +%s)"
+    base="$(basename "$profile")"
+    for target in "${EVIDENCE_TARGETS[@]}"; do
+        targets=$(( targets + 1 ))
+        fp="$target/$base/.fingerprint"
+        [ -d "$fp" ] || continue
+        with_records=$(( with_records + 1 ))
+        find "$fp" -mindepth 2 -maxdepth 2 -type f -printf 'E\t%A@\t%T@\t%P\n' \
+            2>/dev/null || failed=$(( failed + 1 ))
+    done
+    info "evidence deps=$profile/deps targets=$targets with_records=$with_records failed=$failed elapsed_s=$(( $(date +%s) - started ))"
+}
+
+# _scan_units <profile_dir> <prune_records>: the scan table on stdout. The
+# evidence rows follow every primary row, so an E row is folded in only for a
+# hash the primary F rows already hold.
 _scan_units() {
     local profile="$1" prune_records="$2"
     { find "$profile/.fingerprint" -mindepth 2 -maxdepth 2 -type f -printf 'F\t%A@\t%T@\t%P\n'
@@ -250,6 +317,7 @@ _scan_units() {
       if [ "$prune_records" = 1 ] && [ -d "$profile/build" ]; then
           find "$profile/build" -mindepth 1 -maxdepth 1 -type d -printf 'B\t%f\n'
       fi
+      _scan_evidence "$profile"
     } | awk -F'\t' -v now="$(date +%s)" -v prune_records="$prune_records" '
         BEGIN {
             # The ONE copy of the unit-hash grammar: <stem>-<16 lowercase hex>.
@@ -265,7 +333,19 @@ _scan_units() {
         function unit_hash(stem) {
             return (stem ~ hash_re) ? substr(stem, length(stem) - hash_len + 1) : ""
         }
-        # F: one file of a unit dir. last_use[hash] is the newest atime-or-mtime seen.
+        # The ONE copy of the consult-witness grammar: is <name>, a file of a
+        # unit dir, a cargo fingerprint hash file (lib-<crate>,
+        # run-build-script-build-script-build, ...)? Those hold no "." and do
+        # not begin with "dep-"; only their atime is a consult.
+        function is_hash_file(name) {
+            return index(name, ".") == 0 && substr(name, 1, 4) != "dep-"
+        }
+        # The consult time of one unit-dir file: its mtime, or for a hash file
+        # the newer of its atime and mtime.
+        function consult_time(name, atime, mtime) {
+            return (is_hash_file(name) && atime > mtime) ? atime : mtime
+        }
+        # F: one file of a unit dir. last_use[hash] is the newest consult seen.
         $1 == "F" {
             split($4, parts, "/")
             h = unit_hash(parts[1])
@@ -274,12 +354,22 @@ _scan_units() {
                 record_seen[parts[1]] = 1
                 printf "R\t%s\t%s\n", h, parts[1]
             }
-            atime = $2 + 0; mtime = $3 + 0
-            t = (atime > mtime) ? atime : mtime
+            t = consult_time(parts[2], $2 + 0, $3 + 0)
             if (!(h in last_use) || t > last_use[h]) last_use[h] = t
             # A future-dated consult still counts for its own unit but must not
             # become the anchor, or every live unit would age out against it.
             if (t <= now && t > anchor) anchor = t
+            next
+        }
+        # E: one file of an evidence unit dir, after every F row. Kept apart in
+        # ev_last_use, only for a hash this profile already holds; it never
+        # emits an R row and never moves the anchor.
+        $1 == "E" {
+            split($4, parts, "/")
+            h = unit_hash(parts[1])
+            if (h == "" || !(h in last_use)) next
+            t = consult_time(parts[2], $2 + 0, $3 + 0)
+            if (!(h in ev_last_use) || t > ev_last_use[h]) ev_last_use[h] = t
             next
         }
         # D: one depth-1 deps file. Strip only the FINAL dot-suffix, so
@@ -312,7 +402,10 @@ _scan_units() {
         END {
             printf "A\t%.6f\n", anchor
             for (h in unit_bytes) {
-                if (h in last_use) printf "U\t%s\t%.6f\t%.0f\n", h, last_use[h], unit_bytes[h]
+                if (!(h in last_use)) continue
+                t = last_use[h]
+                if ((h in ev_last_use) && ev_last_use[h] > t) t = ev_last_use[h]
+                printf "U\t%s\t%.6f\t%.0f\n", h, t, unit_bytes[h]
             }
         }
     '

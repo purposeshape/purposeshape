@@ -12,10 +12,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use reify_ast::QuantifierKind;
-use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Type, ValueCellId};
+use reify_core::{Diagnostic, DimensionVector, Type, ValueCellId};
 use reify_expr::{
-    CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
-    eval_expr, eval_expr_or_pending,
+    CallRequest, CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader,
+    UncalledFunction, eval_expr, eval_expr_or_pending,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledMatchArm, CompiledPattern,
@@ -79,6 +79,10 @@ impl PendingReader for TestReader {
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
         panic!("no expression of this file calls a function: {function} ({why:?})")
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("no expression of this file calls a built-in given a shape: {request:?}")
     }
 }
 
@@ -609,7 +613,7 @@ fn unary_fn(name: &str, body: CompiledExpr) -> CompiledFunction {
 }
 
 fn call(function: &CompiledFunction, args: Vec<CompiledExpr>) -> CompiledExpr {
-    CompiledExpr::user_function_call(function.name.clone(), args, function.return_type.clone())
+    CompiledExpr::user_function_call(function.fn_ref(), args, function.return_type.clone())
 }
 
 #[test]
@@ -767,11 +771,11 @@ fn identity(captures: &[&ValueCellId]) -> CompiledExpr {
 }
 
 fn map_or(subject: CompiledExpr, default: CompiledExpr, f: CompiledExpr) -> CompiledExpr {
-    CompiledExpr::user_function_call("map_or".to_string(), vec![subject, default, f], Type::Int)
+    reify_test_support::builders::user_fn_call("map_or", vec![subject, default, f], Type::Int)
 }
 
 fn map_err(subject: CompiledExpr, f: CompiledExpr) -> CompiledExpr {
-    CompiledExpr::user_function_call("map_err".to_string(), vec![subject, f], result_type())
+    reify_test_support::builders::user_fn_call("map_err", vec![subject, f], result_type())
 }
 
 fn result_value(variant: &str, field: &str, n: i64) -> Value {
@@ -869,60 +873,6 @@ fn map_err_on_err_with_a_pending_capture_does_not_apply_its_function() {
     );
     assert_eq!(pending_eval(&expr, &reader), Evaluated::Pending);
     assert_eq!(asked(&reader), ids(&[&c]));
-}
-
-// ── solve_load_cases ────────────────────────────────────────────────────────
-
-/// `solve_load_cases([read(m)], 1, 1, 1, [])`: every argument is defined
-/// whatever `m` reads, and the solve, given no load case, reports
-/// `MultiLoadEmptyCases` to the runtime sink.
-fn solve_with_no_cases(m: &ValueCellId) -> CompiledExpr {
-    let no_cases = CompiledExpr::list_literal(vec![], Type::List(Box::new(Type::Int)));
-    CompiledExpr::user_function_call(
-        "solve_load_cases".to_string(),
-        vec![
-            list_expr(vec![read_int(m)]),
-            int(1),
-            int(1),
-            int(1),
-            no_cases,
-        ],
-        Type::Int,
-    )
-}
-
-/// `expr` under the new entry over `reader`, and the codes of the runtime
-/// diagnostics it pushed.
-fn pending_eval_with_diagnostics(
-    expr: &CompiledExpr,
-    reader: &TestReader,
-) -> (Evaluated, Vec<Option<DiagnosticCode>>) {
-    let empty = ValueMap::new();
-    let sink = RefCell::new(Vec::new());
-    let ctx = EvalContext::simple(&empty).with_runtime_diagnostics(&sink);
-    let evaluated = eval_expr_or_pending(expr, &ctx, reader);
-    let codes = sink.into_inner().iter().map(|d| d.code).collect();
-    (evaluated, codes)
-}
-
-#[test]
-fn solve_load_cases_is_not_run_when_an_argument_holds_a_pending_read() {
-    let m = cell("m");
-    let expr = solve_with_no_cases(&m);
-
-    let reader = TestReader::new().with(&m, Value::Int(1));
-    let (evaluated, codes) = pending_eval_with_diagnostics(&expr, &reader);
-    assert_eq!(evaluated, Evaluated::Value(Value::Undef));
-    assert_eq!(
-        codes,
-        vec![Some(DiagnosticCode::MultiLoadEmptyCases)],
-        "with every cell here the solve is run"
-    );
-
-    let reader = TestReader::new().not_yet(&m);
-    let (evaluated, codes) = pending_eval_with_diagnostics(&expr, &reader);
-    assert_eq!(evaluated, Evaluated::Pending);
-    assert_eq!(codes, vec![], "the solve is not run");
 }
 
 // ── flat_map, worst_case, method calls and ad-hoc selectors ────────────────
@@ -1030,4 +980,22 @@ fn a_face_or_edge_selector_evaluates_its_arguments() {
         assert_eq!(pending_eval(&expr, &reader), Evaluated::Value(Value::Undef));
         assert_eq!(asked(&reader), ids(&[&n]));
     }
+}
+
+// ── a sub's geometry member is read under the new entry ─────────────────────
+
+/// Under the new entry a sub's geometry member (`self.a.body`) is read
+/// through the scope as any cell is: its value when here, pending when not
+/// here yet (geometry-on-the-core 5.5). The old entry still refuses it, as
+/// `reify-expr`'s own `cross_sub_geometry_ref_panics_in_eval_when_not_consumed`
+/// pins.
+#[test]
+fn a_sub_s_geometry_member_is_read_through_the_scope_under_the_new_entry() {
+    let body = ValueCellId::new("Probe.a", "body");
+    let expr = CompiledExpr::cross_sub_geometry_ref(body.clone(), Type::Geometry);
+    let here = TestReader::new().with(&body, Value::Int(7));
+    assert_eq!(pending_eval(&expr, &here), Evaluated::Value(Value::Int(7)));
+    assert_eq!(asked(&here), ids(&[&body]));
+    let not_yet = TestReader::new().not_yet(&body);
+    assert_eq!(pending_eval(&expr, &not_yet), Evaluated::Pending);
 }

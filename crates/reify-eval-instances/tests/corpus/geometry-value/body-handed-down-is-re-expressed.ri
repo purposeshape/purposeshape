@@ -1,0 +1,16 @@
+structure def Plate {
+    pub let body = box(100mm, 100mm, 5mm)
+}
+structure def Bracket {
+    param mate : Solid
+    let block = box(40mm, 40mm, 10mm)
+    let cut = difference(block, mate)
+}
+structure def Rig {
+    sub plate : Plate at transform3(orient_identity(), vec3(0mm, 0mm, 20mm))
+    sub b : Bracket { mate = self.plate.body } at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
+    sub c : Bracket { mate = self.plate.body }
+    let pb = self.plate.body
+    let made = Bracket(mate: self.plate.body)
+    let made_mate = self.made.mate
+}

@@ -32,7 +32,7 @@ fn kernel_with_live_mesh() -> (
     let mut kernel = reify_kernel_openvdb::OpenVdbKernel::new();
     let live = reify_ir::MeshIngest::register_mesh_handle(
         &mut kernel,
-        &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+        &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
     )
     .expect("unit cube registers")
     .id;

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Regression test: the orchestrator's runtime write_queue.db (and its SQLite
 # -shm/-wal sidecars) must not be tracked by git.
 # Asserts two invariants:

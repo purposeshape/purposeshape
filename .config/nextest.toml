@@ -281,10 +281,10 @@ test-group = 'occt'
 #   the critical path; must start FIRST, before everything else.
 # fea_diagnostics_e2e (reify-eval-fea-tests), representation_within_assertion
 # (reify-eval), analytical_validation, determinism (reify-solver-elastic), the
-# reduce gate shards and the eval_core gate walks of snapshot_function,
-# trial_truth, store_validity and released_once (all reify-eval-core's
-# eval_core, test-scoped; their blocks sit below with the other eval_core
-# overrides):
+# reduce gate shards, the eval_core gate walks of snapshot_function,
+# trial_truth, store_validity and released_once, merging's two soundness tests
+# and the must_not_compile trybuild test (all reify-eval-core's eval_core,
+# test-scoped; their blocks sit below with the other eval_core overrides):
 # secondary tier (priority = 50) — still schedule early but yield the first
 #   slot to the straggler.
 #
@@ -322,7 +322,8 @@ priority = 100
 # main-tip cadence sweep — runs `--profile both --scope all` outside verify.sh's
 # task|merge heavy-exclusion and so runs every member that is not #[ignore]d
 # too (the store_validity_wider, snapshot_function_wider and trial_truth_wider
-# tests are, and only offline passes --run-ignored all). The claim this
+# tests are, and so is counts_pass's wider walk, and only offline passes
+# --run-ignored all). The claim this
 # comment carried until task 7552, that offline "is the only path that runs these
 # binaries — no gate path does", was false, and the 43200s ceiling it justified
 # was 12x background's binding 3600s debug wall: a hang there degraded to a bare
@@ -445,6 +446,19 @@ slow-timeout = { period = "120s", terminate-after = 18 }
 filter = 'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/)'
 slow-timeout = { period = "120s", terminate-after = 18 }
 
+# The wider walk of the counts pass: TEST-scoped on counts_pass, whose gate
+# walks run on the gate.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-instances) & binary(counts_pass) & test(/^wider::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The spec-conformance suite's heavy tiers (task 6909): WHOLE-binary, because the
+# heavy_tier binary holds the kernel and geometry tiers and nothing else; the
+# fast tier lives in the separate real_corpus binary, which takes no override.
+[[profile.default.overrides]]
+filter = 'package(reify-spec-conformance) & binary(heavy_tier)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
 # The reduce gate shards: TEST-scoped, same eval_core binary. Unlike the wider
 # store-validity walk these RUN ON THE GATE, so they are gate-resident: the
 # 1800s ceiling (120s x 15) plus LPT tier 50, which is what makes that ceiling
@@ -481,6 +495,22 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 
 [[profile.default.overrides]]
 filter = 'package(reify-eval-core) & binary(eval_core) & test(/^released_once::gate/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# merging's two soundness tests (scoped by the name prefix
+# merging_is_sound_over_, so a part split from either stays in the tier) and the
+# must_not_compile trybuild test, whose nested build of the crate's dependency
+# closure runs cold on a fresh lane: gate-resident like the gate walks, the 1800s
+# ceiling plus LPT tier 50. Raised from the 1200s default by task 12607. The
+# evidence, and what to do if one nears the ceiling, are in DA6.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::merging::tests::merging_is_sound_over_/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^must_not_compile::/)'
 priority = 50
 slow-timeout = { period = "120s", terminate-after = 15 }
 

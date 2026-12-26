@@ -95,8 +95,8 @@ fn fn_body_pointwise_min_lowers_to_a_stdlib_fn_call() {
     assert!(
         matches!(
             &body.kind,
-            CompiledExprKind::UserFunctionCall { function_name, .. }
-                if function_name == "pointwise_min"
+            CompiledExprKind::UserFunctionCall { callee: function_name, .. }
+                if function_name.name() == "pointwise_min"
         ),
         "expected a UserFunctionCall of pointwise_min, got {:?}",
         body.kind

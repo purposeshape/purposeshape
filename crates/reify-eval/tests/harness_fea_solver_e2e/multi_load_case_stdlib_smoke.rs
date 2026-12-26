@@ -29,8 +29,8 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use reify_core::ValueCellId;
-use reify_ir::{Value, ValueMap};
+use reify_core::{ConstraintNodeId, ValueCellId};
+use reify_ir::{Satisfaction, Value, ValueMap};
 use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Reify source: a `SmokeFixture` structure that exercises `case_names` and
@@ -579,9 +579,8 @@ fn worst_case_lambda_returns_non_field_returns_undef() {
 ///
 /// # What this source exercises
 ///
-/// - `solve_load_cases` is compiled from the stdlib declaration in
-///   `fea_multi_case.ri` and resolved by the name-dispatch interceptor in
-///   `crates/reify-expr/src/lib.rs::eval_solve_load_cases`.
+/// - `let result = solve_load_cases(...)` is a direct cell: it lowers to the
+///   `solver::multi_case` ComputeNode, and the trampoline produces the result.
 /// - The two cases differ only in the `force` field of their `PointLoad`
 ///   so they share the same geometry/material/options and exercise the
 ///   "different loads, same mesh" scenario.
@@ -620,20 +619,48 @@ fn get_slcf_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("SolveLoadCasesFixture.{name} not found in eval result"))
 }
 
-/// step-1 RED: `solve_load_cases` with two cases returns a
-/// `MultiCaseResult`-shaped `Value::Map` with exactly the two case keys.
+/// `make_simple_engine` with every production trampoline registered through
+/// INV-FEA-1's one bundler.
+fn production_engine() -> reify_eval::Engine {
+    let mut engine = make_simple_engine();
+    engine.register_production_compute_fns(reify_eval::MorphRegistration::Unavailable {
+        reason: "this harness does not depend on reify-mesh-morph",
+    });
+    engine
+}
+
+/// Panics unless `value` is a solved `ElasticResult`: a
+/// `Value::StructureInstance` named `ElasticResult` whose `stress` is a
+/// `Value::Field`. A field-less `ElasticResult` stub fails.
+fn assert_real_elastic_result(case_name: &str, value: &Value) {
+    match value {
+        Value::StructureInstance(data) => {
+            assert_eq!(
+                data.type_name, "ElasticResult",
+                "case \"{case_name}\" must be StructureInstance(\"ElasticResult\"), \
+                 got type_name = \"{}\"",
+                data.type_name
+            );
+            let stress = data.fields.get(&"stress".to_string());
+            assert!(
+                matches!(stress, Some(Value::Field { .. })),
+                "case \"{case_name}\": `stress` must be a Value::Field, got: {stress:?}"
+            );
+        }
+        other => panic!(
+            "case \"{case_name}\" must be Value::StructureInstance(\"ElasticResult\"), \
+             got: {other:?}"
+        ),
+    }
+}
+
+/// `solve_load_cases` with two cases returns a `MultiCaseResult`-shaped
+/// `Value::Map` with exactly the two case keys, each a solved `ElasticResult`.
 /// Also verifies the silent-Undef contract via `result_for(result, "missing")`.
-///
-/// Fails RED until step-2 adds the `eval_solve_load_cases` interceptor in
-/// `crates/reify-expr/src/lib.rs` — without it the contract body
-/// `{ MultiCaseResult(cases: map{}) }` evaluates to a `Value::StructureInstance`
-/// with an empty cases map, so `case_names` returns `[]` not `["operating",
-/// "overload"]` and `result_for(result, "operating")` returns `Undef`.
 #[test]
 fn solve_load_cases_two_cases_returns_mcr_shape() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(SOLVE_LOAD_CASES_SOURCE);
-    let mut engine = make_simple_engine();
-    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let mut engine = production_engine();
     let result = engine.eval(&compiled);
 
     let eval_errors = collect_errors(&result.diagnostics);
@@ -645,11 +672,11 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
     let v = &result.values;
 
     // ── result is a Value::Map with a "cases" key ─────────────────────────────
-    // The eval interceptor (eval_solve_load_cases) builds a
+    // The `solver::multi_case` trampoline builds a
     // Value::Map{"cases" -> Value::Map<String, Value>}, not a
-    // Value::StructureInstance. This shape is required for compatibility with
-    // extract_cases_map in crates/reify-stdlib/src/fea.rs (used by
-    // case_names / result_for / envelope_* / linear_combine).
+    // Value::StructureInstance. case_names / result_for / envelope_* /
+    // linear_combine read its "cases" entry through reify-stdlib's
+    // `fea::cases::extract_cases_map`.
     let result_val = get_slcf_value(v, "result");
     match result_val {
         Value::Map(outer) => {
@@ -679,17 +706,10 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
                         "cases map must contain \"overload\" key; got: {:?}",
                         cases.keys().collect::<Vec<_>>()
                     );
-                    // Per-case values must be non-Undef (some ElasticResult shape)
                     let op_val = cases.get(&Value::String("operating".to_string())).unwrap();
-                    assert!(
-                        !op_val.is_undef(),
-                        "per-case ElasticResult for \"operating\" must be non-Undef; got: {op_val:?}"
-                    );
+                    assert_real_elastic_result("operating", op_val);
                     let ov_val = cases.get(&Value::String("overload".to_string())).unwrap();
-                    assert!(
-                        !ov_val.is_undef(),
-                        "per-case ElasticResult for \"overload\" must be non-Undef; got: {ov_val:?}"
-                    );
+                    assert_real_elastic_result("overload", ov_val);
                 }
                 other => {
                     panic!("solve_load_cases result[\"cases\"] must be Value::Map, got: {other:?}")
@@ -697,16 +717,15 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
             }
         }
         other => panic!(
-            "solve_load_cases must return Value::Map (not {:?}); \
-             without the eval interceptor the contract body returns \
-             Value::StructureInstance{{MultiCaseResult}} — add \
-             eval_solve_load_cases to crates/reify-expr/src/lib.rs",
+            "solve_load_cases must return Value::Map (not {:?}); the contract \
+             body's Value::StructureInstance{{MultiCaseResult}} means the \
+             solver::multi_case trampoline did not answer the cell",
             std::mem::discriminant(other)
         ),
     }
 
     // ── case_names(result) must return ["operating", "overload"] ─────────────
-    // Relies on extract_cases_map, which only accepts Value::Map.
+    // Reads the cases through reify-stdlib's `fea::cases::extract_cases_map`.
     let case_list = get_slcf_value(v, "case_list");
     assert_eq!(
         case_list,
@@ -718,13 +737,8 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
          lexicographic order; got: {case_list:?}"
     );
 
-    // ── result_for(result, "operating") must be non-Undef ────────────────────
-    let op_case = get_slcf_value(v, "op_case");
-    assert!(
-        !op_case.is_undef(),
-        "result_for(result, \"operating\") must return a non-Undef per-case \
-         value (ElasticResult shape); got: {op_case:?}"
-    );
+    // ── result_for(result, "operating") is the solved per-case result ───────
+    assert_real_elastic_result("operating", get_slcf_value(v, "op_case"));
 
     // ── result_for(result, "missing") → Undef (silent-Undef contract) ────────
     let missing_case = get_slcf_value(v, "missing_case");
@@ -744,24 +758,13 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
 /// `none`, so it should inherit the shared `ElasticOptions()` passed to
 /// `solve_load_cases`.
 ///
-/// Both cases should appear in the `MultiCaseResult`-shaped map with non-Undef
-/// per-case results — verifying that the `options: some(...)` syntax compiles, evaluates,
-/// and does not break the per-case solve dispatch.
+/// Both cases should appear in the `MultiCaseResult`-shaped map as solved
+/// per-case results — verifying that the `options: some(...)` syntax compiles,
+/// evaluates, and does not break the per-case solve dispatch.
 ///
-/// # Architecture note (RED/GREEN boundary)
-///
-/// With `make_simple_engine()`, `invoke_solve_elastic_static` evaluates the
-/// `solve_elastic_static` contract body (`ElasticResult()`), which always returns a
-/// `Value::StructureInstance{ElasticResult}` regardless of which `ElasticOptions` were
-/// used. Therefore this test CANNOT verify at the E2E level that per-case options were
-/// actually passed to the solver — it only verifies structural correctness (both cases
-/// appear and are non-Undef). True per-case options observability requires the
-/// `@optimized` FEA trampoline (out of scope for `make_simple_engine`).
-///
-/// The RED/GREEN distinction for step-3 vs step-4 is therefore expressed through the
-/// correctness of per-case options RESOLUTION in `eval_solve_load_cases`
-/// (`crates/reify-expr/src/lib.rs`): step-2 uses shared options for all cases; step-4
-/// reads each case's own `options` field.
+/// Which options a case resolves to is pinned at its one home, the
+/// `compute_targets::load_cases` unit tests; that a case's own options reach its
+/// solve is observed by `a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error`.
 ///
 /// Bindings:
 ///   `lc_high`  = `LoadCase(name: "high_res", ..., options: some(ElasticOptions(deterministic: true)))`
@@ -801,18 +804,12 @@ fn get_pcof_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 /// Verifies:
 ///  - The per-case `options: some(...)` syntax compiles without Error diagnostics.
 ///  - Both `"high_res"` and `"low_res"` appear in the result map.
-///  - Both per-case values are non-Undef (the solve did not fall through to Undef on
-///    the per-case options path).
+///  - Both per-case values are solved `ElasticResult`s.
 ///  - `case_names(result)` returns the keys in lexicographic order.
-///
-/// See `PER_CASE_OPTIONS_SOURCE` for the architecture note explaining why this test
-/// cannot distinguish step-2 (shared options for all cases) from step-4 (per-case
-/// options resolution) using `make_simple_engine()`.
 #[test]
 fn solve_load_cases_per_case_options_both_cases_appear() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(PER_CASE_OPTIONS_SOURCE);
-    let mut engine = make_simple_engine();
-    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let mut engine = production_engine();
     let result = engine.eval(&compiled);
 
     let eval_errors = collect_errors(&result.diagnostics);
@@ -838,7 +835,7 @@ fn solve_load_cases_per_case_options_both_cases_appear() {
                         cases.len(),
                         cases.keys().collect::<Vec<_>>()
                     );
-                    // "high_res" (per-case options: some) must be present and non-Undef
+                    // "high_res" (per-case options: some) must be present and solved
                     let high = cases
                         .get(&Value::String("high_res".to_string()))
                         .unwrap_or_else(|| {
@@ -847,12 +844,8 @@ fn solve_load_cases_per_case_options_both_cases_appear() {
                                 cases.keys().collect::<Vec<_>>()
                             )
                         });
-                    assert!(
-                        !high.is_undef(),
-                        "per-case result for \"high_res\" (options: some) must be non-Undef; \
-                         got: {high:?}"
-                    );
-                    // "low_res" (per-case options: none → uses shared) must be present and non-Undef
+                    assert_real_elastic_result("high_res", high);
+                    // "low_res" (per-case options: none → uses shared) must be present and solved
                     let low = cases
                         .get(&Value::String("low_res".to_string()))
                         .unwrap_or_else(|| {
@@ -861,11 +854,7 @@ fn solve_load_cases_per_case_options_both_cases_appear() {
                                 cases.keys().collect::<Vec<_>>()
                             )
                         });
-                    assert!(
-                        !low.is_undef(),
-                        "per-case result for \"low_res\" (options: none → shared) must be non-Undef; \
-                         got: {low:?}"
-                    );
+                    assert_real_elastic_result("low_res", low);
                 }
                 other => panic!("result[\"cases\"] must be Value::Map, got: {other:?}"),
             }
@@ -949,15 +938,14 @@ fn get_two_case_shared_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value 
 }
 
 /// Entry-count guard: 1-case and 2-case `solve_load_cases` produce the
-/// expected number of per-case entries (1 and 2 respectively), both non-Undef.
+/// expected number of per-case entries (1 and 2 respectively), each solved.
 ///
 /// # What this verifies
 ///
 /// - A 1-case solve (baseline) produces a MultiCaseResult with exactly 1 entry.
 /// - A 2-case solve on the SAME body/material/options but DIFFERENT loads produces
 ///   exactly 2 distinct entries — verifying each case is solved independently.
-/// - Neither case result is `Value::Undef` — neither solve fell through to the
-///   silent-Undef path.
+/// - Every case result is a solved `ElasticResult`.
 ///
 /// # What this does NOT verify (and why the name was corrected)
 ///
@@ -967,9 +955,8 @@ fn get_two_case_shared_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value 
 ///
 /// `CacheStats.realization_entries` now EXISTS (task 4152) — a monotonic count of
 /// new terminal realization-cache entries. But it still cannot be asserted HERE:
-/// `make_simple_engine()` is kernel-less, and `invoke_solve_elastic_static`
-/// evaluates the contract body DIRECTLY without routing through the `@optimized`
-/// trampoline, so no volume-mesh ComputeNode is created and no realization occurs.
+/// the dims overload meshes a synthetic box inside the `solver::multi_case`
+/// trampoline from `length`/`width`/`height`, so no realization occurs.
 /// The counter would read 0 before and after — a vacuous assertion. The
 /// 1-case/2-case entry-count comparison remains the only observable signal
 /// available here, and it is fully covered by
@@ -999,8 +986,7 @@ fn get_two_case_shared_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value 
 fn solve_load_cases_one_vs_two_cases_entry_count() {
     // ── 1-case baseline ───────────────────────────────────────────────────────
     let compiled1 = bootstrap_parse_and_compile_with_stdlib(SINGLE_CASE_SOURCE);
-    let mut engine1 = make_simple_engine();
-    reify_eval::compute_targets::register_compute_fns(&mut engine1);
+    let mut engine1 = production_engine();
     let result1 = engine1.eval(&compiled1);
 
     let eval_errors1 = collect_errors(&result1.diagnostics);
@@ -1033,15 +1019,11 @@ fn solve_load_cases_one_vs_two_cases_entry_count() {
     let only_val = single_cases
         .get(&Value::String("only".to_string()))
         .unwrap();
-    assert!(
-        !only_val.is_undef(),
-        "1-case \"only\" result must be non-Undef; got: {only_val:?}"
-    );
+    assert_real_elastic_result("only", only_val);
 
     // ── 2-case solve (same body, different loads) ─────────────────────────────
     let compiled2 = bootstrap_parse_and_compile_with_stdlib(TWO_CASE_SHARED_MESH_SOURCE);
-    let mut engine2 = make_simple_engine();
-    reify_eval::compute_targets::register_compute_fns(&mut engine2);
+    let mut engine2 = production_engine();
     let result2 = engine2.eval(&compiled2);
 
     let eval_errors2 = collect_errors(&result2.diagnostics);
@@ -1070,10 +1052,7 @@ fn solve_load_cases_one_vs_two_cases_entry_count() {
         let val = two_cases
             .get(&Value::String(key.to_string()))
             .unwrap_or_else(|| panic!("2-case result must contain key \"{key}\""));
-        assert!(
-            !val.is_undef(),
-            "2-case \"{key}\" result must be non-Undef; got: {val:?}"
-        );
+        assert_real_elastic_result(key, val);
     }
 }
 
@@ -1096,8 +1075,7 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
         &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 50)),\n"),
     );
     let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
-    let mut engine = make_simple_engine();
-    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let mut engine = production_engine();
     let result = engine.eval(&compiled);
 
     let errors = collect_errors(&result.diagnostics);
@@ -1108,4 +1086,50 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
         "expected an FeaCgCapExhausted Error, got: {:#?}",
         result.diagnostics
     );
+}
+
+// ── A solve_load_cases call nested in a constraint ──────────────────────────
+
+/// [`SOLVE_LOAD_CASES_SOURCE`]'s two cases, solved inside two constraints
+/// rather than in a cell. The 1000 N case's peak stress is about 6 MPa, so
+/// `> 1Pa` holds and `< 1Pa` does not.
+const NESTED_SOLVE_CONSTRAINT_SOURCE: &str = r#"
+structure def NestedSolveConstraintFixture {
+    let lc1       = LoadCase(
+        name:     "operating",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
+    )
+    let lc2       = LoadCase(
+        name:     "overload",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 2000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
+    )
+    let body = box(1000mm, 100mm, 100mm)
+    constraint max(envelope_von_mises(solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1, lc2], ElasticOptions()))) > 1Pa
+    constraint max(envelope_von_mises(solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1, lc2], ElasticOptions()))) < 1Pa
+}
+"#;
+
+/// The nested-call constraint path (PRD builtin-registry-migration §5 row 14).
+/// Both verdicts are decidable only from real per-case stress fields, which
+/// only the `solver::multi_case` trampoline produces.
+#[test]
+fn a_solve_load_cases_call_nested_in_a_constraint_is_decided_by_the_trampoline() {
+    let compiled = bootstrap_parse_and_compile_with_stdlib(NESTED_SOLVE_CONSTRAINT_SOURCE);
+    let result = production_engine().check(&compiled);
+
+    for (index, expected) in [(0, Satisfaction::Satisfied), (1, Satisfaction::Violated)] {
+        let id = ConstraintNodeId::new("NestedSolveConstraintFixture", index);
+        let entry = result
+            .constraint_results
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap_or_else(|| panic!("no verdict for {id}; got {:?}", result.constraint_results));
+        assert_eq!(
+            (entry.satisfaction, &entry.indeterminate_reason),
+            (expected, &None),
+            "{id} must be decided from the trampoline's per-case stress fields"
+        );
+    }
 }

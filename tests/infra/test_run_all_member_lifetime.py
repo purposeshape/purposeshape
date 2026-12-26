@@ -45,7 +45,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_all_fixture import run_all_env, write_executable  # noqa: E402  (imported after sys.path manipulation)
+from run_all_fixture import run_all_env, write_member  # noqa: E402  (imported after sys.path manipulation)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_ALL = REPO_ROOT / "tests" / "infra" / "run_all.sh"
@@ -146,12 +146,10 @@ class Fixture:
         for d in (self.infra, self.state, self.tmp):
             d.mkdir()
         for name in members:
-            write_executable(self.infra / name, MEMBERS[name].replace("@TOKEN@", self.token))
-        self.manifest = self.root / "classification.manifest"
-        self.manifest.write_text("".join(f"{name} pool\n" for name in members))
+            write_member(self.infra / name, "pool", MEMBERS[name].replace("@TOKEN@", self.token))
 
     def env(self, knobs):
-        return run_all_env(self.root, self.manifest, TMPDIR=str(self.tmp), FIXTURE_STATE=str(self.state), **knobs)
+        return run_all_env(self.root, TMPDIR=str(self.tmp), FIXTURE_STATE=str(self.state), **knobs)
 
     def argv(self):
         return ["bash", str(RUN_ALL), str(self.infra)]

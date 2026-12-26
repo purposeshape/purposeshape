@@ -53,5 +53,9 @@ pub structure Assembly {
 
     // (g) Manual lift: translate a child body into parent coordinates.
     // Retained pattern for explicit boolean-composition workflows (see §8.3).
+    // On the new engine `self.bolt.body` is already placed by the sub's `at`
+    // (docs/prds/geometry-on-the-core.md 5.5, Q5), so this `translate` moves
+    // it a second time. This fixture is only parsed, so its parse test is
+    // unchanged.
     let placed = translate(self.bolt.body, 5mm, 0mm, 0mm)
 }

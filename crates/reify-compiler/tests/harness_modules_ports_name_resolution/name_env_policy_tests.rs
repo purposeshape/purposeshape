@@ -104,6 +104,7 @@ fn trait_def(name: &str) -> CompiledTrait {
 fn function(name: &str, param: &str, param_ty: Type, return_ty: Type) -> CompiledFunction {
     let params = vec![(param.to_string(), param_ty)];
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,

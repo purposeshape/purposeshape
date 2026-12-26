@@ -40,6 +40,7 @@ from reify_verify.plan import (
     JobserverUnset,
     Launcher,
     Marker,
+    NextestBuild,
     NextestFlags,
     NextestRun,
     NodeLaneJoin,
@@ -117,6 +118,7 @@ def _header_data(header: PlanHeader) -> dict:
         "action": header.action.value,
         "profile": header.profile_selection.value,
         "profiles": [profile.value for profile in header.profiles],
+        "profile_widened": None if header.profile_widened is None else header.profile_widened.value,
         "scope": header.scope.value,
         "include_infra": int(header.include_infra),
         "role": header.role.value,
@@ -203,6 +205,8 @@ def render_command(command: Command) -> str:
             return _infra_leaf_loop(command)
         case NextestRun():
             return _nextest_run(command)
+        case NextestBuild():
+            return _nextest_build(command)
         case ConfirmRecorded():
             return _confirm_recorded(command)
         case SlotFdClosed(body=body):
@@ -272,6 +276,14 @@ def _nextest_run(run: NextestRun) -> str:
         f"{KILL_AFTER} {run.wall} {run.prio}cargo nextest run "
         f"{_test_target(run.selector, run.release, run.features)}"
         f"{heavy}{no_fail_fast}{threads}{retry} --config-file {run.config_file}"
+    )
+
+
+def _nextest_build(build: NextestBuild) -> str:
+    """`--no-run` right after `run`, so a grep for `cargo nextest run <selector>` matches the run alone."""
+    return (
+        f"{KILL_AFTER} {build.wall} {build.prio}cargo nextest run --no-run "
+        f"{_test_target(build.selector, build.release, build.features)} --config-file {build.config_file}"
     )
 
 

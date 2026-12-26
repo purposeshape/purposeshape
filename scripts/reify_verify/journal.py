@@ -32,6 +32,7 @@ from reify_verify import knobs
 from reify_verify.bashcall import ScriptCall
 from reify_verify.journalplan import JournalStep, write_plan
 from reify_verify.maincheckout import main_checkout_dir
+from reify_verify.nextest import confirm_report
 
 VERIFY_LEDGER = ScriptCall("scripts/verify-ledger.py")
 JOURNAL_PREFIX = "reify-verify-journal."
@@ -95,8 +96,7 @@ class Journal:
     def step_ended(self, index: int, rc: int) -> None:
         self._append(f'{{"ev":"step_end","index":{index},"at":{_epoch(time.time())},"rc":{rc}}}')
         if index in self._snapshots:
-            junit = str(knobs.resolve(knobs.CONFIRM_JUNIT, self._tool.env).value)
-            self._boundary(index, "after", "--junit", junit)
+            self._boundary(index, "after", "--junit", confirm_report(self._tool.env))
 
     def finalize(self, exit_code: int, signal: str) -> None:
         """Append the run's record, carrying `exit_code` and `signal` (INT, TERM, HUP or ""), then remove the journal."""

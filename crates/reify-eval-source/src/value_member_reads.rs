@@ -216,14 +216,11 @@ impl<'v, T: Tables> Values<'v, T> {
                 self.read_members(predicate, report);
                 self.bind(variable_id, shadowed);
             }
-            CompiledExprKind::UserFunctionCall {
-                function_name,
-                args,
-            } => {
+            CompiledExprKind::UserFunctionCall { callee, args } => {
                 let callees = self
                     .functions
                     .iter()
-                    .filter(|function| function.name == *function_name);
+                    .filter(|function| function.is(callee));
                 for argument in written_arguments(args, callees) {
                     self.read_members(argument, report);
                 }

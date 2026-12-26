@@ -4,8 +4,9 @@
 //!
 //! Motivation: per-file test wrappers (m5_integration, m8_stdlib_integration,
 //! m11_full_integration, …) cover a subset of the example files, but files
-//! without a wrapper drift silently.  This test walks the directory and catches
-//! every file at once.
+//! without a wrapper drift silently.  This test takes every `.ri` file git's
+//! index tracks under `examples/` and catches every file at once; an untracked
+//! scratch file is not corpus and is never compiled here.
 
 use std::path::{Path, PathBuf};
 
@@ -13,14 +14,16 @@ use reify_test_support::ctor_conformance_debt::{
     CTOR_CONFORMANCE_MIGRATION_DEBT, debt_entry_matches, is_migration_debt_diagnostic,
     param_name_from_ctor_diagnostic,
 };
-use reify_test_support::examples_corpus::{discover_ri_files, examples_dir, filter_skipped};
+use reify_test_support::examples_corpus::{
+    examples_dir, filter_skipped, tracked_ri_files, tracked_ri_paths,
+};
 use reify_test_support::missing_paths_under;
 use reify_test_support::is_ctor_conformance_code;
 use reify_test_support::strict_compile;
 
-/// Discovery-regression TRIPWIRE, NOT a corpus-size target: catches a walk
-/// bug, a bad path resolution, or a refactor that stops [`discover_ri_files`]
-/// from recursing. Derived from [`MIN_EXERCISED_RI_FILES`] plus
+/// Discovery-regression TRIPWIRE, NOT a corpus-size target: catches a bad
+/// path resolution, or a corpus whose files [`tracked_ri_files`] no longer
+/// finds in git's index. Derived from [`MIN_EXERCISED_RI_FILES`] plus
 /// [`SKIP_SET`]'s size so the two floors cannot drift apart from each other;
 /// [`discovery_floor_tracks_the_live_corpus`] is what keeps
 /// `MIN_EXERCISED_RI_FILES` itself fresh against the live corpus. Lower
@@ -146,7 +149,8 @@ const SKIP_SET: &[(&str, &str)] = &[
     ),
 ];
 
-/// Bulk smoke: walk `examples/*.ri`, parse each file and compile it strictly
+/// Bulk smoke: take every tracked `.ri` under `examples/` ([`tracked_ri_files`]),
+/// parse each file and compile it strictly
 /// ([`strict_compile`]), accumulate every file that produces an Error-severity
 /// diagnostic, and panic once at the end with a report covering ALL failures.
 ///
@@ -156,13 +160,13 @@ const SKIP_SET: &[(&str, &str)] = &[
 fn all_examples_parse_and_compile_strict() {
     let mut failures: Vec<(String, String)> = Vec::new();
 
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
     let total = paths.len();
     assert!(
         total >= MIN_DISCOVERED_RI_FILES,
-        "examples_smoke discovered only {} .ri files, below the \
+        "examples_smoke found only {} tracked .ri files, below the \
          MIN_DISCOVERED_RI_FILES floor of {} — did the examples/ directory \
-         move or get renamed, or did discover_ri_files() stop recursing?",
+         move or get renamed, or lose its tracked files?",
         total,
         MIN_DISCOVERED_RI_FILES
     );
@@ -225,21 +229,21 @@ fn all_examples_parse_and_compile_strict() {
 #[test]
 fn no_example_emits_ctor_field_conformance_diagnostics() {
     // Fail fast on the discovery floor BEFORE the corpus walk. This pre-check
-    // is a directory walk only, whereas ctor_conformance_corpus_walk() compiles
+    // is a git index listing only, whereas ctor_conformance_corpus_walk() compiles
     // every exercised file inside its OnceLock — so reading walk.exercised here
     // instead would pay for the whole corpus before reporting a misconfigured
-    // discover_ri_files()/SKIP_SET. Deliberately symmetric with the eval-side
+    // tracked_ri_files()/SKIP_SET. Deliberately symmetric with the eval-side
     // gate in
     // auto_type_param_determinism_tests.rs::v0_1_example_corpus_compile_and_check_time_is_bounded,
     // which is fail-fast for the same reason.
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
     let exercised = exercised_paths(&paths).len();
     assert!(
         exercised >= MIN_EXERCISED_RI_FILES,
         "ctor-conformance corpus gate exercised only {} .ri files, below the \
          MIN_EXERCISED_RI_FILES floor of {} (SKIP_SET has {} entries) — did \
-         the examples/ directory move or get renamed, did discover_ri_files() \
-         stop recursing, or did SKIP_SET grow unexpectedly?",
+         the examples/ directory move or get renamed, did it lose its tracked \
+         files, or did SKIP_SET grow unexpectedly?",
         exercised,
         MIN_EXERCISED_RI_FILES,
         SKIP_SET.len()
@@ -382,8 +386,8 @@ fn exercised_paths(paths: &[PathBuf]) -> Vec<(&PathBuf, String)> {
 ///
 /// Measures `exercised` via the same [`exercised_paths`] helper the gate
 /// calls, so this test can never disagree with the gate it ratchets.
-/// Directory walk only — no compile, no check — so it stays as cheap as the
-/// other sanity guards here.
+/// A git index listing only — no compile, no check — so it stays as cheap as
+/// the other sanity guards here.
 ///
 /// Also asserts that `exercised_paths` excluded exactly `SKIP_SET.len()`
 /// files: `total - exercised` must equal `SKIP_SET.len()`, or a SKIP_SET key
@@ -394,7 +398,7 @@ fn exercised_paths(paths: &[PathBuf]) -> Vec<(&PathBuf, String)> {
 /// that the key string equals the one `exercised_paths` filters on.
 #[test]
 fn discovery_floor_tracks_the_live_corpus() {
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
     let total = paths.len();
     let exercised = exercised_paths(&paths).len();
 
@@ -444,7 +448,7 @@ fn discovery_floor_tracks_the_live_corpus() {
 #[test]
 fn ctor_conformance_walk_exercises_exactly_the_exercised_paths_set() {
     let walk_exercised = ctor_conformance_corpus_walk().exercised;
-    let helper_exercised = exercised_paths(&discover_ri_files(examples_dir())).len();
+    let helper_exercised = exercised_paths(&tracked_ri_files(examples_dir())).len();
 
     assert_eq!(
         walk_exercised, helper_exercised,
@@ -542,7 +546,7 @@ fn ctor_conformance_corpus_walk() -> &'static CtorConformanceWalk {
     static WALK: OnceLock<CtorConformanceWalk> = OnceLock::new();
     WALK.get_or_init(|| {
         let mut violations: Vec<CtorConformanceViolation> = Vec::new();
-        let paths = discover_ri_files(examples_dir());
+        let paths = tracked_ri_files(examples_dir());
         let exercised_list = exercised_paths(&paths);
         let exercised = exercised_list.len();
 
@@ -693,8 +697,8 @@ fn ctor_conformance_one(
 // ─── best_practices/ corpus catalogue guard (task #5397) ─────────────────────
 //
 // The `examples/best_practices/` exemplar corpus is *compile*-gated for free by
-// this file: `discover_ri_files` walks `examples/` recursively, so every
-// exemplar is already covered by `all_examples_parse_and_compile_strict`
+// this file: `tracked_ri_files` lists every tracked `.ri` under `examples/`
+// at any depth, so every exemplar is already covered by `all_examples_parse_and_compile_strict`
 // and `no_example_emits_ctor_field_conformance_diagnostics` with no new infra.
 //
 // What is NOT covered for free is the corpus's hand-maintained catalogue. The
@@ -746,10 +750,13 @@ Re-verify with: cargo test -p reify-compiler --test harness_compilation_surface 
 /// Bidirectional filename correspondence between the `examples/best_practices/`
 /// corpus directory and its `INDEX.md`:
 ///
-/// 1. every `*.ri` file in the corpus directory is named somewhere in
-///    `INDEX.md`; and
-/// 2. every bare `*.ri` filename named in `INDEX.md` is a file that actually
-///    exists in the corpus directory.
+/// 1. every tracked `*.ri` file directly in the corpus directory is named
+///    somewhere in `INDEX.md`; and
+/// 2. every bare `*.ri` filename named in `INDEX.md` is a tracked file directly
+///    in the corpus directory.
+///
+/// "Tracked" is git's index ([`corpus_ri_files`]): an untracked exemplar is
+/// neither part of the corpus nor a valid INDEX target.
 ///
 /// It deliberately asserts nothing about prose, wording, ordering, or entry
 /// format — those are documentation, and pinning them would just make the index
@@ -787,7 +794,7 @@ fn best_practices_index_matches_corpus_directory() {
     let ri_files = corpus_ri_files(&dir);
     if ri_files.is_empty() {
         violations.push(format!(
-            "corpus directory '{}' contains no *.ri exemplars — an empty \
+            "corpus directory '{}' contains no tracked *.ri exemplars — an empty \
              best-practices corpus is drift, not a valid state",
             dir.display()
         ));
@@ -802,7 +809,7 @@ fn best_practices_index_matches_corpus_directory() {
     });
     let referenced = index_ri_references(&index_text);
 
-    // ── Direction 1: file on disk -> entry in INDEX.md ───────────────────
+    // ── Direction 1: tracked file -> entry in INDEX.md ───────────────────
     for name in &ri_files {
         if !referenced.iter().any(|r| r == name) {
             violations.push(format!(
@@ -812,11 +819,11 @@ fn best_practices_index_matches_corpus_directory() {
         }
     }
 
-    // ── Direction 2: entry in INDEX.md -> file on disk ───────────────────
+    // ── Direction 2: entry in INDEX.md -> tracked file ───────────────────
     for name in &referenced {
         if !ri_files.iter().any(|f| f == name) {
             violations.push(format!(
-                "{} names '{}' but no such file exists in the corpus directory",
+                "{} names '{}' but no such tracked file exists in the corpus directory",
                 CORPUS_INDEX_NAME, name
             ));
         }
@@ -840,34 +847,22 @@ fn report_corpus_violations(violations: Vec<String>) {
     );
 }
 
-/// Basenames of the `*.ri` files directly inside `dir`, sorted for deterministic
-/// reporting.
+/// Basenames of the tracked `*.ri` files directly inside `dir`, sorted for
+/// deterministic reporting.
 ///
-/// Deliberately a flat (non-recursive) read: the corpus is a single flat drawer
-/// of idiom exemplars by design, and a nested subdirectory appearing here is a
-/// structural change that should be reviewed rather than silently absorbed by
-/// the guard.
+/// Read from git's index ([`tracked_ri_paths`]), so an untracked exemplar is
+/// neither "in the corpus" nor a valid INDEX target, matching every other
+/// corpus gate in this file.
+///
+/// Deliberately flat: only keys with no `/` count. The corpus is a single flat
+/// drawer of idiom exemplars by design, and a nested subdirectory appearing
+/// here is a structural change that should be reviewed rather than silently
+/// absorbed by the guard.
 fn corpus_ri_files(dir: &Path) -> Vec<String> {
-    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| {
-        panic!(
-            "examples_smoke: cannot read directory '{}': {}",
-            dir.display(),
-            e
-        )
-    });
-    let mut names: Vec<String> = Vec::new();
-    for entry in entries {
-        let entry = entry.expect("IO error reading best_practices dir entry");
-        let path: PathBuf = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("ri") {
-            continue;
-        }
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            names.push(name.to_string());
-        }
-    }
-    names.sort();
-    names
+    tracked_ri_paths(dir)
+        .into_iter()
+        .filter(|key| !key.contains('/'))
+        .collect()
 }
 
 /// Corpus-local `*.ri` filenames referenced anywhere in `text`, deduplicated and

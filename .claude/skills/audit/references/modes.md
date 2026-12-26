@@ -60,7 +60,7 @@ reify-audit \
 
 ---
 
-## §4 Pattern-restricted mode (`--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE`)
+## §4 Pattern-restricted mode (`--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC`)
 
 **When to use:** User wants to run only one detector, e.g. `/audit --pattern P5`, `/audit --pattern PTODO`, `/audit --pattern PDEAD`, or `/audit --pattern PDOCCOVER`.
 
@@ -68,7 +68,7 @@ reify-audit \
 
 ```bash
 reify-audit \
-  --pattern <P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE> \
+  --pattern <P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC> \
   --runs-db    "$REPO_ROOT/data/orchestrator/runs.db" \
   --project-root "$REPO_ROOT"
 ```
@@ -90,6 +90,7 @@ reify-audit \
 { "patterns": ["PPRDSTATUS"] } // opt-in: PRD status-prose drift (reads the loaded task corpus)
 { "patterns": ["PLINECITE"] } // structural opt-in: hard line cites in tracked code comments (line-cite High; merge-gated)
 { "patterns": ["POLDCORE"] }  // opt-in: the old-core hold (reads the loaded task corpus)
+{ "patterns": ["PSPEC"] }     // structural opt-in: spec-conformance anchor cites, coverage, baseline owners (reads task statuses)
 ```
 
 **Detectors run:** The named detector only.
@@ -158,6 +159,21 @@ POLDCORE (`--pattern POLDCORE`) checks the hold on the old evaluation core: work
 - **Not detectable:** a task whose edge was removed without a release. The store records a hold only as the edge itself, so such a task looks like one never held, and it is reported only when it meets the rule.
 - **No jcodemunch**, and `--task` is ignored (§6).
 
+### PSPEC — notes
+
+PSPEC (`--pattern PSPEC`) reads the Ring-1 language-spec conformance suite statically: the `//@ anchors:` cites of every tracked section fixture (`crates/reify-spec-conformance/fixtures/<section>/*.ri`; a `fixtures/_*/` resident is not a section and is never read), the spec's anchors (`docs/reify-language-spec.md`) and its tombstones (`docs/reify-language-spec.tombstones`), the coverage waivers (`crates/reify-spec-conformance/coverage-waivers.txt`) and the divergence baseline (`crates/reify-spec-conformance/divergence-baseline.txt`). It is **opt-in only**: its cite lane's Highs track a corpus every wave grows, and the exit code is the High count; its merge-time run is the suite's infra wrapper. The `crates/reify-audit/src/pspec.rs` module doc is canonical. Kinds, each the summary prefix:
+
+- `dangling-anchor-cite:` (High) — a cited id that no spec anchor and no tombstone carries. Subject the fixture, at its anchors line.
+- `tombstoned-anchor-cite:` (High) — a cited id retired in the tombstones; cite the clause's live anchor. Same subject and line.
+- `uncovered-anchor:` (Low, logged only) — a live anchor no fixture cites and no waiver names. Subject the spec, at the anchor's line. Coverage is **report-only until the ψ wave, #6789**; it is quantified over anchored paragraphs only.
+- `unanchored-sections:` (Low, logged only) — at most one per run, subject the spec, naming the numbered sections that hold no anchor (capped list with the full count).
+- `coverage-waiver-invalid:` (Medium) — the waiver file is unreadable, a row breaks the `sc-xxxxxx :: <reason>` grammar or its id order, or a row waives an anchor that is not live or that a fixture cites. Subject the waiver file; the detail names the line.
+- `baseline-owner-not-live:` — a divergence-baseline row whose owner PTODO's liveness lane finds terminal, parked or unknown. It **restates PTODO's ledger verdict**: same line, severity and evidence, and the detail names PTODO's kind (`orphaned` High, `parked-on-anchor` / `unknown-id` Medium). PSPEC owns no liveness rule (`ptodo::ledger_liveness`). Silent when the run has no task statuses.
+- `spec-unreadable:` (High) — the spec or its tombstones are absent, unreadable or malformed. The cite and coverage lanes then report nothing else, so a broken input never reads as clean; the baseline-owner lane still runs.
+
+- **Task source:** the run's task statuses, like PDCHECK; no task corpus. The suite's own test target writes the same coverage derivation (`reify_spec_conformance::coverage`) as `target/spec-conformance/coverage.json`.
+- **No jcodemunch**, and `--task` is ignored (§6).
+
 ---
 
 ## §5 Markdown format (`--format markdown`)
@@ -196,6 +212,7 @@ Slice-2 deeper rendering (per-finding evidence expansion, links to task URLs) is
 | `--task` with PTODO, PDSSENTINEL, PDIAG or PDOCCOVER | No narrowing: these structural lanes ignore the flag and always sweep the whole tracked tree |
 | `--task` with PPRDSTATUS | No narrowing: findings are keyed by PRD path, so every tracked PRD is checked against the whole loaded task corpus |
 | `--task` with POLDCORE | No narrowing: the holder's state and the list fault are not per task, so the whole loaded task corpus is checked |
+| `--task` with PSPEC | No narrowing: findings are keyed by fixture, spec, waiver or baseline path, so the whole suite is checked |
 | `--format markdown` | Adds markdown output to **any** of the above |
 
 **`--pre-done` is NOT composable from the skill.** It is reserved exclusively for the dark-factory D-1 pre-done hook (`REIFY_AUDIT_PREDONE_CMD`). The skill never passes `--pre-done` to the CLI. If a user asks to simulate a pre-done check, use `--task <id> --pattern P5 --no-jcodemunch` instead, which runs P5 in periodic-sweep (not blocking) mode and, like the hook, never connects. Without `--no-jcodemunch` the run dials jcodemunch for P5's H2 pass, and a port that accepts but never replies costs the client's HTTP timeout (`HTTP_TIMEOUT_SECS` in `jcodemunch_client.rs`, 60 s) before H2 is skipped.

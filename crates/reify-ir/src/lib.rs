@@ -27,6 +27,7 @@ pub mod boundary_attachment;
 pub mod color;
 pub mod completeness;
 pub mod constraint;
+pub mod datum_attrs;
 pub mod datum_projection;
 mod declared_partition;
 pub mod dense_sdf;
@@ -34,6 +35,8 @@ pub mod direction;
 pub mod direction_decode;
 pub mod expr;
 pub mod field_disposition;
+mod float_identity;
+pub mod fn_ref;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
@@ -109,7 +112,9 @@ pub use expr::{
     TAG_REFLECTIVE_CELL_LIST, TAG_RESOLVE_SELECTOR, TAG_SET_LITERAL, TAG_UN_OP,
     TAG_USER_FUNCTION_CALL, TAG_VALUE_REF, UnOp,
 };
+pub use datum_attrs::{DatumAttrs, DatumForm};
 pub use geometry::{
+    AnalyticDatum, AnalyticDatumWireError,
     AttributeHistory, AxisSign, BRepKind, BooleanOpHistoryRecords, BooleanOpParents,
     BooleanOpParentsError, CapKind, CapabilityDescriptor, DEFAULT_CONTAINS_TOLERANCE_M,
     DEFAULT_GEO_EQUIV_SAMPLE_COUNT, DEFAULT_POINT_ON_SHAPE_TOLERANCE_M,
@@ -127,6 +132,7 @@ pub use geometry::{
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
+pub use fn_ref::FnRef;
 pub use field_disposition::{
     AllowlistedField, DegradedField, FieldDispositionDeclaration, FieldDispositionPartitionError,
     StaleUndeclaredWrite, UndeclaredWrite,

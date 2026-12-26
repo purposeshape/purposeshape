@@ -12,13 +12,17 @@ use reify_compiler::{
     EntityKind, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry,
     WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts, seed_prelude_units,
 };
-use reify_core::{DefinitionName, ModuleName, ModulePath, PathName};
+use reify_core::{DefinitionName, ModuleName, ModulePath, PathName, SourceSpan};
 use reify_ir::{CompiledFunction, EnumDef};
 
-/// One module as the second output lowers it: its parse, its compile, and the
-/// modules its compile bound names against.
+use crate::precision::{self, PrecisionLength};
+
+/// One module as the second output lowers it: its source text, its parse,
+/// its compile, and the modules its compile bound names against.
 pub(crate) struct ModuleContext<'m> {
     name: Option<ModuleName>,
+    /// The text `parsed` was parsed from: what a span of it is a slice of.
+    source: &'m str,
     parsed: &'m ParsedModule,
     compiled: &'m CompiledModule,
     /// What a sub's written target can bind to, any kind: the module's own
@@ -63,9 +67,10 @@ impl<'m> ModuleContext<'m> {
     /// `tier` is the modules the module's compile binds against when it does
     /// not opt out with `#no_prelude`; `compiled_against` is the prelude the
     /// existing compile compiled it against, in that order; `name` is `None`
-    /// for the entry file.
+    /// for the entry file; `source` is the text `parsed` was parsed from.
     pub(crate) fn new(
         name: Option<ModuleName>,
+        source: &'m str,
         parsed: &'m ParsedModule,
         compiled: &'m CompiledModule,
         tier: Vec<&'m CompiledModule>,
@@ -159,6 +164,7 @@ impl<'m> ModuleContext<'m> {
         let units = unit_registry(compiled, &prelude);
         Self {
             name,
+            source,
             parsed,
             compiled,
             sub_targets,
@@ -255,6 +261,22 @@ impl<'m> ModuleContext<'m> {
         self.parsed
     }
 
+    /// The source text of `span`, a span of this module's parse.
+    pub(crate) fn source(&self, span: SourceSpan) -> &'m str {
+        let source = self.source;
+        source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or_else(|| {
+                panic!(
+                    "a span of module `{}`'s parse, {}..{}, lies in its {}-byte source",
+                    self.parsed.path,
+                    span.start,
+                    span.end,
+                    source.len()
+                )
+            })
+    }
+
     pub(crate) fn path(&self) -> &'m ModulePath {
         &self.parsed.path
     }
@@ -292,6 +314,29 @@ impl<'m> ModuleContext<'m> {
                     trait_default: (!assoc_fn.is_override).then_some(assoc_fn.trait_name.as_str()),
                 })
             })
+    }
+
+    /// The module's tolerance class: its first well-formed module-level
+    /// `#precision`, as the existing compile stores it.
+    pub(crate) fn precision(&self) -> Option<PrecisionLength> {
+        precision::of_module(self.compiled)
+    }
+
+    /// The own tolerance class of the structure or occurrence definition or
+    /// the purpose `name` this module declares, the first of that name: the
+    /// first well-formed `#precision` its body writes.
+    pub(crate) fn own_precision(&self, name: &str) -> Option<PrecisionLength> {
+        let pragmas = self
+            .parsed
+            .declarations
+            .iter()
+            .find_map(|decl| match decl {
+                Declaration::Structure(def) if def.name == name => Some(&def.pragmas),
+                Declaration::Occurrence(def) if def.name == name => Some(&def.pragmas),
+                Declaration::Purpose(def) if def.name == name => Some(&def.pragmas),
+                _ => None,
+            })?;
+        precision::of_block(pragmas)
     }
 
     /// The trait bounds and the members of the structure or occurrence

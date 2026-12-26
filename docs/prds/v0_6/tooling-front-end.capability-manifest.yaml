@@ -205,9 +205,10 @@ tasks:
   - name: hover-placed
     binding: 'producer-self — #7272 placed hover through on_document, the helper that calls BlockingWorkPlacement::run; ι labels runs with LspMethod, so the check binds the method named at the hover call site. Re-anchored 2026-12-10 in three writes (yaml, md twin, task metadata) from \.run\("hover", which stopped matching when #7272 introduced on_document'
     verdict: PASS
+    # Re-anchored 2026-12-24: the call site now passes uri, not &uri.
     delivered_check:
       kind: grep
-      pattern: '\.on_document\(&uri, LspMethod::Hover'
+      pattern: '\.on_document\(&?uri, LspMethod::Hover'
       paths:
       - crates/reify-lsp/src/server.rs
       expect: present
@@ -332,9 +333,10 @@ tasks:
   - name: optional-id
     binding: 'probe 2026-10-12: notifications/initialized -> {"id":null,"error":{"code":-32700}} on the stdio transport'
     verdict: PASS
+    # Re-anchored 2026-12-25: the field is now private.
     delivered_check:
       kind: grep
-      pattern: 'pub id: Option<'
+      pattern: '^[[:space:]]*(pub )?id: Option<'
       paths:
       - crates/reify-mcp/src/jsonrpc.rs
       expect: present

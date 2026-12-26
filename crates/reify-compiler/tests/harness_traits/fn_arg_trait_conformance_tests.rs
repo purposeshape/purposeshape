@@ -198,7 +198,7 @@ structure TOk {{
 /// non-conforming call is missed.
 ///
 /// This test is deterministically RED on the step-8 implementation because:
-/// - `merge_prelude_functions` preserves declaration order, so
+/// - `build_resolution_functions` preserves declaration order, so
 ///   `resolution_functions == [couple(DrivingJoint), couple(Real), ...]`.
 /// - A name-keyed `HashMap` collapses both to the LAST-inserted `couple(Real)`.
 /// - `Real` is not trait-carrying → conformance check is skipped → error missed

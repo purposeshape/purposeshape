@@ -3,8 +3,25 @@
 //! Variants (`is_pub`, `optimized_target`, ...) are spelled with struct-update
 //! syntax: `CompiledFunction { is_pub: true, ..compiled_function(..) }`.
 
-use reify_core::{ContentHash, Type};
+use reify_core::{ContentHash, ModulePath, Type};
 use reify_ir::{CompiledExpr, CompiledFnBody, CompiledFunction};
+
+/// The module every hand-built function and call of these builders names:
+/// `test`, the module `crate::compile`'s helpers (`bootstrap_compile_source`
+/// and its siblings) compile a source as, so a hand-built call and a compiled
+/// function, or the reverse, match under the exact lookup (PRD
+/// cross-module-lexical-scoping C-I8). Those helpers name the module through
+/// this function, never by spelling the path.
+pub fn test_module() -> ModulePath {
+    ModulePath::single("test")
+}
+
+/// The callee of the function `name` of [`test_module`] whose declared
+/// parameter types are `params`: what a call of a hand-built function of that
+/// name and those params carries.
+pub fn test_fn_ref(name: &str, params: Vec<Type>) -> reify_ir::FnRef {
+    reify_ir::FnRef::new(reify_core::DefRef::new(test_module(), name), params)
+}
 
 /// Create a `CompiledFunction` whose params carry no defaults and whose return
 /// type is the body's result type.
@@ -20,6 +37,7 @@ pub fn compiled_function(
         .collect();
     CompiledFunction {
         name: name.to_string(),
+        module: test_module(),
         doc: None,
         is_pub: false,
         param_defaults: CompiledFunction::no_defaults_for(&params),

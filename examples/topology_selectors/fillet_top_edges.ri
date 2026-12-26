@@ -28,7 +28,7 @@
 //   * fillet_top_edges_example_builds_clean_e2e — builds THIS file to one
 //     curated fillet over the 4 top-perimeter edges, with less volume than the
 //     box. The CLI pin fillet_top_edges_example_check_eval_build_exit_clean in
-//     crates/reify-cli/tests/harness_cli/cli_eval_geometry.rs holds
+//     crates/reify-cli/tests/harness_cli_eval/cli_eval_geometry.rs holds
 //     `reify check`, `reify eval` and `reify build` on this file to exit 0.
 //   * top_edges_one_liner_matches_the_hand_rolled_walk_e2e — the one-liner
 //     and the walk above fillet the same 4 edges to the same volume.
@@ -38,7 +38,7 @@
 //     over examples/topology_selectors/bottom_deck_selectors.ri (7 curated
 //     fillets: edges_parallel_to on blank lets, a boolean-result parent, and
 //     chained named-let stages). The same example is driven through the CLI
-//     entry point by crates/reify-cli/tests/harness_cli/cli_eval_geometry.rs.
+//     entry point by crates/reify-cli/tests/harness_cli_eval/cli_eval_geometry.rs.
 //
 // Smoke-test coverage tiers in
 //   crates/reify-eval/tests/harness_topology_selector/topology_selector_smoke_tests.rs:

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9097 (S18 β): the narrowing and infra_selection
 # sections of the Python verify package's `--print-scope` record — the
 # affected-crate closure, narrowing, the vitest lane, the selective-infra

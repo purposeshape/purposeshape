@@ -11,7 +11,8 @@ import type { ViewStateStore } from '../stores/viewStateStore';
 import { createLayoutStore, type LayoutStore } from '../stores/layoutStore';
 import { createViewportDisplayStore } from '../stores/viewportDisplayStore';
 import { createLauncherStore } from '../stores/launcherStore';
-import type { DebugStores } from '../debug/types';
+import type { DebugStores, DebugViewport } from '../debug/types';
+import type { FeaModeStore } from '../stores/feaModeStore';
 
 /**
  * Returns a ViewStateStore mock with vi.fn() stubs for every method
@@ -133,4 +134,22 @@ export function makeCmdDispatcher(getHandler: () => DebugRequestHandler | undefi
     const payload = responseCall![1] as { id: number; result: string };
     return JSON.parse(payload.result);
   };
+}
+
+/**
+ * Register `vp` as the viewport keyed `id` on window.__REIFY_DEBUG__, where each
+ * mounted <Viewport> registers itself. The debug context must already exist.
+ */
+export function installDebugViewport(vp: DebugViewport, id = 'design-main'): void {
+  const ctx = window.__REIFY_DEBUG__!;
+  (ctx.viewports ??= {})[id] = vp;
+}
+
+/**
+ * Register `store` as the FeaModeStore keyed `id` on window.__REIFY_DEBUG__, where
+ * App registers each pane's store. The debug context must already exist.
+ */
+export function installFeaModeStore(store: FeaModeStore, id = 'design-main'): void {
+  const ctx = window.__REIFY_DEBUG__!;
+  (ctx.feaModes ??= {})[id] = store;
 }

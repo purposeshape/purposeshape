@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_lock_charter_decompose_guard.sh
 #
 # β wiring test for the lock-charter guard (task 4677).

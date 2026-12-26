@@ -3,6 +3,7 @@
 //! serve that capability (PRD `docs/prds/v0_6/kernel-interface-typed-seam.md`,
 //! L2).
 
+use crate::geometry::ValidatedMesh;
 use crate::{
     ElementOrderTag, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp,
     Mesh, QueryError, SampledField, VolumeMesh, VoxelResolution,
@@ -67,7 +68,7 @@ pub fn make_compound<K: GeometryKernel + ?Sized>(
 /// Store `mesh` under a new handle, through `kernel`'s [`crate::MeshIngest`].
 pub fn ingest_mesh<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
-    mesh: &Mesh,
+    mesh: &ValidatedMesh,
 ) -> Result<GeometryHandle, GeometryError> {
     kernel
         .mesh_ingest()
@@ -79,7 +80,7 @@ pub fn ingest_mesh<K: GeometryKernel + ?Sized>(
 /// [`crate::MeshIngest`].
 pub fn register_mesh_handle<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
-    mesh: &Mesh,
+    mesh: &ValidatedMesh,
 ) -> Result<GeometryHandle, GeometryError> {
     kernel
         .mesh_ingest()
@@ -92,7 +93,7 @@ pub fn register_mesh_handle<K: GeometryKernel + ?Sized>(
 /// through its [`crate::MeshIngest`] instead, ignoring `resolution`.
 pub fn ingest_mesh_at_resolution<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
-    mesh: &Mesh,
+    mesh: &ValidatedMesh,
     resolution: VoxelResolution,
 ) -> Result<GeometryHandle, GeometryError> {
     if let Some(voxelization) = kernel.voxelization() {
@@ -146,7 +147,7 @@ pub fn volume_mesh<K: GeometryKernel + ?Sized>(
 /// [`crate::VolumeMeshing`].
 pub fn mesh_surface_to_volume<K: GeometryKernel + ?Sized>(
     kernel: &K,
-    surface: &Mesh,
+    surface: &ValidatedMesh,
     element_order: ElementOrderTag,
 ) -> Result<VolumeMesh, GeometryError> {
     kernel
@@ -159,7 +160,7 @@ pub fn mesh_surface_to_volume<K: GeometryKernel + ?Sized>(
 /// `kernel`'s [`crate::VolumeMeshing`].
 pub fn mesh_surface_to_volume_attributed<K: GeometryKernel + ?Sized>(
     kernel: &K,
-    surface: &Mesh,
+    surface: &ValidatedMesh,
     element_order: ElementOrderTag,
     face_anchors: &[(GeometryHandleId, [f64; 3])],
     match_tolerance: f64,

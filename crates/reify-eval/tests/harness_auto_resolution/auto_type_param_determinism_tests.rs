@@ -38,7 +38,7 @@ use reify_compiler::{CompiledModule, CompiledTrait, TopologyTemplate};
 use reify_core::{DiagnosticCode, Severity, SourceSpan};
 use reify_ir::Satisfaction;
 use reify_test_support::examples_corpus::{
-    discover_ri_files, examples_dir, filter_skipped, relative_to_examples_dir,
+    examples_dir, filter_skipped, relative_to_examples_dir, tracked_ri_files,
 };
 use reify_test_support::{
     MockConstraintChecker, bootstrap_check_source_with_stdlib, missing_paths_under,
@@ -60,7 +60,7 @@ fn example_path() -> std::path::PathBuf {
 ///
 /// Deliberately NOT relative to paths.len() (e.g. `paths.len() -
 /// skip.len()`, or a fraction like `paths.len() / 2`): a
-/// discover_ri_files() regression shrinks paths.len() and exercised.len()
+/// tracked_ri_files() regression shrinks paths.len() and exercised.len()
 /// in lockstep, so any floor derived from paths.len() — subtractive or
 /// proportional — still passes and misses exactly the regression this
 /// check exists to catch.
@@ -588,7 +588,7 @@ fn per_file_violations(
 /// `per_file_violations`.
 ///
 /// On failure, prints a `(path, duration)` table sorted alphabetically by
-/// file name at print time (independent of `discover_ri_files`'s internal
+/// file name at print time (independent of `tracked_ri_files`'s internal
 /// order), so the offending file can be located by name. Pinned by PRD
 /// acceptance criterion 12.
 ///
@@ -603,11 +603,11 @@ fn per_file_violations(
 fn v0_1_example_corpus_compile_and_check_time_is_bounded() {
     const PER_FILE_BUDGET: Duration = Duration::from_secs(10);
 
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
 
     // Resolve the skip-filtered candidate list — and fail fast on the
     // discovery-floor check below — before paying for the per-file
-    // compile+check loop. Otherwise a misconfigured discover_ri_files()/
+    // compile+check loop. Otherwise a misconfigured tracked_ri_files()/
     // SKIP_SET would still burn time compiling whatever few files it found
     // before reporting the regression.
     let exercised = exercised_paths(&paths);
@@ -615,8 +615,8 @@ fn v0_1_example_corpus_compile_and_check_time_is_bounded() {
     assert!(
         exercised.len() >= MIN_EXERCISED_RI_FILES,
         "corpus discovery found only {} .ri file(s) (expected >= {}) — \
-         raw discover_ri_files() count: {}, SKIP_SET size: {} — \
-         discover_ri_files()/SKIP_SET may be misconfigured (e.g. examples dir \
+         raw tracked_ri_files() count: {}, SKIP_SET size: {} — \
+         tracked_ri_files()/SKIP_SET may be misconfigured (e.g. examples dir \
          moved or most entries skipped), which would silently narrow this \
          perf gate's coverage. If this is instead an intentional corpus \
          reduction, lower MIN_EXERCISED_RI_FILES to match. The raw/SKIP_SET counts \
@@ -857,18 +857,18 @@ fn missing_skip_set_paths_contract() {
 
 // ─── step-13: fixture is included in corpus ───────────────────────────────────
 
-/// Assert that `bearing_auto_seal.ri` is discovered by the corpus walker.
+/// Assert that `bearing_auto_seal.ri` is in the tracked corpus listing.
 /// Pins the contract: the determinism fixture also participates in the
 /// corpus perf regression guard — a future move out of `examples/` would
 /// silently lose this cross-coverage.
 #[test]
 fn v0_1_corpus_includes_bearing_auto_seal_fixture() {
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
     let rel_paths: Vec<String> = paths.iter().map(|p| relative_to_examples_dir(p)).collect();
 
     assert!(
         rel_paths.iter().any(|r| r == "bearing_auto_seal.ri"),
-        "bearing_auto_seal.ri must be in the examples/ corpus discovered by discover_ri_files(); \
+        "bearing_auto_seal.ri must be in the examples/ corpus listed by tracked_ri_files(); \
          found: {rel_paths:#?}"
     );
 }
@@ -885,8 +885,8 @@ fn v0_1_corpus_includes_bearing_auto_seal_fixture() {
 /// the assertion message for the current bound.
 ///
 /// Measures `exercised` via the same [`exercised_paths`] helper that the
-/// gate calls (not the raw [`discover_ri_files`] count), so this ratchet
-/// can never disagree with the gate it tracks. Directory walk only — no
+/// gate calls (not the raw [`tracked_ri_files`] count), so this ratchet
+/// can never disagree with the gate it tracks. Git index listing only — no
 /// `bootstrap_check_source_with_stdlib` — so it adds no measurable time to this
 /// binary.
 ///
@@ -899,7 +899,7 @@ fn v0_1_corpus_includes_bearing_auto_seal_fixture() {
 /// that the key string equals the one `exercised_paths` filters on.
 #[test]
 fn discovery_floor_tracks_the_live_corpus() {
-    let paths = discover_ri_files(examples_dir());
+    let paths = tracked_ri_files(examples_dir());
     let total = paths.len();
     let exercised = exercised_paths(&paths).len();
 

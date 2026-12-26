@@ -125,7 +125,8 @@ impl<'a> TrialModel<'a> {
 /// If `x.len() != model.auto_params.len()`. The mapping is positional, so an
 /// `x` of any other length names no point at all; silently truncating it would
 /// stand the solve at a point it never named.
-pub(crate) fn build_trial_values(model: &TrialModel<'_>, x: &[f64]) -> ValueMap {
+// G-allow: solve-on-the-core κ₁'s flat-problem arithmetic, reached by scenario V6 (reify-eval-instances corpus runner) until the real search's own arithmetic calls it: ο #11855
+pub fn build_trial_values(model: &TrialModel<'_>, x: &[f64]) -> ValueMap {
     assert_eq!(
         model.auto_params.len(),
         x.len(),
@@ -255,7 +256,8 @@ pub(crate) fn build_trial_values(model: &TrialModel<'_>, x: &[f64]) -> ValueMap 
 ///   `debug_assert!` unwinds, and `values` is a `&mut` borrow the caller drops
 ///   on unwind, so no partially-folded map can escape.
 #[inline]
-pub(crate) fn fold_dependent_cells<'c>(
+// G-allow: solve-on-the-core κ₁'s flat-problem arithmetic, reached by scenario V6 (reify-eval-instances corpus runner) until the real search's own arithmetic calls it: ο #11855
+pub fn fold_dependent_cells<'c>(
     values: &mut ValueMap,
     dependent_cells: impl IntoIterator<Item = &'c (ValueCellId, CompiledExpr)>,
     functions: &[CompiledFunction],
@@ -354,7 +356,7 @@ fn fold_dependent_cells_skipping_collisions<'c>(
 ///   cost_min` collapsed to 0 and `normalised_blend_term`'s
 ///   `TRADEOFF_NORMALISATION_RANGE_EPS` guard dropped the cost axis from the
 ///   blend entirely, for every λ, with no diagnostic;
-/// - `solve_lexicographic`'s ε-band anchor in `registry.rs` (esc-5189-7): the
+/// - `solve_lexicographic`'s ε-band anchor in `registry.rs` (#5189): the
 ///   band's `obj*` LITERAL was frozen from a stale map while the band's own
 ///   `cost_expr` is evaluated FOLDED by the next stage, so the two sides of one
 ///   constraint were measured on different value maps — surfacing as a bogus
@@ -670,8 +672,9 @@ mod tests {
         );
         problem.dependent_cells = vec![(
             stress_id.clone(),
-            CompiledExpr::user_function_call(
-                "stress".to_string(),
+            reify_test_support::builders::user_fn_call_in(
+                &problem.functions,
+                "stress",
                 vec![CompiledExpr::value_ref(t_id, Type::length())],
                 Type::dimensionless_scalar(),
             ),

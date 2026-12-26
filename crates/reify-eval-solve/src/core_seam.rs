@@ -18,7 +18,8 @@
 //!   #11840);
 //! - `optional`: the value of a binding the body's declarer bound to a
 //!   snapshot input, none where the snapshot has no such input (introduced
-//!   by #11840: a solve's reference candidates);
+//!   by #11840: a solve's reference candidates; ι, #11845: each setting a
+//!   solve's search reads);
 //! - `value`: the body answers a value it made (δ, #11839);
 //! - `absent`: the body answers that nothing is there (δ);
 //! - `blocked_by`: the body answers that what it read at a ref failed

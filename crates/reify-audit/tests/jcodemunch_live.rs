@@ -46,8 +46,8 @@
 //! 2. no `E_JC_INDEX_` refusal marker (the §4.3 gate admitted the run);
 //! 3. no CONSTRUCTION fail-soft — `reify-audit: jcodemunch unreachable at
 //!    '<url>': …` or `reify-audit: jcodemunch handshake refused at '<url>': …`
-//!    (`breadcrumbs::CONSTRUCTION`), the bin's seam-binding breadcrumb in
-//!    `src/bin/reify-audit.rs`, emitted when `JcodemunchClient::initialize`
+//!    (`breadcrumbs::CONSTRUCTION`), the CLI's seam-binding breadcrumb in
+//!    `src/cli.rs`, emitted when `JcodemunchClient::initialize`
 //!    fails and the ENTIRE run degrades to `NoopJCodemunchOps`;
 //! 4. no PER-CALL fail-soft — `jcodemunch <tool>: …`, the `Err` arms of
 //!    `RealJCodemunchOps::{get_changed_symbols, find_references,
@@ -132,8 +132,8 @@
 //!
 //! ### Why this is a `cargo test`, not a `tests/infra/` shell test (OQ3)
 //!
-//! `tests/infra/run-all-classification.manifest` has exactly three buckets —
-//! `pool`, `intra-run-serial`, `host-exclusive` — and ALL THREE run under
+//! A `tests/infra/` member's `# run-all-bucket:` pragma names one of exactly
+//! three buckets — `pool`, `intra-run-serial`, `host-exclusive` — and ALL THREE run under
 //! `run_all.sh` on the merge gate. There is no "excluded" bucket, so a
 //! hard-failing live capstone placed there would be gate-resident by
 //! construction and would turn main RED for every merge on any host without
@@ -148,9 +148,9 @@
 //! `jcodemunch_session_live.rs` (#6106) already established the
 //! `#[ignore]` + hard-fail live-test pattern in this same crate.
 //!
-//! `tests/infra/run-all-classification.manifest` is therefore DELIBERATELY
-//! UNTOUCHED by this change, and the esc-4914-162 same-diff-registration
-//! hazard does not arise at all.
+//! No `tests/infra/` member, and so no bucket pragma, is added by this
+//! change, and the esc-4914-162 same-diff-registration hazard does not arise
+//! at all.
 //!
 //! ## The seams are gate-resident even though the capstone is not
 //!
@@ -698,7 +698,7 @@ const PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2)
 ///
 /// `/mcp/` (trailing slash) 307-redirects and the redirect DROPS the
 /// `mcp-session-id` header — pinned by the `--jcodemunch-url` flag doc on
-/// `Args::jcodemunch_url` in `src/bin/reify-audit.rs` (and reinforced at both
+/// `Args::jcodemunch_url` in `src/cli/args.rs` (and reinforced at both
 /// of that flag's default-value sites) and in δ's header. `redirects(0)` makes
 /// such a response fail conjunct 1 loudly here rather than silently losing the
 /// session downstream.
@@ -793,7 +793,7 @@ fn status_conjunct_failure(url: &str, code: u16) -> String {
         "{url} answered `initialize` with HTTP {code}, not 200 — a 307 here \
          means the URL carries a trailing slash, and `/mcp/` redirects in a way \
          that DROPS the mcp-session-id header (pinned by the --jcodemunch-url \
-         flag doc in src/bin/reify-audit.rs and in \
+         flag doc in src/cli/args.rs and in \
          scripts/with-jcodemunch-serve.sh)"
     )
 }

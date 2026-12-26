@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_preflight.sh
 # Hermetic tests for scripts/warm-lane-preflight.sh.
 #
@@ -16,7 +17,10 @@
 #   A — CLI guard: --help, unknown flag
 #   B — all-pass happy path: all 5 checks pass, exit 0
 #   C — fail-closed failure modes: each failing check exits non-zero with
-#         actionable stderr naming the remediation script
+#         actionable stderr naming the remediation script. Checks 4/5 read the
+#         one build-config stamp <resolved base>.buildconfig (task 9317): its
+#         absence, a missing key, a per-gen read through the base symlink (C6)
+#         and no grandfather of the legacy <base>.rustflags/.invocation (C7)
 #   D — Check 6 advisory lane-leak detector: REIFY_WARM_LANE_WORKTREES overrides
 #         its default <mount>/worktrees scan dir (D9 pins the default); the
 #         retired REIFY_LANE_LEAK_WORKTREES exits 2 before any check (D10,
@@ -206,9 +210,8 @@ B_BASE="$B_MNT/base/target"
 mkdir -p "$B_BASE"
 echo "some content" > "$B_BASE/rustc"
 
-# Write matching stamps
-printf '%s' "-C target-cpu=native" > "$B_MNT/base/target.rustflags"
-printf '%s' "sha256:cafebabe" > "$B_MNT/base/target.invocation"
+# Write the matching build-config stamp (a real-dir base: beside the dir itself)
+_write_build_config_stamp "$B_BASE" "RUSTFLAGS=-C target-cpu=native" "INVOCATION=sha256:cafebabe"
 
 # B1: all-pass happy path exits 0
 reset_calls
@@ -257,8 +260,7 @@ C_MNT="$C_TMP/mount"
 C_BASE="$C_MNT/base/target"
 mkdir -p "$C_BASE"
 echo "content" > "$C_BASE/rustc"
-printf '%s' "sha256:deadbeef" > "$C_MNT/base/target.invocation"
-printf '%s' "" > "$C_MNT/base/target.rustflags"
+_write_build_config_stamp "$C_BASE" "RUSTFLAGS=" "INVOCATION=sha256:deadbeef"
 
 # ── C1: volume not mounted → mentions provision-warm-lane-fs.sh ───────────────
 reset_calls
@@ -316,22 +318,27 @@ assert "C4: invocation mismatch exits non-zero" test "$RC" -ne 0
 assert "C4: stderr names refresh-warm-base.sh" \
     bash -c 'printf "%s\n" "$1" | grep -q "refresh-warm-base.sh"' _ "$ERR_OUT"
 assert "C4: stderr mentions both invocation values" \
-    bash -c 'printf "%s\n" "$1" | grep -q "sha256:deadbeef"' _ "$ERR_OUT"
+    bash -c 'printf "%s\n" "$1" | grep -q "sha256:deadbeef" && printf "%s\n" "$1" | grep -q "sha256:different"' _ "$ERR_OUT"
+assert "C4: stderr names the stamp it read" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$ERR_OUT" "$C_BASE.buildconfig"
 
-# ── C4b: invocation stamp missing (treated as mismatch, fail-closed) ───────────
+# ── C4b: no build-config stamp at all (fail-closed) ─────────────────────────────
 C4B_TMP="$(mktemp -d /tmp/test-warm-lane-preflight-c4b-XXXXXX)"
 _TMPDIRS+=("$C4B_TMP")
 C4B_MNT="$C4B_TMP/mount"
 C4B_BASE="$C4B_MNT/base/target"
 mkdir -p "$C4B_BASE"
 echo "content" > "$C4B_BASE/rustc"
-printf '%s' "" > "$C4B_MNT/base/target.rustflags"
-# NO invocation stamp file
+# NO build-config stamp
 
 reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     run_helper --mount "$C4B_MNT" --base-dir "$C4B_BASE" --invocation "sha256:expected"
-assert "C4b: missing invocation stamp exits non-zero (fail-closed)" test "$RC" -ne 0
+assert "C4b: missing build-config stamp exits non-zero (fail-closed)" test "$RC" -ne 0
+assert "C4b: stderr says there is no build-config stamp" \
+    bash -c 'printf "%s\n" "$1" | grep -q "no build-config stamp"' _ "$ERR_OUT"
+assert "C4b: stderr names the missing stamp <base>.buildconfig" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$ERR_OUT" "$C4B_BASE.buildconfig"
 assert "C4b: stderr names refresh-warm-base.sh" \
     bash -c 'printf "%s\n" "$1" | grep -q "refresh-warm-base.sh"' _ "$ERR_OUT"
 
@@ -342,8 +349,7 @@ C5_MNT="$C5_TMP/mount"
 C5_BASE="$C5_MNT/base/target"
 mkdir -p "$C5_BASE"
 echo "content" > "$C5_BASE/rustc"
-printf '%s' "sha256:match" > "$C5_MNT/base/target.invocation"
-printf '%s' "-C base-flags" > "$C5_MNT/base/target.rustflags"
+_write_build_config_stamp "$C5_BASE" "RUSTFLAGS=-C base-flags" "INVOCATION=sha256:match"
 
 reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
@@ -354,24 +360,73 @@ assert "C5: stderr names refresh-warm-base.sh" \
     bash -c 'printf "%s\n" "$1" | grep -q "refresh-warm-base.sh"' _ "$ERR_OUT"
 assert "C5: stderr explains cold-rebuild risk (D4)" \
     bash -c 'printf "%s\n" "$1" | grep -qi "cold.rebuild\|RUSTFLAGS"' _ "$ERR_OUT"
+assert "C5: stderr names both RUSTFLAGS values" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "-C base-flags" && printf "%s\n" "$1" | grep -qF -- "-C different-flags"' _ "$ERR_OUT"
 
-# ── C5b: RUSTFLAGS stamp missing (treated as mismatch, fail-closed) ────────────
+# ── C5b: stamp present but no RUSTFLAGS= line (fail-closed) ─────────────────────
 C5B_TMP="$(mktemp -d /tmp/test-warm-lane-preflight-c5b-XXXXXX)"
 _TMPDIRS+=("$C5B_TMP")
 C5B_MNT="$C5B_TMP/mount"
 C5B_BASE="$C5B_MNT/base/target"
 mkdir -p "$C5B_BASE"
 echo "content" > "$C5B_BASE/rustc"
-printf '%s' "sha256:match" > "$C5B_MNT/base/target.invocation"
-# NO rustflags stamp file
+# A stamp with no RUSTFLAGS= line
+_write_build_config_stamp "$C5B_BASE" "INVOCATION=sha256:match"
 
 reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C some-flags" \
     run_helper --mount "$C5B_MNT" --base-dir "$C5B_BASE" --invocation "sha256:match"
-assert "C5b: missing RUSTFLAGS stamp exits non-zero (fail-closed)" test "$RC" -ne 0
+assert "C5b: a stamp without a RUSTFLAGS= line exits non-zero (fail-closed)" test "$RC" -ne 0
+assert "C5b: stderr names the missing key RUSTFLAGS and the stamp path" \
+    bash -c 'printf "%s\n" "$1" | grep -F "RUSTFLAGS" | grep -qF "$2"' _ "$ERR_OUT" "$C5B_BASE.buildconfig"
 assert "C5b: stderr names refresh-warm-base.sh" \
     bash -c 'printf "%s\n" "$1" | grep -q "refresh-warm-base.sh"' _ "$ERR_OUT"
+
+# ── C6: the stamp is read per gen, through the base symlink ─────────────────────
+# <base> -> target.gen.2: the live gen's stamp decides, never a retired gen's.
+C6_TMP="$(mktemp -d /tmp/test-warm-lane-preflight-c6-XXXXXX)"
+_TMPDIRS+=("$C6_TMP")
+C6_MNT="$C6_TMP/mount"
+C6_BASE="$C6_MNT/base/target"
+mkdir -p "$C6_MNT/base/target.gen.1" "$C6_MNT/base/target.gen.2"
+echo "content" > "$C6_MNT/base/target.gen.1/rustc"
+echo "content" > "$C6_MNT/base/target.gen.2/rustc"
+ln -s "$C6_MNT/base/target.gen.2" "$C6_BASE"
+_write_build_config_stamp "$C6_MNT/base/target.gen.1" "RUSTFLAGS=-C retired" "INVOCATION=sha256:c6"
+_write_build_config_stamp "$C6_MNT/base/target.gen.2" "RUSTFLAGS=-C live" "INVOCATION=sha256:c6"
+
+reset_calls
+REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
+    RUSTFLAGS="-C live" \
+    run_helper --mount "$C6_MNT" --base-dir "$C6_BASE" --invocation "sha256:c6"
+assert "C6: the live gen's stamp matches → exits 0" test "$RC" -eq 0
+
+reset_calls
+REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
+    RUSTFLAGS="-C retired" \
+    run_helper --mount "$C6_MNT" --base-dir "$C6_BASE" --invocation "sha256:c6"
+assert "C6: the retired gen's RUSTFLAGS does not match the live gen → exits non-zero" test "$RC" -ne 0
+assert "C6: stderr names both the live and the environment RUSTFLAGS" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "-C live" && printf "%s\n" "$1" | grep -qF -- "-C retired"' _ "$ERR_OUT"
+
+# ── C7: no grandfather — legacy <base>.rustflags/.invocation are not read ───────
+C7_TMP="$(mktemp -d /tmp/test-warm-lane-preflight-c7-XXXXXX)"
+_TMPDIRS+=("$C7_TMP")
+C7_MNT="$C7_TMP/mount"
+C7_BASE="$C7_MNT/base/target"
+mkdir -p "$C7_BASE"
+echo "content" > "$C7_BASE/rustc"
+printf '%s' "-C legacy" > "$C7_MNT/base/target.rustflags"
+printf '%s' "sha256:legacy" > "$C7_MNT/base/target.invocation"
+
+reset_calls
+REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
+    RUSTFLAGS="-C legacy" \
+    run_helper --mount "$C7_MNT" --base-dir "$C7_BASE" --invocation "sha256:legacy"
+assert "C7: matching legacy files but no build-config stamp → exits non-zero" test "$RC" -ne 0
+assert "C7: stderr says there is no build-config stamp" \
+    bash -c 'printf "%s\n" "$1" | grep -q "no build-config stamp"' _ "$ERR_OUT"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block D — Check 6 advisory lane-leak detector

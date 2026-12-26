@@ -202,6 +202,7 @@ module_overrides:
 # NOTE the relationship runs the other way from the merge wall's: there the inner
 # budgets are the thing being protected FROM this wall; here this wall is what
 # caps how large an inner per-test ceiling can usefully be.
+# Why the task leg's wall is not raised for the debug build wall (task 12907): docs/notes/debug-nextest-build-budget.md §(d).
 verify_command_timeout_secs: 7200
 # merge_verify_cold_command_timeout_secs (task #5383; sibling task #5382 delivers the
 # RELEASE inner nextest budget REIFY_VERIFY_TEST_TIMEOUT_RELEASE=90m
@@ -219,12 +220,15 @@ verify_command_timeout_secs: 7200
 # dark-factory orchestrator/src/orchestrator/verify.py's
 # `_resolve_verify_timeout` resolves the cold merge-verify OUTER wall via a
 # cascade whose FIRST branch returns this key when set (the is_merge_verify
-# branch), overriding dark-factory defaults.yaml's 7200s default. 180m (10800s)
+# branch), overriding dark-factory defaults.yaml's 7200s default. 240m (14400s)
 # covers the cold OCCT/OpenVDB/gmsh/manifold native-kernel compile that
-# precedes nextest on a cold cache, and is sized above the
-# debug(60m=3600s)+release(90m=5400s) = 9000s inner nextest budgets it must not
-# preempt (see the model note below). Only ever widens the wall versus the 7200s
-# default it overrides.
+# precedes nextest on a cold cache. Since task 12907 it is sized above the
+# test-slot walls it must not preempt — debug build (60m=3600s,
+# REIFY_VERIFY_TEST_BUILD_TIMEOUT, its own step since task 12901) + debug run
+# (60m=3600s) + release (90m=5400s) = 12600s — by the same 1800s that 180m
+# (10800s) kept above the 9000s debug+release walls before that split (see the
+# model note below). Only ever widens the wall versus the 7200s default it
+# overrides.
 # esc-5382-1 amendment: that cold native-kernel compile is now explicitly
 # budgeted as REIFY_VERIFY_PREBUILD_TIMEOUT (45m), the merge-path
 # `cargo build --release -p {reify-audit,reify-cli}` pre-builds that run BEFORE
@@ -241,22 +245,32 @@ verify_command_timeout_secs: 7200
 # step, not a budget allocation: in a healthy run every step finishes far below
 # its ceiling, so the ceilings do not sum into anything meaningful. There is
 # therefore no "remaining margin" to defend here, and no inner budget is capped
-# by 10800 minus the others — an earlier revision of this comment claimed a
+# by this wall minus the others — an earlier revision of this comment claimed a
 # 300s margin and was wrong on both the model and the arithmetic.
 #
 # What the merge outer-wall check in tests/infra/test_verify_role_policy.py
 # (formerly test_occt_flock_gate.sh T10) guards is accordingly NOT a
 # worst case but a NECESSARY-CONDITION lower bound over a deliberately chosen
-# SUBSET: the two terminal nextest passes, debug(3600s) + release(5400s) =
-# 9000s <= 10800s. Rationale for that subset: those two passes run back-to-back
-# at the very end of the plan, so if their inner budgets ever summed past this
-# wall the release inner budget would be unreachable BY CONSTRUCTION — the wall
-# would always fire first — which is exactly the false-timeout class
-# (esc-5370-2) this budget split exists to remove. The pre-build is deliberately
-# EXCLUDED from that subset: its cost is transferred FROM the release nextest
-# pass (which then runs against a warm release cone) rather than added to it, so
-# folding it in would double-count the same cold native-kernel compile.
-merge_verify_cold_command_timeout_secs: 10800
+# SUBSET: the walls of the default profiles' passes in the held test slot, each
+# pass's own build step included — debug build(3600s) + debug run(3600s) +
+# release(5400s) = 12600s <= 14400s. Rationale for that subset: those steps run
+# back-to-back inside the held test slot, so if their inner budgets ever summed
+# past this wall the release inner budget would be unreachable BY CONSTRUCTION —
+# the wall would always fire first — which is exactly the false-timeout class
+# (esc-5370-2) this budget split exists to remove. The debug build is INCLUDED
+# (task 12907): it sits directly ahead of the debug run under its own wall, so a
+# slow build and a slow run can each stay inside their walls and still take 120m
+# together — the shape task 12901 created on purpose. The pre-build is
+# deliberately EXCLUDED from that subset: it runs before run_all and the
+# mesh-worker build, outside that chain, and its cost is transferred FROM the
+# release nextest pass (which then runs against a warm release cone) rather than
+# added to it, so folding it in would double-count the same cold native-kernel
+# compile.
+# Measured basis for 14400s (merge-leg walls and the segments around the debug
+# pass, from the verify-run ledger): docs/notes/debug-nextest-build-budget.md §(d).
+# RESTART-TIER: reload_config accepts an edit to this key but does not apply it;
+# the new value takes effect only at the next orchestrator restart.
+merge_verify_cold_command_timeout_secs: 14400
 # Verify kill-tree hardening (merge-gate-health W1b, 2026-07-19 survey): run each verify
 # in a systemd df-verify-*.scope so the whole subtree is enumerable/killable — eliminates
 # the GNU-timeout setpgid pgroup-escape strands that gut the _merge-verify worktree after
@@ -1559,7 +1573,6 @@ git:
     - "crates/reify-solver-elastic/src/*"
     - "crates/reify-solver-elastic/tests/*"
     - "crates/reify-audit/src/*"
-    - "crates/reify-audit/tests/engine_seam_orphans_g_allow.rs"
     - "crates/reify-compiler/src/lib.rs"
     - "crates/reify-compiler/src/module_dag.rs"
     - "crates/reify-eval/src/compute_targets/elastic_static.rs"
@@ -1662,7 +1675,11 @@ narrow_merge_gate:
 
 # First live shadow-eval campaign (Leo's ruling at dark_factory gate 5393, esc-5393-1,
 # 2026-12-18; dark-factory plans/live-shadow-eval-prd.md). Step 1: the implementer shape
-# on a 5% sample of tasks, five arms, Opus as the control. daily_budget_usd is set high
+# on a 5% sample of tasks, five implementer arms, Opus as the control for that shape.
+# Step 2 (Leo, 2026-12-23; task 12784, dark_factory gate 15150 after task 15129): the
+# architect shape with the codex gpt-6.3-astra arm (the sixth candidate), compared against
+# production's plan, not the Opus control (an architect block skips every implementer
+# arm, the control included); no consequence shape. daily_budget_usd is set high
 # by hand while the budget still counts list dollars on this host (no private price
 # sheet yet, dark_factory task 14285). A tripped guard pauses the campaign, and nothing
 # lifts that pause until dark_factory task 7528 lands. To stop the campaign set
@@ -1670,13 +1687,14 @@ narrow_merge_gate:
 shadow_eval:
   enabled: true
   sample_rate: 0.05
-  shapes: [implementer]
+  shapes: [implementer, architect]
   candidates:
     - implementer-opus-xhigh-control
     - implementer-fable52-high
     - mimo-v2.6-flash-endpoint
     - mimo-v2.6-pro-endpoint
     - glm-5.3-flash-endpoint
+    - architect-codex-gpt6.3-astra
   control: implementer-opus-xhigh-control
   daily_budget_usd: 300.0
 
@@ -1689,3 +1707,4 @@ shadow_eval:
 build_canon:
   root: /opt/reify-canon/ws
   shim_dir: /home/leo/.local/share/reify-canon/bin
+  expect_canon: true

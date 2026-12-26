@@ -157,19 +157,17 @@ impl TermName {
     }
 
     /// The instance holding it, its steps below the owner typed.
-    // G-allow: leaf ζ's comparison names the terms it compares candidates by through it (reify-eval-solve, #11842)
+    // G-allow: the solve seam's public term name; its tests read a term's instance through it in the test-only term probe (solve_probe)
     pub fn typed(&self) -> Vec<PathStep> {
         typed(&self.instance)
     }
 
     /// Its objective's position among the instance's objectives.
-    // G-allow: leaf ζ's comparison groups terms by objective through it (reify-eval-solve, #11842)
     pub fn objective(&self) -> usize {
         self.objective
     }
 
     /// Its position among its objective's terms.
-    // G-allow: leaf ζ's comparison names the terms it compares candidates by through it (reify-eval-solve, #11842)
     pub fn term(&self) -> usize {
         self.term
     }

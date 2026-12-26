@@ -21,6 +21,9 @@ mod diagnostics;
 #[cfg(feature = "eval-helpers")]
 mod eval_helpers;
 pub mod examples_corpus;
+// reify-expr's evaluator over the check-faithful program; not an engine.
+#[cfg(feature = "expr-value")]
+pub mod expr_value;
 pub mod field_honesty;
 pub mod finite_difference;
 pub mod fixtures;
@@ -74,9 +77,10 @@ pub mod workspace_sweep;
 // - `ctor_conformance_debt`
 // - `design_files`
 // - `examples_corpus`
+// - `expr_value`
 // - `kernel_capabilities`
 // - `kernel_doubles`
-// - `mesh_fixtures`, all but `mesh_aabb`, which is re-exported by name below
+// - `mesh_fixtures`, all but `mesh_aabb` and `validated`, which are re-exported by name below
 // - `result_parity`
 // - `rung_ratchet`
 // - `rust_fixture_scan`
@@ -98,7 +102,7 @@ pub use eval_helpers::*;
 pub use fixtures::*;
 pub use held_core_compat::*;
 pub use lsp_fixtures::*;
-pub use mesh_fixtures::mesh_aabb;
+pub use mesh_fixtures::{mesh_aabb, validated};
 pub use mocks::*;
 pub use module_lookup::*;
 pub use orphan_audit::*;

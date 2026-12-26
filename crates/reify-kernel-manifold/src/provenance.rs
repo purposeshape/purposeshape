@@ -196,7 +196,6 @@ mod tests {
             feature_id: FeatureId::realization(feature_name, 0),
             role: Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: vec![],
         }
     }

@@ -246,7 +246,7 @@ pub(super) fn recorded_sources(
                 _ => return None,
             };
             braces_written(table, &sub, key.as_ref())
-                .and_then(|braces| braces.reads().affects.guard(k).map(<[Source]>::to_vec))
+                .and_then(|braces| braces.affects().guard(k).map(<[Source]>::to_vec))
                 .map(|sources| {
                     sources
                         .into_iter()

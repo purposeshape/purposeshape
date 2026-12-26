@@ -1,0 +1,8 @@
+structure def Holder {
+    let big = 1e308 * 10.0
+    let a = big - big
+    let b = -(big - big)
+    let x = a
+    let s = set{x}
+    let t = set{b}
+}

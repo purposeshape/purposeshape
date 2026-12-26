@@ -705,12 +705,11 @@ fn flexure_compliance_accessor_fn_signature_and_eval() {
     // directly) — robust against future `let`-binding refactors per the
     // standard_stock_tests / standard_gravity_tests precedent.
     //
-    // The probe arg must carry a `StructureRef("FlexureJoint")` `result_type`:
-    // `eval_user_function_call` → `find_matching_compiled_function` selects the
-    // overload by exact arg-`result_type` ↔ param-type equality, and task #5476
-    // retyped the `joint` param to the nominal `FlexureJoint` marker (see (a)
-    // above). The earlier probe types — `Type::dimensionless_scalar()` (β) and
-    // `Scalar[LENGTH]` (λ) — would now miss the overload and eval to `Undef`.
+    // The probe arg carries a `StructureRef("FlexureJoint")` `result_type`, the
+    // shape the compiler gives a call after task #5476 retyped the `joint`
+    // param to the nominal `FlexureJoint` marker (see (a) above). Which
+    // function runs is the call's callee (`user_fn_call_in` takes the table
+    // function's `fn_ref()`), looked up exactly (C-I8), not the arg's type.
     //
     // The VALUE stays a deliberate non-joint `0m`. That mismatch between the
     // static tag and the runtime value is not sloppiness — it is precisely the
@@ -725,8 +724,9 @@ fn flexure_compliance_accessor_fn_signature_and_eval() {
         Value::length(0.0),
         Type::StructureRef("FlexureJoint".to_string()),
     );
-    let call_expr = CompiledExpr::user_function_call(
-        "flexure_compliance".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "flexure_compliance",
         vec![joint_arg],
         Type::StructureRef("FlexureCompliance".to_string()),
     );

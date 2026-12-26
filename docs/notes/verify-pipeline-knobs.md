@@ -63,8 +63,9 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | Knob | Parser | Default | Meaning |
 |---|---|---|---|
 | **Timeouts** | | | |
-| `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass; a role's test_wall_default replaces this default |
+| `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass's test run, its build excluded; a role's test_wall_default replaces this default |
 | `REIFY_VERIFY_TEST_TIMEOUT_RELEASE` | duration | `90m` | outer wall of the release cargo nextest pass; a role's test_wall_default replaces this default |
+| `REIFY_VERIFY_TEST_BUILD_TIMEOUT` | duration | `60m` | outer wall of the debug nextest pass's build (cargo nextest run --no-run); a role's test_wall_default replaces this default. Why the debug build has its own wall: `docs/notes/debug-nextest-build-budget.md` |
 | `REIFY_VERIFY_PREBUILD_TIMEOUT` | duration | `45m` | outer wall of each merge-path release pre-build (cargo build --release -p reify-audit / -p reify-cli) |
 | `REIFY_VERIFY_CLIPPY_TIMEOUT` | duration | `45m` | outer wall of both cargo clippy passes, the workspace pass and the gui-feature pass |
 | `REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT` | duration | `45m` | outer wall of the gui-feature test pass (-p reify-gui --features gui), build plus execution |
@@ -92,7 +93,6 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE` | text | `target/reify-confirm-failed-release.json` | tree OID the release manifest was recorded against |
 | `REIFY_VERIFY_CONFIRM_RECORD_GUI` | text | `target/reify-confirm-failed-gui.json` | failing gui vitest tests and the step's exit a recording run wrote, for --confirm-failed |
 | `REIFY_VERIFY_CONFIRM_EVENTS_GUI` | text | `target/reify-confirm-gui-events.jsonl` | event stream the gui vitest reporter appends during a recording run |
-| `REIFY_VERIFY_CONFIRM_JUNIT` | text | `target/nextest/default/reify-confirm.xml` | JUnit report nextest writes for the recording and confirm passes |
 | `REIFY_VERIFY_CONFIRM_LOG` | text | derived: `<repo root>/target/reify-confirm-failed.log` | private log that takes every --confirm-failed diagnostic |
 | `REIFY_VERIFY_CONFIRM_OUTCOME` | text | `target/reify-confirm-failed-outcome.json` | --confirm-failed's structured answer: the recorded ids it reproduced, cleared and left inconclusive |
 | `REIFY_VERIFY_CONFIRM_DETECT_RECORD` | text | `target/reify-confirm-failed-detect.json` | a recording test run's verdict, its tree, exit status and failing steps, which --confirm-failed reads when no leg recorded an id |
@@ -111,6 +111,8 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_REAPER_GRACE_SECS` | text | 10 | seconds teardown waits between TERM and KILL; a value that is not a number means no wait |
 | **Diagnostics** | | | |
 | `REIFY_VERIFY_DEBUG` | flag-one | empty | exactly 1: an internal Python error also prints its traceback to stderr |
+| **Test seams (not operator knobs)** | | | |
+| `REIFY_VERIFY_CONFIRM_JUNIT` | text | derived: `<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report` | test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes |
 
 ## Exit-75 premise correction & clock-stop seam
 
@@ -167,6 +169,7 @@ A **third marker family**, emitted by the gui block rather than by an admission 
 - **One definition of the invocation:** `verify.sh`'s gui block and `scripts/gui-test.sh` both run the suites through `scripts/gui-vitest-run.sh`; neither calls `npm test` directly, so gate and frontend checkpoint cannot drift. The block's `wrap_subshell gui 15` (minutes) budget is unchanged; see the artifact bullet above for what a retry re-runs and the measured basis for keeping 15. The runner is a verify-pipeline artifact (`scripts/verify-pipeline-paths.txt`), so editing it routes to the full `--scope all` gate.
 - **`DF_VERIFY_ROLE` is now `export`ed at its defaulting site** in `verify.sh`, not merely assigned. Before task 7630 an invocation that did not pre-export it (`hooks/project-checks`, every manual and agent run) left the defaulted `task` invisible to children, so `gui/vitest.config.ts`'s role-gated `maxForks` cap and `teardownTimeout` (task 4856) silently did not apply and vitest spawned nCPU-1 forks. The merge-exemption semantics above are unchanged; only reachability was.
 - **Fork workers are reused since #7642** (root `isolate: false`, split into `shared-modules` / `fresh-modules` projects), so under the verify lane's `maxForks: 4` cap about 4 warm workers replace one cold fork per file. That shrinks the starvation exposure window but does **not** remove the 60 s birpc bound, and worker→host fetch-RPC volume falls only modestly (why: `docs/notes/gui-vitest-shared-workers.md` → "Residual risk").
+- **Every verify role gets the `maxForks: 4` cap and the 120 s `teardownTimeout` since #12833**: any non-empty `DF_VERIFY_ROLE`, `offline` and `background` included, decided in `gui/vitest-verify-lane.ts`. Before #12833 only `task` and `merge` were capped, so the offline lane's gui step (`DF_VERIFY_ROLE=offline`, launched at nice 19) ran nCPU-1 forks. Measured on the full gui suite pinned to 4 CPUs at nice 19: uncapped took 686 s with 30 `Timeout calling "onTaskUpdate"` errors, capped took 259 s with none. That contrast measures self-contention only, since nothing else ran on those CPUs; the cap's throughput under outside load is unmeasured. The scheduler divides CPU by weight per runnable thread, so 4 nice-19 forks can get a smaller total share of a loaded host than 31 did. One capped offline-role run (`nice -n 19 ionice -c3 scripts/run-offline-deep.sh --scope branch`, load average 200-238) exhausted the gui step's 15 m budget (exit 124). About 7 min of that went to `npm ci` under `ionice -c3`, against 4-59 s in recent lane passes. The other ~8 min was vitest, which finished 137 of about 245 files. A capped run of the vitest part alone at load 89-139 passed in 67 s. Uncapped baseline over the last 40 offline passes before #12833 (2026-12-20 to 2026-12-24): vitest `Duration` 19-436 s, and the gui step exited 124 once. If the 15 m budget is approached, revisit the cap value or `npm ci`'s ionice class, not the step timeout.
 - **Column-0 and first-token on its own line**, the same convention as the families above, so a log grep anchors it. **No consumer today** — unlike `@@REIFY_SLOT_TIMEOUT@@`, nothing dark-factory-side parses it; it exists so a recurrence is self-identifying. Guards: `tests/infra/test_gui_vitest_rpc_hardening.sh`, `gui/src/__tests__/workerRpcFlakeReporter.test.ts`.
 
 ## Agent-spawn CPU axis (orthogonal to the verify pipeline)
@@ -230,7 +233,7 @@ The six `LD_LIBRARY_PATH="" sqlite3` workarounds in `tests/infra/test_reify_audi
 
 ## Selective-infra leaf walls (task 10313)
 
-Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh` and `tests/infra/test_tree_sitter_generate_stamp.sh` get **30m**. The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins each 30m member beside a 10m sibling for an exact-path row, and the 30m for a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
+Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh`, `tests/infra/test_tree_sitter_generate_stamp.sh` and `tests/infra/test_verify_scope.sh` get **30m**. The only infra-map glob that selects `test_verify_scope.sh` is the family wildcard `tests/infra/test_verify_*.sh`, so every `test_verify_*.sh` selective loop runs under 30m while that entry stands (see the task 10087 paragraph below). The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins each 30m member beside a 10m sibling for an exact-path row, and the 30m for a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
 
 **Derivation of the 30m.** Measured on `test_tree_sitter_pipeline.sh` before #8725 split it into members; `test_tree_sitter_build_rs.sh` inherited all 9 cold builds and the 300s per-build bound, so it inherits the wall.
 - Standalone in a task lane, the suite took 183s for 49/49 cases, with the loadavg falling from 167 to 97. Its 9 `mk_ts_build_fixture` cold builds were about 80s of that.
@@ -245,6 +248,14 @@ If it is ever cut at 30m, measure again and re-derive; do not multiply. The wall
 - `test_tree_sitter_pipeline.sh`: 120s, 122 passed, loadavg about 200.
 - `test_tree_sitter_freshness.sh`: 96s, 119 passed, loadavg 128-138.
 - `test_tree_sitter_test_lib.sh`: 24s, 2 passed, loadavg 138-143.
+
+**test_verify_scope.sh (task 10087).** One file of roughly 210 `--print-plan` captures (0.6-1.3s wall, about 0.3s user CPU each) over about 21 fixture builds (about 9.6s each).
+- Standalone, base 9d5b7ee6bc4 in a task lane on 32 cores: 739s, rc=0, 486 passed, loadavg 155-185. PDIAG-DRIFT alone took 112s, one capture per pdiag.rs corpus path.
+- At higher load (task 12226's debugger): 819s and 940s at loadavg 260-300, and 1612s beside a second copy of itself.
+- In the merge-tier full pool its median was 524s on the workstation over 2026-W48/W49 and 121s on verify-trial over 2026-12-18..24 (each host's `data/verify-logs/verify-runs.jsonl`), against run_all.sh's 1200s `REIFY_RUN_ALL_MEMBER_TIMEOUT`. A selective-leaf wall does not change that budget.
+- So, standalone in a task lane, it is far over the 150s rule even at ordinary load, and past the 10m wall itself. 30m (1800s) covers the worst observed run, 1612s.
+
+The entry is a bridge until #9113 partitions the member over a fixture lib. By #9113's planned partitions, the 739s run split 169s staged family, 462s branch and diff-status (the long pole, at risk of passing 10m on its own at loadavg 260-300), 52s narrowing/merge, 26s VS and 20s GV. When each partition measures inside 10m with margin, remove the entry and this paragraph; #12693 owns that.
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 

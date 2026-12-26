@@ -728,6 +728,9 @@ structure def Test {{
             | CompiledGeometryOp::Pattern { target, .. } => vec![target],
             CompiledGeometryOp::Sweep { profiles, .. } => profiles.iter().collect(),
             CompiledGeometryOp::Isosurface { grid, .. } => vec![grid],
+            CompiledGeometryOp::BatchDifference { base, tools } => {
+                std::iter::once(base).chain(tools).collect()
+            }
             CompiledGeometryOp::Primitive { .. }
             | CompiledGeometryOp::Curve { .. }
             | CompiledGeometryOp::Profile { .. }

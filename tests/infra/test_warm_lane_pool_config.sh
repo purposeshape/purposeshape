@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4663.
 # Validates the warm_lane_pool block config contract in dark-factory-orchestrator.yaml:
 #   (A) STRUCTURE — top-level 'warm_lane_pool' key exists; shape/type assertions

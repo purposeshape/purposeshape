@@ -10,6 +10,7 @@ use crate::probe::{Log, Saw, Sight};
 use crate::toy;
 
 mod reads;
+mod unassigned;
 
 fn answer(inputs: &Inputs, at: &ModelPath) -> Result<Expected, Invalid> {
     Reference::new(inputs.clone()).answer(at)

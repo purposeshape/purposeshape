@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_lane_task_status.sh
 # Hermetic tests for scripts/lane-task-status.sh — the first-party backing-task
 # status oracle for the warm-lane leak machinery (REIFY_LANE_LEAK_STATUS_CMD
@@ -25,7 +26,7 @@
 #   E — output hygiene: exactly "<status>\n", no leading/trailing spaces
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
-# `pool` (hermetic) in tests/infra/run-all-classification.manifest.
+# `pool` (hermetic) by its `# run-all-bucket:` line.
 
 set -euo pipefail
 

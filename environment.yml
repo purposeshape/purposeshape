@@ -4,3 +4,9 @@ channels:
 dependencies:
   - gmsh=4.15.2
   - openvdb=13.0.0
+  # Pinned (task #8269): reify-kernel-occt links this OCCT directly, the same
+  # build gmsh loads, so a re-solve must not move it. Bump it only together
+  # with environment.linux-64.lock, PROCESS_OCCT in scripts/occt_closure.py and
+  # OCCT_ACCEPTED_SONAMES in scripts/check-manifold-deps.sh
+  # (tests/infra/test_occt_deps_preflight.sh holds the four equal).
+  - occt=8.0.2

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10441 (scripts/canon_store.py: the store link of
 # the canonical-build-path primitive — the probe, the loopback relay and the
 # watchdog that cuts it; canonical-build-path PRD C5, boundary row 7). Split out

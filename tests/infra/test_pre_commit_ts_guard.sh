@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task #7538 (amendment pass): behavioural coverage
 # for hooks/pre-commit's tree-sitter generated-file guard.
 #

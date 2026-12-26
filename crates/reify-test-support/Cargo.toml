@@ -70,3 +70,8 @@ check-faithful = ["dep:reify-constraints"]
 # Coverage gap (no workspace-wide invocation builds the containment-doubles-only
 # configuration): tracked as the second item of task #7123.
 containment-doubles = ["dep:reify-expr"]
+# The expression-value helper (`expr_value`): reify-expr's evaluator over the
+# check-faithful program's entry cells, NOT reify eval's engine. Enabled by
+# reify-spec-conformance's dev-dependency for its fast-tier value runner, which
+# must stay OCCT-free, so it pulls reify-expr and never reify-eval.
+expr-value = ["check-faithful", "dep:reify-expr"]

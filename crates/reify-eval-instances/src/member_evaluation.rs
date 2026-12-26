@@ -26,7 +26,15 @@
 //! it, where one was written, keyed by the writer's definition; else from
 //! the argument it was made with, for an instance made by an expression
 //! ([`crate::made_arguments`]); else from the own unit of its chosen
-//! declaration, keyed by the instance's definition; else from none. A member whose row names a kind
+//! declaration, keyed by the instance's definition; else from none. A
+//! geometry member whose row is this crate's geometry member kind is
+//! evaluated as such a cell is, and declared with a cell's bindings and the
+//! kinds of its kernel children the kernel slot names
+//! ([`declarations::geometry_member`]). A sub written with `at` and given an
+//! argument for a geometry parameter carries its own name, which each of
+//! its geometry members its writer gives an argument reads its placement
+//! through, to re-express the shape it is handed ([`crate::handed_down`]).
+//! A member whose row names a kind
 //! supplied from outside this crate, a geometry member's, is declared with
 //! exactly a cell's bindings for its own unit where it has one
 //! ([`declarations::supplied`]). A guarded braces argument is read under
@@ -40,10 +48,11 @@
 //! instance's value and member lists read it, whatever its declarations'
 //! order, rather than leave it out.
 
-use reify_core::{DefinitionName, PathName};
-use reify_eval_core::{Declaration, KindId};
+use reify_core::{DefinitionName, PathName, Type};
+use reify_eval_core::{Declaration, InputKey, KindId};
 use reify_eval_source::{
     ArgumentScope, CollectionMember, DeclaredType, KeyedEntry, Member, MemberKind, MemberTable,
+    is_geometry_type,
 };
 
 use crate::auto_sites::AutosAt;
@@ -54,6 +63,7 @@ use crate::declarations::{
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
 use crate::guards::GuardTest;
+use crate::kernel_slot::KernelChildren;
 use crate::kind_ids;
 use crate::member_kinds::MemberKinds;
 use crate::member_lists::Contained;
@@ -82,11 +92,30 @@ pub(crate) struct DeclaredMember {
     evaluated_by: Evaluation,
     guards: Vec<Vec<GuardTest>>,
     role: Role,
+    /// Whether every declaration of its name declares a shape
+    /// ([`is_a_shape`]).
+    shape: bool,
+    /// Whether every declaration of its name is written `aux`
+    /// ([`DeclaredMember::is_aux`]).
+    aux: bool,
 }
 
 impl DeclaredMember {
     pub(crate) fn name(&self) -> &PathName {
         &self.name
+    }
+
+    /// How the member is evaluated: what its problem records as its formula
+    /// ([`crate::problem_formulas`]).
+    pub(crate) fn evaluated_by(&self) -> &Evaluation {
+        &self.evaluated_by
+    }
+
+    /// Whether a declaration of its name is written under a guard, so a
+    /// guard decides whether it is there or which formula it runs: what its
+    /// problem records as a guarded formula ([`crate::problem_formulas`]).
+    pub(crate) fn is_guarded(&self) -> bool {
+        self.guards.iter().any(|tests| !tests.is_empty())
     }
 
     /// Whether its instance's value reads the member as a parameter.
@@ -103,6 +132,40 @@ impl DeclaredMember {
     /// instance kind of a definition, a collection of instances, or a port.
     pub(crate) fn declares_a_summary(&self) -> bool {
         self.evaluated_by.declares_a_summary()
+    }
+
+    /// Whether the member is written `aux` (geometry-on-the-core 5.8): where
+    /// every declaration of its name is, so a name written `aux` under one
+    /// guard and not under another is not, since drawing or exporting an
+    /// aux member is visible and leaving out a real one is not.
+    pub(crate) fn is_aux(&self) -> bool {
+        self.aux
+    }
+
+    /// The unit of its own definition a geometry member whose value is a
+    /// shape evaluates for each declaration of its name, in table order,
+    /// where every one evaluates its `let` or its parameter's default
+    /// ([`crate::bodies`]); none for a geometry member given an argument,
+    /// made or opened with one, or with a declaration that gives no value,
+    /// for a selector, a feature or a list, and for any other member.
+    pub(crate) fn own_shape_units(&self) -> Option<Vec<InputKey>> {
+        if !self.shape {
+            return None;
+        }
+        let Evaluation::Geometry {
+            source: CellSource::Own(defaults),
+            ..
+        } = &self.evaluated_by
+        else {
+            return None;
+        };
+        defaults
+            .iter()
+            .map(|default| match default {
+                OwnDefault::InDefinition { unit, .. } => Some(unit.clone()),
+                OwnDefault::InBraces { .. } | OwnDefault::Nothing => None,
+            })
+            .collect()
     }
 
     /// The member, declared at `place`, under the guard tests of its
@@ -147,10 +210,13 @@ pub(crate) fn writes_unknown_or_objective(
 pub(crate) enum Evaluation {
     /// By the kind its row gives, instantiating, where the member is a sub,
     /// as each of `subs` says, one per declaration of its name in table
-    /// order; none where it is no sub.
+    /// order; none where it is no sub. `placed` is the sub's name where it
+    /// is written with `at` and given an argument for a geometry parameter
+    /// ([`declarations::placed_sub`]).
     Kind {
         kind: KindId,
         subs: Vec<Instantiation>,
+        placed: Option<PathName>,
     },
     /// By the collection kind.
     Collection(Box<Collection>),
@@ -161,6 +227,12 @@ pub(crate) enum Evaluation {
     Supplied { kind: KindId, source: CellSource },
     /// By the cell kind, from `source`.
     Cell(CellSource),
+    /// By the geometry member kind, from `source` as a cell is, its kernel
+    /// children of the kinds `kernel` names.
+    Geometry {
+        source: CellSource,
+        kernel: KernelChildren,
+    },
     /// By the unknown kind.
     Unknown,
     /// By no kind: the member answers this failure.
@@ -173,10 +245,11 @@ impl Evaluation {
     /// instances, or a port.
     fn declares_a_summary(&self) -> bool {
         match self {
-            Evaluation::Kind { kind, subs } => !subs.is_empty() && *kind == kind_ids::INSTANCE,
+            Evaluation::Kind { kind, subs, .. } => !subs.is_empty() && *kind == kind_ids::INSTANCE,
             Evaluation::Collection(_) | Evaluation::Port(_) => true,
             Evaluation::Supplied { .. }
             | Evaluation::Cell(_)
+            | Evaluation::Geometry { .. }
             | Evaluation::Unknown
             | Evaluation::Failure(_) => false,
         }
@@ -185,13 +258,22 @@ impl Evaluation {
     /// The child evaluated so, declared at `place`.
     pub(crate) fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
         match self {
-            Evaluation::Kind { kind, subs } => declarations::member(*kind, subs, place.at_root),
+            Evaluation::Kind { kind, subs, placed } => {
+                let member = declarations::member(*kind, subs, place.at_root);
+                match placed {
+                    Some(sub) => declarations::placed_sub(member, sub),
+                    None => member,
+                }
+            }
             Evaluation::Collection(collection) => {
                 declarations::collection(collection, place.at_root)
             }
             Evaluation::Port(port) => declarations::port(port, place),
             Evaluation::Supplied { kind, source } => declarations::supplied(*kind, source, place),
             Evaluation::Cell(source) => declarations::cell(source, place),
+            Evaluation::Geometry { source, kernel } => {
+                declarations::geometry_member(source, *kernel, place)
+            }
             Evaluation::Unknown => declarations::unknown(place, None),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
         }
@@ -210,11 +292,18 @@ pub(crate) fn declared_members(
         .map(|written| {
             let (evaluated_by, guards, role) =
                 evaluation(&written.name, &written.declarations, member_kinds, scope);
+            let shape = written
+                .declarations
+                .iter()
+                .all(|(member, _)| is_a_shape(&member.declared_type));
+            let aux = written.declarations.iter().all(|(member, _)| member.aux);
             DeclaredMember {
                 name: written.name,
                 evaluated_by,
                 guards,
                 role,
+                shape,
+                aux,
             }
         })
         .collect()
@@ -253,6 +342,27 @@ impl Role {
             contained: roles().find_map(|role| role.contained),
         }
     }
+}
+
+/// Whether a member of the table type `declared`, where its row makes it a
+/// geometry member, is a shape: its type is no selector, no feature, and no
+/// list, set, keyed collection or option of geometry. Told apart by
+/// exclusion, since the table gives an untyped `let` of a geometry
+/// built-in's call the expression compiler's dimensionless placeholder
+/// (`reify-eval-source/src/member_kind.rs`, `kind`), not `Geometry`.
+fn is_a_shape(declared: &DeclaredType) -> bool {
+    !matches!(
+        declared,
+        DeclaredType::Value(
+            Type::Feature
+                | Type::Selector(_)
+                | Type::AnySelector
+                | Type::List(_)
+                | Type::Set(_)
+                | Type::Keyed(_)
+                | Type::Option(_)
+        )
+    )
 }
 
 /// How `name`, with `declarations`, is evaluated in `scope`, the guard
@@ -318,6 +428,7 @@ fn several(
                     )
                 })
                 .collect(),
+            placed: None,
         },
         Some(_) => Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
     }
@@ -330,9 +441,12 @@ fn several(
 /// definition has none either, and answers the failure that names that
 /// argument. A sub's arguments and braces, those of a keyed collection's
 /// entries, and a port's body are written by the definition whose units
-/// they are. A member whose row names a kind supplied from outside this
-/// crate is bound, where it has a unit, as a cell of that unit is; its own
-/// unit anchors its constructor `auto`s, as a cell's does.
+/// they are. A geometry member whose row is this crate's geometry member
+/// kind is evaluated as a cell of the same declaration is, its kernel
+/// children of the kinds the kernel slot names. A member whose row names a
+/// kind supplied from outside this crate is bound, where it has a unit, as
+/// a cell of that unit is; its own unit anchors its constructor `auto`s, as
+/// a cell's does.
 fn by_row(
     name: &PathName,
     deciding: &Member,
@@ -344,6 +458,15 @@ fn by_row(
     };
     if kind == kind_ids::CELL {
         return cell_evaluation(name, std::slice::from_ref(&deciding), scope);
+    }
+    if kind == kind_ids::GEOMETRY_MEMBER {
+        return match cell_evaluation(name, std::slice::from_ref(&deciding), scope) {
+            Evaluation::Cell(source) => Evaluation::Geometry {
+                source,
+                kernel: member_kinds.kernel().member_children(),
+            },
+            other => other,
+        };
     }
     if !MemberKinds::builds(kind)
         && let Some(unit) = deciding.unit
@@ -379,8 +502,25 @@ fn by_row(
     }
     Evaluation::Kind {
         kind,
+        placed: sub.as_ref().and_then(|_| placed_sub(name, deciding)),
         subs: sub.into_iter().collect(),
     }
+}
+
+/// The name of the sub `name`, declared by `member`, where it is written
+/// with `at` and given an argument for a geometry parameter: what each of
+/// its geometry members its writer gives an argument reads its placement
+/// through, to re-express the shape it is handed (PRD geometry-on-the-core
+/// 5.5, Q22). None for every other member, so a sub's declaration carries
+/// its name only where a shape handed down to it needs it.
+fn placed_sub(name: &PathName, member: &Member) -> Option<PathName> {
+    let handed_a_shape = member.arguments.iter().any(|argument| {
+        argument
+            .parameter_type
+            .as_ref()
+            .is_some_and(is_geometry_type)
+    });
+    (member.at.is_some() && handed_a_shape).then(|| name.clone())
 }
 
 /// What the declaration `member` of `name`, written in the text of the
@@ -636,6 +776,7 @@ mod tests {
                 at_root: sub.is_none(),
                 step: &member_step(member),
                 subjects: SubjectNames::NONE,
+                by_an_instance: true,
             })
     }
 
@@ -648,6 +789,7 @@ mod tests {
                     at_root: true,
                     step: &member_step("t"),
                     subjects: SubjectNames::NONE,
+                    by_an_instance: true,
                 },
                 None
             )
@@ -666,6 +808,7 @@ mod tests {
                         at_root: false,
                         step: &member_step("len"),
                         subjects: SubjectNames::NONE,
+                        by_an_instance: true,
                     }
                 ),
                 "`{sub}`"
@@ -691,6 +834,7 @@ mod tests {
                     at_root: false,
                     step: &member_step(parameter),
                     subjects: SubjectNames::NONE,
+                    by_an_instance: true,
                 },
             )
         };

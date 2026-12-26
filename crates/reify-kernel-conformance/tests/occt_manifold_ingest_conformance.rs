@@ -65,7 +65,7 @@ fn occt_fixtures_ingest_and_revalidate_through_manifold() {
         }
 
         let mut manifold = ManifoldKernel::new();
-        let handle = manifold.ingest_mesh(&mesh).unwrap_or_else(|e| {
+        let handle = manifold.ingest_mesh(&reify_test_support::validated(mesh)).unwrap_or_else(|e| {
             panic!("[{name}] ManifoldKernel::ingest_mesh must accept a validated OCCT mesh: {e:?}")
         });
 
@@ -98,7 +98,7 @@ fn occt_sphere_ingests_and_revalidates_through_manifold() {
     });
 
     let mut manifold = ManifoldKernel::new();
-    let handle = manifold.ingest_mesh(&mesh).unwrap_or_else(|e| {
+    let handle = manifold.ingest_mesh(&reify_test_support::validated(mesh)).unwrap_or_else(|e| {
         panic!("ManifoldKernel::ingest_mesh must accept a validated OCCT sphere mesh: {e:?}")
     });
 

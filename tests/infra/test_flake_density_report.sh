@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7430 (flaky-ledger density report).
 #
 # This wrapper is the member run_all.sh actually discovers: it globs

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10181: scripts/docker-create-probe.sh, the
 # bounded check that docker can create a container (a `docker info` that
 # answers proves nothing while container creation stalls). Hermetic: docker is
 # a fake on PATH.
 #
 # This wrapper is the member run_all.sh discovers (it globs `test_*.sh` only)
-# and the one that holds the run-all-classification.manifest row. The
+# and the one that carries the `# run-all-bucket:` pragma. The
 # assertions live in the sibling tests/infra/test_docker_create_probe.py.
 #
 # Verifies that:

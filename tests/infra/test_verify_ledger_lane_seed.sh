@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7424 (lane seed stamp + agent cargo start log).
 #
 # This wrapper is the member run_all.sh actually discovers (it globs

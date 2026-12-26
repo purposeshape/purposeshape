@@ -282,7 +282,7 @@ fn g3_transparency_capture_off_is_byte_identical() {
 // `DELIBERATELY_UNDEF_FIXTURES`
 // (crates/reify-eval/tests/no_stale_undef_invariant_gate.rs), which is
 // why they were chosen over authoring a new `.ri`: no new fixture, no new
-// registry row, no run-all-classification.manifest row, no nextest partition
+// registry row, no tests/infra bucket pragma, no nextest partition
 // entry is due.
 
 /// Helper: load and compile the Layer-1 α-origins fixture.

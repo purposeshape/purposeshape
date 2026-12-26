@@ -120,23 +120,6 @@ static int solid_count(const TopoDS_Shape& shape) {
     return count;
 }
 
-// Canonical wire-format names documented on `GeometryQuery::FaceSurfaceKind`
-// and decoded by `FaceSurfaceKind::try_from_str`. Surfaces of revolution and
-// extrusion collapse into "Other", as do future GeomAbs variants.
-const char* surface_kind_name(GeomAbs_SurfaceType type) {
-    switch (type) {
-        case GeomAbs_Plane:           return "Plane";
-        case GeomAbs_Cylinder:        return "Cylinder";
-        case GeomAbs_Cone:            return "Cone";
-        case GeomAbs_Sphere:          return "Sphere";
-        case GeomAbs_Torus:           return "Torus";
-        case GeomAbs_BezierSurface:   return "BezierSurface";
-        case GeomAbs_BSplineSurface:  return "BSplineSurface";
-        case GeomAbs_OffsetSurface:   return "OffsetSurface";
-        default:                      return "Other";
-    }
-}
-
 // Join mode extends each offset face to meet its neighbours. An elementary
 // surface extends exactly; a BSpline face's extension warps, and the result
 // still passes BRepCheck (a lofted cylinder's outward offset measured 5.9%
@@ -317,7 +300,7 @@ std::unique_ptr<OcctShape> shell_shape(const OcctShape& shape, double thickness,
                     " out of range (shape has " + std::to_string(face_count) + " faces)");
             }
             // face_indices are 0-based; the IndexedMap is 1-based.
-            faces_to_remove.Append(face_map.FindKey(idx + 1));
+            faces_to_remove.Append(face_map.FindKey(static_cast<int>(idx + 1)));
         }
         // Tolerance must be strictly smaller than the offset (thickness).
         // Use 1e-3 × |thickness| so the ratio is always 1000:1 regardless
@@ -524,7 +507,7 @@ std::unique_ptr<OcctShape> draft_faces_shape(const OcctShape& shape, double angl
                     " out of range (shape has " + std::to_string(face_count) + " faces)");
             }
             // face_indices are 0-based; the IndexedMap is 1-based.
-            TopoDS_Face face = TopoDS::Face(face_map.FindKey(idx + 1));
+            TopoDS_Face face = TopoDS::Face(face_map.FindKey(static_cast<int>(idx + 1)));
             drafter.Add(face, pull_dir, angle_rad, neutral_plane);
             if (!drafter.AddDone()) {
                 // This face is not draftable (e.g., parallel to pull direction

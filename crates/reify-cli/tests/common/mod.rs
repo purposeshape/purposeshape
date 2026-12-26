@@ -96,6 +96,7 @@ pub fn is_cache_entry(path: &Path) -> bool {
 }
 
 /// Resolve a fixture file path relative to the crate's test fixtures directory.
+#[allow(dead_code)]
 pub fn fixture_path(name: &str) -> String {
     test_package::manifest_dir()
         .join("tests/fixtures")
@@ -309,6 +310,7 @@ pub fn assert_or_regenerate_golden(stdout: &str, golden: &Path) -> bool {
 /// per-line rule to the rendered output; this checks the same rule end to end through the
 /// binary. The fault line comes from the fixture rather than being hard-coded, so the check
 /// follows the fixture if its layout changes.
+#[allow(dead_code)]
 pub fn assert_parse_error_reports_fault_position(fixture: &str, stderr: &str) {
     let source = std::fs::read_to_string(fixture_path(fixture))
         .unwrap_or_else(|e| panic!("fixture {fixture} must be readable: {e}"));

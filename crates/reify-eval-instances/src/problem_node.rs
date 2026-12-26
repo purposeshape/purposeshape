@@ -47,6 +47,8 @@
 //! was made with; it declares no children, and its result follows from
 //! those bindings alone.
 
+use std::sync::Arc;
+
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
@@ -54,19 +56,21 @@ use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, Memb
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::constraint_form::ConstraintForm;
 use crate::core_seam;
-use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, TABLE};
+use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, MEMBER_KINDS, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::member_evaluation;
+use crate::member_kinds::MemberKinds;
 use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::port_members;
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
-    ProblemObjective, ProblemUnknown, UnknownAt, UnknownSort,
+    ProblemObjective, ProblemUnknown, UnknownAt, UnknownSort, declared_value_type,
 };
+use crate::problem_formulas;
 use crate::problem_relations;
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -78,7 +82,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 13;
+    const VERSION: u32 = 15;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -106,7 +110,9 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.relation.places.as_slice())
             + std::mem::size_of_val(out.relation.instances_below.as_slice())
             + std::mem::size_of_val(out.read_at_writer.as_slice())
-            + std::mem::size_of_val(out.links.as_slice());
+            + std::mem::size_of_val(out.links.as_slice())
+            + std::mem::size_of_val(out.formulas.cells.as_slice())
+            + std::mem::size_of_val(out.formulas.constraints.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
@@ -119,22 +125,26 @@ async fn listed(cx: &Cx) -> Result<Result<Problem, InstanceFailure>, Produced<Pr
     let written = core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
     let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
     let braces = core_seam::optional::<WrittenBraces, _>(cx, &Ref::binding(BRACES)).await?;
+    let member_kinds = core_seam::need::<MemberKinds, _>(cx, &Ref::binding(MEMBER_KINDS)).await?;
     Ok(problem_of(
         &definition,
         &table,
         GivenArguments::of(written.as_deref(), made.as_deref()),
         braces.as_deref(),
+        &member_kinds,
     ))
 }
 
 /// The problem of an instance of `definition`, whose member table is
 /// `table`, given `arguments`, written by its declarer or made with, and
-/// `braces` by its declarer; a root is given neither.
+/// `braces` by its declarer, a root given neither; its formulas read with
+/// `member_kinds`, the table its instance declares its members by.
 pub(crate) fn problem_of(
     definition: &DefinitionName,
     table: &MemberTable,
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
+    member_kinds: &MemberKinds,
 ) -> Result<Problem, InstanceFailure> {
     let braces_table = braces.map(|braces| &braces.table);
     if table
@@ -165,6 +175,8 @@ pub(crate) fn problem_of(
     listing.problem.relation =
         problem_relations::relation_of(&listing.problem, table, arguments, braces);
     listing.problem.links = problem_relations::links_of(&listing.problem, table, arguments, braces);
+    listing.problem.formulas =
+        problem_formulas::formulas_of(definition, table, arguments, braces, member_kinds);
     Ok(listing.problem)
 }
 
@@ -239,12 +251,14 @@ impl Listing<'_> {
                 shape: ConstraintForm::of(member).shape(),
             });
         }
-        if let Some(sense) = member.objective {
+        if let Some(objective) = &member.objective {
             let unit = member
                 .unit
                 .ok_or(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))?;
             self.problem.objectives.push(ProblemObjective {
-                sense,
+                sense: objective.sense,
+                line: Arc::clone(&objective.line),
+                in_braces: site.in_braces(),
                 unit: site.unit(unit),
                 guards: guards.clone(),
             });
@@ -318,12 +332,14 @@ impl Listing<'_> {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments));
             }
         };
+        let value_type = declared_value_type(&member.declared_type).cloned();
         self.problem.unknowns.push(ProblemUnknown {
             at: UnknownAt::Member(step_map::member(name)),
             guards,
             given_under,
             placement: None,
-            sort: UnknownSort::declared(&member.declared_type),
+            sort: UnknownSort::of_value_type(value_type.as_ref()),
+            value_type,
         });
         Ok(())
     }
@@ -387,7 +403,8 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
             .collect(),
         given_under: None,
         placement: written.placement.clone(),
-        sort: written.sort,
+        value_type: written.value_type.clone(),
+        sort: UnknownSort::of_value_type(written.value_type.as_ref()),
     }
 }
 
@@ -440,16 +457,20 @@ mod unit_tests {
     mod relation;
 
     use reify_core::{
-        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName, PathStep,
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName,
+        PathStep, Type,
     };
     use reify_eval_core::Step;
     use reify_eval_source::{Argument, BranchCondition, MemberKind, Sense};
+
+    use std::mem::Discriminant;
 
     use self::models::{SOURCE, name, problem};
     use super::problem_of;
     use crate::auto_sites::AutosAt;
     use crate::declarations::CollectionAt;
     use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::formulas::{Formula, Formulas};
     use crate::given_arguments::GivenArguments;
     use crate::made_arguments::{MadeArgument, MadeArguments};
     use crate::problem::{
@@ -477,10 +498,13 @@ mod unit_tests {
         )
     }
 
-    /// A purpose only checks (PRD 5.6 item 10): applying one changes no
-    /// problem, by path. Neither the applier's problem, at a root or below
-    /// `Top`, nor its subject's lists an application, its value arguments
-    /// or what they read, so each equals its problem without the lines.
+    /// A purpose only checks (PRD 5.6 item 10): nothing of an application
+    /// is listed in any problem. Neither the applier's problem, at a root
+    /// or below `Top`, nor its subject's lists an application, its value
+    /// arguments or what they read, so each equals its problem without the
+    /// lines but for its formulas' unit keys: those are positional, so the
+    /// two applications renumber the applier's units (solve-on-the-core
+    /// 5.6, κ₁), and the formulas are compared by step and kind alone.
     #[test]
     fn an_application_and_what_its_arguments_read_are_in_no_problem() {
         let applying = compiled(&holder_source(
@@ -501,9 +525,11 @@ mod unit_tests {
             ("Bracket", Some(("Holder", "b"))),
         ] {
             let problem_in = |definitions| {
-                problem(definitions, definition, declarer).unwrap_or_else(|failure| {
-                    panic!("{definition}'s problem below {declarer:?} is built: {failure:?}")
-                })
+                unkeyed(
+                    problem(definitions, definition, declarer).unwrap_or_else(|failure| {
+                        panic!("{definition}'s problem below {declarer:?} is built: {failure:?}")
+                    }),
+                )
             };
             assert_eq!(
                 problem_in(&applying),
@@ -511,6 +537,36 @@ mod unit_tests {
                 "{definition} below {declarer:?}"
             );
         }
+    }
+
+    /// A problem with its formulas' unit keys left out: the rest whole, each
+    /// member's formula by step and kind, and each constraint's by step.
+    type Unkeyed = (Problem, Vec<(Step, Discriminant<Formula>)>, Vec<Step>);
+
+    /// `problem` with its formulas' unit keys left out: its formulas by step
+    /// and by kind alone, everything else whole. A key names a unit by its
+    /// number among its definition's units, and the second output numbers
+    /// the measure units it builds after every written unit, an
+    /// application's arguments' included, so an application shifts their
+    /// keys while listing nothing of itself.
+    fn unkeyed(problem: Problem) -> Unkeyed {
+        let cells = problem
+            .formulas
+            .cells
+            .iter()
+            .map(|cell| (cell.at.clone(), std::mem::discriminant(&cell.formula)))
+            .collect();
+        let constraints = problem
+            .formulas
+            .constraints
+            .iter()
+            .map(|constraint| constraint.at.clone())
+            .collect();
+        let whole = Problem {
+            formulas: Formulas::default(),
+            ..problem
+        };
+        (whole, cells, constraints)
     }
 
     fn of_asm(declarer: &str) -> Problem {
@@ -621,7 +677,8 @@ mod unit_tests {
                     &in_entry("Asm"),
                     table,
                     Some(GivenArguments::Written(&arguments)),
-                    braces.as_ref()
+                    braces.as_ref(),
+                    &MemberKinds::built(),
                 )
                 .err(),
                 Some(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))
@@ -675,6 +732,31 @@ mod unit_tests {
             unit_key::of(&in_entry("Asm"), objective)
         );
         assert!(problem.objectives[0].guards.is_empty());
+    }
+
+    /// Each objective is listed with its line as written and whether the
+    /// instance's declarer wrote it in the instance's braces, where its
+    /// writer is the declarer (spec 2.2, "Writer"; leaf ζ #11842).
+    #[test]
+    fn an_objective_is_listed_with_its_line_and_whether_it_is_written_in_braces() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length = auto   minimize t }\n\
+             structure def Asm { sub p : Plate { maximize t * 2 } }\n",
+        );
+        let problem =
+            problem(&definitions, "Plate", Some(("Asm", "p"))).expect("Plate's problem below Asm");
+        let lines: Vec<(Sense, &str, bool)> = problem
+            .objectives
+            .iter()
+            .map(|objective| (objective.sense, &*objective.line, objective.in_braces))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (Sense::Minimize, "minimize t", false),
+                (Sense::Maximize, "maximize t * 2", true)
+            ]
+        );
     }
 
     #[test]
@@ -783,7 +865,9 @@ mod unit_tests {
             guards: vec![GuardAt::own(step_map::guard(0))],
             given_under: None,
             placement: None,
-            sort: UnknownSort::Other,
+            // Each `Plate(t: auto)` fills `t : Length`.
+            value_type: Some(Type::length()),
+            sort: UnknownSort::Real,
         };
         assert_eq!(
             unknowns("Made"),
@@ -792,7 +876,8 @@ mod unit_tests {
                 guards: vec![],
                 given_under: None,
                 placement: None,
-                sort: UnknownSort::Other,
+                value_type: Some(Type::length()),
+                sort: UnknownSort::Real,
             }]
         );
         assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);
@@ -936,6 +1021,7 @@ mod unit_tests {
             table,
             Some(GivenArguments::Made(&made)),
             None,
+            &MemberKinds::built(),
         )
         .expect("a made instance lists its problem");
         assert_eq!(
@@ -945,6 +1031,7 @@ mod unit_tests {
                 guards: Vec::new(),
                 given_under: None,
                 placement: None,
+                value_type: Some(Type::length()),
                 sort: UnknownSort::Real,
             }]
         );

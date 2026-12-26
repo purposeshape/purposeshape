@@ -18,9 +18,8 @@
 //! Two tests:
 //! - **Test A** (hermetic, always runs): an open status source seeded with the
 //!   REAL terminal statuses of the (now-graduated) seam owners. `ptodo::
-//!   check_with_stats` over the real tree, handed exactly SOURCE_FILES, and
-//!   over a fixture file rendering each PINS comment block as one `// G-allow:`
-//!   line → ZERO g-allow-orphaned (post-graduation no owner is extracted; a
+//!   check_with_stats` over the real tree, handed exactly SOURCE_FILES →
+//!   ZERO g-allow-orphaned (post-graduation no owner is extracted; a
 //!   residual bare terminal cite would resolve as orphaned and fail). Test-has-teeth is
 //!   carried by (1) a structural presence guard over EVERY scanned SOURCE_FILES
 //!   entry — the one still-orphan file at marker-line granularity, the four
@@ -29,12 +28,10 @@
 //!   that must yield exactly one g-allow-orphaned.
 //! - **Test B** (live, on-demand `#[ignore]`): read the live task statuses
 //!   through the task API and fail loud when they are unavailable or empty;
-//!   the same two sweeps as Test A must yield ZERO g-allow-orphaned (in the
-//!   graduated steady state no owner is extracted, so they pass trivially).
+//!   the same sweep as Test A must yield ZERO g-allow-orphaned (in the
+//!   graduated steady state no owner is extracted, so it passes trivially).
 //!
-//! Scan scope: `// G-allow:` lines in the source files pinned by
-//! `engine_seam_orphans_g_allow.rs` PLUS the PINS array per-entry `//`
-//! comment blocks (module doc excluded — contains only origin/provenance refs).
+//! Scan scope: `// G-allow:` lines in the engine-seam SOURCE_FILES.
 
 mod common;
 
@@ -52,7 +49,8 @@ use reify_audit::{
 use std::path::Path;
 
 // -----------------------------------------------------------------------
-// Workspace-relative paths of the distinct source files pinned by PINS.
+// Workspace-relative paths of the engine-seam source files whose
+// `// G-allow:` lines this test scans.
 //
 // Task #4743 (α) removed the two §3.2 VolumeMesh-seam G-allow markers when it
 // wired their real consumers — `dispatch_volume_mesh`
@@ -72,9 +70,6 @@ const SOURCE_FILES: &[&str] = &[
     "crates/reify-mesh-morph/src/lib.rs",
     "crates/reify-mesh-morph/src/quality.rs",
 ];
-
-/// The engine_seam_orphans_g_allow.rs test file (source of the PINS array).
-const PINS_FILE: &str = "crates/reify-audit/tests/engine_seam_orphans_g_allow.rs";
 
 fn workspace_root() -> std::path::PathBuf {
     reify_test_support::workspace_root::workspace_root().to_path_buf()
@@ -105,15 +100,6 @@ fn sweep_source_files(ws_root: &Path, source: StatusSource) -> (Vec<Finding>, Sc
     ptodo::check_with_stats(&ctx, &tracked)
 }
 
-/// A fixture `.rs` file holding one `// G-allow: <block>` line per joined PINS
-/// comment block, so the G-allow lane extracts the blocks' owner cites with the
-/// same grammar it applies to a real marker.
-fn write_pins_fixture(fx: &mut RepoFixture, ws_root: &Path) {
-    let content: String =
-        scan_pins_blocks(ws_root).iter().map(|block| format!("// G-allow: {block}\n")).collect();
-    fx.write("pins_blocks.rs", &content);
-}
-
 /// The g-allow-orphaned findings among `findings`.
 fn g_allow_orphaned(findings: &[Finding]) -> Vec<&Finding> {
     findings.iter().filter(|f| f.kind() == Kind::PTodo(PtodoKind::GAllowOrphaned)).collect()
@@ -128,72 +114,6 @@ fn listed(findings: &[&Finding]) -> String {
         .join("\n")
 }
 
-/// Scan the PINS array per-entry `//` comment blocks from
-/// `engine_seam_orphans_g_allow.rs`. Returns each joined block's raw text; the
-/// G-allow lane extracts its owner cites (see [`write_pins_fixture`]).
-///
-/// Excludes `//!` module-doc lines (which contain origin/provenance refs
-/// like the terminal #3533 reference; including them would falsely fire
-/// g-allow-orphaned on the current post-#4747 state).
-///
-/// Starts collecting comment blocks AFTER the `const PINS` declaration
-/// line so module-level doc and `///` doc comments are skipped.
-fn scan_pins_blocks(ws_root: &Path) -> Vec<String> {
-    let pins_path = ws_root.join(PINS_FILE);
-    let content = match std::fs::read_to_string(&pins_path) {
-        Ok(c) => c,
-        Err(_) => return vec![], // missing file — skip gracefully
-    };
-
-    let mut blocks = Vec::new();
-    let mut in_pins = false;
-    let mut block: Vec<String> = Vec::new();
-
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-
-        if !in_pins {
-            if trimmed.starts_with("const PINS") {
-                in_pins = true;
-            }
-            continue;
-        }
-
-        // End of the PINS array.
-        if trimmed.starts_with("];") {
-            // Flush any trailing comment block (shouldn't happen, but safe).
-            if !block.is_empty() {
-                blocks.push(block.join(" "));
-                block.clear();
-            }
-            break;
-        }
-
-        // Collect contiguous regular `//` comment lines (not `//!` or `///`).
-        if trimmed.starts_with("//") && !trimmed.starts_with("//!") && !trimmed.starts_with("///") {
-            let body = trimmed.strip_prefix("//").unwrap_or("").trim_start();
-            block.push(body.to_string());
-        } else if trimmed.starts_with('(') {
-            // Found a tuple entry — emit the accumulated comment block.
-            if !block.is_empty() {
-                blocks.push(block.join(" "));
-                block.clear();
-            }
-        } else if trimmed.is_empty()
-            || trimmed.starts_with('"')
-            || trimmed.starts_with(')')
-            || trimmed.starts_with(',')
-        {
-            // Whitespace or tuple content — don't reset the comment accumulator.
-        } else {
-            // Any other non-comment, non-tuple line resets the accumulator.
-            block.clear();
-        }
-    }
-
-    blocks
-}
-
 /// Anti-vacuous-green / anti-file-move guard for the graduated seam.
 ///
 /// Post-graduation every engine-seam owner cite is provenance-exempt, so the
@@ -206,8 +126,7 @@ fn scan_pins_blocks(ws_root: &Path) -> Vec<String> {
 /// (`#[inline]`, `#[cfg(…)]`, `#[allow(…)]`) or a doc line between the marker
 /// and the signature does not spuriously fail. An inner attribute `#![…]`
 /// ends that block, since it cannot precede an item (#8199). A file move/rename/deletion that
-/// drops the marker fails here — the same event would also un-pin the
-/// orphan-producer audit in `engine_seam_orphans_g_allow.rs`.
+/// drops the marker fails here.
 fn assert_g_allow_marker_above_fn(ws_root: &Path, rel_path: &str, fn_name: &str) {
     let full = ws_root.join(rel_path);
     let content = std::fs::read_to_string(&full)
@@ -221,7 +140,7 @@ fn assert_g_allow_marker_above_fn(ws_root: &Path, rel_path: &str, fn_name: &str)
             panic!(
                 "expected `pub fn {fn_name}(` in {rel_path} (still-orphan marker guard); \
                  a move/rename/deletion would remove it — if the seam legitimately \
-                 changed, update SOURCE_FILES/PINS and this guard together"
+                 changed, update SOURCE_FILES and this guard together"
             )
         });
     let marker_ok = g_allow_marker_for(&lines[..fn_idx]).is_some();
@@ -252,7 +171,7 @@ fn assert_pub_fn_present(ws_root: &Path, rel_path: &str, fn_name: &str) {
         present,
         "expected `pub fn {fn_name}(` in {rel_path} (pinned-fn presence guard for \
          the graduated seam); a move/rename/deletion silently empties this file's \
-         G-allow scan — if the seam legitimately changed, update SOURCE_FILES/PINS \
+         G-allow scan — if the seam legitimately changed, update SOURCE_FILES \
          and this guard together"
     );
 }
@@ -271,8 +190,7 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
     // prove the scan ran. Instead assert a representative pinned symbol is
     // physically present in EVERY scanned SOURCE_FILES entry, so a file
     // move/rename/deletion (which would silently empty that file's G-allow scan)
-    // fails here — and would also un-pin the orphan-producer audit in
-    // engine_seam_orphans_g_allow.rs. The one still-orphan file is checked at
+    // fails here. The one still-orphan file is checked at
     // marker granularity (the `// G-allow:` marker must remain in the fn's
     // leading block); the four marker-free files (boundary/laplacian/quality,
     // whose markers were deleted when #5255 wired their consumers, and lib.rs)
@@ -321,8 +239,8 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
     // WOULD resolve as orphaned and fail assertion (a) below.
     // 9999 = done (synthetic control — must NOT appear in real scanned cites).
 
-    // (a) The real markers in SOURCE_FILES and the PINS comment blocks must
-    // yield ZERO g-allow-orphaned findings.
+    // (a) The real markers in SOURCE_FILES must yield ZERO g-allow-orphaned
+    // findings.
     let (real_findings, stats) =
         sweep_source_files(&ws_root, task_store::open(SEEDED_STATUSES));
     assert_eq!(
@@ -330,21 +248,13 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
         SOURCE_FILES.len(),
         "the sweep must read every pinned SOURCE_FILES entry (anti-vacuity)"
     );
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let mut pins = RepoFixture::new(tmp.path());
-    write_pins_fixture(&mut pins, &ws_root);
-    let (pins_findings, _) = sweep(&pins, SEEDED_STATUSES, []);
-    let orphaned: Vec<&Finding> = g_allow_orphaned(&real_findings)
-        .into_iter()
-        .chain(g_allow_orphaned(&pins_findings))
-        .collect();
+    let orphaned = g_allow_orphaned(&real_findings);
     assert!(
         orphaned.is_empty(),
         "ZERO g-allow-orphaned expected for the graduated engine-seam markers \
          (all owners terminal → every cite provenance-exempt → no owner extracted). A \
          non-empty result means a residual BARE terminal cite regressed into a \
-         SOURCE_FILES marker or a PINS comment block — annotate it `(done)` or \
-         re-home it. Found {} orphaned:\n{}",
+         SOURCE_FILES marker — annotate it `(done)` or re-home it. Found {} orphaned:\n{}",
         orphaned.len(),
         listed(&orphaned),
     );
@@ -385,10 +295,10 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
 /// `#[ignore]`d because liveness never reds a commit gate (PRD §19(c)); the
 /// cadenced dark-factory 5796 sweep owns live drift. Because it only runs when
 /// asked for, unavailable or empty statuses fail loud rather than skipping. Post-graduation
-/// (task #5255) the lane extracts no owner, so both sweeps pass trivially; a
+/// (task #5255) the lane extracts no owner, so the sweep passes trivially; a
 /// regression that re-adds a bare terminal owner cite to a SOURCE_FILES marker
-/// or a PINS comment block resolves against the live statuses and fails here
-/// once that owner is terminal.
+/// resolves against the live statuses and fails here once that owner is
+/// terminal.
 #[test]
 #[ignore = "on-demand liveness check; owned by the DF 5796 cadenced sweep — run with --ignored in the main checkout"]
 fn engine_seam_g_allow_owner_cites_resolve_live_real_db() {
@@ -404,28 +314,20 @@ fn engine_seam_g_allow_owner_cites_resolve_live_real_db() {
         );
     }
 
-    // The real markers in SOURCE_FILES and the PINS comment blocks, resolved
-    // against the live statuses; assert ZERO g-allow-orphaned.
-    let (findings, stats) = sweep_source_files(&ws_root, source.clone());
+    // The real markers in SOURCE_FILES, resolved against the live statuses;
+    // assert ZERO g-allow-orphaned.
+    let (findings, stats) = sweep_source_files(&ws_root, source);
     assert_eq!(
         stats.files_scanned,
         SOURCE_FILES.len(),
         "the sweep must read every pinned SOURCE_FILES entry (anti-vacuity)"
     );
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let mut pins = RepoFixture::new(tmp.path());
-    write_pins_fixture(&mut pins, &ws_root);
-    let pins_ctx = pins.context().with_status_source(source);
-    let (pins_findings, _) = ptodo::check_with_stats(&pins_ctx, &pins.listing());
-    let orphaned: Vec<&Finding> = g_allow_orphaned(&findings)
-        .into_iter()
-        .chain(g_allow_orphaned(&pins_findings))
-        .collect();
+    let orphaned = g_allow_orphaned(&findings);
     assert!(
         orphaned.is_empty(),
         "ZERO g-allow-orphaned expected for real engine-seam markers against \
          the live task statuses. A cite has drifted to a terminal task. \
-         Repoint the G-allow marker(s) and PINS entry to a live owner task.\n\
+         Repoint the G-allow marker(s) to a live owner task.\n\
          {} orphaned finding(s):\n{}",
         orphaned.len(),
         listed(&orphaned),

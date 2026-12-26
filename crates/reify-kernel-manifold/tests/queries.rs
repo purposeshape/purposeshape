@@ -50,7 +50,7 @@ use query_wire::parse_bbox;
 /// Ingest a `unit_cube_mesh(offset)` and return the stored `GeometryHandleId`.
 fn ingest(kernel: &mut ManifoldKernel, offset: [f32; 3]) -> GeometryHandleId {
     kernel
-        .ingest_mesh(&unit_cube_mesh(offset))
+        .ingest_mesh(&reify_test_support::validated(unit_cube_mesh(offset)))
         .expect("unit_cube_mesh fixture must produce a valid manifold")
         .id
 }

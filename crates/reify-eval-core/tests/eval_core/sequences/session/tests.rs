@@ -10,6 +10,7 @@ use super::super::mismatch::{Mismatch, MismatchKind};
 use super::super::reach::{Reach, Shape};
 use super::super::seen::Seen;
 use super::super::under_probe::{p, three_views};
+use super::super::under_r::{counts, evaluate_solve, len_k, warm_solve_meeting_no_view_opener};
 use super::{check, core_with_probe, toy_core};
 use crate::toy;
 
@@ -324,6 +325,83 @@ fn a_solve_over_a_cell_a_guard_a_collection_and_a_call_is_checked_and_each_trial
         Shape::TrialReachedCall,
         Shape::TrialChangedGuard,
         Shape::TrialChangedCount,
+    ];
+    for shape in shapes {
+        assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
+    }
+}
+
+/// Root scope "r" holding the probe p over the unknown u, a cell over
+/// "u0" = 2, trying u = 1, then u left absent, then unassigned, and
+/// reading u, a cell over u and "i0" = 7, and the element [0] of the
+/// collection col counting u; beside the toy solve s over the solved int
+/// part n, trying n left unassigned, then absent, then 2, whose
+/// constraint is the cell k over n. k is blocked under the failure and
+/// holds under absent, so s decides its second candidate.
+fn unassigned_parts_design() -> Inputs {
+    let held = members([
+        (step("u"), cell([input("u0")])),
+        (step("over_u_i"), cell([declarer([step("u")]), input("i0")])),
+        (step("col"), collection(declarer([step("u")]), input("el"))),
+        (
+            step("p"),
+            probe(
+                input("probe_problem"),
+                [declarer([step("u")])],
+                [
+                    declarer([step("u")]),
+                    declarer([step("over_u_i")]),
+                    declarer([step("col"), index(0)]),
+                ],
+            ),
+        ),
+        (
+            step("s"),
+            solve(
+                input("problem"),
+                [declarer([step("n")])],
+                [declarer([step("k")])],
+            ),
+        ),
+        (step("n"), solved_int(declarer([step("s")]), 0)),
+        (step("k"), cell([declarer([step("n")])])),
+    ]);
+    let probed = [
+        vec![Part::Int(1)],
+        vec![Part::Absent],
+        vec![Part::Unassigned],
+    ];
+    let solved = [
+        vec![Part::Unassigned],
+        vec![Part::Absent],
+        vec![Part::Int(2)],
+    ];
+    inputs([
+        (root("r"), declaration(scope("r.m"))),
+        (named("r.m"), held),
+        (named("el"), declaration(cell([input("i0")]))),
+        (named("u0"), int(2)),
+        (named("i0"), int(7)),
+        (named("probe_problem"), problem(probed, 3)),
+        (named("problem"), problem(solved, 1)),
+    ])
+}
+
+/// The check judges the flags against the reference's trace as it always
+/// does; this test asserts none of them by itself.
+#[test]
+fn a_probe_and_a_solve_supposing_absent_and_the_failure_are_checked_and_each_shape_counted() {
+    let paths = vec![r(&["p"]), r(&["s"]), r(&["n"])];
+    let case = Case {
+        inputs: unassigned_parts_design(),
+        events: vec![evaluate(paths, None)],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    let shapes = [
+        Shape::ProbeTrialSupposedAbsent,
+        Shape::ProbeTrialSupposedUnassigned,
+        Shape::SolveTrialSupposedAbsent,
+        Shape::SolveTrialSupposedUnassigned,
     ];
     for shape in shapes {
         assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
@@ -1440,4 +1518,164 @@ fn g0_case_from_seed_215() {
         ],
     };
     if let Err(mismatch) = check(&case, &toy_core) { panic!("{mismatch}") }
+}
+
+/// Probe E1 of esc-11251-7 through the whole session: the len/k pattern
+/// with its outer solve warm-started, offering len 1 alone, then an edit
+/// offering 3, 2, 1, the solve demanded on both snapshots. Each trial of
+/// the outer solve meets the element's solve, which opens a view of its
+/// own, so its run is filed nowhere and no store carries its answer
+/// (contract 6, "When nothing is filed"): a fresh core asked the later
+/// snapshot first starts it cold and answers 2 where the session answered
+/// last time's 1. Check 2 and the order check leave out its answer on each
+/// snapshot, and count it (contract 11; Leo's ruling of 2026-12-17 on
+/// esc-11997-3).
+#[test]
+fn a_warm_started_solve_filed_nowhere_is_left_out_of_check_2_and_the_order_check_and_counted() {
+    let mut inputs = len_k(Start::Warm);
+    inputs.insert(named("len.problem"), counts(&[1]));
+    let edit = HostEvent::Edit {
+        from: 0,
+        changes: vec![(named("len.problem"), Some(counts(&[3, 2, 1])))],
+    };
+    let case = Case {
+        inputs,
+        events: vec![evaluate_solve(0), edit, evaluate_solve(1)],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    for shape in [
+        Shape::FreshCheckLeftOutFiledNowhere,
+        Shape::OrderCheckLeftOutFiledNowhere,
+    ] {
+        assert_eq!(
+            reach.count(shape),
+            2,
+            "{shape:?}: the solve's answer on each snapshot: {reach:?}"
+        );
+    }
+    assert_eq!(
+        reach.count(Shape::FiledWarmSolveComparedByBothChecks),
+        0,
+        "the one warm-started solve is filed nowhere"
+    );
+}
+
+/// The warm-started solve over n with k = n - 6, trying 8 then 6, edited
+/// to try 6 then 8, demanded on both snapshots. Its trials meet no
+/// view-opener, so its run is filed (contract 6) and a store carries its
+/// answer: check 2 and the order check compare it on both snapshots and
+/// leave nothing out.
+#[test]
+fn a_warm_started_solve_that_is_filed_is_compared_by_check_2_and_the_order_check() {
+    let edit = HostEvent::Edit {
+        from: 0,
+        changes: vec![(named("problem"), Some(counts(&[6, 8])))],
+    };
+    let case = Case {
+        inputs: warm_solve_meeting_no_view_opener(),
+        events: vec![evaluate_solve(0), edit, evaluate_solve(1)],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(
+        reach.count(Shape::WarmSolveVaried),
+        1,
+        "the later snapshot tries last time's 8 first, where a cold solve answers 6"
+    );
+    assert_eq!(
+        reach.count(Shape::FiledWarmSolveComparedByBothChecks),
+        2,
+        "the solve's answer on each snapshot: {reach:?}"
+    );
+    for shape in [
+        Shape::FreshCheckLeftOutFiledNowhere,
+        Shape::OrderCheckLeftOutFiledNowhere,
+    ] {
+        assert_eq!(reach.count(shape), 0, "{shape:?}: {reach:?}");
+    }
+}
+
+/// The len/k pattern of probe E1, its outer solve warm-started, offering
+/// len 1 alone, then an edit offering 3, 2, 1, each request demanding len,
+/// a reader of the outer solve, and never the solve. Check 2 and the order
+/// check leave len out: it is worked out from the solve's answer, which no
+/// store carries (contract 6, "When nothing is filed"). Check 1 compares
+/// it on each snapshot, so no answer is compared by no check (Leo's ruling
+/// of 2026-12-17 on esc-11997-3). The count of answers check 2 left out at
+/// which check 1 compared nothing is what shows len compared: the session
+/// adds the solve to each demand, so a count of what check 1 compared on a
+/// snapshot is above zero by the solve's own comparison.
+#[test]
+fn a_reader_of_a_warm_started_solve_filed_nowhere_is_compared_by_check_1() {
+    let mut inputs = len_k(Start::Warm);
+    inputs.insert(named("len.problem"), counts(&[1]));
+    let edit = HostEvent::Edit {
+        from: 0,
+        changes: vec![(named("len.problem"), Some(counts(&[3, 2, 1])))],
+    };
+    let case = Case {
+        inputs,
+        events: vec![
+            evaluate_on(0, vec![r(&["len"])], Then::End),
+            edit,
+            evaluate_on(1, vec![r(&["len"])], Then::End),
+        ],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert!(
+        reach.count(Shape::FreshCheckLeftOutFiledNowhere) > 0,
+        "len is worked out from the solve's answer: {reach:?}"
+    );
+    assert_eq!(
+        reach.compared_by_no_check(),
+        0,
+        "check 1 compared len on each snapshot check 2 left it out on: {reach:?}"
+    );
+}
+
+/// A place that reads a warm-started solve filed nowhere through a
+/// declaration or a passed binding (`ck`, and the element's `k`, `q` and
+/// solve) is worked out from that solve's answer (`filed_nowhere`), so demanding it
+/// alone makes the session ask for the solve too: the core tells it, the
+/// reference is handed it (`warm_told`), and check 1 compares the place
+/// against the answer the core gave, not against a cold run of the solve.
+#[test]
+fn a_place_reading_a_warm_started_solve_filed_nowhere_through_a_declaration_asks_for_the_solve() {
+    for demanded in [
+        vec![r(&["ck"])],
+        vec![element_place("k")],
+        vec![element_place("q")],
+        vec![element_place("inner")],
+        vec![element_place("k"), element_place("inner")],
+    ] {
+        let mut inputs = len_k(Start::Warm);
+        inputs.insert(named("len.problem"), counts(&[1]));
+        let edit = HostEvent::Edit {
+            from: 0,
+            changes: vec![(named("len.problem"), Some(counts(&[3, 2, 1])))],
+        };
+        let case = Case {
+            inputs,
+            events: vec![
+                evaluate_on(0, demanded.clone(), Then::End),
+                edit,
+                evaluate_on(1, demanded.clone(), Then::End),
+            ],
+        };
+        let reach = check(&case, &toy_core)
+            .unwrap_or_else(|mismatch| panic!("demanding {demanded:?}: {mismatch}"));
+        assert!(
+            reach.count(Shape::FreshCheckLeftOutFiledNowhere) > 0,
+            "demanding {demanded:?}, the place is worked out from the solve's answer: {reach:?}"
+        );
+        assert_eq!(
+            reach.compared_by_no_check(),
+            0,
+            "demanding {demanded:?}: {reach:?}"
+        );
+    }
+}
+
+/// The place `step` under the len/k pattern's first element.
+fn element_place(step_name: &str) -> ModelPath {
+    r(&["elems"]).child(index(0)).child(step(step_name))
 }

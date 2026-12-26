@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Plan-shape guard for task 5287 (PRD verify-retry-failed-only, task α) —
 # scripts/verify.sh must honor a dark-factory-supplied "failed-only" retry
 # subset so a merge-gate retry re-runs ONLY the did-not-pass tests against the
@@ -622,7 +623,7 @@ capture_print_plan PLAN_FOLD "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     DF_VERIFY_ROLE=merge REIFY_GATE_EXCLUDE_HEAVY=1 \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_FOLD: plan capture is complete" plan_capture_complete "$PLAN_FOLD"
-NLINE_FOLD="$(printf '%s\n' "$PLAN_FOLD" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)" || true
+NLINE_FOLD="$(printf '%s\n' "$PLAN_FOLD" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -v -- " --no-run " | head -1)" || true
 
 # (a) ANTI-UNION CRUX: exactly ONE ` -E ` on the folded line, never two.
 assert "fold: merge+heavy+retry debug nextest line has EXACTLY ONE ' -E ' (no 2nd -E union)" \
@@ -655,7 +656,7 @@ capture_print_plan PLAN_INACTIVE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     env DF_VERIFY_ROLE=merge REIFY_GATE_EXCLUDE_HEAVY=1 \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_INACTIVE: plan capture is complete" plan_capture_complete "$PLAN_INACTIVE"
-NLINE_INACTIVE="$(printf '%s\n' "$PLAN_INACTIVE" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)" || true
+NLINE_INACTIVE="$(printf '%s\n' "$PLAN_INACTIVE" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -v -- " --no-run " | head -1)" || true
 
 assert "regression: merge+heavy, retry INACTIVE — line keeps standalone $NOT_DQ fragment" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \

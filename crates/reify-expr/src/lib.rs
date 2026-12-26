@@ -9,6 +9,7 @@ mod argument_origin;
 mod branch_signature;
 mod calculus;
 mod call_sites;
+mod calling;
 mod complex;
 mod ctor_member_order;
 mod datum_projection;
@@ -31,6 +32,7 @@ pub mod sampled;
 mod sampled_fd;
 mod sanitize;
 mod scope_chain;
+pub mod transform_inverse;
 mod upstream_values_hash;
 
 // Task #6672 (solver-unification ε): the forward-mode AD surface.  The AD
@@ -52,10 +54,27 @@ pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_wi
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
 pub use reader::{
-    CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+    CallRequest, CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
 };
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
+
+/// Whether `name` is a selector composition (`union`, `intersect`,
+/// `difference`): the one selector call the evaluator describes when its
+/// operands are selections. A census refusing what the evaluator does not
+/// describe asks this, so the two agree on one name list.
+pub fn is_selector_composition(name: &str) -> bool {
+    reify_builtins::geometry_names::SelectorComposition::named(name).is_some()
+}
+
+/// Whether `ty` is a selector's type: of one kind (`Selector(kind)`) or of
+/// any (`AnySelector`, a bare `Selector` annotation). The one definition
+/// both the new engine's call request and the census refusing what the
+/// evaluator does not describe ask, so the two agree on what a
+/// selector-typed node is.
+pub fn is_selector_type(ty: &Type) -> bool {
+    matches!(ty, Type::Selector(_) | Type::AnySelector)
+}
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -64,14 +83,11 @@ use std::sync::Arc;
 
 use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, FIELD_ENTITY_PREFIX, Rational, SourceSpan, Type, ValueCellId};
-use reify_core::overload::{
-    slot_matches_exact_tier, slot_matches_head_tier, slot_matches_wildcard_tier,
-};
 use reify_core::scalar_tolerance::scalars_equal;
 use reify_core::vecmath::{quat_mul, quat_rotate};
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
-use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
+use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
 
 use ctor_member_order::{CtorMember, ctor_member_order};
 use datum_projection::{datum_vec3, eval_datum_projection, eval_self_datum_projection};
@@ -408,6 +424,11 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 
         CompiledExprKind::ValueRef(id) => ctx.read(id),
 
+        // Under the round reader (geometry-on-the-core 5.5) a sub's geometry
+        // member is read through the scope as any cell is: the instance layer
+        // answers it, placed. Only the old engine routes it to the drop site.
+        CompiledExprKind::CrossSubGeometryRef(id) if ctx.reads_every_operand() => ctx.read(id),
+
         CompiledExprKind::CrossSubGeometryRef(_id) => {
             // This variant must be consumed by the bare-let drop site in
             // entity.rs (task-3508) before eval_expr is ever invoked. Reaching
@@ -486,6 +507,10 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             }
             if let Some(element) = probe_single_of_selector(&function.name, &evaluated_args, ctx) {
                 return element;
+            }
+            if let Some(answered) = calling::call_child(expr, &function.name, &evaluated_args, ctx)
+            {
+                return answered;
             }
             // Field operations: sample, gradient, divergence, curl
             // These need access to the eval context for lambda application,
@@ -905,39 +930,9 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             }
         }
 
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => {
-            // Intercept `solve_load_cases` before the body-evaluation path so
-            // `EvalContext` is available for per-case `solve_elastic_static`
-            // dispatch.  `solve_load_cases` is a `pub fn` in `fea_multi_case.ri`
-            // (compiled to `UserFunctionCall`), so the FunctionCall match block
-            // above never sees it — the intercept lives here instead, mirroring
-            // how `engine_eval.rs` intercepts @optimized `UserFunctionCall` nodes
-            // before handing off to the body-eval path.
-            //
-            // Arity guard: 5 or 6 args (6th = `options`, may be default-padded).
-            // Undef propagation: consistent with `eval_user_function_call` — if any
-            // arg is Undef, skip the intercept and let the body return Undef.
-            if function_name == "solve_load_cases" && (args.len() == 5 || args.len() == 6) {
-                // Cheap arity precheck on the compiled arg count (no evaluation
-                // yet). Wrong-arity calls fall straight through to
-                // eval_user_function_call without paying arg-evaluation cost here
-                // and without triggering double-evaluation on the decline path.
-                let mark = ctx.pending_mark();
-                let evaluated_args: Vec<Value> =
-                    args.iter().map(|a| eval_expr(a, ctx)).collect();
-                // Strict Undef propagation: return Undef directly (consistent with
-                // eval_user_function_call's own Undef check) so the decline path
-                // does not re-evaluate the args a second time inside
-                // eval_user_function_call. The solve runs only on defined
-                // arguments, under either reader, and never on a pending one.
-                if evaluated_args.iter().any(|v| v.is_undef()) || ctx.pending_since(mark) {
-                    return Value::Undef;
-                }
-                return eval_solve_load_cases(&evaluated_args, ctx);
-            }
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            // The name intercepts below compare the callee's bare name.
+            let function_name = callee.name();
             // Intercept Option/Map recovery combinators (task β, PRD §11 Q1).
             //
             // Combinators are declared as `pub fn` in stdlib/option_recovery.ri
@@ -963,14 +958,14 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // higher-order stdlib combinators incl. map_or).  Delegated to the
             // free fn `eval_map_or` (NOT inlined here) so its locals are not
             // reserved in every recursive `eval_expr` frame — same convention as
-            // the `solve_load_cases` / `option_recovery::eval_combinator`
-            // intercepts above.  See `eval_map_or` for the full semantics.
+            // the `option_recovery::eval_combinator` intercept above.  See
+            // `eval_map_or` for the full semantics.
             //
             // Reserved-name intercept: the bare `name == "map_or" && arity == 3`
             // gate makes `map_or/3` effectively a reserved stdlib name — a user
             // fn of the same name+arity is shadowed by this intercept and never
             // reaches `eval_user_function_call` (identical to the `is_combinator`
-            // and `solve_load_cases` name-based intercepts above).  Acceptable
+            // name-based intercept above).  Acceptable
             // under the prelude/stdlib trust model; if call-binding resolution to
             // `std.option_recovery` is ever threaded into eval, gate on that
             // resolved binding here instead of the bare name.
@@ -996,7 +991,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             if function_name == "map_err" && args.len() == 2 {
                 return eval_map_err(expr, args, ctx);
             }
-            eval_user_function_call(expr, function_name, args, ctx)
+            eval_user_function_call(expr, callee, args, ctx)
         }
 
         CompiledExprKind::Lambda {
@@ -1298,8 +1293,8 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 ///
 /// While an operand is pending, nothing that acts beyond giving a value runs:
 /// no built-in is dispatched (nor the selector hook), no `@optimized`
-/// function's compute dispatch probed, no `solve_load_cases` solve run, no
-/// user function entered and no function of `map_or` or `map_err` applied.
+/// function's compute dispatch probed, no user function entered and no
+/// function of `map_or` or `map_err` applied.
 /// Pure operations, the operators and the option-recovery combinators
 /// (`unwrap_or`, `ok_or`, ...), do run on the stand-in; the evaluation is then
 /// pending, so their value is discarded.
@@ -1772,188 +1767,26 @@ fn eval_ad_hoc_selector(
     }
 }
 
-/// Find the compiled function matching `name`, arity, and per-parameter
-/// [`Type`] compatibility against the compiled arguments' result types.
+/// Find the compiled function `callee` names: the one whose defining module,
+/// name and declared parameter types equal the callee's
+/// ([`CompiledFunction::is`]). The lookup is exact; evaluation never
+/// re-resolves an overload. The compiler chose the function and recorded it in
+/// the call node (PRD cross-module-lexical-scoping C-I7, C-I8), so two
+/// same-signature functions of different modules, or two overloads of one,
+/// can never be confused here, whatever order `fns` lists them in.
 ///
-/// This is the canonical overload-resolution helper shared by:
-/// - [`eval_user_function_call`] in this crate, and
-/// - the `@optimized` `UserFunctionCall` → `ComputeNode` lowering site in
-///   `reify-eval/src/engine_eval.rs`.
-///
-/// Mirrors the compile-time `reify_compiler::type_compat::resolve_function_overload`
-/// so eval re-selects the SAME overload the compiler chose (task 4231 β-eval):
-/// - For a non-generic candidate (`type_params` empty) every *concrete* param keeps
-///   **exact** type equality against a concrete arg, but a **trait-object**-carrying
-///   param (e.g. `List<Load>`) acts as a wildcard — mirroring compile-side
-///   `resolve_function_overload`, which applies the trait-object wildcard to ALL
-///   candidates regardless of genericity (esc-4093-152). A type-param-carrying
-///   ARG is a wildcard too (D4 / task-4232 γ), so a concrete param DOES accept a
-///   `T`-typed value handed to it from inside a generic fn body — pinned by
-///   `bare_type_param_arg_resolves_a_non_generic_concrete_candidate`. That
-///   disjunct is self-scoping to generic fn bodies, which are the only place an
-///   arg type can carry a type param, so for CONCRETE-arg callers a non-generic
-///   fn with no trait-object params is bit-for-bit unchanged (INV-6).
-/// - For a *generic* candidate a type-param-carrying param acts as a **wildcard**
-///   (matches any arg type) — eval is type-erased (INV-2), so the concrete arg
-///   binds the param positionally with no runtime type check.
-/// - **Exact-match-wins tie-break:** if any candidate passes
-///   [`slot_matches_exact_tier`] at ALL params, generic wildcard matches are
-///   discarded first, so a concrete overload still beats a generic one
-///   (mirrors resolve_function_overload).
-///
-/// # Three tie-break tiers
-///
-/// The per-slot tier predicates live in [`reify_core::overload`], which is
-/// their normative home (#5689) — this function and compile-side
-/// `resolve_function_overload` call the SAME
-/// [`slot_matches_wildcard_tier`] / [`slot_matches_head_tier`], so the two
-/// cannot disagree about whether a param slot accepts an arg; tier 1 is the
-/// shared [`slot_matches_exact_tier`] too. See that
-/// module's doc for the disjunct lists, their `is_generic` gating and the
-/// caller contract; do not restate them here.
-///
-/// What is EVAL-SIDE policy, and therefore lives here:
-///
-/// 1. **exact** — every param slot passes [`slot_matches_exact_tier`].
-/// 2. **head-narrowed** — among the wildcard-eligible candidates of tier 3,
-///    those that also pass [`slot_matches_head_tier`].
-/// 3. **wildcard** — those that pass [`slot_matches_wildcard_tier`].
-///
-/// Each tier is a FILTER over the next-broader one and an empty tier falls
-/// through to it. Selection is FIRST-MATCH-WINS over the surviving set (the
-/// fused single scan below), where compile-side instead classifies by set size
-/// into Resolved / Ambiguous / NoMatch. That difference is legitimate: eval
-/// runs after the compiler has already accepted the program.
-///
-/// Tier 2 exists to disambiguate two same-named GENERIC overloads whose params
-/// both wildcard-match the same subject and which tier 3 therefore cannot tell
-/// apart — the stdlib `unwrap_or` / `or_else` / `fallback` pairs declared over
-/// both `Option<T>` and `Result<T, E>`. Without it, selection among those
-/// degenerates to first-match-wins on table order and eval silently binds a
-/// different overload than the compiler typechecked.
-///
-/// **Contract: tier 2 only ever NARROWS.** It is applied as a filter over
-/// tier 3's candidate set, never as a standalone pass, so it can never select a
-/// candidate tier 3 rejects. When no candidate survives it, resolution falls
-/// through to tier 3 unchanged — so a subject whose head matches nothing still
-/// resolves exactly as it did before tier 3 gained a predecessor.
-///
-/// The DIRECTION of that narrowing is worth stating exactly, because #5689
-/// inverted it here: tier 2 is NOT a superset of tier 3 for a non-generic
-/// candidate. With `is_generic == false` the head tier's `heads_unifiable` arm
-/// is gated off and head genuinely IS a subset of wildcard — the same relation
-/// [`reify_core::overload`]'s module doc states. So tier 2 CAN drop a
-/// non-generic candidate: a concrete same-head param facing an arg whose heads
-/// unify only through an R1 placeholder slot (e.g. `Result<Length, String>` vs
-/// `Result<Length, ?E>`) passes tier 3 and fails tier 2's bare-user-`TypeParam`
-/// disjunct. Being a filter over tier 3's survivors, tier 2 can
-/// still only ever narrow — never admit a candidate tier 3 rejected.
-///
-/// The narrowing is per-CANDIDATE but its effect is per-SET, and the
-/// distinction matters in a MIXED set: tier 2 may drop a head-mismatched
-/// GENERIC candidate and thereby promote a non-generic one that table order
-/// had kept behind it. That is the intended answer, not a side effect — it is
-/// what compile-side `resolve_function_overload` resolves to, its own
-/// `head_matches` tier narrowing the same set the same way. Pinned by
-/// `mixed_set_head_mismatched_generic_yields_to_non_generic_trait_object`.
-///
-/// If the resolution rule ever grows (e.g. subtyping, coercion ranking,
-/// operator-overloading nuance), update only this function; both call sites
-/// will inherit the fix automatically.
+/// Shared by [`eval_user_function_call`] in this crate and the `@optimized`
+/// `UserFunctionCall` → `ComputeNode` lowering site in
+/// `reify-eval/src/engine_eval.rs`. `None` means the evaluated table does not
+/// hold the callee; the caller records that miss
+/// (`making::function_not_called`).
 pub fn find_matching_compiled_function<'a>(
     fns: &'a [CompiledFunction],
-    name: &str,
-    args: &[CompiledExpr],
+    callee: &reify_ir::FnRef,
+    // TODO(#9363): the argument list is unused; #9363 deletes this function for an indexed table on EvalContext.
+    _args: &[CompiledExpr],
 ) -> Option<&'a CompiledFunction> {
-    let arity_match = |f: &&CompiledFunction| f.name == name && f.params.len() == args.len();
-    let exact = |f: &CompiledFunction| {
-        let is_generic = !f.type_params.is_empty();
-        f.params
-            .iter()
-            .zip(args.iter())
-            .all(|((_, param_ty), arg)| {
-                slot_matches_exact_tier(param_ty, &arg.result_type, is_generic)
-            })
-    };
-
-    // Tier 3's predicate — the SAME function compile-side
-    // `resolve_function_overload` applies. Disjuncts and their `is_generic`
-    // gating: `reify_core::overload::slot_matches_wildcard_tier`.
-    //
-    // Why an eval/compile disagreement here is not cosmetic: a non-generic fn
-    // like `solve_elastic_static(loads: List<Load>, supports: List<Support>)`
-    // that resolves at compile time but returns None here means the
-    // `@optimized` ComputeNode dispatch never fires (esc-4093-152), and the
-    // call silently evaluates to `Value::Undef`.
-    let wildcard = |f: &&CompiledFunction| {
-        let is_generic = !f.type_params.is_empty();
-        f.params
-            .iter()
-            .zip(args.iter())
-            .all(|((_, param_ty), arg)| {
-                slot_matches_wildcard_tier(param_ty, &arg.result_type, is_generic)
-            })
-    };
-
-    // Middle tier: among the wildcard-eligible candidates, prefer those whose
-    // params are also constructor-head-compatible with their args. This is what
-    // tells two same-named GENERIC overloads apart when both wildcard-match the
-    // same subject — the stdlib `unwrap_or`/`or_else`/`fallback` pairs declared
-    // over both `Option<T>` and `Result<T, E>`, where the wildcard pass alone
-    // degenerates to first-match-wins on table order. Disjuncts, the dim-param
-    // carve-out and the bare-vs-headed-`TypeParam`-arg rule:
-    // `reify_core::overload::slot_matches_head_tier`.
-    let head = |f: &&CompiledFunction| {
-        let is_generic = !f.type_params.is_empty();
-        f.params
-            .iter()
-            .zip(args.iter())
-            .all(|((_, param_ty), arg)| {
-                slot_matches_head_tier(param_ty, &arg.result_type, is_generic)
-            })
-    };
-
-    // Screening `head` through `wildcard` is LOAD-BEARING: `head` must only ever
-    // be asked about candidates that ALREADY passed `wildcard`, never run
-    // standalone. Tier 2 is NOT a subset of tier 3 (e.g. generic candidate,
-    // param `Applied{"Result",[Int,String]}` vs arg `Enum("Result")`:
-    // head-matches via the erased-subject arm, but carries no type param and is
-    // not equal, so it is wildcard-INELIGIBLE), so a standalone head pass could
-    // SELECT candidates the wildcard pass rejects — widening resolution rather
-    // than narrowing it.
-    //
-    // This is the caller contract stated normatively in
-    // `reify_core::overload`'s module doc, where it binds BOTH consumers of the
-    // shared ladder rather than just this one. The counterexample itself is
-    // pinned there by
-    // `slot_matches_head_tier_is_not_a_subset_of_the_wildcard_tier`; this
-    // function's own screening behaviour is pinned by
-    // `head_match_alone_never_selects_a_wildcard_ineligible_candidate` in
-    // tests/find_matching_compiled_function_tests.rs.
-    //
-    // ONE scan for all three tiers, not one per tier: each is an independent
-    // per-candidate predicate applied in a fixed priority order, so recording
-    // the first hit of each and returning them in that order is equivalent to
-    // three chained passes — and `fns` on the eval hot path is the merged
-    // prelude table (hundreds of entries), each extra pass re-running
-    // `arity_match` over all of it. Tier 1 still short-circuits; tiers 2 and 3
-    // cannot, since a LATER candidate may still match exactly.
-    let mut first_head = None;
-    let mut first_wildcard = None;
-    for f in fns.iter().filter(arity_match) {
-        // Tier 1 wins wherever it appears in table order.
-        if exact(f) {
-            return Some(f);
-        }
-        if first_head.is_none() && wildcard(&f) {
-            if head(&f) {
-                first_head = Some(f);
-            } else if first_wildcard.is_none() {
-                first_wildcard = Some(f);
-            }
-        }
-    }
-    first_head.or(first_wildcard)
+    fns.iter().find(|f| f.is(callee))
 }
 
 /// Evaluate a compiled function's body with pre-evaluated `Value` arguments.
@@ -1962,9 +1795,9 @@ pub fn find_matching_compiled_function<'a>(
 /// evaluates any `let`-bindings in order, then evaluates the result expression.
 /// Recursion-depth checking is the caller's responsibility.
 ///
-/// Extracted to eliminate duplication between `eval_user_function_call`
-/// (which evaluates `CompiledExpr` args and then calls this) and
-/// `invoke_solve_elastic_static` (which already holds `Value` args).
+/// Shared by `eval_user_function_call` (which evaluates `CompiledExpr` args
+/// and then calls this), its failed-dispatch fallback
+/// (`try_compute_dispatch_reporting_fallback`) and `making::in_function_body`.
 fn eval_compiled_function_with_values(
     func: &CompiledFunction,
     args: &[Value],
@@ -1993,7 +1826,7 @@ fn eval_compiled_function_with_values(
 /// argument's origin (`making::in_function_body`).
 fn eval_user_function_call(
     call: &CompiledExpr,
-    function_name: &str,
+    callee: &reify_ir::FnRef,
     args: &[CompiledExpr],
     ctx: &EvalContext,
 ) -> Value {
@@ -2020,13 +1853,11 @@ fn eval_user_function_call(
         return Value::Undef;
     }
 
-    // Look up function by name, arity, and param types (to disambiguate overloads).
-    // The compiler uses exact type matching during resolution, so the compiled args'
-    // result_types exactly equal the selected overload's param types. Matching on
-    // these result_types selects the same overload the compiler chose.
-    let func = match find_matching_compiled_function(ctx.functions, function_name, args) {
+    // Look up the function the compiler chose, by its module, name and
+    // declared param types (C-I8); a miss records its cause.
+    let func = match find_matching_compiled_function(ctx.functions, callee, args) {
         Some(f) => f,
-        None => return making::function_not_called(function_name, ctx),
+        None => return making::function_not_called(callee, ctx),
     };
 
     // `@optimized` compute-dispatch hook (task #4880). See
@@ -2836,243 +2667,6 @@ fn eval_flat_map_dispatch(args: &[Value], ctx: &EvalContext) -> Value {
     }
 }
 
-/// Resolve the effective `ElasticOptions` for a single `LoadCase`.
-///
-/// `LoadCase.options` is declared `Option<ElasticOptions> = none` in
-/// `fea_multi_case.ri`, so at runtime:
-///   - `Some(Value::Option(Some(X)))` → `X` (per-case override)
-///   - `Some(Value::Option(None))` → `shared_options` (inherited default)
-///   - absent / unexpected shape → `shared_options` (silent-Undef discipline;
-///     per-field diagnostics are PRD task #10 scope)
-///
-/// Extracted from `eval_solve_load_cases` to enable direct unit testing of the
-/// branching logic — the E2E smoke test with `make_simple_engine()` cannot
-/// distinguish between branches because the stub solver returns the same result
-/// regardless of which options are passed.
-fn resolve_load_case_options(fields: &PersistentMap<String, Value>, shared_options: &Value) -> Value {
-    match fields.get(&"options".to_string()) {
-        Some(Value::Option(Some(per_case_opts))) => (**per_case_opts).clone(),
-        _ => shared_options.clone(),
-    }
-}
-
-/// Dispatch `solve_load_cases(material, length, width, height, cases, options)` —
-/// iterate `cases : List<LoadCase>`, call `solve_elastic_static` per case
-/// (using shared `options` or per-case override), and collect per-case
-/// `ElasticResult` into a `MultiCaseResult`-shaped
-/// `Value::Map { "cases" -> Map<String, ElasticResult> }`.
-///
-/// Extracted from `eval_expr` to keep that recursive frame small (mirrors the
-/// extraction of `eval_worst_case_dispatch` and `eval_quantifier`).
-///
-/// Dispatch site: the `"solve_load_cases"` inline arm in `eval_expr` — requires
-/// `EvalContext` to re-invoke `solve_elastic_static` per case via
-/// `invoke_solve_elastic_static`.  The `eval_fea` arm for `"solve_load_cases"`
-/// is a permanent `Value::Undef` stub (recognised-name contract for wrong-arity
-/// callers; mirrors the `"worst_case"` dual-arm pattern).
-///
-/// # Cache-key invariant (step-6 / PRD task 3005)
-///
-/// The geometry/mesh-affecting arguments (`material`, `length`, `width`, `height`)
-/// are bound ONCE from `args[]` and passed by CLONE to every per-case
-/// `invoke_solve_elastic_static` call.  They are never re-evaluated or derived
-/// from per-case data — ensuring that all cases sharing the same outer arguments
-/// pass an identical mesh-cache key to the `@optimized` trampoline (geometry +
-/// mesh params).  Only `loads` and `supports` vary per case.
-///
-/// The effective `ElasticOptions` per case is resolved as:
-///   - `LoadCase.options == Value::Option(Some(X))` → `X` (per-case override)
-///   - `Value::Option(None)` / absent → `shared_options` arg (inherited default)
-///
-/// This means cases that share the same body/material/options AND override their
-/// ElasticOptions to the SAME effective value will produce the SAME mesh-cache key,
-/// while cases that override to a DIFFERENT value (different element_order /
-/// mesh_size) will produce a DIFFERENT mesh-cache key (intentional — they want a
-/// different mesh).
-///
-/// With the current `invoke_solve_elastic_static` implementation (evaluates the
-/// contract body directly, bypassing the `@optimized` ComputeNode trampoline),
-/// no actual ComputeNode realization occurs — mesh-reuse verification requires
-/// routing through the engine's @optimized dispatch (future work; see step-5 test).
-///
-/// Failure modes (PRD task #10 now diagnoses empty-cases and duplicate-names;
-/// the remaining shape mismatches stay silent-Undef):
-/// - `args.len() < 5`: wrong arity (guarded by dispatch arm; defensive here) → Undef
-/// - `cases` arg is not `Value::List`: Undef (silent)
-/// - cases list is empty: Undef + `MultiLoadEmptyCases` diagnostic (task #10)
-/// - duplicate case names: Undef + `MultiLoadDuplicateCaseName` diagnostic
-///   naming the offending case (task #10). An up-front uniqueness pre-pass
-///   rejects the second occurrence — no longer the silent last-wins overwrite
-///   it was while task #10 was deferred.
-/// - any case is not `Value::StructureInstance`: Undef (silent)
-/// - any `LoadCase.name` is not `Value::String`: Undef (silent; such cases are
-///   skipped by the duplicate pre-pass and rejected by the main solve loop)
-fn eval_solve_load_cases(args: &[Value], ctx: &EvalContext) -> Value {
-    if args.len() < 5 {
-        return Value::Undef;
-    }
-    let material = &args[0];
-    let length = &args[1];
-    let width = &args[2];
-    let height = &args[3];
-    let cases_val = &args[4];
-    // Shared options: arg[5] when present (fn-param-default padding supplies it);
-    // Undef for 5-arg calls (step-4 resolves effective options per-case).
-    let shared_options = args.get(5).cloned().unwrap_or(Value::Undef);
-
-    let cases = match cases_val {
-        Value::List(v) => v,
-        _ => return Value::Undef,
-    };
-
-    if cases.is_empty() {
-        // task #10 (multi-load-case FEA): empty cases is a user error, not a
-        // silent Undef. Emit MultiLoadEmptyCases into the runtime sink (when
-        // present) and still return Undef.
-        if let Some(sink) = ctx.diagnostics {
-            sink.borrow_mut().push(
-                Diagnostic::error(
-                    "Multi-load case analysis requires at least one LoadCase. Use solve_elastic_static for single-case analysis.",
-                )
-                .with_code(DiagnosticCode::MultiLoadEmptyCases),
-            );
-        }
-        return Value::Undef;
-    }
-
-    // task #10 (multi-load-case FEA): reject duplicate case names up front.
-    // Each LoadCase in a single solve_load_cases call must have a unique name
-    // so downstream linear_combine weight maps can reference cases
-    // unambiguously. This pre-pass runs before any solve invocation, so the
-    // diagnostic fires with zero solver work. Cases lacking a `Value::String`
-    // name are skipped here and handled as before by the main loop below.
-    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for case_val in cases.iter() {
-        if let Value::StructureInstance(data) = case_val
-            && let Some(Value::String(name)) = data.fields.get(&"name".to_string())
-            && !seen_names.insert(name.clone())
-        {
-            if let Some(sink) = ctx.diagnostics {
-                sink.borrow_mut().push(
-                    Diagnostic::error(format!(
-                        "Duplicate load case name: '{name}'. Each LoadCase in a single solve_load_cases call must have a unique name."
-                    ))
-                    .with_code(DiagnosticCode::MultiLoadDuplicateCaseName),
-                );
-            }
-            return Value::Undef;
-        }
-    }
-
-    let mut out: std::collections::BTreeMap<Value, Value> = std::collections::BTreeMap::new();
-
-    for case_val in cases.iter() {
-        let data = match case_val {
-            Value::StructureInstance(d) => d,
-            _ => return Value::Undef,
-        };
-
-        let name = match data.fields.get(&"name".to_string()) {
-            Some(Value::String(s)) => s.clone(),
-            _ => return Value::Undef,
-        };
-
-        let loads = match data.fields.get(&"loads".to_string()) {
-            Some(v) => v.clone(),
-            None => return Value::Undef,
-        };
-
-        let supports = match data.fields.get(&"supports".to_string()) {
-            Some(v) => v.clone(),
-            None => return Value::Undef,
-        };
-
-        // Resolve effective options per case via the extracted helper
-        // (enables direct unit testing of the branching logic).
-        let effective_options = resolve_load_case_options(&data.fields, &shared_options);
-
-        let per_case = invoke_solve_elastic_static(
-            &[
-                material.clone(),
-                length.clone(),
-                width.clone(),
-                height.clone(),
-                loads,
-                supports,
-                effective_options,
-            ],
-            ctx,
-        );
-
-        out.insert(Value::String(name), per_case);
-    }
-
-    let mut outer: std::collections::BTreeMap<Value, Value> = std::collections::BTreeMap::new();
-    outer.insert(Value::String("cases".to_string()), Value::Map(out));
-    Value::Map(outer)
-}
-
-/// Invoke the `solve_elastic_static` compiled function directly with runtime
-/// `Value` args (no `CompiledExpr` wrappers needed).
-///
-/// Finds the compiled function by name + arity in `ctx.functions`, builds a
-/// fresh scope binding params to args, and evaluates the function body.
-/// When the FEA compute trampoline is not registered (e.g. in unit tests using
-/// `make_simple_engine()`), this evaluates the contract body `ElasticResult()`
-/// and returns a `Value::StructureInstance { type_name: "ElasticResult", .. }`.
-fn invoke_solve_elastic_static(args: &[Value], ctx: &EvalContext) -> Value {
-    // Lookup by name + arity only (not param types), because `solve_elastic_static`
-    // has a single definition at any given arity and no overloads.
-    //
-    // ASSUMPTION: exactly one `solve_elastic_static` function exists at arity
-    // `args.len()` in `ctx.functions`. If a future overload were added at the
-    // same arity, `.find()` would return whichever definition appears first —
-    // a latent footgun. The type-aware `find_matching_compiled_function` can be
-    // used here if/when a second arity-7 overload lands. For now, document the
-    // single-definition invariant rather than pay the type-matching overhead.
-    let func = match ctx
-        .functions
-        .iter()
-        .find(|f| f.name == "solve_elastic_static" && f.params.len() == args.len())
-    {
-        Some(f) => f,
-        None => return Value::Undef,
-    };
-
-    if ctx.recursion_depth >= MAX_RECURSION_DEPTH {
-        return Value::Undef;
-    }
-
-    // Delegate scope-building and body evaluation to the shared helper (shared
-    // with eval_user_function_call to keep the scope-bind/let-bind/result-eval
-    // loop in a single place).
-    let result = eval_compiled_function_with_values(func, args, ctx);
-    if result.is_undef() {
-        // The contract body yielded Undef. Synthesise the intended
-        // `Value::StructureInstance` fallback so callers in non-trampoline
-        // contexts (e.g. `make_simple_engine()`) receive a non-Undef placeholder — consistent with the docstring's contract-body-fallback
-        // description.  The real ElasticResult (with displacement, stress, etc.) is
-        // produced by the `@optimized` trampoline in engine_eval.rs; the simple
-        // StructureInstance here is only the stub path.
-        //
-        // KNOWN LIMITATION — this fallback is broader than the contract-body case:
-        // it activates on ANY Undef returned by the function body, including genuine
-        // solve failures (e.g. invalid geometry causing the @optimized trampoline to
-        // return Undef). Under `make_simple_engine()` that path never fires, so the
-        // masking is invisible in unit tests — but with the real engine, a failed
-        // solve would appear as a stub `ElasticResult` rather than `Value::Undef`.
-        // Narrowing to the exact contract-body case (detect that the function body
-        // is the stub) is deferred; the docstring above acknowledges the limitation.
-        return Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "ElasticResult".to_string(),
-            version: 0,
-            fields: PersistentMap::new(),
-        }));
-    }
-    result
-}
-
 /// Evaluate the free-function `generate(n, |i| expr)` combinator (task 3994,
 /// structural-query ζ).  Applies the lambda to indices `0..n-1` in order and
 /// collects the results into a `Value::List`.
@@ -3544,8 +3138,8 @@ fn construct_field_op_recording_failure(
 /// in every recursive `eval_expr` stack frame.  Inlining them cost ~3 `Value`
 /// slots per `eval_expr` frame and overflowed the debug-build stack in the
 /// deep-recursion guard test (`eval_user_fn_recursion_depth_exceeded`).  This
-/// mirrors the `eval_solve_load_cases` / `option_recovery::eval_combinator`
-/// intercept convention (the arm delegates; the logic lives in a helper).
+/// mirrors the `option_recovery::eval_combinator` intercept convention (the
+/// arm delegates; the logic lives in a helper).
 ///
 /// Unlike the seven pure `option_recovery` combinators (INV-1), map_or must
 /// APPLY its function argument `f` to the unwrapped Some value, which needs the
@@ -3600,8 +3194,8 @@ fn eval_map_or(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) ->
 /// Layer-B γ #4037).
 ///
 /// Kept in its own function — deliberately NOT inlined into `eval_expr`'s
-/// `UserFunctionCall` arm — mirroring the `eval_map_or` / `eval_solve_load_cases`
-/// / `option_recovery::eval_combinator` intercept convention (the arm
+/// `UserFunctionCall` arm — mirroring the `eval_map_or` /
+/// `option_recovery::eval_combinator` intercept convention (the arm
 /// delegates; the logic lives in a helper, keeping recursive `eval_expr`
 /// stack frames small).
 ///
@@ -4337,9 +3931,10 @@ fn dimensioned_or_undef(
 }
 
 /// Negate a scalar (leaf) value: Int, Real, Scalar, or Complex.
-/// Returns `Value::Undef` for non-negatable types or Int overflow.
+/// Returns `Value::Undef` for non-negatable types, Int overflow, or a
+/// non-finite operand (its negation is not finite either).
 fn neg_scalar(v: Value) -> Value {
-    match v {
+    let negated = match v {
         Value::Int(i) => int_or_undef(i.checked_neg()),
         Value::Real(r) => Value::Real(-r),
         Value::Scalar {
@@ -4349,18 +3944,14 @@ fn neg_scalar(v: Value) -> Value {
             si_value: -si_value,
             dimension,
         },
-        Value::Complex { re, im, dimension } => {
-            if !re.is_finite() || !im.is_finite() {
-                return Value::Undef;
-            }
-            Value::Complex {
-                re: -re,
-                im: -im,
-                dimension,
-            }
-        }
+        Value::Complex { re, im, dimension } => Value::Complex {
+            re: -re,
+            im: -im,
+            dimension,
+        },
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(negated)
 }
 
 /// Negate each component in a slice, wrapping the result with the given
@@ -4490,7 +4081,8 @@ fn guard_dimensionless_complex(re: f64, im: f64, dimension: DimensionVector) -> 
 }
 
 pub(crate) fn eval_add(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite sum is Undef, as for every arithmetic operator (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => int_or_undef(a.checked_add(*b)),
         (Value::Real(a), Value::Real(b)) => Value::Real(a + b),
         (Value::Int(a), Value::Real(b)) | (Value::Real(b), Value::Int(a)) => {
@@ -4590,11 +4182,13 @@ pub(crate) fn eval_add(lv: &Value, rv: &Value) -> Value {
         // Affine geometry: Point + Point is undefined
         (Value::Point(_), Value::Point(_)) => Value::Undef,
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 pub(crate) fn eval_sub(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite difference is Undef, as for every arithmetic operator (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => int_or_undef(a.checked_sub(*b)),
         (Value::Real(a), Value::Real(b)) => Value::Real(a - b),
         (Value::Int(a), Value::Real(b)) => Value::Real(*a as f64 - b),
@@ -4705,7 +4299,8 @@ pub(crate) fn eval_sub(lv: &Value, rv: &Value) -> Value {
         (Value::Vector(a), Value::Vector(b)) => componentwise_binop(a, b, eval_sub, Value::Vector),
         // Vector - Point falls through to Undef (no geometric meaning)
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 /// Extract (f64, f64, f64) triple and DimensionVector from a 3-element Value slice.
@@ -4751,8 +4346,18 @@ fn make_components_3(x: f64, y: f64, z: f64, dim: DimensionVector) -> Vec<Value>
     }
 }
 
+/// [`make_components_3`] for components an arm computed itself: `None` when
+/// any of `x`, `y`, `z` is not finite, so the arm's result is Undef. The
+/// shallow `sanitize_value` at an operator's exit cannot see inside a
+/// Vector, Point or Transform it did not build by recursing through the
+/// scalar operators.
+fn finite_components_3(x: f64, y: f64, z: f64, dim: DimensionVector) -> Option<Vec<Value>> {
+    (x.is_finite() && y.is_finite() && z.is_finite()).then(|| make_components_3(x, y, z, dim))
+}
+
 pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite product is Undef, as for every arithmetic operator (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => int_or_undef(a.checked_mul(*b)),
         (Value::Real(a), Value::Real(b)) => Value::Real(a * b),
         (Value::Int(a), Value::Real(b)) | (Value::Real(b), Value::Int(a)) => {
@@ -4910,7 +4515,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                 let q = [w / norm, x / norm, y / norm, z / norm];
                 if let Some((vx, vy, vz, dim)) = vec3_components(components) {
                     let [rx, ry, rz] = quat_rotate(q, [vx, vy, vz]);
-                    Value::Vector(make_components_3(rx, ry, rz, dim))
+                    finite_components_3(rx, ry, rz, dim).map_or(Value::Undef, Value::Vector)
                 } else {
                     Value::Undef
                 }
@@ -4943,7 +4548,8 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                                 return Value::Undef;
                             }
                             let [rx, ry, rz] = quat_rotate(q, [px, py, pz]);
-                            Value::Point(make_components_3(rx + tx, ry + ty, rz + tz, p_dim))
+                            finite_components_3(rx + tx, ry + ty, rz + tz, p_dim)
+                                .map_or(Value::Undef, Value::Point)
                         } else {
                             Value::Undef
                         }
@@ -5015,19 +4621,17 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                         let (rw, rx, ry, rz) = (rw / norm, rx / norm, ry / norm, rz / norm);
                         // Compose translations: t = R1 * t2 + t1
                         let [rt2x, rt2y, rt2z] = quat_rotate(q1_n, [t2x, t2y, t2z]);
-                        Value::Transform {
-                            rotation: Box::new(Value::Orientation {
-                                w: rw,
-                                x: rx,
-                                y: ry,
-                                z: rz,
-                            }),
-                            translation: Box::new(Value::Vector(make_components_3(
-                                rt2x + t1x,
-                                rt2y + t1y,
-                                rt2z + t1z,
-                                t1_dim,
-                            ))),
+                        match finite_components_3(rt2x + t1x, rt2y + t1y, rt2z + t1z, t1_dim) {
+                            Some(translation) => Value::Transform {
+                                rotation: Box::new(Value::Orientation {
+                                    w: rw,
+                                    x: rx,
+                                    y: ry,
+                                    z: rz,
+                                }),
+                                translation: Box::new(Value::Vector(translation)),
+                            },
+                            None => Value::Undef,
                         }
                     } else {
                         Value::Undef
@@ -5040,7 +4644,8 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
             }
         }
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
@@ -5051,7 +4656,24 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
         return Value::Undef;
     }
 
-    match (lv, rv) {
+    if let (
+        Value::Complex {
+            re: ar,
+            im: ai,
+            dimension: ad,
+        },
+        Value::Complex {
+            re: br,
+            im: bi,
+            dimension: bd,
+        },
+    ) = (lv, rv)
+    {
+        return complex_div_complex((*ar, *ai, *ad), (*br, *bi, *bd));
+    }
+
+    // Every other quotient that is not finite is Undef (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => match a.checked_rem(*b) {
             Some(0) => int_or_undef(a.checked_div(*b)),
             Some(_) => Value::Real(*a as f64 / *b as f64),
@@ -5111,34 +4733,6 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
                 Value::from_real_scalar(*a as f64 / si_value, d)
             })
         }
-        // Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²)
-        // NOTE: No sanitize_value here — by design, matching eval_mul Complex*Complex (lib.rs:2185).
-        // Overflow (e.g. MAX/0.5 → Inf) propagates as an Inf-bearing Complex in the operator path;
-        // the `complex_div` builtin (reify-stdlib/src/complex.rs) adds sanitize_value for Inf→Undef.
-        // The divergence is intentional and pinned by `complex_div_complex_overflow_propagates_infinity`.
-        (
-            Value::Complex {
-                re: ar,
-                im: ai,
-                dimension: ad,
-            },
-            Value::Complex {
-                re: br,
-                im: bi,
-                dimension: bd,
-            },
-        ) => {
-            let denom = br * br + bi * bi;
-            if denom == 0.0 {
-                Value::Undef
-            } else {
-                dimensioned_or_undef(ad.checked_div(bd), |dimension| Value::Complex {
-                    re: (ar * br + ai * bi) / denom,
-                    im: (ai * br - ar * bi) / denom,
-                    dimension,
-                })
-            }
-        }
         // Complex / Scalar: divide re/im, combine dimensions
         (
             Value::Complex {
@@ -5191,11 +4785,38 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
             scale_components(components, scalar, eval_div, Value::Point)
         }
         _ => Value::Undef,
+    };
+    sanitize::sanitize_value(result)
+}
+
+/// Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²), each
+/// operand given as its `(re, im, dimension)`.
+///
+/// The one arithmetic arm whose non-finite result is kept: an overflow (e.g.
+/// MAX/0.5) propagates as an Inf-bearing Complex, where every other arm of
+/// every arithmetic operator gives Undef. The `complex_div` builtin
+/// (reify-stdlib/src/complex.rs) sanitizes the same quotient to Undef. The
+/// behaviour is pinned by `complex_div_complex_overflow_propagates_infinity`;
+/// it was not part of ruling esc-11415-1, which made `+`, `-` and `*` give
+/// Undef for a non-finite result, and is left as it was.
+fn complex_div_complex(
+    (ar, ai, ad): (f64, f64, DimensionVector),
+    (br, bi, bd): (f64, f64, DimensionVector),
+) -> Value {
+    let denom = br * br + bi * bi;
+    if denom == 0.0 {
+        return Value::Undef;
     }
+    dimensioned_or_undef(ad.checked_div(&bd), |dimension| Value::Complex {
+        re: (ar * br + ai * bi) / denom,
+        im: (ai * br - ar * bi) / denom,
+        dimension,
+    })
 }
 
 pub(crate) fn eval_mod(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite remainder (e.g. Inf % 1) is Undef (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => {
             if *b == 0 {
                 Value::Undef
@@ -5213,23 +4834,24 @@ pub(crate) fn eval_mod(lv: &Value, rv: &Value) -> Value {
             }
         }
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 pub(crate) fn eval_pow(lv: &Value, rv: &Value) -> Value {
     // Compute the raw result, then sanitize NaN/Inf → Undef.
     //
-    // Rationale: the value-level `^` operator must satisfy the same
-    // "arithmetic produces Undef, not NaN/Inf" contract as the stdlib
-    // pow()/sqrt() helpers (which apply sanitize_value at the function-call
-    // boundary) and as eval_div/eval_mod (which return Undef on divide-by-zero).
-    // Non-finite results are a footgun: Real(NaN) and Real(+Inf) can propagate
-    // silently through downstream cells.
+    // Rationale: every arithmetic operator satisfies the "arithmetic produces
+    // Undef, not NaN/Inf" contract, as the stdlib pow()/sqrt() helpers do at
+    // the function-call boundary: `eval_add`, `eval_sub`, `eval_mul`,
+    // `eval_div`, `eval_mod`, `neg_scalar` and this function each pass their
+    // result through sanitize_value. Non-finite results are a footgun:
+    // Real(NaN) and Real(+Inf) can propagate silently through downstream cells.
     //
-    // The one existing no-sanitize exception is the Complex/Complex arm of
-    // eval_div (lib.rs:2868), which is separately pinned by the test
-    // `complex_div_complex_overflow_propagates_infinity`.  That exception does
-    // NOT generalise to scalar/real `^`.
+    // The one exception is Complex / Complex (`complex_div_complex`), which
+    // keeps an overflow as an Inf-bearing Complex and is separately pinned by
+    // the test `complex_div_complex_overflow_propagates_infinity`.  That
+    // exception does NOT generalise to scalar/real `^`.
     //
     // Int and other finite-only arms pass through sanitize_value bit-identically,
     // so the wrapping is zero-cost for the common case.
@@ -5421,7 +5043,7 @@ fn eval_unop(op: UnOp, operand: &CompiledExpr, ctx: &EvalContext) -> Value {
 mod tests {
     use super::*;
     use reify_core::{DimensionVector, Type, ValueCellId};
-    use reify_ir::CompiledMatchArm;
+    use reify_ir::{CompiledMatchArm, StructureInstanceData, StructureTypeId};
 
     // Helper to build a literal expression
     fn lit(v: Value, ty: Type) -> CompiledExpr {
@@ -7387,6 +7009,7 @@ mod tests {
         // fn double(x: Real) -> Real { x + x }
         let params = vec![("x".to_string(), Type::dimensionless_scalar())];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "double".to_string(),
             doc: None,
             is_pub: false,
@@ -7413,6 +7036,7 @@ mod tests {
         // fn f(x: Real) -> Real { let y = x + 1; y * 2 }
         let params = vec![("x".to_string(), Type::dimensionless_scalar())];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "f".to_string(),
             doc: None,
             is_pub: false,
@@ -7450,7 +7074,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_double"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "double".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("double", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(5.0), Type::dimensionless_scalar())],
             },
         };
@@ -7466,16 +7090,12 @@ mod tests {
 
     #[test]
     fn find_matching_resolves_generic_field_param_call() {
-        // Parity guard (esc-4231-126): a generic candidate whose param embeds a
-        // type-param inside a NON-collection constructor (`Field<T, Real>`) must
-        // be selected by the eval-side resolver for a concrete `Field<Real, Real>`
-        // arg, exactly as compile-time `resolve_function_overload` does. When
-        // `type_carries_type_param` covered only the `Option`/`List`/`Set`/`Map`
-        // wrappers, `Field<T, _>` fell through to its `_ => false` arm → the
-        // generic param was NOT a wildcard → the call resolved at compile time
-        // but evaled to `Undef`. Both resolvers now share one predicate
-        // (`reify_core::overload`), so this pins the `Field` walk itself rather
-        // than agreement between two copies of it.
+        // Regression (esc-4231-126): a generic function whose param embeds a
+        // type-param inside a NON-collection constructor (`Field<T, Real>`) is
+        // found for a call whose concrete arg is `Field<Real, Real>`; that call
+        // once resolved at compile time but evaluated to `Undef`. Evaluation now
+        // looks the callee up by its declared params (C-I8), so the concrete
+        // arg type plays no part.
         let params = vec![(
             "x".to_string(),
             Type::Field {
@@ -7484,6 +7104,7 @@ mod tests {
             },
         )];
         let generic_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "f".to_string(),
             doc: None,
             is_pub: false,
@@ -7512,29 +7133,27 @@ mod tests {
         let args = vec![lit(Value::Undef, concrete_field)];
         let fns = [generic_fn];
         assert!(
-            find_matching_compiled_function(&fns, "f", &args).is_some(),
+            find_matching_compiled_function(&fns, &fns[0].fn_ref(), &args).is_some(),
             "generic fn with a Field<T, Real> param should resolve for a Field<Real, Real> arg"
         );
     }
 
     #[test]
     fn find_matching_resolves_trait_object_param_for_non_generic_fn() {
-        // Parity guard (esc-4093-152): a NON-generic candidate whose param is a
-        // trait object inside a `List` (`List<Load>`) must be selected by the
-        // eval-side resolver for a concrete `List<StructureRef("PointLoad")>` arg,
-        // exactly as compile-time `resolve_function_overload` does — the
-        // trait-object disjunct is ungated, so it applies to EVERY candidate,
-        // not just generic ones. When the whole wildcard pass was gated on
-        // `!type_params.is_empty()`, the FEA
+        // Regression (esc-4093-152): a NON-generic function whose param is a
+        // trait object inside a `List` (`List<Load>`) is found for a call whose
+        // concrete arg is `List<StructureRef("PointLoad")>`. The FEA
         // `solve_elastic_static(loads: List<Load>, supports: List<Support>)`
-        // signature resolved at compile time but the eval-side resolver returned
-        // None → the `@optimized` ComputeNode dispatch never fired ("found
-        // targets: []").
+        // signature once resolved at compile time while evaluation found
+        // nothing, so the `@optimized` ComputeNode dispatch never fired ("found
+        // targets: []"). Evaluation now looks the callee up by its declared
+        // params (C-I8), so the concrete arg type plays no part.
         let params = vec![(
             "loads".to_string(),
             Type::List(Box::new(Type::TraitObject("Load".to_string()))),
         )];
         let non_generic_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "solve".to_string(),
             doc: None,
             is_pub: false,
@@ -7557,7 +7176,7 @@ mod tests {
         let args = vec![lit(Value::Undef, concrete_loads)];
         let fns = [non_generic_fn];
         assert!(
-            find_matching_compiled_function(&fns, "solve", &args).is_some(),
+            find_matching_compiled_function(&fns, &fns[0].fn_ref(), &args).is_some(),
             "non-generic fn with a List<Load> trait-object param should resolve \
              for a List<StructureRef(\"PointLoad\")> arg"
         );
@@ -7569,6 +7188,7 @@ mod tests {
         // }
         let params = vec![("n".to_string(), Type::Int)];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "factorial".to_string(),
             doc: None,
             is_pub: false,
@@ -7595,7 +7215,7 @@ mod tests {
                                 content_hash: ContentHash::of(b"recursive_call"),
                                 result_type: Type::Int,
                                 kind: CompiledExprKind::UserFunctionCall {
-                                    function_name: "factorial".to_string(),
+                                    callee: reify_test_support::builders::test_fn_ref("factorial", vec![Type::Int]),
                                     args: vec![CompiledExpr::binop(
                                         BinOp::Sub,
                                         vref("factorial", "n", Type::Int),
@@ -7620,6 +7240,7 @@ mod tests {
         // fn infinite(x: Int) -> Int { infinite(x) }
         let params = vec![("x".to_string(), Type::Int)];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "infinite".to_string(),
             doc: None,
             is_pub: false,
@@ -7632,7 +7253,7 @@ mod tests {
                     content_hash: ContentHash::of(b"infinite_body"),
                     result_type: Type::Int,
                     kind: CompiledExprKind::UserFunctionCall {
-                        function_name: "infinite".to_string(),
+                        callee: reify_test_support::builders::test_fn_ref("infinite", vec![Type::Int]),
                         args: vec![vref("infinite", "x", Type::Int)],
                     },
                 },
@@ -7653,7 +7274,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_f"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "f".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("f", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(4.0), Type::dimensionless_scalar())],
             },
         };
@@ -7675,7 +7296,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_factorial"),
             result_type: Type::Int,
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "factorial".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("factorial", vec![Type::Int]),
                 args: vec![lit(Value::Int(5), Type::Int)],
             },
         };
@@ -7733,7 +7354,7 @@ mod tests {
                     content_hash: ContentHash::of(b"call_infinite"),
                     result_type: Type::Int,
                     kind: CompiledExprKind::UserFunctionCall {
-                        function_name: "infinite".to_string(),
+                        callee: reify_test_support::builders::test_fn_ref("infinite", vec![Type::Int]),
                         args: vec![lit(Value::Int(1), Type::Int)],
                     },
                 };
@@ -7761,7 +7382,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_double_undef"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "double".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("double", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Undef, Type::dimensionless_scalar())],
             },
         };
@@ -7784,6 +7405,7 @@ mod tests {
             ("h".to_string(), Type::length()),
         ];
         let area_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "area".to_string(),
             doc: None,
             is_pub: false,
@@ -7814,7 +7436,7 @@ mod tests {
                 dimension: DimensionVector::AREA,
             },
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "area".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("area", vec![Type::length(), Type::length()]),
                 args: vec![
                     lit(
                         Value::Scalar {
@@ -7858,6 +7480,7 @@ mod tests {
         // fn process(x: Real) -> Real { x * 2 }
         let params1 = vec![("x".to_string(), Type::dimensionless_scalar())];
         let process1 = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "process".to_string(),
             doc: None,
             is_pub: false,
@@ -7881,6 +7504,7 @@ mod tests {
         // fn process(x: Real, y: Real) -> Real { x + y }
         let params2 = vec![("x".to_string(), Type::dimensionless_scalar()), ("y".to_string(), Type::dimensionless_scalar())];
         let process2 = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "process".to_string(),
             doc: None,
             is_pub: false,
@@ -7910,7 +7534,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_process1"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "process".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("process", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(3.0), Type::dimensionless_scalar())],
             },
         };
@@ -7925,7 +7549,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_process2"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "process".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("process", vec![Type::dimensionless_scalar(), Type::dimensionless_scalar()]),
                 args: vec![
                     lit(Value::Real(3.0), Type::dimensionless_scalar()),
                     lit(Value::Real(4.0), Type::dimensionless_scalar()),
@@ -8868,173 +8492,6 @@ mod tests {
             result.is_undef(),
             "ValueRef with absent cell should return Value::Undef, got {:?}",
             result
-        );
-    }
-
-    // ── resolve_load_case_options unit tests (task 3005 / amendment pass) ────
-    //
-    // These tests directly pin the options-resolution branching in
-    // `resolve_load_case_options`, which cannot be observed through the E2E
-    // smoke tests: with `make_simple_engine()`, `invoke_solve_elastic_static`
-    // evaluates the contract body and always returns the same stub
-    // `Value::StructureInstance{ElasticResult}` regardless of which
-    // `ElasticOptions` were passed — so the branch `Some(Value::Option(Some(X)))`
-    // is executed but its correctness is not assertable from the outside.
-    //
-    // Addresses: amendment review suggestion 1 (test_coverage_gap).
-
-    /// Pins the `Some(...)` branch: when the LoadCase `options` field is
-    /// `Value::Option(Some(X))`, the per-case value `X` must be returned
-    /// (not `shared_options`).
-    #[test]
-    fn resolve_load_case_options_returns_per_case_when_some() {
-        let per_case = Value::Int(42);
-        let shared = Value::Int(99);
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert(
-            "options".to_string(),
-            Value::Option(Some(Box::new(per_case.clone()))),
-        );
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, per_case,
-            "Value::Option(Some(X)) should return the per-case value X, not shared_options"
-        );
-    }
-
-    /// Pins the `None` branch: when `options` is `Value::Option(None)`, the
-    /// shared options must be returned (inherited default).
-    #[test]
-    fn resolve_load_case_options_returns_shared_when_none() {
-        let shared = Value::Int(99);
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert("options".to_string(), Value::Option(None));
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, shared,
-            "Value::Option(None) should fall back to shared_options"
-        );
-    }
-
-    /// Pins the absent-field branch: when the LoadCase has no `options` field,
-    /// the shared options must be returned (malformed LoadCase → silent-Undef
-    /// discipline: fall back to shared rather than Undef-ing the entire solve).
-    #[test]
-    fn resolve_load_case_options_returns_shared_when_absent() {
-        let shared = Value::Int(99);
-        let fields: PersistentMap<String, Value> = PersistentMap::new();
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, shared,
-            "absent options field should fall back to shared_options"
-        );
-    }
-
-    /// Pins the unexpected-shape branch: when `options` holds a value that is
-    /// not `Value::Option(...)`, the shared options must be returned.
-    /// (silent-Undef discipline — unexpected shapes are not diagnosticated here)
-    #[test]
-    fn resolve_load_case_options_returns_shared_for_unexpected_shape() {
-        let shared = Value::Int(99);
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert("options".to_string(), Value::Int(777)); // not a Value::Option
-        let result = resolve_load_case_options(&fields, &shared);
-        assert_eq!(
-            result, shared,
-            "unexpected options shape should fall back to shared_options"
-        );
-    }
-
-    // ── task 3029 step-1: solve_load_cases empty-cases diagnostic (RED) ──────
-    //
-    // `eval_solve_load_cases` with an empty `cases` list (args[4]) must emit a
-    // `MultiLoadEmptyCases` error diagnostic into the runtime sink and still
-    // return `Value::Undef`. Before v0.3.x task #10 this path returned Undef
-    // silently (lib.rs empty-cases guard). White-box test: calls the private
-    // fn directly with a sink-bearing EvalContext — the FEA solve trampoline is
-    // irrelevant because the empty-cases guard fires before the solve loop.
-    #[test]
-    fn solve_load_cases_empty_cases_emits_diagnostic() {
-        let values = ValueMap::new();
-        let sink: RefCell<Vec<Diagnostic>> = RefCell::new(Vec::new());
-        let ctx = EvalContext::simple(&values).with_runtime_diagnostics(&sink);
-
-        // 5-element args slice: material/length/width/height are irrelevant
-        // here because the empty-cases guard fires before they are used.
-        let args = [
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::List(vec![]),
-        ];
-
-        let result = eval_solve_load_cases(&args, &ctx);
-
-        assert_eq!(result, Value::Undef, "empty cases must return Undef");
-
-        let diags = sink.borrow();
-        assert_eq!(
-            diags.len(),
-            1,
-            "expected exactly one diagnostic, got {diags:?}"
-        );
-        assert_eq!(
-            diags[0].code,
-            Some(reify_core::DiagnosticCode::MultiLoadEmptyCases)
-        );
-        assert_eq!(
-            diags[0].message,
-            "Multi-load case analysis requires at least one LoadCase. Use solve_elastic_static for single-case analysis."
-        );
-    }
-
-    /// Build a minimal `LoadCase` `Value::StructureInstance` with the given
-    /// `name` and empty `loads`/`supports` lists (task 3029 multi-load tests).
-    fn load_case(name: &str) -> Value {
-        let mut fields: PersistentMap<String, Value> = PersistentMap::new();
-        fields.insert("name".to_string(), Value::String(name.to_string()));
-        fields.insert("loads".to_string(), Value::List(vec![]));
-        fields.insert("supports".to_string(), Value::List(vec![]));
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "LoadCase".to_string(),
-            version: 0,
-            fields,
-        }))
-    }
-
-    // ── task 3029 step-3: solve_load_cases duplicate-names diagnostic (RED) ──
-    //
-    // Two LoadCases sharing the same `name` must emit a
-    // MultiLoadDuplicateCaseName error diagnostic (naming the offending case)
-    // and return Value::Undef. Before task #10 duplicates were silently
-    // last-wins in the output BTreeMap with no diagnostic emitted.
-    #[test]
-    fn solve_load_cases_duplicate_names_emits_diagnostic() {
-        let values = ValueMap::new();
-        let sink: RefCell<Vec<Diagnostic>> = RefCell::new(Vec::new());
-        let ctx = EvalContext::simple(&values).with_runtime_diagnostics(&sink);
-
-        let args = [
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::Undef,
-            Value::List(vec![load_case("operating"), load_case("operating")]),
-        ];
-
-        let result = eval_solve_load_cases(&args, &ctx);
-
-        assert_eq!(result, Value::Undef, "duplicate names must return Undef");
-
-        let diags = sink.borrow();
-        assert!(
-            diags.iter().any(|d| d.code
-                == Some(reify_core::DiagnosticCode::MultiLoadDuplicateCaseName)
-                && d.message
-                    == "Duplicate load case name: 'operating'. Each LoadCase in a single solve_load_cases call must have a unique name."),
-            "expected a MultiLoadDuplicateCaseName diagnostic naming 'operating', got {diags:?}"
         );
     }
 
@@ -10338,6 +9795,7 @@ mod tests {
     fn make_optimized_stub_fn() -> CompiledFunction {
         let params = vec![("load".to_string(), Type::dimensionless_scalar())];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "stress".to_string(),
             doc: None,
             is_pub: false,
@@ -10360,7 +9818,7 @@ mod tests {
             content_hash: ContentHash::of(tag),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "stress".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("stress", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(5.0), Type::dimensionless_scalar())],
             },
         }
@@ -10545,6 +10003,7 @@ mod tests {
     fn symbolic_selector_ctor_hook_reaches_user_fn_body_scope() {
         let params = vec![("x".to_string(), Type::Int)];
         let f = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "f".to_string(),
             doc: None,
             is_pub: false,
@@ -10564,7 +10023,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_f_stub_sel"),
             result_type: Type::Int,
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "f".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("f", vec![Type::Int]),
                 args: vec![lit(Value::Int(5), Type::Int)],
             },
         };
@@ -10697,7 +10156,7 @@ mod tests {
             content_hash: ContentHash::of(b"map_err_degrading_f"),
             result_type: Type::Enum("Result".to_string()),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "map_err".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("map_err", vec![]),
                 args: vec![subject, f],
             },
         };
@@ -10736,7 +10195,7 @@ mod tests {
             content_hash: ContentHash::of(b"map_err_non_result_subject"),
             result_type: Type::Enum("Result".to_string()),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "map_err".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("map_err", vec![]),
                 args: vec![subject, f],
             },
         };

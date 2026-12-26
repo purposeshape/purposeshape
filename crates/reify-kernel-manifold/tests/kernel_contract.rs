@@ -4,7 +4,10 @@
 
 reify_test_support::assert_kernel_contract!(core;
     reify_kernel_manifold::ManifoldKernel::new,
-    fixture = |k| reify_ir::MeshIngest::ingest_mesh(k, &reify_test_support::mesh_fixtures::unit_cube_mesh()),
+    fixture = |k| reify_ir::MeshIngest::ingest_mesh(
+        k,
+        &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
+    ),
     probe = reify_ir::GeometryQuery::SurfaceArea,
 );
 reify_test_support::assert_kernel_contract!(strict_taxonomy; reify_kernel_manifold::ManifoldKernel::new);
@@ -16,7 +19,7 @@ fn reset_frees_every_handle() {
         |k| {
             reify_ir::MeshIngest::ingest_mesh(
                 k,
-                &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+                &reify_test_support::validated(reify_test_support::mesh_fixtures::unit_cube_mesh()),
             )
             .expect("Manifold ingests the unit cube")
             .id

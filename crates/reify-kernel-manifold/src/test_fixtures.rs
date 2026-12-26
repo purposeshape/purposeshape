@@ -38,7 +38,7 @@
 //! in agreement with the canonical vertices.
 
 use reify_ir::Mesh;
-use crate::kernel::manifold_from_reify_mesh;
+use crate::kernel::manifold_from_weld;
 
 /// Closed unit cube as a `reify_types::Mesh`: 8 vertices, 12 outward-
 /// facing triangles. Used by the boolean-op tests in this crate to
@@ -126,11 +126,14 @@ pub fn unit_cube_mesh(offset: [f32; 3]) -> Mesh {
 
 /// Closed unit cube as a `manifold3d::Manifold` ready for boolean operations.
 ///
-/// Delegates to [`unit_cube_mesh`] for the cube geometry, then calls
-/// [`crate::kernel::manifold_from_reify_mesh`] (the same shared helper used by
-/// the production `ingest_mesh` path) to do the f32→f64/u32→u64 conversion and
-/// construct the `Manifold`. This ensures the fixture exercises the real
-/// ingestion conversion and prevents the two callers from drifting independently.
+/// Delegates to [`unit_cube_mesh`] for the cube geometry, welds it with
+/// [`Mesh::weld_remap`], then calls [`crate::kernel::manifold_from_weld`] (the
+/// same shared helper the production `ingest_mesh` path feeds its witness's
+/// weld) to do the f32→f64/u32→u64 conversion and construct the `Manifold`.
+/// This ensures the fixture exercises the real ingestion conversion and
+/// prevents the two callers from drifting independently. It welds rather than
+/// mints: a `test-fixtures` build cannot reach the dev-only test mint, and
+/// kernel source never mints a witness.
 ///
 /// Panics if the cube geometry is not a valid closed orientable manifold —
 /// that would indicate a regression in [`unit_cube_mesh`]'s winding, not a
@@ -142,7 +145,8 @@ pub fn unit_cube_mesh(offset: [f32; 3]) -> Mesh {
 /// PRD task 9) will walk.
 pub fn unit_cube_manifold(offset: [f32; 3]) -> manifold3d::Manifold {
     let mesh = unit_cube_mesh(offset);
-    manifold_from_reify_mesh(&mesh)
+    let (canon, remap) = mesh.weld_remap();
+    manifold_from_weld(&canon, remap.as_slice(), &mesh.indices)
         .expect(
             "unit_cube_manifold: unit_cube_mesh must be a valid closed orientable manifold",
         )

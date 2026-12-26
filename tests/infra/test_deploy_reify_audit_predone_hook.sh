@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: the real deploy script against a temp unit file, a stub cargo, a stub systemctl and a stub MCP server; HOME in its own temp dir.
+#
 # Infrastructure test for task 7192 (scripts/deploy-reify-audit-predone-hook.sh
 # delegates its install to scripts/reify-audit-reinstall.sh) and task 11342 (its
 # step 4 writes fused-memory's predone-hook-reify.conf drop-in, not the unit).

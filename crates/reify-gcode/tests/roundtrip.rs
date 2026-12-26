@@ -61,3 +61,29 @@ fn linear_move_with_inexact_floats_roundtrips_bit_exact() {
     let reparsed = parse_marlin(&rendered).expect("re-parse must succeed");
     assert_eq!(original, reparsed);
 }
+
+// Temperature and mode commands are typed AST nodes; their canonical
+// Display form re-parses to the same AST (`M109 T0 S215` renders as
+// `M109 S215 T0`, which parses back to the same target and other words).
+#[test]
+fn temperature_and_mode_commands_roundtrip() {
+    for src in [
+        "M104 S210",
+        "M109 T0 S215",
+        "M104",
+        "G90",
+        "G91",
+        "M82",
+        "M83",
+    ] {
+        let ast1 = parse_marlin(src).expect("source must parse");
+        let rendered: String = ast1
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ast2 = parse_marlin(&rendered)
+            .unwrap_or_else(|e| panic!("re-parse of {rendered:?} (from {src:?}) failed: {e:?}"));
+        assert_eq!(ast1, ast2, "src: {src:?}, rendered: {rendered:?}");
+    }
+}

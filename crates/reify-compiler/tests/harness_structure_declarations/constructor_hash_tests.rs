@@ -39,7 +39,7 @@ structure S {
     let compiled = get_let_expr(&module, "v");
 
     let CompiledExprKind::UserFunctionCall {
-        function_name,
+        callee: function_name,
         args,
     } = &compiled.kind
     else {
@@ -84,7 +84,7 @@ structure S {
     let compiled = get_let_expr(&module, "v");
 
     let CompiledExprKind::UserFunctionCall {
-        function_name,
+        callee: function_name,
         args,
     } = &compiled.kind
     else {

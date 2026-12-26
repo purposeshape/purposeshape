@@ -1153,7 +1153,7 @@ fn main() {
                 let selection = Arc::clone(&selection_arc);
                 let last_state = Arc::clone(&last_state_arc);
                 let evals = Arc::clone(&evals);
-                DebugServerSlot::new(move |listener| {
+                DebugServerSlot::new(move |listener, ended| {
                     let serve = reify_gui::debug_server::spawn_debug_server(
                         listener,
                         Arc::clone(&engine),
@@ -1167,6 +1167,8 @@ fn main() {
                         if let Err(e) = serve.await {
                             eprintln!("Debug server failed: {e}");
                         }
+                        // Returning either way means it stopped serving.
+                        ended.report();
                     });
                 })
             };

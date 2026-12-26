@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10168 (scripts/tree-sitter-freshness.sh
 # evict-stale, the promote-time removal of tree-sitter-reify build-script runs
 # whose input stamp disagrees with the promoted tree, called by

@@ -1,0 +1,14 @@
+tests = "a list of shapes read through a sub written with `at` has each shape placed by the sub's `at`, and a list of shapes handed down to one has each shape re-expressed through the inverse of its `at`: no shape in a geometry value passes a placement unplaced."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"Placed reads (Q5)\", \"A body handed down (Q22)\"); Leo's rulings Q5 and Q22 of 2026-12-16, esc-10611-1: \"a body is always expressed in the frame of the instance that reads it\"."
+provenance = "geometry-on-the-core leaf γ (#12296), scenarios G2 and G7 over a list of shapes; reproduces review:12296:3b58c5ed0612 (a list or an option of shapes read through, or handed down to, a placed sub came back in the wrong frame with no failure)."
+needs = ["instance", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.5, Q5 and Q22, and the printed forms of `placed-and-unplaced-reads` and `body-handed-down-is-re-expressed`. A body is always expressed in the frame of the instance that reads it, whatever value holds it. `self.b.parts` inside `Pair` reads `b`'s list of one shape, `box(w, w, w)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.01 m)`, through `b`, whose `at` is the move by (50, 0, 0) mm, printed `transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m))`; so each shape of `Pair.ups` is the placed node of that `at` over it, unnormalised, and `Pair.up0`, its first, is `placed(transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m)), box(0.01 m, 0.01 m, 0.01 m))`. `Pair` reads the plate's body through `plate`, written with no `at`, unchanged, `box(0.1 m, 0.1 m, 0.005 m)`, and hands it down in a list to `h`, whose `at` is the move by (30, 0, 0) mm with inverse the move by (-30, 0, 0) mm, printed `transform([1, 0, 0, 0]q, vec(-0.03 m, 0 m, 0 m))`; so each shape of `h`'s `parts` is that inverse placed over it, and `Pair.h.first` is `placed(transform([1, 0, 0, 0]q, vec(-0.03 m, 0 m, 0 m)), box(0.1 m, 0.1 m, 0.005 m))`.'''
+
+[[expect]]
+path = "Pair.up0"
+description = "placed(transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m)), box(0.01 m, 0.01 m, 0.01 m))"
+
+[[expect]]
+path = "Pair.h.first"
+description = "placed(transform([1, 0, 0, 0]q, vec(-0.03 m, 0 m, 0 m)), box(0.1 m, 0.1 m, 0.005 m))"

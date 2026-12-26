@@ -458,6 +458,12 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             },
         ),
         (
+            "BatchDifference",
+            GeometryOp::BatchDifference {
+                operands: vec![GeometryHandleId(1), GeometryHandleId(2), GeometryHandleId(3)],
+            },
+        ),
+        (
             "Fillet",
             GeometryOp::Fillet {
                 target: GeometryHandleId(1),
@@ -866,6 +872,7 @@ const EXPECTED_PARENT_IDS: &[(&str, &[u64])] = &[
     ("Union", &[1, 2]),
     ("Difference", &[1, 2]),
     ("Intersection", &[1, 2]),
+    ("BatchDifference", &[1, 2, 3]),
     ("Fillet", &[1]),
     ("Chamfer", &[1]),
     ("ChamferAsymmetric", &[1]),
@@ -1554,4 +1561,65 @@ fn geometry_op_discriminants_enumerate_all_variants() {
             .any(|d| d == GeometryOpDiscriminants::EllipseProfile),
         "iter() must yield GeometryOpDiscriminants::EllipseProfile"
     );
+}
+
+/// Task 5317 step-1: `BatchDifference` is the batch form of boolean
+/// difference — `operands[0]` minus every later operand. It shares the
+/// `BooleanDifference` classifier, names its operands through the
+/// `VariadicOperands` parent role, and has no surface function name (it is
+/// a compiler peephole product).
+#[test]
+fn batch_difference_descriptor_row_shares_the_difference_classifier() {
+    let desc = descriptor_for(GeometryOpDiscriminants::BatchDifference)
+        .expect("BatchDifference must have a descriptor");
+    assert_eq!(desc.operation, Some(Operation::BooleanDifference));
+    assert_eq!(desc.parent_role, ParentRole::VariadicOperands);
+    assert_eq!(desc.kind_token, "BatchDifference");
+    assert!(
+        desc.names.is_empty(),
+        "BatchDifference has no surface fn name, got {:?}",
+        desc.names
+    );
+}
+
+/// The `len >= 2` operand invariant (a base and at least one tool), enforced
+/// at construction by `GeometryOp::batch_difference` and at use by
+/// `split_batch_difference_operands` from one definition.
+#[test]
+fn batch_difference_requires_a_base_and_at_least_one_tool() {
+    let h = GeometryHandleId;
+    let assert_invariant_error = |err: GeometryError, ctx: &str| match err {
+        GeometryError::OperationFailed(msg) => {
+            assert!(
+                msg.contains("a base and at least one tool"),
+                "{ctx}: message must name the invariant, got {msg:?}"
+            );
+            assert!(
+                msg.contains("got 1 operand"),
+                "{ctx}: message must name the operand count, got {msg:?}"
+            );
+        }
+        other => panic!("{ctx}: expected OperationFailed, got {other:?}"),
+    };
+
+    let empty_tools = GeometryOp::batch_difference(h(1), vec![])
+        .expect_err("a base with no tools is not a batch difference");
+    assert_invariant_error(empty_tools, "batch_difference(h(1), [])");
+
+    let one_tool = GeometryOp::batch_difference(h(1), vec![h(2)])
+        .expect("a base and one tool is a valid batch difference");
+    let GeometryOp::BatchDifference { operands } = one_tool else {
+        panic!("batch_difference must build a BatchDifference");
+    };
+    assert_eq!(operands, vec![h(1), h(2)]);
+
+    let lone = split_batch_difference_operands(&[h(1)])
+        .expect_err("a lone operand has no tool to subtract");
+    assert_invariant_error(lone, "split_batch_difference_operands([h(1)])");
+
+    let operands = [h(1), h(2), h(3)];
+    let (base, tools) = split_batch_difference_operands(&operands)
+        .expect("three operands split into a base and two tools");
+    assert_eq!(base, h(1));
+    assert_eq!(tools, &[h(2), h(3)]);
 }

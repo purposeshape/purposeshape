@@ -1,0 +1,24 @@
+structure def Sub {
+    pub let body = box(1mm, 1mm, 1mm)
+}
+structure def Part {
+    param given : Solid
+    param geometry : Solid = difference(box(4mm, 4mm, 4mm), box(1mm, 1mm, 1mm))
+    param b : Solid = a
+    sub s : Sub
+    let a = box(2mm, 2mm, 2mm)
+    let r = union(a, geometry)
+    let g = self.s.body
+    let alias = a
+    let f = face(a, "root")
+    param parts : List<Solid>
+    param flag : Bool = true
+    let first = parts[0]
+    let c = if flag then given else a
+}
+structure def Given {
+    sub p : Part { given = box(3mm, 3mm, 3mm)  parts = [box(6mm, 6mm, 6mm)] }
+}
+structure def Both {
+    sub p : Part { given = box(3mm, 3mm, 3mm)  geometry = box(5mm, 5mm, 5mm)  parts = [box(6mm, 6mm, 6mm)] }
+}

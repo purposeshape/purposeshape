@@ -121,8 +121,10 @@ pub use reify_eval::{
     BijectionFailure, CorrespondenceMap, NamingLayerErrorReason, SubShapeKind, SubShapeSide,
 };
 /// Re-exported so consumers of [`elasticity_morph_with_cg_opts`] can construct
-/// `CgSolverOptions` without depending on `reify-solver-elastic` directly.
-pub use reify_solver_elastic::CgSolverOptions;
+/// `CgSolverOptions`, and read the cap verdict
+/// [`ElasticityFailure::SolverNotConverged`] carries, without depending on
+/// `reify-solver-elastic` directly.
+pub use reify_solver_elastic::{CgCapExhausted, CgSolverOptions};
 
 // ── compose_morph: the real morph pipeline (task 4744 β) ───────────────────────
 
@@ -216,7 +218,7 @@ pub fn compose_morph(
                 .map_err(|e| SolverErrorPayload::new(format!("laplacian morph failed: {e:?}")))
         } else {
             elasticity_morph(source_mesh, &prescribed, options)
-                .map_err(|e| SolverErrorPayload::new(format!("elasticity morph failed: {e:?}")))
+                .map_err(|e| SolverErrorPayload::new(format!("elasticity morph failed: {e}")))
         }
     });
     let mut morphed = match std::panic::catch_unwind(solve) {
@@ -497,7 +499,6 @@ mod tests {
             feature_id: feat(),
             role,
             local_index,
-            user_label: None,
             mod_history: Vec::new(),
         }
     }
@@ -558,7 +559,8 @@ mod tests {
     // signature drifts, or a variant is renamed.
     const _: fn() = || {
         use crate::{
-            CgSolverOptions, ElasticityFailure, elasticity_morph, elasticity_morph_with_cg_opts,
+            CgCapExhausted, CgSolverOptions, ElasticityFailure, elasticity_morph,
+            elasticity_morph_with_cg_opts,
         };
         #[allow(clippy::type_complexity)]
         // pinning the full public signature is the point of the fence
@@ -583,7 +585,12 @@ mod tests {
         let _: ElasticityFailure = ElasticityFailure::InvalidNodeIndex(0u32);
         let _: ElasticityFailure =
             ElasticityFailure::UnsupportedElementOrder(reify_ir::ElementOrderTag::P2);
-        let _: ElasticityFailure = ElasticityFailure::SolverNotConverged { iterations: 0 };
+        let _: ElasticityFailure = ElasticityFailure::SolverNotConverged(CgCapExhausted {
+            iterations: 0,
+            max_iter: 0,
+            relative_residual: 0.0,
+            tolerance: 0.0,
+        });
         let _: ElasticityFailure = ElasticityFailure::InvalidTetIndex(0u32);
         let _: ElasticityFailure = ElasticityFailure::NoElementsForPrescribedDisplacements;
         let _: ElasticityFailure = ElasticityFailure::MalformedTetIndices { len: 0 };

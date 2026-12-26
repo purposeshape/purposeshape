@@ -34,6 +34,7 @@ UNAVAILABLE_RC = 75
 ADOPTERS = (
     "test_affected_crates_lib.sh",
     "test_engine_hash_closure.sh",
+    "test_release_build_omits_test_eval.sh",
     "test_run_gui_scripts.sh",
     "test_tree_sitter_build_rs.sh",
 )

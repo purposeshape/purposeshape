@@ -51,6 +51,7 @@ pub(crate) fn finish<'p, 'm>(
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
     let mut used = Vec::with_capacity(lowered.len());
+    let mut precisions = Vec::with_capacity(lowered.len());
     let names = StructureNames::new(
         lowered
             .iter()
@@ -63,8 +64,11 @@ pub(crate) fn finish<'p, 'm>(
         table,
         marks,
         form,
+        own_precision,
+        module_precision,
     } in lowered
     {
+        precisions.push((own_precision, module_precision));
         let LoweredTable {
             members,
             pending: units,
@@ -158,14 +162,21 @@ pub(crate) fn finish<'p, 'm>(
         .into_iter()
         .zip(units)
         .zip(used)
-        .map(|(((name, form, marks, members), units), uses)| Definition {
-            name,
-            form,
-            members,
-            units,
-            uses,
-            marks,
-        })
+        .zip(precisions)
+        .map(
+            |((((name, form, marks, members), units), uses), (own_precision, module_precision))| {
+                Definition {
+                    name,
+                    form,
+                    members,
+                    units,
+                    uses,
+                    marks,
+                    own_precision,
+                    module_precision,
+                }
+            },
+        )
         .collect();
     let anchored = auto_anchors::record(&mut definitions);
     can_read::record(&mut definitions, &anchored, stdlib);

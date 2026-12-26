@@ -1,12 +1,14 @@
-// direction-typing §6 B2 (task 9651): a zero, sub-floor or non-finite
-// `dir(..)` is E_DegenerateDirection and leaves its cell undef with a cause.
+// direction-typing §6 B2 (task 9651): a zero or sub-floor `dir(..)` is
+// E_DegenerateDirection and leaves its cell undef with a cause. `*` gives
+// undef for a non-finite result, so `overflowed` is undef and so is
+// `of_an_undef_component`, with the overflow's cause: it is no degenerate
+// direction.
 module direction_b02_degenerate_dir
 
 structure def B02 {
     let big = 1e308
-    let inf = big * big
-    let nan = inf - inf
+    let overflowed = big * big
     let zero = dir(0, 0, 0)
     let tiny = dir(1e-13, 0, 0)
-    let not_finite = dir(nan, 0, 0)
+    let of_an_undef_component = dir(overflowed, 0, 0)
 }

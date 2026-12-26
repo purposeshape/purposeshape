@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_wallclock_rust_guard_lib.sh
 #
 # Hermetic fixtures for the Rust wall-clock guard's ENGINE,
@@ -34,7 +35,7 @@
 #     `_ESC_TOKEN`, so this file holds no contiguous copy of it either.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
-# `pool` in run-all-classification.manifest (hermetic, load-independent).
+# `pool` by its `# run-all-bucket:` line (hermetic, load-independent).
 
 set -euo pipefail
 
@@ -898,7 +899,7 @@ assert "4c-2: the already-baselined record is NOT reported as new" \
 #       opens with a `#` header explaining what a row means; if the
 #       loader counted those as rows, every one of them would be a permanent
 #       stale record and the gate could never be green. Blank lines likewise.
-#       Same stripping rule as tests/infra/run-all-classification.manifest
+#       Same stripping rule as tests/infra/adoption-ratchet.manifest
 #       (and deliberately NOT ptodo-baseline.txt, which forbids comments).
 # ---------------------------------------------------------------------------
 _s4c3_tmpdir="$(mktemp -d)"; _TMPDIRS+=("$_s4c3_tmpdir")
@@ -947,8 +948,8 @@ assert "4c-4: an empty baseline reports every live record as new (returns 1)" \
 # A baseline row matching nothing live is ALSO a red. That is what makes this
 # ratchet SHRINK-ONLY rather than a pile that accretes dead rows: fix a site
 # and you must delete its row in the same diff, so the file can only get
-# smaller. It is the run-all-classification.manifest precedent (whose stale
-# rows red), deliberately NOT ptodo-baseline.txt's subset-only rule -- that
+# smaller. It is the retired run_all classification manifest's precedent
+# (whose stale rows redded), deliberately NOT ptodo-baseline.txt's subset-only rule -- that
 # one has no forcing function to drain it, a limitation #6859 accepts openly
 # and this guard need not inherit at a hand-auditable number of rows.
 #

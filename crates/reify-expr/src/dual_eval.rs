@@ -25,9 +25,9 @@
 //! - the field reductions, at both arities — the whole-field arms
 //!   (lib.rs:459-484) and the bounded `max/min/argmax/argmin(field, bounds)`
 //!   arms (lib.rs:490-533) — see [`field_reduction_kind`];
-//! - the four `UserFunctionCall` families — `solve_load_cases`/5|6
-//!   (lib.rs:751), every `option_recovery::is_combinator` name (lib.rs:783),
-//!   `map_or`/3 (lib.rs:803) and `map_err`/2 (lib.rs:824) — see
+//! - the three `UserFunctionCall` families — every
+//!   `option_recovery::is_combinator` name (lib.rs:783), `map_or`/3
+//!   (lib.rs:803) and `map_err`/2 (lib.rs:824) — see
 //!   [`is_intercepted_user_fn`].
 //!
 //! The rule used to name only the `eval_builtin` half, which is precisely why
@@ -227,8 +227,8 @@ fn eval_dual_at(
             eval_dual_match(discriminant, arms, ctx, seeds, env, record, path)
         }
 
-        CompiledExprKind::UserFunctionCall { function_name, args } => {
-            eval_dual_user_fn(expr, function_name, args, ctx, seeds, env, record, path)
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            eval_dual_user_fn(expr, callee, args, ctx, seeds, env, record, path)
         }
 
         // Everything else is a kind this task does not differentiate.
@@ -1412,9 +1412,6 @@ fn select(value: Value, chosen: &DualValue) -> DualValue {
 /// than restating its ten names, so that table has exactly one home and a
 /// combinator added there is covered here by construction.
 fn is_intercepted_user_fn(name: &str, arity: usize) -> Option<&'static str> {
-    if name == "solve_load_cases" && (arity == 5 || arity == 6) {
-        return Some("a `solve_load_cases` multi-case FEA call");
-    }
     if crate::option_recovery::is_combinator(name, arity) {
         return Some("an Option-recovery combinator");
     }
@@ -1434,7 +1431,7 @@ fn is_intercepted_user_fn(name: &str, arity: usize) -> Option<&'static str> {
 #[allow(clippy::too_many_arguments)]
 fn eval_dual_user_fn(
     expr: &CompiledExpr,
-    function_name: &str,
+    callee: &reify_ir::FnRef,
     args: &[CompiledExpr],
     ctx: &EvalContext,
     seeds: &Seeds,
@@ -1453,10 +1450,10 @@ fn eval_dual_user_fn(
     //
     // `refuse_or_constant` evaluates the WHOLE node through `crate::eval_expr`,
     // so each family's own `Undef` discipline is INHERITED rather than restated
-    // — strict for `solve_load_cases`, non-strict and SUBJECT-tag-driven for
-    // the combinators (lib.rs:780-782).  That is also why this cannot double
+    // — non-strict and SUBJECT-tag-driven for the combinators
+    // (lib.rs:780-782).  That is also why this cannot double
     // evaluate: no argument was evaluated on the dual path at all.
-    if let Some(family) = is_intercepted_user_fn(function_name, args.len()) {
+    if let Some(family) = is_intercepted_user_fn(callee.name(), args.len()) {
         return refuse_or_constant(expr, ctx, seeds, env, record, path, family);
     }
 
@@ -1483,10 +1480,10 @@ fn eval_dual_user_fn(
         });
         return DualValue::opaque(Value::Undef);
     }
-    // Overload selection by name, arity and param types, exactly as the
-    // evaluator resolves it — a different overload would be a different
+    // The callee the compiler recorded, looked up exactly as the evaluator
+    // looks it up (C-I8) — a different overload would be a different
     // function and therefore a different derivative.
-    let Some(func) = crate::find_matching_compiled_function(ctx.functions, function_name, args)
+    let Some(func) = crate::find_matching_compiled_function(ctx.functions, callee, args)
     else {
         seeds.note_refusal(NonDifferentiable::UndefPrimal {
             site: KinkSite::new(path.to_vec()),
@@ -1689,21 +1686,15 @@ pub fn jacobian_row_with_env(
 mod tests {
     use super::is_intercepted_user_fn;
 
-    /// The gate covers exactly the four families `eval_expr` intercepts before
+    /// The gate covers exactly the three families `eval_expr` intercepts before
     /// `eval_user_function_call`.
     ///
-    /// A MEMBERSHIP assertion rather than an evaluation, which is what lets the
-    /// `solve_load_cases` arm be pinned at both its arities without standing up
-    /// the FEA kernel.  It lives here rather than in the integration binary
+    /// A MEMBERSHIP assertion rather than an evaluation.  It lives here rather
+    /// than in the integration binary
     /// because `is_intercepted_user_fn` is private and a separate test binary
     /// cannot see it.
     #[test]
     fn the_dual_intercept_gate_covers_exactly_the_families_eval_expr_intercepts() {
-        // lib.rs:751 — BOTH arities; the 6th arg is `options`, which may be
-        // default-padded, so gating only /5 would miss the padded spelling.
-        assert!(is_intercepted_user_fn("solve_load_cases", 5).is_some());
-        assert!(is_intercepted_user_fn("solve_load_cases", 6).is_some());
-
         // lib.rs:783 — every `option_recovery::is_combinator` name at its
         // declared arity.  Asserting BOTH directions keeps the delegation
         // honest: the gate must fire, and the name must still be in the table
@@ -1740,12 +1731,14 @@ mod tests {
         assert!(!crate::option_recovery::is_combinator("map_err", 2));
 
         // EXACTLY those families: a wrong arity, or an ordinary user function,
-        // must fall through.  Gating one of these would SHADOW a function the
+        // must fall through.  `solve_load_cases` is one: it reaches the
+        // ordinary `@optimized` hook (PRD builtin-registry-migration D10).
+        // Gating one of these would SHADOW a function the
         // evaluator resolves through `eval_user_function_call` normally — the
         // mirror defect of the one this gate fixes.
         for (name, arity) in [
-            ("solve_load_cases", 4),
-            ("solve_load_cases", 7),
+            ("solve_load_cases", 5),
+            ("solve_load_cases", 6),
             ("unwrap_or", 1),
             ("unwrap_or", 3),
             ("map_or", 2),

@@ -3,7 +3,11 @@
 emit_pass builds every test pass, the gui-feature pass included: what varies
 per pass is its PassSpec, and what the role sets for all of them is the
 TestRunner. A spec's PassKind says which pass it is: its ledger phase, and
-whether it records failing ids for --confirm-failed.
+whether it records failing ids for --confirm-failed. emit_build builds a
+pass's build as a step of its own, under the spec's build_wall and in its
+profile's build phase, for a spec that carries one: a profile pass whose
+profile opts in (policy.ProfilePolicy.build_wall_knob and build_phase, the
+debug profile today).
 
 generate_config is the package's only call of gen-nextest-config.sh.
 nextest_config_path calls it in execute mode: the test region asks once per
@@ -26,6 +30,7 @@ from reify_verify.plan import (
     CONFIRM_RECORDER,
     ConfirmRecorded,
     CountedBy,
+    NextestBuild,
     NextestFlags,
     NextestRun,
     Refused,
@@ -44,6 +49,9 @@ from reify_verify.policy import (
 
 GEN_NEXTEST_CONFIG = ScriptCall("scripts/gen-nextest-config.sh")
 CLI_TEST_THREADS = "REIFY_NEXTEST_CLI_TEST_THREADS"
+JUNIT_NAME = "REIFY_NEXTEST_JUNIT_NAME"
+# The JUnit report's file name: generate_config hands it to the generator, confirm_report composes its path.
+CONFIRM_REPORT_NAME = "reify-confirm.xml"
 PLACEHOLDER_NAME = "reify-nextest-occt.<print-plan-placeholder>"
 
 
@@ -67,6 +75,19 @@ class NextestConfig:
         """Remove a generated file no plan will name; the caller's file and the placeholder stay."""
         if self.origin is ConfigOrigin.GENERATED:
             Path(self.path).unlink(missing_ok=True)
+
+
+def confirm_report(env: Mapping[str, str]) -> str:
+    """The JUnit report every recording and confirm pass writes, from the repo root.
+
+    nextest resolves a profile's reports under <target dir>/nextest/<profile>/,
+    and every pass runs the default profile, so the report is
+    target/nextest/default/CONFIRM_REPORT_NAME. The REIFY_VERIFY_CONFIRM_JUNIT
+    test seam, when set, replaces the path the readers take; it never moves
+    where nextest writes.
+    """
+    seam = knobs.resolve(knobs.CONFIRM_REPORT_TEST_SEAM, env).value
+    return str(seam) if seam else f"target/nextest/default/{CONFIRM_REPORT_NAME}"
 
 
 def nextest_config_path(
@@ -100,7 +121,11 @@ def generate_config(
     the generator alone: an exported value would reach every nested infra
     suite.
     """
-    generator_env = {**planning_env, CLI_TEST_THREADS: str(test_threads) if test_threads else ""}
+    generator_env = {
+        **planning_env,
+        CLI_TEST_THREADS: str(test_threads) if test_threads else "",
+        JUNIT_NAME: CONFIRM_REPORT_NAME,
+    }
     result = bashcall.run_script(GEN_NEXTEST_CONFIG, (), repo_root, generator_env)
     if result.returncode != 0:
         return Refused(
@@ -133,8 +158,12 @@ class PassSpec:
     """What one test pass runs: the facts that vary from pass to pass.
 
     The gui-feature pass never carries a filter: one would narrow away the
-    gui-gated tests it exists to run. A pass of a recording kind carries no
-    guard; _refuse_guarded_recording says why.
+    gui-gated tests it exists to run, nor a build wall: its one wall covers its
+    build and execution. A pass of a recording kind carries no guard;
+    _refuse_guarded_recording says why. build_wall, when set, is the wall of
+    the pass's build, which then runs as its own step ahead of the pass, so a
+    profile pass carries one only when its profile has a build phase for that
+    step to log under (policy.ProfilePolicy.build_phase).
     """
 
     kind: PassKind
@@ -146,13 +175,21 @@ class PassSpec:
     run_ignored: bool = False
     retry_ids: tuple[str, ...] = ()
     guard: CrateGuard | None = None
+    build_wall: str | None = None
 
     def __post_init__(self):
         filtered = self.heavy is not HeavyPartition.INCLUDED or self.run_ignored or self.retry_ids
-        if self.kind is PassKind.GUI_FEATURE and filtered:
+        if self.kind is PassKind.GUI_FEATURE and (filtered or self.build_wall is not None):
             raise ValueError(
-                f"PassSpec: the gui-feature pass carries no filter (heavy={self.heavy.value}, "
-                f"run_ignored={self.run_ignored}, retry_ids={self.retry_ids!r})"
+                f"PassSpec: the gui-feature pass carries no filter and no build wall "
+                f"(heavy={self.heavy.value}, run_ignored={self.run_ignored}, "
+                f"retry_ids={self.retry_ids!r}, build_wall={self.build_wall!r})"
+            )
+        if self.build_wall is not None and PROFILE_TABLE[self.profile].build_phase is None:
+            raise ValueError(
+                f"PassSpec: the {self.profile.value} profile has no build phase "
+                "(policy.ProfilePolicy.build_phase), so its pass carries no build wall "
+                f"(build_wall={self.build_wall!r})"
             )
         if self.kind.records:
             _refuse_guard_on_claimed_gate_path(
@@ -192,7 +229,7 @@ class ConfirmRecording:
 
         A path the recorder's quotes cannot hold refuses the plan.
         """
-        read = {knobs.CONFIRM_JUNIT.name: str(knobs.resolve(knobs.CONFIRM_JUNIT, raw_env).value)}
+        read = {knobs.CONFIRM_REPORT_TEST_SEAM.name: confirm_report(raw_env)}
         for profile in profiles:
             policy = PROFILE_TABLE[profile]
             for knob in (policy.confirm_manifest, policy.confirm_sidecar):
@@ -201,7 +238,7 @@ class ConfirmRecording:
         if refused is not None:
             return refused
         return cls(
-            read[knobs.CONFIRM_JUNIT.name],
+            read[knobs.CONFIRM_REPORT_TEST_SEAM.name],
             tuple(
                 (
                     profile,
@@ -245,11 +282,7 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
     does not fail fast defers its failure, so the steps after it still run.
     Its tests are counted from its JUnit report.
     """
-    if runner.config is None:
-        raise ValueError(
-            "emit_pass: a nextest runner names its --config-file, and this one holds none "
-            f"(spec kind={spec.kind.value}, profile={spec.profile.value})"
-        )
+    _refuse_configless("emit_pass", spec, runner)
     release = bool(PROFILE_TABLE[spec.profile].cargo_release_flag)
     gate_path = None
     flags = NextestFlags(
@@ -278,6 +311,44 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
         StepKind.CARGO, phase, SlotFdClosed(run), gate_path, guard_file,
         defers_failure=runner.no_fail_fast, counted_by=CountedBy.NEXTEST_JUNIT,
     )
+
+
+def emit_build(spec: PassSpec, runner: TestRunner) -> Step | None:
+    """The build of the pass `spec` describes, as a step of its own under spec.build_wall and in its
+    profile's build phase; None for a spec without one, whose pass builds and runs under its one wall.
+
+    It builds what the pass runs (its selector, profile and features) and
+    names the same config, so the pass's own build is then a freshness check;
+    nextest applies a filter after listing, so no run-only flag (filter,
+    ignored tests, --no-fail-fast, --test-threads, retry ids) reaches it. It
+    runs without the semaphore slot's descriptor, as the pass does, since a
+    daemon a build spawns would otherwise inherit it, and defers its failure
+    as the pass does, though its pass then builds again (plan.DEFERRING_COMMANDS
+    says why it defers). It counts no test.
+    """
+    if spec.build_wall is None:
+        return None
+    _refuse_configless("emit_build", spec, runner)
+    build = NextestBuild(
+        spec.selector,
+        bool(PROFILE_TABLE[spec.profile].cargo_release_flag),
+        spec.features,
+        spec.build_wall,
+        runner.prio,
+        runner.config.path,
+    )
+    return Step(
+        StepKind.CARGO, PROFILE_TABLE[spec.profile].build_phase, SlotFdClosed(build), None, None,
+        defers_failure=runner.no_fail_fast,
+    )
+
+
+def _refuse_configless(owner: str, spec: PassSpec, runner: TestRunner) -> None:
+    if runner.config is None:
+        raise ValueError(
+            f"{owner}: a nextest runner names its --config-file, and this one holds none "
+            f"(spec kind={spec.kind.value}, profile={spec.profile.value})"
+        )
 
 
 def _phase(spec: PassSpec) -> Phase:

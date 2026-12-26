@@ -40,8 +40,12 @@
 #                            refresh, and <advancing_target_dir> need not exist
 #                            (only its parent worktree is read). For a caller
 #                            about to build TREE, e.g. a cold seed.
-#   --rustflags VALUE        RUSTFLAGS stamp to write after swap (default: ${RUSTFLAGS:-}).
-#   --invocation FP          Invocation fingerprint stamp to write after swap (default: '').
+#   --rustflags VALUE        RUSTFLAGS recorded in the gen's build-config stamp,
+#                            written before the swap (default: ${RUSTFLAGS:-}).
+#                            A value with a newline is refused (exit 2).
+#   --invocation FP          Invocation fingerprint recorded in the gen's
+#                            build-config stamp, written before the swap
+#                            (default: ''). A value with a newline is refused.
 #   -h, --help               Print this message and exit.
 #
 # Stdout:  empty on the refresh path; "ok N" or "reseed-due N" on --check-frag.
@@ -74,14 +78,22 @@
 #   2b.Prune unconsulted units from the staging copy: one call to the sibling
 #      scripts/prune-unconsulted-target.sh --prune-dead-unit-records on
 #      <base_dir>.gen.<N>.partial/debug (debug only, 7-day window, atime probed
-#      on the advancing dir). A dead compile unit loses its deps files, its
-#      depth-1 .dwo shards and its .fingerprint record; a unit with a build/
-#      dir keeps its record and shards. A failure at any stage, or a missing
-#      sibling, aborts the refresh before the partial→gen rename. Rule, skips
-#      and exit codes: that script's header. Its victim_bytes is apparent
-#      here: reflinked extents stay shared with the advancing source until
-#      that drops them too.
-#      Executable spec: tests/infra/test_refresh_warm_base.sh Block LIVE.
+#      on the advancing dir). Consults recorded by every sibling checkout of the
+#      advancing worktree also count as liveness evidence: each
+#      <parent of the advancing worktree>/*/<basename of the advancing dir>
+#      directory other than the advancing dir itself is passed as an
+#      --evidence-target. In dark-factory's layout that parent is
+#      worktree_base, so the siblings are the lanes the base seeds, whose
+#      builds keep the units they still consult. A dead compile unit loses its
+#      deps files, its depth-1 .dwo shards and its .fingerprint record; a unit
+#      with a build/ dir keeps its record and shards. A failure at any stage,
+#      or a missing sibling, aborts the refresh before the partial→gen rename.
+#      Rule, evidence, skips and exit codes: that script's header. Its
+#      victim_bytes is apparent here: reflinked extents stay shared with the
+#      advancing source until that drops them too.
+#      Executable spec: tests/infra/test_refresh_warm_base.sh Block LIVE; the
+#      evidence wiring: tests/infra/test_prune_unconsulted_target.py
+#      RefreshConsultEvidence.
 #   2c.Evict build-script runs and compile units the advancing worktree's
 #      cargo would rerun or rebuild: one call to the sibling
 #      scripts/evict-dirty-target-units.py --build-root <advancing worktree> on
@@ -111,8 +123,8 @@
 #      the instant the symlink flips.  PER-GEN (sibling of the gen dir, NOT a single
 #      shared file) so any clone pinning gen.N via `flock -s` reads gen.N's OWN
 #      immutable commit — TOCTOU-free under concurrent refreshes (inv.8).
-#      Consumed by seed-warm-lane.sh as the authoritative delta-touch base (priority
-#      over the drift-prone legacy .warm-base-meta BASE_COMMIT, esc-3468-75).
+#      Consumed by seed-warm-lane.sh as the authoritative delta-touch base (below
+#      only an explicit --base-commit, esc-3468-75).
 #   4b.Write per-gen build-worktree stamp: <base_dir>.gen.<N>.buildroot = realpath of
 #      the advancing worktree ROOT (dirname(advancing_target_dir), the same _prov_wt
 #      resolved by the inv.9 provenance guard).  Written alongside .basecommit (same
@@ -120,6 +132,15 @@
 #      base's test binaries baked a CARGO_MANIFEST_DIR (or other env!() path macro)
 #      pointing at a build worktree that differs from the consuming lane, so it can
 #      relink the affected test binaries (task 4983, esc-4906-57).
+#      The gen's build-config stamp <base_dir>.gen.<N>.buildconfig is written
+#      here too, with the same timing and per-gen TOCTOU-free property (inv.8):
+#      two lines, `RUSTFLAGS=<v>` and `INVOCATION=<v>` (the --rustflags and
+#      --invocation values), one per key. A reader takes the first line that
+#      begins `KEY=`; the rest of that line is the value, possibly empty. A
+#      newline in either value is refused before any mutation. Read by
+#      seed-warm-lane.sh's build-config guards (D4/B5 RUSTFLAGS, S1 invocation)
+#      and by warm-lane-preflight.sh Checks 4/5, each for the concrete gen it
+#      resolves; it is a GEN_SIDECARS member, reaped with its gen (item 6).
 #      The gen's reader lock <base_dir>.gen.<N>.lock (item 6) is created here
 #      too, with the same timing: it exists the instant the symlink flips, so a
 #      reader opens the EXISTING lock and never creates it.
@@ -147,20 +168,26 @@
 #      the EXISTING lock (item 4b) without creating it. (Separates dir-entry
 #      refcount from XFS extent-refcount, which are orthogonal.) A gen kept for a
 #      reader keeps its sidecars and its pin.
-#   7. Write self-description stamps: <base_dir>.rustflags, <base_dir>.invocation
+#   7. Remove the legacy base-level stamps a pre-stamp refresh left,
+#      <base_dir>.rustflags and <base_dir>.invocation; the per-gen build-config
+#      stamp (item 4b) replaces them. Only after the swap (item 5): until the
+#      stamped gen is live, seed-warm-lane.sh's migration grandfather still reads
+#      them for the old unstamped gen, and their removal ends it. A failed rm is
+#      warned about, never fatal.
 #
 # In-flight clone independence (B6 + D10): the atomic symlink swap means readers
 # that have already resolved the symlink to a concrete gen dir remain coherent for
 # that gen. The reader-refcount flock defers dir-entry removal until the clone walk
 # completes — an rm while a reader holds flock -s would ENOENT the clone mid-walk.
 #
-# Sidecar stamp convention: <base_dir>.rustflags, <base_dir>.invocation, and
-# per-gen <base_dir>.gen.<N>.basecommit / .buildroot / .lock are adjacent to the
-# base dir (sibling files, NOT inside the dir). warm-lane-preflight.sh reads
-# .rustflags/.invocation; seed-warm-lane.sh reads .basecommit (authoritative) and
-# the legacy .warm-base-meta for delta-touch provenance, and .buildroot to detect a
-# build-worktree mismatch for the env!()-baked-path test relink (task 4983); a
-# consuming clone holds .lock shared (item 6).
+# Sidecar stamp convention: the per-gen <base_dir>.gen.<N>.basecommit /
+# .buildroot / .buildconfig / .lock are adjacent to the base dir (sibling
+# files, NOT inside the dir). No base-level stamp is written (item 7).
+# warm-lane-preflight.sh Checks 4/5 read the live gen's .buildconfig;
+# seed-warm-lane.sh reads the gen's .buildconfig for its build-config guards,
+# .basecommit (authoritative) for delta-touch provenance, and .buildroot to
+# detect a build-worktree mismatch for the env!()-baked-path test relink
+# (task 4983); a consuming clone holds .lock shared (item 6).
 
 set -euo pipefail
 
@@ -202,8 +229,10 @@ Usage: $(basename "$0") <advancing_target_dir> <base_dir> [OPTIONS]
     --check-build-tree TREE  Read-only: exit 0 when a target built from TREE would
                              pass the built-tree check at --landed-commit SHA, else
                              1 with the refusal. No anti-WIP check, no refresh.
-    --rustflags VALUE        RUSTFLAGS stamp written after swap (default: \${RUSTFLAGS:-}).
-    --invocation FP          Invocation fingerprint stamp written after swap (default: '').
+    --rustflags VALUE        RUSTFLAGS recorded in the gen's build-config stamp, written
+                             before the swap (default: \${RUSTFLAGS:-}; no newline).
+    --invocation FP          Invocation fingerprint recorded in the gen's build-config
+                             stamp, written before the swap (default: ''; no newline).
     -h, --help               Print this message and exit.
 
   Stdout:  empty (refresh path) or "ok N" / "reseed-due N" (--check-frag).
@@ -429,6 +458,24 @@ if [ -z "$BASE_DIR" ]; then
     exit 2
 fi
 
+# The build-config stamp (header item 4b) holds one KEY=VALUE line per key, so a
+# value with a newline would split its line or forge another key's. Refused as a
+# usage error, before any mutation.
+_nl=$'\n'
+case "$RUSTFLAGS_VAL" in
+    *"$_nl"*)
+        err "--rustflags / RUSTFLAGS value contains a newline; the build-config stamp holds one RUSTFLAGS= line."
+        err "Refusing before any mutation: pass a single-line value."
+        exit 2 ;;
+esac
+case "$INVOCATION_VAL" in
+    *"$_nl"*)
+        err "--invocation value contains a newline; the build-config stamp holds one INVOCATION= line."
+        err "Refusing before any mutation: pass a single-line value."
+        exit 2 ;;
+esac
+unset _nl
+
 # Validate advancing dir
 if [ ! -d "$ADVANCING_DIR" ]; then
     err "<advancing_target_dir> not found or not a directory: $ADVANCING_DIR"
@@ -460,7 +507,7 @@ _gen_pin_ref() {
 # The sidecar files <base_dir>.gen.<N><suffix> of each gen (header items 4, 4b).
 # Step 6's discovery and reap both read this one list: a sidecar Step 4b writes
 # that is missing here outlives its gen, unseen.
-readonly GEN_SIDECARS=(.basecommit .buildroot .lock)
+readonly GEN_SIDECARS=(.basecommit .buildroot .buildconfig .lock)
 
 # _gen_entry_number <path>: print N when <path> is the gen dir <base_dir>.gen.<N>
 # or one of its GEN_SIDECARS; return 1 for anything else, a .partial staging dir
@@ -691,11 +738,29 @@ ok "Reflink copy complete (gen ${_next_gen})."
 "$_SCRIPT_DIR/drop-canon-invocation-files.py" "$_new_gen_partial" >&2
 
 # Step 3b: prune unconsulted units from the staging copy (header item 2b).
+# _consult_evidence_targets fills _evidence_args with one --evidence-target per
+# sibling checkout's same-named target dir, in glob order, the advancing dir
+# excluded. Rule for what evidence keeps: the prune script's header.
+_consult_evidence_targets() {
+    local pool name self dir
+    pool="$(realpath -m "$(dirname "$_prov_wt")")"
+    name="$(basename "$ADVANCING_DIR")"
+    self="$(realpath -m "$ADVANCING_DIR")"
+    _evidence_args=()
+    for dir in "$pool"/*/"$name"; do
+        [ -d "$dir" ] || continue
+        [ "$(realpath -m "$dir")" != "$self" ] || continue
+        _evidence_args+=(--evidence-target "$dir")
+    done
+    info "Liveness evidence: $(( ${#_evidence_args[@]} / 2 )) sibling checkout target(s) matching $pool/*/$name."
+}
+_consult_evidence_targets
 # Called plainly, with no `if` or `||`, so set -e aborts on any failure (a
 # missing sibling included) before the rename below; the EXIT trap then drops
-# the partial.
+# the partial. The +-expansion keeps an empty _evidence_args safe under set -u.
 "$_SCRIPT_DIR/prune-unconsulted-target.sh" --window-days 7 --prune-dead-unit-records \
-    --atime-probe "$ADVANCING_DIR" "${_new_gen_partial}/debug"
+    --atime-probe "$ADVANCING_DIR" ${_evidence_args[@]+"${_evidence_args[@]}"} \
+    "${_new_gen_partial}/debug"
 
 # Step 3c: evict build-script runs and compile units the advancing worktree's
 # cargo would rerun or rebuild, deleting each one's freshness reference
@@ -724,8 +789,8 @@ mv "$_new_gen_partial" "$_new_gen_dir"
 # with the exact artifacts it is cloning, even while a concurrent refresh advances
 # to gen.N+1 (inv.8 base-coherence, TOCTOU-free).
 #
-# Consumed by seed-warm-lane.sh as the authoritative delta-touch base (priority
-# over the legacy .warm-base-meta BASE_COMMIT, which is drift-prone).
+# Consumed by seed-warm-lane.sh as the authoritative delta-touch base (below
+# only an explicit --base-commit).
 # See design decision in .task/plan.json and esc-3468-75.
 printf '%s' "$BUILT_AT" > "${_new_gen_dir}.basecommit"
 
@@ -740,6 +805,14 @@ printf '%s' "$BUILT_AT" > "${_new_gen_dir}.basecommit"
 # differs from the consuming lane, so it can relink the affected env!()-baked-path
 # test/bench binaries (task 4983, esc-4906-57).
 printf '%s' "$(realpath -m "$_prov_wt")" > "${_new_gen_dir}.buildroot"
+
+# Step 4b (cont.): the gen's build-config stamp (header item 4b): the RUSTFLAGS
+# and invocation fingerprint this gen was built under, one KEY=VALUE line each.
+# Same per-gen / TOCTOU-free properties as .basecommit: written before the Step 5
+# swap, so a seed of gen.N compares against gen.N's OWN build config, and reaped
+# with its gen in the Step 6 GC. Read by seed-warm-lane.sh's build-config guards
+# and by warm-lane-preflight.sh Checks 4/5.
+printf 'RUSTFLAGS=%s\nINVOCATION=%s\n' "$RUSTFLAGS_VAL" "$INVOCATION_VAL" > "${_new_gen_dir}.buildconfig"
 
 # Step 4b (cont.): the gen's reader lock, created with the gen (header item 4b).
 touch "${_new_gen_dir}.lock"
@@ -813,8 +886,14 @@ for _gc_n in "${!_gc_gens[@]}"; do
     _gc_reap_gen "$_gc_n"
 done
 
-# Step 7: self-description stamps (sibling files adjacent to the symlink, as before)
-printf '%s' "$RUSTFLAGS_VAL" > "$BASE_DIR.rustflags"
-printf '%s' "$INVOCATION_VAL" > "$BASE_DIR.invocation"
+# Step 7: remove the legacy base-level stamps a pre-stamp refresh left (header
+# item 7). The per-gen build-config stamp (Step 4b) replaced them, and removing
+# them ends seed-warm-lane.sh's migration grandfather (_legacy_build_config).
+# Only now, after the Step 5 swap: until the stamped gen is live, a seed of the
+# old unstamped gen still needs them. A failed rm is warned about, not fatal:
+# the base is already swapped, the new gen's stamp outranks them, and the
+# grandfather stays correct for the old gen while they exist.
+rm -f "$BASE_DIR.rustflags" "$BASE_DIR.invocation" \
+    || warn "could not remove the legacy $BASE_DIR.rustflags / $BASE_DIR.invocation; the next refresh retries it"
 
 ok "Base refreshed at $BASE_DIR (gen ${_next_gen})"

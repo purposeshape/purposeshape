@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9101 (S18 ε): B6, the Python executor's
 # contract — the semaphore holder arm, step dispatch, signals, teardown and the
 # confirm runner (PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md

@@ -5,6 +5,13 @@
 //! A number with a unit resolves through the built-in unit table to SI;
 //! dimensions compare exactly and SI magnitudes within a relative
 //! tolerance. A unit the table lacks is a mismatch, never a skip.
+//!
+//! In the reference run a number about a root whose candidate list is
+//! marked `by_halving` is met within the tolerance the stretch finder
+//! halves to as well (docs/prds/solve-on-the-core.md 5.6 step 1, leaf ζ
+//! #11842): the one function `reify_eval_solve::stated_tolerance` of the
+//! answered value, so the runner compares to exactly what the finder halves
+//! to ([`Closeness::WithinStatedTolerance`]).
 
 use reify_core::DimensionVector;
 use reify_core::units::unit_symbol_to_si;
@@ -19,17 +26,41 @@ const RELATIVE_TOLERANCE: f64 = 1e-9;
 /// The tolerance when the expected magnitude is zero.
 const ABSOLUTE_TOLERANCE: f64 = 1e-12;
 
+/// How close an answered number must be to the expected one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closeness {
+    /// Within the matcher's relative tolerance of float error.
+    Exact,
+    /// As exact, or within the tolerance a solve states for the answered
+    /// value (`reify_eval_solve::stated_tolerance`): a value the reference's
+    /// stretch finder halved to is known only within it.
+    WithinStatedTolerance,
+}
+
 /// How `answered` misses `expected`, as text naming both; none where it
 /// meets it.
 pub fn value_mismatch(expected: &ExpectedValue, answered: &Value) -> Option<String> {
-    let why = why_missed(expected, answered)?;
+    value_mismatch_by(expected, answered, Closeness::Exact)
+}
+
+/// As [`value_mismatch`], each number compared as `closeness` says.
+pub fn value_mismatch_by(
+    expected: &ExpectedValue,
+    answered: &Value,
+    closeness: Closeness,
+) -> Option<String> {
+    let why = why_missed(expected, answered, closeness)?;
+    let within = match closeness {
+        Closeness::Exact => "",
+        Closeness::WithinStatedTolerance => " within the stated tolerance",
+    };
     Some(format!(
-        "expected {}, answered {answered:?}: {why}",
+        "expected {}{within}, answered {answered:?}: {why}",
         notation(expected)
     ))
 }
 
-fn why_missed(expected: &ExpectedValue, answered: &Value) -> Option<String> {
+fn why_missed(expected: &ExpectedValue, answered: &Value, closeness: Closeness) -> Option<String> {
     match expected {
         ExpectedValue::Undefined => {
             (!matches!(answered, Value::Undef)).then(|| "the answer is defined".to_string())
@@ -43,16 +74,21 @@ fn why_missed(expected: &ExpectedValue, answered: &Value) -> Option<String> {
             _ => Some("not that text".to_string()),
         },
         ExpectedValue::Number { magnitude, unit } => {
-            number_missed(*magnitude, unit.as_deref(), answered)
+            number_missed(*magnitude, unit.as_deref(), answered, closeness)
         }
-        ExpectedValue::List(items) => list_missed(items, answered),
+        ExpectedValue::List(items) => list_missed(items, answered, closeness),
         ExpectedValue::Structure { type_name, fields } => {
-            structure_missed(type_name, fields, answered)
+            structure_missed(type_name, fields, answered, closeness)
         }
     }
 }
 
-fn number_missed(magnitude: f64, unit: Option<&str>, answered: &Value) -> Option<String> {
+fn number_missed(
+    magnitude: f64,
+    unit: Option<&str>,
+    answered: &Value,
+    closeness: Closeness,
+) -> Option<String> {
     let (si_value, dimension) = match unit {
         None => (magnitude, DimensionVector::DIMENSIONLESS),
         Some(unit) => match in_si(unit) {
@@ -78,8 +114,12 @@ fn number_missed(magnitude: f64, unit: Option<&str>, answered: &Value) -> Option
             "the dimension differs: expected {dimension}, answered {got_dimension}"
         ));
     }
-    (!close(si_value, got))
-        .then(|| format!("the SI magnitude differs: expected {si_value}, answered {got}"))
+    let stated = match closeness {
+        Closeness::Exact => None,
+        Closeness::WithinStatedTolerance => reify_eval_solve::stated_tolerance(answered),
+    };
+    let met = close(si_value, got) || stated.is_some_and(|within| (si_value - got).abs() <= within);
+    (!met).then(|| format!("the SI magnitude differs: expected {si_value}, answered {got}"))
 }
 
 /// The SI factor and dimension of `name` or `name^power`.
@@ -101,7 +141,7 @@ fn close(expected: f64, got: f64) -> bool {
     }
 }
 
-fn list_missed(items: &[ExpectedValue], answered: &Value) -> Option<String> {
+fn list_missed(items: &[ExpectedValue], answered: &Value, closeness: Closeness) -> Option<String> {
     let Value::List(got) = answered else {
         return Some("the answer is not a list".to_string());
     };
@@ -117,7 +157,7 @@ fn list_missed(items: &[ExpectedValue], answered: &Value) -> Option<String> {
         .zip(got)
         .enumerate()
         .find_map(|(index, (item, got))| {
-            why_missed(item, got).map(|why| format!("element {index}: {why}"))
+            why_missed(item, got, closeness).map(|why| format!("element {index}: {why}"))
         })
 }
 
@@ -128,6 +168,7 @@ fn structure_missed(
     type_name: &str,
     fields: &[(String, ExpectedValue)],
     answered: &Value,
+    closeness: Closeness,
 ) -> Option<String> {
     let Value::StructureInstance(data) = answered else {
         return Some("the answer is not a structure value".to_string());
@@ -165,7 +206,7 @@ fn structure_missed(
     want.iter()
         .zip(got)
         .find_map(|((name, expected), (_, got))| {
-            why_missed(expected, got).map(|why| format!("field `{name}`: {why}"))
+            why_missed(expected, got, closeness).map(|why| format!("field `{name}`: {why}"))
         })
 }
 

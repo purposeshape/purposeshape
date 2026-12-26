@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for sidecar test-file typecheck enforcement (task 3357).
 # Validates that:
 #   (a) gui/sidecar/tsconfig.test.json exists

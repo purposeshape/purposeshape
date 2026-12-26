@@ -108,7 +108,7 @@ Raw record `state` → reported `assigned` column (raw values are dark-factory's
 | `assigned`, `in_use` | `ASSIGNED` | Reserved for a task. |
 | `released`, `seed`, `registered` | `RELEASED` | In the pool, not reserved. |
 | `quarantined` | `QUARANTINED` | Withheld from the pool. |
-| record missing / unreadable / corrupt / unrecognized value | `UNKNOWN` | Could not be resolved — never an error (A5). |
+| record missing / unreadable / corrupt / unrecognized value, or reader unavailable | `UNKNOWN` | Could not be resolved — never an error (A5). |
 | `status` | `terminal` \| `non-terminal` \| `unknown` | Backing task's status via `--status-cmd` (A3 — see Invariants). |
 | `recoverable` | `LANDED` \| `PUSHED` \| `ORPHAN` | `LANDED`: HEAD is an ancestor of `--main-ref`. Else `PUSHED`: HEAD is an ancestor of `refs/remotes/origin/<branch>`. Else `ORPHAN`. |
 | `dirty` | `clean` \| `residue-only` \| `wip` | `git status --porcelain --untracked-files=no`; `residue-only` when every changed path matches `REIFY_WARM_LANE_AUDIT_RESIDUE_GLOB`; a `git status` failure degrades fail-closed to `wip`. |
@@ -130,7 +130,7 @@ lane, which matters for a pool walked by a timer.
 | `OK` | The anchor **is** an ancestor of `HEAD`. | Nothing. |
 | `REWRITTEN` | The anchor is **not** an ancestor, but an **equivalent patch** (same patch id) **is** in `HEAD`'s history. A routine rebase — requeue, base refresh — which rewrites every recorded sha while preserving every patch. | Nothing. **Expected to dominate a healthy pool.** |
 | `STRANDED` | The anchor is not an ancestor **and no equivalent patch exists anywhere in `HEAD`'s history**. The recorded work is genuinely not on this branch. | **Investigate, then escalate.** Never auto-repair — see "Reading a STRANDED lane". |
-| `UNKNOWN` | Could not be evaluated. Causes, reported verbatim: `no-readable-record`, `unparseable-record`, `anchor-object-absent:<sha>`, `equivalence-undecidable:<sha>` (a root-commit anchor has no parent to diff against; a merge-commit anchor is skipped by the patch-id comparison). | Read the cause. A **mass spike** carrying one repeated shape is its own signal — e.g. `anchor-object-absent` across many lanes suggests an over-aggressive pool-wide `git gc`. |
+| `UNKNOWN` | Could not be evaluated. Causes, reported verbatim: `no-readable-record`, `unparseable-record`, `reader-unavailable` (defined in the [assignment-cause table](#reading-a-pinned-heavy-pool)), `anchor-object-absent:<sha>`, `equivalence-undecidable:<sha>` (a root-commit anchor has no parent to diff against; a merge-commit anchor is skipped by the patch-id comparison). | Read the cause, and the warning's quoted `Reader stderr` line where it has one. A **mass spike** carrying one repeated shape is its own signal — e.g. `anchor-object-absent` across many lanes suggests an over-aggressive pool-wide `git gc`. For `reader-unavailable`, act as that table's row says, running the reader by hand as `python3 -I scripts/warm_lane_records.py plan <lane>/.task/plan.json`. |
 
 A non-ancestor anchor is **not, by itself, evidence of lost work** — the workflow rebases
 routinely, so non-ancestry is the *steady state* of a healthy pool. That is why the verdict is
@@ -313,7 +313,7 @@ Folding `STRANDED` into the ranked verdict would either hide it beneath `LIVE` o
   never aborts and never invents an assignment. An UNKNOWN lane is never counted `pinned`,
   `quarantined` or `assigned`; an idle one falls to `free` (the conservative reading), a live one is
   counted `live`. Such lanes are surfaced separately — a stderr warning naming the lane, **which of
-  the three causes fired**, and **which bucket it was actually counted in**, plus the HEADROOM
+  the four causes fired**, and **which bucket it was actually counted in**, plus the HEADROOM
   `state_unknown` field — so "no pins" stays distinguishable from "pins could not be evaluated",
   exactly as A3 treats an unresolvable backing-task status. A state dir that is absent *entirely*
   warns **once for the directory** instead of once per lane, so a per-lane line keeps meaning "this
@@ -323,9 +323,10 @@ Folding `STRANDED` into the ranked verdict would either hide it beneath `LIVE` o
   See "Reading a PINNED-heavy pool" for the cause vocabulary and what each one means.
 
 - **A6 — fail-safe, read-only plan read.** A corrupt `<lane>/.task/plan.json`, one that passes the
-  existence-and-readability guard but whose read then fails (cause `no-readable-record`), an anchor
-  commit absent from the object DB, or an anchor whose patch equivalence cannot be decided, all
-  degrade that lane to `plan_sync=UNKNOWN`. It never aborts, and — exactly as A1 binds the
+  existence-and-readability guard but whose read then fails (cause `no-readable-record`), the
+  cause [`reader-unavailable`](#reading-a-pinned-heavy-pool), an anchor commit absent from the
+  object DB, or an anchor whose patch equivalence cannot be decided, all degrade that lane to
+  `plan_sync=UNKNOWN`. It never aborts, and — exactly as A1 binds the
   other two surfaces — never creates the `.task/` dir or the record: no `>`-open, `touch` or
   `mkdir` anywhere on that path, and every git call is a pure reader (`cat-file -e`,
   `merge-base --is-ancestor`, `cherry`). It **never accuses a strand it cannot evidence**: an
@@ -474,15 +475,17 @@ What to do per bucket:
 | `unknown` | The holder could not be resolved (A3). | Check the `--status-cmd` oracle; the count is unverified, not zero. |
 
 A high `state_unknown` means the *assignment* read is failing, so `pinned` itself is an undercount —
-resolve that before trusting any of the occupancy figures. Three distinct causes produce it, and the
+resolve that before trusting any of the occupancy figures. Four distinct causes produce it, and the
 stderr warning names which one fired per lane (`lane=… assignment state unknown (<cause>) at <path>`)
-rather than assuming the file is absent:
+rather than assuming the file is absent. When the record reader refused the record or gave no answer,
+the warning also quotes the reader's last stderr line (`Reader stderr: "…"`), which says why:
 
 | Cause | Reading | Action |
 |---|---|---|
 | `no-readable-record` | No state dir, or no readable `<state-dir>/<lane>.json`. | The only filesystem/permissions case. Check `--mount` / `REIFY_WARM_LANE_AUDIT_STATE_DIR` resolves to the dir the orchestrator actually writes, and that it is readable. |
-| `unparseable-record` | The record is present and readable but no `state` string could be read out of it. | A corrupt, truncated, or reshaped write — inspect the named file; it *is* there. |
+| `unparseable-record` | The record is present and readable but is not a JSON object with a string `state`: invalid JSON, a non-object top level, or a wrongly typed field (a `null` `task_id` is fine). | A corrupt, truncated, or reshaped write — inspect the named file; it *is* there. |
 | `unrecognized-state:<raw>` | The record parsed and named a state this script does not map. | **Schema drift.** A mass spike carrying one repeated `<raw>` value means dark-factory's `LaneState` gained a member; extend the mapping table above. Nothing is wrong with the pool. |
+| `reader-unavailable` | The record reader gave no answer: `python3` is not on the audit's PATH, `scripts/warm_lane_records.py` is missing beside the audit, or the reader exited outside 0/3/4. | The record was never judged, so nothing says it is at fault. The quoted `Reader stderr` line tells the three apart (a missing interpreter, a missing reader, or the reader's own exception). A spike across every lane is a host or interpreter problem: run `python3 -I scripts/warm_lane_records.py lane-state <state-dir>/<lane>.json` by hand. |
 
 ### Cross-pool strandedness sweep
 

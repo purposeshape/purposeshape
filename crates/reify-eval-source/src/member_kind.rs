@@ -9,7 +9,9 @@ use reify_core::Type;
 pub enum MemberKind {
     /// A `param` or `let` whose value is not geometry.
     Cell,
-    /// A `param` or `let` whose value is geometry, which only a kernel makes.
+    /// A `param` or `let` whose value is geometry. It is evaluated to a
+    /// description of that geometry, which needs no kernel; a kernel realizes
+    /// the description.
     GeometryMember,
     Constraint,
     /// `xs.count == n`: the source of the list collection `xs`'s count cell,
@@ -128,9 +130,11 @@ pub(crate) fn kind<'t>(
     }
 }
 
-/// Whether a value of type `ty` is geometry, or a collection or option of it:
-/// something only a kernel produces.
-fn is_geometry_type(ty: &Type) -> bool {
+/// Whether a value of type `ty` is geometry, or a collection or option of it.
+/// This is the one rule for what a geometry
+/// member is, which the instance layer also reads to tell an argument given
+/// to a geometry parameter.
+pub fn is_geometry_type(ty: &Type) -> bool {
     match ty {
         Type::Geometry | Type::Feature | Type::Selector(_) | Type::AnySelector => true,
         Type::List(element) | Type::Set(element) | Type::Keyed(element) | Type::Option(element) => {

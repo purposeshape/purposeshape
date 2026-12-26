@@ -44,7 +44,8 @@ use reify_eval::relate_solve::{
     realize_operand_datums, solve_relate_scope, solve_relate_scope_within, trace_to_ground,
 };
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, ExportFormat, ResidualSource, SolveFailureCause, Value,
+    CompiledExpr, CompiledExprKind, DatumForm, ExportFormat, FaceSurfaceKind, ResidualSource,
+    SolveFailureCause, Value,
 };
 use reify_test_support::{bootstrap_compile_source_with_stdlib, frame_val, orientation_val, point3};
 
@@ -1242,6 +1243,7 @@ fn line_line_distance_m(
 fn tangent_relation_instances(realized: &RealizedDatums) -> Vec<RelationInstance> {
     let datum = |sub: &str, member: &str| Operand {
         sub: Some(sub.to_string()),
+        attrs: None,
         datum: realized
             .get(sub, member)
             .unwrap_or_else(|| panic!("the realization must carry {sub}.{member}"))
@@ -1249,6 +1251,7 @@ fn tangent_relation_instances(realized: &RealizedDatums) -> Vec<RelationInstance
     };
     let radius = |r: f64| Operand {
         sub: None,
+        attrs: None,
         datum: Value::Real(r),
     };
     vec![
@@ -2185,4 +2188,74 @@ fn a_side_drilled_hole_seats_the_bolt() {
     // under-reads its rank; the reported count must be the solved placement's.
     assert_eq!(solution.free as usize, solution.free_twists.len(), "{solution:?}");
     assert_eq!(solution.spent + solution.free, 6, "{solution:?}");
+}
+
+/// solver-unification α — a cylindrical face's radius rides BESIDE the realized
+/// datum: [`RealizedDatums::attrs`] carries the analytic attributes of each
+/// operand's source surface, while [`RealizedDatums::get`] still returns the
+/// same geometry-only datum `Value`. The §1 example's bolt shank is
+/// `cylinder(3mm, 20mm)` and the plate's hole `cylinder(3.2mm, 5mm)`.
+#[test]
+fn realized_operand_datums_carry_the_source_surface_attributes() {
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping realized operand attributes: OCCT not available");
+        return;
+    }
+    let (_scope, realized) = realize_bolt_plate(&bolt_plate_source());
+    let cylinder = DatumForm::Surface(FaceSurfaceKind::Cylinder);
+
+    for (sub, member, radius) in [
+        ("bolt", "shank_axis", 0.003),
+        ("plate", "hole_axis", 0.0032),
+    ] {
+        let attrs = realized
+            .attrs(sub, member)
+            .unwrap_or_else(|| panic!("{sub}.{member} must carry attrs"));
+        assert_eq!(attrs.form, cylinder, "{sub}.{member}: {attrs:?}");
+        let r = attrs.radius.expect("a cylinder axis carries its radius");
+        assert!((r - radius).abs() < 1e-12, "{sub}.{member} radius {r}");
+        assert!(
+            matches!(realized.get(sub, member), Some(Value::Axis { .. })),
+            "{sub}.{member} still realizes to a bare Value::Axis: {:?}",
+            realized.get(sub, member)
+        );
+    }
+
+    let seat = realized
+        .attrs("bolt", "seat_plane")
+        .expect("bolt.seat_plane must carry attrs");
+    assert_eq!(seat.form, DatumForm::Surface(FaceSurfaceKind::Plane));
+    assert_eq!(seat.radius, None);
+    assert!(matches!(
+        realized.get("bolt", "seat_plane"),
+        Some(Value::Plane { .. })
+    ));
+}
+
+/// solver-unification α — an alias operand (`let shank_axis2 : Axis =
+/// shank_axis`) realizes to the same `Value::Axis` as the projection it names,
+/// but carries no attributes: only a feature-datum projection's cell is
+/// re-derived, and an alias is no projection.
+#[test]
+fn an_alias_operand_realizes_its_datum_without_attributes() {
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping alias operand attributes: OCCT not available");
+        return;
+    }
+    let projection = "    let shank_axis : Axis = shank.axis\n";
+    let source = bolt_plate_with_third("parallel(bolt.shank_axis2, plate.hole_axis)").replace(
+        projection,
+        &format!("{projection}    let shank_axis2 : Axis = shank_axis\n"),
+    );
+    assert!(source.contains("shank_axis2 : Axis"), "{source}");
+    let (_scope, realized) = realize_bolt_plate(&source);
+
+    let alias = realized.get("bolt", "shank_axis2");
+    assert!(matches!(alias, Some(Value::Axis { .. })), "{alias:?}");
+    assert_eq!(alias, realized.get("bolt", "shank_axis"));
+    assert_eq!(realized.attrs("bolt", "shank_axis2"), None);
+    assert!(
+        realized.attrs("bolt", "shank_axis").is_some(),
+        "the projection beside it keeps its attrs"
+    );
 }

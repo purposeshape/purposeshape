@@ -163,8 +163,8 @@
 //! ## Severity posture
 //!
 //! A PDIAG ratchet violation is **High** and therefore moves the process exit
-//! code (`high_severity_exit_code` in `src/bin/reify-audit.rs`) — that is the
-//! hard gate PRD §8 boundary row 8 requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
+//! code (the exit-code mapping, `cli::ExitClass::code` in `src/cli.rs`) —
+//! that is the hard gate PRD §8 boundary row 8 requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
 //! an opportunistic fix never turns a diff RED.
 //!
 //! A High summary also names the LINE of every code-less site in the file
@@ -836,9 +836,8 @@ pub const BASELINE_HEADER: &str = "\
 ///
 /// Grammar: one `<repo-relative-path> <count>` row per line, strictly ascending
 /// by path, with `#`-comment and blank lines ignored — deliberately the same
-/// two-field comment-stripped shape as
-/// `tests/infra/run-all-classification.manifest`, so the format is already
-/// familiar in-repo.
+/// two-field comment-stripped row shape the tests/infra manifests use, so
+/// the format is already familiar in-repo.
 ///
 /// Every rejection below closes a way the ratchet could quietly stop
 /// ratcheting, so all of them are hard errors rather than skipped rows:
@@ -983,8 +982,8 @@ impl RatchetVerdict {
     }
 
     /// High == hard gate. The CLI's exit code IS the count of High findings
-    /// (`high_severity_exit_code`, `src/bin/reify-audit.rs`), so High is the
-    /// only lever that can turn a diff RED — which is why the two slack
+    /// (the exit-code mapping, `cli::ExitClass::code` in `src/cli.rs`), so High
+    /// is the only lever that can turn a diff RED — which is why the two slack
     /// verdicts are deliberately Medium. A High under-count would make every
     /// opportunistic fix and every file deletion merge-blocking.
     fn severity(&self) -> Severity {
@@ -2413,8 +2412,8 @@ mod tests {
 
     #[test]
     fn comment_and_blank_lines_are_ignored() {
-        // Same stripping style as tests/infra/run-all-classification.manifest,
-        // so a reader who knows one manifest already knows this one.
+        // `#`-comment and blank lines are skipped, the stripping rule every
+        // tests/infra manifest follows (e.g. adoption-ratchet.manifest).
         let content = "# pdiag baseline — regenerate, never hand-edit\n\
                        \n   \n\
                           # indented comment\n\
@@ -2569,9 +2568,9 @@ mod tests {
 
     #[test]
     fn only_exceeded_and_new_file_are_high() {
-        // The exit code IS the High count (`high_severity_exit_code`,
-        // in src/bin/reify-audit.rs), so High is the ONLY hard-gate lever.
-        // Under-count and orphan rows stay Medium and exit-neutral —
+        // The exit code IS the High count (the exit-code mapping,
+        // `cli::ExitClass::code` in src/cli.rs), so High is the ONLY hard-gate
+        // lever. Under-count and orphan rows stay Medium and exit-neutral —
         // otherwise every opportunistic fix and every file deletion would turn
         // a diff RED, which is the exact thrash class esc-5252-1/5260/5266/5288
         // came from.

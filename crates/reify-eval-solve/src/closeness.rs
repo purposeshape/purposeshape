@@ -11,14 +11,45 @@
 //! largest first, then the next (PROPOSED in 2.2, for a part with several
 //! such constraints); a candidate with fewer misses compares as if its
 //! others were exact.
+//!
+//! A miss within the rounding of the sides' arithmetic is no miss: it is
+//! not a distance the design shows (`100mm - 60mm` is not `40mm` in binary,
+//! and without this `owner-constraint-on-child-decision-counts` would take
+//! the listed value whose subtraction happens to round exactly over the one
+//! its objective prefers; leaf ζ, #11842). A miss is that rounding where it
+//! is under [`ROUNDING_RESOLUTION`] of its own tolerance, or within
+//! [`ROUNDING_ULPS`] units in the last place of the larger side, whichever
+//! forgives more. The first covers a length, whose tolerance has a
+//! micrometre floor, and a side that lost its digits to a cancellation
+//! there; the second covers every other dimension, whose tolerance is only
+//! a billionth of the value, so that a millionth of it is some five units
+//! in the last place, fewer than a few operations round by.
 
 use std::cmp::Ordering;
 
-use reify_core::DimensionVector;
 use reify_core::scalar_tolerance::equality_band;
 use reify_eval_instances::{Comparison, MeasureTree};
 use reify_eval_source::Comparing;
 use reify_ir::Value;
+
+use crate::si_number::si_number;
+
+/// The fraction of an `==`'s tolerance below which a miss is the rounding
+/// of the sides' arithmetic and counts as exact. The tolerance is at least
+/// a micrometre for a length (`reify_core::scalar_tolerance`), so this is a
+/// picometre for a length of design size, far above the rounding of its
+/// arithmetic in `f64` and far below any distance a listed value or the
+/// stated tolerance separates. For any other dimension the tolerance is
+/// 1e-9 of the value, so this is about five units in the last place, and
+/// [`ROUNDING_ULPS`] forgives more.
+const ROUNDING_RESOLUTION: f64 = 1e-6;
+
+/// The units in the last place of an `==`'s larger side within which a
+/// miss is the rounding of the sides' arithmetic and counts as exact,
+/// whatever the dimension: a few operations, each rounding by half a unit,
+/// stay within it, and it is at most 3.6e-15 of the value, under a hundred
+/// thousandth of any `==`'s tolerance.
+const ROUNDING_ULPS: f64 = 16.0;
 
 /// A candidate's misses, largest first. Less is closer.
 #[derive(Debug, Clone)]
@@ -78,8 +109,8 @@ fn miss(comparison: &Comparison) -> Option<f64> {
     if let (Value::Int(left), Value::Int(right)) = (&comparison.left, &comparison.right) {
         return Some(if left == right { 0.0 } else { f64::INFINITY });
     }
-    let (left, left_dimension) = magnitude(&comparison.left)?;
-    let (right, dimension) = magnitude(&comparison.right)?;
+    let (left, left_dimension) = si_number(&comparison.left)?;
+    let (right, dimension) = si_number(&comparison.right)?;
     if left_dimension != dimension || !left.is_finite() || !right.is_finite() {
         return None;
     }
@@ -87,20 +118,12 @@ fn miss(comparison: &Comparison) -> Option<f64> {
         return Some(0.0);
     }
     let (_, upper) = equality_band(right, right, dimension);
-    Some((left - right).abs() / (upper - right))
-}
-
-/// A number's SI magnitude and dimension.
-fn magnitude(value: &Value) -> Option<(f64, DimensionVector)> {
-    match value {
-        Value::Int(int) => Some((*int as f64, DimensionVector::DIMENSIONLESS)),
-        Value::Real(real) => Some((*real, DimensionVector::DIMENSIONLESS)),
-        Value::Scalar {
-            si_value,
-            dimension,
-        } => Some((*si_value, *dimension)),
-        _ => None,
-    }
+    let apart = (left - right).abs();
+    let fraction = apart / (upper - right);
+    let larger = left.abs().max(right.abs());
+    let rounded =
+        fraction < ROUNDING_RESOLUTION || apart <= ROUNDING_ULPS * (larger.next_up() - larger);
+    Some(if rounded { 0.0 } else { fraction })
 }
 
 impl Ord for Closeness {
@@ -197,6 +220,51 @@ mod tests {
         assert_eq!(exact.misses(), &[0.0]);
         assert_eq!(exact.cmp(&missed), Ordering::Less);
         assert!(exact < missed);
+    }
+
+    /// A miss no larger than the floating-point rounding of the sides is
+    /// exact: `100mm - 60mm` is not `40mm` in binary, though it is in real
+    /// numbers. A miss of a thousandth of the tolerance is still a miss.
+    #[test]
+    fn a_miss_within_the_rounding_of_the_arithmetic_is_exact() {
+        let rounded = Value::length(0.1 - 0.06);
+        assert_ne!(rounded, mm(40.0), "the premise: the sides differ in binary");
+        let misses = of(&[eq(rounded, mm(40.0))]);
+        assert_eq!(misses.misses(), &[0.0]);
+        assert_eq!(misses, of(&[eq(mm(40.0), mm(40.0))]));
+        let missed = of(&[eq(near_20mm(0.001), mm(20.0))]);
+        assert!(missed.misses()[0] > 0.0, "{:?}", missed.misses());
+        assert!(of(&[eq(mm(20.0), mm(20.0))]) < missed);
+    }
+
+    /// `value` and `ulps` units in its last place more.
+    fn ulps_above(value: f64, ulps: u32) -> f64 {
+        (0..ulps).fold(value, |at, _| at.next_up())
+    }
+
+    fn kg(kilograms: f64) -> Value {
+        Value::Scalar {
+            si_value: kilograms,
+            dimension: DimensionVector::MASS,
+        }
+    }
+
+    /// Outside a length, an `==`'s tolerance is a billionth of the value,
+    /// so a millionth of it is some five units in the last place: a miss of
+    /// eight, which a few operations round by, is still exact, for a
+    /// dimensionless and a mass `==` alike. A miss of a thousandth of the
+    /// tolerance is still a miss.
+    #[test]
+    fn a_miss_of_a_few_units_in_the_last_place_is_exact_in_any_dimension() {
+        let real = |value: f64| Value::Real(value);
+        let rounded = of(&[eq(real(ulps_above(1.0, 8)), real(1.0))]);
+        assert_eq!(rounded.misses(), &[0.0]);
+        let rounded = of(&[eq(kg(ulps_above(2.0, 8)), kg(2.0))]);
+        assert_eq!(rounded.misses(), &[0.0]);
+        for (left, right) in [(real(1.0 + 1e-12), real(1.0)), (kg(2.0 + 2e-12), kg(2.0))] {
+            let missed = of(&[eq(left, right)]);
+            assert!(missed.misses()[0] > 0.0, "{:?}", missed.misses());
+        }
     }
 
     #[test]

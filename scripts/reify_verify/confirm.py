@@ -41,7 +41,10 @@ exactly the manifest's ids by the REIFY_VERIFY_RETRY_* inputs the merge-gate
 retry supplies, runs only the CARGO steps of its test region, and reads the
 failing ids from the JUnit report they leave. A step's failure is part of
 the answer, never the end of the run; a report missing afterwards is a
-refusal, since printing nothing would claim a clean tree.
+refusal, since printing nothing would claim a clean tree. A role whose
+policy forces --profile both never reaches this runner: cli refuses it,
+since its planner would widen each profile's run to both passes, which
+share one report.
 
 The confirm also re-checks the gui vitest record (REIFY_VERIFY_CONFIRM_RECORD_GUI,
 written by the offline plan's gui step; schema: vitestrecord). No record, or
@@ -93,7 +96,7 @@ from reify_verify import (
 from reify_verify.bashcall import ScriptCall
 from reify_verify.diagnostics import ERROR, WARNING, emit
 from reify_verify.invocation import Action, Invocation, PlanFormat, Scope
-from reify_verify.nextest import generate_config
+from reify_verify.nextest import confirm_report, generate_config
 from reify_verify.plan import (
     CONFIRM_RECORDER,
     Plan,
@@ -104,7 +107,7 @@ from reify_verify.plan import (
     StepKind,
     VitestRecorded,
 )
-from reify_verify.policy import PROFILE_TABLE, ROLE_TABLE, Profile, ProfileSelection
+from reify_verify.policy import PROFILE_TABLE, ROLE_TABLE, Profile, ProfileSelection, resolve_profile
 from reify_verify.vitestrecord import Entry, GuiRecord
 
 RECORDER = ScriptCall(CONFIRM_RECORDER)
@@ -268,7 +271,7 @@ def _start(
         run_env,
         repo_root,
         _head_tree(repo_root, run_env),
-        str(knobs.resolve(knobs.CONFIRM_JUNIT, env).value),
+        confirm_report(env),
         log,
         outcome,
         detectrecord.record_path(env, repo_root),
@@ -328,9 +331,9 @@ def _detect_answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
 
 
 def _recordings(confirm_run: ConfirmRun) -> Iterator[Recorded]:
-    """Each tested profile's recording: the --profile given, else the role's default profiles."""
+    """Each tested profile's recording: the profiles the planner resolves (policy.resolve_profile)."""
     invocation = confirm_run.invocation
-    selection = invocation.profile_arg or ROLE_TABLE[invocation.role].default_profile
+    selection = resolve_profile(invocation.role, invocation.profile_arg).selection
     for profile in selection.profiles:
         policy = PROFILE_TABLE[profile]
         yield Recorded(
@@ -468,8 +471,7 @@ def _planner_env(confirm_run: ConfirmRun, recorded: Recorded, config: str) -> di
 def _scratch_dir(confirm_run: ConfirmRun) -> str:
     """Where the runs the confirm plans keep their own recordings: SCRATCH_DIR beside the report, made
     when it can be. Both legs record there, so neither overwrites the detect run's recording."""
-    junit = confirm_run.junit
-    scratch = f"{junit.rpartition('/')[0] if '/' in junit else junit}/{SCRATCH_DIR}"
+    scratch = str(Path(confirm_run.junit).parent / SCRATCH_DIR)
     with contextlib.suppress(OSError):
         (confirm_run.repo_root / scratch).mkdir(parents=True, exist_ok=True)
     return scratch

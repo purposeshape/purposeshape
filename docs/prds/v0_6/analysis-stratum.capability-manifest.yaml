@@ -10,11 +10,13 @@ tasks:
       - name: "core-f64-slab"
         binding: "producer:α — reify_core::persistent_cache holds only the trait at main"
         verdict: PASS
+        # Re-anchored 2026-12-24: read_f64_slab became the generic read_slab.
         delivered_check:
-          kind: "grep"
-          pattern: "pub fn read_f64_slab"
-          paths: ["crates/reify-core/src"]
-          expect: "present"
+          kind: grep
+          pattern: 'pub fn read_(f64_)?slab\b'
+          paths:
+          - crates/reify-core/src
+          expect: present
       - name: "core-severity-pair"
         binding: "producer:α"
         verdict: PASS
@@ -60,8 +62,8 @@ tasks:
         verdict: PASS
         delivered_check:
           kind: "grep"
-          pattern: "test_analysis_stratum_ratchet"
-          paths: ["tests/infra/run-all-classification.manifest"]
+          pattern: "^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$"
+          paths: ["tests/infra/test_analysis_stratum_ratchet.sh"]
           expect: "present"
       - name: "persisted-round-trips-unchanged"
         binding: "behavioural: ElasticResult / BucklingResultCache / ShellExtractionResult round-trip tests pass unchanged"

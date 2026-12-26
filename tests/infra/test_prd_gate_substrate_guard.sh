@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for scripts/prd-gate-substrate-guard.sh (task 5897).
 #
 # WHAT IS UNDER TEST

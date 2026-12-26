@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the transient-serve wrapper
 # scripts/with-jcodemunch-serve.sh (task 6109, δ).
 #
@@ -54,7 +55,7 @@
 # Block 3 for why every invocation goes through REIFY_JC_SERVE_CMD.
 #
 # EVERY PORT THIS SUITE BINDS IS A FREE EPHEMERAL PORT IT PICKS ITSELF. This
-# file is a `pool` member (tests/infra/run-all-classification.manifest), so
+# file is a `pool` member (its `# run-all-bucket:` line), so
 # ~149 siblings run concurrently with it; binding the wrapper's fixed 8901
 # default would make it both flaky and host-global. `--port` is therefore
 # load-bearing to this guard, not a nicety.

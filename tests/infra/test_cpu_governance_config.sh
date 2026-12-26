@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4633.
 # Validates the cpu_governance block config contract in dark-factory-orchestrator.yaml:
 #   (A) STRUCTURE — top-level 'cpu_governance' key exists; values match the

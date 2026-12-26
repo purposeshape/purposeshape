@@ -40,7 +40,7 @@
 # a 4th and a 3rd copy. Rows are sorted under LC_ALL=C (the guard pins that
 # collation on both sides; en_US.UTF-8 orders these rows differently).
 # Comment lines (^\s*#) and blank lines are ignored by the loader, following
-# tests/infra/run-all-classification.manifest rather than ptodo-baseline.txt,
+# tests/infra/adoption-ratchet.manifest rather than ptodo-baseline.txt,
 # which forbids them.
 #
 # TO UPDATE: REGENERATE AND *DIFF*, NEVER REGENERATE AND REPLACE. A blind

@@ -1,0 +1,26 @@
+tests = "an `Output` sub handed a body as its `subject` (the litter-tray deck's `sub display = DisplayOutput(subject: geometry)`) draws and exports nothing of its own: the body is drawn and exported where it is made, once."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"Which members are bodies\": a parameter given by argument is no body) and 5.8 (\"The display list of an instance lists every body by step, and each sub by step with its transform\"; \"Each non-`aux` sub contributes its own export set\"); Leo's ruling Q22 of 2026-12-16, esc-10611-1 (a shape is a body of the instance that makes it, and of no instance it is handed to; \"a parameter is not drawn as a body of the sub\")."
+provenance = "geometry-on-the-core leaf ι (#12303), the litter-tray deck's display idiom (designs/litter_tray/bottom_deck.ri)."
+needs = ["instance", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.5, 5.8 and Q22. At the root `Part`, `geometry` takes its default, a geometry call made in `Part`, so it is a body of `Part` ("A parameter whose default is a geometry call is a body of its instance"), drawn first; then the single sub `display`, with no `at`, unplaced, not aux. In `Part.display`, `subject` is "a parameter given by argument", no body, and `DisplayOutput` (crates/reify-compiler/stdlib/io.ri) has no other geometry member, so its bodies, its display list and its export set are all empty. `Part`'s export set is its final body, `geometry`, `difference(box(20mm, 20mm, 10mm), box(5mm, 5mm, 10mm))` printed `difference(box(0.02 m, 0.02 m, 0.01 m), box(0.005 m, 0.005 m, 0.01 m))`, then `display`'s empty set: the shape once.'''
+
+[[expect]]
+path = "Part/display"
+display = [{ body = "geometry" }, { sub = "display" }]
+
+[[expect]]
+path = "Part.display/bodies"
+bodies = []
+
+[[expect]]
+path = "Part.display/display"
+display = []
+
+[[expect]]
+path = "Part/export-set"
+export_set = ["difference(box(0.02 m, 0.02 m, 0.01 m), box(0.005 m, 0.005 m, 0.01 m))"]
+
+[[expect]]
+path = "Part.display/export-set"
+export_set = []

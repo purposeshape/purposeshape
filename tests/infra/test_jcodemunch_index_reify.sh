@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the single `watch --once` index primitive
 # scripts/jcodemunch-index-reify.sh (task 6107, β).
 #
@@ -222,10 +223,11 @@ mk_index_db() {
 #
 # WHY THE REMOTE EXISTS, and why this is NOT the shape the ratified description
 # bans: the remote is read by the identity-dispatch STUB only, which needs it to
-# mimic jcodemunch_mcp/storage/git_root.py:256-265's git branch and produce the
+# mimic the git branch of jcodemunch-mcp@1.108.54 storage/git_root.py::detect_git_root
+# (the `_read_origin_url` probe, then `_parse_owner_repo`) and produce the
 # `leodearden-reify` slug the hijack diagnostic must name. The script under test
-# is deliberately GIT-BLIND — its derivation (scripts/jcodemunch-index-reify.sh
-# :126-137) is a pure function of the path string — so asserting that the
+# is deliberately GIT-BLIND — its derivation (scripts/jcodemunch-index-reify.sh's
+# "Identity resolution" block) is a pure function of the path string — so asserting that the
 # SCRIPT's identity moves because a remote is present would pin nothing and is
 # correctly forbidden. Both Test 14 assertions bind to the script's OUTPUT, never
 # to a claim that the script consulted git. Do not "simplify" this remote away.
@@ -365,7 +367,7 @@ mk_config_jsonc() {
 # Four JSONC shapes the real template carries that mk_config_jsonc above
 # carries NONE of:
 #   1. A `//`-commented-out "max_folder_files" line (it ships commented out
-#      by default — config.py:1826) alongside plenty of OTHER `//` prose.
+#      by default — jcodemunch-mcp@1.108.54 config.py::generate_template) alongside plenty of OTHER `//` prose.
 #   2. A live (uncommented) JSON array — "languages" — whose last element
 #      ends with a TRAILING COMMA before the closing `]`, e.g.
 #      `"rust",\n  ],`. That comma is legal JSONC but is exactly what made
@@ -446,7 +448,7 @@ mk_real_shaped_config_jsonc() {
 }
 
 # with_cap <index_dir> <cap> <checker> [args...] — with_index_path plus an
-# exported JCODEMUNCH_MAX_FOLDER_FILES (the real env mapping at config.py:26).
+# exported JCODEMUNCH_MAX_FOLDER_FILES (the real env mapping, jcodemunch-mcp@1.108.54 config.py::ENV_VAR_MAPPING).
 with_cap() {
     local dir="$1" cap="$2" rc=0; shift 2
     local had="${JCODEMUNCH_MAX_FOLDER_FILES+set}" prev="${JCODEMUNCH_MAX_FOLDER_FILES:-}"
@@ -671,15 +673,15 @@ argv_subcommand_is() {
 # ── Stub indexer (Block 11) ─────────────────────────────────────────────────
 #
 # Reproduces the REAL `watch --once` output shapes at the pinned 1.108.54. The
-# one-shot path is watcher.py::sync_folders (:878-935), which prints to STDERR:
+# one-shot path is jcodemunch-mcp@1.108.54 watcher.py::sync_folders, which prints to STDERR:
 #
 #     Syncing <folder>...
 #       <folder>: <msg> (<duration>s)
 #
 # where msg = result.get("message", f"{result.get('symbol_count','?')} symbols").
-# index_folder sets "message": "No changes detected" on a no-op (:1303, :1372,
-# :1755) and OMITS "message" entirely on both changed branches (:1456-1466,
-# :1859-1870), so those two lines are the only two real shapes.
+# index_folder sets "message": "No changes detected" on a no-op
+# (`index_folder.py::index_folder`) and OMITS "message" entirely on both changed
+# branches, so those two lines are the only two real shapes.
 #
 # mk_stub_indexer <path> <no-changes|changed|fail|env-echo|identity-dispatch>
 mk_stub_indexer() {
@@ -697,7 +699,7 @@ STUB
         # Reports the identity lever AS THE CHILD ACTUALLY RECEIVED IT, then
         # behaves like `no-changes`. The only mode that can tell "the argv
         # string mentions the var" apart from "the indexer process is really
-        # running under it" — the distinction esc-6107-6 turned on.
+        # running under it" — the distinction #6107's identity hijack turned on.
         env-echo)   echo 'echo "  $root: identity-env=[${JCODEMUNCH_GIT_ROOT_IDENTITY-<unset>}]" >&2; echo "  $root: No changes detected (0.1s)" >&2; exit 0' >> "$path" ;;
         # The ONLY kind that closes the identity loop. Every other kind is
         # identity-blind and lets the SUITE plant the DB at a path it chose;
@@ -733,10 +735,11 @@ import hashlib, pathlib, sqlite3, subprocess, sys
 root, lever, store = sys.argv[1], sys.argv[2], sys.argv[3]
 p = pathlib.Path(root).expanduser().resolve()
 
-# The LOCAL, per-path branch (git_root.py:55-57) — git is never consulted.
+# The LOCAL, per-path branch (jcodemunch-mcp@1.108.54 git_root.py::_local_repo_name) — git is never consulted.
 local_slug = f"local-{p.name}-{hashlib.sha1(str(p).encode()).hexdigest()[:8]}"
 
-# The GIT branch (git_root.py:256-265) — <owner>-<name> off origin's URL.
+# The GIT branch (`git_root.py::detect_git_root`: the `_read_origin_url` probe,
+# then `_parse_owner_repo`) — <owner>-<name> off origin's URL.
 url = subprocess.run(
     ["git", "-C", str(p), "config", "--get", "remote.origin.url"],
     capture_output=True, text=True,
@@ -788,7 +791,8 @@ if [ -z "$slug" ]; then
     exit 9
 fi
 
-# The real 1.108.54 table shapes (storage/sqlite_store.py:39 symbols, :68 files)
+# The real 1.108.54 table shapes (the `symbols` and `files` tables of
+# jcodemunch-mcp@1.108.54 storage/sqlite_store.py::_SCHEMA_SQL)
 # plus meta.source_root — the key the script's hijack_note matches on, so the
 # negative assertion depends on it being written here.
 #
@@ -830,9 +834,9 @@ DISPATCH
 
 # mk_foreign_index_db <index_dir> <slug> <source_root> — a DB at a DIFFERENT
 # identity than the one this script predicts, carrying `meta.source_root` for
-# <source_root>. Reproduces the esc-6107-6 shape: the indexer ran, succeeded,
-# and wrote under the identity JCODEMUNCH resolved rather than the one this
-# script derived.
+# <source_root>. Reproduces #6107's identity-hijack shape: the indexer ran,
+# succeeded, and wrote under the identity JCODEMUNCH resolved rather than the
+# one this script derived.
 mk_foreign_index_db() {
     local index_dir="$1" slug="$2" root="$3" db
     db="$index_dir/$slug.db"
@@ -1088,15 +1092,15 @@ fi
 # -- Test 7: max_folder_files truncation guard -------------------------------
 # G7 INV-SF-3: declared intent (index the repo) silently going unconsumed (most
 # of it dropped). At the pinned 1.108.54 the walker truncates when
-# len(files) > max_files (index_folder.py:856-857) and then keeps EXACTLY
+# len(files) > max_files (jcodemunch-mcp@1.108.54 index_folder.py::discover_local_files) and then keeps EXACTLY
 # max_files of them — and the cap warning it raises is written into
-# index_folder's RESULT DICT (:2220-2230), which watcher.py::sync_folders never
+# index_folder's RESULT DICT (`index_folder.py::index_folder`), which watcher.py::sync_folders never
 # prints. So on the `watch --once` path the truncation is COMPLETELY SILENT: no
 # stdout/stderr scrape can detect it, and the guard must be a post-run DB
 # assertion. `indexed >= cap` is the exact signature and cannot false-fire below
 # the cap.
 #
-# The stakes are not hypothetical: the package DEFAULT is 2000 (config.py:284).
+# The stakes are not hypothetical: the package DEFAULT is 2000 (`config.py::DEFAULTS`).
 # The 10000 that makes reify fit is host state in ~/.code-index/config.jsonc,
 # outside this repo — if that file were ever reset, reify's ~3,870 tracked files
 # (plus untracked non-ignored ones) would be silently truncated, which is
@@ -1215,7 +1219,7 @@ else
         b9_python_agrees_with_lib "$ARGV_ROOT"
 
     # All three flags re-verified on the `watch` subparser at 1.108.54
-    # (server.py:6326-6369).
+    # (jcodemunch-mcp@1.108.54 server.py::main, the `watch_parser` block).
     assert "argv uses the 'watch' subcommand" \
         argv_subcommand_is "$ARGV_ROOT" watch
 
@@ -1228,8 +1232,8 @@ else
     assert "argv names the resolved project root" \
         argv_has "$ARGV_ROOT" "$ARGV_ROOT"
 
-    # THE IDENTITY LEVER (esc-6107-6/-7). At 1.108.54 `git_root_identity`
-    # DEFAULTS TO TRUE (config.py:384), so without this var jcodemunch resolves
+    # THE IDENTITY LEVER (#6107). At 1.108.54 `git_root_identity`
+    # DEFAULTS TO TRUE (`config.py::DEFAULTS`), so without this var jcodemunch resolves
     # the canonical checkout to the git identity `leodearden/reify` and every
     # gate below interrogates a per-path DB nothing will ever write. Asserted on
     # the CONSTRUCTED argv so --dry-run stays a faithful reproduction; Test 12
@@ -1238,9 +1242,11 @@ else
         argv_has "$ARGV_ROOT" "JCODEMUNCH_GIT_ROOT_IDENTITY=0"
 
     # THE NEGATIVE HALF. PRD §4.4: --paths-from short-circuits discovery
-    # (index_folder.py:1505-1511) and then DELETEs every previously-indexed file
-    # absent from the list (sqlite_store.py:1698, :1480-1483) — with no warning.
-    # It is only reachable on the `index` subparser (server.py:6505), never on
+    # (jcodemunch-mcp@1.108.54 index_folder.py::index_folder's `paths` branch) and then DELETEs every
+    # previously-indexed file absent from the list
+    # (`sqlite_store.py::detect_changes_with_mtimes`, applied by
+    # `sqlite_store.py::incremental_save`) — with no warning. It is only
+    # reachable on the `index` subparser (`server.py::main`), never on
     # `watch`, so banning the subcommand and the flag are two halves of one
     # guarantee and both are asserted.
     assert "argv NEVER contains --paths-from (PRD §4.4: it silently deletes rows)" \
@@ -1448,7 +1454,7 @@ fi
 
 # -- Test 14: the identity SEAM ----------------------------------------------
 #
-# THE HOLE THIS CLOSES (esc-6107-7). Test 9 pins that the lever is CONSTRUCTED
+# THE HOLE THIS CLOSES (#6107). Test 9 pins that the lever is CONSTRUCTED
 # into the argv; Test 12 pins that it REACHES THE CHILD's environment. Neither
 # closes the LOOP: nothing yet drives an indexer that actually RESOLVES ITS OWN
 # IDENTITY from that lever, writes where that resolution lands, and is then
@@ -1479,8 +1485,8 @@ SEAM_INDEX_2="$(mk_tmpdir)"
 # A THIRD for (c), for the same reason, and pre-planted rather than empty.
 SEAM_INDEX_3="$(mk_tmpdir)"
 # The husk's meta.source_root must be the RESOLVED root: the script resolves
-# --project-root with `readlink -f` before comparing (jcodemunch-index-reify.sh
-# :130-131), and the stub resolves with pathlib. Planting the raw mktemp path
+# --project-root with `readlink -f` before comparing (jcodemunch-index-reify.sh's
+# `PROJECT_ROOT` resolution), and the stub resolves with pathlib. Planting the raw mktemp path
 # would silently miss on any host whose TMPDIR traverses a symlink.
 SEAM_ROOT_REAL="$(readlink -f -- "$SEAM_ROOT")"
 # Bound to a variable, NOT inlined into (a)'s expected substring, so it can be
@@ -1511,9 +1517,10 @@ else
 
     # (b) NEGATIVE — the SAME stub binary, with the lever overridden downstream
     # of the script's own `env` prefix via its documented word-split seam
-    # (scripts/jcodemunch-index-reify.sh:496-503): INDEXER_ARGV becomes
+    # (scripts/jcodemunch-index-reify.sh's `REIFY_JC_INDEXER_CMD` / `INDEXER_CMD`
+    # seam): INDEXER_ARGV becomes
     # `env …=0 env …=1 <stub> watch …` and the second env wins. The stub then
-    # takes git_root.py's GIT branch and writes leodearden-reify.db, which is
+    # takes git_root.py::resolve_index_identity's GIT branch and writes leodearden-reify.db, which is
     # the real failure mode the script's own hijack_note names —
     # "JCODEMUNCH_GIT_ROOT_IDENTITY=0 did not reach the indexer".
     #
@@ -1533,8 +1540,9 @@ else
     # (b) drives cause (a) of the script's own hijack NOTE: "JCODEMUNCH_GIT_
     # ROOT_IDENTITY=0 did not reach the indexer". Cause (b) of that same NOTE is
     # different in kind — the lever DOES reach the child, unmodified, and is
-    # overridden anyway, because resolve_index_identity returns an
-    # ALREADY-EXISTING index for this source_root (git_root.py:174-178) before
+    # overridden anyway, because jcodemunch-mcp@1.108.54
+    # git_root.py::resolve_index_identity returns an ALREADY-EXISTING index for
+    # this source_root (its `requested == "config"` arm) before
     # the configured mode is ever consulted. Verified first-hand against the
     # pinned 1.108.54 wheel: the `requested == "config"` arm returns
     # local_existing, then existing_git, and only then assigns

@@ -1,0 +1,2 @@
+structure def A { let b = box(10mm, 10mm, 10mm) }
+structure def B { let b = box(10mm, 10mm, 10mm) }

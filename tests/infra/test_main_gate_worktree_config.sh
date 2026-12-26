@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_main_gate_worktree_config.sh
 # Tests for scripts/setup-main-gate-worktree-config.sh — the helper that seeds
 # per-worktree core.hooksPath via extensions.worktreeConfig so Claude Code's

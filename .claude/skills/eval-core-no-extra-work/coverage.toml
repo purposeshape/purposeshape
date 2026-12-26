@@ -13,25 +13,83 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
-counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
-`remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `awaited_work`,
-`drop_unwanted_work`, `drop_work_not_awaited`, `drop_work_if_unwanted`, `end`,
-`replace_demand`, `release`, `charge_resolution`, `prune`; `break_rings`'''
+counted; since #11889 it also says whether the run is recorded for a debug-mode
+re-run, which no walk of this check sets and no counter counts), `found`,
+`step_check`, `reply_to_body`, `release_joined`,
+`remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `sync_roots`,
+`hand_in`, `note_started`, `settled`, `drop_unawaited_work` and
+`drop_loose_work` (since #11524, in place of `awaited_work`,
+`drop_unwanted_work` and `drop_work_not_awaited`: each node of `loose`, what a
+change to the wait relation handed back as loosened and what came into progress
+undemanded, withdrawn and abandoned while in progress and not
+`Waits::is_demanded`, at the events where the whole pass ran; since Leo's
+ruling of 2026-12-20 on esc-11524-8, F: every node goes into `loose` through
+`hand_in`, which takes it only while it is in progress and no demanded path
+waits on it, and `note_started` hands a node in at every way into progress,
+`start` and `defer` included; S: a node answered (`pass_on`, `walk_ended`) or
+failed outside the inputs (`end_outside`) leaves `loose` by `settled`; each
+node a drop takes out of `loose` is a bookkeeping step, a leftover too; since
+#11524's review, with debug assertions on, `check_loose` panics where a node in
+progress that no demanded path waits on is not in `loose` as `drop_loose_work`
+starts, and `check_wanted_marks` where the nodes `Mark::Wanted` is on are not
+the nodes live requests want as `sync_roots` starts, neither moving a counter),
+`drop_work_if_unwanted`, `end`, `replace_demand`, `release`,
+`charge_resolution`, `end_exhausted`, `end_outside`, `prune` (since #11524 by
+`Waits::awaits_work_on`); `break_rings` (since #11524 the nodes it started
+again are marked `Mark::Restarted` in the wait relation, kept until the next
+drop or ring-breaking); since #12070 `end` and `end_exhausted` let a snapshot's
+kept set go by `let_go_ended`, in one step where the ended request was the last
+on it and its walk has ended, which withdraws no work: the drop after it is
+`drop_unawaited_work`, as before'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits.rs'
+blob = '83b0c0a0aeaee670a67bc9e37638f6d348d93802'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = '8816e5fed5989e96c8616576e9559fd480fdcaf3'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/requests.rs'
+blob = '7349f3023d2b8dffd242e4ab2b1d38f33f041809'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+blob = '5a969de621f07f9aba20d0a5b445cb677d772edc'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
-a view-opener's members beside its outside set, which files nothing more)'''
+a view-opener's members beside its outside set, which files nothing more; since
+#12076 it takes the outcome measured once at `Executor::finish`
+(`finish::measured`), and where the kind's `content` panics on a held result it
+answers `Failure::FunctionPanicked` in place of that result, which files
+nothing more or less: the run's own result is dropped as before)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '09263bc1dc547c6cf2ea64122a4770d94be4ab60'
 what = '''
 `Store::file`, `file_rested_on`, `probe`, `selected`'''
 
@@ -53,7 +111,7 @@ body'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+blob = '2063889a5d4de4361f3fc4c970fd8bb275cb794a'
 what = '''
 what makes two nodes one computation: a lookup following the store from its
 recipe's key through the contents of what each stored request reads, to a
@@ -61,43 +119,57 @@ result or a key where nothing is filed (`Lookup`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+blob = '63de1b841503a4f31aded716a5bd56dd1266c198'
 what = '''
 what enters a key, so what makes two nodes one computation: the content of an
 outcome, what a reader sees of it, hashed (`Content`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
-blob = 'cb8cdf03db615131c89d569de92de01a84b5d6d4'
+blob = '52e27bf625560a10d8719589859146a43414922d'
 what = '''
-`kept::take_over` (what a new snapshot keeps of its source's demand)'''
+`kept::take_over` (what a new snapshot keeps, for its first request's demand,
+of what its source kept: since #12070 the roots test, a remembered result or
+the race, none of which starts or withdraws work)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
+blob = 'a8a170e055bf791136050ce1b0ff3c0384869f85'
 what = '''
 `Walk::decide` (reader-first; a kept reader that declared the entry, by
-`Entry::declared_child` in `index.rs` since #10576)'''
+`Entry::declared_child` in `index.rs` since #10576; since #11524 it also
+returns what it looked at, `Looked`: the readers, each an index entry touched,
+and the entries and recorded reads examined, each a bookkeeping step, which
+changes no decision)'''
 
 [[file]]
-path = 'crates/reify-eval-core/src/index.rs'
-blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+path = 'crates/reify-eval-core/src/entry.rs'
+blob = '6f90f82db5a5ea689a65b0f8e28f83da12fbcc7b'
 what = '''
-`Entry::declared_child`, which `Walk::decide` calls for its reader-first test
-since #10576: a node one step below an answer, at a step its run declared, is
-a child it declared'''
+`Entry::declared_child` (in `index.rs` until #12070 moved it here), which
+`Walk::decide` calls for its reader-first test since #10576: a node one step
+below an answer, at a step its run declared, is a child it declared'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '4eb23cdc1675b45fb4dd4512120e76d943efaf84'
+blob = 'a285b612d30a392cb4f072c625aea0b2e2ade11f'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,
-since #10574), `sections`, `results_trimmed`'''
+since #10574), `sections`, `results_trimmed`; `bookkeeping_steps` (since
+#11524), which the bench's bounds read and no walk does, counted by its readers
+through the one `Bookkeeping` tally, the telling of a note or a partial a
+resource's thread sent included, in whichever call takes the report in; since
+#12070 also each entry an unfinished confirmation had still to check as a new
+snapshot's confirmation takes it over, each step of a first request's take-over
+but the entries its winning loop handled, each entry of a remembered result's
+list the walk handles, and each read compared where a kept answer is filed
+again (the doc comment in the words Leo approved on 2026-12-23, contract 4.4's
+amendment log)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+blob = '134a8b0ce60e9ef6cacccaf748ff7ed44672f8c5'
 what = '''
 `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so
@@ -105,13 +177,14 @@ run no body and move no counter; the walks call them at each step (P9 of
 `eval-core-snapshot-function`) and judge the runs around them;
 `Core::last_final` (since #10574), a host query that reads only;
 `Core::state_fingerprint` (since #11516), a host query that reads only, which
-no gate walk calls while merging is off and which
+every walk that merges (every gate and wider walk but the trim walk) calls
+through `Session::state` to key a session, and which
 `eval-core-snapshot-function`'s soundness test calls once per session it
 groups'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/display.rs'
-blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+blob = '8b207ced491725149d1be2cc7e22a9f8b791fcaf'
 what = '''
 `display::publish` (since #10574): the display runs that show a reader's
 outcome, counted apart from body runs (`count_display_run`)'''

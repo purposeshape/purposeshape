@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tooling front-end construct ratchets (PRD docs/prds/v0_6/tooling-front-end.md
 # §10 α). This wrapper is the member run_all.sh discovers; the assertions live
 # in the sibling .py, run outside assert() so the measured row counts reach

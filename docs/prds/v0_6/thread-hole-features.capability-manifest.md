@@ -83,7 +83,8 @@ stamped by commit_planning).
 
 - `sweep-along-helix` — **PASS** (producer:task-5342, upstream dep) — same binding as
   α's `helix-wire-sweepable`; δ's DSL-level composition is #5342's literal acceptance
-  fixture shape.
+  fixture shape. Check, re-anchored 2026-12-24: grep `let groove_path[[:space:]]*=[[:space:]]*helix\(` present in
+  `prj/printer_v01/dev_capstan.ri`.
 - `groove-volume-formula` — **PASS** (floor stated) — ΔV ≈ 0.5·π·r²·L_helix,
   L_helix = sqrt((2πRn)² + h²) (±15% band; #5342's own acceptance math ≈1.359 m for
   24/7/63 is the basis). Reference value re-spec'd π·r²·L_helix → 0.5·π·r²·L_helix by

@@ -312,8 +312,9 @@ fn engine_build_records_topology_attributes_for_multi_realization_module() {
 /// `Engine::execute_realization_ops` for the `tube(...)` constructor (a missed
 /// wire would leave the table empty).
 ///
-/// Measured total on OCCT 7.8 is 11 (4 faces + 6 edges + 1 solid); the `>=`
-/// lower bound absorbs per-version seam variance per this file's convention.
+/// Measured total on OCCT 7.8 is 11 (4 faces + 6 edges + 1 solid), re-validated
+/// on 7.9.3 by #8269; the `>=` lower bound absorbs per-version seam variance
+/// per this file's convention.
 #[test]
 fn engine_build_records_topology_attributes_for_tube_realization() {
     if !OCCT_AVAILABLE {

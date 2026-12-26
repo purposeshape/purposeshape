@@ -5,6 +5,10 @@
 //! the `resolving` cycle-detection set stay phase-local because they are
 //! only consumed inside this phase.
 //!
+//! An alias's type-parameter head is lowered provisionally here, and the
+//! `type_param_defaults` phase lowers a head with a default again, through the
+//! full resolver, once the module's names exist.
+//!
 //! # Not every alias is resolved here (task 6259)
 //!
 //! "Resolve every alias" above means *attempt* every alias. An alias whose

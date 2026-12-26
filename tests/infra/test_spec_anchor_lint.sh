@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the spec-conformance ANCHOR SUBSTRATE (task #6758,
 # leaf α of docs/prds/v0_6/spec-conformance-suite.md — §9 Phase 1; D3, §8.1).
 #

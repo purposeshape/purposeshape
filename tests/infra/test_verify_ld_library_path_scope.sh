@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_verify_ld_library_path_scope.sh — task 5730.
 #
 # Guards the SCOPE of the OCCT loader path that scripts/verify.sh apply_env()
@@ -832,6 +833,43 @@ assert "G12: at its default system dirs the helper agrees with native-deps.toml'
 _nlp_run_sys "" "$NLP_SNAP" "$NLP_ABSENT" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs cargo-target
 assert "G13: REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS='' reads the default system dirs exactly as unset does (G12) — $_G12_VERDICT (table rc $_G12_TABLE_RC, verdict rc $_G12_VERDICT_RC, helper rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
     _g12_agrees
+
+# G14: host-INDEPENDENT drift guard for the same copy (task 8269). G12
+# discriminates only on a host whose system dirs lack libTKernel.so, and since
+# #8269 the occt row leads with the deps prefix and setup-dev.sh installs no
+# system OCCT, so a fresh host and this dev host (PPA OCCT still installed)
+# could disagree while G12 stays green on one of them. G14 compares the lists
+# themselves: with the knob unset, the helper's effective non-snap OCCT lib dirs
+# (native_ld_path_occt_dirs, one per line, in order) equal the table's
+# OCCT_LIB_CANDIDATES with every entry under OCCT_SNAP_ROOT dropped, in order.
+# Read through the same reader and declarations as G12; a failed read fails the
+# case, never skips it.
+_g14_table_occt_dirs() (
+    eval "$_G12_TABLE_DECLS" || exit 3
+    declare -p OCCT_LIB_CANDIDATES >/dev/null 2>&1 || exit 3
+    [ -n "${OCCT_SNAP_ROOT:-}" ] || exit 3
+    for candidate in "${OCCT_LIB_CANDIDATES[@]}"; do
+        case "$candidate" in "$OCCT_SNAP_ROOT"/*) continue ;; esac
+        printf '%s\n' "$candidate"
+    done
+)
+_G14_TABLE_RC=$_G12_TABLE_RC
+_G14_EXPECT=""
+if [ "$_G14_TABLE_RC" -eq 0 ]; then
+    _G14_EXPECT="$(_g14_table_occt_dirs)" || _G14_TABLE_RC=$?
+fi
+_nlp_run_sys "$NLP_UNSET" "$NLP_SNAP" "$NLP_ABSENT" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_occt_dirs
+_g14_agrees() {
+    [ "$_G14_TABLE_RC" -eq 0 ] && [ -n "$_G14_EXPECT" ] && _nlp_got "$_G14_EXPECT"
+}
+assert "G14: with the knob unset, native_ld_path_occt_dirs equals native-deps.toml's occt lib_candidates minus the snap root, in order (table rc $_G14_TABLE_RC, expected '$(_nlp_show "$_G14_EXPECT")', helper rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _g14_agrees
+
+# G15: the knob still overrides the default: set to a fixture list,
+# native_ld_path_occt_dirs prints exactly that list, one per line, in order.
+_nlp_run_sys "$NLP_SYSTEM_BARE:$NLP_SYSTEM_OCCT" "$NLP_SNAP" "$NLP_ABSENT" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_occt_dirs
+assert "G15: REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS='<bare>:<occt>' makes native_ld_path_occt_dirs print exactly those two dirs, in order (rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _nlp_got "$NLP_SYSTEM_BARE"$'\n'"$NLP_SYSTEM_OCCT"
 
 # ---------------------------------------------------------------------------
 # Section H: the cargo target runner .cargo/run-with-occt.sh (task 8654).

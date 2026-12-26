@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Unit tests for tests/infra/load_tolerance_lib.sh.
 #
 # All assertions use DETERMINISTIC integer arithmetic over synthetic injected

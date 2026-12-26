@@ -9,117 +9,12 @@
 //! something or not, is not deterministic.
 
 use reify_eval_core::{
-    Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind, KindId,
-    Outcome, Path, Previous, Produced, Ref, Request, Value, Wanted,
+    Binding, Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey,
+    Kind, KindId, Outcome, Path, Previous, Produced, Ref, Request, Step, Store, Value, Wanted,
 };
 
 use crate::toy::{self, Contented, Got};
-use crate::warm::{self, Warm, not_deterministic, told};
-
-/// How far the target of a `Drift` may move from the target kept beside
-/// last time's result before it answers anew.
-const DRIFT_TOLERANCE: u64 = 15;
-
-/// Reads the i64 at "target", x, below 1000, and the flag at "report"
-/// (absent reads false); asks `previous` and whether its read of "target"
-/// changed. Not reporting, and given last time's value with a kept target
-/// within `DRIFT_TOLERANCE` of x, it returns that result again (contract
-/// 5.6), keeping x where `REKEEPS` is false (contract 5.7 as written: the
-/// state kept beside a result returned again is the returning run's) and
-/// the state it was given where it is true (so it compares with the target
-/// the result was first computed for). Otherwise, not reporting, it
-/// answers x and keeps x; reporting, it answers what it was given
-/// (`Report`). Its result is hashed by value, and claimed deterministic
-/// only where `previous` gave nothing.
-struct Drift<const REKEEPS: bool>;
-
-impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
-    type Out = i64;
-    const ID: KindId = match REKEEPS {
-        false => KindId("test.question.drift"),
-        true => KindId("test.question.drift.rekeeps"),
-    };
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        let target = match toy::read_int(cx, "target").await {
-            Ok(Some(target)) => target,
-            Ok(None) => return Produced::Deterministic(Outcome::Absent),
-            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
-        };
-        let reporting = match cx.read::<bool>(&Ref::binding("report")).await {
-            Outcome::Value(reporting) => *reporting,
-            Outcome::Absent | Outcome::Failure(_) => false,
-        };
-        let given = cx.previous::<i64, i64>();
-        let changed = cx.changed(&Wanted::from(Ref::binding("target")));
-        let Some(Previous { outcome, state }) = given else {
-            cx.keep(target, warm::KEPT_I64_BYTES);
-            return Produced::Deterministic(Outcome::of(target));
-        };
-        if reporting {
-            let report = Report::of_given(&outcome, state.as_deref(), changed);
-            return Produced::NotDeterministic(Outcome::of(report.packed()));
-        }
-        match (outcome, state) {
-            (Outcome::Value(last), Some(kept)) if target.abs_diff(*kept) <= DRIFT_TOLERANCE => {
-                cx.keep(if REKEEPS { *kept } else { target }, warm::KEPT_I64_BYTES);
-                Produced::NotDeterministic(Outcome::Value(last))
-            }
-            _ => {
-                cx.keep(target, warm::KEPT_I64_BYTES);
-                Produced::NotDeterministic(Outcome::of(target))
-            }
-        }
-    }
-
-    fn content(out: &i64) -> Option<Hash128> {
-        Some(out.content())
-    }
-
-    fn size(_out: &Self::Out) -> u64 {
-        1
-    }
-}
-
-/// What a reporting `Drift` run was given: last time's value (0 for none),
-/// the state kept beside it (0 for none) and what `changed` reported of its
-/// read of "target", packed into one i64.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Report {
-    last: i64,
-    kept: i64,
-    changed: Option<bool>,
-}
-
-impl Report {
-    fn of_given(outcome: &Outcome<i64>, kept: Option<&i64>, changed: Option<bool>) -> Self {
-        let last = match outcome {
-            Outcome::Value(last) => **last,
-            Outcome::Absent | Outcome::Failure(_) => 0,
-        };
-        Report {
-            last,
-            kept: kept.copied().unwrap_or(0),
-            changed,
-        }
-    }
-
-    fn packed(self) -> i64 {
-        let changed = match self.changed {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        };
-        (self.last * 1000 + self.kept) * 10 + changed
-    }
-}
-
-fn drift<const REKEEPS: bool>() -> Declaration {
-    Declaration::new(Drift::<REKEEPS>::ID)
-        .bind("target", toy::input("L"))
-        .bind("report", toy::input("report"))
-}
+use crate::warm::{self, Drift, Report, Warm, drift, not_deterministic, told};
 
 /// Every kind `warm::with_warm` has, the drifting kinds, `Marker` and
 /// `AsksChanged`.
@@ -149,7 +44,7 @@ fn builder() -> Builder {
 /// `changed` the returning run's reads, so asked at L = 130 after returning
 /// 100 again there it reports nothing changed. The debug-mode check that
 /// re-runs a sample cold and asks the kind whether it was within tolerance
-/// is task #11889.
+/// is tested in tolerance_check.rs.
 #[test]
 fn q_c12_a_result_returned_again_is_compared_with_the_returning_run() {
     let mut core = builder().build();
@@ -351,15 +246,17 @@ fn warm_answers_stay_within_tolerance_of_cold_along_a_chain_of_small_edits() {
 /// the input "offset", where w is a warm node of tolerance 1 whose target
 /// is u.
 fn solve_over_warm(problem: &[i64], offset: i64) -> Vec<(InputKey, Input)> {
-    solve_through(problem, offset, warm::warm(toy::sibling(&["u"]), 1), [])
+    solve_through(problem, offset, warm::warm(toy::sibling(&["u"]), 1), [], [])
 }
 
-/// `solve_over_warm`'s root scope "r" with `w` declared as `w` says, and
+/// `solve_over_warm`'s root scope "r" with `w` declared as `w` says, the
+/// cell k reading the terms `k_terms` after w and the input "offset", and
 /// the members `more` beside the others.
 fn solve_through<'a>(
     problem: &[i64],
     offset: i64,
     w: Declaration,
+    k_terms: impl IntoIterator<Item = Binding>,
     more: impl IntoIterator<Item = (&'a str, Declaration)>,
 ) -> Vec<(InputKey, Input)> {
     let members = [
@@ -375,7 +272,11 @@ fn solve_through<'a>(
         ("w", w),
         (
             "k",
-            toy::cell_over([toy::sibling(&["w"]), toy::input("offset")]),
+            toy::cell_over(
+                [toy::sibling(&["w"]), toy::input("offset")]
+                    .into_iter()
+                    .chain(k_terms),
+            ),
         ),
     ];
     let mut inputs = toy::root_scope("r", toy::members(members.into_iter().chain(more))).to_vec();
@@ -393,6 +294,7 @@ fn with_w2(problem: &[i64], offset: i64, t2: i64) -> Vec<(InputKey, Input)> {
         problem,
         offset,
         warm::warm(toy::sibling(&["u"]), 1),
+        [],
         [
             ("c2", toy::cell_over([toy::input("t2")])),
             ("w2", warm::warm(toy::sibling(&["c2"]), 1)),
@@ -400,6 +302,103 @@ fn with_w2(problem: &[i64], offset: i64, t2: i64) -> Vec<(InputKey, Input)> {
     );
     inputs.push(toy::named("t2", t2));
     inputs
+}
+
+/// What makes a toy solve over the unknown u of a root scope "r" open its
+/// view inside an outer solve's trial over u, so that the outer solve's run
+/// is filed nowhere (contract 6, "When nothing is filed"): a collection e of
+/// u elements, each a scope holding a toy solve t over its own unknown v
+/// (the problem v = 0, one constraint, the cell d over v). Element 0 is
+/// declared by e's answer, which depends on u, so under a trial over u its
+/// solve t opens its view inside the trial's. A term reading e/0/v is always
+/// 0.
+struct NestedOpener {
+    /// The member "e" of the root scope.
+    member: (&'static str, Declaration),
+    /// The host inputs the elements read.
+    inputs: Vec<(InputKey, Input)>,
+    /// A binding to element 0's v, to read as a term of the cell k.
+    term: Binding,
+}
+
+fn nested_opener() -> NestedOpener {
+    let element_members = toy::members([
+        ("v", toy::solved_int(toy::sibling(&["t"]), 0)),
+        (
+            "t",
+            toy::solve(
+                toy::input("v.problem"),
+                [toy::sibling(&["v"])],
+                [toy::sibling(&["d"])],
+            ),
+        ),
+        ("d", toy::cell_over([toy::sibling(&["v"])])),
+    ]);
+    NestedOpener {
+        member: (
+            "e",
+            toy::collection(toy::sibling(&["u"]), toy::input("element")),
+        ),
+        inputs: vec![
+            toy::named("element", toy::scope("element.members")),
+            toy::named("element.members", element_members),
+            toy::named("v.problem", toy::ints([0], 1)),
+        ],
+        term: Binding::Declarer(vec![Step::named("e"), Step::index(0), Step::named("v")]),
+    }
+}
+
+/// `solve_over_warm`'s root scope "r" whose cell k also reads e/0/v of a
+/// `nested_opener`, always 0: s is a view-opener whose run is filed nowhere.
+fn solve_over_warm_opened_inside(problem: &[i64], offset: i64) -> Vec<(InputKey, Input)> {
+    let NestedOpener {
+        member,
+        inputs: opener_inputs,
+        term,
+    } = nested_opener();
+    let mut inputs = solve_through(
+        problem,
+        offset,
+        warm::warm(toy::sibling(&["u"]), 1),
+        [term],
+        [member],
+    );
+    inputs.extend(opener_inputs);
+    inputs
+}
+
+/// Root scope "r": the warm-started toy solve s of the problem u = 3 or 5
+/// over the unknown u, its solved part, whose one constraint is the cell k,
+/// u plus the input "offset", plus, where `opened_inside`, e/0/v of a
+/// `nested_opener` (always 0), so that s is a view-opener whose run is
+/// filed nowhere. There is no warm node.
+fn warm_solve_over_u(offset: i64, opened_inside: bool) -> Vec<(InputKey, Input)> {
+    let mut members = vec![
+        (
+            "s",
+            warm::warm_solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["k"])],
+            ),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["s"]), 0)),
+    ];
+    let mut terms = vec![toy::sibling(&["u"]), toy::input("offset")];
+    let mut inputs = vec![
+        toy::named("problem", toy::ints([3, 5], 1)),
+        toy::named("offset", offset),
+    ];
+    if opened_inside {
+        let opener = nested_opener();
+        members.push(opener.member);
+        terms.push(opener.term);
+        inputs.extend(opener.inputs);
+    }
+    members.push(("k", toy::cell_over(terms)));
+    let mut all = toy::root_scope("r", toy::members(members)).to_vec();
+    all.extend(inputs);
+    all
 }
 
 fn r(step: &str) -> Path {
@@ -412,10 +411,28 @@ fn r(step: &str) -> Path {
 /// that a deterministic run could not recompute would be told.
 fn told_by_fresh_core(core: &Core, inputs: Vec<(InputKey, Input)>, steps: &[&str]) -> Vec<Got> {
     let handed = core.selected_store(|result| !result.deterministic());
+    told_in_turn_by_core_on(handed, [inputs], steps).remove(0)
+}
+
+/// The answers at the paths `steps` name below "r" to a core built on
+/// `handed` and asked a snapshot of each of `asked` in turn, every snapshot
+/// held to the end: one list for each snapshot.
+fn told_in_turn_by_core_on(
+    handed: Store,
+    asked: impl IntoIterator<Item = Vec<(InputKey, Input)>>,
+    steps: &[&str],
+) -> Vec<Vec<Got>> {
     let mut fresh = builder().on_store(handed).build();
-    let snapshot = fresh.snapshot(inputs);
     let paths: Vec<Path> = steps.iter().map(|step| r(step)).collect();
-    told(&mut fresh, &snapshot, &paths.iter().collect::<Vec<_>>())
+    let paths: Vec<&Path> = paths.iter().collect();
+    let mut held = Vec::new();
+    let mut answers = Vec::new();
+    for inputs in asked {
+        let snapshot = fresh.snapshot(inputs);
+        answers.push(told(&mut fresh, &snapshot, &paths));
+        held.push(snapshot);
+    }
+    answers
 }
 
 /// Whether `k`, an answer of the cell k, is within w's tolerance 1 of the
@@ -594,6 +611,193 @@ fn a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed() 
         [Got::solution(5)],
         "a fresh core handed w = {w:?} and the solve's result answers s with the same candidate"
     );
+}
+
+/// The case contract 6 "When nothing is filed" names (passage C; Leo's
+/// ruling of 2026-12-17 on esc-11997-3, "Not handed"): a toy solve over a
+/// warm node whose run is filed nowhere, its answer then carried to no
+/// other core. `solve_over_warm_opened_inside`, whose cell k also reads
+/// e/0/v, so that under the outer solve's trial the inner solve t opens its
+/// view inside the outer view. S1, offset -4, is told s, u, w and k (4, 4,
+/// 4, 0), and no non-deterministic solve result is stored. S2, offset -5,
+/// is asked s alone and its request is left live: s answers u = 5, and
+/// still none is stored, since the outer solve's run is in no store. Before
+/// any trim a fresh core handed the session's non-deterministic results
+/// runs the trials itself and answers s = 5 as well. After a trim removes
+/// the trials' results, S2 is asked s, w and k again and the session still
+/// answers s = 5, while the fresh core's trials find no candidate holds: an
+/// answer 5.6 does not accept. Task #11995 is to make that fresh core
+/// agree, and flips the last assertion.
+#[test]
+fn a_toy_solve_answer_over_a_warm_node_filed_nowhere_is_carried_to_no_other_core() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(solve_over_warm_opened_inside(&[3, 4, 5], -4));
+    assert_eq!(
+        told(&mut core, &s1, &[&r("s"), &r("u"), &r("w"), &r("k")]),
+        [Got::solution(4), Got::Int(4), Got::Int(4), Got::Int(0)]
+    );
+    assert_eq!(not_deterministic(&core, toy::Solve::ID), 0);
+    let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
+    let s = toy::got(toy::answer_at(&events, &solving, &r("s")));
+    assert_eq!(s, Got::solution(5), "the trials are cold, w = u");
+    assert_eq!(
+        not_deterministic(&core, toy::Solve::ID),
+        0,
+        "the outer solve's run is filed nowhere, and the inner solves' results claim determinism"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, solve_over_warm_opened_inside(&[3, 4, 5], -5), &["s"]),
+        std::slice::from_ref(&s),
+        "before any trim the answer is not handed, and the fresh core's own trials agree"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    let trimmed = core.counters().results_trimmed() - trimmed;
+    assert!(trimmed > 0, "the trials' results, which nothing holds");
+    let (reading, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s"), &r("w"), &r("k")]);
+    let [session_s, w, k] =
+        [r("s"), r("w"), r("k")].map(|path| toy::got(toy::answer_at(&events, &reading, &path)));
+    core.end(reading);
+    core.end(solving);
+    assert_eq!(
+        session_s,
+        Got::solution(5),
+        "the live index still answers with the same s"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, solve_over_warm_opened_inside(&[3, 4, 5], -5), &["s"]),
+        [Got::Failed(Failure::OfKind {
+            kind: toy::Solve::ID,
+            code: toy::NO_CANDIDATE_HOLDS,
+        })],
+        "no store carries s, and the fresh core's trials, after the trim, find no candidate \
+         holds; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
+    );
+}
+
+/// The smallest case of an answer carried to no other core, with no trim
+/// and no warm node (Leo's ruling of 2026-12-17 on esc-11997-3, "Not
+/// handed"; contract 6, "When nothing is filed", passage C):
+/// `warm_solve_over_u` opened inside a `nested_opener`. S1, offset -4, is
+/// told s = 5: the candidate 3 gives k = -1, and 5 holds. S2, offset -3:
+/// `WarmSolve` is handed last time's 5 and tries it first; it holds, and s
+/// answers 5, though 3 holds now too. The run is filed nowhere, so no
+/// non-deterministic result is stored, and a fresh core handed the
+/// session's non-deterministic results works s out itself and answers 3,
+/// another acceptable answer: k = u - 3 + e/0/v, and e/0/v is 0, so each
+/// candidate alone holds on S2.
+#[test]
+fn a_warm_started_solve_answer_filed_nowhere_is_carried_to_no_other_core() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(warm_solve_over_u(-4, true));
+    assert_eq!(told(&mut core, &s1, &[&r("s")]), [Got::solution(5)]);
+    let s2 = toy::edited(&s1, [toy::named("offset", -3_i64)]);
+    assert_eq!(
+        told(&mut core, &s2, &[&r("s")]),
+        [Got::solution(5)],
+        "handed 5, which still holds, it is tried first"
+    );
+    assert_eq!(
+        not_deterministic(&core, warm::WarmSolve::ID),
+        0,
+        "the outer solve's run is filed nowhere"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, warm_solve_over_u(-3, true), &["s"]),
+        [Got::solution(3)],
+        "no store carries s = 5, so the fresh core works s out itself"
+    );
+    for candidate in [3, 5] {
+        let mut alone = builder().build();
+        let only = toy::edited(
+            &alone.snapshot(warm_solve_over_u(-3, true)),
+            [toy::named("problem", toy::ints([candidate], 1))],
+        );
+        assert_eq!(
+            told(&mut alone, &only, &[&r("s")]),
+            [Got::solution(candidate)],
+            "the candidate {candidate} holds on S2"
+        );
+    }
+}
+
+/// The control of `a_warm_started_solve_answer_filed_nowhere_is_carried_to_no_other_core`,
+/// which passes: the same design without the term e/0/v, so s opens no view
+/// inside another and its run is filed. S2's `WarmSolve` result, not
+/// deterministic, is stored, and a fresh core handed it answers s = 5.
+#[test]
+fn a_warm_started_solve_answer_that_is_filed_is_handed_to_a_fresh_core() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(warm_solve_over_u(-4, false));
+    assert_eq!(told(&mut core, &s1, &[&r("s")]), [Got::solution(5)]);
+    let s2 = toy::edited(&s1, [toy::named("offset", -3_i64)]);
+    assert_eq!(told(&mut core, &s2, &[&r("s")]), [Got::solution(5)]);
+    assert_eq!(
+        not_deterministic(&core, warm::WarmSolve::ID),
+        1,
+        "the outer solve's run is filed"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, warm_solve_over_u(-3, false), &["s"]),
+        [Got::solution(5)]
+    );
+}
+
+/// The order model of the random-sequence gate's order check, for a
+/// warm-started solve filed nowhere and for one filed alike (Leo's ruling
+/// of 2026-12-17 on esc-11997-3, "Not handed"; contract 6, "When nothing is
+/// filed"). `warm_solve_over_u`: S0, offset -3, is told s = 3, the first
+/// candidate that holds; S1, offset -5, is told s = 5, handed 3, which no
+/// longer holds. A fresh core is handed every stored result of the warm
+/// kinds, whatever its claim, and asked S1's inputs first, then S0's. Filed
+/// nowhere, no warm result is stored: the fresh core answers S1 with 5,
+/// which it then hands its own S0 run, and 5 holds there too, so it answers
+/// 5 where the session answered 3. Filed, the two `WarmSolve` results are
+/// handed, and the fresh core answers 5, then 3, as the session did.
+#[test]
+fn a_warm_started_solve_filed_nowhere_answers_by_its_history_and_one_filed_alike_in_either_order() {
+    for (opened_inside, handed, fresh_s0) in [(true, 0, 5), (false, 2, 3)] {
+        let filed = if opened_inside {
+            "filed nowhere"
+        } else {
+            "filed"
+        };
+        let mut core = builder().build();
+        let s0 = core.snapshot(warm_solve_over_u(-3, opened_inside));
+        assert_eq!(
+            told(&mut core, &s0, &[&r("s")]),
+            [Got::solution(3)],
+            "{filed}"
+        );
+        let s1 = toy::edited(&s0, [toy::named("offset", -5_i64)]);
+        assert_eq!(
+            told(&mut core, &s1, &[&r("s")]),
+            [Got::solution(5)],
+            "{filed}"
+        );
+        let mut warm_results = 0;
+        let store = core.selected_store(|result| {
+            let of_a_warm_kind = [Warm::ID, warm::WarmSolve::ID].contains(&result.kind());
+            warm_results += usize::from(of_a_warm_kind);
+            of_a_warm_kind
+        });
+        assert_eq!(warm_results, handed, "the warm results handed, {filed}");
+        assert_eq!(
+            told_in_turn_by_core_on(
+                store,
+                [
+                    warm_solve_over_u(-5, opened_inside),
+                    warm_solve_over_u(-3, opened_inside)
+                ],
+                &["s"],
+            ),
+            [[Got::solution(5)], [Got::solution(fresh_s0)]],
+            "S1 asked first, then S0, {filed}"
+        );
+    }
 }
 
 /// Whether `request` was ended among `events`.
@@ -916,7 +1120,7 @@ impl Kind for AsksChanged {
 fn a_solve_whose_trial_ran_a_node_that_asked_only_what_changed_is_not_deterministic() {
     let mut core = builder().build();
     let w = Declaration::new(AsksChanged::ID).bind("target", toy::sibling(&["u"]));
-    let snapshot = core.snapshot(solve_through(&[5], -5, w, []));
+    let snapshot = core.snapshot(solve_through(&[5], -5, w, [], []));
     assert_eq!(told(&mut core, &snapshot, &[&r("s")]), [Got::solution(5)]);
     assert_eq!(not_deterministic(&core, AsksChanged::ID), 0);
     assert_eq!(not_deterministic(&core, toy::Solve::ID), 1);
@@ -929,7 +1133,7 @@ fn a_solve_whose_trial_ran_a_node_that_asked_only_what_changed_is_not_determinis
 fn a_solve_whose_trials_ran_only_kinds_that_never_ask_keeps_its_claim() {
     let mut core = builder().build();
     let w = toy::cell_over([toy::sibling(&["u"])]);
-    let snapshot = core.snapshot(solve_through(&[3, 4, 5], -5, w, []));
+    let snapshot = core.snapshot(solve_through(&[3, 4, 5], -5, w, [], []));
     assert_eq!(told(&mut core, &snapshot, &[&r("s")]), [Got::solution(5)]);
     assert_eq!(not_deterministic(&core, toy::Solve::ID), 0);
 }

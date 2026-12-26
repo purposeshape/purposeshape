@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_cited_test_paths_resolve.sh
 #
 # Guards the CITED-TEST-PATH resolution contract (task #7095): prose that
@@ -37,7 +38,7 @@
 # Hermetic: pure bash + git plumbing (+ throwaway `git init` temp repos);
 # never runs cargo/npm; never mutates the real tree or the real baseline.
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
-# `pool` in run-all-classification.manifest.
+# `pool` by its `# run-all-bucket:` line.
 
 set -euo pipefail
 

@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# test_tree_sitter_build_rs.sh (task #11181): every case builds its own
+# mk_ts_build_fixture crate in its own mktemp target. Its top `cargo fetch
+# --locked` writes only the host-shared CARGO_HOME, under cargo's own
+# package-cache lock, as the pool member test_run_gui_scripts.sh's fetch does.
+# A long pool member, weighted in run-all-spawn-weights.manifest.
+# ts_case (tree_sitter_test_lib.sh) FAILs any case that moves, rewrites or
+# replaces a lane build input.
 #
 # tree-sitter-reify/build.rs and build_support.rs — generation into $OUT_DIR/src
 # (#9896), on a hermetic fixture crate that runs the real build.rs and
@@ -163,9 +171,18 @@ ts_reference_parser() {
 # The one command line of a fixture build: an offline `cargo build` of a
 # mk_ts_build_fixture crate under a 300 s bound. CARGO_TARGET_DIR is pinned to
 # <fixture>/target, where ts_fixture_out_dir looks, so an ambient one can neither
-# hide the build nor make fixtures share a target dir.
+# hide the build nor make fixtures share a target dir. The build also runs with
+# no compiler wrapper: the member tests build.rs, not caching, and an inherited
+# sccache wrapper may name a server outside this checkout's mount namespace (a
+# CANON verify under host cache policy `incremental`) that cannot compile the
+# fixture's path dependency. The wrapper variables are set to the empty string,
+# never unset: cargo reads an empty one as "no wrapper" and lets it override a
+# `build.rustc-wrapper` from any cargo config it reads (the repo's
+# .cargo/config.toml, CARGO_HOME's), which an unset variable would leave in force.
 ts_fixture_build() {
-    timeout 300 env CARGO_TARGET_DIR="$1/target" \
+    timeout 300 env RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= \
+        RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+        CARGO_TARGET_DIR="$1/target" \
         cargo build --offline --manifest-path "$1/Cargo.toml"
 }
 
@@ -194,6 +211,29 @@ ts_fixture_out_dir() {
         return 1
     fi
     printf '%s' "${found[0]}"
+}
+
+# ts_fixture_build_script <fixture>
+#
+# The fixture's compiled build script: the one
+# target/debug/build/tree-sitter-reify-*/build-script-build, which sits beside
+# the run dir holding `output`. Fails naming the glob unless there is exactly one.
+ts_fixture_build_script() {
+    local -a found=()
+    local s
+    for s in "$1"/target/debug/build/tree-sitter-reify-*/build-script-build; do
+        [ -f "$s" ] && [ -x "$s" ] && found+=("$s")
+    done
+    if [ "${#found[@]}" -ne 1 ]; then
+        echo "  expected exactly one executable $1/target/debug/build/tree-sitter-reify-*/build-script-build, found ${#found[@]}" >&2
+        return 1
+    fi
+    printf '%s' "${found[0]}"
+}
+
+# ts_tree_listing <dir> — every path under <dir> with its size, sorted.
+ts_tree_listing() {
+    ( cd "$1" && find . -mindepth 1 -printf '%P %s\n' | LC_ALL=C sort )
 }
 
 # ts_fixture_marker <fixture>
@@ -598,6 +638,36 @@ SH
         ts_text_has $'\n'"$(cat "$log")" $'\n@@REIFY_INFRA_UNAVAILABLE@@ kind=cargo_timeout rc=124 '
 }
 
+test_fixture_build_ignores_an_inherited_compiler_wrapper() {
+    # A CANON verify under host cache policy `incremental` inherits
+    # RUSTC_WRAPPER=sccache, whose host-global server cannot cd into
+    # /opt/reify-canon/ws/crates/reify-exec-lookup (the fixture's path
+    # dependency). A stub `sccache` that always fails stands in for that server;
+    # it is named `sccache` so cc-rs's rustc_wrapper_fallback routes the fixture's
+    # C compiles through it too, as the real wrapper does. This member tests
+    # build.rs, not caching, so the fixture must build without any wrapper.
+    require_tree_sitter_cli || return 0
+
+    local stub va fix cargo_out
+    stub=$(mktemp -d) || return 1
+    CLEANUP_ACTIONS+=("rm -rf '$stub'")
+    cat > "$stub/sccache" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$(dirname "$0")/calls.log"
+echo "stub sccache: stands in for an sccache server that cannot see this checkout" >&2
+exit 1
+SH
+    chmod +x "$stub/sccache" || return 1
+    va=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$va'")
+    ts_write_grammar_variant "$va" a
+    fix=$(mktemp -d); CLEANUP_ACTIONS+=("rm -rf '$fix'")
+    mk_ts_build_fixture "$fix" "$va" || return 1
+    cargo_out=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$cargo_out'")
+    RUSTC_WRAPPER="$stub/sccache" CARGO_BUILD_RUSTC_WRAPPER="$stub/sccache" \
+        ts_cargo_build_fixture "inherited wrapper: the fixture builds" "$fix" "$cargo_out" || return $?
+    assert "inherited wrapper: the stub wrapper ran no compile" test ! -s "$stub/calls.log"
+}
+
 test_build_rs_generates_into_out_dir_and_leaves_src_untouched() {
     # build.rs generates into $OUT_DIR/src and compiles from there (#9896), so
     # the package's src/ holds only tracked files and the acquire's git clean
@@ -621,6 +691,25 @@ test_build_rs_generates_into_out_dir_and_leaves_src_untouched() {
         "OUT_DIR generation: \$OUT_DIR/src/.generated_outputs.stamp matches the files on disk" "$out/src"
     assert "OUT_DIR generation: the package's src/ holds exactly lib.rs and scanner.c after a build" \
         ts_text_is $'./lib.rs\n./scanner.c' "$(cd "$fix/src" && find . -mindepth 1 | LC_ALL=C sort)"
+
+    # Without OUT_DIR the build script stops, naming it, and writes nothing to
+    # its cwd: there is no source-tree fallback. Run on the build's own compiled
+    # script, from a fresh copy of the fixture crate, so this adds no build.
+    local script scratch before after rc=0 stderr_file
+    if ! script=$(ts_fixture_build_script "$fix"); then
+        echo "  OUT_DIR unset: the built fixture has no compiled build script to run"
+        return "$TS_INFRA_RC"
+    fi
+    scratch=$(mktemp -d); CLEANUP_ACTIONS+=("rm -rf '$scratch'")
+    cp -a "$fix/Cargo.toml" "$fix/build.rs" "$fix/build_support.rs" "$fix/grammar.js" "$fix/src" "$scratch/" || return 1
+    stderr_file=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$stderr_file'")
+    before=$(ts_tree_listing "$scratch")
+    ( cd "$scratch" && env -u OUT_DIR "$script" ) >/dev/null 2>"$stderr_file" || rc=$?
+    after=$(ts_tree_listing "$scratch")
+    assert "OUT_DIR unset: the build script exits non-zero" test "$rc" -ne 0
+    assert "OUT_DIR unset: its stderr names OUT_DIR" ts_text_has "$(cat "$stderr_file")" "OUT_DIR"
+    assert "OUT_DIR unset: it writes nothing to its cwd (no source-tree fallback)" \
+        ts_text_is "$before" "$after"
 }
 
 test_build_rs_never_reruns_for_or_compiles_src_generated_files() {
@@ -921,6 +1010,7 @@ ts_run_cases \
     test_build_rs_stamps_a_real_manifest_on_a_shasum_only_host \
     test_fixture_build_fails_on_a_cold_registry \
     test_a_fixture_build_timeout_ends_the_suite_with_infrastructure \
+    test_fixture_build_ignores_an_inherited_compiler_wrapper \
     test_build_rs_generates_into_out_dir_and_leaves_src_untouched \
     test_build_rs_never_reruns_for_or_compiles_src_generated_files \
     test_build_rs_reruns_cleanly_when_src_scanner_c_is_read_only \

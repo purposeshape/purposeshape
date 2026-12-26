@@ -14,7 +14,7 @@ The policy has two arms. **Both are now in force** (Arm 2 reopened by task
 Not bash. This arm is demonstrated end to end and carries no open
 prerequisite: `tests/infra/test_flake_density_report.py` and its thin
 `test_flake_density_report.sh` wrapper landed green together, and the wrapper
-holds `run-all-classification.manifest` row `:99`, so `run_all.sh` executes a
+carries its `# run-all-bucket:` pragma, so `run_all.sh` executes a
 Python member for real today. Copy that pair when adding a new infra test.
 
 ### Arm 2 — port a bash member when it is next touched for a flake. **ACTIVE.**
@@ -154,8 +154,8 @@ in bash without the Arm 2 port. The member is 4,174 lines (1,613 code lines,
 #10025, ticket `tkt_0RX3200X6BDCWCTZS2F97VFF4J`. It must keep:
 
 - **Node id and class.** `test_cpu_load_governance.sh` stays the node: a thin
-  wrapper running the same-stem `.py`, manifest row `host-exclusive`. Its
-  CLASSIFY cycle takes its name from `$BASH_SOURCE`; key it on the wrapper.
+  wrapper running the same-stem `.py`, manifest row `host-exclusive`.
+  `test_cpu_load_governance_classify.sh` pins that bucket by the node's name.
 - **The shape** in "The one shape a port must keep" above.
 - **Stdout other suites grep.** `test_cpu_load_governance_deflake.sh` drives
   it under `REIFY_CPU_GOV_TEST_GATES_ONLY` (armed by
@@ -163,10 +163,10 @@ in bash without the Arm 2 port. The member is 4,174 lines (1,613 code lines,
   (`_run_with_stall_guard "$_SUT_STALL_S"`) and greps the six
   `SKIP <NAME>: host does not support cgroup governance` lines (FIXTURE-6,
   ROW1-2, ROW1-1, ROW2_3, CONFINE-APPLIED, ROW4), `GATES_ONLY=1 IGNORED` and
-  `Cycle SELF`. It needs no `Results:` line on the seam path.
+  `Cycle CLEANUP-CLONE`. It needs no `Results:` line on the seam path.
   `test_govtest_slice_reaper.sh` Block F drives it under
   `REIFY_CPU_GOV_TEST_LIFECYCLE_ONLY` (armed by `REIFY_GOVTEST_TEST_MODE`) and
-  greps `LIFECYCLE_ONLY=1 IGNORED` and `Cycle SELF`. It also needs no
+  greps `LIFECYCLE_ONLY=1 IGNORED` and `Cycle CLEANUP-CLONE`. It also needs no
   `Results:` line on the seam path and unit names derived from one pid (F3).
 - **Teardown on SIGTERM, SIGINT and SIGHUP**, as the EXIT trap gives today:
   only SIGKILL may strand units.
@@ -209,9 +209,9 @@ is never executed — **it reads as coverage while asserting nothing.**
 The fix is a ~30-line `tests/infra/test_<name>.sh` wrapper that asserts
 `command -v python3` and that `python3 <the .py>` exits 0. The **wrapper** is
 what `run_all.sh` discovers and what takes the
-`run-all-classification.manifest` row. Wrappers to copy — `test_sn_gate.sh`,
-`test_prd_capability_check.sh`, `test_prd_decompose_verify.sh`,
-`test_reify_overlap_detector.sh`, and `test_flake_density_report.sh`, the one
+`# run-all-bucket:` pragma. Wrappers to copy — `test_sn_gate.sh`,
+`test_prd_capability_check.sh`, `test_prd_decompose_verify.sh` and
+`test_flake_density_report.sh`, the one
 this policy landed and the only one whose `.py` lives beside it in
 `tests/infra/` rather than in `scripts/`.
 

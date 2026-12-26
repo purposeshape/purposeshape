@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool: temp fixtures with private pool locks and a per-test FLAKY ledger in the fixture's temp dir; no real CPU burn, no cgroups.
+#
 # Tests for tests/infra/run_all.sh's serial retry-once and FLAKY ledger (split
 # out of test_run_all.sh by task 8696): a failed pool member and a failed
 # intra-run-serial member get one serial retry, a pass on retry prints the
@@ -65,13 +68,12 @@ MOCKBODY
 # -- 18a: FLAKY direction -- fails invocation 1, passes invocation 2+ -----
 # Deterministic on tmpfile-counter STATE, not timing/host load (no
 # wall-clock, no host-baked constant).
-MANIFEST_T18A="$TMPDIR_T18/classification-flaky.manifest"
-printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T18A"
 
 _mk_flaky_counter_member "$TMPDIR_T18/test_flaky_pool.sh"
 
 t18a_rc=0
-t18a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T18A" \
+classification_stamp_bucket pool "$TMPDIR_T18/test_flaky_pool.sh"
+t18a_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T18/pool-flaky.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     FLAKY_COUNTER_FILE="$TMPDIR_T18/flaky-counter" \
@@ -143,15 +145,14 @@ if command -v jq >/dev/null 2>&1; then
     TMPDIR_T23A="$(mktemp -d)"
     _TMPDIRS+=("$TMPDIR_T23A")
 
-    MANIFEST_T23A="$TMPDIR_T23A/classification-flaky.manifest"
-    printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23A"
 
     _mk_flaky_counter_member "$TMPDIR_T23A/test_flaky_pool.sh"
 
     LEDGER_T23A="$TMPDIR_T23A/flaky-ledger.jsonl"
 
     t23a_rc=0
-    t23a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T23A" \
+    classification_stamp_bucket pool "$TMPDIR_T23A/test_flaky_pool.sh"
+    t23a_out="$(
         REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T23A/pool-flaky.lock" \
         REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
         FLAKY_COUNTER_FILE="$TMPDIR_T23A/flaky-counter" \
@@ -209,16 +210,14 @@ if command -v jq >/dev/null 2>&1; then
     TMPDIR_T23B="$(mktemp -d)"
     _TMPDIRS+=("$TMPDIR_T23B")
 
-    MANIFEST_T23B="$TMPDIR_T23B/classification-pass.manifest"
-    printf 'test_pool_pass.sh pool\n' > "$MANIFEST_T23B"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPDIR_T23B/test_pool_pass.sh"
     chmod +x "$TMPDIR_T23B/test_pool_pass.sh"
 
     LEDGER_T23B="$TMPDIR_T23B/flaky-ledger.jsonl"
 
     t23b_rc=0
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T23B" \
-        REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T23B/pool-pass.lock" \
+    classification_stamp_bucket pool "$TMPDIR_T23B/test_pool_pass.sh"
+    REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T23B/pool-pass.lock" \
         REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
         REIFY_RUN_ALL_FLAKY_LEDGER="$LEDGER_T23B" \
         bash "$RUN_ALL" "$TMPDIR_T23B" >/dev/null 2>&1 || t23b_rc=$?
@@ -241,8 +240,6 @@ if command -v jq >/dev/null 2>&1; then
     TMPDIR_T23C="$(mktemp -d)"
     _TMPDIRS+=("$TMPDIR_T23C")
 
-    MANIFEST_T23C="$TMPDIR_T23C/classification-flaky.manifest"
-    printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23C"
 
     _mk_flaky_counter_member "$TMPDIR_T23C/test_flaky_pool.sh"
 
@@ -251,7 +248,8 @@ if command -v jq >/dev/null 2>&1; then
     printf '{"ts":"2026-01-01T00:00:01Z","test":"test_flaky_pool.sh","role":"task","task":"unknown","branch":"unknown","run_id":"seed-2"}\n' >> "$LEDGER_T23C"
 
     t23c_rc=0
-    t23c_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T23C" \
+    classification_stamp_bucket pool "$TMPDIR_T23C/test_flaky_pool.sh"
+    t23c_out="$(
         REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T23C/pool-flaky.lock" \
         REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
         FLAKY_COUNTER_FILE="$TMPDIR_T23C/flaky-counter" \
@@ -291,15 +289,14 @@ if command -v jq >/dev/null 2>&1; then
     TMPDIR_T23D="$(mktemp -d)"
     _TMPDIRS+=("$TMPDIR_T23D")
 
-    MANIFEST_T23D="$TMPDIR_T23D/classification-flaky.manifest"
-    printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23D"
 
     _mk_flaky_counter_member "$TMPDIR_T23D/test_flaky_pool.sh"
 
     LEDGER_T23D="$TMPDIR_T23D/flaky-ledger.jsonl"
 
     t23d_rc=0
-    t23d_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T23D" \
+    classification_stamp_bucket pool "$TMPDIR_T23D/test_flaky_pool.sh"
+    t23d_out="$(
         REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T23D/pool-flaky.lock" \
         REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
         FLAKY_COUNTER_FILE="$TMPDIR_T23D/flaky-counter" \
@@ -331,10 +328,9 @@ if command -v jq >/dev/null 2>&1; then
     git -C "$T23E_MAIN" config commit.gpgsign false
     git -C "$T23E_MAIN" config core.hooksPath /dev/null
 
-    MANIFEST_T23E="$TMPDIR_T23E/classification-flaky.manifest"
-    printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23E"
 
     _mk_flaky_counter_member "$T23E_MAIN/test_flaky_pool.sh"
+    classification_stamp_bucket pool "$T23E_MAIN/test_flaky_pool.sh"
     git -C "$T23E_MAIN" add -A
     git -C "$T23E_MAIN" commit -q -m "base"
     T23E_LANE="$T23E_MAIN/.worktrees/_merge-verify"
@@ -342,7 +338,7 @@ if command -v jq >/dev/null 2>&1; then
     LEDGER_T23E="$(cd "$T23E_MAIN" && pwd -P)/data/verify-logs/flaky-ledger.jsonl"
 
     t23e_rc=0
-    t23e_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T23E" \
+    t23e_out="$(
         REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T23E/pool-flaky.lock" \
         REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
         FLAKY_COUNTER_FILE="$TMPDIR_T23E/flaky-counter" \
@@ -402,8 +398,6 @@ echo "--- Test 27: intra-run-serial serial-retry + FLAKY ledger ---"
 TMPDIR_T27A="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T27A")
 
-MANIFEST_T27A="$TMPDIR_T27A/classification-flaky-serial.manifest"
-printf 'test_flaky_serial.sh intra-run-serial\n' > "$MANIFEST_T27A"
 
 cat > "$TMPDIR_T27A/test_flaky_serial.sh" <<'MOCKBODY'
 #!/usr/bin/env bash
@@ -421,7 +415,8 @@ MOCKBODY
 chmod +x "$TMPDIR_T27A/test_flaky_serial.sh"
 
 t27a_rc=0
-t27a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T27A" \
+classification_stamp_bucket intra-run-serial "$TMPDIR_T27A/test_flaky_serial.sh"
+t27a_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T27A/pool-flaky-serial.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     FLAKY_SERIAL_COUNTER_FILE="$TMPDIR_T27A/flaky-serial-counter" \
@@ -476,13 +471,12 @@ fi
 TMPDIR_T27B="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T27B")
 
-MANIFEST_T27B="$TMPDIR_T27B/classification-boom-serial.manifest"
-printf 'test_boom_serial.sh intra-run-serial\n' > "$MANIFEST_T27B"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T27B/test_boom_serial.sh"
 chmod +x "$TMPDIR_T27B/test_boom_serial.sh"
 
 t27b_rc=0
-t27b_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T27B" \
+classification_stamp_bucket intra-run-serial "$TMPDIR_T27B/test_boom_serial.sh"
+t27b_out="$(
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T27B/pool-boom-serial.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$TMPDIR_T27B" 2>&1)" || t27b_rc=$?
@@ -519,14 +513,12 @@ fi
 TMPDIR_T27D="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T27D")
 
-MANIFEST_T27D="$TMPDIR_T27D/classification-hostx-boom.manifest"
-printf 'test_hostx_boom.sh host-exclusive\n' > "$MANIFEST_T27D"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMPDIR_T27D/test_hostx_boom.sh"
 chmod +x "$TMPDIR_T27D/test_hostx_boom.sh"
 
 t27d_rc=0
+classification_stamp_bucket host-exclusive "$TMPDIR_T27D/test_hostx_boom.sh"
 t27d_out="$(env -u REIFY_RUN_ALL_EXCLUDE_HOST_INFRA \
-    RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T27D" \
     REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T27D/pool-hostx-boom.lock" \
     REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
     bash "$RUN_ALL" "$TMPDIR_T27D" 2>&1)" || t27d_rc=$?
@@ -565,8 +557,6 @@ if command -v jq >/dev/null 2>&1; then
     TMPDIR_T27C="$(mktemp -d)"
     _TMPDIRS+=("$TMPDIR_T27C")
 
-    MANIFEST_T27C="$TMPDIR_T27C/classification-flaky-serial.manifest"
-    printf 'test_flaky_serial.sh intra-run-serial\n' > "$MANIFEST_T27C"
 
     cat > "$TMPDIR_T27C/test_flaky_serial.sh" <<'MOCKBODY'
 #!/usr/bin/env bash
@@ -586,7 +576,8 @@ MOCKBODY
     LEDGER_T27C="$TMPDIR_T27C/flaky-ledger.jsonl"
 
     t27c_rc=0
-    t27c_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T27C" \
+    classification_stamp_bucket intra-run-serial "$TMPDIR_T27C/test_flaky_serial.sh"
+    t27c_out="$(
         REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T27C/pool-flaky-serial.lock" \
         REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
         FLAKY_SERIAL_COUNTER_FILE="$TMPDIR_T27C/flaky-serial-counter" \

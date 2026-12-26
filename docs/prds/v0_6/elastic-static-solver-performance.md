@@ -533,7 +533,7 @@ structure def ElasticOptions { …  param adaptive : Bool = false
     `solve_cg` directly) is rebuilt by ξ on the seam and ε's assembly: Direct and the iterative tier,
     bitwise equal across `threads ∈ {1, 4, 16}`.
   - `solver_gate_smoke.rs` and `solve_elastic_static_e2e.rs` drop their `Parallel` references (ξ).
-  - `fdm_progressive_refinement_e2e.rs::deterministic_pins_one_rung_and_is_bit_stable` holds
+  - `as_printed_fidelity_ladder_e2e.rs::fea_consumes_the_ri_produced_r0_and_r_fast_fields` holds
     unchanged.
   - `constant_field_lift_matches_isotropic_elastic_result`'s iteration equality holds (both 0 under
     Direct; β).

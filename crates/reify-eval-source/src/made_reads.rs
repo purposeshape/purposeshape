@@ -54,17 +54,8 @@ pub(crate) fn made_value(unit: &Unit) -> Option<MadeValue<'_>> {
                     .collect::<Option<_>>()?,
             })
         }
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => {
-            let mut called = unit.functions.iter().filter(|function| {
-                &function.name == function_name && function.params.len() == args.len()
-            });
-            let function = called.next()?;
-            if called.next().is_some() {
-                return None;
-            }
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            let function = unit.functions.iter().find(|function| function.is(callee))?;
             through_function(unit, function, args)
         }
         _ => None,

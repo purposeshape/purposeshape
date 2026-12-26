@@ -59,6 +59,42 @@ pub fn substituted_template(
     substituted
 }
 
+/// What a monomorph was made from: the value-cell types its generic WROTE,
+/// and the substitution [`substituted_template`] applied to them, read by
+/// `type_resolution::check_substituted_applied_nodes` (where each node's
+/// verdict lives: `type_resolution::check_applied_nodes_in`).
+pub(crate) struct MonomorphOrigin {
+    written_cell_types: Vec<Type>,
+    substitution: HashMap<String, Type>,
+}
+
+impl MonomorphOrigin {
+    /// The origin of `substituted_template(target, _, substitution)`. That
+    /// clones `target.value_cells` one to one, so entry `i` here is the
+    /// written type of the monomorph's cell `i`.
+    pub(crate) fn new(target: &TopologyTemplate, substitution: &HashMap<String, Type>) -> Self {
+        Self {
+            written_cell_types: target
+                .value_cells
+                .iter()
+                .map(|cell| cell.cell_type.clone())
+                .collect(),
+            substitution: substitution.clone(),
+        }
+    }
+
+    /// The type the generic wrote for the monomorph's value cell `index`, or
+    /// `None` for a cell added to the monomorph after it was made.
+    pub(crate) fn written_cell_type(&self, index: usize) -> Option<&Type> {
+        self.written_cell_types.get(index)
+    }
+
+    /// The type-parameter substitution that made the monomorph.
+    pub(crate) fn substitution(&self) -> &HashMap<String, Type> {
+        &self.substitution
+    }
+}
+
 /// `ty` with each type parameter replaced as `substitution` gives it.
 // G-allow: reify-eval-source's specialisations type a braces let's written type with this, reached in production from the session layer (#10551)
 pub fn substituted_type(ty: &Type, substitution: &HashMap<String, Type>) -> Type {

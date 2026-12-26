@@ -1973,7 +1973,7 @@ pub(crate) fn expand_solver_position_expr(
 pub(crate) fn is_optimized_userfn_cell(expr: &CompiledExpr, functions: &[CompiledFunction]) -> bool {
     matches!(
         &expr.kind,
-        CompiledExprKind::UserFunctionCall { function_name, args }
+        CompiledExprKind::UserFunctionCall { callee: function_name, args }
             if reify_expr::find_matching_compiled_function(functions, function_name, args)
                 .and_then(|f| f.optimized_target.as_ref())
                 .is_some()
@@ -10164,7 +10164,7 @@ impl Engine {
                     // evaluate_let_bindings:3662-4054, combined_traces replaces
                     // let_traces in every take_trace call).
                     if let reify_ir::CompiledExprKind::UserFunctionCall {
-                        function_name,
+                        callee: function_name,
                         args,
                     } = &expr.kind
                     {
@@ -10721,7 +10721,7 @@ impl Engine {
             // (see call sites in `eval`/`eval_cached`/`engine_edit::edit_param`),
             // so this holds today, but it is not structurally enforced; keep
             // them in sync if this signature ever changes.
-            if let CompiledExprKind::UserFunctionCall { function_name, args } = &expr.kind
+            if let CompiledExprKind::UserFunctionCall { callee: function_name, args } = &expr.kind
                 && reify_expr::find_matching_compiled_function(functions, function_name, args)
                     .and_then(|f| f.optimized_target.clone())
                     .is_some()
@@ -10811,7 +10811,7 @@ impl Engine {
             }
             // @optimized exclusion (load-bearing) — see
             // re_eval_consumers_of_in_walk_mints's doc.
-            if let CompiledExprKind::UserFunctionCall { function_name, args } = &expr.kind
+            if let CompiledExprKind::UserFunctionCall { callee: function_name, args } = &expr.kind
                 && reify_expr::find_matching_compiled_function(functions, function_name, args)
                     .and_then(|f| f.optimized_target.clone())
                     .is_some()
@@ -11126,7 +11126,7 @@ impl Engine {
             // instead of body-inlining. Runs after the Pending gate; unregistered targets
             // fall through to the eval_expr path below (step-8 adds the fallback diagnostic).
             if let reify_ir::CompiledExprKind::UserFunctionCall {
-                function_name,
+                callee: function_name,
                 args,
             } = &expr.kind
             {

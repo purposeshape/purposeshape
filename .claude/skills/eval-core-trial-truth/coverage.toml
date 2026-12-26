@@ -29,7 +29,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/serve/view_read.rs'
-blob = 'd59e838db57016a59c7e2f291c652abd91b3aeae'
+blob = '726259f56eb2b4ab66c3f8d6ea7848a9e9d4b905'
 what = '''
 `opens` (a body under a view opens its view inside it or defers), `open`
 (what a substitution's refs name; what is not supposable), `serve`,
@@ -56,31 +56,40 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/record.rs'
-blob = '54f0d56b2c44a84344af37b852868c111a9cbd59'
+blob = '544c37c512c84904b97a59c3b80672586e393fbb'
 what = '''
 `Reading::settled`, `awaits`, `reply`; `Answers::depended`, `dependence`,
 `into_viewed`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resolve.rs'
-blob = '38e82a8657e1c6fa200cdac27e3a2b4dda28edb7'
+blob = '4a040df1e7e5c0ac70176c38b13af7025cf0a26c'
 what = '''
 `target`, `declared_below` (a path's declaration has the level of its parent's
-answer), `recorded`, `declaration_of`'''
+answer), `recorded`, `declaration_of` (which since #12076 gives the path
+`Failure::FunctionPanicked` where the kind's `declares` panics, as it passes a
+parent's failure down; no family's kind panics)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
 what = '''
 `Indexes::open_view` (a view's index, its level, what it supposes),
-`Index::supposed`, `level`, `parent`, `opener`, `Entry::supposed`,
-`Indexes::opener_runs_in`, `file_declared_by_run`; `Entry::outside`, what an
-inherited opener's views read outside them, kept since #10576 beside the
-members of its record in a `Trials` (`Views::Opened`)'''
+`Index::supposed`, `level`, `parent`, `opener`, `Indexes::opener_runs_in`,
+`file_declared_by_run`; `Entry::supposed` and `Entry::outside` moved to
+`entry.rs` with #12070'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/entry.rs'
+blob = '6f90f82db5a5ea689a65b0f8e28f83da12fbcc7b'
+what = '''
+since #12070, out of `index.rs`: `Entry::supposed` (`Supposed`);
+`Entry::outside`, what an inherited opener's views read outside them, kept
+since #10576 beside the members of its record in a `Trials` (`Views::Opened`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -88,18 +97,21 @@ declaration, in that order), `await_opener`, `defer`, `pass_on`, `declare`,
 `dependence_so_far`, `await_reading`, `resume_reader`, the `ViewRead` arm of
 `advance` and its closing of dropped views, `break_rings` as far as it gives a
 ring's nodes a level, `follow` and `step_check` as far as a lookup under a view
-defers or misses and a stored opener is found again'''
+defers or misses and a stored opener is found again; since #11524 `ensure`,
+`await_opener`, `defer`, `pass_on` and `break_rings` also hand nodes to `loose`
+(`hand_in`, `note_started`) and take an answered one out (`settled`), which
+decides only which work a drop withdraws and gives no answer a level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+blob = '93838a6c5bee3c1b5e2a61797a98776dd67af83a'
 what = '''
 `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
 `finish`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+blob = '2063889a5d4de4361f3fc4c970fd8bb275cb794a'
 what = '''
 `Lookup::new`, `advance`, `found`, `dependence` (a result found in the store
 gets the level of the lookup that found it; the store holds no level); since
@@ -114,22 +126,24 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+blob = '63de1b841503a4f31aded716a5bd56dd1266c198'
 what = '''
 `Content::of_supposed` (a supposed outcome's content is in the key of whatever
 reads it)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/cycle.rs'
-blob = 'a80efc2e70679852023e73130956651823003618'
+blob = '87065539fe596cab856c838fa730ffedd56e8a51'
 what = '''
 `cycle::entry`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+blob = '5a969de621f07f9aba20d0a5b445cb677d772edc'
 what = '''
-`finish::filed` (the level of a finished answer)'''
+`finish::filed` (the level of a finished answer, which the failure
+`Failure::FunctionPanicked` it gives in place of a held result whose `content`
+panics keeps, since #12076)'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_snapshot.rs'
@@ -156,9 +170,12 @@ the trace's rule for K3 and K4, in the ruled words of contract 6's "What
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/reference.rs'
-blob = 'c58daf2da9783d31decdcd35d9c1802c7a95bae1'
+blob = '00b61edb9d6bda99ee6fa865e60fbe6e3745f0aa'
 what = '''
-each trial's structure, as the reference interpreter gives it'''
+each trial's structure, as the reference interpreter gives it; since #11593
+`substitution`, which supposes each part's outcome at its unknown's place,
+absent or the failure `toy::unassigned()` included, and `solved`, which
+answers such a part as it is'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_trials.rs'
@@ -174,10 +191,13 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = 'b3315a27cc9fff20799929339b28d2cfec2efafb'
+blob = '04b0286fbe9d6bf2919c47276370a040613df712'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
-and `toy::BESIDE`'''
+and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
+`unassigned()`, `Part::outcome` and `supposing`, which supposes absent or that
+failure at an unknown, and `part_as`, which answers them before any type
+check'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'

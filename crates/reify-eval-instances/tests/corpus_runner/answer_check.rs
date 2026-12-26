@@ -22,8 +22,11 @@
 //! one of the row's, any reason whatever it carries; a decided value must
 //! also meet the row's value part, where it pins one: `value` as a value
 //! row, `one_of` by any, `range` within its bounds, `near` within its
-//! distance. What a decision carries (leaf η) and the reasons a written
-//! objective leaves (leaf ζ) are still those leaves' to compare.
+//! distance. The two reasons a written objective leaves, `objectives-conflict`
+//! and `objective-undetermined` (leaf ζ, #11842), are met by their word as
+//! any reason is; what a decision carries is still leaf η's to compare,
+//! theirs among it. A `not_failed` row is met by any answer that is no
+//! failure (leaf ζ).
 //!
 //! A form of docs/prds/solve-on-the-core.md is a mismatch naming the leaf
 //! that compares it (section 12.1 rule 9) until that leaf writes the
@@ -35,24 +38,40 @@
 //! A form a leaf compares against more than one answer is not one answer's
 //! to meet: `counts` and `ties` rows are compared in `relation_check`
 //! (leaf γ₁, #11836), `gap` and `affected_by` rows in `gap_check` (leaf
-//! γ₂, #11837), and `measure` rows in `measure_check` (leaf ε₁, #11838).
+//! γ₂, #11837), `measure` rows in `measure_check` (leaf ε₁, #11838), and
+//! `ranks` rows in `ranks_check`, against the solve `Host::solve` answers
+//! (leaf ζ, #11842). A `display` or `export_set` row is met as
+//! display_forms.rs compares it (geometry-on-the-core 5.8, leaf ι, #12303).
 
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, ReasonAnswer,
-    SolveFailure, Totals, VerdictAnswer,
+    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
+    ReasonAnswer, SolveFailure, Totals, VerdictAnswer,
 };
 use reify_ir::Value;
 
 use crate::decision_form::{Bound, Decision, DecisionWord, Near, ValuePart};
+use crate::display_forms;
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
-use crate::value_match::{in_si, value_mismatch};
+use crate::value_match::{Closeness, in_si, value_mismatch_by};
 
 /// How `answer` misses `form`, as text; none where it meets it. An `open`
 /// row is never missed: its answer is not pinned.
 pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
+    mismatch_by(form, answer, Closeness::Exact)
+}
+
+/// As [`mismatch`], each number a value or a decided value's row pins met
+/// within the tolerance the reference's stretch finder halves to as well
+/// (leaf ζ, #11842): how the reference run compares a row about a root
+/// whose candidate list is marked `by_halving`.
+pub fn halved_mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
+    mismatch_by(form, answer, Closeness::WithinStatedTolerance)
+}
+
+fn mismatch_by(form: &Form, answer: &HostAnswer, closeness: Closeness) -> Option<String> {
     let not_yet = |leaf: Owner| not_compared_yet(form, answer, leaf);
     let met = match form {
         Form::Presence(Presence::Present) => matches!(answer, HostAnswer::Present),
@@ -63,9 +82,18 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         },
         Form::Open { .. } => true,
         Form::Value(expected) => match answer {
-            HostAnswer::Value(answered) => return value_mismatch(expected, answered),
+            HostAnswer::Value(answered) => {
+                return value_mismatch_by(expected, answered, closeness);
+            }
             _ => false,
         },
+        Form::Description(expected) => return description_mismatch(expected, answer),
+        Form::Bodies(expected) => match answer {
+            HostAnswer::Bodies(answered) => answered == expected,
+            _ => false,
+        },
+        Form::Display(expected) => return display_forms::display_mismatch(expected, answer),
+        Form::ExportSet(expected) => return display_forms::export_set_mismatch(expected, answer),
         Form::Verdict(expected) => match answer {
             HostAnswer::Verdict(answered) => verdict_met(*expected, *answered),
             _ => false,
@@ -104,11 +132,10 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Decision(decision) if !decision.carried_keys().is_empty() => {
             return not_yet(Need::SolveReport.owner());
         }
-        Form::Decision(decision) if !decision.objective_reasons().is_empty() => {
-            return not_yet(Need::Objective.owner());
-        }
         Form::Decision(decision) => match answer {
-            HostAnswer::Decision(answered) => return decision_mismatch(decision, answered),
+            HostAnswer::Decision(answered) => {
+                return decision_mismatch(decision, answered, closeness);
+            }
             _ => false,
         },
         Form::Counts(_) | Form::Ties(_) => {
@@ -139,9 +166,14 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
             return not_yet(Need::SolveReport.owner());
         }
-        Form::NotFailed => return not_yet(Need::Objective.owner()),
+        Form::NotFailed => !matches!(answer, HostAnswer::Failed(_)),
         Form::Duty(_) => return not_yet(Need::ResultInSolve.owner()),
-        Form::Ranks(_) => return not_yet(Need::Objective.owner()),
+        Form::Ranks(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: ranks_check compares it against \
+                 the solve of the group holding its first unknown"
+            ));
+        }
         Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
         Form::Problem(_) => return not_yet(Need::Claim.owner()),
         Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
@@ -149,10 +181,30 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
 }
 
+/// How `answer` misses a `description` row: a description printed other
+/// than as `expected`, or an answer that is no description.
+fn description_mismatch(expected: &str, answer: &HostAnswer) -> Option<String> {
+    match answer {
+        HostAnswer::Value(Value::Geometry(answered)) => {
+            let printed = answered.to_string();
+            (printed != expected).then(|| {
+                format!("expected the description `{expected}`, got the description `{printed}`")
+            })
+        }
+        other => Some(format!(
+            "expected the description `{expected}`, got {other:?}"
+        )),
+    }
+}
+
 /// How the decision `answered` misses the row `row`, as text; none where
 /// its word is one of the row's and, decided, its value meets the row's
 /// value part where it pins one.
-fn decision_mismatch(row: &Decision, answered: &DecisionAnswer) -> Option<String> {
+fn decision_mismatch(
+    row: &Decision,
+    answered: &DecisionAnswer,
+    closeness: Closeness,
+) -> Option<String> {
     let word = word_of(answered);
     if !row.words.contains(&word) {
         let words: Vec<String> = row.words.iter().map(ToString::to_string).collect();
@@ -164,7 +216,7 @@ fn decision_mismatch(row: &Decision, answered: &DecisionAnswer) -> Option<String
     let (DecisionAnswer::Decided { value, .. }, Some(part)) = (answered, &row.value) else {
         return None;
     };
-    value_part_mismatch(part, value).map(|why| format!("decided {value:?}: {why}"))
+    value_part_mismatch(part, value, closeness).map(|why| format!("decided {value:?}: {why}"))
 }
 
 /// The word that names `answered`.
@@ -176,23 +228,28 @@ fn word_of(answered: &DecisionAnswer) -> DecisionWord {
             ReasonAnswer::NotUnique { .. } => DecisionWord::NotUnique,
             ReasonAnswer::NoneFound { .. } => DecisionWord::NoneFound,
             ReasonAnswer::PresenceUndetermined { .. } => DecisionWord::PresenceUndetermined,
+            ReasonAnswer::ObjectivesConflict { .. } => DecisionWord::ObjectivesConflict,
+            ReasonAnswer::ObjectiveUndetermined { .. } => DecisionWord::ObjectiveUndetermined,
         },
     }
 }
 
 /// How the decided `value` misses `part`, as text; none where it meets it.
-fn value_part_mismatch(part: &ValuePart, value: &Value) -> Option<String> {
+/// Where `closeness` says, a value within the stated tolerance of a value
+/// or a bound the row pins is that value, and is within a `near` row's
+/// distance.
+fn value_part_mismatch(part: &ValuePart, value: &Value, closeness: Closeness) -> Option<String> {
     match part {
-        ValuePart::Value(expected) => value_mismatch(expected, value),
+        ValuePart::Value(expected) => value_mismatch_by(expected, value, closeness),
         ValuePart::OneOf(expected) => expected
             .iter()
-            .all(|one| value_mismatch(one, value).is_some())
+            .all(|one| value_mismatch_by(one, value, closeness).is_some())
             .then(|| format!("expected one of {expected:?}")),
         ValuePart::Range(range) => [(&range.lower, Side::Lower), (&range.upper, Side::Upper)]
             .into_iter()
             .filter_map(|(bound, side)| bound.as_ref().map(|bound| (bound, side)))
-            .find_map(|(bound, side)| bound_missed(bound, side, value)),
-        ValuePart::Near(near) => near_missed(near, value),
+            .find_map(|(bound, side)| bound_missed(bound, side, value, closeness)),
+        ValuePart::Near(near) => near_missed(near, value, closeness),
     }
 }
 
@@ -206,12 +263,12 @@ enum Side {
 /// How `value` falls outside `bound` on `side`; none where it is inside.
 /// A value equal to the bound, as a value row compares, is inside an
 /// inclusive bound and outside a strict one.
-fn bound_missed(bound: &Bound, side: Side, value: &Value) -> Option<String> {
+fn bound_missed(bound: &Bound, side: Side, value: &Value, closeness: Closeness) -> Option<String> {
     let (limit, got) = match same_dimension(&bound.value, value) {
         Ok(both) => both,
         Err(why) => return Some(why),
     };
-    let equal = value_mismatch(&bound.value, value).is_none();
+    let equal = value_mismatch_by(&bound.value, value, closeness).is_none();
     let beyond = match side {
         Side::Lower => got > limit,
         Side::Upper => got < limit,
@@ -236,7 +293,7 @@ fn bound_missed(bound: &Bound, side: Side, value: &Value) -> Option<String> {
 
 /// How `value` is farther from `near`'s value than its distance; none
 /// where it is within it.
-fn near_missed(near: &Near, value: &Value) -> Option<String> {
+fn near_missed(near: &Near, value: &Value, closeness: Closeness) -> Option<String> {
     let (centre, got) = match same_dimension(&near.value, value) {
         Ok(both) => both,
         Err(why) => return Some(why),
@@ -245,7 +302,8 @@ fn near_missed(near: &Near, value: &Value) -> Option<String> {
         Ok(both) => both,
         Err(why) => return Some(format!("its distance: {why}")),
     };
-    let met = (got - centre).abs() <= within || value_mismatch(&near.value, value).is_none();
+    let met = (got - centre).abs() <= within
+        || value_mismatch_by(&near.value, value, closeness).is_none();
     (!met).then(|| format!("not within {:?} of {:?}", near.within, near.value))
 }
 
@@ -312,7 +370,27 @@ fn failure_not_compared_by(failure: &Failure) -> Option<Owner> {
 }
 
 fn failure_met(row: &Failure, answer: &HostAnswer) -> bool {
-    code_met(row.code, answer) && unbuilt_kind_met(row, answer)
+    code_met(row.code, answer) && unbuilt_kind_met(row, answer) && kernel_met(row, answer)
+}
+
+/// Whether the kernel child or call `row` pins, where it pins one, is what
+/// the "no kind supplied" of the kernel slot `answer` names. `brep` and
+/// `mesh` name a geometry member's kernel children, never a call (no
+/// built-in has either name); any other text names a call by its function.
+fn kernel_met(row: &Failure, answer: &HostAnswer) -> bool {
+    let Some(expected) = row.kernel.as_deref() else {
+        return true;
+    };
+    let HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKernelKind { kernel })) =
+        answer
+    else {
+        return false;
+    };
+    match kernel {
+        KernelKind::Brep => expected == "brep",
+        KernelKind::Mesh => expected == "mesh",
+        KernelKind::Call(name) => expected == name && !matches!(expected, "brep" | "mesh"),
+    }
 }
 
 /// Whether the task and kind `row` pins, where it pins either, are those
@@ -337,7 +415,9 @@ fn code_met(code: FailureCode, answer: &HostAnswer) -> bool {
         FailureCode::NoKindSupplied => matches!(
             failure,
             AnswerFailure::Instance(
-                InstanceFailure::NoKindSupplied { .. } | InstanceFailure::NotBuilt(_)
+                InstanceFailure::NoKindSupplied { .. }
+                    | InstanceFailure::NotBuilt(_)
+                    | InstanceFailure::NoKernelKind { .. }
             )
         ),
         FailureCode::Cycle => matches!(failure, AnswerFailure::Cycle),
@@ -446,10 +526,11 @@ fn host_class(class: UndeterminedClass) -> Class {
 mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
-        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure,
-        PlanningAnswer, ReasonAnswer, SolveFailure, StoppedBy, UnbuiltSolve,
+        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
+        ObjectiveLine, PlanningAnswer, ReasonAnswer, SettledBy, SolveFailure, StoppedBy,
+        UnbuiltSolve, Writer,
     };
-    use reify_eval_source::MemberKind;
+    use reify_eval_source::{MemberKind, Sense};
     use reify_ir::Value;
     use serde::Deserialize;
 
@@ -489,13 +570,17 @@ mod tests {
         );
     }
 
+    /// What a decision carries is leaf η's to compare (#11843), the two
+    /// reasons a written objective leaves among them: a row pinning
+    /// `conflict` or `undetermined_term` is not met before it does.
     #[test]
-    fn a_bare_decision_word_of_a_written_objective_is_compared_by_zeta() {
-        names_leaf(&decision(r#"{ word = "objectives-conflict" }"#), "#11842");
-        names_leaf(
-            &decision(r#"{ word = "objective-undetermined" }"#),
-            "#11842",
-        );
+    fn what_an_objective_reason_carries_is_compared_by_eta() {
+        for body in [
+            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
+            r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "t * load", cause = "Asm.load" } }"#,
+        ] {
+            names_leaf(&decision(body), "#11843");
+        }
     }
 
     #[test]
@@ -510,6 +595,7 @@ mod tests {
         HostAnswer::Decision(DecisionAnswer::Decided {
             value,
             notes: Vec::new(),
+            settled_by: SettledBy::Pinned,
         })
     }
 
@@ -517,9 +603,22 @@ mod tests {
         HostAnswer::Decision(DecisionAnswer::NotDecided(reason))
     }
 
+    /// An objective line written by `writer`, typed below the solve's
+    /// instance.
+    fn objective(writer: &str, line: &str, sense: Sense) -> ObjectiveLine {
+        ObjectiveLine {
+            writer: Writer::Below(vec![PathStep::Member(
+                PathName::new(writer).expect("an identifier"),
+            )]),
+            line: line.into(),
+            sense,
+            in_braces_of: None,
+        }
+    }
+
     /// One answer of each reason a decision row's words name, whatever it
     /// carries, with the word that names it.
-    fn reasons() -> [(&'static str, HostAnswer); 4] {
+    fn reasons() -> [(&'static str, HostAnswer); 6] {
         [
             (
                 "no-value-fits",
@@ -548,6 +647,27 @@ mod tests {
                         PathName::new("on").expect("an identifier"),
                     )],
                     class: Class::Other,
+                }),
+            ),
+            (
+                "objectives-conflict",
+                not_decided(ReasonAnswer::ObjectivesConflict {
+                    rank: 0,
+                    objectives: vec![
+                        objective("a", "minimize len", Sense::Minimize),
+                        objective("p", "maximize h", Sense::Maximize),
+                    ],
+                }),
+            ),
+            (
+                "objective-undetermined",
+                not_decided(ReasonAnswer::ObjectiveUndetermined {
+                    rank: 0,
+                    objective: objective("a", "minimize t * load", Sense::Minimize),
+                    term: 0,
+                    cause: vec![vec![PathStep::Member(
+                        PathName::new("load").expect("an identifier"),
+                    )]],
                 }),
             ),
         ]
@@ -617,7 +737,8 @@ mod tests {
     }
 
     /// A reason's word is met by that reason whatever it carries, and by
-    /// no other reason and no decided value.
+    /// no other reason and no decided value: the two reasons a written
+    /// objective leaves (leaf ζ, #11842) among them.
     #[test]
     fn a_reason_word_is_met_by_that_reason_whatever_it_carries() {
         for (word, answer) in reasons() {
@@ -636,19 +757,47 @@ mod tests {
     #[test]
     fn a_list_of_words_is_met_by_any_of_them() {
         let row = decision(r#"{ word = ["decided", "not-unique"] }"#);
-        let [_, (_, not_unique), (_, none_found), _] = reasons();
+        let [_, (_, not_unique), (_, none_found), ..] = reasons();
         assert_eq!(mismatch(&row, &decided(mm(3.0))), None);
         assert_eq!(mismatch(&row, &not_unique), None);
         assert!(mismatch(&row, &none_found).is_some());
     }
 
+    /// A `not_failed` row is met by any answer that is no failure (leaf
+    /// ζ, #11842), and missed by every failure.
+    #[test]
+    fn a_not_failed_row_is_met_by_any_answer_but_a_failure() {
+        let row = form("not_failed = {}");
+        for met in [
+            HostAnswer::Present,
+            HostAnswer::Absent,
+            HostAnswer::Value(mm(3.0)),
+            HostAnswer::Value(Value::Undef),
+            decided(mm(3.0)),
+            not_decided(ReasonAnswer::NotUnique {
+                shown: Box::new([Value::Int(1), Value::Int(2)]),
+            }),
+        ] {
+            assert_eq!(mismatch(&row, &met), None, "{met:?}");
+        }
+        for missed in [
+            HostAnswer::Failed(AnswerFailure::Blocked),
+            HostAnswer::Failed(AnswerFailure::Cycle),
+            HostAnswer::Failed(AnswerFailure::Limit),
+            not_built_yet(UnbuiltSolve::RealSearch),
+        ] {
+            let found = mismatch(&row, &missed)
+                .unwrap_or_else(|| panic!("a failure misses a `not_failed` row: {missed:?}"));
+            assert!(
+                !found.contains("compares this form"),
+                "the row is compared, not left to a leaf: {found}"
+            );
+        }
+    }
+
     #[test]
     fn each_form_of_the_objectives_rulings_names_the_leaf_that_compares_it() {
         for (body, leaf) in [
-            (
-                r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
-                "#11842",
-            ),
             (
                 r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#,
                 "#12089",
@@ -665,13 +814,16 @@ mod tests {
     /// `affected_by` row against the relation, in `gap_check`, as
     /// `relation_check` compares `counts` and `ties`: neither is one
     /// answer's to meet. Nor is a `measure` row, which leaf ε₁ (#11838)
-    /// compares against `Host::measure` in `measure_check`.
+    /// compares against `Host::measure` in `measure_check`, nor a `ranks`
+    /// row, which leaf ζ (#11842) compares against `Host::solve` in
+    /// `ranks_check`.
     #[test]
     fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
         for body in [
             r#"gap = { starts_at = ["Asm.load"] }"#,
             r#"affected_by = ["Asm.t"]"#,
             r#"measure = "none""#,
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
         ] {
             let message = mismatch(&form(body), &HostAnswer::Present)
                 .unwrap_or_else(|| panic!("one answer never meets {body}"));
@@ -800,6 +952,91 @@ mod tests {
         let row = groups_row(&[&["S.k.a"]]);
         assert_eq!(groups_mismatch(&below, &row, &planning(&[&["a"]])), None);
         assert!(groups_mismatch(&below, &row, &planning(&[&["k"]])).is_some());
+    }
+
+    /// The description of a cube of side `si` metres, `box(<v>, <v>, <v>)`.
+    fn cube(si: f64) -> reify_ir::GeometryDescription {
+        let side = Value::Scalar {
+            si_value: si,
+            dimension: reify_core::DimensionVector::LENGTH,
+        };
+        reify_ir::GeometryDescription::operation("box", vec![side.clone(), side.clone(), side])
+            .expect("a box of three lengths")
+    }
+
+    /// A `description` row is met by a description whose printed form is
+    /// the row's text, and missed by any other answer, naming both.
+    #[test]
+    fn a_description_row_is_met_by_the_description_its_text_prints() {
+        let written = cube(0.001);
+        let row = form(&format!("description = {:?}", written.to_string()));
+        assert_eq!(
+            mismatch(&row, &HostAnswer::Value(Value::Geometry(written.clone()))),
+            None
+        );
+        let other = cube(0.002);
+        let missed = mismatch(&row, &HostAnswer::Value(Value::Geometry(other.clone())))
+            .expect("another description misses the row");
+        assert!(
+            missed.contains(&written.to_string()) && missed.contains(&other.to_string()),
+            "the mismatch must name both descriptions, got: {missed}"
+        );
+        for not_a_description in [
+            HostAnswer::Value(Value::Scalar {
+                si_value: 0.001,
+                dimension: reify_core::DimensionVector::LENGTH,
+            }),
+            HostAnswer::Present,
+        ] {
+            let missed = mismatch(&row, &not_a_description)
+                .unwrap_or_else(|| panic!("{not_a_description:?} misses a description row"));
+            assert!(
+                missed.contains(&written.to_string()),
+                "the mismatch must name the expected description, got: {missed}"
+            );
+        }
+    }
+
+    fn no_kernel_kind(kernel: KernelKind) -> HostAnswer {
+        HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKernelKind {
+            kernel,
+        }))
+    }
+
+    /// A `no-kind-supplied` row is met by the kernel slot's "no kind
+    /// supplied" as by an empty row's; one pinning `kernel` only by the
+    /// slot's naming that kernel child or call.
+    #[test]
+    fn a_no_kind_supplied_row_pinning_a_kernel_is_met_by_the_slot_naming_it() {
+        let volume = no_kernel_kind(KernelKind::Call("volume".to_string()));
+        assert_eq!(
+            mismatch(&form(r#"failure = "no-kind-supplied""#), &volume),
+            None
+        );
+        let brep = form(r#"failure = { code = "no-kind-supplied", kernel = "brep" }"#);
+        assert_eq!(mismatch(&brep, &no_kernel_kind(KernelKind::Brep)), None);
+        let call = form(r#"failure = { code = "no-kind-supplied", kernel = "volume" }"#);
+        assert_eq!(mismatch(&call, &volume), None);
+        for missed in [
+            no_kernel_kind(KernelKind::Mesh),
+            no_kernel_kind(KernelKind::Call("brep".to_string())),
+            HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKindSupplied {
+                member: MemberKind::GeometryMember,
+                under_guard: false,
+            })),
+        ] {
+            assert!(mismatch(&brep, &missed).is_some(), "{missed:?}");
+        }
+        assert!(mismatch(&call, &no_kernel_kind(KernelKind::Brep)).is_some());
+        let refused = toml::from_str::<Rows>(
+            "[[expect]]\npath = \"Asm.x\"\nfailure = { code = \"blocked\", kernel = \"brep\" }\n",
+        )
+        .err()
+        .expect("`kernel` beside another code is refused");
+        assert!(
+            refused.to_string().contains("`kernel` is carried only by"),
+            "got: {refused}"
+        );
     }
 
     #[test]

@@ -11,6 +11,9 @@ use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Type, ValueCellId
 use reify_ir::{AutoParam, BestFoundReason, CompiledExpr, CompiledExprKind, ConstraintSolver, NoProgressReason, OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value, ValueMap};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+mod strict_auto;
+use strict_auto::StrictWitnesses;
+
 /// Maximum number of integer domain values to enumerate.
 /// If bounds produce a larger range, the solver returns NoProgress.
 const MAX_INT_DOMAIN: i64 = 1000;
@@ -373,9 +376,9 @@ struct SearchContext<'a> {
 /// forgetting to increment, or by counting only the models it kept — silently
 /// disable the cap and with it the `complete` flag every honesty claim in this
 /// module is conjoined with. The consumer reports only a [`LeafDecision`]; the
-/// search turns that into the count, so a rejected leaf (the mixed loop's
-/// infeasible residual) keeps the walk going without the consumer ever
-/// touching the number the cap and `complete` are read from.
+/// search turns that into the count, so a rejected leaf (see [`LeafDecision`]
+/// for who rejects) keeps the walk going without the consumer ever touching
+/// the number the cap and `complete` are read from.
 struct SolutionSink<'a> {
     emit: &'a mut dyn FnMut(HashMap<ValueCellId, Value>) -> LeafDecision,
     count: usize,
@@ -392,10 +395,15 @@ impl SolutionSink<'_> {
 
 /// What a leaf consumer made of one completed assignment of the searched autos.
 ///
-/// Only an `Accepted` leaf counts toward the search's solution `cap`. Every
-/// whole-problem consumer accepts every leaf, because each leaf IS a model; the
-/// mixed outer loop (PRD2 §4.3) rejects a leaf whose residual sub-problem has no
-/// solution, which is pruning evidence rather than a model.
+/// Only an `Accepted` leaf counts toward the search's solution `cap`; a
+/// `Rejected` leaf is one the consumer does not count, and the walk goes on
+/// past it. Two consumers reject: the mixed outer loop (PRD2 §4.3) rejects a
+/// leaf whose residual sub-problem has no solution, which is pruning evidence
+/// rather than a model; and the feasibility arm
+/// ([`CpSatSolver::solve_with_budget`]) rejects the models
+/// `strict_auto::StrictWitnesses::observe` does not count (see that method for
+/// why). Every other whole-problem consumer accepts every leaf, because each
+/// leaf IS a model.
 pub(crate) enum LeafDecision {
     Accepted,
     Rejected,
@@ -1001,13 +1009,17 @@ impl CpSatSolver {
             };
         }
 
-        // `solve()` IS `solve_all(problem, 2)` plus the first-solution
-        // extraction — one backtracker, one preamble, one fold (PRD2 §3.9 G7).
+        // `solve()` IS one `cap = 2` walk of `enumerate_leaves` plus the
+        // first-solution extraction — one backtracker, one preamble, one fold
+        // (PRD2 §3.9 G7).
         //
         // WHY `cap = 2` AND NOT 1. One is enough to ANSWER; two is the minimum
         // that can tell "exactly one model" from "at least two", and so the
         // minimum that can derive `unique` from something the solver actually
         // observed.
+        //
+        // The cap counts only the leaves `StrictWitnesses::observe` counts; see
+        // that method for which ones and why (P3 §3.4, introduced by #6554).
         //
         // WHAT IT COSTS — stated the way `ENUMERATION_NODE_BUDGET` states it,
         // because an earlier draft of this comment said "one more solution's
@@ -1023,6 +1035,23 @@ impl CpSatSolver {
         // 2×`Int(0..=999)` model with a genuinely unique solution whose
         // constraint refs BOTH autos (so nothing prunes at depth 0), against
         // ~7 ms and ~2000 nodes pre-β: the same answer for ~50x the wall clock.
+        //
+        // The strict-auto rule adds a costlier shape: a strict auto that the
+        // constraints determine, beside free autos over a large product. Take
+        // strict `mode` fixed by `constraint mode`, beside free
+        // `x, y : Int(0..=999)`. Every model agrees with the first on `mode`,
+        // so every leaf after the first is rejected and the walk runs to
+        // `node_budget`, where the plain walk stopped at its second leaf. It
+        // returns the same `Solved { unique: false }`. Measured 2026-12-24 on
+        // one host, calling `solve()` at the production budget: ~1.5 s debug
+        // and ~220 ms release, against under 3 ms and under 0.5 ms for the
+        // same model with `mode` free. The 2×`Int` model above took ~420 ms
+        // debug and ~60 ms release in the same run. This shape costs more per
+        // node because each leaf is a model handed to the consumer. Every
+        // feasibility solve of this shape pays it, warm edits included. No
+        // cheaper strict-disagreement probe exists yet. Pinned to answer as
+        // the plain walk does by
+        // `a_determined_strict_auto_beside_a_free_product_answers_as_the_plain_walk_does`.
         //
         // KNOWN GAP, left to the leaf that owns the real fix rather than
         // papered over here. The same arithmetic makes
@@ -1040,24 +1069,43 @@ impl CpSatSolver {
         // provable models to save work it was never going to do.
         //
         // It does not change WHICH point comes back. The search is depth-first
-        // in a fixed order, so the first solution collected at `cap = 2` is the
-        // same one `cap = 1` collected; the second is found strictly after it
-        // and is discarded here (D1 / the `ConstraintSolver` I1 spirit — a
+        // in a fixed order, so the first solution seen at `cap = 2` is the
+        // same one `cap = 1` collected; every later one is found strictly after
+        // it and is discarded here (D1 / the `ConstraintSolver` I1 spirit — a
         // derivation must not perturb the thing it derives from). Pinned by
         // `deriving_unique_does_not_change_which_model_solve_returns`.
-        match self.collect_with_budget(problem, 2, node_budget) {
+        let mut witnesses = StrictWitnesses::for_feasibility(problem);
+        let mut first: Option<HashMap<ValueCellId, Value>> = None;
+        // EVERY model the walk saw, counted or not, so `unique` below is
+        // still `complete && model_count == 1` over all of them.
+        let mut model_count = 0usize;
+        // Bound the consumer's borrows to this block, as `collect_with_budget`
+        // does, so the state above is free again for the verdict.
+        let outcome = {
+            let mut on_leaf = |leaf: HashMap<ValueCellId, Value>| {
+                model_count += 1;
+                let counts = witnesses.observe(&leaf);
+                if first.is_none() {
+                    first = Some(leaf);
+                }
+                if counts {
+                    LeafDecision::Accepted
+                } else {
+                    LeafDecision::Rejected
+                }
+            };
+            self.enumerate_leaves(problem, &every_auto, 2, node_budget, &mut on_leaf)
+        };
+        match outcome {
             Err(refusal) => refusal.into_solve_result(),
-            Ok((solutions, complete)) => {
-                // Read the count BEFORE the `into_iter` consumes the vector.
-                let model_count = solutions.len();
-                verdict_from_enumeration(
-                    problem,
-                    solutions.into_iter().next(),
-                    model_count,
-                    complete,
-                    node_budget,
-                )
-            }
+            Ok(complete) => match witnesses.non_uniqueness_error() {
+                Some(error) => SolveResult::Infeasible {
+                    diagnostics: vec![error],
+                },
+                None => {
+                    verdict_from_enumeration(problem, first, model_count, complete, node_budget)
+                }
+            },
         }
     }
 
@@ -1081,9 +1129,10 @@ impl CpSatSolver {
     /// string. There is no second implementation that could drift, so there is
     /// nothing to keep in step.
     ///
-    /// `Infeasible` and `NoProgress` go through `into_ranked_pass_through`,
-    /// reify-ir's canonical anti-drift seam for exactly these two arms
-    /// (constraint.rs:349) — the same one the trait default lift uses.
+    /// `Infeasible` and `NoProgress` go through
+    /// `reify_ir::SolveResult::into_ranked_pass_through`, reify-ir's canonical
+    /// anti-drift seam for exactly these two arms — the same one the trait
+    /// default lift uses.
     ///
     /// # The two callers
     ///
@@ -1297,6 +1346,13 @@ impl CpSatSolver {
         // not be ordered report the first one, feasibility-only. Routing all
         // three through the shared verdict means `solve` and `solve_ranked`
         // cannot drift about the same problem. See `feasibility_ranking`.
+        //
+        // NO strict-auto rule here, nor on the tied-optimum arm below. Under
+        // an objective a strict declaration constrains the ARGMIN set; an
+        // objective that scored nothing established no argmin set (the
+        // `mwaste_coupled_bool.ri` decision of #6554, recorded on that
+        // fixture's row in docs/prds/v0_6/material-waste-cost-minimisation.md
+        // §2.3), and strict ties at the optimum are #8026's.
         let Some((best_score, best_ties)) = best else {
             return lift_feasibility(verdict_from_enumeration(
                 problem,
@@ -1309,11 +1365,12 @@ impl CpSatSolver {
 
         // `RankedCandidate.unique` is a claim about the SCORE — "no other
         // solution with the same objective value exists" (reify-ir
-        // `ranked.rs:83-85`) — not about the model count. Two models tying at
-        // the optimum makes the winner non-unique even though each is
-        // individually a perfectly good answer. This is why `solve_ranked` and
-        // `solve` can honestly disagree about `unique` on one problem once an
-        // objective governs it; `unique_means_something_different_once_an_objective_governs_the_solve`
+        // `RankedCandidate`'s doc on `unique`) — not about the model count.
+        // Two models tying at the optimum makes the winner non-unique even
+        // though each is individually a perfectly good answer. This is why
+        // `solve_ranked` and `solve` can honestly disagree about `unique` on
+        // one problem once an objective governs it;
+        // `unique_means_something_different_once_an_objective_governs_the_solve`
         // pins that divergence as intended.
         //
         // `complete` is a conjunct for the same reason it is in `solve`: a
@@ -1440,9 +1497,10 @@ impl Eq for ScoredModel {}
 /// reuse the lift WITHOUT reusing the search that used to be welded in front of
 /// it — see [`verdict_from_enumeration`] for what that second search cost.
 ///
-/// `Infeasible` and `NoProgress` go through `into_ranked_pass_through`,
-/// reify-ir's canonical anti-drift seam for exactly these two arms
-/// (constraint.rs:349) — the same one the trait default lift uses.
+/// `Infeasible` and `NoProgress` go through
+/// `reify_ir::SolveResult::into_ranked_pass_through`, reify-ir's canonical
+/// anti-drift seam for exactly these two arms — the same one the trait default
+/// lift uses.
 pub(crate) fn lift_feasibility(solved: SolveResult) -> RankedSolveResult {
     match solved {
         SolveResult::Solved { values, unique } => RankedSolveResult::Ranked {
@@ -1488,11 +1546,19 @@ pub(crate) fn lift_feasibility(solved: SolveResult) -> RankedSolveResult {
 /// `solve` enumerates at `cap = 2` and the ranked fallback at `cap = usize::MAX`,
 /// yet both get the same verdict for the same problem. With zero solutions the
 /// cap never trips, so the two searches are the SAME walk. With one, the cap
-/// still never trips. With two or more, `cap = 2` reports
-/// `model_count == 2, complete == false` and the unbounded cap reports
-/// `model_count == n ≥ 2` — and `complete && model_count == 1` is false either
-/// way. `first` is the first model in a fixed depth-first order, so it is the
-/// same model at every cap (D4).
+/// still never trips. With two or more, the `cap = 2` walk reports
+/// `model_count ≥ 2` (every model it saw, rejected leaves included; see
+/// `strict_auto::StrictWitnesses::observe`) and the unbounded cap reports
+/// `model_count == n ≥ 2`; `complete && model_count == 1` is false either way. `first` is the first model in a fixed depth-first
+/// order, so it is the same model at every cap (D4).
+///
+/// # The pure feasibility verdict
+///
+/// This function knows nothing about strict autos. On the feasibility arm the
+/// strict-auto rule (P3 §3.4) runs BEFORE it, in
+/// [`CpSatSolver::solve_with_budget`], and returns its own `Infeasible` when
+/// it fires; the ranked fallback, which always has an objective, never runs
+/// that rule. So the strict decision has exactly one call site.
 fn verdict_from_enumeration(
     problem: &ResolutionProblem,
     first: Option<HashMap<ValueCellId, Value>>,
@@ -1516,18 +1582,12 @@ fn verdict_from_enumeration(
             // reproduce the original lie with better manners. Pinned by
             // `a_model_found_before_the_budget_bit_is_not_reported_as_unique`.
             //
-            // β sets the flag and stops there. It does NOT copy
-            // `DimensionalSolver`'s `finalise_uniqueness` (solver.rs),
-            // which demotes a non-unique STRICT-auto solve to
-            // `Infeasible { ConstraintNonUnique }`. The engine's
-            // non-unique warning is gated on `ap.free` (engine_eval.rs:
-            // `push_merged_cluster_nonunique_warnings` and the
-            // per-template arms of `Engine::eval` and
-            // `Engine::eval_cached`), so nothing user-visible turns
-            // on the strict case yet, and the demotion POLICY belongs
-            // with the step that first makes it observable. See
-            // `a_strict_auto_gets_the_same_honest_flag_and_no_demotion`
-            // and task #6554, which owns that observable half.
+            // This is the flag and nothing more. It does NOT call
+            // `DimensionalSolver`'s `finalise_uniqueness` (solver.rs): a
+            // strict multi-model solve with no objective is caught before
+            // this point by `solve_with_budget`'s strict-auto rule, which
+            // consumes cpsat's own enumerated answer (P3 §3.4, introduced
+            // by #6554).
             //
             // #5388 is this fix's continuous-side twin — the same
             // uniqueness-honesty question for `DimensionalSolver`, in
@@ -1598,12 +1658,13 @@ impl ConstraintSolver for CpSatSolver {
     /// # What this replaces
     ///
     /// Without this override, `CpSatSolver` inherits reify-ir's default lift
-    /// (constraint.rs:564): `solve()`'s answer wrapped in one candidate with
-    /// `objective_score: None` and `BestFound { Unreported }`. The lift is
-    /// honest about knowing nothing, but its practical effect is that a
-    /// `minimize` over a discrete model is SILENTLY IGNORED — `solve()` returns
-    /// the first feasible point in search order, so flipping the sense to
-    /// `maximize` returns the same point (PRD2 §2.3, spike rows n3/n3b).
+    /// (the default `ConstraintSolver::solve_ranked`): `solve()`'s answer
+    /// wrapped in one candidate with `objective_score: None` and
+    /// `BestFound { Unreported }`. The lift is honest about knowing nothing,
+    /// but its practical effect is that a `minimize` over a discrete model is
+    /// SILENTLY IGNORED — `solve()` returns the first feasible point in search
+    /// order, so flipping the sense to `maximize` returns the same point (PRD2
+    /// §2.3, spike rows n3/n3b).
     ///
     /// # Why `ProvenOptimal` is honest here
     ///
@@ -1678,15 +1739,11 @@ mod cpsat_test_fixtures {
 
     /// [`bool_auto`] with `free: false` — a STRICT auto.
     ///
-    /// Exists to pin that the distinction makes NO difference to what cpsat
-    /// reports. `free` is what the engine gates its non-unique WARNING on
-    /// (engine_eval.rs: `push_merged_cluster_nonunique_warnings` and the
-    /// per-template arms of `Engine::eval` and `Engine::eval_cached`), and
-    /// `DimensionalSolver`'s `finalise_uniqueness` (solver.rs) goes further
-    /// still and DEMOTES a non-unique strict solve to
-    /// `Infeasible { ConstraintNonUnique }`. cpsat does neither: it reports
-    /// the honest flag and stops there. That is a deliberate scope line, not an
-    /// oversight, so it gets a fixture and a unit rather than silence.
+    /// The distinction matters on cpsat's feasibility arm: with no objective
+    /// declared, two models that disagree on a strict auto make `solve` report
+    /// `Infeasible { ConstraintNonUnique }` naming both, where free autos get
+    /// `Solved { unique: false }` (P3 §3.4, introduced by #6554; see the
+    /// `strict_auto` module).
     pub(super) fn strict_bool_auto(member: &str) -> AutoParam {
         AutoParam {
             id: ValueCellId::new("S", member),
@@ -2260,9 +2317,9 @@ mod dependent_cell_forward_check_tests {
     /// Whether an overridden auto should be excluded from `auto_params` OUTRIGHT
     /// (expressing the pin as "not an auto to solve") is the real upstream
     /// question. It belongs to `build_auto_param_list`/`build_solver_problem` and
-    /// changes BOTH solvers' semantics, so it is filed as follow-up work rather
-    /// than decided on an amendment pass. This unit pins today's answer so the
-    /// choice is explicit and a future change to it is loud.
+    /// changes BOTH solvers' semantics, so it is not decided here. This unit
+    /// pins today's answer so the choice is explicit and a future change to it
+    /// is loud.
     #[test]
     fn an_overridden_auto_is_searched_rather_than_pinned_to_its_seed() {
         // `S.a` carries the "override" and NO constraint mentions it; `S.b` is
@@ -3510,33 +3567,153 @@ mod unique_honesty_tests {
         );
     }
 
-    /// (f) STRICT AND FREE AUTOS GET THE SAME FLAG. Deliberate scope line, so it
-    /// is pinned rather than left to be inferred from an absence.
+    /// (f) A STRICT AUTO WITH SEVERAL MODELS IS REPORTED NON-UNIQUE.
     ///
-    /// β's job is to make `unique` TRUE-OR-FALSE-AS-MEASURED. It stops there.
-    /// It does NOT copy `DimensionalSolver`'s `finalise_uniqueness`
-    /// (solver.rs), which demotes a non-unique STRICT-auto solve all the
-    /// way to `Infeasible { ConstraintNonUnique }`. Two reasons, both outside
-    /// this task: the engine's non-unique warning is gated on `ap.free`
-    /// (engine_eval.rs: `push_merged_cluster_nonunique_warnings` and the
-    /// per-template arms of `Engine::eval` and `Engine::eval_cached`), so
-    /// nothing user-visible turns on the strict case yet; and the demotion
-    /// POLICY belongs with the step that first makes it observable
-    /// (task #6554).
-    ///
-    /// If a later step adds that demotion, this unit fails — which is the
-    /// correct outcome. It asserts today's contract, not a wish.
+    /// P3 §3.4's row "strict auto + Exhaustive, n > 1 ⇒ Error naming the
+    /// solutions", on cpsat's feasibility arm (introduced by #6554). This unit
+    /// replaced β's scope-line pin (#5468 step-5(f)), which asserted that a
+    /// strict auto got the same `Solved { unique: false }` as a free one. Only
+    /// the variant and code are pinned here; the message is pinned in
+    /// `tests/cpsat_tests.rs`.
     #[test]
-    fn a_strict_auto_gets_the_same_honest_flag_and_no_demotion() {
-        let (_, unique) = solved(CpSatSolver.solve(&a_or_b_with(vec![
+    fn a_strict_auto_with_several_models_is_reported_non_unique() {
+        let result = CpSatSolver.solve(&a_or_b_with(vec![
             strict_bool_auto("a"),
             strict_bool_auto("b"),
-        ])));
+        ]));
 
+        match result {
+            SolveResult::Infeasible { diagnostics } => assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == Some(DiagnosticCode::ConstraintNonUnique)),
+                "`a || b` has three models and both autos are strict; got {diagnostics:?}",
+            ),
+            other => panic!("expected Infeasible {{ ConstraintNonUnique }}; got {other:?}"),
+        }
+    }
+
+    /// Free `b1..b4` declared first, strict `a` last, constraint `a == b1`.
+    /// Every model in the `b1 = true` half has `a = true`; the first model
+    /// disagreeing on `a` lies past that whole half (31 nodes in).
+    fn strict_disagreement_after_a_free_prefix() -> ResolutionProblem {
+        let mut autos: Vec<AutoParam> = ["b1", "b2", "b3", "b4"]
+            .into_iter()
+            .map(bool_auto)
+            .collect();
+        autos.push(strict_bool_auto("a"));
+        problem(
+            autos,
+            vec![(
+                ConstraintNodeId::new("S", 0),
+                CompiledExpr::binop(reify_ir::BinOp::Eq, bref("a"), bref("b1"), Type::Bool),
+            )],
+            Vec::new(),
+        )
+    }
+
+    /// (g) A TRUNCATED LOOK THAT FOUND NO DISAGREEMENT RAISES NO ERROR.
+    ///
+    /// At a node budget of 20 the walk never leaves the `b1 = true` half, so it
+    /// has seen only models agreeing on `a`. The Error must rest on two models
+    /// actually found; this stays the sound `Solved { unique: false }` and
+    /// returns the first model unchanged. A strict + Partial Warning is
+    /// #6901's, not this arm's.
+    #[test]
+    fn a_strict_disagreement_beyond_the_node_budget_raises_no_error() {
+        let p = strict_disagreement_after_a_free_prefix();
+
+        let (values, unique) = solved(CpSatSolver.solve_with_budget(&p, 20));
+
+        for member in ["b1", "b2", "b3", "b4", "a"] {
+            assert_eq!(
+                values.get(&ValueCellId::new("S", member)),
+                Some(&Value::Bool(true)),
+                "the first model is all-true; got {values:?}",
+            );
+        }
         assert!(
             !unique,
-            "`free` is not consulted anywhere in cpsat, and the model count is \
-             the same 3 either way — the flag must be the same honest false",
+            "the search was truncated, so it proved nothing unique"
+        );
+    }
+
+    /// (g′) The same problem at the production budget: the walk looks past the
+    /// free-only variation and names the strict disagreement.
+    #[test]
+    fn a_strict_disagreement_deep_in_the_search_is_named_at_full_budget() {
+        let p = strict_disagreement_after_a_free_prefix();
+
+        match CpSatSolver.solve_with_budget(&p, ENUMERATION_NODE_BUDGET) {
+            SolveResult::Infeasible { diagnostics } => {
+                let [d] = &diagnostics[..] else {
+                    panic!("expected exactly one diagnostic; got {diagnostics:?}");
+                };
+                assert_eq!(d.code, Some(DiagnosticCode::ConstraintNonUnique), "{d:?}");
+                for pair in ["S.a = true", "S.a = false"] {
+                    assert!(
+                        d.message.contains(pair),
+                        "`{pair}` missing from {:?}",
+                        d.message
+                    );
+                }
+                assert!(
+                    !d.message.contains("S.b1"),
+                    "free autos are never named: {:?}",
+                    d.message
+                );
+            }
+            other => panic!("expected Infeasible {{ ConstraintNonUnique }}; got {other:?}"),
+        }
+    }
+
+    /// `mode` (strict unless `free`) fixed by `constraint mode == true`, beside
+    /// free `x, y : Int(0..=9)`: 100 models, all with `mode = true`.
+    fn determined_mode_beside_a_free_product(mode_free: bool) -> ResolutionProblem {
+        let mode = if mode_free {
+            bool_auto("mode")
+        } else {
+            strict_bool_auto("mode")
+        };
+        let (mut autos, constraints) = int_ranges(
+            &[("x", 0, 9), ("y", 0, 9)],
+            vec![(ConstraintNodeId::new("S", 0), eq_true(bref("mode")))],
+        );
+        autos.insert(0, mode);
+        problem(autos, constraints, Vec::new())
+    }
+
+    /// (h) A DETERMINED STRICT AUTO BESIDE A FREE PRODUCT ANSWERS AS THE PLAIN
+    /// WALK DOES.
+    ///
+    /// Every model agrees on strict `mode`, so the strict walk rejects every
+    /// leaf after the first and runs on until the 20-node budget cuts the
+    /// product short; the plain walk (`mode` free) stops at its second leaf.
+    /// The strict walk costs more (measured at `solve_with_budget`'s cap) but
+    /// must return the same answer: the same first model, `unique: false`,
+    /// and no Error.
+    #[test]
+    fn a_determined_strict_auto_beside_a_free_product_answers_as_the_plain_walk_does() {
+        let budget = 20;
+        let (strict_values, strict_unique) = solved(
+            CpSatSolver.solve_with_budget(&determined_mode_beside_a_free_product(false), budget),
+        );
+        let (plain_values, plain_unique) = solved(
+            CpSatSolver.solve_with_budget(&determined_mode_beside_a_free_product(true), budget),
+        );
+
+        assert_eq!(
+            strict_values.get(&ValueCellId::new("S", "mode")),
+            Some(&Value::Bool(true)),
+            "`constraint mode` determines it; got {strict_values:?}",
+        );
+        assert_eq!(
+            strict_values, plain_values,
+            "the strict walk must return the plain walk's first model",
+        );
+        assert!(
+            !strict_unique && !plain_unique,
+            "the free autos vary, so neither walk is unique"
         );
     }
 }
@@ -3546,8 +3723,8 @@ mod unique_honesty_tests {
 // task β #5468).
 //
 // Without an override, `CpSatSolver` inherits the reify-ir default lift
-// (constraint.rs:564): it calls `solve()`, wraps whatever came back in a
-// single candidate with `objective_score: None`, and reports
+// (the default `ConstraintSolver::solve_ranked`): it calls `solve()`, wraps
+// whatever came back in a single candidate with `objective_score: None`, and reports
 // `BestFound { Unreported }`. That lift is honest about knowing nothing — but
 // what it means in practice is that a `minimize` on a discrete model is
 // SILENTLY IGNORED. `solve()` returns the first feasible point in search order;
@@ -3938,9 +4115,9 @@ mod solve_ranked_override_tests {
     ///
     /// `SolveResult::Solved.unique` is a claim about the MODEL COUNT — "exactly
     /// one assignment satisfies these constraints". `RankedCandidate.unique` is
-    /// a claim about the SCORE — reify-ir `ranked.rs:83-85`, "no other solution
-    /// with the SAME OBJECTIVE VALUE". Where no objective governs the solve the
-    /// two coincide, and
+    /// a claim about the SCORE — reify-ir `RankedCandidate`'s doc on `unique`,
+    /// "no other solution with the SAME OBJECTIVE VALUE". Where no objective
+    /// governs the solve the two coincide, and
     /// `a_feasibility_rankings_unique_flag_matches_what_solve_reports` pins
     /// exactly that. Once an objective governs it they come APART, and this
     /// fixture makes them answer OPPOSITELY on one problem: `a || b` has three
@@ -4380,9 +4557,8 @@ mod solve_ranked_override_tests {
 
     /// (g′) A NON-FINITE *FOLD* SCORES NOTHING EITHER — AND MUST NOT PANIC.
     ///
-    /// The direct pin on the cpsat half of task #6377, added by amendment
-    /// after review observed that the five `eval_objective_set` unit cases
-    /// reached this site only by transitive argument.
+    /// The direct pin on the cpsat half of #6377: the `eval_objective_set` unit
+    /// cases reach this site only transitively.
     ///
     /// Unlike (g), where the objective is `Undef` and the *per-term* filter
     /// rejects it, every term here evaluates to a perfectly finite `Int` and

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_reify_audit_ptodo_ratchet_vacuity.sh
 #
 # Meta-test for task #6127 (esc-6087-3), extended by #6241 and #7001: the

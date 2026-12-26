@@ -62,8 +62,8 @@ fn rep_within(param_name: &str, inner_kind: &str, tol: f64) -> CompiledExpr {
             dimension: DimensionVector::LENGTH,
         },
     );
-    CompiledExpr::user_function_call(
-        "RepresentationWithin".to_string(),
+    reify_test_support::builders::user_fn_call(
+        "RepresentationWithin",
         vec![subject_arg, tol_arg],
         Type::Bool,
     )

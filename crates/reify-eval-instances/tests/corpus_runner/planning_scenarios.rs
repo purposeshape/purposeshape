@@ -11,8 +11,10 @@
 //! source can form today, since no constraint reads a pose before the
 //! geometry kinds (#10611), so each placement forms a group of its own; the
 //! classifier's unit test in reify-eval-solve's `unbuilt_kinds.rs` holds
-//! it. Leaf ζ (#11842) adds several tied unknowns (#12086) to this
-//! scenario.
+//! it. Leaf ζ (#11842) adds several tied unknowns (#12086): a part of two
+//! real unknowns that every listed value fits and no objective reads,
+//! beside a part the reference decides, answers "not built yet" for every
+//! unknown of the group.
 //!
 //! The entry `unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open`
 //! carries the structure model, but its rows at `Asm.b`, `Asm/auto[b.len]`
@@ -30,10 +32,10 @@ use reify_eval_solve::kind_ids;
 
 use crate::debug_mode::assert_quiet;
 use crate::ordered_answers::{
-    answers, answers_on, assert_in_both_orders_on, satisfied, summary_totals,
+    answers, answers_on, assert_in_both_orders_on, candidates, mm, satisfied, summary_totals,
 };
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::{load, solve_host, solve_kinds};
+use crate::solving::{Solving, load, solve_host, solve_kinds};
 
 /// The failure "not built yet" for `kind`, as the host answers it.
 pub fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
@@ -64,6 +66,14 @@ const STRUCTURE: &str = "structure def Beam { param len : Length   constraint le
                          auto\n    constraint x == 20mm\n    sub b : Beam where x > 15mm { len \
                          = auto }\n    let y : Length = auto\n    constraint y == 5mm\n    let w \
                          : Length = 3mm\n    constraint w > 0mm\n}\n";
+
+/// Two real unknowns `a` and `b` that every listed value fits and no
+/// objective reads, one part, beside `c`, which `c == 5mm` decides; the
+/// guarded constraint, whose guard is false, joins `a` and `c` in one group.
+const SEVERAL_TIED: &str = "structure def S { param link : Bool = false   let a : Length = \
+                            auto   let b : Length = auto   let c : Length = auto   constraint \
+                            a >= 1mm   constraint b >= 1mm   constraint a + b <= 10mm   \
+                            constraint c == 5mm   constraint a + c <= 100mm where link }\n";
 
 /// A sub placed `at auto` beside nothing else to decide.
 const POSE_ONLY: &str = "structure def Beam { param len : Length = 1mm }\nstructure def X { sub \
@@ -134,6 +144,26 @@ fn scenario_h2_solve() {
             failed: 2,
         }
     );
+
+    let tied = UnbuiltSolve::SeveralTiedRealUnknowns;
+    let lists = candidates(&[
+        ("S.a", &[mm(2.0), mm(4.0)]),
+        ("S.b", &[mm(2.0), mm(4.0)]),
+        ("S.c", &[mm(5.0), mm(6.0)]),
+    ]);
+    assert_in_both_orders_on(
+        solve_host,
+        SEVERAL_TIED,
+        "S",
+        &kinds,
+        Some(&lists),
+        &[
+            ("S/solves.a", not_built_yet(tied)),
+            ("S/solves.b", not_built_yet(tied)),
+            ("S/solves.c", not_built_yet(tied)),
+        ],
+    );
+    assert_eq!(tied.task(), 12086, "the rooms search builds it");
 }
 
 /// A root that writes an objective and no unknown.
@@ -281,7 +311,7 @@ fn solve_runs(source: &str, subs: usize, tuned: bool) -> [u64; 4] {
         &solve_kinds(),
         &[in_entry("Root")],
         &Settings::default(),
-        None,
+        &Solving::default(),
     );
     let mut asked: Vec<String> = vec!["Root/summary".to_owned()];
     asked.extend((0..subs).map(|k| format!("Root.s{k}/summary")));

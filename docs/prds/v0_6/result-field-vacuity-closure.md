@@ -224,6 +224,9 @@ modal rows included:*
 *Measured and NOT declared, each with its reason:*
 - *`solver::multi_case` and `solver::buckling_multi_case` delegate to their single-case producer's
   builder, which carries the declaration.*
+- *`fdm::as_printed_material` (the fidelity ladder, introduced by #11876) delegates to the R-fast and
+  R0 builders, whose declarations name `fdm::as_printed_material_r_fast` and
+  `fdm::as_printed_material_r0`, as `solver::multi_case` delegates to its single-case builder.*
 - *shell-extract's types are not `.ri`-declared; they form an engine-internal node.*
 - *`result_topology`'s `CarriedTopology` / `FaceNormal` / `BoundaryNode` are not `.ri`-declared, and
   only tests write them.*

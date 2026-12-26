@@ -91,8 +91,11 @@ from reify_verify.policy import (
     InfraTier,
     PrioResolution,
     Profile,
+    ResolvedProfile,
     RolePolicy,
     resolve_prio,
+    resolve_profile,
+    test_build_wall,
     test_wall,
 )
 from reify_verify.retry import NO_NEXTEST_SUBSETS
@@ -243,6 +246,7 @@ class Decided:
 
     families: "Families"
     decision: ScopeDecision
+    profile: ResolvedProfile
     step_env: StepEnvironment
     selection: Selection
     narrowing: Narrowing
@@ -281,7 +285,9 @@ def _decide(
 ) -> Decided | Refused:
     """The scope (MERGE_HEAD and the merge base under the raw env), then everything else under
     the planning env. A refusal keeps the diagnostics printed before it."""
+    families = Families.of(action)
     resolved = scope.resolve_scope(invocation, repo_root, env)
+    profile = resolve_profile(invocation.role, invocation.profile_arg)
     step_env = environment.build(invocation.role, role_policy, env, repo_root)
     planning = step_env.planning
     decision, gather_warnings = scope.decide_resolved(resolved, repo_root, planning)
@@ -291,6 +297,9 @@ def _decide(
     )
     diagnostics = (
         *resolved.notices,
+        # --profile steers only the test family: lint and typecheck ignore it, so a widening
+        # that changes nothing they run is not announced.
+        *(profile.notices if families.test else ()),
         *step_env.warnings,
         *gather_warnings,
         *selection_warnings,
@@ -301,7 +310,7 @@ def _decide(
         return Refused((*diagnostics, *declared.lines), declared.exit_code)
     skips, delta_diagnostics = releasescope.decide_release_delta(role_policy, repo_root, planning)
     return Decided(
-        Families.of(action), decision, step_env, selected, narrowed, declared, skips,
+        families, decision, profile, step_env, selected, narrowed, declared, skips,
         (*diagnostics, *delta_diagnostics),
     )
 
@@ -342,7 +351,8 @@ def _compose(
     vitest, vitest_warnings = arm
     header = PlanHeader(
         action=action,
-        profile_selection=invocation.profile_arg or role_policy.default_profile,
+        profile_selection=decided.profile.selection,
+        profile_widened=decided.profile.widened,
         scope=decided.decision.mode,
         include_infra=invocation.include_infra,
         role=invocation.role,
@@ -399,6 +409,7 @@ def _assemble(
         infra_suite_active=infra_suite_active,
         git_env_scrub_prefix=_git_env_scrub_prefix(repo_root, planning) if runs_selective else None,
         test_region=region,
+        caller_names_mesh_worker=caller_names_mesh_worker(planning),
     )
     return Plan(
         retry_marker=retry.marker(
@@ -416,6 +427,12 @@ def _assemble(
         environment=decided.step_env.lines,
         steps=build_steps(inputs),
     )
+
+
+def caller_names_mesh_worker(planning: Mapping[str, str]) -> bool:
+    """Whether the caller's environment already names the mesh worker the tests spawn (an empty
+    value names none, as gen-nextest-config.sh reads it)."""
+    return bool(planning.get(MESH_WORKER_ENV))
 
 
 def _has_test_region(families: "Families", decision: ScopeDecision) -> bool:
@@ -444,7 +461,7 @@ def _region_inputs(
         release_declared=decided.release_declared,
         release_delta_skips=decided.release_delta_skips,
         reaches_gui=narrowing.closure_reaches_reify_gui(decided.decision.mode, narrowed.closure),
-        walls=PassWalls(profile=walls.test, gui_feature=walls.gui_feature_test),
+        walls=PassWalls(profile=walls.test, build=walls.build, gui_feature=walls.gui_feature_test),
         prio=started.prio.prefix,
         test_threads=invocation.test_threads,
         heavy_filter=started.heavy_filter,
@@ -479,9 +496,11 @@ class Families:
 
 @dataclass(frozen=True)
 class Walls:
-    """The outer `timeout` of each pass: each profile's test wall keyed by Profile, then one per other knob."""
+    """The outer `timeout` of each pass: each profile's test wall and build wall keyed by Profile (a
+    None build wall: the profile walls its build and run together), then one per other knob."""
 
     test: Mapping[Profile, str]
+    build: Mapping[Profile, str | None]
     prebuild: str
     clippy: str
     gui_feature_test: str
@@ -490,12 +509,13 @@ class Walls:
     @classmethod
     def resolve(cls, role_policy: RolePolicy, env: Mapping[str, str]) -> tuple["Walls", tuple[str, ...]]:
         """The walls, and one warning per malformed knob: each profile's test wall in Profile order,
-        then prebuild, clippy, gui-feature test and check.
+        then each profile's build wall, then prebuild, clippy, gui-feature test and check.
 
-        Each test wall falls back to the role's test_wall_default, so offline
-        warns once for a malformed release knob (a D8 listed divergence).
+        Each test and build wall falls back to the role's test_wall_default, so
+        offline warns once for a malformed release knob (a D8 listed divergence).
         """
         tests = {profile: test_wall(role_policy, profile, env) for profile in Profile}
+        builds = {profile: test_build_wall(role_policy, profile, env) for profile in Profile}
         others = {
             "prebuild": knobs.resolve(knobs.PREBUILD_TIMEOUT, env),
             "clippy": knobs.resolve(knobs.CLIPPY_TIMEOUT, env),
@@ -504,9 +524,12 @@ class Walls:
         }
         walls = cls(
             test=MappingProxyType({profile: wall.value for profile, wall in tests.items()}),
+            build=MappingProxyType(
+                {profile: None if wall is None else wall.value for profile, wall in builds.items()}
+            ),
             **{name: resolution.value for name, resolution in others.items()},
         )
-        resolutions = (*tests.values(), *others.values())
+        resolutions = (*tests.values(), *filter(None, builds.values()), *others.values())
         return walls, tuple(r.warning for r in resolutions if r.warning)
 
 
@@ -678,6 +701,7 @@ class PlanInputs:
     infra_suite_active: bool
     git_env_scrub_prefix: str | None
     test_region: TestRegion | None
+    caller_names_mesh_worker: bool
 
     def __post_init__(self):
         runs = _runs_selective_infra(
@@ -776,6 +800,10 @@ AUDIT_BINARY_MISSING = ArtifactAssertion(
 )
 CLI_BINARY = "target/release/reify"
 CLI_BINARY_STAMP = HeadStamp("target/.reify-bin-sha")
+MESH_WORKER_PACKAGE = "reify-mesh-worker"
+MESH_WORKER_MANIFEST = "crates/reify-mesh-worker/Cargo.toml"
+MESH_WORKER_FEATURES = ("fault-injection",)
+MESH_WORKER_ENV = "REIFY_MESH_WORKER"
 RUN_ALL_POOL_ENV = (
     ("REIFY_AUDIT_NO_COLD_BUILD", "1"),
     ("REIFY_RUN_ALL_EXCLUDE_HOST_INFRA", "1"),
@@ -968,6 +996,22 @@ def _dep_info_check(inputs: PlanInputs) -> tuple[Step, ...]:
     return (_tool(Phase.POSTFLIGHT, DEP_INFO_CHECK, DEP_INFO_CHECK.path),)
 
 
+def _mesh_worker_prebuild(inputs: PlanInputs) -> tuple[Step, ...]:
+    """Builds the worker the tests spawn, with its faults, in the debug profile for every pass."""
+    if inputs.test_region is None or inputs.caller_names_mesh_worker:
+        return ()
+    build = Cargo(
+        "build", Packages((MESH_WORKER_PACKAGE,)), ("--features", ",".join(MESH_WORKER_FEATURES)),
+        inputs.walls.prebuild, inputs.cargo_prio, stderr_to_stdout=True,
+    )
+    return (
+        Step(
+            StepKind.CARGO, Phase.MESH_WORKER_PREBUILD, Guarded("-f", MESH_WORKER_MANIFEST, build), None,
+            MESH_WORKER_MANIFEST,
+        ),
+    )
+
+
 def _test_region(inputs: PlanInputs) -> tuple[Step, ...]:
     """The nextest passes and their semaphore region; PlanInputs holds one exactly when the plan has it."""
     region = inputs.test_region
@@ -995,6 +1039,7 @@ EMITTERS = (
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
     Emitter("narrow audit prebuild", (), _narrow_audit_prebuild),
     Emitter("selective infra", (), _selective_infra),
+    Emitter("mesh worker prebuild", (), _mesh_worker_prebuild),
     Emitter("test region", (*testregion.GATE_PATHS, DEP_INFO_CHECK.path, LEXER_MODULE), _test_region),
     Emitter("freshness check", (FRESHNESS_CHECK.path,), _freshness_check),
 )

@@ -310,7 +310,9 @@ pub(crate) fn trait_cell_type<'t>(declared: &'t CompiledTrait, name: &str) -> Op
             .find_map(|default| match &default.kind {
                 DefaultKind::Param { cell_type, .. } => Some(cell_type),
                 DefaultKind::Let { cell_type, .. } => cell_type.as_ref(),
-                DefaultKind::Constraint(_) | DefaultKind::Fn(_) | DefaultKind::AssocType(_) => None,
+                DefaultKind::Constraint(_) | DefaultKind::Fn { .. } | DefaultKind::AssocType(_) => {
+                    None
+                }
             })
     })
 }

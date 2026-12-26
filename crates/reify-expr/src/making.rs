@@ -170,14 +170,18 @@ pub(crate) fn function_local(
     value
 }
 
-/// A call of the function written in source `function` that no function
-/// of the unit's table takes: none has its name, or none of that name takes
-/// the call's compiled argument types. Under the old engine's reader it has
-/// no value; under the new engine's the store refuses it, since the walk
-/// cannot evaluate it.
+/// A call whose callee `callee` (module, name and parameter types) the
+/// unit's evaluated function table does not hold. Under the old engine's
+/// reader it has no value and records why: an `OpContractFailed` with
+/// `DiagnosticCode::UnboundCallee` (PRD cross-module-lexical-scoping C-I8,
+/// INV-SF-1). Under the new engine's the store refuses it, since the walk
+/// cannot evaluate it: `NotInTable` when no function has the callee's bare
+/// name, `NoOverloadMatches` when one does.
 #[inline(never)]
-pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
+pub(crate) fn function_not_called(callee: &reify_ir::FnRef, ctx: &EvalContext) -> Value {
+    let function = callee.name();
     let Some(round) = round(ctx) else {
+        crate::push_op_contract_failure(ctx, reify_core::DiagnosticCode::UnboundCallee);
         return Value::Undef;
     };
     let why = if ctx.functions.iter().any(|f| f.name == function) {
