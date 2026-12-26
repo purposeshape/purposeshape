@@ -704,8 +704,8 @@ impl<'a> AuditContext<'a> {
     /// census: `None` when the run has no census (liveness unchecked), else
     /// the one owner predicate, `task_rows::task_liveness`, over the census
     /// status and the corpus entry's `do_not_complete` (false when the corpus
-    /// lacks the task). PDROP's and PVAC's owner lanes both read owners
-    /// through here.
+    /// lacks the task). The declaration detectors' owner lanes (PDROP's and
+    /// the result-field vacuity gate's) both read owners through here.
     pub(crate) fn owner_liveness(&self, owner: u32) -> Option<TaskLiveness<'_>> {
         let statuses = self.status_source.statuses()?;
         let owner = owner.to_string();
