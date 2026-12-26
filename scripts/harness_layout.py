@@ -318,20 +318,10 @@ def _package(raw: dict, workspace_root: str) -> Package:
 
 
 def _binary_ids(raw: dict) -> frozenset[str]:
-    """nextest's binary id of each of a decoded package's lib, bin and test targets."""
-    ids = set()
-    for target in raw["targets"]:
-        kinds = set(target["kind"])
-        if kinds & programs.LIB_TARGET_KINDS:
-            kind, name = programs.ProgramKind.LIB, raw["name"]
-        elif "bin" in kinds:
-            kind, name = programs.ProgramKind.BIN, target["name"]
-        elif "test" in kinds:
-            kind, name = programs.ProgramKind.TEST, target["name"]
-        else:
-            continue
-        ids.add(programs.Program(raw["name"], kind, name).binary_id)
-    return frozenset(ids)
+    """nextest's binary id of each of a decoded package's lib, bin and test targets, by the one rule
+    reify_verify.programs.target_program holds; its ValueError for an unknown kind reaches read_metadata."""
+    found = (programs.target_program(raw["name"], target) for target in raw["targets"])
+    return frozenset(program.binary_id for program in found if program is not None)
 
 
 def read_metadata(root: Path) -> Metadata:

@@ -348,6 +348,35 @@ class TestProgramIds(unittest.TestCase):
             with self.subTest(program=program):
                 self.assertEqual(Program.parse(program.binary_id), program)
 
+    def test_target_program_names_each_lib_bin_and_test_target(self):
+        """The one target-to-program rule pass_programs and harness_layout share."""
+        cases = (
+            (target("alpha", "lib"), Program("alpha", ProgramKind.LIB, "alpha")),
+            (target("alpha_macros", "proc-macro"), Program("alpha", ProgramKind.LIB, "alpha")),
+            (target("alpha-bin", "bin"), Program("alpha", ProgramKind.BIN, "alpha-bin")),
+            (target("common", "test"), Program("alpha", ProgramKind.TEST, "common")),
+            (target("quiet", "bin", test=False), Program("alpha", ProgramKind.BIN, "quiet")),
+        )
+        for raw, expected in cases:
+            with self.subTest(target=raw["name"]):
+                self.assertEqual(programs.target_program("alpha", raw), expected)
+
+    def test_target_program_is_none_for_an_example_bench_or_build_script(self):
+        for raw in (
+            target("demo", "example"),
+            target("demo", "example", test=False),
+            target("speed", "bench"),
+            target("build-script-build", "custom-build", test=False),
+        ):
+            with self.subTest(target=raw["name"], test=raw["test"]):
+                self.assertIsNone(programs.target_program("alpha", raw))
+
+    def test_target_program_refuses_an_unknown_kind(self):
+        with self.assertRaises(ValueError) as caught:
+            programs.target_program("alpha", target("odd", "wasm-thing"))
+        for word in ("odd", "alpha", "wasm-thing"):
+            self.assertIn(word, str(caught.exception))
+
     def test_parse_refuses_other_forms(self):
         for bad in ("alpha::example/demo", "alpha::bench/speed", "alpha::", "", "::common", "a::b::c", "a b"):
             with self.subTest(bad=bad):

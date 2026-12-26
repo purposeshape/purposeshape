@@ -249,9 +249,11 @@ def pass_programs(metadata: Mapping, selection: Selection) -> tuple[Program, ...
         name = package["name"]
         enabled = _enabled_features(package, selection.features)
         for target in package["targets"]:
-            kind = _program_kind(name, target)
-            if kind is None:
+            program = target_program(name, target)
+            if program is None:
+                _refuse_tested_untestable(name, target)
                 continue
+            kind = program.kind
             target_name = target["name"]
             required = list(target.get("required-features") or ())
             dependency_feature = next((f for f in required if "/" in f or f.startswith("dep:")), None)
@@ -269,7 +271,7 @@ def pass_programs(metadata: Mapping, selection: Selection) -> tuple[Program, ...
                 others.append((name, kind, target_name))
                 continue
             if all(feature in enabled for feature in required):
-                found.append(Program(name, kind, name if kind is ProgramKind.LIB else target_name))
+                found.append(program)
                 continue
             enabler = _feature_enabler(metadata, name)
             if enabler is not None:
@@ -331,25 +333,35 @@ def _members(metadata: Mapping) -> dict[str, Mapping]:
     return {package["name"]: package for package in metadata["packages"] if package["id"] in member_ids}
 
 
-def _program_kind(package: str, target: Mapping) -> ProgramKind | None:
-    """The kind of program `target` would be, None for a target that is never one; refuses a tested example or bench."""
+def target_program(package: str, target: Mapping) -> Program | None:
+    """The program a decoded `cargo metadata` target of `package` is, whatever its `test` flag; None for one never a program.
+
+    The single home of the target-to-program rule: pass_programs and
+    harness_layout's left-out check both read it. A lib target (any of
+    LIB_TARGET_KINDS) is named by its package, a bin or integration test by
+    its own name. An example, bench or build script is no program. A target
+    of any other kind is refused, named, never guessed at.
+    """
     kinds = set(target["kind"])
     if kinds & LIB_TARGET_KINDS:
-        return ProgramKind.LIB
+        return Program(package, ProgramKind.LIB, package)
     if "bin" in kinds:
-        return ProgramKind.BIN
+        return Program(package, ProgramKind.BIN, target["name"])
     if "test" in kinds:
-        return ProgramKind.TEST
-    if kinds & UNTESTABLE_TARGET_KINDS:
-        if target["test"]:
-            raise ValueError(
-                f"pass_programs: {'/'.join(sorted(kinds))} target {target['name']!r} of {package!r} has test = true, "
-                "and no target word here builds it"
-            )
+        return Program(package, ProgramKind.TEST, target["name"])
+    if kinds & UNTESTABLE_TARGET_KINDS or BUILD_SCRIPT_KIND in kinds:
         return None
-    if BUILD_SCRIPT_KIND in kinds:
-        return None
-    raise ValueError(f"pass_programs: target {target['name']!r} of {package!r} has unknown kind {sorted(kinds)!r}")
+    raise ValueError(f"target_program: target {target['name']!r} of {package!r} has unknown kind {sorted(kinds)!r}")
+
+
+def _refuse_tested_untestable(package: str, target: Mapping) -> None:
+    """Refuse a tested example or bench: a default test run builds it, and no target word here does."""
+    kinds = set(target["kind"])
+    if kinds & UNTESTABLE_TARGET_KINDS and target["test"]:
+        raise ValueError(
+            f"pass_programs: {'/'.join(sorted(kinds))} target {target['name']!r} of {package!r} has test = true, "
+            "and no target word here builds it"
+        )
 
 
 def _enabled_features(package: Mapping, requested: Iterable[str]) -> frozenset[str]:
