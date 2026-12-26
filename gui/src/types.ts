@@ -479,6 +479,29 @@ export class DebugListenerBindFailure extends Error {
   }
 }
 
+/** `export`'s structured rejection kinds on the wire; mirrors export_error.rs::ExportError's tags. */
+export const EXPORT_ERROR_KINDS = Object.freeze({ noProductBody: 'no_product_body', failed: 'failed' } as const);
+
+/** One of `export`'s structured rejection kinds. */
+export type ExportErrorKind = (typeof EXPORT_ERROR_KINDS)[keyof typeof EXPORT_ERROR_KINDS];
+
+/** `export`'s structured rejection on the wire; mirrors export_error.rs::ExportError. */
+export interface RawExportError {
+  kind: ExportErrorKind;
+  message: string;
+}
+
+/** `export` wrote no file: why, with the backend's message verbatim; not an IPC-level failure. */
+export class ExportError extends Error {
+  readonly kind: ExportErrorKind;
+
+  constructor(kind: ExportErrorKind, message: string) {
+    super(message);
+    this.name = 'ExportError';
+    this.kind = kind;
+  }
+}
+
 /** take_initial_file_load_failure's reply: the argv launch file that failed to load, and why. */
 export interface InitialFileLoadFailure {
   path: string;
@@ -815,6 +838,18 @@ export type ConstraintUpdate = ConstraintData;
 
 /** Supported export formats for geometry. */
 export type ExportFormat = 'step' | 'stl';
+
+/** A failed export attempt, as the Export dialog reports it. */
+export interface ExportFailure {
+  /** The format the export was attempted in. */
+  readonly format: ExportFormat;
+  /** The destination the user chose. */
+  readonly path: string;
+  /** The backend's message, verbatim. */
+  readonly detail: string;
+  /** Whether the export set held no product body (every final body is aux). */
+  readonly noProductBody: boolean;
+}
 
 /**
  * Visibility state for entities in the 3D viewport.

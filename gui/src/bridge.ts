@@ -41,6 +41,7 @@ import type {
   LaunchMode,
   ModeState,
   RawSetModeError,
+  RawExportError,
   InitialFileLoadFailure,
 } from './types';
 import {
@@ -50,6 +51,8 @@ import {
   convertRawPublishedState,
   DebugListenerBindFailure,
   SET_MODE_ERROR_KINDS,
+  EXPORT_ERROR_KINDS,
+  ExportError,
 } from './types';
 import type {
   OutboundMessage,
@@ -220,9 +223,17 @@ export async function takeInitialFileLoadFailure(): Promise<InitialFileLoadFailu
   return invoke<InitialFileLoadFailure | null>('take_initial_file_load_failure');
 }
 
-/** Export geometry to a file in the specified format. */
+/**
+ * Export geometry to a file in the specified format. Rejects with an ExportError
+ * when the `export` command reports why it wrote nothing; any other rejection is
+ * an IPC-level failure, passed through unchanged.
+ */
 export async function exportGeometry(format: string, outputPath: string): Promise<void> {
-  return invoke('export', { format, path: outputPath });
+  try {
+    await invoke('export', { format, path: outputPath });
+  } catch (err) {
+    throw isRawExportError(err) ? new ExportError(err.kind, err.message) : err;
+  }
 }
 
 /** Open a native save-file dialog for export. Returns the chosen path, or null if cancelled. */
@@ -429,6 +440,12 @@ function isRawSetModeError(err: unknown): err is RawSetModeError {
     err['kind'] === SET_MODE_ERROR_KINDS.debugListenerBind &&
     typeof err['message'] === 'string'
   );
+}
+
+const EXPORT_ERROR_KIND_VALUES: readonly unknown[] = Object.values(EXPORT_ERROR_KINDS);
+
+function isRawExportError(err: unknown): err is RawExportError {
+  return isPlainObject(err) && EXPORT_ERROR_KIND_VALUES.includes(err['kind']) && typeof err['message'] === 'string';
 }
 
 /**
