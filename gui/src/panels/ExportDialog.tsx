@@ -1,13 +1,17 @@
 import { type Component, Show, createSignal, onMount } from 'solid-js';
-import type { ExportFormat } from '../types';
+import type { ExportFailure, ExportFormat } from '../types';
 import styles from './ExportDialog.module.css';
 
 export interface ExportDialogProps {
   open: boolean;
   exporting: boolean;
+  /** The last attempt's failure, shown until the dialog closes or another attempt starts. */
+  failure?: ExportFailure | null;
   onExport: (format: ExportFormat) => void;
   onClose: () => void;
 }
+
+const FAILURE_ID = 'export-dialog-failure';
 
 const FOCUSABLE_SELECTOR = 'button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -73,6 +77,7 @@ export const ExportDialog: Component<ExportDialogProps> = (props) => {
           role="dialog"
           aria-modal="true"
           aria-labelledby="export-dialog-title"
+          aria-describedby={props.failure ? FAILURE_ID : undefined}
           onClick={(e) => e.stopPropagation()}
         >
           <h2 id="export-dialog-title" class={styles.title}>Export Geometry</h2>
@@ -82,6 +87,35 @@ export const ExportDialog: Component<ExportDialogProps> = (props) => {
               <span class={styles.spinner} data-testid="export-spinner" />
               Exporting...
             </div>
+          </Show>
+
+          <Show when={props.failure}>
+            {(failure) => (
+              <div id={FAILURE_ID} class={styles.failure} role="alert" data-testid="export-failure">
+                <p class={styles.failureSummary}>
+                  {failure().format.toUpperCase()} export to <code>{failure().path}</code> failed. No export was saved.
+                </p>
+                <p class={styles.failureDetail}>Details: {failure().detail}</p>
+                <Show when={failure().noProductBody}>
+                  <div class={styles.failureGuidance} data-testid="export-failure-guidance">
+                    <p>
+                      Export saves the design's final body: the last body each structure declares, counting aux
+                      bodies. A final body marked aux is left out, so there was nothing to export, even though an
+                      earlier body may be visible. Export does not substitute a helper body, the whole view or
+                      another file.
+                    </p>
+                    <ul>
+                      <li>Declare the body you want to export last, after any aux bodies, then export again.</li>
+                      <li>
+                        If the design declares outputs (such as STLOutput or STEPOutput), run{' '}
+                        <code>reify build &lt;file&gt; --out-dir &lt;dir&gt;</code> without <code>-o</code> to write
+                        them; Export does not run them.
+                      </li>
+                    </ul>
+                  </div>
+                </Show>
+              </div>
+            )}
           </Show>
 
           <div class={styles.field}>
