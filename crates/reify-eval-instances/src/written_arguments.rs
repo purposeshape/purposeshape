@@ -142,32 +142,35 @@ impl WrittenArguments {
         &self.arguments
     }
 
-    /// What was written for `parameter`: its last argument, unless there
-    /// are several and any is guarded; none where no argument names it. An
-    /// argument written `auto` is an unknown, with no unit, and a guard
-    /// with no unit makes its argument one with no unit, whatever it is.
+    /// What was written for `parameter`: its first argument, unless there
+    /// are several and any is guarded; none where no argument names it. Of
+    /// two unguarded arguments for one parameter the first holds (decision
+    /// D19 of docs/prds/solve-on-the-core.md, specification 4.9); the second
+    /// output warns at the second. An argument written `auto` is an unknown,
+    /// with no unit, and a guard with no unit makes its argument one with no
+    /// unit, whatever it is.
     pub(crate) fn for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
         let written: Vec<&Argument> = self
             .arguments
             .iter()
             .filter(|argument| argument.parameter == *parameter)
             .collect();
-        let last = written.last()?;
+        let first = written.first()?;
         if written.len() > 1 && written.iter().any(|argument| argument.guard.is_some()) {
             return Some(WrittenArgument::SeveralGuarded);
         }
-        let guard = last.guard;
+        let guard = first.guard;
         if guard.is_some_and(|guard| guard.unit.is_none()) {
             return Some(WrittenArgument::NoUnit { guard });
         }
-        if last.unknown {
+        if first.unknown {
             return Some(WrittenArgument::Unknown { guard });
         }
-        Some(match (last.unit, guard) {
+        Some(match (first.unit, guard) {
             (Some(unit), None) => WrittenArgument::Unit {
-                written_in: last.written,
+                written_in: first.written,
                 unit,
-                autos_at: self.autos_at(last),
+                autos_at: self.autos_at(first),
             },
             (Some(unit), Some(guard)) => WrittenArgument::Guarded { guard, unit },
             (None, guard) => WrittenArgument::NoUnit { guard },

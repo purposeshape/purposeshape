@@ -23,7 +23,9 @@
 //! under the same choice.
 //!
 //! A cell is evaluated from the unit of the argument its declarer wrote for
-//! it, where one was written, keyed by the writer's definition; else from
+//! it, where one was written, keyed by the writer's definition (of two
+//! unguarded arguments for it, the first: decision D19 of
+//! docs/prds/solve-on-the-core.md, specification 4.9); else from
 //! the argument it was made with, for an instance made by an expression
 //! ([`crate::made_arguments`]); else from the own unit of its chosen
 //! declaration, keyed by the instance's definition; else from none. A
