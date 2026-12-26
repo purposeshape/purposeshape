@@ -12,10 +12,10 @@
 //!   `UndeclaredWrite`) is not that type. The literal may start on the next
 //!   line.
 //! - **Strays.** [`read_literals`] is header-only: a literal of the type that
-//!   is not a header's own (an element of a `const ALL: &[T]`, a fn's value)
-//!   is not seen. That is PDROP's reader. [`read_literals_and_strays`], which
-//!   PVAC reads with, also reports each such stray as an [`Unreadable`] at its
-//!   line. A stray is the name (optionally path-qualified) followed by `{`,
+//!   is not a header's own (an element of a `const ALL: &[T]`, a fn's value,
+//!   a match-arm value `=> T { .. }`) is not seen. That is PDROP's reader.
+//!   [`read_literals_and_strays`], which PVAC reads with, also reports each
+//!   such stray as an [`Unreadable`] at its line. A stray is the name (optionally path-qualified) followed by `{`,
 //!   outside test items and every header's tokenized lines, unless the token
 //!   before it makes it a definition (`struct`, `enum`, `union`, `trait`), an
 //!   impl (`impl`, `impl<..>`, `for`), a return type (`->`) or a `let` or
@@ -60,8 +60,9 @@ pub(crate) fn read_literals<T>(
 
 /// [`read_literals`], plus an [`Unreadable`] at the line of each stray
 /// literal: a `type_name { .. }` struct literal outside every `#[cfg(test)]`
-/// item that no header's literal holds, such as an array element or a fn's
-/// value. Each is in source order among the headers' results.
+/// item that no header's literal holds, such as an array element, a fn's
+/// value or a match-arm value. Each is in source order among the headers'
+/// results.
 pub(crate) fn read_literals_and_strays<T>(
     content: &str,
     type_name: &str,
@@ -121,8 +122,8 @@ fn read<T>(
                 line,
                 reason: format!(
                     "a `{type_name} {{ .. }}` literal that is not the initialiser of its own \
-                     `const` or `static` typed `{type_name}` (an array element, or a fn's \
-                     value), so no reader can place it; give it its own const (a destructuring \
+                     `const` or `static` typed `{type_name}` (an array element, a fn's value, \
+                     or a match-arm value), so no reader can place it; give it its own const (a destructuring \
                      pattern reads as one too: destructure with `let`)"
                 ),
             };
@@ -136,7 +137,8 @@ fn read<T>(
 /// The 1-based line of each `type_name { .. }` struct literal on the lines
 /// `open` marks, read as one token stream: the name, optionally
 /// path-qualified, followed by `{`, unless [`names_no_literal`] says the
-/// token before its path makes it something else.
+/// tokens before its path make it something else: `->`'s `>` and the `>`
+/// closing an `impl<..>` list do, while a `=>` arm value is a literal.
 fn stray_lines(lines: &[CodeLine<'_>], open: &[bool], type_name: &str) -> Vec<usize> {
     let tokens: Vec<Token> = lines
         .iter()
@@ -162,28 +164,67 @@ fn stray_lines(lines: &[CodeLine<'_>], open: &[bool], type_name: &str) -> Vec<us
         if start >= 1 && tokens[start - 1].tok == Tok::PathSep {
             start -= 1;
         }
-        let before = start.checked_sub(1).map(|i| &tokens[i].tok);
-        if !names_no_literal(before) {
+        if !names_no_literal(&tokens, start) {
             found.push(token.line);
         }
     }
     found
 }
 
-/// Whether `before`, the token before a `Name {` (path included), makes it
+/// Whether the tokens before a `Name {` whose path starts at `start` make it
 /// something other than a struct literal: the name being defined or
-/// implemented (`struct`, `enum`, `union`, `trait`, `impl`, `impl<..>`'s
-/// `>`, `impl Trait for`), a return type (`->`'s `>`), or a `let` or `for`
-/// pattern.
-fn names_no_literal(before: Option<&Tok>) -> bool {
-    match before {
-        Some(Tok::Ident(word)) => matches!(
+/// implemented (`struct`, `enum`, `union`, `trait`, `impl`, the `>` closing
+/// an `impl<..>` generic list, `impl Trait for`), a return type (the `>` of
+/// `->`), or a `let` or `for` pattern. Any other `>`, such as the `>` of a
+/// `=>` match arm, leaves a literal: a match-arm value is a stray.
+fn names_no_literal(tokens: &[Token], start: usize) -> bool {
+    let Some(before) = start.checked_sub(1) else {
+        return false;
+    };
+    match &tokens[before].tok {
+        Tok::Ident(word) => matches!(
             word.as_str(),
             "struct" | "enum" | "union" | "trait" | "impl" | "for" | "let"
         ),
-        Some(Tok::Punct('>')) => true,
+        Tok::Punct('>') => {
+            is_arrow_half(tokens, before, '-') || closes_impl_generics(tokens, before)
+        }
         _ => false,
     }
+}
+
+/// Whether the `>` at `at` is the second half of an arrow whose first half
+/// is `first`: `-` for `->`, `=` for `=>`.
+fn is_arrow_half(tokens: &[Token], at: usize, first: char) -> bool {
+    at.checked_sub(1)
+        .is_some_and(|i| tokens[i].tok == Tok::Punct(first))
+}
+
+/// Whether the `>` at `at` closes a generic list opened directly after
+/// `impl`. Scanning back, an arrow's `>` (`->`, `=>`) is no bracket, any
+/// other `>` opens a level and `<` closes one; a `{`, `}`, `;` or the start
+/// of the stream ends the scan with no list, since an impl header's generic
+/// list holds none of those.
+fn closes_impl_generics(tokens: &[Token], at: usize) -> bool {
+    let mut depth = 1usize;
+    for i in (0..at).rev() {
+        match tokens[i].tok {
+            Tok::Punct('>') if !is_arrow_half(tokens, i, '-') && !is_arrow_half(tokens, i, '=') => {
+                depth += 1;
+            }
+            Tok::Punct('<') => {
+                depth -= 1;
+                if depth == 0 {
+                    return i
+                        .checked_sub(1)
+                        .is_some_and(|b| matches!(&tokens[b].tok, Tok::Ident(kw) if kw == "impl"));
+                }
+            }
+            Tok::Punct('{' | '}' | ';') => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The index of the token after the `=` of a `const`/`static` header typed

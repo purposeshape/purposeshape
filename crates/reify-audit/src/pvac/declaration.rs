@@ -19,8 +19,9 @@
 //!   field, struct-update `..`) is an `Unreadable` at the header, naming the
 //!   field and the token.
 //! - **Strays.** A literal of either type that is not its own header's (an
-//!   array element, a fn's value) is an `Unreadable` at its own line, so no
-//!   declaration or registry entry goes unread for its position.
+//!   array element, a fn's value, a match-arm value) is an `Unreadable` at
+//!   its own line, so no declaration or registry entry goes unread for its
+//!   position.
 //! - **Lines.** A declaration or registry entry is at its header line; each
 //!   set entry at the line of its `field` literal.
 
