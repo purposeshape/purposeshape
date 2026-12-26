@@ -17,7 +17,7 @@
 
      THE CALL FORM COLUMN is therefore UNPINNED, and it is the column whose errors are silent.
      A wrong arity is not a compile error: the compiler types a topology-selector call from its
-     NAME alone, and eval's arity gate — crates/reify-eval/src/geometry_ops.rs::expected_arity —
+     NAME alone, and eval's arity gate — crates/reify-eval/src/geometry_ops/selector_eval/helper.rs::expected_arity —
      declines to dispatch, so the cell stays `Value::Undef`, reported only by an undef note
      (OpContractViolation) with no error and exit 0. Measured 2026-12-01: a two-argument
      `faces_by_normal(b, dir(0, 0, 1))` passes `reify check` and evaluates to undef. Check an

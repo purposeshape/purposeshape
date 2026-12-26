@@ -636,7 +636,7 @@ fn audit_passes_real_cites_and_buckets_only_rs_and_ri_files() {
         "{this_test_file}\n\
          `examples/half_space.ri`\n\
          `docs/prds/v0_6/doc-chunk-truth-enforcement.md`\n\
-         crates/reify-eval/src/geometry_ops.rs::expected_arity\n"
+         crates/reify-eval/src/geometry_ops/selector_eval/helper.rs::expected_arity\n"
     );
 
     let audit = audit_cited_paths("chunks/synthetic.md", &md);
@@ -683,7 +683,7 @@ wrapped and never tabulated.
 
   claim 1 — PINNED by
     crates/reify-compiler/tests/harness_doc_chunks/chunk_prose.rs::code_spans_are_returned_in_document_order_with_their_opening_line
-    crates/reify-eval/src/geometry_ops.rs::expected_arity
+    crates/reify-eval/src/geometry_ops/selector_eval/helper.rs::expected_arity
 -->
 ";
 
@@ -703,7 +703,7 @@ fn an_inventory_note_is_one_note_whose_cite_lines_are_read_and_whose_template_is
                 )
             ),
             (
-                "crates/reify-eval/src/geometry_ops.rs".to_string(),
+                "crates/reify-eval/src/geometry_ops/selector_eval/helper.rs".to_string(),
                 Some("expected_arity".to_string())
             ),
         ],
