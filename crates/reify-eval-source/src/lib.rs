@@ -6,6 +6,11 @@
 //! are read from the existing compile's output, which runs unchanged as the
 //! resolver; its diagnostics are not forwarded, since the two lowerings
 //! disagree by design on what compiles.
+//!
+//! The second output raises warnings of its own, coded, on a separate
+//! channel, `SourceOutput::warnings`: a repeated braces assignment (leaf ψ₃,
+//! docs/prds/solve-on-the-core.md). Its `diagnostics` keep every other
+//! report, the expression compiler's warnings among them.
 
 mod affect_closures;
 mod affect_sources;
@@ -65,6 +70,7 @@ mod reached_functions;
 mod recursion;
 mod reference_table;
 mod refusal;
+mod repeated_assignments;
 mod repeated_names;
 mod search_reads;
 mod search_units;
@@ -137,6 +143,11 @@ pub struct SourceOutput {
     /// no unit. A definition that repeats an earlier name in its module is
     /// reported and not listed.
     pub diagnostics: Vec<Diagnostic>,
+    /// The second output's own coded warnings, and nothing else: a braces
+    /// body that assigns one target twice, unguarded
+    /// (`RepeatedBracesAssignment`). Every other report, the expression
+    /// compiler's warnings included, is in `diagnostics`.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Lower the program rooted at `entry_path`, whose text is `entry_source`
@@ -150,11 +161,13 @@ pub fn compile_entry(entry_path: &Path, entry_source: &str) -> Result<SourceOutp
         None
     };
     let mut diagnostics = Vec::new();
+    let mut warnings = Vec::new();
     let mut definitions = program.lower(
         stdlib_modules::compiled(),
         stdlib_modules::contexts()?,
         stdlib.map_or(&[], |stdlib| stdlib.definitions.as_slice()),
         &mut diagnostics,
+        &mut warnings,
     )?;
     if let Some(stdlib) = stdlib {
         definitions.extend(stdlib.definitions.iter().cloned());
@@ -163,5 +176,6 @@ pub fn compile_entry(entry_path: &Path, entry_source: &str) -> Result<SourceOutp
     Ok(SourceOutput {
         definitions: DefinitionList::new(definitions),
         diagnostics,
+        warnings,
     })
 }

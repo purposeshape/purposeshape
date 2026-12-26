@@ -40,6 +40,7 @@ use crate::port_body;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
+use crate::repeated_assignments::RepeatedAssignments;
 use crate::repeated_names::{Context, Namespace, RepeatedNames};
 use crate::search_reads::SearchReads;
 use crate::specialisation::Substitution;
@@ -454,6 +455,9 @@ pub(crate) struct LoweredTable {
     /// Its subs' and keyed entries' arguments written by path, resolved once
     /// every table exists.
     pub(crate) path_arguments: PathArguments,
+    /// The assignments its subs' and keyed entries' braces repeat, warned of
+    /// once every table is lowered.
+    pub(crate) repeated_assignments: RepeatedAssignments,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -513,6 +517,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         repeated_names: RepeatedNames::default(),
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
+        repeated_assignments: RepeatedAssignments::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -590,6 +595,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         repeated_names: RepeatedNames::default(),
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
+        repeated_assignments: RepeatedAssignments::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -992,6 +998,7 @@ struct Lowering<'l> {
     repeated_names: RepeatedNames,
     argument_names: ArgumentNames,
     path_arguments: PathArguments,
+    repeated_assignments: RepeatedAssignments,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -1030,6 +1037,7 @@ impl<'l> Lowering<'l> {
             repeated_names: self.repeated_names,
             argument_names: self.argument_names,
             path_arguments: self.path_arguments,
+            repeated_assignments: self.repeated_assignments,
         }
     }
 
@@ -1842,6 +1850,7 @@ impl<'l> Lowering<'l> {
             }
             _ => None,
         };
+        self.repeated_assignments.record(instance, written.names);
         let written_lets = braces::written_lets(instance.members.unwrap_or_default());
         let let_names: Vec<&str> = written_lets
             .iter()

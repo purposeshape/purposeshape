@@ -30,6 +30,7 @@ use crate::module_context::{ModuleContext, ModuleSet};
 use crate::path_arguments::{Declaration, Declared, PathArguments};
 use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
+use crate::repeated_assignments::RepeatedAssignments;
 use crate::repeated_names::RepeatedNames;
 use crate::search_units;
 use crate::specialisation_reports::report_unrepeated;
@@ -46,12 +47,15 @@ use crate::value_member_reads::{self, WalkedFunctions};
 /// `modules`. A defect found typing a unit's references goes to
 /// `diagnostics`; one a specialisation's units repeat is dropped
 /// (`specialisation_reports`). A read of a private `let` in the body of a
-/// function some unit reaches goes there once (`value_member_reads`).
+/// function some unit reaches goes there once (`value_member_reads`). The
+/// second output's own warnings go to `warnings`, each site once
+/// ([`crate::repeated_assignments`]).
 pub(crate) fn finish<'p, 'm>(
     lowered: Vec<LoweredDefinition>,
     stdlib: &[Definition],
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
+    warnings: &mut Vec<Diagnostic>,
 ) -> Vec<Definition> {
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
@@ -84,6 +88,7 @@ pub(crate) fn finish<'p, 'm>(
             repeated_names,
             argument_names,
             path_arguments,
+            repeated_assignments,
         } = table;
         subject_checks.extend(checks);
         used.push(uses::uses(
@@ -104,6 +109,7 @@ pub(crate) fn finish<'p, 'm>(
                 repeated_names,
                 argument_names,
                 path_arguments,
+                repeated_assignments,
             },
         ));
     }
@@ -133,7 +139,7 @@ pub(crate) fn finish<'p, 'm>(
                     &mut walked_functions,
                     &mut found,
                 );
-                checks.check(&units, &index, &mut found);
+                checks.check(&units, &index, &mut found, warnings);
                 report_unrepeated(diagnostics, found);
                 units
             } else {
@@ -146,7 +152,7 @@ pub(crate) fn finish<'p, 'm>(
                     &mut walked_functions,
                     diagnostics,
                 );
-                checks.check(&units, &index, diagnostics);
+                checks.check(&units, &index, diagnostics, warnings);
                 units
             }
         })
@@ -201,6 +207,8 @@ struct TableChecks {
     argument_names: ArgumentNames,
     /// The arguments its subs and keyed entries write by path.
     path_arguments: PathArguments,
+    /// The assignments its subs' and keyed entries' braces repeat.
+    repeated_assignments: RepeatedAssignments,
 }
 
 impl TableChecks {
@@ -208,8 +216,15 @@ impl TableChecks {
     /// read through `index`, its reports appended to `diagnostics`. A sub
     /// declared in a trait is lowered once in each conforming definition's
     /// table, so an argument's or a path's report at a site already reported
-    /// is dropped (`specialisation_reports`).
-    fn check(self, units: &Units, index: &Index<'_, '_, '_>, diagnostics: &mut Vec<Diagnostic>) {
+    /// is dropped (`specialisation_reports`), and so is a repeated
+    /// assignment's warning, which goes to `warnings`.
+    fn check(
+        self,
+        units: &Units,
+        index: &Index<'_, '_, '_>,
+        diagnostics: &mut Vec<Diagnostic>,
+        warnings: &mut Vec<Diagnostic>,
+    ) {
         self.repeated_names.check(units, diagnostics);
         let mut found = Vec::new();
         self.argument_names.check(
@@ -231,6 +246,7 @@ impl TableChecks {
             &mut found,
         );
         report_unrepeated(diagnostics, found);
+        self.repeated_assignments.report(warnings);
     }
 }
 

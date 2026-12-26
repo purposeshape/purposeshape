@@ -879,6 +879,9 @@ pub enum DiagnosticCode {
     /// Error: the last name of a path argument is a `let`, which cannot be
     /// set from outside. Origin: the second output.
     PathLastNameIsLet,
+    /// Warning: one braces body assigns one target twice, unguarded; the
+    /// first holds. Origin: the second output.
+    RepeatedBracesAssignment,
     /// Error: a parse error with no more specific kind.
     ParseSyntaxError,
     /// Error: the grammar joined a member-list line onto the previous member.

@@ -154,13 +154,15 @@ impl ProgramModules {
     /// and what their units read in any user module or in
     /// `stdlib_definitions`. Then the specialisations they reach, which the
     /// standard library does not list, each once. A recursion through their
-    /// subs, the specialisations' included, with no guard is reported.
+    /// subs, the specialisations' included, with no guard is reported. The
+    /// second output's own warnings go to `warnings`.
     pub(crate) fn lower(
         &self,
         stdlib: &[CompiledModule],
         stdlib_contexts: &[ModuleContext<'_>],
         stdlib_definitions: &[Definition],
         diagnostics: &mut Vec<Diagnostic>,
+        warnings: &mut Vec<Diagnostic>,
     ) -> Result<Vec<Definition>, SourceRefusal> {
         let contexts: Vec<ModuleContext<'_>> = self
             .modules
@@ -205,6 +207,7 @@ impl ProgramModules {
             stdlib_definitions,
             &modules,
             diagnostics,
+            warnings,
         ))
     }
 }
