@@ -51,7 +51,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'd198ab40f330ad3b1093122d424be27e1033329c'
+blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -74,7 +74,7 @@ holds as any drop does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f9bcd8945765a433ed8bc6abd41b11277a5625fc'
+blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
 what = '''
 `Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`, `take_poll`;
 since #12077 `Task::ran_section`, which lets no holder go'''

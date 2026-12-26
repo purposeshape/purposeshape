@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = 'dbea5d606e974f5d4611f29e383ea88ecaadf910'
+blob = 'b5cf47b4dd6b258662ee2c6d7e7ef6b2fde55101'
 what = '''
 `InProgress`: `stands`, `asks`, `ended`, `asked`, `joinable`, `join`, `left`:
 where a run stands, which lookups follow or join it, and when they are
@@ -15,7 +15,7 @@ it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'd198ab40f330ad3b1093122d424be27e1033329c'
+blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
@@ -106,7 +106,7 @@ section a run passed, which a lookup probes and follows'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = 'b8d2829fdeead20a207ed1926d8871aae179fddb'
+blob = '34df79bcd6d52b90fa6c10f48da0a47844a02d74'
 what = '''
 what enters a key, so what makes two nodes one computation: the recipe's key,
 then one step per read request, over its items and the contents they read, in
@@ -125,7 +125,7 @@ body'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '93e0054ee9afb657ab1cfd003ace8fec7513a458'
+blob = '3989670b39fb037867b824aa51d19f491424d1e2'
 what = '''
 what makes two nodes one computation: a lookup following the store from its
 recipe's key through the contents of what each stored request reads, to a
@@ -159,7 +159,7 @@ changes no decision)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '2abdbdae9d739b88c9a2c3bc664c6907a534c499'
+blob = '09fae2779dbd481640e3c04018781a5eba50adca'
 what = '''
 `Entry::declared_child` (in `index.rs` until #12070 moved it here), which
 `Walk::decide` calls for its reader-first test since #10576: a node one step
@@ -185,7 +185,7 @@ amendment log)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'a3bf8f9f368dbda2fb3c67c20da62aac5b6de6de'
+blob = 'fbc1110a2588bd779b7a6808fcb171269fd73640'
 what = '''
 `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so

@@ -22,7 +22,7 @@ chain passed it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = 'b8d2829fdeead20a207ed1926d8871aae179fddb'
+blob = '34df79bcd6d52b90fa6c10f48da0a47844a02d74'
 what = '''
 `Key::then`, `Key::through_view` (each item with its content and whether it
 depended on the view; each asserts one content, and one flag, per item);
@@ -36,7 +36,7 @@ enters the run's record instead) and `Chain::engines`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '93e0054ee9afb657ab1cfd003ace8fec7513a458'
+blob = '3989670b39fb037867b824aa51d19f491424d1e2'
 what = '''
 `Lookup`, `Check`, `CheckStep`; the entry `Lookup::found` makes, with its
 `run_declarers`, its record of the children declared, with their declarations
@@ -52,7 +52,7 @@ and `Lookup::engines`, which the entry `found` makes carries (`Entry::engines`)'
 
 [[file]]
 path = 'crates/reify-eval-core/src/rested_on.rs'
-blob = 'fbd4ec5eeb8b7322c453ef06b688a7ce8184ecf2'
+blob = '85f007cb312ada5ef5ddd57cd98bc8e58079f1b9'
 what = '''
 `Frame::holds` (with the recipes of the nodes that depended), `Frame::encode`
 (the recipes), `Member::read_from`, `RestedOn`, `Recording::answered` and
@@ -86,7 +86,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/engine.rs'
-blob = '0952be46bc2f9ab27d3bfcfd6bbbcfa543a44b8e'
+blob = 'f9b85b466e58bc4bd408606e02318961aa5545a6'
 what = '''
 `OutsideEngine` (a name and a version; `OutsideEngine::encode`, which
 `Key::after_section` and `Frame::encode` hash), `EngineUse` (a section's
@@ -104,7 +104,7 @@ core's lookups and records are judged against (since #12077)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f9bcd8945765a433ed8bc6abd41b11277a5625fc'
+blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
 what = '''
 `Task::answer_read`: the dependence flags of a read through a view, hashed into
 the chain; `Task::filed_at`; since #12077 `Task::ran_section` (the step its
@@ -113,7 +113,7 @@ engine noted in its own recording) and `Task::engines`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = 'dbea5d606e974f5d4611f29e383ea88ecaadf910'
+blob = 'b5cf47b4dd6b258662ee2c6d7e7ef6b2fde55101'
 what = '''
 `InProgress`, the runs in flight as the part of the store's tree of keys not
 filed yet: the request each run made at each key, which a lookup at a key where
@@ -272,7 +272,7 @@ with #12070'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '2abdbdae9d739b88c9a2c3bc664c6907a534c499'
+blob = '09fae2779dbd481640e3c04018781a5eba50adca'
 what = '''
 since #12070, out of `index.rs`: `Entry::is_inheritable` (a declarer is
 inherited, and so is what lies at and under its children; a view-opener only
@@ -339,7 +339,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'd198ab40f330ad3b1093122d424be27e1033329c'
+blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -396,7 +396,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/builder.rs'
-blob = 'cc30525920bd09eec4bb0f4ef372dca3b78637b6'
+blob = '2a61f38690aef436c1d0c76b93cd44b0c9990c85'
 what = '''
 `Builder::on_store`, whose store's results are found only where this core's
 resource of a section's type states the engine the other core's did (since
@@ -404,7 +404,7 @@ resource of a section's type states the engine the other core's did (since
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'a3bf8f9f368dbda2fb3c67c20da62aac5b6de6de'
+blob = 'fbc1110a2588bd779b7a6808fcb171269fd73640'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a

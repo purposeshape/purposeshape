@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'a3bf8f9f368dbda2fb3c67c20da62aac5b6de6de'
+blob = 'fbc1110a2588bd779b7a6808fcb171269fd73640'
 what = '''
 `Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`,
 `wait`, `run`, `drain`, `trim`: the calls the moves make; `Core::reads` and
@@ -31,7 +31,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'd198ab40f330ad3b1093122d424be27e1033329c'
+blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -187,7 +187,7 @@ moved to `entry.rs`, and the kept set to `kept_set.rs`, with #12070'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '2abdbdae9d739b88c9a2c3bc664c6907a534c499'
+blob = '09fae2779dbd481640e3c04018781a5eba50adca'
 what = '''
 since #12070, out of `index.rs`: `Entry::declared_child`, the one rule that a
 node one step below an answer, at a step its run declared, is a child it
@@ -395,7 +395,7 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = 'dbea5d606e974f5d4611f29e383ea88ecaadf910'
+blob = 'b5cf47b4dd6b258662ee2c6d7e7ef6b2fde55101'
 what = '''
 `InProgress`: the runs in flight a lookup at a key where nothing is filed
 follows (the request a run made there) or joins (a run standing there), on
@@ -445,7 +445,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/engine.rs'
-blob = '0952be46bc2f9ab27d3bfcfd6bbbcfa543a44b8e'
+blob = 'f9b85b466e58bc4bd408606e02318961aa5545a6'
 what = '''
 `impl Fingerprinted for OutsideEngine`, for `EngineUse` and for `Engines`
 (since #12077): what each describes of itself, judged by the soundness test and
@@ -508,7 +508,7 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = 'b8d2829fdeead20a207ed1926d8871aae179fddb'
+blob = '34df79bcd6d52b90fa6c10f48da0a47844a02d74'
 what = '''
 `impl Fingerprinted for Key` and for `Chain`: what each describes of itself and
 what it leaves out by name, judged by the soundness test and
@@ -519,7 +519,7 @@ shown by no test to matter (SKILL.md, \"Shown by no test to matter\")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '93e0054ee9afb657ab1cfd003ace8fec7513a458'
+blob = '3989670b39fb037867b824aa51d19f491424d1e2'
 what = '''
 `impl Fingerprinted for Lookup` and for `Check`: what each describes of itself
 and what it leaves out by name, judged by the soundness test and
@@ -605,7 +605,7 @@ resource states, described, which
 
 [[file]]
 path = 'crates/reify-eval-core/src/rested_on.rs'
-blob = 'fbd4ec5eeb8b7322c453ef06b688a7ce8184ecf2'
+blob = '85f007cb312ada5ef5ddd57cd98bc8e58079f1b9'
 what = '''
 `impl Fingerprinted for Read`, for `Site`, for `RestedOn`, for `Trials` and for
 `Recording`: what each describes of itself and what it leaves out by name,
@@ -627,7 +627,7 @@ fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f9bcd8945765a433ed8bc6abd41b11277a5625fc'
+blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
 what = '''
 `impl Fingerprinted for Task`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
