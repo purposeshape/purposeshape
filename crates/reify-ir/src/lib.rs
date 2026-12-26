@@ -49,6 +49,7 @@ mod op_control;
 pub mod persistent;
 pub mod product_tree;
 pub mod provenance;
+pub mod quantity;
 pub mod ranked;
 pub mod realized_query;
 pub mod reflective_query;
