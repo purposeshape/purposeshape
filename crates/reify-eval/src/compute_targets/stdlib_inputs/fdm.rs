@@ -7,14 +7,16 @@
 
 use std::sync::LazyLock;
 
+use reify_core::Diagnostic;
 use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
+use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
 use reify_ir::{StructureInstanceData, UnitVec3, Value};
 use reify_solver_elastic::IsotropicElastic;
 
 use super::{
-    DecodeStdlibInput, InputDecodeError, optional_field, required_bool, required_count,
-    required_direction, required_enum, required_field, required_finite_field, required_structure,
-    required_value, spellings_of, unexpected_value,
+    DecodeStdlibInput, InputDecodeError, check_honored_set, optional_field, required_bool,
+    required_count, required_direction, required_enum, required_field, required_finite_field,
+    required_structure, required_value, spellings_of, unexpected_value,
 };
 use crate::arg_acceptance::{density_spec, dimensionless_spec, length_spec, pressure_spec};
 
@@ -184,6 +186,66 @@ impl DecodeStdlibInput for FdmSliceOptions {
             target_fidelity: required_rung(data, Self::STRUCTURE)?,
         })
     }
+}
+
+/// INV-PD-1's C1 declaration of what `fdm::slice` does with each
+/// `FDMProcess` param. The five `SliceSettings` fields reach PrusaSlicer.
+/// `build_direction` is decoded but never applied: the body is exported to
+/// the STL in its own frame and PrusaSlicer slices along +Z, so honoring it
+/// (orienting the body before the export) is owned by #13007. The material's
+/// elastic constants shape no toolpath, and each `*_provenance` param is a
+/// citation record. The reason literal is repeated per entry because PDROP
+/// reads `reason:` as a string literal only.
+#[rustfmt::skip]
+pub(crate) const FDM_SLICE_FDM_PROCESS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::slice",
+    structure: "FDMProcess",
+    honored: &[
+        "layer_height",
+        "walls",
+        "top_bottom_layers",
+        "infill_density",
+        "infill_pattern",
+    ],
+    ignored: &[
+        IgnoredParam { param: "build_direction", owner: 13007 },
+    ],
+    not_applicable: &[
+        InapplicableParam { param: "material", reason: "it is an ElasticMaterial, whose elastic constants shape no toolpath: the slicer reads the geometry and the process settings only" },
+        InapplicableParam { param: "build_direction_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "layer_height_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "walls_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "top_bottom_layers_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_density_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_pattern_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "material_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+    ],
+};
+
+/// INV-PD-1's C1 declaration of what `fdm::slice` does with each
+/// `FDMSliceOptions` param: `target_fidelity` is validated (it must name a
+/// [`Rung`]) and otherwise unused.
+#[rustfmt::skip]
+pub(crate) const FDM_SLICE_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::slice",
+    structure: "FDMSliceOptions",
+    honored: &[],
+    ignored: &[],
+    not_applicable: &[
+        InapplicableParam { param: "target_fidelity", reason: "the slice is the same whatever the rung" },
+    ],
+};
+
+/// C2/C3 of `fdm::slice`'s two declarations on its decoded `process` and
+/// `options`: the first ignored param off its default is the error;
+/// otherwise the not-applicable warnings, the process's then the options'.
+pub(crate) fn check_fdm_slice_inputs(
+    process: &Value,
+    options: &Value,
+) -> Result<Vec<Diagnostic>, InputDecodeError> {
+    let mut warnings = check_honored_set(process, &FDM_SLICE_FDM_PROCESS_HONORED_SET)?;
+    warnings.extend(check_honored_set(options, &FDM_SLICE_OPTIONS_HONORED_SET)?);
+    Ok(warnings)
 }
 
 /// `FDMCouponOverride`: each `none` field is no override.

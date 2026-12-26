@@ -29,7 +29,8 @@ use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration}
 use reify_ir::{OpaqueState, Value};
 
 use super::stdlib_inputs::{
-    DecodeStdlibInput, FdmProcess, FdmSliceOptions, InputDecodeError, positional,
+    DecodeStdlibInput, FdmProcess, FdmSliceOptions, InputDecodeError, check_fdm_slice_inputs,
+    positional, with_honored_set_warnings,
 };
 use super::structure;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
@@ -305,6 +306,11 @@ pub fn fdm_slice_trampoline(
 ///   stays live and the "FDMSlice on a body emits a Toolpath" signal holds.
 /// - `slicer_bin == Some(_)` → the present-slicer path (subprocess run with
 ///   cooperative cancellation + reslice-with-cache warm state) lands in step-18.
+///
+/// The inputs are decoded, then checked against `fdm::slice`'s INV-PD-1
+/// declarations, before either path: a param the slice does not yet honor,
+/// set off its default, fails the node, and every outcome after the check
+/// leads with its not-applicable warnings.
 pub(crate) fn fdm_slice_dispatch(
     value_inputs: &[Value],
     realization_inputs: &[RealizationReadHandle],
@@ -314,10 +320,32 @@ pub(crate) fn fdm_slice_dispatch(
 ) -> ComputeOutcome {
     // A faulty FDMProcess or FDMSliceOptions fails the node whether or not a
     // slicer is installed, and an unresolved one fails quietly.
-    let settings = match read_slice_settings(value_inputs) {
-        Ok(settings) => settings,
+    let (settings, warnings) = match read_slice_settings(value_inputs) {
+        Ok(read) => read,
         Err(err) => return err.into_failed("fdm_slice"),
     };
+    with_honored_set_warnings(
+        slice_with_settings(
+            &settings,
+            realization_inputs,
+            slicer_bin,
+            prior_warm_state,
+            cancellation,
+        ),
+        warnings,
+    )
+}
+
+/// [`fdm_slice_dispatch`] once its inputs have decoded and passed the
+/// INV-PD-1 check: the slicer-absent degradation, a cache HIT, or a fresh
+/// slice.
+fn slice_with_settings(
+    settings: &SliceSettings,
+    realization_inputs: &[RealizationReadHandle],
+    slicer_bin: Option<&Path>,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ComputeOutcome {
     let Some(bin) = slicer_bin else {
         return ComputeOutcome::Completed {
             result: degraded_toolpath_value(),
@@ -342,7 +370,7 @@ pub(crate) fn fdm_slice_dispatch(
     // realization-less bodies and confuse a genuine content_hash == 0 realization.
     // A realization-less dispatch is therefore NON-CACHEABLE: no HIT lookup and
     // no warm-state donation. The slicer still runs and cost_per_byte is reported.
-    let cache_key = slice_cache_key(realization_inputs, &settings);
+    let cache_key = slice_cache_key(realization_inputs, settings);
 
     // Cache HIT: a prior warm state keyed identically → reuse the cached Toolpath
     // value and skip the subprocess entirely (the η "full-reslice-with-cache"
@@ -358,7 +386,7 @@ pub(crate) fn fdm_slice_dispatch(
     // Cache MISS: export the body realization to a temp STL (the slicer's input
     // model), then slice + parse with cooperative cancellation.
     let start = Instant::now();
-    match slice_realized_body(realization_inputs, &settings, bin, cancellation) {
+    match slice_realized_body(realization_inputs, settings, bin, cancellation) {
         Ok(toolpath) => {
             let elapsed = start.elapsed();
             let value = toolpath_to_value(&toolpath);
@@ -427,12 +455,22 @@ const SLICE_CANCEL_GRACE: Duration = Duration::from_millis(500);
 ///
 /// The `FDMSliceOptions` at `value_inputs[2]` is decoded too, for validation
 /// only: its `target_fidelity` must name a fidelity rung (0 or 1, otherwise a
-/// coded error) and is not otherwise used, because the slice is the same
-/// whatever the rung.
-fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDecodeError> {
-    let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
-    FdmSliceOptions::decode(positional(value_inputs, 2, "options")?)?;
-    Ok(slice_settings(&process))
+/// coded error) and is otherwise not applicable, because the slice is the
+/// same whatever the rung.
+///
+/// Both decode first, so a malformed input reports as malformed; then
+/// [`check_fdm_slice_inputs`] holds them to `fdm::slice`'s INV-PD-1
+/// declarations, and its not-applicable warnings come back beside the
+/// settings.
+fn read_slice_settings(
+    value_inputs: &[Value],
+) -> Result<(SliceSettings, Vec<Diagnostic>), InputDecodeError> {
+    let process_value = positional(value_inputs, 1, "process")?;
+    let process = FdmProcess::decode(process_value)?;
+    let options_value = positional(value_inputs, 2, "options")?;
+    FdmSliceOptions::decode(options_value)?;
+    let warnings = check_fdm_slice_inputs(process_value, options_value)?;
+    Ok((slice_settings(&process), warnings))
 }
 
 /// The mechanically-relevant [`SliceSettings`] of a decoded `FDMProcess`.
@@ -646,9 +684,32 @@ mod tests {
 
     /// The `[body, FDMProcess, FDMSliceOptions]` value inputs: a complete
     /// FDMProcess and FDMSliceOptions, which `read_slice_settings` decodes;
-    /// the body is not read from `value_inputs`.
+    /// the body is not read from `value_inputs`. The process carries the
+    /// declared default material, so the INV-PD-1 check adds no warning and
+    /// a test can count the slice's own diagnostics.
     fn slice_inputs() -> [Value; 3] {
-        [Value::Undef, fdm_process(), fdm_slice_options()]
+        [
+            Value::Undef,
+            process_with_the_declared_material(),
+            fdm_slice_options(),
+        ]
+    }
+
+    /// `fdm_process()` with the stdlib's declared default material,
+    /// `ABS_Plastic()`. The fixture's hand-built material is not applicable
+    /// to a slice, so it draws a warning ([`a_material_off_its_default_completes_with_a_not_applicable_warning`]).
+    fn process_with_the_declared_material() -> Value {
+        let Value::StructureInstance(defaults) =
+            reify_test_support::stdlib_defaults::stdlib_default_instance("FDMProcess")
+        else {
+            panic!("the stdlib's FDMProcess() is a structure instance");
+        };
+        let material = defaults
+            .fields
+            .get("material")
+            .cloned()
+            .expect("FDMProcess declares a default material");
+        with_field(fdm_process(), "material", material)
     }
 
     /// A hand-built 2-bead / 2-layer Toolpath with one in-layer and one
@@ -1624,7 +1685,8 @@ mod tests {
     /// Platform-independent — no `#[cfg(unix)]` gate.
     #[test]
     fn read_slice_settings_converts_layer_height_metres_to_mm() {
-        let settings = read_slice_settings(&slice_inputs()).expect("a complete process decodes");
+        let (settings, _) =
+            read_slice_settings(&slice_inputs()).expect("a complete process decodes");
         assert_eq!(
             settings.layer_height, 0.2,
             "0.0002 m must convert to 0.2 mm, not stay 0.0002"
