@@ -41,14 +41,6 @@ impl OutsideEngine {
         Self::new("(no outside engine)", "")
     }
 
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn version(&self) -> &str {
-        &self.version
-    }
-
     /// Hashes the engine: its name, then its version, as text.
     pub(crate) fn encode(&self, encoder: &mut Encoder) {
         encoder.text(&self.name).text(&self.version);
