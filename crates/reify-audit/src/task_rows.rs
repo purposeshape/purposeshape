@@ -40,7 +40,8 @@ use std::path::{Path, PathBuf};
 /// §8.4: a cite resolving to a terminal status ([`TaskStatus::is_terminal`])
 /// is "dead" and orphans its marker. Every other status is nominally live —
 /// but a non-terminal task whose corpus entry carries `do_not_complete` is
-/// classified as `parked-on-anchor` (Medium) rather than live (task ι, #4644).
+/// classified as `parked-on-anchor` (Medium) rather than live (task ι, #4644):
+/// see [`task_liveness`], the one owner-liveness predicate.
 /// η flips `orphaned` to High; β keeps all other liveness kinds Medium.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskStatuses {
@@ -94,6 +95,51 @@ impl FromIterator<(String, TaskStatus)> for TaskStatuses {
         Self {
             by_id: iter.into_iter().collect(),
         }
+    }
+}
+
+/// How one owning task id resolves against the run's status census and its
+/// corpus `do_not_complete` flag. Borrowed from the census, so a finding can
+/// quote the status it saw (through [`TaskStatus`]'s raw-text Display).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskLiveness<'s> {
+    /// Present, non-terminal and not parked: the task can still land.
+    Live { status: &'s TaskStatus },
+    /// Present in a terminal status (done / cancelled), parked or not.
+    Terminal { status: &'s TaskStatus },
+    /// Present, non-terminal, but `do_not_complete`: parked, not promised.
+    Parked { status: &'s TaskStatus },
+    /// The census does not hold the id.
+    Absent,
+}
+
+impl TaskLiveness<'_> {
+    /// `true` only for [`TaskLiveness::Live`].
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self, TaskLiveness::Live { .. })
+    }
+}
+
+/// The one owner-liveness predicate: genuinely-live = present ∧ non-terminal
+/// ∧ ¬`do_not_complete`. PTODO's β cite lane and PDROP's C4c owner lane share
+/// this definition; a terminal status outranks the parked flag. Terminal is
+/// [`TaskStatus::is_terminal`], the one terminal set, so an unrecognised
+/// status ([`TaskStatus::Unknown`]) is non-terminal: Live, or Parked with the
+/// flag. The run's [`unknown_status_diagnostic`](crate::task_status::unknown_status_diagnostic)
+/// stderr line is what makes such a status loud.
+///
+/// It takes the flag rather than the corpus, so this module keeps importing
+/// neither `model` nor `fused_memory_client`: the caller reads
+/// `do_not_complete` from its own corpus entry (false when absent).
+pub(crate) fn task_liveness(
+    status: Option<&TaskStatus>,
+    do_not_complete: bool,
+) -> TaskLiveness<'_> {
+    match status {
+        None => TaskLiveness::Absent,
+        Some(status) if status.is_terminal() => TaskLiveness::Terminal { status },
+        Some(status) if do_not_complete => TaskLiveness::Parked { status },
+        Some(status) => TaskLiveness::Live { status },
     }
 }
 
@@ -576,5 +622,53 @@ mod tests {
         let runs_db = RunsDb::not_opened();
         assert!(runs_db.unavailable_cause().is_some());
         assert!(runs_db.conn().is_none());
+    }
+
+    /// The owner-liveness predicate's whole truth table over the typed
+    /// census: an id the census lacks is `Absent` whatever its flag; a
+    /// terminal status is `Terminal` even when parked (terminal wins, PTODO's
+    /// arm order); every other status, an unrecognised one included, is
+    /// non-terminal (the reading [`TaskStatuses::is_non_terminal`] documents),
+    /// so it is `Parked` with the flag and `Live` without it. Only `Live` is
+    /// live.
+    #[test]
+    fn task_liveness_classifies_status_and_parked_flag() {
+        for dnc in [false, true] {
+            assert_eq!(task_liveness(None, dnc), TaskLiveness::Absent, "dnc={dnc}");
+            for status in [TaskStatus::Done, TaskStatus::Cancelled] {
+                assert_eq!(
+                    task_liveness(Some(&status), dnc),
+                    TaskLiveness::Terminal { status: &status },
+                    "{status:?} dnc={dnc}"
+                );
+            }
+        }
+        for status in [
+            TaskStatus::Pending,
+            TaskStatus::InProgress,
+            TaskStatus::Review,
+            TaskStatus::Blocked,
+            TaskStatus::Deferred,
+            TaskStatus::Unknown("in_progress".into()),
+            TaskStatus::Unknown(String::new()),
+        ] {
+            assert_eq!(
+                task_liveness(Some(&status), true),
+                TaskLiveness::Parked { status: &status },
+                "{status:?} parked"
+            );
+            assert_eq!(
+                task_liveness(Some(&status), false),
+                TaskLiveness::Live { status: &status },
+                "{status:?} live"
+            );
+        }
+
+        let pending = TaskStatus::Pending;
+        let done = TaskStatus::Done;
+        assert!(TaskLiveness::Live { status: &pending }.is_live());
+        assert!(!TaskLiveness::Terminal { status: &done }.is_live());
+        assert!(!TaskLiveness::Parked { status: &pending }.is_live());
+        assert!(!TaskLiveness::Absent.is_live());
     }
 }

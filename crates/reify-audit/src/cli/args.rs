@@ -669,10 +669,13 @@ mod tests {
             Some("P1,PTODO"),
             Some("PDCHECK"),
             Some("P2,PDCHECK"),
+            Some("PSPEC"),
+            Some("PDROP"),
+            Some("P2,PDROP"),
         ] {
             assert!(
                 make_args(false, pattern).reads_tasks_db(),
-                "{pattern:?} selects a task-status reader (PTODO or PDCHECK)"
+                "{pattern:?} selects a task-status reader (PTODO, PDCHECK, PSPEC or PDROP)"
             );
         }
         for pattern in [Some("P1"), Some("P2,P5,PDSSENTINEL")] {
@@ -1360,6 +1363,40 @@ mod tests {
         assert!(
             !make_args(false, Some("POLDCORE")).run_set.jcodemunch_only(),
             "a POLDCORE-only run must not reach RunSet::jcodemunch_only's \
+             stale-index refusal (exit 125)"
+        );
+    }
+
+    // -------------------------------------------------------------------
+    // PDROP (task #7085) — the INV-PD-1 param-drop gate
+    // -------------------------------------------------------------------
+
+    /// Accepted alone, and as a NON-LEADING member of a comma-separated union.
+    #[test]
+    fn parse_args_accepts_pdrop_pattern() {
+        let args = parse_args(&["--pattern".to_string(), "PDROP".to_string()])
+            .unwrap_or_else(|e| panic!("--pattern PDROP must parse successfully; got: {e}"));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::PDROP]);
+
+        let args = parse_args(&["--pattern".to_string(), "P1,PDROP".to_string()])
+            .unwrap_or_else(|e| panic!("--pattern P1,PDROP must parse successfully; got: {e}"));
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::PDROP]
+        );
+    }
+
+    /// PDROP reads tracked files and the run's task statuses, never the
+    /// jcodemunch serve.
+    #[test]
+    fn needs_jcodemunch_pdrop_routes_false() {
+        assert!(
+            !make_args(false, Some("PDROP")).needs_jcodemunch(),
+            "PDROP must not open a jcodemunch connection"
+        );
+        assert!(
+            !make_args(false, Some("PDROP")).run_set.jcodemunch_only(),
+            "a PDROP-only run must not reach RunSet::jcodemunch_only's \
              stale-index refusal (exit 125)"
         );
     }

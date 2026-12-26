@@ -1,0 +1,36 @@
+# PDROP baseline — stdlib @optimized targets with no C1 declaration yet.
+#
+# One trampoline id per line: an `@optimized("<id>")` target of a tracked
+# stdlib .ri file that no HonoredSetDeclaration in crates/<crate>/src/ names
+# (INV-PD-1; docs/prds/v0_6/trampoline-param-drop-closure.md). What a row
+# means and how PDROP settles it: the `pdrop` module doc in
+# crates/reify-audit/src/pdrop.rs.
+#
+# GENERATED — do not hand-edit. Regenerate with:
+#   cargo run -p reify-audit --bin pdrop-baseline-gen -- --project-root . --write
+# Never redirect its stdout into this file: the shell truncates it first.
+#
+# This file may only SHRINK. A leaf that lands a trampoline's declaration
+# deletes that trampoline's row in the same diff: a row left behind is a
+# High `stale-baseline-entry`, because it would let the declaration be
+# deleted silently. `--admit-new` is the only way to add a row, and every
+# row it adds must be justified in review; the real fix is to land the
+# trampoline's C1 HonoredSetDeclaration beside its extraction code.
+#
+# A target missing from this file with no declaration is a High
+# `trampoline-undeclared` from `reify-audit --pattern PDROP`.
+dynamics::inverse_dynamics
+fdm::as_printed_material
+fdm::slice
+modal::displacement_at
+modal::free_vibration
+modal::mechanism_modal
+modal::transient_response
+solver::buckling
+solver::form_find
+solver::form_find_free
+solver::membrane_load
+solver::prestress_stability
+solver::tensegrity_load
+trajectory::input_shape
+trajectory::simulate

@@ -400,6 +400,16 @@ Phase 3 — remaining honors. Phase 4 — docs-truth + close.
 3. **PDROP baseline seeding.** PTODO seeds a fingerprint baseline file. Whether PDROP needs one, or
    whether the allowlist *is* the baseline, is an implementation call. **Suggested resolution:** the
    allowlist is the baseline — a second ratchet file would be a second source of truth. Decide in η.
+   **Resolved in η (#7085):** the `ignored` entries are the param allowlist, and there is no second
+   param ledger: `reify-audit --pattern PDROP` reports each one whose owner is live as a Low
+   `allowlist-entry`, which is the debt register. The one committed ledger is
+   `crates/reify-audit/pdrop-baseline.txt`, the Shape-2 coverage list of stdlib `@optimized` targets
+   that carry no C1 declaration. It may only shrink: a leaf landing a trampoline's declaration deletes
+   that trampoline's row in the same diff, and a row left behind is a High `stale-baseline-entry`.
+   Owner liveness uses PTODO's predicate (`task_rows::task_liveness`), so an owner is live only when it
+   is present, non-terminal and not `do_not_complete` (D6 consequence 2). **Known limit:** a declared
+   trampoline is not yet checked for declaring every structure it consumes; coverage is per
+   trampoline, since per-structure coverage needs signature analysis.
 4. **`PressureLoad` on the buckling path.** Elastic implements it; whether buckling's geometric-stiffness
    formulation can consume a pressure load without new kernel work was not measured. **Suggested
    resolution:** measure in γ; if it needs kernel work, move it to the split PRD and allowlist it.

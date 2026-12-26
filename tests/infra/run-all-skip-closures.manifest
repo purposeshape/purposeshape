@@ -152,6 +152,7 @@ test_warm_lane_source_integrity.sh
 # AUDITED-NO-ROW test_pycache_gitignored.sh E4 `git ls-files '*.pyc' '*/__pycache__/*'` sweeps the whole index (test_pycache_gitignored.sh, "Check 1: no tracked Python bytecode artifacts")
 # AUDITED-NO-ROW test_reify_audit_pdiag.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdiag.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_pdoccover.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdoccover.sh, the REIFY_AUDIT_BIN default)
+# AUDITED-NO-ROW test_reify_audit_pdrop.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdrop.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_plinecite.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_plinecite.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_ptodo.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_ptodo.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_reinstall.sh E2 the installer branches on and runs the host ionice (scripts/reify-audit-reinstall.sh cargo_in_source)

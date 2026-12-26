@@ -60,7 +60,7 @@ reify-audit \
 
 ---
 
-## §4 Pattern-restricted mode (`--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC`)
+## §4 Pattern-restricted mode (`--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP`)
 
 **When to use:** User wants to run only one detector, e.g. `/audit --pattern P5`, `/audit --pattern PTODO`, `/audit --pattern PDEAD`, or `/audit --pattern PDOCCOVER`.
 
@@ -68,7 +68,7 @@ reify-audit \
 
 ```bash
 reify-audit \
-  --pattern <P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC> \
+  --pattern <P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP> \
   --runs-db    "$REPO_ROOT/data/orchestrator/runs.db" \
   --project-root "$REPO_ROOT"
 ```
@@ -91,6 +91,7 @@ reify-audit \
 { "patterns": ["PLINECITE"] } // structural opt-in: hard line cites in tracked code comments (line-cite High; merge-gated)
 { "patterns": ["POLDCORE"] }  // opt-in: the old-core hold (reads the loaded task corpus)
 { "patterns": ["PSPEC"] }     // structural opt-in: spec-conformance anchor cites, coverage, baseline owners (reads task statuses)
+{ "patterns": ["PDROP"] }     // structural opt-in: INV-PD-1 param-drop gate (owner lane needs task statuses from fused-memory)
 ```
 
 **Detectors run:** The named detector only.
@@ -174,6 +175,26 @@ PSPEC (`--pattern PSPEC`) reads the Ring-1 language-spec conformance suite stati
 - **Task source:** the run's task statuses, like PDCHECK; no task corpus. The suite's own test target writes the same coverage derivation (`reify_spec_conformance::coverage`) as `target/spec-conformance/coverage.json`.
 - **No jcodemunch**, and `--task` is ignored (§6).
 
+### PDROP — notes
+
+PDROP (`--pattern PDROP`) is the INV-PD-1 gate of `docs/prds/v0_6/trampoline-param-drop-closure.md` (§3 Layer 3, contract C4): a param a compute trampoline is handed must reach the kernel, or be declared `ignored` with a live owning task, or `not_applicable` with a reason. It reads every C1 `HonoredSetDeclaration` const literal in tracked `crates/*/src/**/*.rs` (outside `crates/reify-audit/`, outside the test paths `source_shape::is_test_path` names — a `tests.rs` or `*_tests.rs` stem, a `tests/` directory — and outside `#[cfg(test)]` items) against the stdlib `.ri` structure it names and the stdlib's `@optimized` targets. It is **opt-in only**: every kind but `allowlist-entry` is High, and the exit code is the High count. A finding's `kind` field names its kind, which the rendered summary shows as its prefix:
+
+- `param-in-no-set:` (High, C4 a) — a structure param no set of the declaration names; at the declaration's header line.
+- `param-not-on-structure:` (High, C4 b) — a declared param the structure no longer has; at the entry's line.
+- `sets-overlap:` (High, C4 d) — one param in two of `honored` / `ignored` / `not_applicable`.
+- `owner-terminal:` / `owner-parked:` / `owner-absent:` (High, C4 c) — an `ignored` entry whose owning task is done or cancelled, is non-terminal but `do_not_complete` (parked, not promised), or is not in the census; at the entry's line. A parked owner is dead, not live (D6 consequence 2).
+- `allowlist-entry:` (Low, logged) — an `ignored` entry with a live owner. These Lows ARE the param allowlist, the debt register: there is no second param ledger.
+- `structure-not-in-stdlib:` / `trampoline-not-in-stdlib:` (High) — a declaration naming a structure, or a trampoline, the stdlib does not have.
+- `declaration-unreadable:` (High) — a declaration outside the literal grammar PDROP reads (a non-literal field, a missing or unknown field).
+- `declaration-duplicated:` (High) — a second readable declaration of one trampoline for one structure, which C1 allows once; at its header line, citing the first. Two copies that each read clean could disagree on which set a param is in.
+- `trampoline-undeclared:` (High) — a stdlib `@optimized` target with no readable declaration and no row in the ledger; at its first annotation line.
+- `stale-baseline-entry:` (High) — a ledger row whose target is now declared, or that no stdlib target carries. High, because a row left behind would let that declaration be deleted silently.
+- `input-unreadable:` (High) — a stdlib file, a `.rs` file in the declaration scope, or the ledger that cannot be read or parsed; a malformed ledger row (whitespace inside an id, a duplicate) is one, naming its line, and so is a stdlib `@optimized` the census cannot take a target from (an argument that is not exactly one string literal, or an annotation on anything but a top-level fn). `census-empty:` (High) — no stdlib target or no declaration was found, so the run checked nothing and is never a clean result.
+
+- **Ledger:** `crates/reify-audit/pdrop-baseline.txt`, one stdlib `@optimized` target per line that has no C1 declaration yet. It may only shrink: a leaf that lands a declaration deletes its row. Regenerate with `cargo run -p reify-audit --bin pdrop-baseline-gen -- --project-root . --write` (shrink-only; `--admit-new` grows it, and growth must be justified in review). The generator refuses (exit 3, nothing written) while any stdlib file or `@optimized` annotation, declaration-scope file or declaration does not read cleanly, or either census is empty: a target it could not see would lose its row, and a declaration it could not read would ledger its trampoline as undeclared. The merge gate `tests/infra/test_reify_audit_pdrop.sh` holds the live tree at exit 0.
+- **Task statuses:** the owner lane reads the run's task statuses (one `get_statuses` per run) and each owner's `do_not_complete` from the task corpus. When the statuses are unavailable the owner lane is skipped (breadcrumb: `references/cli-invocation.md` §4.1) and the structural kinds still run; `--require-tasks-db` turns that into an exit-255 refusal.
+- **No jcodemunch**, and `--task` is ignored (§6).
+
 ---
 
 ## §5 Markdown format (`--format markdown`)
@@ -213,6 +234,7 @@ Slice-2 deeper rendering (per-finding evidence expansion, links to task URLs) is
 | `--task` with PPRDSTATUS | No narrowing: findings are keyed by PRD path, so every tracked PRD is checked against the whole loaded task corpus |
 | `--task` with POLDCORE | No narrowing: the holder's state and the list fault are not per task, so the whole loaded task corpus is checked |
 | `--task` with PSPEC | No narrowing: findings are keyed by fixture, spec, waiver or baseline path, so the whole suite is checked |
+| `--task` with PDROP | No narrowing: findings are keyed by the declaration, stdlib or ledger path, so every declaration and stdlib target is checked |
 | `--format markdown` | Adds markdown output to **any** of the above |
 
 **`--pre-done` is NOT composable from the skill.** It is reserved exclusively for the dark-factory D-1 pre-done hook (`REIFY_AUDIT_PREDONE_CMD`). The skill never passes `--pre-done` to the CLI. If a user asks to simulate a pre-done check, use `--task <id> --pattern P5 --no-jcodemunch` instead, which runs P5 in periodic-sweep (not blocking) mode and, like the hook, never connects. Without `--no-jcodemunch` the run dials jcodemunch for P5's H2 pass, and a port that accepts but never replies costs the client's HTTP timeout (`HTTP_TIMEOUT_SECS` in `jcodemunch_client.rs`, 60 s) before H2 is skipped.

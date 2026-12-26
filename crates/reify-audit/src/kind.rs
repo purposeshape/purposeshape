@@ -332,6 +332,9 @@ enum_with_all! {
         /// coverage and divergence-baseline owners. The [`pspec`](crate::pspec)
         /// module doc is the canonical definition.
         PSpec,
+        /// PDROP — INV-PD-1 declared-param-reaches-kernel. The [`pdrop`](crate::pdrop) module
+        /// doc is the canonical definition.
+        PDrop,
     }
 }
 
@@ -475,6 +478,28 @@ token_kinds! {
     }
 }
 
+token_kinds! {
+    /// PDROP's kinds: one per contract-C4 failure mode, the live-allowlist
+    /// Low, and the coverage-ledger and input kinds.
+    pub enum PdropKind {
+        ParamInNoSet => "param-in-no-set",
+        ParamNotOnStructure => "param-not-on-structure",
+        OwnerTerminal => "owner-terminal",
+        OwnerParked => "owner-parked",
+        OwnerAbsent => "owner-absent",
+        SetsOverlap => "sets-overlap",
+        AllowlistEntry => "allowlist-entry",
+        StructureNotInStdlib => "structure-not-in-stdlib",
+        TrampolineNotInStdlib => "trampoline-not-in-stdlib",
+        DeclarationUnreadable => "declaration-unreadable",
+        DeclarationDuplicated => "declaration-duplicated",
+        TrampolineUndeclared => "trampoline-undeclared",
+        StaleBaselineEntry => "stale-baseline-entry",
+        InputUnreadable => "input-unreadable",
+        CensusEmpty => "census-empty",
+    }
+}
+
 /// The kind of a finding: one variant per [`Pattern`], carrying the
 /// detector's own kind where a pattern has several, plus
 /// [`Kind::Unexamined`], the one variant every pattern shares except those
@@ -503,6 +528,7 @@ pub enum Kind {
     PLineCite(PlineCiteKind),
     POldCoreHold(PoldCoreKind),
     PSpec(PspecKind),
+    PDrop(PdropKind),
     /// This pattern's detector left some or all of its input unexamined:
     /// either the dispatcher could not run it at all (a failed tree
     /// enumeration, High), or a git question it asked went unanswered, so the
@@ -559,7 +585,8 @@ impl Kind {
             | Kind::PPrdStatus(_)
             | Kind::PLineCite(_)
             | Kind::POldCoreHold(_)
-            | Kind::PSpec(_) => false,
+            | Kind::PSpec(_)
+            | Kind::PDrop(_) => false,
         }
     }
 
@@ -593,6 +620,7 @@ impl Kind {
             Pattern::PLineCite => each(PlineCiteKind::ALL, Kind::PLineCite),
             Pattern::POldCoreHold => each(PoldCoreKind::ALL, Kind::POldCoreHold),
             Pattern::PSpec => each(PspecKind::ALL, Kind::PSpec),
+            Pattern::PDrop => each(PdropKind::ALL, Kind::PDrop),
         }
     }
 
@@ -620,6 +648,7 @@ impl Kind {
             Kind::PLineCite(_) => Pattern::PLineCite,
             Kind::POldCoreHold(_) => Pattern::POldCoreHold,
             Kind::PSpec(_) => Pattern::PSpec,
+            Kind::PDrop(_) => Pattern::PDrop,
             Kind::Unexamined { pattern } => pattern,
         }
     }
@@ -650,6 +679,7 @@ impl Kind {
             Kind::PLineCite(kind) => kind.token(),
             Kind::POldCoreHold(kind) => kind.token(),
             Kind::PSpec(kind) => kind.token(),
+            Kind::PDrop(kind) => kind.token(),
             Kind::Unexamined { .. } => "unexamined",
         }
     }
@@ -727,6 +757,23 @@ impl Kind {
                 | PspecKind::CoverageWaiverInvalid
                 | PspecKind::SpecUnreadable => Path,
             },
+            Kind::PDrop(kind) => match kind {
+                PdropKind::ParamInNoSet
+                | PdropKind::ParamNotOnStructure
+                | PdropKind::OwnerTerminal
+                | PdropKind::OwnerParked
+                | PdropKind::OwnerAbsent
+                | PdropKind::SetsOverlap
+                | PdropKind::AllowlistEntry
+                | PdropKind::StructureNotInStdlib
+                | PdropKind::TrampolineNotInStdlib
+                | PdropKind::DeclarationUnreadable
+                | PdropKind::DeclarationDuplicated
+                | PdropKind::TrampolineUndeclared => Line,
+                PdropKind::StaleBaselineEntry
+                | PdropKind::InputUnreadable
+                | PdropKind::CensusEmpty => Path,
+            },
         }
     }
 
@@ -756,7 +803,7 @@ impl Kind {
             | Kind::PSpec(_)
             | Kind::Unexamined { .. } => PREFIXED,
             Kind::PDsSentinel => PREFIXED_LINE,
-            Kind::PTodo(_) => Layout::Prefixed {
+            Kind::PTodo(_) | Kind::PDrop(_) => Layout::Prefixed {
                 line: matches!(self.locus(), Locus::Line),
             },
         }
@@ -1123,6 +1170,111 @@ mod tests {
                 PREFIXED,
             ),
             (
+                Kind::PDrop(PdropKind::ParamInNoSet),
+                P::PDrop,
+                "param-in-no-set",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::ParamNotOnStructure),
+                P::PDrop,
+                "param-not-on-structure",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::OwnerTerminal),
+                P::PDrop,
+                "owner-terminal",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::OwnerParked),
+                P::PDrop,
+                "owner-parked",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::OwnerAbsent),
+                P::PDrop,
+                "owner-absent",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::SetsOverlap),
+                P::PDrop,
+                "sets-overlap",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::AllowlistEntry),
+                P::PDrop,
+                "allowlist-entry",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::StructureNotInStdlib),
+                P::PDrop,
+                "structure-not-in-stdlib",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::TrampolineNotInStdlib),
+                P::PDrop,
+                "trampoline-not-in-stdlib",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::DeclarationUnreadable),
+                P::PDrop,
+                "declaration-unreadable",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::DeclarationDuplicated),
+                P::PDrop,
+                "declaration-duplicated",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::TrampolineUndeclared),
+                P::PDrop,
+                "trampoline-undeclared",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PDrop(PdropKind::StaleBaselineEntry),
+                P::PDrop,
+                "stale-baseline-entry",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PDrop(PdropKind::InputUnreadable),
+                P::PDrop,
+                "input-unreadable",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PDrop(PdropKind::CensusEmpty),
+                P::PDrop,
+                "census-empty",
+                Path,
+                PREFIXED,
+            ),
+            (
                 Kind::P1ProducerOrphan,
                 P::P1ProducerOrphan,
                 "producer-orphan",
@@ -1283,6 +1435,7 @@ mod tests {
             rows_of(Pattern::POldCoreHold)
         );
         assert_eq!(set(PspecKind::ALL, Kind::PSpec), rows_of(Pattern::PSpec));
+        assert_eq!(set(PdropKind::ALL, Kind::PDrop), rows_of(Pattern::PDrop));
         assert_eq!(
             set(UnexaminedScope::ALL, Kind::P1TaskUnexamined),
             rows_of(Pattern::P1TaskUnexamined),
@@ -1300,7 +1453,7 @@ mod tests {
         for pattern in Pattern::ALL {
             assert!(covered.contains(pattern), "no Kind has pattern {pattern:?}");
         }
-        assert_eq!(Pattern::ALL.len(), 22);
+        assert_eq!(Pattern::ALL.len(), 23);
     }
 
     /// A summary numbers its line only when the finding is about a line.
