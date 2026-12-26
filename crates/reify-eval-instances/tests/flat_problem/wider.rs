@@ -39,6 +39,12 @@ fn by_the_shape_of_a_bound() {
 
 #[test]
 #[ignore = "the wider walk: the offline deep-test lane runs it"]
+fn through_a_square_root_in_a_conditional_branch() {
+    walked_as(&families::ROOT_IN_A_BRANCH, Case::widened);
+}
+
+#[test]
+#[ignore = "the wider walk: the offline deep-test lane runs it"]
 fn over_the_counts_pass_designs() {
     walked_as(&families::SHARED, Case::widened);
 }

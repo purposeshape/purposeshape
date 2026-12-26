@@ -27,6 +27,8 @@
 //!   run of them alone refuses an empty task corpus with 125. So does a run of
 //!   only P1, P2 and P5, which read the corpus too; in a mixed or pattern-less
 //!   run each of them is skipped with a breadcrumb instead.
+//!   `PDROP` is the INV-PD-1 param-drop gate — opt-in only, High, and reads
+//!   task statuses for its owner-liveness lane.
 //!
 //! ## Output
 //!

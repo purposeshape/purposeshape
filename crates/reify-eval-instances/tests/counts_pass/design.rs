@@ -47,6 +47,28 @@ impl Literal {
             Literal::Bool(value) => Value::Bool(value),
         }
     }
+
+    /// The literal the walk writes for `value`, the inverse of `value`; or
+    /// none where the walk writes no literal of its kind. A number with no
+    /// unit is a `Real` whether the host gives it as a `Real` or as a
+    /// dimensionless `Scalar`, which is how the default's midpoint of a
+    /// real unknown may come.
+    pub fn of(value: &Value) -> Option<Literal> {
+        match value {
+            Value::Scalar {
+                si_value,
+                dimension,
+            } if *dimension == DimensionVector::LENGTH => Some(Literal::Mm(si_value * 1000.0)),
+            Value::Scalar {
+                si_value,
+                dimension,
+            } if dimension.is_dimensionless() => Some(Literal::Real(*si_value)),
+            Value::Real(value) => Some(Literal::Real(*value)),
+            Value::Int(value) => Some(Literal::Int(*value)),
+            Value::Bool(value) => Some(Literal::Bool(*value)),
+            _ => None,
+        }
+    }
 }
 
 /// One of the owner's own unknowns.
@@ -211,6 +233,23 @@ impl Design {
         self
     }
 
+    /// The design at one point, each of the owner's unknowns listing only
+    /// its value in `values`: for the trial at a decision between listed
+    /// values.
+    pub fn pinned(&self, values: Vec<Literal>) -> Design {
+        assert_eq!(
+            values.len(),
+            self.unknowns.len(),
+            "a point of `{}` gives each of its unknowns one value",
+            self.name
+        );
+        let mut pinned = self.clone();
+        for (unknown, value) in pinned.unknowns.iter_mut().zip(values) {
+            unknown.values = vec![value];
+        }
+        pinned
+    }
+
     /// The combination `combination` picks, in words.
     pub fn describe(&self, combination: &[usize]) -> String {
         self.unknowns
@@ -285,4 +324,47 @@ fn spread(mut numbers: Vec<f64>) -> Vec<f64> {
     }
     wider.extend([greatest, greatest + step]);
     wider
+}
+
+/// `of` reads back each kind of literal the walk writes from its value, a
+/// number with no unit whichever way the host gives it, and no other value.
+#[test]
+fn a_literal_is_read_back_from_its_value() {
+    use Literal::{Bool, Int, Mm, Real};
+    let read_back = |literal: Literal| Literal::of(&literal.value());
+    assert!(
+        matches!(read_back(Mm(22.5)), Some(Mm(millimetres)) if (millimetres - 22.5).abs() < 1e-9),
+        "a length: {:?}",
+        read_back(Mm(22.5))
+    );
+    assert_eq!(read_back(Int(3)), Some(Int(3)));
+    assert_eq!(read_back(Real(27.5)), Some(Real(27.5)));
+    assert_eq!(read_back(Bool(true)), Some(Bool(true)));
+    let dimensionless = Value::Scalar {
+        si_value: 2.5,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(Literal::of(&dimensionless), Some(Real(2.5)));
+    assert_eq!(Literal::of(&Value::String("a".to_owned())), None);
+}
+
+/// A design pinned at a point has one combination, which picks each
+/// unknown's one value, and the rest of the design is unchanged.
+#[test]
+fn a_pinned_design_has_one_combination_at_its_point() {
+    use Literal::{Int, Mm};
+    let design = Design::new(
+        "a length and a count",
+        "Asm",
+        "structure def Asm { let u : Length = {u}   let n : Int = {n} }",
+    )
+    .unknown("u", "Asm.u", &[Mm(10.0), Mm(40.0)])
+    .unknown("n", "Asm.n", &[Int(1), Int(2), Int(3)])
+    .inner("Asm.d.t", &[Mm(5.0), Mm(6.0)]);
+    let pinned = design.pinned(vec![Mm(22.5), Int(7)]);
+    assert_eq!(pinned.combinations(), vec![vec![0, 0]]);
+    assert_eq!(pinned.describe(&[0, 0]), "u = 22.5mm, n = 7");
+    assert_eq!(pinned.text, design.text);
+    assert_eq!(pinned.inner.len(), 1);
+    assert_eq!(pinned.inner[0].1, design.inner[0].1);
 }

@@ -68,7 +68,7 @@ requires a census row in the same change.**
 
 | Surface | Gate | Status |
 |---|---|---|
-| trampoline-consumed `structure_def` params | PDROP (`trampoline-param-drop-closure.md`) | chartered |
+| trampoline-consumed `structure_def` params | PDROP C1 partition + coverage-ledger gate (tests/infra/test_reify_audit_pdrop.sh, which runs no owner lane); owner liveness via audit:PDROP with task statuses | shipped |
 | result fields + engine-attached undeclared fields | PVAC (`result-field-vacuity-closure.md`) | chartered |
 | Rust-written result key sets of the C3 builders (ElasticResult, ModalResult/Mode, MassProperties: the fields each builder writes into its `.ri`-declared result structure; parity tests per builder, listed under INV-PD-2's **Enforcement**) | item:crates/reify-test-support/src/result_parity.rs::key_set_parity | shipped |
 | Rust-written result key sets of every Rust-minted result structure outside the C3 builders (the PVAC producer family; census handle and owner: `docs/prds/v0_6/result-field-vacuity-closure.md` §2.5; MultiCaseResult / MultiCaseBucklingResult join the C3 builders with τ #9291) | convention | unenforced |

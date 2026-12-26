@@ -27,8 +27,14 @@ ureq = { version = "2.10", default-features = false, features = ["json"] }
 # call is built through.
 reify-git-env.workspace = true
 # reify-syntax: the language keyword table pdoccover's mention-side filter reads
-# (PRD D15).
+# (PRD D15), and the parser and lexical classifier PDROP's stdlib reader uses
+# (src/pdrop/stdlib.rs).
 reify-syntax.workspace = true
+# reify-ast: the AST types PDROP's stdlib reader matches on (src/pdrop/stdlib.rs).
+reify-ast.workspace = true
+# reify-core: the `ModulePath` reify_syntax::parse takes, which reify-ast does
+# not re-export (src/pdrop/stdlib.rs).
+reify-core.workspace = true
 # reify-spec-conformance: the divergence-baseline row grammar's one parser
 # (`baseline::owner_cites`), read by PTODO's cite-ledger arm for that file's
 # lane (c) (src/ptodo/cite_ledger.rs). OCCT-free.

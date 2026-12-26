@@ -112,6 +112,7 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("crates/*/Cargo.toml", "docs/*"),
         ("tests/prd-gate/*", "docs/*"),
         ("crates/reify-compiler/stdlib/fdm*.ri", "docs/prds/v0_5/fdm-as-printed-fea.md"),
+        ("crates/reify-audit/src/pdrop_baseline.rs", "docs/prds/v0_6/trampoline-param-drop-closure.md"),
         ("crates/reify-builtins/src/macros.rs", "docs/prds/v0_6/builtin-signature-registry.md"),
         ("crates/reify-builtins/src/registry.rs", "docs/design/geometric-relations.md"),
         ("crates/reify-builtins/src/row.rs", "docs/prds/v0_6/builtin-signature-registry.md"),

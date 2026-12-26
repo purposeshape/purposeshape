@@ -124,7 +124,7 @@ impl HonoredSetDeclaration {
 
     /// C1 invariant 1: honored, ignored and not_applicable are disjoint and
     /// their union equals `declared_params`.
-    // G-allow: consumed by each declaration's partition test via reify-eval's stdlib_inputs::test_support::assert_partitions_its_structure, and by the PDROP gate's redundant check (#7085)
+    // G-allow: gate-only check of C1 invariant 1 over const data, so its consumer is test-time by design: each declaration's partition test via reify-eval's stdlib_inputs::test_support::assert_partitions_its_structure. PDROP reads declarations as source text and re-derives the same rule in crates/reify-audit/src/pdrop.rs (Partition); change both together
     pub fn check_partition(
         &self,
         declared_params: &[&str],

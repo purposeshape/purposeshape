@@ -2,9 +2,12 @@
 //!
 //! A [`Relation`] is one comparison leaf compiled into a flattened expression
 //! tree over a box of variable intervals. [`Relation::revise`] runs HC4-revise:
-//! a forward pass encloses every node, the comparison narrows the two sides,
+//! a forward pass encloses the values every node can take over the box (none,
+//! for `√` of a wholly negative operand), the comparison narrows the two sides,
 //! and a backward pass projects that narrowing onto every operand through the
 //! relational inverses in [`crate::interval`], down to the variables' box.
+//! A node inside a conditional's branch is enclosed forward only: nothing says
+//! its branch is taken, so it never narrows anything.
 //!
 //! Every step is sound (C8): it removes only points at which the relation
 //! cannot hold, so an EMPTY result proves the relation unsatisfiable on the
@@ -150,9 +153,29 @@ enum Node {
     Abs(usize),
     Min(usize, usize),
     Max(usize, usize),
-    /// A conditional's branches, enclosed forward only: the untaken branch
-    /// must never be constrained.
+    /// A conditional's branches: the hull of those that take a value over the
+    /// box, and no value only when neither does. The condition is never
+    /// contracted, so no branch is known to be taken: this node narrows
+    /// nothing, and no node of its branches is narrowed
+    /// ([`Evaluated::InABranch`]).
     Hull(usize, usize),
+}
+
+/// Where a node is evaluated: wherever its relation is, or only where the
+/// conditional branch holding it is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Evaluated {
+    Always,
+    /// Inside a conditional's branch, nested ones included: enclosed forward,
+    /// never narrowed.
+    InABranch,
+}
+
+/// A node with where it is evaluated, both fixed when the tree is built.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    node: Node,
+    evaluated: Evaluated,
 }
 
 /// Integer exponents above this are [`Node::Opaque`]: the directed power is a
@@ -162,7 +185,7 @@ const MAX_INTEGER_EXPONENT: u32 = 64;
 /// One compiled comparison leaf. Owns its tree; borrows nothing.
 #[derive(Clone, Debug)]
 pub struct Relation {
-    nodes: Vec<Node>,
+    nodes: Vec<Placed>,
     lhs: usize,
     rhs: usize,
     comparison: Comparison,
@@ -203,6 +226,7 @@ impl Relation {
         let mut builder = TreeBuilder {
             classifier,
             nodes: Vec::new(),
+            evaluated: Evaluated::Always,
         };
         let lhs = builder.node(left);
         let rhs = builder.node(right);
@@ -228,7 +252,10 @@ impl Relation {
 
     /// Every sub-expression was compiled; nothing is opaque.
     pub fn is_fully_representable(&self) -> bool {
-        !self.nodes.iter().any(|node| matches!(node, Node::Opaque))
+        !self
+            .nodes
+            .iter()
+            .any(|placed| matches!(placed.node, Node::Opaque))
     }
 
     /// Narrow `bx` to the points where this relation can hold, relaxed by
@@ -241,52 +268,38 @@ impl Relation {
     }
 
     fn narrow(&self, bx: &mut [Interval], slack: Slack) -> Option<()> {
-        let mut values = self.forward(bx)?;
+        let mut values = self.forward(bx);
         self.compare(&mut values, slack)?;
         self.backward(&mut values, bx)
     }
 
-    /// Enclose every node over `bx`; `None` when a node's domain is missed
-    /// entirely (`√` of a wholly negative operand).
-    fn forward(&self, bx: &[Interval]) -> Option<Vec<Interval>> {
-        let mut values: Vec<Interval> = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            let value = match *node {
-                Node::Const(c) => c,
-                Node::Var(i) => bx.get(i).copied().unwrap_or(Interval::ENTIRE),
-                Node::Opaque => Interval::ENTIRE,
-                Node::Add(a, b) => values[a] + values[b],
-                Node::Sub(a, b) => values[a] - values[b],
-                Node::Mul(a, b) => values[a] * values[b],
-                Node::Div(a, b) => values[a] / values[b],
-                Node::Neg(a) => -values[a],
-                Node::Powi(a, n) => values[a].powi(n),
-                Node::Sqrt(a) => values[a].sqrt()?,
-                Node::Abs(a) => values[a].abs(),
-                Node::Min(a, b) => values[a].min(values[b]),
-                Node::Max(a, b) => values[a].max(values[b]),
-                Node::Hull(a, b) => values[a].hull(values[b]),
-            };
+    /// Enclose every node's values over `bx`, `None` for a node that takes
+    /// none: `√` of a wholly negative operand, any operation on an operand
+    /// that takes none, and a conditional neither of whose branches takes one.
+    fn forward(&self, bx: &[Interval]) -> Vec<Option<Interval>> {
+        let mut values: Vec<Option<Interval>> = Vec::with_capacity(self.nodes.len());
+        for placed in &self.nodes {
+            let value = enclose(placed.node, &values, bx);
             values.push(value);
         }
-        Some(values)
+        values
     }
 
-    /// Narrow both sides by the relaxed comparison, left first.
-    fn compare(&self, values: &mut [Interval], slack: Slack) -> Option<()> {
+    /// Narrow both sides by the relaxed comparison, left first. `None` when
+    /// either side takes no value.
+    fn compare(&self, values: &mut [Option<Interval>], slack: Slack) -> Option<()> {
         let relax = |side: Interval| self.relaxed(side, slack);
-        let lhs = values[self.lhs];
+        let (lhs, rhs) = (values[self.lhs]?, values[self.rhs]?);
         let narrowed_lhs = match self.comparison {
-            Comparison::AtLeast => lhs.intersect(at_least(relax(values[self.rhs]).lo()))?,
-            Comparison::Equal => lhs.intersect(relax(values[self.rhs]))?,
+            Comparison::AtLeast => lhs.intersect(at_least(relax(rhs).lo()))?,
+            Comparison::Equal => lhs.intersect(relax(rhs))?,
         };
-        let rhs = values[self.rhs];
         let narrowed_rhs = match self.comparison {
             Comparison::AtLeast => rhs.intersect(at_most(relax(narrowed_lhs).hi()))?,
             Comparison::Equal => rhs.intersect(relax(narrowed_lhs))?,
         };
-        values[self.lhs] = narrowed_lhs;
-        values[self.rhs] = narrowed_rhs;
+        values[self.lhs] = Some(narrowed_lhs);
+        values[self.rhs] = Some(narrowed_rhs);
         Some(())
     }
 
@@ -305,11 +318,17 @@ impl Relation {
         }
     }
 
-    /// Project each node's narrowed value onto its operands, root to leaves.
-    fn backward(&self, values: &mut [Interval], bx: &mut [Interval]) -> Option<()> {
-        for index in (0..self.nodes.len()).rev() {
-            let z = values[index];
-            match self.nodes[index] {
+    /// Project each node's narrowed value onto its operands, root to leaves,
+    /// skipping every node of a conditional's branches. Every value read is
+    /// one the node takes ([`taken`]); `None` comes only from a narrowing,
+    /// and is the empty set.
+    fn backward(&self, values: &mut [Option<Interval>], bx: &mut [Interval]) -> Option<()> {
+        for (index, placed) in self.nodes.iter().enumerate().rev() {
+            if placed.evaluated == Evaluated::InABranch {
+                continue;
+            }
+            let z = taken(values, index);
+            match placed.node {
                 Node::Const(_) | Node::Opaque | Node::Hull(..) => {}
                 Node::Var(i) => {
                     if let Some(slot) = bx.get_mut(i) {
@@ -317,37 +336,114 @@ impl Relation {
                     }
                 }
                 Node::Add(a, b) => {
-                    values[a] = values[a].intersect(z - values[b])?;
-                    values[b] = values[b].intersect(z - values[a])?;
+                    values[a] = Some(taken(values, a).intersect(z - taken(values, b))?);
+                    values[b] = Some(taken(values, b).intersect(z - taken(values, a))?);
                 }
                 Node::Sub(a, b) => {
-                    values[a] = values[a].intersect(z + values[b])?;
-                    values[b] = values[b].intersect(values[a] - z)?;
+                    values[a] = Some(taken(values, a).intersect(z + taken(values, b))?);
+                    values[b] = Some(taken(values, b).intersect(taken(values, a) - z)?);
                 }
                 Node::Mul(a, b) => {
-                    values[a] = Interval::mul_preimage(z, values[a], values[b])?;
-                    values[b] = Interval::mul_preimage(z, values[b], values[a])?;
+                    values[a] = Some(Interval::mul_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::mul_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
+                    )?);
                 }
                 Node::Div(a, b) => {
-                    values[a] = Interval::div_numerator_preimage(z, values[a], values[b])?;
-                    values[b] = Interval::div_denominator_preimage(z, values[b], values[a])?;
+                    values[a] = Some(Interval::div_numerator_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::div_denominator_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
+                    )?);
                 }
-                Node::Neg(a) => values[a] = values[a].intersect(-z)?,
-                Node::Powi(a, n) => values[a] = Interval::powi_preimage(z, values[a], n)?,
-                Node::Sqrt(a) => values[a] = Interval::sqrt_preimage(z, values[a])?,
-                Node::Abs(a) => values[a] = Interval::abs_preimage(z, values[a])?,
+                Node::Neg(a) => values[a] = Some(taken(values, a).intersect(-z)?),
+                Node::Powi(a, n) => {
+                    values[a] = Some(Interval::powi_preimage(z, taken(values, a), n)?)
+                }
+                Node::Sqrt(a) => values[a] = Some(Interval::sqrt_preimage(z, taken(values, a))?),
+                Node::Abs(a) => values[a] = Some(Interval::abs_preimage(z, taken(values, a))?),
                 Node::Min(a, b) => {
-                    values[a] = Interval::min_preimage(z, values[a], values[b])?;
-                    values[b] = Interval::min_preimage(z, values[b], values[a])?;
+                    values[a] = Some(Interval::min_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::min_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
+                    )?);
                 }
                 Node::Max(a, b) => {
-                    values[a] = Interval::max_preimage(z, values[a], values[b])?;
-                    values[b] = Interval::max_preimage(z, values[b], values[a])?;
+                    values[a] = Some(Interval::max_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::max_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
+                    )?);
                 }
             }
         }
         Some(())
     }
+}
+
+/// The value the backward pass reads at an always-evaluated node, its own or
+/// an operand's. The tree builder marks every node of a conditional's
+/// branches, and no other, [`Evaluated::InABranch`], so an always-evaluated
+/// node's operands are always-evaluated unless it is a hull, which reads
+/// none; and once `compare` has found both sides a value, every
+/// always-evaluated node took one forward and every narrowing keeps one. A
+/// `None` here is therefore a mismarked node, not the empty set: it fails a
+/// debug build, and a release build reads it as the whole line, which can
+/// only narrow less, never as a proof that the relation cannot hold.
+fn taken(values: &[Option<Interval>], at: usize) -> Interval {
+    debug_assert!(
+        values[at].is_some(),
+        "hc4 backward pass: always-evaluated node {at} takes no value; every node of a \
+         conditional's branches, and no other, must be marked Evaluated::InABranch"
+    );
+    values[at].unwrap_or(Interval::ENTIRE)
+}
+
+/// The values `node` takes over `bx`, given its operands' `values`; `None`
+/// when it takes none.
+fn enclose(node: Node, values: &[Option<Interval>], bx: &[Interval]) -> Option<Interval> {
+    let value = |index: usize| values[index];
+    Some(match node {
+        Node::Const(c) => c,
+        Node::Var(i) => bx.get(i).copied().unwrap_or(Interval::ENTIRE),
+        Node::Opaque => Interval::ENTIRE,
+        Node::Add(a, b) => value(a)? + value(b)?,
+        Node::Sub(a, b) => value(a)? - value(b)?,
+        Node::Mul(a, b) => value(a)? * value(b)?,
+        Node::Div(a, b) => value(a)? / value(b)?,
+        Node::Neg(a) => -value(a)?,
+        Node::Powi(a, n) => value(a)?.powi(n),
+        Node::Sqrt(a) => value(a)?.sqrt()?,
+        Node::Abs(a) => value(a)?.abs(),
+        Node::Min(a, b) => value(a)?.min(value(b)?),
+        Node::Max(a, b) => value(a)?.max(value(b)?),
+        Node::Hull(a, b) => match (value(a), value(b)) {
+            (Some(x), Some(y)) => x.hull(y),
+            (x, y) => x.or(y)?,
+        },
+    })
 }
 
 fn is_numeric(expr: &CompiledExpr) -> bool {
@@ -378,7 +474,9 @@ enum Lowered {
 /// into is asked once, by its refs. Lowering is therefore linear in the tree.
 struct TreeBuilder<'c, C> {
     classifier: &'c C,
-    nodes: Vec<Node>,
+    nodes: Vec<Placed>,
+    /// Where each node pushed now is evaluated.
+    evaluated: Evaluated,
 }
 
 impl<C: OperandClassifier> TreeBuilder<'_, C> {
@@ -402,8 +500,20 @@ impl<C: OperandClassifier> TreeBuilder<'_, C> {
     }
 
     fn push(&mut self, node: Node) -> usize {
-        self.nodes.push(node);
+        self.nodes.push(Placed {
+            node,
+            evaluated: self.evaluated,
+        });
         self.nodes.len() - 1
+    }
+
+    /// Run `build` with every node it pushes marked as evaluated only in a
+    /// conditional's branch.
+    fn in_a_branch<T>(&mut self, build: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.evaluated, Evaluated::InABranch);
+        let built = build(self);
+        self.evaluated = outer;
+        built
     }
 
     fn lower(&mut self, expr: &CompiledExpr) -> Lowered {
@@ -511,7 +621,8 @@ impl<C: OperandClassifier> TreeBuilder<'_, C> {
     }
 
     /// A conditional is the hull of its branches; it is Fixed only when its
-    /// condition is too.
+    /// condition is too. Every node of its branches is pushed
+    /// [`Evaluated::InABranch`]; the hull itself is pushed by the caller.
     fn conditional(
         &mut self,
         condition: &CompiledExpr,
@@ -519,9 +630,12 @@ impl<C: OperandClassifier> TreeBuilder<'_, C> {
         else_branch: &CompiledExpr,
     ) -> Lowered {
         if self.is_fixed(condition) {
-            return self.compose([then_branch, else_branch], |_, [a, b]| Node::Hull(a, b));
+            return self.in_a_branch(|builder| {
+                builder.compose([then_branch, else_branch], |_, [a, b]| Node::Hull(a, b))
+            });
         }
-        let [a, b] = [then_branch, else_branch].map(|branch| self.node(branch));
+        let [a, b] = self
+            .in_a_branch(|builder| [then_branch, else_branch].map(|branch| builder.node(branch)));
         Lowered::Computed(Node::Hull(a, b))
     }
 

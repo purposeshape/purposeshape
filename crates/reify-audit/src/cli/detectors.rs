@@ -9,8 +9,8 @@ use crate::{
     task_rows::DbUse,
     kind::Pattern,
     p1_producer_orphan, p2_consumer_stub, p5_phantom_done, pattern_flag, pcite, pdcheck,
-    pdead_dead_code, pdiag, pdoccover, pdssentinel, plinecite, poldcore, pprdstatus, pspec, ptodo,
-    puntested,
+    pdead_dead_code, pdiag, pdoccover, pdrop, pdssentinel, plinecite, poldcore, pprdstatus, pspec,
+    ptodo, puntested,
 };
 
 /// One detector a sweep can dispatch. Every fact `cli::run` knows about a
@@ -135,6 +135,7 @@ pub(super) const DETECTORS: &[Detector] = &[
     Detector { token: pattern_flag::PLINECITE,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PLineCite, |ctx, tracked| plinecite::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::POLDCORE,    in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| poldcore::check(ctx).into()),                                   jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PSPEC,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PSpec, |ctx, tracked| DetectorOutput::reading_task_statuses(pspec::check(ctx, tracked, ptodo::ledger_liveness(ctx, tracked, pspec::OWNER_LEDGER)))), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PDROP,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PDrop, |ctx, tracked| DetectorOutput::reading_task_statuses(pdrop::check(ctx, tracked))), jcodemunch: JcodemunchUse::Never },
 ];
 
 /// The [`DETECTORS`] rows a run dispatches, resolved from `--pattern` once, in
@@ -668,6 +669,24 @@ mod tests {
         assert!(
             !selects(pattern_flag::POLDCORE, Some("P2")),
             "POLDCORE must be excluded when a named non-POLDCORE pattern is given"
+        );
+    }
+
+    /// PDROP is OPT-IN: its findings are High, and the exit code is the High
+    /// count.
+    #[test]
+    fn pdrop_is_opt_in_not_in_default_sweep() {
+        assert!(
+            !selects(pattern_flag::PDROP, None),
+            "PDROP must NOT run in the no-`--pattern` default sweep"
+        );
+        assert!(
+            selects(pattern_flag::PDROP, Some("PDROP")),
+            "PDROP must activate when --pattern PDROP is given"
+        );
+        assert!(
+            !selects(pattern_flag::PDROP, Some("P2")),
+            "PDROP must be excluded when a named non-PDROP pattern is given"
         );
     }
 

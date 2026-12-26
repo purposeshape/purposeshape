@@ -540,17 +540,17 @@ and **auditable** — the drift-guard lists exactly what is deferred.
 
   The wider walk of the flat-problem check, `flat_problem`'s `wider::*` (the heavy filterset's
   fourteenth atom, task 12000), is a heavy member **measured far within the tier's 3x false-kill
-  floor**. Its six tests are `#[ignore]`d, so of the offline lane's two heavy passes only the release
-  one runs them. Task 12000 ran each alone in release on the main host on 2026-12-26, the test binary
-  run directly (through `scripts/canon_run.py exec`, cargo not included), at loadavg1 104 before and
-  97 after. Each took 1.4 to 22.8 CPU-seconds and at most 35.6s of wall time
-  (`over_one_two_and_three_unknowns`), 43.6 CPU-seconds together, against 720s. A test's cost is one
-  fresh host per combination of its designs' values, so it grows with the number of unknowns in a
-  design and with `Design::widened`; if one comes near the floor, narrow `widened` or split the
-  family, and do not raise the ceiling. The binary's seventh ignored test,
-  `gate::through_a_square_root_in_a_conditional_branch`, is ignored for task 13035 and is outside
-  the atom, so the lane does not run it. Per-test times: "Run it" in
-  `.claude/skills/flat-problem-against-trials/SKILL.md`.
+  floor**. Its seven tests are `#[ignore]`d, so of the offline lane's two heavy passes only the
+  release one runs them. Task 12000 ran each of the first six alone in release on the main host on
+  2026-12-26, the test binary run directly (through `scripts/canon_run.py exec`, cargo not included),
+  at loadavg1 104 before and 97 after. Each took 1.4 to 22.8 CPU-seconds and at most 35.6s of wall
+  time (`over_one_two_and_three_unknowns`), 43.6 CPU-seconds together, against 720s. The seventh,
+  `through_a_square_root_in_a_conditional_branch` (task 13035), took 2.0 CPU-seconds and 2.3s of
+  wall time alone in the dev profile on 2026-12-26, the test binary run the same way at loadavg1
+  142; it has no release measurement. A test's cost is one fresh host per combination of its
+  designs' values, so it grows with the number of unknowns in a design and with `Design::widened`;
+  if one comes near the floor, narrow `widened` or split the family, and do not raise the ceiling.
+  Per-test times: "Run it" in `.claude/skills/flat-problem-against-trials/SKILL.md`.
 
   The wider walk of the check of the reference solver's answers, `solve_answers`'s `wider::*` (the
   heavy filterset's fifteenth atom, task 11881), is a heavy member **measured far within the tier's

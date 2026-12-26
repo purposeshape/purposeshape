@@ -49,7 +49,7 @@ The only thing a trial reads from a problem is where instances are, and how many
 
 **What the pass says** (`relation.rs`) is read from the design written with `auto`: each instance's `ProblemRelation` as the host answers it at `X/problem`, read down the tree for one unknown at a time, as `affect.rs` documents it. A constraint counts where the unknown reaches its instance whole, or through an unknown or input whose reach names it; a place likewise, and a place the relation does not list counts as affected; a term likewise. This is how the instance crate's `part_reach` reads the relation, which is `pub(crate)` and so cannot be called from a test binary.
 
-**The harm** (`judge.rs::harm`) is the one check that reads the crate's own reading. The design written with `auto` lists the same values for the reference to try; where it decides every unknown of the owner, the trial at those values must violate no constraint the trials show varying with an unknown of the owner. That judges `part_reach`, the walk of a part (`trial_walk::walk_part`) and the reference's acceptance together.
+**The harm** (`judge.rs::harm`) is the one check that reads the crate's own reading. The design written with `auto` lists the same values for the reference to try; where it decides every unknown of the owner, the trial at those values must violate no constraint the trials show varying with an unknown of the owner. The harm judges `part_reach`, the walk of a part (`trial_walk::walk_part`) and the reference's acceptance together. A value between listed values is judged at a trial worked out at that point (`Design::pinned`), whose host is asked each varying constraint. That value is the default's midpoint (`docs/prds/solve-on-the-core.md` D15), which η's `answers.rs::bracketed_alone` reaches for a lone fitting value between two that do not.
 
 **Which evidence each check uses.**
 
@@ -60,7 +60,7 @@ The only thing a trial reads from a problem is where instances are, and how many
 | cover of terms | a term's value in such trials | the relation's `objectives` |
 | groups never too small | a constraint or term varying with each of two unknowns | the owner's `groups`; "cycle" read from each unknown's cell |
 | the same however written | the constraints trials find, mapped between the two ways | counts and groups of both |
-| the harm | the reference's decision, and the trial at it | the crate's own `part_reach` and acceptance |
+| the harm | the reference's decision, and the trial at it (listed, or worked out at a midpoint) | the crate's own `part_reach` and acceptance |
 
 The core's dependence flag (whether a read through a trial depended on what was supposed, task #11412) is not used. It cannot be read from outside the crate, since a trial needs a `Cx` inside a body, and "depended" says less than "the verdict changed".
 
@@ -111,6 +111,7 @@ A failed family prints each broken design: its name, each broken duty, and its s
 - **"the two ways differ"**: one way of writing counts more or less than the other. Where it lists more, cover still passes; this is the only duty that sees it.
 - **"the map is wrong"**: the constraints the trials found on the left do not map to those on the right. That is a fault of the pair's map in `same.rs`, unless a change renamed a path on purpose.
 - **"could not be judged"**: a literal program does not compile, the reference refuses its candidates, a host's core reported of itself, the owner's problem lists no unknown at a slot's path, or a problem below could not be read. That is no verdict on the pass. Fix the design, or report the crate fault it shows.
+- **"could not be judged: the trial at the decision …"**, or **"… which the walk cannot write as a literal"**: the trial worked out at a decision between listed values could not be made, or the decided value has no literal the walk writes. Like the other trial faults, that is a fault of the design or of the crates, not a verdict on the pass.
 - **"the walk left these counts at zero"**: no wrong answer, but the family no longer reaches what it is for. Find out why before touching `must_reach`.
 
 **A finding stays a finding.** If the code on main breaks the property, do not weaken a design or a duty, and do not fix the pass in the same breath. Report the printed design, search the task store for its owner, and bring it to Leo. Where it contradicts a statement of `docs/solve-specification.md` or an expected answer of the corpus, the plan's section 6 says what to do. On 2026-12-21 main broke none of the three duties.

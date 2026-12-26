@@ -13,10 +13,12 @@
 //!   of the owner's problem, or both answer "cycle".
 //! - The harm (`harmed`): with the reference trying the same values for
 //!   the owner's unknowns, a decided candidate violates no constraint the
-//!   trials show varying with an unknown of the owner. This judges the
+//!   trials show varying with an unknown of the owner. The harm judges the
 //!   instance crate's own reading of the relation (`part_reach`, the walk
 //!   of a part, the reference's acceptance), which `relation.rs` cannot
-//!   call.
+//!   call. A candidate decided between listed values, the default's
+//!   midpoint (docs/prds/solve-on-the-core.md D15), is judged at a trial
+//!   worked out at that point.
 //!
 //! The measure (`listed`, `excess`): each (unknown, constraint) pair the
 //! relation counts, and those of them no pair of trials shows varying. The
@@ -24,12 +26,12 @@
 //! excess is reported, never failed.
 
 use reify_core::InstancePath;
-use reify_eval_instances::{AnswerFailure, HostAnswer, UnknownName};
+use reify_eval_instances::{AnswerFailure, HostAnswer, UnknownName, VerdictAnswer};
 use reify_ir::Value;
 
-use crate::design::Design;
+use crate::design::{Design, Literal};
 use crate::relation::{Reaches, Relations};
-use crate::trials::{Held, Seen, TermAt, Trials, worked_out};
+use crate::trials::{Held, Seen, TermAt, Trial, Trials, worked_out, worked_out_asking};
 
 /// What judging one design found.
 #[derive(Debug, Default)]
@@ -369,6 +371,9 @@ fn cycle(design: &Design, relations: &mut Relations, index: usize) -> bool {
     )
 }
 
+/// Where the reference decides every unknown of the owner, judges the
+/// trial at the decided values: the listed trial, or one worked out at a
+/// decision between listed values (the default's midpoint).
 fn harm(
     design: &Design,
     trials: &Trials,
@@ -376,39 +381,127 @@ fn harm(
     varying: &[Vec<InstancePath>],
     judged: &mut Judged,
 ) {
-    let mut combination = Vec::new();
-    for (index, unknown) in design.unknowns.iter().enumerate() {
-        let (host, loaded) = relations.host();
-        let Ok(HostAnswer::Value(value)) = host.answer(loaded, &design.unknown_path(index)) else {
-            return;
-        };
-        if value.is_undef() {
-            return;
-        }
-        let Some(picked) = unknown
-            .values
-            .iter()
-            .position(|literal| same_value(&literal.value(), &value))
-        else {
-            judged.harmed.push(format!(
-                "`{}` is decided {value}, which is none of its listed values",
-                unknown.slot
-            ));
-            return;
-        };
-        combination.push(picked);
-    }
-    let Some(trial) = trials.at(&combination) else {
+    let Some(values) = decided_values(design, relations) else {
         return;
     };
-    judged.reached.decided += 1;
-    for constraint in varying.iter().flatten() {
-        if trial.verdicts.get(constraint) == Some(&Seen::Violated) {
-            judged.harmed.push(format!(
-                "decided at {}, where `{constraint}`, which varies with the owner's unknowns, is violated",
-                design.describe(&combination)
-            ));
+    let shown = match listed_combination(design, &values) {
+        Some(combination) => {
+            let Some(trial) = trials.at(&combination) else {
+                return;
+            };
+            Ok((design.describe(&combination), violated_in(trial, varying)))
         }
+        None => written(design, &values)
+            .and_then(|literals| violated_at_decision(design, literals, varying)),
+    };
+    match shown {
+        Ok((described, violated)) => judged_at(&described, &violated, judged),
+        Err(fault) => judged.fault = Some(fault),
+    }
+}
+
+/// Each of the owner's unknowns decided, in the design's order; none
+/// where one is not decided a value, or is decided undef.
+fn decided_values(design: &Design, relations: &mut Relations) -> Option<Vec<Value>> {
+    (0..design.unknowns.len())
+        .map(|index| {
+            let (host, loaded) = relations.host();
+            match host.answer(loaded, &design.unknown_path(index)) {
+                Ok(HostAnswer::Value(value)) if !value.is_undef() => Some(value),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The combination of listed values `values` are; none where one is none
+/// of its unknown's listed values.
+fn listed_combination(design: &Design, values: &[Value]) -> Option<Vec<usize>> {
+    design
+        .unknowns
+        .iter()
+        .zip(values)
+        .map(|(unknown, value)| {
+            unknown
+                .values
+                .iter()
+                .position(|literal| same_value(&literal.value(), value))
+        })
+        .collect()
+}
+
+/// `values` as the literals the walk writes; or, for the first it cannot
+/// write, why.
+fn written(design: &Design, values: &[Value]) -> Result<Vec<Literal>, String> {
+    design
+        .unknowns
+        .iter()
+        .zip(values)
+        .map(|(unknown, value)| {
+            Literal::of(value).ok_or_else(|| {
+                format!(
+                    "`{}` is decided {value}, which the walk cannot write as a literal",
+                    unknown.slot
+                )
+            })
+        })
+        .collect()
+}
+
+/// Each constraint varying with the owner's unknowns that `trial` shows
+/// violated.
+fn violated_in(trial: &Trial, varying: &[Vec<InstancePath>]) -> Vec<InstancePath> {
+    varying
+        .iter()
+        .flatten()
+        .filter(|constraint| trial.verdicts.get(*constraint) == Some(&Seen::Violated))
+        .cloned()
+        .collect()
+}
+
+/// The design pinned at `literals` in words, and each constraint varying
+/// with the owner's unknowns that its one trial shows violated; or why
+/// that trial could not be made, which is a fault of the design or of the
+/// crates, like any trial's. Each varying constraint is asked at the
+/// trial's own host, so one that the trial's own search for constraints
+/// does not find at that point is still read.
+fn violated_at_decision(
+    design: &Design,
+    literals: Vec<Literal>,
+    varying: &[Vec<InstancePath>],
+) -> Result<(String, Vec<InstancePath>), String> {
+    let point = design.pinned(literals);
+    let described = point.describe(&vec![0; point.unknowns.len()]);
+    let (_, asked) = worked_out_asking(&point, |host, loaded, _| {
+        varying
+            .iter()
+            .flatten()
+            .filter(|constraint| {
+                matches!(
+                    host.answer(loaded, constraint),
+                    Ok(HostAnswer::Verdict(VerdictAnswer::Violated))
+                )
+            })
+            .cloned()
+            .collect::<Vec<InstancePath>>()
+    })
+    .map_err(|why| format!("the trial at the decision {described}: {why}"))?;
+    let violated = asked
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("the trial at the decision {described} was not made"))?;
+    Ok((described, violated))
+}
+
+/// Counts a decided run, and reports each constraint in `violated`, which
+/// varies with the owner's unknowns and is violated at the decided point
+/// `described`.
+fn judged_at(described: &str, violated: &[InstancePath], judged: &mut Judged) {
+    judged.reached.decided += 1;
+    for constraint in violated {
+        judged.harmed.push(format!(
+            "decided at {described}, where `{constraint}`, which varies with the owner's unknowns, is violated"
+        ));
     }
 }
 
@@ -452,4 +545,103 @@ fn witness(
                 )
             },
         )
+}
+
+/// A lone fitting value between two that do not is not pinned: the
+/// reference halves to the stretch's ends and decides the midpoint
+/// (docs/prds/solve-on-the-core.md D15). The harm is still judged, at a
+/// trial worked out at the decided point.
+#[test]
+fn a_decision_between_listed_values_is_judged_at_its_own_trial() {
+    let design = lone_fitting_value();
+    let listed = design.unknowns[0].values.clone();
+
+    let (mut host, loaded) = design
+        .with_auto()
+        .loaded()
+        .unwrap_or_else(|why| panic!("the auto form loads: {why}"));
+    let decided = host.answer(&loaded, &design.unknown_path(0));
+    let Ok(HostAnswer::Value(value)) = &decided else {
+        panic!("`Asm.u` is decided a value, not {decided:?}");
+    };
+    assert!(
+        listed
+            .iter()
+            .all(|literal| !same_value(&literal.value(), value)),
+        "`Asm.u` is decided {value}, which is a listed value: the design no longer reaches the default's midpoint"
+    );
+
+    let judged = judged(&design);
+    assert!(
+        judged.fault.is_none(),
+        "no fault: {:?}; harmed {:?}",
+        judged.fault,
+        judged.harmed
+    );
+    assert!(
+        judged.harmed.is_empty(),
+        "no harm at the decided point: {:?}",
+        judged.harmed
+    );
+    assert_eq!(
+        judged.reached.decided, 1,
+        "the decided run is judged for the harm; harmed {:?}",
+        judged.harmed
+    );
+}
+
+/// The trial at a decision between listed values reads its constraints at
+/// that point: `Asm` pinned at 12.5 mm, which is no listed value, shows
+/// `Asm/constraint[0]` (`u >= 15mm`) violated and Plate's `t <= 30mm` not,
+/// so a midpoint that broke a varying constraint would be reported.
+#[test]
+fn the_trial_at_a_decision_shows_what_is_violated_there() {
+    use crate::design::Literal::Mm;
+    use crate::program::path;
+    let design = lone_fitting_value();
+    let trials = worked_out(&design).unwrap_or_else(|why| panic!("the trials are made: {why}"));
+    let varying = vec![varying_constraints(&trials, 0)];
+    let own = path("Asm/constraint[0]");
+    assert!(
+        varying[0].contains(&own) && varying[0].len() >= 2,
+        "`u >= 15mm` and Plate's `t <= 30mm` vary with `u`: {varying:?}"
+    );
+
+    let (described, violated) = violated_at_decision(&design, vec![Mm(12.5)], &varying)
+        .unwrap_or_else(|why| panic!("the trial at 12.5 mm is made: {why}"));
+    assert_eq!(described, "u = 12.5mm");
+    assert_eq!(
+        violated,
+        vec![own],
+        "only `u >= 15mm` is violated at 12.5 mm"
+    );
+
+    let mut judged = Judged::default();
+    judged_at(&described, &violated, &mut judged);
+    assert_eq!(judged.reached.decided, 1);
+    assert_eq!(
+        judged.harmed,
+        vec![
+            "decided at u = 12.5mm, where `Asm/constraint[0]`, which varies with the owner's \
+             unknowns, is violated"
+                .to_owned()
+        ]
+    );
+}
+
+/// `Asm`'s `u` over 10, 25 and 40 mm, where only 25 mm fits: `u >= 15mm`,
+/// and Plate's `t <= 30mm` through `d`. Plate's `w >= 2mm` is violated at
+/// every value, so it varies with nothing.
+fn lone_fitting_value() -> Design {
+    use crate::design::Literal::Mm;
+    const PLATE: &str = "structure def Plate { param t : Length   param w : Length = 1mm   constraint t <= 30mm   constraint w >= 2mm }\n";
+    Design::new(
+        "a lone fitting value between two that do not",
+        "Asm",
+        format!(
+            "{PLATE}structure def Asm {{ let u : Length = {{u}}   sub d : Plate {{ t = u }}   \
+             constraint u >= 15mm }}"
+        ),
+    )
+    .unknown("u", "Asm.u", &[Mm(10.0), Mm(25.0), Mm(40.0)])
 }

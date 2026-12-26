@@ -3,16 +3,16 @@
 //! User-observable signal:
 //!   `cargo test -p reify-audit --test require_tasks_db_cli`
 //!
-//! The status-reading detectors — PTODO's status lanes and PDCHECK — read the
-//! run's task statuses: from `--statuses-file` beside `--tasks-file`, or from
-//! fused-memory's `get_statuses` in a live run. Without the flag, statuses the
-//! run cannot have degrade those lanes fail-soft (PRD §6.7): one breadcrumb on
-//! stderr per degraded detector, and a run that can look clean. With it, the
-//! same condition is a refusal — exit 255, naming the cause, before the task
-//! load and with no findings array (PRD §6.7 amendment, ruling §19(b); PRD B8
-//! for PDCHECK). The consumer is dark-factory 5796's cadenced sweep, which
-//! must tell "the statuses said nothing is orphaned" from "nothing was
-//! checked".
+//! The status-reading detectors — PTODO's status lanes, PDCHECK, PSPEC and
+//! PDROP — read the run's task statuses: from `--statuses-file` beside
+//! `--tasks-file`, or from fused-memory's `get_statuses` in a live run.
+//! Without the flag, statuses the run cannot have degrade those lanes
+//! fail-soft (PRD §6.7): one breadcrumb on stderr per degraded detector, and a
+//! run that can look clean. With it, the same condition is a refusal — exit
+//! 255, naming the cause, before the task load and with no findings array
+//! (PRD §6.7 amendment, ruling §19(b); PRD B8 for PDCHECK). The consumer is
+//! dark-factory 5796's cadenced sweep, which must tell "the statuses said
+//! nothing is orphaned" from "nothing was checked".
 
 mod common;
 
@@ -472,7 +472,7 @@ fn live_statuses_run_the_status_lanes() {
 /// says its status lanes did not run, never that statuses were unavailable.
 #[test]
 fn an_unenumerable_tree_is_unexamined_not_refused_under_the_flag() {
-    for token in ["PTODO", "PDCHECK"] {
+    for token in ["PTODO", "PDCHECK", "PDROP"] {
         let nongit = tempfile::tempdir().expect("create non-git tempdir");
         let aux = tempfile::tempdir().expect("create aux tempdir");
         let statuses = write_statuses_file(aux.path(), CITED_ID_DONE);
@@ -523,8 +523,26 @@ fn an_unenumerable_tree_is_unexamined_not_refused_under_the_flag() {
     }
 }
 
-/// Only PTODO and PDCHECK read task statuses. A run set with neither has no
-/// lane to guard, so the flag is an argument conflict (125), not a refusal
+/// PDROP's owner-liveness lane reads task statuses, so a PDROP-only run under
+/// the flag with no statuses to read is refused before any detector runs.
+#[test]
+fn pdrop_under_the_flag_without_statuses_is_refused() {
+    let repo = tempfile::tempdir().expect("create repo tempdir");
+    let aux = tempfile::tempdir().expect("create aux tempdir");
+    repo_with(repo.path(), &[cited_marker()]);
+
+    let (code, stderr) = run(fixture_command(
+        "PDROP",
+        repo.path(),
+        aux.path(),
+        None,
+        true,
+    ));
+    assert_refused_naming(code, &stderr, "--statuses-file");
+}
+
+/// Only PTODO, PDCHECK, PSPEC and PDROP read task statuses. A run set with none of
+/// them has no lane to guard, so the flag is an argument conflict (125), not a refusal
 /// (255) and not a silent no-op that reads as "the status requirement held".
 #[test]
 fn a_run_set_without_a_status_reader_rejects_the_flag_as_an_arg_conflict() {
@@ -548,7 +566,8 @@ fn a_run_set_without_a_status_reader_rejects_the_flag_as_an_arg_conflict() {
     assert!(
         stderr.contains("--require-tasks-db")
             && stderr.contains("PTODO")
-            && stderr.contains("PDCHECK"),
+            && stderr.contains("PDCHECK")
+            && stderr.contains("PDROP"),
         "the conflict must name the flag and every detector it guards; stderr:\n{stderr}"
     );
     assert!(
