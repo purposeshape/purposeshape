@@ -13,10 +13,12 @@
 
 mod common;
 
+use common::task_store;
 use reify_audit::kind::{Kind, PvacKind};
 use reify_audit::pvac::{self, PvacRun};
+use reify_audit::task_rows::{DbUse, StatusSource};
 use reify_audit::test_support::RepoFixture;
-use reify_audit::{EvidenceRef, Finding, Pattern, Severity, Subject};
+use reify_audit::{EvidenceRef, Finding, Pattern, Severity, Subject, TaskMetadata};
 use tempfile::TempDir;
 
 const STDLIB_RES: &str = "crates/reify-compiler/stdlib/res.ri";
@@ -240,4 +242,291 @@ fn a_degraded_reason_holding_a_brace_is_reason_malformed() {
     );
     let findings = run_structural(RES_RI, &decl);
     assert_only_high(&findings, PvacKind::ReasonMalformed, B_LINE, &["Res.b"]);
+}
+
+// ---------------------------------------------------------------------------
+// The owner lane (mode c) and the C1′-2 registry (mode b′).
+// ---------------------------------------------------------------------------
+
+const REGISTRY: &str = "crates/demo/src/registry.rs";
+
+/// A C1′-2 registry file admitting `Res.extra`, a field `Res` does not
+/// declare, to #3; its header at line 4.
+const REGISTRY_RS: &str = r#"use reify_ir::field_disposition::UndeclaredWrite;
+
+#[rustfmt::skip]
+pub(crate) const RES_EXTRA_UNDECLARED_WRITE: UndeclaredWrite = UndeclaredWrite { structure: "Res", field: "extra", owner: 3 };
+"#;
+
+/// The registry entry's header line in [`REGISTRY_RS`].
+const REGISTRY_LINE: usize = 4;
+
+/// PVAC over `stdlib` and `files`, with `statuses` (if any) as the run's
+/// status source and `tasks` as its corpus.
+fn run_with(
+    stdlib: &str,
+    files: &[(&str, &str)],
+    statuses: Option<StatusSource>,
+    tasks: Vec<TaskMetadata>,
+) -> PvacRun {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut fixture = RepoFixture::new(tmp.path());
+    fixture.write(STDLIB_RES, stdlib);
+    for (path, content) in files {
+        fixture.write(path, content);
+    }
+    let mut ctx = fixture.context().with_tasks(task_store::corpus(tasks));
+    if let Some(statuses) = statuses {
+        ctx = ctx.with_status_source(statuses);
+    }
+    let run = pvac::check(&ctx, &fixture.listing());
+    assert_all_pvac(&run.findings);
+    run
+}
+
+/// The CLEAN declaration's run with `rows` as the census.
+fn run_owner(rows: &[(&str, &str)], tasks: Vec<TaskMetadata>) -> PvacRun {
+    run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL)],
+        Some(task_store::open(rows)),
+        tasks,
+    )
+}
+
+/// The one finding of `findings`, of `kind` and `severity`, at `line` of
+/// `path`, with a detail naming every one of `named`.
+fn assert_only(
+    findings: &[Finding],
+    kind: PvacKind,
+    severity: Severity,
+    path: &str,
+    line: usize,
+    named: &[&str],
+) {
+    assert_eq!(findings.len(), 1, "exactly one finding: {findings:#?}");
+    let finding = &findings[0];
+    assert_eq!(finding.kind(), Kind::PVac(kind), "{finding:#?}");
+    assert_eq!(finding.severity(), severity, "{finding:#?}");
+    assert_eq!(finding.subject(), &Subject::Path(path.to_string()));
+    assert_eq!(finding.line(), Some(line), "{finding:#?}");
+    for name in named {
+        assert!(
+            finding.detail().contains(name),
+            "the {} detail must name {name:?}: {:?}",
+            kind.token(),
+            finding.detail()
+        );
+    }
+}
+
+/// V4 (mode c): a cancelled allowlist owner reds at the entry, replacing
+/// its Low.
+#[test]
+fn v4_a_cancelled_allowlist_owner_is_owner_terminal() {
+    let run = run_owner(&[("1", "cancelled")], vec![]);
+    assert_eq!(run.tasks_db, DbUse::Read);
+    assert_only(
+        &run.findings,
+        PvacKind::OwnerTerminal,
+        Severity::High,
+        DECL,
+        C_LINE,
+        &["Res.c", "#1", "cancelled"],
+    );
+}
+
+/// A live allowlist owner is the one Low, quoting its status.
+#[test]
+fn a_live_allowlist_owner_is_one_low_allowlist_entry() {
+    let run = run_owner(&[("1", "pending")], vec![task_store::task("1", "pending")]);
+    assert_eq!(run.tasks_db, DbUse::Read);
+    assert_only(
+        &run.findings,
+        PvacKind::AllowlistEntry,
+        Severity::Low,
+        DECL,
+        C_LINE,
+        &["Res.c", "#1", "status=pending"],
+    );
+}
+
+/// A pending but `do_not_complete` owner is parked: High.
+#[test]
+fn a_parked_allowlist_owner_is_owner_parked() {
+    let run = run_owner(
+        &[("1", "pending")],
+        vec![task_store::parked_task("1", "pending")],
+    );
+    assert_only(
+        &run.findings,
+        PvacKind::OwnerParked,
+        Severity::High,
+        DECL,
+        C_LINE,
+        &["Res.c", "#1"],
+    );
+}
+
+/// An owner the census lacks is absent: High.
+#[test]
+fn an_allowlist_owner_the_census_lacks_is_owner_absent() {
+    let run = run_owner(&[("9", "pending")], vec![]);
+    assert_only(
+        &run.findings,
+        PvacKind::OwnerAbsent,
+        Severity::High,
+        DECL,
+        C_LINE,
+        &["Res.c", "#1"],
+    );
+}
+
+/// A degraded entry's upgrade task is owner-checked too: done reds at the
+/// entry, while a live one emits nothing.
+#[test]
+fn a_degraded_upgrade_cite_reds_only_when_its_task_is_dead() {
+    let decl = edited(CLEAN_DECL, "upgrade: None", "upgrade: Some(2)");
+    let dead = run_with(
+        RES_RI,
+        &[(DECL, &decl)],
+        Some(task_store::open(&[("1", "pending"), ("2", "done")])),
+        vec![],
+    );
+    let terminal = of_kind(&dead.findings, PvacKind::OwnerTerminal);
+    assert_eq!(terminal.len(), 1, "{:#?}", dead.findings);
+    assert_eq!(terminal[0].severity(), Severity::High);
+    assert_eq!(terminal[0].line(), Some(B_LINE));
+    for name in ["Res.b", "#2", "done"] {
+        assert!(terminal[0].detail().contains(name), "{name:?}: {terminal:#?}");
+    }
+    assert_eq!(highs(&dead.findings).len(), 1, "{:#?}", dead.findings);
+
+    let live = run_with(
+        RES_RI,
+        &[(DECL, &decl)],
+        Some(task_store::open(&[("1", "pending"), ("2", "pending")])),
+        vec![],
+    );
+    assert!(highs(&live.findings).is_empty(), "{:#?}", live.findings);
+    assert!(
+        live.findings.iter().all(|f| f.line() != Some(B_LINE)),
+        "a live upgrade cite emits nothing: {:#?}",
+        live.findings
+    );
+}
+
+/// The registry entry's findings (every finding not about [`DECL`]).
+fn registry_findings(run: &PvacRun) -> Vec<Finding> {
+    run.findings
+        .iter()
+        .filter(|f| f.subject() == &Subject::Path(REGISTRY.to_string()))
+        .cloned()
+        .collect()
+}
+
+/// V3 (mode b′): with no census, an admitted registry entry is the one Low
+/// naming its field and owner.
+#[test]
+fn v3_an_admitted_undeclared_write_is_one_low_without_a_census() {
+    let run = run_with(RES_RI, &[(DECL, CLEAN_DECL), (REGISTRY, REGISTRY_RS)], None, vec![]);
+    assert_eq!(run.tasks_db, DbUse::NotRead);
+    assert!(highs(&run.findings).is_empty(), "{:#?}", run.findings);
+    assert_only(
+        &registry_findings(&run),
+        PvacKind::UndeclaredWrite,
+        Severity::Low,
+        REGISTRY,
+        REGISTRY_LINE,
+        &["Res.extra", "#3", "not checked"],
+    );
+}
+
+/// V3: a live registry owner keeps the Low, quoting its status.
+#[test]
+fn v3_a_live_registry_owner_is_one_low_undeclared_write() {
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (REGISTRY, REGISTRY_RS)],
+        Some(task_store::open(&[("1", "pending"), ("3", "pending")])),
+        vec![],
+    );
+    assert!(highs(&run.findings).is_empty(), "{:#?}", run.findings);
+    assert_only(
+        &registry_findings(&run),
+        PvacKind::UndeclaredWrite,
+        Severity::Low,
+        REGISTRY,
+        REGISTRY_LINE,
+        &["Res.extra", "#3", "status=pending"],
+    );
+}
+
+/// V3: a cancelled registry owner reds as `undeclared-write-unowned`, a
+/// kind distinct from V4's `owner-terminal`.
+#[test]
+fn v3_a_cancelled_registry_owner_is_undeclared_write_unowned() {
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (REGISTRY, REGISTRY_RS)],
+        Some(task_store::open(&[("1", "pending"), ("3", "cancelled")])),
+        vec![],
+    );
+    assert_eq!(highs(&run.findings).len(), 1, "{:#?}", run.findings);
+    assert_only(
+        &registry_findings(&run),
+        PvacKind::UndeclaredWriteUnowned,
+        Severity::High,
+        REGISTRY,
+        REGISTRY_LINE,
+        &["Res.extra", "#3", "terminal", "cancelled"],
+    );
+}
+
+/// A registry entry whose structure now declares the field admits nothing:
+/// High `undeclared-write-stale`.
+#[test]
+fn a_registry_entry_for_a_now_declared_field_is_undeclared_write_stale() {
+    let stdlib = edited(
+        RES_RI,
+        "    param c : Int = 3\n",
+        "    param c : Int = 3\n    param extra : Int = 4\n",
+    );
+    let decl = edited(CLEAN_DECL, "        \"a\",\n", "        \"a\",\n        \"extra\",\n");
+    let run = run_with(&stdlib, &[(DECL, &decl), (REGISTRY, REGISTRY_RS)], None, vec![]);
+    assert_eq!(highs(&run.findings).len(), 1, "{:#?}", run.findings);
+    assert_only(
+        &registry_findings(&run),
+        PvacKind::UndeclaredWriteStale,
+        Severity::High,
+        REGISTRY,
+        REGISTRY_LINE,
+        &["Res.extra", "#3"],
+    );
+}
+
+/// A registry entry for a structure the stdlib lacks reds at its header.
+#[test]
+fn a_registry_entry_for_a_missing_structure_is_structure_not_in_stdlib() {
+    let registry = edited(REGISTRY_RS, "structure: \"Res\"", "structure: \"Missing\"");
+    let run = run_with(RES_RI, &[(DECL, CLEAN_DECL), (REGISTRY, &registry)], None, vec![]);
+    assert_eq!(highs(&run.findings).len(), 1, "{:#?}", run.findings);
+    assert_only(
+        &registry_findings(&run),
+        PvacKind::StructureNotInStdlib,
+        Severity::High,
+        REGISTRY,
+        REGISTRY_LINE,
+        &["Missing", "extra"],
+    );
+}
+
+/// The run reads the task statuses whenever a census is open, even over a
+/// tree with nothing to check, and never without one.
+#[test]
+fn the_run_reports_reading_the_tasks_db_iff_a_census_is_open() {
+    let empty = run_with(RES_RI, &[("README.md", "")], Some(task_store::open(&[])), vec![]);
+    assert_eq!(empty.tasks_db, DbUse::Read);
+    let closed = run_with(RES_RI, &[(DECL, CLEAN_DECL)], None, vec![]);
+    assert_eq!(closed.tasks_db, DbUse::NotRead);
 }
