@@ -460,7 +460,10 @@ fn rejected_outcome(error: Diagnostic) -> ComputeOutcome {
 /// Three `value_inputs`: `[profile, mech, modal]` (same order as the .ri fn).
 ///
 /// A waypoint `t` the reader refuses is `Failed` carrying the one
-/// `DimensionedArgRejected` Error naming it ([`rejected_outcome`]).
+/// `DimensionedArgRejected` Error naming it, and a `modal` whose modes do not
+/// have one joint-participation entry per mechanism DOF (a per-node
+/// `modal_analysis` shape, or an unreadable one) is `Failed` carrying the one
+/// `ModalParticipationMismatch` Error naming the mode ([`rejected_outcome`]).
 ///
 /// Cooperative cancellation: polls on entry; a pre-cancelled handle returns
 /// `Cancelled` immediately without running the simulation.
@@ -505,7 +508,7 @@ pub fn simulate_trajectory_trampoline(
     // Delegate to the stdlib Value→Value composer (runs the full simulation).
     let result = match reify_stdlib::simulate_trajectory_value(profile, mech, modal) {
         Ok(result) => result,
-        Err(rejection) => return rejected_outcome(rejection.to_error("simulate_trajectory")),
+        Err(fault) => return rejected_outcome(fault.to_error("simulate_trajectory")),
     };
     if matches!(result, Value::Undef) {
         return undef_outcome();
@@ -559,8 +562,11 @@ pub(crate) const TRAJECTORY_SIMULATE_END_EFFECTOR_TRACK_DISPOSITIONS: FieldDispo
 ///
 /// A field the readers refuse (a shaper limit, an actuator limit, a waypoint
 /// `t`) is `Failed` carrying the one `DimensionedArgRejected` Error naming it,
-/// and a TOTS profile joint no actuator limit covers is `Failed` carrying the
-/// one Error naming `actuator_limits` and the joint ([`rejected_outcome`]).
+/// a TOTS profile joint no actuator limit covers is `Failed` carrying the
+/// one Error naming `actuator_limits` and the joint, and a TOTS shaper whose
+/// `modes` do not have one joint-participation entry per mechanism DOF is
+/// `Failed` carrying the one `ModalParticipationMismatch` Error naming the
+/// mode ([`rejected_outcome`]).
 ///
 /// Cooperative cancellation: polls on entry.
 ///

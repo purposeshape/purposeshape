@@ -37,7 +37,7 @@ use super::marshal::{
     read_real_list, read_scalar_si, track_data_to_value, value_to_mechanism_model,
     value_to_modal_model, value_to_multijoint_spline, waypoint_times,
 };
-use super::simulate::{simulate_trajectory_core, EndEffectorTrackData};
+use super::simulate::{EndEffectorTrackData, ParticipationMismatch, simulate_trajectory_core};
 use super::tots::{
     JointWaypoints, SqpConfig, TotsKind, TotsModel, TotsOutcome, TotsParams, solve_tots, tots_kind,
 };
@@ -146,7 +146,12 @@ impl InputShapeCacheKey {
 /// (`value_to_multijoint_spline`); run [`simulate_trajectory_core`]; marshal the
 /// [`EndEffectorTrackData`] back with [`track_data_to_value`].
 ///
-/// `Err` names a waypoint `t` that is present but not a TIME. Two graceful
+/// `Err` is a [`TrajectoryInputFault`]: a waypoint `t` that is present but
+/// not a TIME, or a mode whose joint participation does not have one entry
+/// per mechanism DOF ([`ModalModel::check_participation`](super::simulate::ModalModel::check_participation)).
+/// A per-node `modal_analysis` shape is refused that way, and so is an
+/// unreadable one. The modal check runs before the profile is read, so a
+/// degenerate profile with an incompatible modal is refused too. Two graceful
 /// non-results (never a panic):
 /// - **bad args** — a `profile` that is not even a `StructureInstance` (a bare
 ///   `Real`, `Undef`, …) cannot be a profile → [`Value::Undef`];
@@ -162,7 +167,7 @@ pub fn simulate_trajectory_value(
     profile: &Value,
     mech: &Value,
     modal: &Value,
-) -> Result<Value, FieldRejection> {
+) -> Result<Value, TrajectoryInputFault> {
     // Bad args: a profile must be a (PiecewisePolynomialProfile) StructureInstance.
     if !matches!(profile, Value::StructureInstance(_)) {
         return Ok(Value::Undef);
@@ -170,6 +175,9 @@ pub fn simulate_trajectory_value(
 
     let modal_model = value_to_modal_model(modal);
     let (mech_model, effector_locs) = value_to_mechanism_model(mech, modal_model.modes.len());
+    // Refuse a modal model the mechanism's joint forces cannot drive before the
+    // profile is read, so a degenerate profile cannot hide the mismatch.
+    modal_model.check_participation(&mech_model)?;
 
     let track = match value_to_multijoint_spline(profile)? {
         Some(spline) => {
@@ -201,9 +209,10 @@ const SAMPLES_PER_SHAPER_DELAY: usize = 8;
 /// duration / Δ ratio producing an unbounded waypoint count.
 const MAX_SHAPED_SAMPLES: usize = 1024;
 
-/// Why [`input_shape_value`] refused its input rather than shaping it.
+/// Why a trajectory composer ([`simulate_trajectory_value`] or
+/// [`input_shape_value`]) refused its input rather than computing a result.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ShapeInputFault {
+pub enum TrajectoryInputFault {
     /// A present field (on the shaper, an actuator limit, or a waypoint's `t`)
     /// its declared dimension refuses.
     Rejected(FieldRejection),
@@ -211,28 +220,43 @@ pub enum ShapeInputFault {
     /// bounds: the joint is never solved against a substituted bound. Reported
     /// as the coded `TotsJointUncovered` Error.
     UncoveredJoint(usize),
+    /// A mode whose joint participation does not have one entry per mechanism
+    /// DOF: a per-node mode shape, or an unreadable one. Reported as the coded
+    /// `ModalParticipationMismatch` Error.
+    ParticipationMismatch(ParticipationMismatch),
 }
 
-impl ShapeInputFault {
+impl TrajectoryInputFault {
     /// The one Error `builtin`'s caller reports for this fault: the coded
-    /// `DimensionedArgRejected` for a refused field, and the coded
+    /// `DimensionedArgRejected` for a refused field, the coded
     /// `TotsJointUncovered` naming `actuator_limits` and the joint index for an
-    /// uncovered joint.
+    /// uncovered joint, and the coded `ModalParticipationMismatch` naming the
+    /// mode, its entry count and the DOF count for a participation mismatch.
     pub fn to_error(&self, builtin: &str) -> Diagnostic {
         match self {
-            ShapeInputFault::Rejected(rejection) => rejection.to_error(builtin),
-            ShapeInputFault::UncoveredJoint(joint) => Diagnostic::error(format!(
+            TrajectoryInputFault::Rejected(rejection) => rejection.to_error(builtin),
+            TrajectoryInputFault::UncoveredJoint(joint) => Diagnostic::error(format!(
                 "{builtin}: actuator_limits has no entry for profile joint {joint}; a TOTS \
                  shaper solves only the joints an actuator limit bounds"
             ))
             .with_code(DiagnosticCode::TotsJointUncovered),
+            TrajectoryInputFault::ParticipationMismatch(mismatch) => {
+                Diagnostic::error(format!("{builtin}: {mismatch}"))
+                    .with_code(DiagnosticCode::ModalParticipationMismatch)
+            }
         }
     }
 }
 
-impl From<FieldRejection> for ShapeInputFault {
+impl From<FieldRejection> for TrajectoryInputFault {
     fn from(rejection: FieldRejection) -> Self {
-        ShapeInputFault::Rejected(rejection)
+        TrajectoryInputFault::Rejected(rejection)
+    }
+}
+
+impl From<ParticipationMismatch> for TrajectoryInputFault {
+    fn from(mismatch: ParticipationMismatch) -> Self {
+        TrajectoryInputFault::ParticipationMismatch(mismatch)
     }
 }
 
@@ -278,9 +302,12 @@ impl From<FieldRejection> for ShapeInputFault {
 /// `Undef`; `Converged` / `NonConvergence` (best-feasible iterate) ⇒ the re-timed
 /// `Profile`.
 ///
-/// `Err` is a [`ShapeInputFault`]: the first present field (on the shaper, an
-/// actuator limit, or a waypoint's `t`) its declared dimension refuses, or a
-/// TOTS-arm profile joint no actuator limit covers. Returns [`Value::Undef`]
+/// `Err` is a [`TrajectoryInputFault`]: the first present field (on the
+/// shaper, an actuator limit, or a waypoint's `t`) its declared dimension
+/// refuses, a TOTS-arm profile joint no actuator limit covers, or a TOTS-arm
+/// shaper mode whose joint participation does not have one entry per
+/// mechanism DOF (a per-node `modal_analysis` shape, or an unreadable one).
+/// Returns [`Value::Undef`]
 /// for: a non-`StructureInstance` profile or shaper; an unrecognised shaper
 /// with no resolvable train (not in {ZV, ZVD, EI, Cascaded} and not a
 /// TOTS-family shaper, per `tots::tots_kind`); an impulse-arm profile that
@@ -293,7 +320,7 @@ impl From<FieldRejection> for ShapeInputFault {
 /// `vels` / `accels` are emitted as `Option(None)` (the cubic re-fit ignores
 /// them — a quintic round-trip would additionally need the convolved derivative
 /// commands, out of scope for the impulse arm's cubic acceptance path).
-pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, ShapeInputFault> {
+pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, TrajectoryInputFault> {
     // Both args must be StructureInstances (the bad-args convention).
     let Value::StructureInstance(profile_data) = profile else {
         return Ok(Value::Undef);
@@ -441,7 +468,7 @@ type ProfileJointWaypoints = (Vec<JointWaypoints>, RangeInclusive<f64>);
 fn profile_to_joint_waypoints(
     profile_data: &StructureInstanceData,
     shaper: &TotsShaperParams,
-) -> Result<Option<ProfileJointWaypoints>, ShapeInputFault> {
+) -> Result<Option<ProfileJointWaypoints>, TrajectoryInputFault> {
     let Some(Value::List(wps)) = profile_data.fields.get("waypoints") else {
         return Ok(None);
     };
@@ -460,10 +487,12 @@ fn profile_to_joint_waypoints(
                 end: vals[n_wp - 1][j],
                 vel_limit: shaper.vel_limit,
                 acc_limit: shaper.acc_limit,
-                max_force: shaper.max_force(j).ok_or(ShapeInputFault::UncoveredJoint(j))?,
+                max_force: shaper
+                    .max_force(j)
+                    .ok_or(TrajectoryInputFault::UncoveredJoint(j))?,
             })
         })
-        .collect::<Result<Vec<_>, ShapeInputFault>>()?;
+        .collect::<Result<Vec<_>, TrajectoryInputFault>>()?;
     Ok(Some((joints, domain)))
 }
 
@@ -510,7 +539,7 @@ fn input_shape_tots(
     profile_data: &StructureInstanceData,
     shaper: &Value,
     kind: TotsKind,
-) -> Result<Value, ShapeInputFault> {
+) -> Result<Value, TrajectoryInputFault> {
     let Value::StructureInstance(shaper_data) = shaper else {
         // Unreachable: the caller dispatches here only for a StructureInstance.
         return Ok(Value::Undef);
@@ -533,6 +562,9 @@ fn input_shape_tots(
         .get(&"mechanism".to_string())
         .unwrap_or(&fallback_mech);
     let (mechanism, effector_locations) = value_to_mechanism_model(mech_value, modal.modes.len());
+    // The solve simulates through the same forcing as `simulate_trajectory`,
+    // so the same participation invariant holds before it runs.
+    modal.check_participation(&mechanism)?;
 
     let params = TotsParams {
         joints,
@@ -786,8 +818,8 @@ mod tests {
     use reify_ir::Value;
 
     use super::super::test_support::{
-        as_real, instance, modal_result, mode, populated_track, pp_profile, reals, spline_kind,
-        waypoint, SPLINE_TOL,
+        as_real, instance, modal_result, mode, one_dof_mode, populated_track, pp_profile, reals,
+        spline_kind, waypoint, SPLINE_TOL,
     };
     use super::{InputShapeCacheKey, SimulateTrajectoryCacheKey};
     use super::super::marshal::{track_data_to_value, value_to_multijoint_spline};
@@ -927,11 +959,12 @@ mod tests {
             * (1.0 - decay * ((omega_d * t).cos() + (zeta * omega / omega_d) * (omega_d * t).sin()))
     }
 
-    /// A single-mode `ModalResult` `Value` (5 Hz, ζ = 0.05, unit modal shape) —
-    /// `value_to_modal_model` reads it to a one-mode `ModalModel` with unit
-    /// `force_projection`.
+    /// A single-mode `ModalResult` `Value` (5 Hz, ζ = 0.05) whose one-entry
+    /// shape is a unit joint participation for the one-DOF placeholder —
+    /// `value_to_modal_model` reads it to a one-mode `ModalModel` with
+    /// `joint_participation` `[1.0]`.
     fn single_mode_modal() -> Value {
-        modal_result(vec![mode(5.0, 0.05, &[[1.0, 0.0, 0.0]])])
+        modal_result(vec![one_dof_mode(5.0, 0.05, 1.0)])
     }
 
     /// A constant-acceleration `PiecewisePolynomialProfile` `Value` reproducing
@@ -1545,7 +1578,7 @@ mod tests {
             5.0,
             50.0,
             1.0,
-            vec![mode(10.0, 0.05, &[[1.0, 0.0, 0.0]])],
+            vec![one_dof_mode(10.0, 0.05, 1.0)],
         );
 
         let shaped =
@@ -1616,7 +1649,7 @@ mod tests {
             5.0,
             50.0,
             1.0,
-            vec![mode(10.0, 0.05, &[[1.0, 0.0, 0.0]])],
+            vec![one_dof_mode(10.0, 0.05, 1.0)],
         );
         let origin_out = read_waypoints(
             &input_shape_value(&p2p_profile(5.0, 0.0, 1.0), &tots)
@@ -1664,7 +1697,7 @@ mod tests {
             0.0,
             50.0,
             1.0,
-            vec![mode(10.0, 0.05, &[[1.0, 0.0, 0.0]])],
+            vec![one_dof_mode(10.0, 0.05, 1.0)],
         );
         assert!(
             matches!(
@@ -1701,7 +1734,7 @@ mod tests {
             5.0,
             50.0,
             1.0,
-            vec![mode(10.0, 0.05, &[[1.0, 0.0, 0.0]])],
+            vec![one_dof_mode(10.0, 0.05, 1.0)],
         );
 
         let shaped =
@@ -1757,7 +1790,7 @@ mod tests {
             0.0,
             50.0,
             1.0,
-            vec![mode(10.0, 0.05, &[[1.0, 0.0, 0.0]])],
+            vec![one_dof_mode(10.0, 0.05, 1.0)],
         );
         assert!(
             matches!(

@@ -104,6 +104,28 @@ pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
     )
 }
 
+/// A `Mode` whose `shape` is the single-entry joint participation `[[p]]`
+/// that the one-DOF placeholder mechanism (`mech : Real`, one prismatic-X
+/// link) requires: one entry per mechanism DOF.
+///
+/// No modal producer emits this shape: `modal_analysis` emits one `Vector3`
+/// per FE node, which the simulator refuses. It stands in for the joint
+/// participation a node↔joint mapping would supply. Use [`mode`] for a
+/// per-node shape.
+pub(super) fn one_dof_mode(freq_hz: f64, zeta: f64, participation: f64) -> Value {
+    instance(
+        "Mode",
+        vec![
+            ("frequency".to_string(), Value::Real(freq_hz)),
+            ("damping_ratio".to_string(), Value::Real(zeta)),
+            (
+                "shape".to_string(),
+                Value::List(vec![Value::Vector(vec![Value::Real(participation)])]),
+            ),
+        ],
+    )
+}
+
 /// A `ModalResult` `Value::StructureInstance` wrapping a `modes` list.
 pub(super) fn modal_result(modes: Vec<Value>) -> Value {
     instance("ModalResult", vec![("modes".to_string(), Value::List(modes))])

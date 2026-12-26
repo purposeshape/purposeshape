@@ -217,7 +217,8 @@ use super::value_to_modal_model;
 
 /// (a) A one-mode `ModalResult` marshals to a one-mode `ModalModel` whose
 /// `freq_hz` / `zeta` come straight from the `Mode` and whose
-/// `force_projection` is the flattened mode shape.
+/// `joint_participation` is the flattened mode shape (the marshal does not
+/// check its count against a mechanism; the simulator does).
 #[test]
 fn value_to_modal_one_mode_maps_fields_and_flattens_shape() {
     let modal = modal_result(vec![mode(10.0, 0.05, &[[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]])]);
@@ -235,9 +236,9 @@ fn value_to_modal_one_mode_maps_fields_and_flattens_shape() {
         md.zeta
     );
     assert_eq!(
-        md.force_projection,
+        md.joint_participation,
         vec![1.0, 0.0, 0.0, 0.0, 2.0, 0.0],
-        "shape List<Vector3> flattens to force_projection"
+        "shape List<Vector3> flattens to joint_participation"
     );
 }
 

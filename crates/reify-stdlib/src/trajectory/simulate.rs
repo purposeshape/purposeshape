@@ -96,6 +96,15 @@ pub(crate) struct MechanismModel {
     pub(crate) links: Vec<LinkDesc>,
 }
 
+impl MechanismModel {
+    /// The mechanism's degree-of-freedom count, `Σ link.subspace.len()`: the
+    /// length of the joint-force vector RNEA returns per sample, and so the
+    /// entry count every [`ModeDesc::joint_participation`] must have.
+    pub(crate) fn dof_count(&self) -> usize {
+        self.links.iter().map(|l| l.subspace.len()).sum()
+    }
+}
+
 /// Per-mode descriptor for the modal model.
 #[derive(Clone)]
 pub(crate) struct ModeDesc {
@@ -103,12 +112,45 @@ pub(crate) struct ModeDesc {
     pub(crate) freq_hz: f64,
     /// Modal damping ratio ζ (dimensionless, ≥ 0).
     pub(crate) zeta: f64,
-    /// Projection of this mode onto the generalized-force DOF space: Φᵢ vector.
+    /// The mode's participation in joint-DOF space: one entry per mechanism
+    /// DOF, in DOF order. The simulator dots it with the joint forces to form
+    /// the mode's forcing.
     ///
-    /// Length should equal the total DOF count (Σ link.subspace.len()).  A
-    /// shorter vector is silently zero-padded (via `forces_to_forcing_history`'s
-    /// min-length rule).
-    pub(crate) force_projection: Vec<f64>,
+    /// The `Value` marshal fills it with `Mode.shape`'s components in order,
+    /// and the simulator accepts them only when their count equals
+    /// [`MechanismModel::dof_count`] ([`ModalModel::check_participation`]).
+    /// No mapping from FE nodes to mechanism joints exists, so a per-node
+    /// shape is refused. The check counts entries only: a hand-built shape
+    /// whose count happens to equal the DOF count is accepted as it is.
+    pub(crate) joint_participation: Vec<f64>,
+}
+
+/// A mode whose [`ModeDesc::joint_participation`] does not have one entry
+/// per mechanism DOF, so its forcing cannot be formed from the joint forces.
+///
+/// `pub`, not `pub(crate)`: the crate-root composers return it inside
+/// `trampoline::TrajectoryInputFault`, so a narrower visibility trips the
+/// `private_interfaces` lint. This module is private, so nothing outside the
+/// crate can name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticipationMismatch {
+    /// Index of the offending mode in [`ModalModel::modes`].
+    pub(crate) mode: usize,
+    /// The mode's joint-participation entry count.
+    pub(crate) entries: usize,
+    /// The mechanism's DOF count ([`MechanismModel::dof_count`]).
+    pub(crate) dofs: usize,
+}
+
+impl std::fmt::Display for ParticipationMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "mode {} supplies {} joint-participation entries but the mechanism has {} \
+             degrees of freedom; a per-node mode shape cannot be projected onto joint forces",
+            self.mode, self.entries, self.dofs
+        )
+    }
 }
 
 /// Effector location: modal participation coefficients at this location.
@@ -124,6 +166,31 @@ pub(crate) struct EffectorLocation {
 pub(crate) struct ModalModel {
     /// Ordered list of modes (ascending frequency recommended).
     pub(crate) modes: Vec<ModeDesc>,
+}
+
+impl ModalModel {
+    /// The one check of the joint-participation invariant: every mode has one
+    /// [`ModeDesc::joint_participation`] entry per DOF of `mechanism`. `Err`
+    /// names the first mode that does not. A model with no modes passes.
+    pub(crate) fn check_participation(
+        &self,
+        mechanism: &MechanismModel,
+    ) -> Result<(), ParticipationMismatch> {
+        let dofs = mechanism.dof_count();
+        match self
+            .modes
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.joint_participation.len() != dofs)
+        {
+            None => Ok(()),
+            Some((mode, m)) => Err(ParticipationMismatch {
+                mode,
+                entries: m.joint_participation.len(),
+                dofs,
+            }),
+        }
+    }
 }
 
 /// Pure-Rust output of `simulate_trajectory_core`.
@@ -482,7 +549,7 @@ pub(crate) fn simulate_trajectory_core(
     // ── (4) Modal forcing history ────────────────────────────────────────────
     let projections: Vec<Vec<f64>> = modal.modes
         .iter()
-        .map(|m| m.force_projection.clone())
+        .map(|m| m.joint_participation.clone())
         .collect();
     let modal_forcing: Vec<Vec<f64>> = forces_to_forcing_history(&tau_history, &projections);
 
@@ -596,7 +663,7 @@ mod tests {
             modes: vec![ModeDesc {
                 freq_hz: 5.0,
                 zeta: 0.05,
-                force_projection: vec![1.0],
+                joint_participation: vec![1.0],
             }],
         };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
@@ -704,7 +771,7 @@ mod tests {
             modes: vec![ModeDesc {
                 freq_hz,
                 zeta,
-                force_projection: vec![1.0],
+                joint_participation: vec![1.0],
             }],
         };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
@@ -785,7 +852,7 @@ mod tests {
         };
         let mech = MechanismModel { links: vec![link] };
         let modal = ModalModel {
-            modes: vec![ModeDesc { freq_hz: 5.0, zeta: 0.05, force_projection: vec![1.0] }],
+            modes: vec![ModeDesc { freq_hz: 5.0, zeta: 0.05, joint_participation: vec![1.0] }],
         };
         // 3 locations — output inner-vector lengths must all equal n_times.
         let effector_locs = vec![

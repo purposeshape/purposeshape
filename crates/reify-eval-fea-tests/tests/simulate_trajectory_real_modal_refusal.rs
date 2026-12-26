@@ -112,7 +112,9 @@ fn a_real_per_node_modal_result_is_refused_by_simulate_trajectory_and_the_tots_a
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let module = engine.load(Arc::new(
-        check.program.expect("a source that compiled clean has a program"),
+        check
+            .program
+            .expect("a source that compiled clean has a program"),
     ));
     let eval_result = engine.eval(&module);
 

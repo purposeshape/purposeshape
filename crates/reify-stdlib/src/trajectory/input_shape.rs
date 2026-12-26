@@ -347,7 +347,7 @@ fn canonical_tots_model() -> TotsModel {
             modes: vec![ModeDesc {
                 freq_hz: 10.0,
                 zeta: 0.01,
-                force_projection: vec![1.0],
+                joint_participation: vec![1.0],
             }],
         },
         effector_locations: vec![EffectorLocation { mode_coeffs: vec![1.0] }],

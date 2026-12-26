@@ -1186,7 +1186,7 @@ mod tests {
 
     fn unit_modal(freq_hz: f64, zeta: f64) -> ModalModel {
         ModalModel {
-            modes: vec![ModeDesc { freq_hz, zeta, force_projection: vec![1.0] }],
+            modes: vec![ModeDesc { freq_hz, zeta, joint_participation: vec![1.0] }],
         }
     }
 

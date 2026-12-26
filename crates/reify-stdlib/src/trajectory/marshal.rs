@@ -281,10 +281,12 @@ pub(super) fn profile_duration_value(profile: &Value) -> Value {
     }
 }
 
-/// Flatten a `Mode.shape` (`List<Vector3<Dimensionless>>`) into a flat
-/// `Vec<f64>` of length `3·n_nodes` — each per-node `Value::Vector` / `List`'s
-/// three components read via [`read_scalar_si`]. A non-`List` / malformed shape
-/// yields an empty vector; non-numeric components are skipped.
+/// Flatten a `Mode.shape` (a `List` of per-node `Value::Vector` / `List`s) into
+/// its components in order, each read via [`read_scalar_si`]: the entries of
+/// [`ModeDesc::joint_participation`]. A `modal_analysis` shape has three per
+/// FE node, which no mechanism's DOF count matches until a node↔joint mapping
+/// exists. A non-`List` / malformed shape yields an empty vector;
+/// non-numeric components are skipped.
 fn flatten_shape(shape: &Value) -> Vec<f64> {
     let Value::List(nodes) = shape else {
         return Vec::new();
@@ -302,7 +304,11 @@ fn flatten_shape(shape: &Value) -> Vec<f64> {
 
 /// Marshal a `ModalResult` `Value` into a [`ModalModel`] (PRD §6.2): map each
 /// `Mode` (`frequency` → `freq_hz` (Hz), `damping_ratio` → `zeta`, flattened
-/// `shape` → `force_projection`) to a [`ModeDesc`].
+/// `shape` → `joint_participation`) to a [`ModeDesc`].
+///
+/// The marshal does not check the participation entry count: the simulator
+/// does ([`ModalModel::check_participation`]), against the mechanism it is
+/// given. An absent `shape` supplies no entries.
 ///
 /// Degenerate inputs yield an EMPTY [`ModalModel`] (never panics): a
 /// non-`StructureInstance`, a missing / non-`List` `modes` field, or an empty
@@ -331,7 +337,7 @@ pub(super) fn value_to_modal_model(modal: &Value) -> ModalModel {
             .get(&"damping_ratio".to_string())
             .and_then(read_scalar_si)
             .unwrap_or(0.0);
-        let force_projection = mode
+        let joint_participation = mode
             .fields
             .get(&"shape".to_string())
             .map(flatten_shape)
@@ -339,7 +345,7 @@ pub(super) fn value_to_modal_model(modal: &Value) -> ModalModel {
         out.push(ModeDesc {
             freq_hz,
             zeta,
-            force_projection,
+            joint_participation,
         });
     }
     ModalModel { modes: out }
