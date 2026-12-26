@@ -780,6 +780,7 @@ STATIC_GATES = (
     Script("scripts/harness_layout.py", ("check-registration",), launcher=Launcher.PYTHON),
     Script("scripts/check-manifold-deps.sh"),
     Script("scripts/tree-sitter-generate.sh"),
+    GUI_CRATE_GUARD.setup,
     Script("scripts/tree-sitter-freshness.sh", ("ensure",)),
 )
 FRESHNESS_CHECK = Script("scripts/tree-sitter-freshness.sh", ("check",))
