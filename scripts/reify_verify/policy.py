@@ -120,13 +120,16 @@ def refuse_unscoped_run_ignored(owner: str, heavy_only: bool, run_ignored: bool)
         )
 
 
-def refuse_partial_dep_info_check(owner: str, dep_info_check: bool, force_scope_all: bool) -> None:
-    """The harness dep-info check reads every harness unit's dep-info, which only a debug pass over
-    the whole workspace makes fresh; on a narrower pass it would red on the units it skipped."""
-    if dep_info_check and not force_scope_all:
+def refuse_partial_dep_info_check(owner: str, covers_workspace: bool, names_left_out: bool) -> None:
+    """The harness dep-info check reads every harness unit's dep-info, which a debug pass makes fresh
+    only for the programs it builds. A check whose debug pass does not cover the whole workspace must
+    name the programs that pass left out (`check-dep-info --left-out`), or it would red on the units the
+    pass skipped (task 12926)."""
+    if not covers_workspace and not names_left_out:
         raise ValueError(
-            f"{owner}: the harness dep-info check runs only where the debug pass covers the whole "
-            f"workspace (harness_dep_info_check={dep_info_check}, force_scope_all={force_scope_all})"
+            f"{owner}: the harness dep-info check of a debug pass that does not cover the whole workspace "
+            f"names the programs it left out (covers_workspace={covers_workspace}, "
+            f"names_left_out={names_left_out})"
         )
 
 
@@ -173,7 +176,8 @@ class RolePolicy:
         refuse_unscoped_run_ignored(
             "RolePolicy", self.heavy is HeavyFilter.ONLY, bool(self.runs_ignored_in)
         )
-        refuse_partial_dep_info_check("RolePolicy", self.harness_dep_info_check, self.force_scope_all)
+        if self.harness_dep_info_check:
+            refuse_partial_dep_info_check("RolePolicy", self.force_scope_all, False)
         refuse_unforced_default_profile("RolePolicy", self.force_profile_both, self.default_profile)
 
 

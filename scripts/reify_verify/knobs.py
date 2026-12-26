@@ -110,6 +110,21 @@ TEST_BUILD_TIMEOUT = Knob(
     "outer wall of the debug nextest pass's build (cargo nextest run --no-run); "
     "a role's test_wall_default replaces this default",
 )
+TEST_BUILD_TIMEOUT_RELEASE = Knob(
+    "REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE", Parser.DURATION, "60m",
+    "outer wall of the release nextest pass's build (scripts/build-test-programs.py); "
+    "a role's test_wall_default replaces this default",
+)
+GUI_FEATURE_TEST_BUILD_TIMEOUT = Knob(
+    "REIFY_VERIFY_GUI_FEATURE_TEST_BUILD_TIMEOUT", Parser.DURATION, "45m",
+    "outer wall of the gui-feature test pass's build (scripts/build-test-programs.py, "
+    "-p reify-gui --features gui); no role replaces it",
+)
+TEST_LIST_TIMEOUT = Knob(
+    "REIFY_VERIFY_TEST_LIST_TIMEOUT", Parser.DURATION, "10m",
+    "outer wall of every nextest pass's listing (cargo nextest list --binaries-metadata), "
+    "sized to the listing, not to a role's run budget; no role replaces it",
+)
 PREBUILD_TIMEOUT = Knob(
     "REIFY_VERIFY_PREBUILD_TIMEOUT", Parser.DURATION, "45m",
     "outer wall of each merge-path release pre-build (cargo build --release -p reify-audit / -p reify-cli)",
