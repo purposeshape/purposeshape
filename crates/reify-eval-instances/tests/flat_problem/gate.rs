@@ -96,7 +96,6 @@ fn by_the_shape_of_a_bound() {
 }
 
 #[test]
-#[ignore = "blocked on #13035 — the solver's interval pass reads a square root in a conditional's branch as always evaluated, so it refutes the first design and cuts fitting values off in the second"]
 fn through_a_square_root_in_a_conditional_branch() {
     walked_at_its_grid(&families::ROOT_IN_A_BRANCH);
 }

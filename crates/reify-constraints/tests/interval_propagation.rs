@@ -635,6 +635,97 @@ mod hc4_over_compiled_exprs {
         );
     }
 
+    /// The else branch's root needs `1 - r >= 0` only where that branch is
+    /// taken, so it gives r no side: every r from 1 up takes the then branch.
+    #[test]
+    fn a_root_in_a_branch_narrows_no_variable_to_its_domain() {
+        let r = || real_ref("r");
+        let leaf = || {
+            le(
+                conditional_expr(
+                    ge(r(), num(1.0)),
+                    r(),
+                    std_call("sqrt", vec![binop(BinOp::Sub, num(1.0), r())], real()),
+                ),
+                num(4.0),
+            )
+        };
+        let classes = Classes::of(&["r"]);
+        let revised = revise_alone(&leaf(), &classes, Slack::Exact);
+        assert_eq!(revised.revision, Revision::Consistent);
+        assert!(
+            revised.bx[0].is_entire(),
+            "r narrowed to {:?}",
+            revised.bx[0]
+        );
+
+        let leaves = [ge(r(), num(0.5)), leaf()];
+        for slack in [Slack::Exact, ACCEPTANCE] {
+            let (outcome, bx) = contract_from(&leaves, &classes, vec![Interval::ENTIRE], slack);
+            assert_eq!(outcome, Contraction::Consistent, "under {slack:?}");
+            for fits in [0.5, 1.0, 3.0, 4.0] {
+                assert_contains_point(&bx, &[fits]);
+            }
+        }
+    }
+
+    /// A conditional nested in a branch leaves the outer conditional's other
+    /// branch in a branch too: the else branch's root is built after the
+    /// inner conditional, and still gives r no side.
+    #[test]
+    fn a_root_in_the_branch_after_a_nested_conditional_narrows_no_variable() {
+        let r = || real_ref("r");
+        let leaf = || {
+            le(
+                conditional_expr(
+                    ge(r(), num(1.0)),
+                    conditional_expr(
+                        ge(r(), num(3.0)),
+                        r(),
+                        binop(BinOp::Mul, num(2.0), r()),
+                    ),
+                    std_call("sqrt", vec![binop(BinOp::Sub, num(1.0), r())], real()),
+                ),
+                num(4.0),
+            )
+        };
+        let classes = Classes::of(&["r"]);
+        let revised = revise_alone(&leaf(), &classes, Slack::Exact);
+        assert_eq!(revised.revision, Revision::Consistent);
+        assert!(
+            revised.bx[0].is_entire(),
+            "r narrowed to {:?}",
+            revised.bx[0]
+        );
+
+        let leaves = [ge(r(), num(0.5)), leaf()];
+        for slack in [Slack::Exact, ACCEPTANCE] {
+            let (outcome, bx) = contract_from(&leaves, &classes, vec![Interval::ENTIRE], slack);
+            assert_eq!(outcome, Contraction::Consistent, "under {slack:?}");
+            for fits in [0.5, 1.0, 2.0, 3.0, 4.0] {
+                assert_contains_point(&bx, &[fits]);
+            }
+        }
+    }
+
+    /// A root outside every branch keeps its domain side even when a
+    /// conditional is its sibling: `sqrt(x) + [1, 2] <= 5` gives x in [0, 16].
+    #[test]
+    fn a_root_beside_a_conditional_keeps_its_domain_side() {
+        let condition = value_ref_typed("m", "c", Type::Bool);
+        let leaf = le(
+            binop(
+                BinOp::Add,
+                std_call("sqrt", vec![real_ref("x")], real()),
+                conditional_expr(condition, num(1.0), num(2.0)),
+            ),
+            num(5.0),
+        );
+        let revised = revise_alone(&leaf, &Classes::of(&["x", "c"]), Slack::Exact);
+        assert_eq!(revised.revision, Revision::Consistent);
+        assert_eq!(revised.bx[0], iv(0.0, 16.0));
+    }
+
     #[test]
     fn opaque_operands_contract_nothing() {
         let classes = Classes::of(&["x"]).varying("v");
@@ -934,6 +1025,67 @@ mod hc4_over_compiled_exprs {
         let (outcome, bx) = contract_from(&leaves, &classes, vec![iv(0.0, 2.0)], Slack::Exact);
         assert_eq!(outcome, Contraction::Consistent);
         assert_eq!(bx[0], iv(1.0, 2.0));
+    }
+
+    /// Once `r >= 2` leaves the else branch's root no value, the then branch
+    /// still fits every r in [2, 4], whether the condition moves with the box
+    /// or is Fixed.
+    #[test]
+    fn a_root_in_a_branch_the_box_no_longer_reaches_leaves_the_relation_consistent() {
+        let r = || real_ref("r");
+        let root_of_one_less_r =
+            || std_call("sqrt", vec![binop(BinOp::Sub, num(1.0), r())], real());
+        let mut fixed = Classes::of(&["r"]);
+        fixed.values.insert(vcid("m", "k"), real_val(2.0));
+        let spellings = [
+            ("a moving condition", ge(r(), num(1.0)), Classes::of(&["r"])),
+            ("a Fixed condition", ge(real_ref("k"), num(1.0)), fixed),
+        ];
+        for (spelling, condition, classes) in &spellings {
+            let leaves = [
+                ge(r(), num(2.0)),
+                le(
+                    conditional_expr(condition.clone(), r(), root_of_one_less_r()),
+                    num(4.0),
+                ),
+            ];
+            for slack in [Slack::Exact, ACCEPTANCE] {
+                let (outcome, bx) = contract_from(&leaves, classes, vec![Interval::ENTIRE], slack);
+                assert_eq!(
+                    outcome,
+                    Contraction::Consistent,
+                    "{spelling} under {slack:?}"
+                );
+                for fits in [2.0, 3.0, 4.0] {
+                    assert_contains_point(&bx, &[fits]);
+                }
+            }
+        }
+    }
+
+    /// A branch with no value drops out, but never both: a conditional whose
+    /// two roots both miss their domain on the box is still empty.
+    #[test]
+    fn a_conditional_whose_branches_both_miss_their_domain_is_empty() {
+        let r = || real_ref("r");
+        let root_of =
+            |offset: f64| std_call("sqrt", vec![binop(BinOp::Sub, num(offset), r())], real());
+        let leaves = [
+            ge(r(), num(2.0)),
+            le(
+                conditional_expr(ge(r(), num(1.0)), root_of(1.0), root_of(1.5)),
+                num(4.0),
+            ),
+        ];
+        for slack in [Slack::Exact, ACCEPTANCE] {
+            let (outcome, _) =
+                contract_from(&leaves, &Classes::of(&["r"]), vec![Interval::ENTIRE], slack);
+            assert_eq!(
+                outcome,
+                Contraction::Empty { relation: 1 },
+                "under {slack:?}"
+            );
+        }
     }
 
     #[test]
