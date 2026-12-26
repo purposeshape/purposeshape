@@ -21,11 +21,10 @@ use crate::geometry_ops::args::named::{
     optional_length_value,
 };
 use crate::op_env::OpEnv;
-// TRANSITIONAL reach-back to the parent: each family step removes its own
-// entry, and step-16 removes the last one.
-use super::{instance_member_not_yet_realized, lookup_sweep};
+use geom_ref::instance_member_not_yet_realized;
 
 mod dispatch_table;
+mod geom_ref;
 mod primitive;
 mod profile;
 mod curve;
@@ -243,7 +242,7 @@ pub(crate) fn compile_geometry_op_in(
             profiles,
             args,
         } => {
-            lookup_sweep(*kind)
+            sweep::lookup_sweep(*kind)
                 .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
                 (kind, profiles, step_handles, named_steps, args, env, diagnostics)
         }
