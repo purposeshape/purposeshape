@@ -157,11 +157,10 @@ fn b01_dir_forms_print_unit_directions_and_fill_a_direction_slot() {
 }
 
 /// B2: a zero or sub-floor `dir(..)` is `E_DegenerateDirection`, fails both
-/// drivers, and leaves its cell undef with a cause. The fixture's `nan` cannot
-/// be a NaN: `+`, `-` and `*` give undef for a non-finite result, so
-/// `not_finite` is undef with the overflow's cause and is no degenerate
-/// direction (`dir`'s non-finite fault is pinned in Rust, on
-/// `UnitVec3::from_vector`).
+/// drivers, and leaves its cell undef with a cause. `*` gives undef for a
+/// non-finite result, so `of_an_undef_component` is undef with the overflow's
+/// cause and is no degenerate direction (`dir`'s non-finite fault is pinned in
+/// Rust, on `UnitVec3::from_vector`).
 #[test]
 fn b02_degenerate_dir_is_a_coded_error_and_an_undef_cell_with_a_cause() {
     let stderr = check_rejects(B02);
@@ -190,7 +189,12 @@ fn b02_degenerate_dir_is_a_coded_error_and_an_undef_cell_with_a_cause() {
         2,
         "eval must report the two degenerate directions\nstderr: {stderr}"
     );
-    for cell in ["B02.zero", "B02.tiny", "B02.not_finite"] {
+    for cell in [
+        "B02.overflowed",
+        "B02.zero",
+        "B02.tiny",
+        "B02.of_an_undef_component",
+    ] {
         assert_eq!(
             value_of(&stdout, cell),
             Some("undef"),
