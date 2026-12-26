@@ -6,32 +6,55 @@
 //!
 //! The links are composed by the relation's one composition for a part
 //! ([`PartReach`]), one unknown of the group at a time, so they agree by
-//! construction with what the walk under a trial reads and judges. An
-//! unknown is tied to a link for each constraint of the owner that counts
-//! for it ([`PartReach::counting`]), for each term of the owner's
-//! objectives it uses ([`PartReach::uses`]), and for each instance one
-//! level below that it reaches ([`PartReach::below`]), which ties every
-//! unknown reaching it, whatever is inside it.
+//! construction with what the walk under a trial reads and judges. At the
+//! owner, an unknown is tied to a link for each constraint that counts for
+//! it ([`PartReach::counting`]), and for each term of the owner's
+//! objectives it uses ([`PartReach::uses`]).
+//!
+//! An instance one level below that unknowns of the group reach
+//! ([`PartReach::below`]) is EXPANDED into the links inside it where all of
+//! these hold: every unknown reaching it reaches it through inputs, never
+//! whole, so that no unknown can affect whether it exists; the owner's
+//! problem declares it once, a sub or a typed connect's connector; and its
+//! problem, which is read from source alone, reads a value before the first
+//! trial. There each reaching unknown is tied, by the same composition at
+//! what it reaches of the instance, to a link for each of the instance's
+//! constraints that counts for it, each term of the instance's objectives
+//! it uses, and each instance one level further down that it reaches, which
+//! is one link whole. Every other instance below is one link whole, tying
+//! every unknown that reaches it, whatever is inside it: one reached whole,
+//! a keyed entry, a list collection's element, a made instance (whose
+//! existence is read only from its maker cell, which can read the group's
+//! unknowns), and one whose problem does not read a value. So expansion is
+//! one level deep, and where it cannot tell, a link ties.
 //!
 //! Absence is judged before the first trial (specification 1, "Link",
 //! PROPOSED), so only a link whose guards no unknown of the group can
-//! affect is read: a constraint of the owner listed under such guards
-//! ([`before_trial::link_presence`]), and an objective of the owner listed
-//! under such guards, whose presence each of its terms takes. Both are
-//! read by one mechanism ([`before_trial::guards_presence`]): a link read
-//! absent ties nothing, one read undetermined ties, and a guard that fails
-//! blocks the solve, naming it. Every other link is present, and ties: one
-//! whose guards an unknown of the group can affect, or whose guards'
-//! sources the second output does not record.
+//! affect is read, by one mechanism ([`before_trial::guards_presence`]):
+//! a constraint of the owner listed under such guards
+//! ([`before_trial::link_presence`]), and an objective listed under such
+//! guards, the owner's or an expanded instance's, whose presence each of
+//! its terms takes. An expanded instance's objective is read only where
+//! what can affect its guards names no unknown of that instance and no
+//! input a reaching unknown moves. A link read absent ties nothing, one
+//! read undetermined ties, and a guard that fails blocks the solve, naming
+//! it. Every other link is present, and ties: one whose guards an unknown
+//! can affect, one whose guards' sources the second output does not
+//! record, and every constraint of an expanded instance, which is never
+//! read for presence.
+
+use std::sync::Arc;
 
 use reify_core::PathStep;
-use reify_eval_core::Cx;
+use reify_eval_core::{Cx, Step};
 
-use crate::affect::Affectors;
+use crate::affect::{Affectors, ProblemRelation};
 use crate::before_trial::{self, LinkPresence, OwnProblem, ReadFailed};
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::core_seam::{self, Read};
 use crate::part_reach::PartReach;
-use crate::problem::{GuardAt, GuardedLink, Problem};
+use crate::problem::{ChildInstances, GuardAt, GuardedLink, Problem};
+use crate::step_map;
 
 /// A link among a group's unknowns: the unknowns of the group it ties, in
 /// the group's order, and whether it is there, read before the first
@@ -43,44 +66,271 @@ pub struct GroupLink {
     pub presence: LinkPresence,
 }
 
-/// What a link is, in the relation's own vocabulary, so that each is
-/// found once.
+/// What a link is, in the vocabulary of the relation of the instance
+/// holding it, so that each is found once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Key {
-    /// A constraint of the owner, its own or its braces'.
+    /// A constraint of the instance, its own or its braces'.
     Constraint(ConstraintName),
-    /// A term of an objective of the owner, by the objective's position
+    /// A term of an objective of the instance, by the objective's position
     /// and its own.
     Term { objective: usize, term: usize },
     /// An instance one level below, by typed steps, tying every unknown
     /// that reaches it.
     Below(Vec<PathStep>),
+    /// A link of the expanded instance one level below the owner at these
+    /// typed steps.
+    Inside(Vec<PathStep>, Box<Key>),
 }
 
+/// The links of one level, each with the unknowns of the group it ties.
+type Links = Vec<(Key, Vec<UnknownName>)>;
+
+/// What each unknown of the group that reaches one instance reaches of it.
+type Reaching = Vec<(UnknownName, PartReach)>;
+
+/// An objective, by the typed steps below the owner of the instance
+/// holding it (none for the owner's own) and its position there.
+type ObjectiveAt = (Vec<PathStep>, usize);
+
 /// The links among the group of `unknowns`, an ordered list of
-/// `problem`'s unknowns, each in the order it was first reached; failed
-/// where a guard read before the first trial failed, naming it, which
-/// blocks the solve.
+/// `problem`'s unknowns; failed where a guard read before the first trial
+/// failed, naming it, which blocks the solve.
 // G-allow: reify-eval-solve's before_first_trial reads a group's links through it
 pub async fn read(
     cx: &Cx,
     problem: &OwnProblem,
     unknowns: &[UnknownName],
 ) -> Result<Vec<GroupLink>, ReadFailed> {
+    let owner = problem.as_problem();
     let constraints = before_trial::link_presence(cx, problem, unknowns).await?;
-    let links = composed(problem, unknowns);
-    let objectives = objectives_read(cx, problem.as_problem(), unknowns, &links).await?;
+    let (mut links, below) = level(&owner.relation, &each_alone(unknowns));
+    let unaffected =
+        |affectors: &Affectors| !affectors.unknowns.iter().any(|u| unknowns.contains(u));
+    let mut objectives: Vec<(ObjectiveAt, LinkPresence)> =
+        objectives_read(cx, owner, &[], &links, unaffected)
+            .await?
+            .into_iter()
+            .map(|(objective, presence)| ((Vec::new(), objective), presence))
+            .collect();
+    for (at, reaching) in below {
+        let Some((step, child)) = expanded(cx, owner, &at, &reaching).await else {
+            tie_each(
+                &mut links,
+                &Key::Below(at.clone()),
+                reaching.iter().map(|(u, _)| u),
+            );
+            continue;
+        };
+        let (inside, read) = child_links(cx, &step, &child, &reaching).await?;
+        objectives.extend(
+            read.into_iter()
+                .map(|(objective, presence)| ((at.clone(), objective), presence)),
+        );
+        for (key, tied) in inside {
+            tie_each(&mut links, &Key::Inside(at.clone(), Box::new(key)), &tied);
+        }
+    }
     Ok(links
         .into_iter()
-        .map(|(key, tied)| {
-            let presence = match &key {
-                Key::Constraint(name) => found(&constraints, name),
-                Key::Term { objective, .. } => found(&objectives, objective),
-                Key::Below(_) => LinkPresence::Present,
-            };
-            GroupLink { tied, presence }
+        .map(|(key, tied)| GroupLink {
+            presence: presence_of(&key, &constraints, &objectives),
+            tied,
         })
         .collect())
+}
+
+/// Each of `unknowns` as a part of its own at the owner.
+fn each_alone(unknowns: &[UnknownName]) -> Reaching {
+    unknowns
+        .iter()
+        .map(|unknown| {
+            let reach = PartReach::of_part(std::slice::from_ref(unknown));
+            (unknown.clone(), reach)
+        })
+        .collect()
+}
+
+/// The links inside the expanded instance at the core step `step` below
+/// the owner, whose problem is `child`, among the unknowns `reaching`
+/// names, each reaching it as it says; and whether each objective of it
+/// they use is there, read before the first trial where what can affect
+/// its guards names no unknown of the instance and no input one of them
+/// moves. Failed where a guard failed, naming it.
+async fn child_links(
+    cx: &Cx,
+    step: &Step,
+    child: &Problem,
+    reaching: &Reaching,
+) -> Result<(Links, Vec<(usize, LinkPresence)>), ReadFailed> {
+    let links = inside(&child.relation, reaching);
+    let unaffected = |affectors: &Affectors| {
+        affectors.unknowns.is_empty() && !reaching.iter().any(|(_, r)| r.meets(affectors))
+    };
+    let read = objectives_read(cx, child, std::slice::from_ref(step), &links, unaffected).await?;
+    Ok((links, read))
+}
+
+/// The links at the instance whose relation is `relation` among the
+/// unknowns `reaching` names, each reaching it as it says: a constraint
+/// that counts for one, a term it uses; and each instance one level below
+/// that they reach, with what each reaches of it.
+fn level(
+    relation: &ProblemRelation,
+    reaching: &Reaching,
+) -> (Links, Vec<(Vec<PathStep>, Reaching)>) {
+    let mut links: Links = Vec::new();
+    let mut below: Vec<(Vec<PathStep>, Reaching)> = Vec::new();
+    for (unknown, reach) in reaching {
+        for name in reach.counting(relation) {
+            tie(&mut links, Key::Constraint(name), unknown);
+        }
+        for (objective, term) in reach.uses(relation) {
+            tie(&mut links, Key::Term { objective, term }, unknown);
+        }
+        for (steps, there) in reach.below(relation) {
+            match below.iter_mut().find(|(listed, _)| *listed == steps) {
+                Some((_, held)) => held.push((unknown.clone(), there)),
+                None => below.push((steps, vec![(unknown.clone(), there)])),
+            }
+        }
+    }
+    (links, below)
+}
+
+/// The links inside an expanded instance whose relation is `relation`
+/// among the unknowns `reaching` names: its own level's, each instance one
+/// level further down one link whole.
+fn inside(relation: &ProblemRelation, reaching: &Reaching) -> Links {
+    let (mut links, below) = level(relation, reaching);
+    for (steps, reaching) in below {
+        tie_each(
+            &mut links,
+            &Key::Below(steps),
+            reaching.iter().map(|(u, _)| u),
+        );
+    }
+    links
+}
+
+/// The instance one level below the owner, whose problem is `owner`, at
+/// the typed steps `at`, which `reaching` reaches, where it is expanded:
+/// its core step and its problem, read before the first trial. None where
+/// an unknown reaches it whole, where the owner's problem does not declare
+/// it once, or where its problem reads no value.
+async fn expanded(
+    cx: &Cx,
+    owner: &Problem,
+    at: &[PathStep],
+    reaching: &Reaching,
+) -> Option<(Step, Arc<Problem>)> {
+    if reaching.iter().any(|(_, reach)| *reach == PartReach::Whole) {
+        return None;
+    }
+    let step = owner
+        .children
+        .iter()
+        .find(|child| {
+            matches!(child.instances, ChildInstances::One { .. })
+                && step_map::typed(&child.at) == at
+        })?
+        .at
+        .clone();
+    let wanted = before_trial::below_instance([&step, &step_map::problem()]);
+    match core_seam::read_each::<Problem>(cx, std::slice::from_ref(&wanted))
+        .await
+        .pop()
+    {
+        Some(Read::Value(problem)) => Some((step, problem)),
+        _ => None,
+    }
+}
+
+/// Each objective a term link among `links` uses, once, in the order the
+/// links first reach them.
+fn used(links: &Links) -> Vec<usize> {
+    let mut used: Vec<usize> = Vec::new();
+    for (key, _) in links {
+        if let Key::Term { objective, .. } = key
+            && !used.contains(objective)
+        {
+            used.push(*objective);
+        }
+    }
+    used
+}
+
+/// Whether each objective of `problem`, the problem of the instance at
+/// the core steps `prefix` below the owner, that a term link among `links`
+/// uses is there, by its position, as [`objective_read`] reads it; each
+/// not read is not listed.
+async fn objectives_read(
+    cx: &Cx,
+    problem: &Problem,
+    prefix: &[Step],
+    links: &Links,
+    unaffected: impl Fn(&Affectors) -> bool,
+) -> Result<Vec<(usize, LinkPresence)>, ReadFailed> {
+    let mut read = Vec::new();
+    for objective in used(links) {
+        if let Some(presence) = objective_read(cx, problem, prefix, objective, &unaffected).await? {
+            read.push((objective, presence));
+        }
+    }
+    Ok(read)
+}
+
+/// Whether the objective at `objective` of `problem`, the problem of the
+/// instance at the core steps `prefix` below the owner, is there: its
+/// guards read before the first trial at those steps, where it is listed
+/// under guards whose sources are recorded and `unaffected` says nothing of
+/// the group can affect them; none where it is not read. Failed where a
+/// guard failed, naming it.
+async fn objective_read(
+    cx: &Cx,
+    problem: &Problem,
+    prefix: &[Step],
+    objective: usize,
+    unaffected: impl Fn(&Affectors) -> bool,
+) -> Result<Option<LinkPresence>, ReadFailed> {
+    let Some(link) = problem
+        .links
+        .iter()
+        .find(|link| link.link == GuardedLink::Objective(objective))
+    else {
+        return Ok(None);
+    };
+    if !link.affected_by.as_ref().is_some_and(unaffected) {
+        return Ok(None);
+    }
+    let guards: Vec<GuardAt> = link
+        .guards
+        .iter()
+        .map(|guard| GuardAt {
+            steps: prefix.iter().chain(&guard.steps).cloned().collect(),
+            condition: guard.condition.clone(),
+        })
+        .collect();
+    before_trial::guards_presence(cx, &guards).await.map(Some)
+}
+
+/// The presence of the link `key`: a constraint of the owner's as
+/// `constraints` read it, a term as its objective's in `objectives`;
+/// present where neither lists it.
+fn presence_of(
+    key: &Key,
+    constraints: &[(ConstraintName, LinkPresence)],
+    objectives: &[(ObjectiveAt, LinkPresence)],
+) -> LinkPresence {
+    match key {
+        Key::Constraint(name) => found(constraints, name),
+        Key::Term { objective, .. } => found(objectives, &(Vec::new(), *objective)),
+        Key::Inside(at, inner) => match inner.as_ref() {
+            Key::Term { objective, .. } => found(objectives, &(at.clone(), *objective)),
+            _ => LinkPresence::Present,
+        },
+        Key::Below(_) => LinkPresence::Present,
+    }
 }
 
 /// The presence `read` lists for `link`; present where it lists none.
@@ -90,73 +340,15 @@ fn found<L: PartialEq>(read: &[(L, LinkPresence)], link: &L) -> LinkPresence {
         .map_or(LinkPresence::Present, |(_, presence)| *presence)
 }
 
-/// Whether each objective of the owner, whose problem is `problem`, that a
-/// term link among `links` uses is there, by its position: read before
-/// the first trial, in the order the links first reach them, where no
-/// unknown of the group of `unknowns` can affect its guards; failed where
-/// a guard failed, naming it.
-async fn objectives_read(
-    cx: &Cx,
-    problem: &Problem,
-    unknowns: &[UnknownName],
-    links: &[(Key, Vec<UnknownName>)],
-) -> Result<Vec<(usize, LinkPresence)>, ReadFailed> {
-    let mut read: Vec<(usize, LinkPresence)> = Vec::new();
-    for (key, _) in links {
-        let Key::Term { objective, .. } = key else {
-            continue;
-        };
-        if read.iter().any(|(listed, _)| listed == objective) {
-            continue;
-        }
-        let Some((guards, affectors)) = objective_guards(problem, *objective) else {
-            continue;
-        };
-        if affectors
-            .unknowns
-            .iter()
-            .any(|unknown| unknowns.contains(unknown))
-        {
-            continue;
-        }
-        read.push((*objective, before_trial::guards_presence(cx, guards).await?));
-    }
-    Ok(read)
-}
-
-/// The guards the objective at `objective` of `problem` is listed under,
-/// and what can affect them; none where it is listed under no guard, or
-/// where the second output does not record what can affect them, so that
-/// it is never read.
-fn objective_guards(problem: &Problem, objective: usize) -> Option<(&[GuardAt], &Affectors)> {
-    problem
-        .links
-        .iter()
-        .find(|link| link.link == GuardedLink::Objective(objective))
-        .and_then(|link| Some((link.guards.as_slice(), link.affected_by.as_ref()?)))
-}
-
-/// Each link among `unknowns` at the owner, with the unknowns it ties.
-fn composed(problem: &OwnProblem, unknowns: &[UnknownName]) -> Vec<(Key, Vec<UnknownName>)> {
-    let relation = problem.relation();
-    let mut links: Vec<(Key, Vec<UnknownName>)> = Vec::new();
+/// Ties each of `unknowns` to the link `key`.
+fn tie_each<'u>(links: &mut Links, key: &Key, unknowns: impl IntoIterator<Item = &'u UnknownName>) {
     for unknown in unknowns {
-        let reach = PartReach::of_part(std::slice::from_ref(unknown));
-        for name in reach.counting(relation) {
-            tie(&mut links, Key::Constraint(name), unknown);
-        }
-        for (objective, term) in reach.uses(relation) {
-            tie(&mut links, Key::Term { objective, term }, unknown);
-        }
-        for (steps, _) in reach.below(relation) {
-            tie(&mut links, Key::Below(steps), unknown);
-        }
+        tie(links, key.clone(), unknown);
     }
-    links
 }
 
 /// Ties `unknown` to the link `key`, found once.
-fn tie(links: &mut Vec<(Key, Vec<UnknownName>)>, key: Key, unknown: &UnknownName) {
+fn tie(links: &mut Links, key: Key, unknown: &UnknownName) {
     match links.iter_mut().find(|(listed, _)| *listed == key) {
         Some((_, tied)) => {
             if !tied.contains(unknown) {
