@@ -65,6 +65,24 @@ pub(crate) fn dup_ambient_default_error(
     .with_label(DiagnosticLabel::new(first_span, "first defined here"))
 }
 
+/// Build the [`DiagnosticCode::OneNameDeclaredTwiceInOneContext`] error for
+/// `name`, declared `again` in the context of an `earlier` declaration.
+pub fn one_name_declared_twice_in_one_context(
+    name: &str,
+    again: SourceSpan,
+    earlier: SourceSpan,
+) -> Diagnostic {
+    Diagnostic::error(format!(
+        "`{name}` is declared twice under the same guards; declare it once, or under guards whose conditions differ"
+    ))
+    .with_code(DiagnosticCode::OneNameDeclaredTwiceInOneContext)
+    .with_label(DiagnosticLabel::new(again, "declared again here"))
+    .with_label(DiagnosticLabel::new(
+        earlier,
+        "declared earlier here, under the same guards",
+    ))
+}
+
 /// Build the `E_AMBIENT_DEFAULT_TYPE_MISMATCH` error for an ambient-default whose
 /// value expression does not `implicitly_converts_to` the declared type.
 ///

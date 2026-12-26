@@ -116,7 +116,11 @@ impl RepeatedNames {
                     .iter()
                     .find(|e| same_context(&e.context, &declaration.context, units));
                 if let Some(earlier) = earlier {
-                    diagnostics.push(twice_in_one_context(earlier, declaration));
+                    diagnostics.push(reify_compiler::one_name_declared_twice_in_one_context(
+                        &declaration.name,
+                        declaration.span,
+                        earlier.span,
+                    ));
                 }
             }
         }
@@ -186,17 +190,4 @@ fn different_kinds(first: &NameDeclaration, later: &NameDeclaration) -> Diagnost
     .with_code(DiagnosticCode::OneNameDifferentMemberKinds)
     .with_label(DiagnosticLabel::new(later.span, "declared again here"))
     .with_label(DiagnosticLabel::new(first.span, "first declared here"))
-}
-
-fn twice_in_one_context(earlier: &NameDeclaration, later: &NameDeclaration) -> Diagnostic {
-    let name = &later.name;
-    Diagnostic::error(format!(
-        "`{name}` is declared twice under the same guards; declare it once, or under guards whose conditions differ"
-    ))
-    .with_code(DiagnosticCode::OneNameDeclaredTwiceInOneContext)
-    .with_label(DiagnosticLabel::new(later.span, "declared again here"))
-    .with_label(DiagnosticLabel::new(
-        earlier.span,
-        "declared earlier here, under the same guards",
-    ))
 }

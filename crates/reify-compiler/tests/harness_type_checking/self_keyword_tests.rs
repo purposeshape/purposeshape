@@ -1562,12 +1562,17 @@ fn local_param_shadows_same_named_sub() {
     // regress — if the fallback were incorrectly moved above scope.resolve,
     // `via_bare` would reference the sub's StructureRef cell instead of the
     // param's Length cell.
+    //
+    // The param carries a trailing guard so that it and the sub are in
+    // different contexts: one name declared twice in one context is an error
+    // (`OneNameDeclaredTwiceInOneContext`).
     let source = r#"structure Bolt {
     param diameter : Length = 10mm
 }
 structure S {
+    param flag : Bool = true
     sub bolt = Bolt()
-    param bolt : Length = 99mm
+    param bolt : Length = 99mm where flag
     let via_bare = bolt
 }"#;
     let compiled = bootstrap_parse_and_compile(source);

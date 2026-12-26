@@ -814,6 +814,10 @@ pub(crate) fn compile_entity(
     module: &reify_core::ModulePath,
 ) -> (TopologyTemplate, RejectedParamDefaults) {
     let functions = calls.functions;
+    crate::repeated_member_names::report_names_declared_twice_in_one_context(
+        structure.members,
+        diagnostics,
+    );
     // task 5345: desugar inline geometry-query arguments into synthetic geometry
     // lets BEFORE any `structure.members` walk (pass-1 registration, realization
     // emission, value-cell compilation all read the shadowed list). Needs
