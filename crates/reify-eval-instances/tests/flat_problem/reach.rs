@@ -58,6 +58,8 @@ pub struct Reach {
     pub unentered: usize,
     pub dependent_cells: usize,
     pub value_places: usize,
+    /// Functions a flat problem holds.
+    pub functions: usize,
     /// Constraints that the trials show varying with an unknown of a part.
     pub varying: usize,
     /// Points at which the probe walked a part through a trial.
@@ -92,6 +94,7 @@ impl Reach {
         self.unentered += other.unentered;
         self.dependent_cells += other.dependent_cells;
         self.value_places += other.value_places;
+        self.functions += other.functions;
         self.varying += other.varying;
         self.trial_points += other.trial_points;
         self.trial_sides += other.trial_sides;
@@ -114,8 +117,8 @@ impl Reach {
              fitting through a constraint the trial leaves out {}, held to the composed ranges {} \
              (on an edge of one {}); sides {}, int ranges {}, \
              contracted sides {} (only by the contraction {}), refuted {}; left out: {}; \
-             unentered {}, dependent cells {}, value places {}; trial points {}, sides compared \
-             with the trial {}, verdicts compared between the judges {}",
+             unentered {}, dependent cells {}, value places {}, functions {}; trial points {}, \
+             sides compared with the trial {}, verdicts compared between the judges {}",
             self.parts,
             self.short_of_group,
             self.parts_of_three,
@@ -137,6 +140,7 @@ impl Reach {
             self.unentered,
             self.dependent_cells,
             self.value_places,
+            self.functions,
             self.trial_points,
             self.trial_sides,
             self.judges_compared

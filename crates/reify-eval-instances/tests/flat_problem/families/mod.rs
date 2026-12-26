@@ -55,6 +55,7 @@ const REFUTED: Count = ("a refuted part", |reach| reach.refuted);
 const UNENTERED: Count = ("an unentered instance", |reach| reach.unentered);
 const CELLS: Count = ("a dependent cell", |reach| reach.dependent_cells);
 const VALUES: Count = ("a value place", |reach| reach.value_places);
+const FUNCTIONS: Count = ("a function a flat problem holds", |reach| reach.functions);
 const SHORT: Count = ("a part short of a group", |reach| reach.short_of_group);
 const OF_THREE: Count = ("a part of three unknowns", |reach| reach.parts_of_three);
 const LEFT_OUT_BY_THE_TRIAL: Count = (
@@ -109,6 +110,7 @@ pub const PLACES: Family = Family {
         SIDES,
         CELLS,
         VALUES,
+        FUNCTIONS,
         TRIAL_SIDES,
         JUDGES,
     ],
@@ -210,6 +212,7 @@ pub const SHARED: Family = Family {
         OVER_ELEMENTS,
         UNENTERED,
         CELLS,
+        FUNCTIONS,
         SHORT,
         LEFT_OUT_BY_THE_TRIAL,
         TRIAL_SIDES,

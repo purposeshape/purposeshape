@@ -92,6 +92,7 @@ fn part_walked(
     reach.parts_of_three += usize::from(part.autos.len() == 3);
     reach.dependent_cells += part.problem().dependent_cells().len();
     reach.value_places += part.problem().values().iter().count();
+    reach.functions += part.problem().functions().len();
     let slots = part.slots();
     let stated = case.of_part(&slots);
     let mut broken = same_measure::held(&part, engine, reach);

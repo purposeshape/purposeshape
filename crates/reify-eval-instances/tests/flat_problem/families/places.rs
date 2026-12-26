@@ -4,9 +4,10 @@
 //! read by the sub's own constraint and by the owner; the writer's name
 //! read by a braces constraint, the writer below the owner and outside
 //! it; an element of a collection read by index, and an entry read by
-//! key; a member of a written sub, one and two levels down; and an
+//! key; a member of a written sub, one and two levels down; an
 //! expression named by a `let` first, one, two, and a `let` holding a
-//! comparison.
+//! comparison; and a named function of the unknown, calling another named
+//! function, and with a `let` in its body, of the unknown and a value.
 
 use crate::case::Case;
 use crate::design::{Design, Literal::Mm};
@@ -25,7 +26,7 @@ pub fn cases() -> Vec<Case> {
     let mut cases = arguments();
     cases.extend(writers());
     cases.extend(elements());
-    cases.extend(members_and_lets());
+    cases.extend(members_lets_and_functions());
     cases
 }
 
@@ -162,7 +163,7 @@ fn elements() -> Vec<Case> {
     ]
 }
 
-fn members_and_lets() -> Vec<Case> {
+fn members_lets_and_functions() -> Vec<Case> {
     vec![
         Case::stating(
             Design::new(
@@ -204,6 +205,27 @@ fn members_and_lets() -> Vec<Case> {
                  constraint hi <= 40mm   constraint lo >= 6mm }",
             )
             .unknown("u", "Asm.u", &[Mm(1.0), Mm(2.0), Mm(6.0), Mm(10.0), Mm(11.0)]),
+        ),
+        Case::stating(
+            Design::new(
+                "a named function of the unknown, calling another named function",
+                "Asm",
+                "fn half(x : Length) -> Length { x / 2 }\n\
+                 fn twice(x : Length) -> Length { half(x) * 4 }\n\
+                 structure def Asm { let u : Length = {u}   constraint u >= 2mm   \
+                 constraint twice(u) <= 30mm }",
+            )
+            .unknown("u", "Asm.u", &[Mm(1.0), Mm(2.0), Mm(10.0), Mm(15.0), Mm(16.0)]),
+        ),
+        Case::stating(
+            Design::new(
+                "a named function with a let in its body, of the unknown and a value",
+                "Asm",
+                "fn span(a : Length, b : Length) -> Length { let s = a + b; s * 2 }\n\
+                 structure def Asm { param k : Length = 3mm   let u : Length = {u}   \
+                 constraint u >= 1mm   constraint span(u, self.k) <= 20mm }",
+            )
+            .unknown("u", "Asm.u", &[Mm(0.5), Mm(1.0), Mm(4.0), Mm(7.0), Mm(8.0)]),
         ),
     ]
 }
