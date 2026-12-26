@@ -12,7 +12,7 @@ use crate::expr::compile_expr;
 use crate::fn_return_check::{FnOwner, reconcile_fn_return};
 use crate::module_dir::ModuleDir;
 use crate::scope::CompilationScope;
-use crate::scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider};
+use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables, ModuleEnvView, ModuleProvider};
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
     ResolutionCtx, is_dimension_kinded, lower_type_params, resolve_type_expr,
@@ -254,7 +254,9 @@ pub(crate) fn resolve_fn_signature(
 /// What a free fn's param defaults and body compile against.
 ///
 /// One bundle, so the default scope and the body scope are configured from the
-/// same fields and cannot drift (task 5494).
+/// same fields and cannot drift (task 5494). Built by [`Self::new`] only, which
+/// overlays `enum_defs` and `calls`' functions on `module_env` once, so the
+/// tables its scopes read are its own fields (C-E2).
 pub(crate) struct FnCompileEnv<'a> {
     pub(crate) enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     pub(crate) calls: CallTable<'a>,
@@ -279,12 +281,38 @@ pub(crate) struct FnCompileEnv<'a> {
     pub(crate) module_env: &'a dyn ModuleEnvView,
     /// The module-environment provider each scope this env makes carries.
     pub(crate) provider: &'a dyn ModuleProvider,
+    /// `module_env` answering `enum_defs` and `calls`' functions: the env of
+    /// every scope this env makes.
+    tables: EnvWithTables<'a>,
 }
 
 impl<'a> FnCompileEnv<'a> {
+    /// The env free fns compile against in `module_env`, resolving enums
+    /// against `enum_defs` and calls against `calls`.
+    pub(crate) fn new(
+        enum_defs: &'a crate::type_resolution::EnumTable<'a>,
+        calls: CallTable<'a>,
+        module_env: &'a dyn ModuleEnvView,
+        provider: &'a dyn ModuleProvider,
+        unit_registry: &'a UnitRegistry,
+        declared_callable_names: &'a HashSet<String>,
+        unavailable_local_template_names: Option<&'a HashSet<String>>,
+    ) -> Self {
+        Self {
+            enum_defs,
+            calls,
+            unavailable_local_template_names,
+            declared_callable_names,
+            unit_registry,
+            module_env,
+            provider,
+            tables: EnvWithTables::over(module_env, enum_defs, calls.functions),
+        }
+    }
+
     /// A scope carrying this env's registries and no value bindings.
-    fn scope(&self, fn_name: &str) -> CompilationScope<'a> {
-        let mut scope = CompilationScope::new(fn_name, self.module_env, self.provider);
+    fn scope(&self, fn_name: &str) -> CompilationScope<'_> {
+        let mut scope = CompilationScope::new(fn_name, &self.tables, self.provider);
         if let Some(names) = self.unavailable_local_template_names {
             scope.set_unavailable_local_template_names(names);
         }
@@ -873,12 +901,14 @@ pub(crate) fn compile_assoc_function(
     // Borrowed outright rather than merged with an empty fn set: the merge
     // would reproduce `structure_names` byte-for-byte at every call.
     let declared_callables = Some(rctx.structures());
-    // An assoc fn's scopes resolve no constructor (esc-5371-12).
+    // An assoc fn's scopes resolve no constructor (esc-5371-12); they read the
+    // caller's enum and call tables over that env (C-E2).
     let module_env = EmptyModuleEnv::at(module);
+    let module_tables = EnvWithTables::over(&module_env, enum_defs, functions);
 
     // Compile default expressions in a neutral scope (definition-time semantics,
     // matching `compile_function`). The `self` receiver never carries a default.
-    let mut neutral_scope = CompilationScope::new(&fn_def.name, &module_env, provider);
+    let mut neutral_scope = CompilationScope::new(&fn_def.name, &module_tables, provider);
     neutral_scope.declared_callable_names = declared_callables;
     neutral_scope.mark_pending_stubs(calls);
     let param_defaults: Vec<Option<CompiledExpr>> = fn_def
@@ -895,7 +925,7 @@ pub(crate) fn compile_assoc_function(
 
     // Body scope with all params (including the `self` receiver) registered so a
     // body that names `self` resolves against the conformer type.
-    let mut scope = CompilationScope::new(&fn_def.name, &module_env, provider);
+    let mut scope = CompilationScope::new(&fn_def.name, &module_tables, provider);
     scope.declared_callable_names = declared_callables;
     scope.mark_pending_stubs(calls);
     for (name, ty) in &params {
@@ -1244,9 +1274,11 @@ pub(crate) fn compile_field(
 
     // Create a scope for compiling field source expressions
     let functions = calls.functions;
-    // A field source resolves no constructor.
+    // A field source resolves no constructor; it reads the caller's enum and
+    // call tables over that env (C-E2).
     let module_env = EmptyModuleEnv::at(module);
-    let mut scope = CompilationScope::new(&field_def.name, &module_env, provider);
+    let module_tables = EnvWithTables::over(&module_env, enum_defs, functions);
+    let mut scope = CompilationScope::new(&field_def.name, &module_tables, provider);
     scope.mark_pending_stubs(calls);
 
     let source = match &field_def.source {

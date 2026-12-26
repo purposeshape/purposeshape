@@ -12,6 +12,7 @@ use crate::expr::compile_expr;
 use crate::functions::{AssocFnConformer, compile_assoc_function, resolve_written_assoc_fn_sig};
 use crate::member_cell_decls::retype_none_to_declared_option;
 use crate::scope::CompilationScope;
+use crate::scope::module_env_view::EnvWithTables;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
@@ -535,6 +536,9 @@ pub(super) fn check_phase_pre_register_default_types(
         }
         let inferred = {
             let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+            let origin_env = origin_tables(scope, origin.as_ref(), functions);
+            let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
+            let scope = origin_scope.as_ref().unwrap_or(scope);
             let enum_defs = origin.as_ref().unwrap_or(enum_defs);
             compile_inferred_let(&let_decl.value, scope, enum_defs, functions, diagnostics)
         };
@@ -1706,6 +1710,9 @@ pub(super) fn check_phase_inject_defaults(
 
                 let default_expr = default_decl.default.as_ref().map(|expr| {
                     let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+                    let origin_env = origin_tables(scope, origin.as_ref(), functions);
+                    let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
+                    let scope = origin_scope.as_ref().unwrap_or(scope);
                     let enum_defs = origin.as_ref().unwrap_or(enum_defs);
                     let mut compiled = compile_expr(expr, scope, enum_defs, functions, diagnostics);
                     retype_none_to_declared_option(&mut compiled, cell_type);
@@ -1748,6 +1755,9 @@ pub(super) fn check_phase_inject_defaults(
                 let compiled_expr = match cell_type {
                     Some(annotation_ty) => {
                         let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+                        let origin_env = origin_tables(scope, origin.as_ref(), functions);
+                        let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
+                        let scope = origin_scope.as_ref().unwrap_or(scope);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
                         let mut compiled =
                             compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics);
@@ -1823,6 +1833,9 @@ pub(super) fn check_phase_inject_defaults(
                 if !already_has {
                     let compiled_expr = {
                         let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+                        let origin_env = origin_tables(scope, origin.as_ref(), functions);
+                        let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
+                        let scope = origin_scope.as_ref().unwrap_or(scope);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
                         compile_expr(
                             &constraint_decl.expr,
@@ -1877,6 +1890,17 @@ fn trait_origin_enum_table<'t>(
 ) -> Option<EnumTable<'t>> {
     let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
     Some(enum_defs.revealing(home))
+}
+
+/// The env a trait-origin default's code compiles in when it has a narrowed table
+/// ([`trait_origin_enum_table`]): `scope`'s own env reading `origin` and `functions`, for
+/// [`CompilationScope::with_tables`]. `None` keeps `scope`.
+fn origin_tables<'v>(
+    scope: &CompilationScope<'v>,
+    origin: Option<&'v EnumTable<'v>>,
+    functions: &'v [CompiledFunction],
+) -> Option<EnvWithTables<'v>> {
+    origin.map(|origin| EnvWithTables::over(scope.module, origin, functions))
 }
 
 /// `rctx` with its enum fallback replaced by `fallback`, the one over a trait-origin

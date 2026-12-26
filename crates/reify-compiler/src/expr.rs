@@ -829,6 +829,7 @@ pub(crate) fn compile_expr_guarded_with_expected(
     lambda_counter: &mut u32,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
+    debug_assert_tables_are_the_scope_envs(scope, enum_defs, functions);
     // Bound compiler expression-recursion depth (task #5337) — depth cap plus
     // on-demand stack growth; rationale and tuning live in
     // `crate::recursion_guard`. Past the cap the expression is poisoned
@@ -853,6 +854,53 @@ pub(crate) fn compile_expr_guarded_with_expected(
             )
         },
     )
+}
+
+/// TRANSITIONAL (task #11489 step-3, deleted when the compile_expr family
+/// stops taking the tables): the explicit `enum_defs` and `functions` a
+/// compile passes are the tables its scope's env answers, so reading them
+/// from the env changes no behaviour. Tables agree when they are one object,
+/// or hold the same enums slice and name the same nameable enums; function
+/// slices when they are the same slice or both empty.
+#[cfg(debug_assertions)]
+fn debug_assert_tables_are_the_scope_envs(
+    scope: &CompilationScope,
+    enum_defs: &EnumTable,
+    functions: &[CompiledFunction],
+) {
+    let env_enums = scope.module.enum_table();
+    let env_functions = scope.module.function_table();
+    let same_enums = std::ptr::eq(enum_defs, env_enums) || {
+        let (mine, theirs) = (
+            enum_defs.all_including_hidden(),
+            env_enums.all_including_hidden(),
+        );
+        (std::ptr::eq(mine, theirs) || (mine.is_empty() && theirs.is_empty()))
+            && enum_defs
+                .nameable()
+                .map(|e| e as *const reify_ir::EnumDef)
+                .eq(env_enums.nameable().map(|e| e as *const reify_ir::EnumDef))
+    };
+    let same_functions = std::ptr::eq(functions, env_functions)
+        || (functions.is_empty() && env_functions.is_empty());
+    assert!(
+        same_enums && same_functions,
+        "compile_expr in `{}`: the explicit tables (enums {}, functions {}) are not the scope \
+         env's (enums {}, functions {}); build this scope over an EnvWithTables of them",
+        scope.entity_name,
+        enum_defs.all_including_hidden().len(),
+        functions.len(),
+        env_enums.all_including_hidden().len(),
+        env_functions.len(),
+    );
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_assert_tables_are_the_scope_envs(
+    _scope: &CompilationScope,
+    _enum_defs: &EnumTable,
+    _functions: &[CompiledFunction],
+) {
 }
 
 /// The enum `object` names when `object.member` is an enum access: the

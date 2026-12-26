@@ -19,7 +19,7 @@ use reify_core::Type;
 
 use crate::expr::compile_expr;
 use crate::scope::CompilationScope;
-use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
+use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables, NoModules};
 use crate::types::TopologyTemplate;
 use reify_ir::{AnnotationArgValue, CompiledExpr, CompiledFunction, EnumDef};
 
@@ -115,11 +115,14 @@ pub fn compile_materialization_annotation_args(
             // Compile with a minimal scope that binds none of the template's params.
             // Throwaway diagnostics: unresolved-ident errors surface as Undef at
             // materialization time, triggering AnnotationEvalFailed there.
-            let module_env = EmptyModuleEnv::at(&template.module);
-            let scope = CompilationScope::new(&template.name, &module_env, &NoModules);
-            let mut throwaway: Vec<reify_core::Diagnostic> = Vec::new();
-            let reduced =
+            // The scope reads the enum table and the reduced function slice
+            // over an env that resolves no constructor.
+            let reduced: &[CompiledFunction] =
                 first_per_signature.get_or_insert_with(|| first_function_per_signature(functions));
+            let module_env = EmptyModuleEnv::at(&template.module);
+            let module_tables = EnvWithTables::over(&module_env, &enum_table, reduced);
+            let scope = CompilationScope::new(&template.name, &module_tables, &NoModules);
+            let mut throwaway: Vec<reify_core::Diagnostic> = Vec::new();
             let compiled = compile_expr(ast_expr, &scope, &enum_table, reduced, &mut throwaway);
 
             result.push(MaterializationAnnotationArg {

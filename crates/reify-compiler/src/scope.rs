@@ -295,10 +295,25 @@ pub struct CompilationScope<'u> {
     /// The environment of the module whose text this scope compiles (PRD
     /// cross-module-lexical-scoping C-E5), through the scope-side seam
     /// [`ModuleEnvView`]. Its constructor view is the scope's constructor
-    /// role ([`Self::constructor`]), and its path keys a trait-instance call
-    /// whose conformer the template registry does not hold (C-I7). Each
-    /// writer hands the env whose constructor view is the one its position
-    /// binds:
+    /// role ([`Self::constructor`]), its path keys a trait-instance call
+    /// whose conformer the template registry does not hold (C-I7), and its
+    /// enum and function tables ([`ModuleEnvView::enum_table`],
+    /// [`ModuleEnvView::function_table`]) are what the scope's expressions
+    /// resolve enum names, variants, matches and calls against.
+    ///
+    /// In the existing compile those tables are the compile's own, not a
+    /// function of the env (C-E2): every position below reads the compile's
+    /// resolution enums and its in-progress call table (signature stubs, the
+    /// table grown in source order, pending defaults) through an
+    /// [`EnvWithTables`] over the env listed. Two positions install other
+    /// tables with [`Self::with_tables`]: an imported trait's default code
+    /// reads the conformer's table with the trait module's enums revealed
+    /// (`conformance::checker`), and a source unit its text module's tables
+    /// (`source_unit::compile_source_unit`). An annotation-materialize scope
+    /// reads the enums it is given and the first function per signature.
+    ///
+    /// Each writer hands the env whose constructor view is the one its
+    /// position binds:
     ///
     /// * entity scopes (`compile_entity`) and free-fn bodies
     ///   (`SourceOrderFnEnv::compile_function_decl`) get an in-progress env:

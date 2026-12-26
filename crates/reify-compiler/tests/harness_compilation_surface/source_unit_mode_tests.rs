@@ -35,9 +35,15 @@ fn bare_scope(name: &str) -> CompilationScope<'static> {
 
 /// A module env whose constructor view and template registry are one
 /// hand-built map of templates by name, as a definition scope's constructor
-/// role and member walk read its module's (#11488). The caller holds it, so a
-/// scope over it borrows it like any other env.
-struct RegistryEnv<'r>(HashMap<String, &'r TopologyTemplate>);
+/// role and member walk read its module's (#11488), and whose enum and
+/// function tables are the module's, every enum nameable, as a scope's
+/// expressions resolve against its module's (#11489). The caller holds it, so
+/// a scope over it borrows it like any other env.
+struct RegistryEnv<'r>(
+    HashMap<String, &'r TopologyTemplate>,
+    EnumTable<'r>,
+    &'r [CompiledFunction],
+);
 
 impl ModuleEnvView for RegistryEnv<'_> {
     fn path(&self) -> &ModulePath {
@@ -53,11 +59,11 @@ impl ModuleEnvView for RegistryEnv<'_> {
     }
 
     fn enum_table(&self) -> &EnumTable<'_> {
-        EnumTable::empty()
+        &self.1
     }
 
     fn function_table(&self) -> &[CompiledFunction] {
-        &[]
+        self.2
     }
 }
 
@@ -106,8 +112,8 @@ fn compile_clean(source: &str) -> CompiledModule {
     module
 }
 
-/// The module's templates by name, as the env whose registry a definition
-/// scope reads.
+/// The module's templates by name, with its enums and functions, as the env
+/// whose registry and tables a definition scope reads.
 fn template_registry(module: &CompiledModule) -> RegistryEnv<'_> {
     RegistryEnv(
         module
@@ -115,6 +121,8 @@ fn template_registry(module: &CompiledModule) -> RegistryEnv<'_> {
             .iter()
             .map(|t| (t.name.clone(), t))
             .collect(),
+        EnumTable::all_nameable_borrowed(&module.enum_defs),
+        &module.functions,
     )
 }
 

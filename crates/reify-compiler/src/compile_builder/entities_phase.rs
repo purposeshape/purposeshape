@@ -62,7 +62,7 @@ use crate::expr::compile_expr;
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
-use crate::scope::module_env_view::{EmptyModuleEnv, ModuleProvider};
+use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables, ModuleProvider};
 use crate::template_substitution::MonomorphOrigin;
 use crate::type_arg_bounds::{
     BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
@@ -513,8 +513,10 @@ fn collect_ambient_defaults(
     // constructor role and member walk (so a `Material(...)` constructor
     // lowers to a `StructureInstanceCtor` with a `StructureRef("Material")`
     // result type). Mirrors compile_entity's scope wiring, minus
-    // `is_entity_scope` — there is no `self` at file scope.
-    let mut scope = CompilationScope::new("<file>", prelude.tier_env, prelude.provider);
+    // `is_entity_scope` — there is no `self` at file scope. It reads the
+    // caller's enum and call tables over the tier env (C-E2).
+    let file_tables = EnvWithTables::over(prelude.tier_env, enum_defs, functions);
+    let mut scope = CompilationScope::new("<file>", &file_tables, prelude.provider);
     scope.set_unit_registry(unit_registry);
     scope.mark_pending_stubs(calls);
 
@@ -734,9 +736,11 @@ fn compile_joint_self_check(
     let type_param_names: HashSet<String> =
         joint.type_params.iter().map(|tp| tp.name.clone()).collect();
 
-    // (1) Build the datum-param scope.
+    // (1) Build the datum-param scope, reading the caller's enum and call
+    // tables over an env that resolves no constructor (C-E2).
     let module_env = EmptyModuleEnv::at(module);
-    let mut scope = CompilationScope::new(&joint.name, &module_env, provider);
+    let module_tables = EnvWithTables::over(&module_env, enum_defs, functions);
+    let mut scope = CompilationScope::new(&joint.name, &module_tables, provider);
     scope.mark_pending_stubs(calls);
     for param in &joint.params {
         let ty = resolve_type_expr(

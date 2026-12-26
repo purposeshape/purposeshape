@@ -39,11 +39,16 @@ fn conform(
     let entity_ref = EntityDefRef::from(structure_def);
     let trait_registry: HashMap<String, &CompiledTrait> =
         traits.iter().map(|t| (t.name.clone(), t)).collect();
-    let mut scope = CompilationScope::unbound(&structure_def.name);
+    let functions: &[CompiledFunction] = &[];
+    // The conformer's scope reads the fixture's enums and functions over its env,
+    // as `compile_entity`'s does.
+    let unbound = CompilationScope::unbound(&structure_def.name);
+    let tables =
+        crate::scope::module_env_view::EnvWithTables::over(unbound.module, enum_defs, functions);
+    let mut scope = unbound.with_tables(&tables);
     let mut value_cells: Vec<ValueCellDecl> = vec![];
     let mut constraints: Vec<CompiledConstraint> = vec![];
     let mut constraint_index = 0u32;
-    let functions: &[CompiledFunction] = &[];
     let alias_registry = crate::type_resolution::TypeAliasRegistry::new();
     let mut diagnostics: Vec<Diagnostic> = vec![];
     let mut assoc_fns: Vec<CompiledAssocFn> = vec![];

@@ -45,6 +45,7 @@ use crate::member_cell_decls::{
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
+use crate::scope::module_env_view::EnvWithTables;
 use crate::scope::sub_facts::{ArmMemberMap, MatchArmSub, SubFacts, member_type_map_from_template};
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
@@ -875,13 +876,15 @@ pub(crate) fn compile_entity(
     // (task 3540, esc-3540-177 RULING 1) and the scope's member-walk
     // registry; it overlays them on the tier env's tier ctor view, built
     // once per phase. Declared BEFORE `scope` so it outlives the scope's
-    // borrow (drop order is reverse-declaration).
+    // borrow (drop order is reverse-declaration). The scope reads the
+    // compile's resolution enums and call table over it (C-E2).
     let entity_env = ModuleEnv::of(
         OwnDefinitions::none(module).with_templates(compiled_templates),
         prelude.tier_env.tier(),
     )
     .reusing_tier_ctor_view(prelude.tier_env);
-    let mut scope = CompilationScope::new(entity_name, &entity_env, prelude.provider);
+    let entity_tables = EnvWithTables::over(&entity_env, enum_defs, calls.functions);
+    let mut scope = CompilationScope::new(entity_name, &entity_tables, prelude.provider);
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;
     scope.mark_pending_stubs(calls);

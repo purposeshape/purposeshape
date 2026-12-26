@@ -105,15 +105,15 @@ pub(crate) fn phase_fn_param_defaults(
         let outcome = if fn_def.params.iter().all(|p| p.default.is_none()) {
             FnParamDefaults::Compiled(CompiledFunction::no_defaults_for(&sig.params))
         } else {
-            let env = FnCompileEnv {
-                enum_defs: &ctx.resolution_enums,
-                calls: CallTable::with_pending(table.functions(), &pending),
-                unavailable_local_template_names: Some(&local_ctor_names),
-                declared_callable_names: &declared_callables,
-                unit_registry: &ctx.unit_registry,
-                module_env: &tier_env,
-                provider: envs,
-            };
+            let env = FnCompileEnv::new(
+                &ctx.resolution_enums,
+                CallTable::with_pending(table.functions(), &pending),
+                &tier_env,
+                envs,
+                &ctx.unit_registry,
+                &declared_callables,
+                Some(&local_ctor_names),
+            );
             let mut scratch = Vec::new();
             let defaults = compile_fn_param_defaults(fn_def, sig, &env, &mut scratch);
             let needs_local_templates = scratch.iter().any(|d| {
@@ -239,17 +239,17 @@ impl<'a> SourceOrderFnEnv<'a> {
         )
         .reusing_tier_ctor_view(self.tier_env);
         let declared_below = self.structure_defs_declared_below(templates_so_far);
-        let env = FnCompileEnv {
-            enum_defs: self.enum_defs,
+        let env = FnCompileEnv::new(
+            self.enum_defs,
             // Never holds a pending stub: fns above are real, fns below are
             // #5371's forward references.
-            calls: CallTable::complete(calls_above.functions()),
-            unavailable_local_template_names: Some(&declared_below),
-            declared_callable_names: &self.declared_callable_names,
-            unit_registry: self.unit_registry,
-            module_env: &fn_env,
-            provider: self.provider,
-        };
+            CallTable::complete(calls_above.functions()),
+            &fn_env,
+            self.provider,
+            self.unit_registry,
+            &self.declared_callable_names,
+            Some(&declared_below),
+        );
         let param_defaults = match defaults {
             FnParamDefaults::Compiled(defaults) => {
                 #[cfg(debug_assertions)]

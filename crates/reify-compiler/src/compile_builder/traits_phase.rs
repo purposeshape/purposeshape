@@ -174,18 +174,18 @@ fn register_trait_static_fns(
         // Built per fn because `calls` borrows `calls_above`, which the loop
         // pushes to. Every borrow of `ctx` here is a shared field borrow,
         // disjoint from the `&mut ctx.diagnostics` below.
-        let env = FnCompileEnv {
-            enum_defs: &ctx.resolution_enums,
-            calls: CallTable::with_pending(calls_above.functions(), &ctx.fns_with_pending_defaults),
+        let env = FnCompileEnv::new(
+            &ctx.resolution_enums,
+            CallTable::with_pending(calls_above.functions(), &ctx.fns_with_pending_defaults),
+            &trait_env,
+            envs,
+            // A local trait's static fns compile in the trait's own module.
+            &ctx.unit_registry,
+            &declared_callables,
             // Trait-static fns are not in the source-order pass, so the
             // declaration-order rule does not apply to them (#5371's ruling).
-            unavailable_local_template_names: None,
-            declared_callable_names: &declared_callables,
-            // A local trait's static fns compile in the trait's own module.
-            unit_registry: &ctx.unit_registry,
-            module_env: &trait_env,
-            provider: envs,
-        };
+            None,
+        );
         if let Some(f) = compile_function(
             &namespaced_fn,
             &ResolutionCtx::module(

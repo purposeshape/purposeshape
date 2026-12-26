@@ -17,7 +17,7 @@ use crate::determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intri
 use crate::expr::compile_expr;
 use crate::fn_return_check::require_bodyless_return_annotation;
 use crate::scope::CompilationScope;
-use crate::scope::module_env_view::{ModuleEnvView, ModuleProvider};
+use crate::scope::module_env_view::{EnvWithTables, ModuleEnvView, ModuleProvider};
 use crate::type_resolution::{ResolutionCtx, lower_type_params, resolve_type_expr};
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
@@ -381,9 +381,11 @@ pub(crate) fn compile_purpose(
     let template_registry: &HashMap<String, &TopologyTemplate> =
         module_env.template_registry().unwrap_or(&no_templates);
 
-    // Create a compilation scope for the purpose body.
+    // Create a compilation scope for the purpose body, reading the caller's
+    // enum and call tables over its env (C-E2).
     // Purpose params are registered so their members can be referenced.
-    let mut scope = CompilationScope::new(purpose_name, module_env, provider);
+    let module_tables = EnvWithTables::over(module_env, enum_defs, functions);
+    let mut scope = CompilationScope::new(purpose_name, &module_tables, provider);
     scope.set_unit_registry(unit_registry);
 
     // Register purpose params as identifiers in scope.

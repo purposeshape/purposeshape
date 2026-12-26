@@ -16,6 +16,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::expr::compile_expr_guarded_with_expected;
 use crate::scope::CompilationScope;
+use crate::scope::module_env_view::EnvWithTables;
 use crate::source_unit_tables::{
     CompiledSourceUnit, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, MissingMember,
     ReferenceRead, ReferenceRoot, RequestArgument, SourceStep,
@@ -174,10 +175,12 @@ pub fn compile_source_unit(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledSourceUnit {
     // A source unit compiles after its module's compile, where no enum is hidden:
-    // every enum is nameable.
+    // every enum is nameable. The tables are the unit's text module's, installed
+    // over the scope's env, until #11206 makes that env the text module's own.
     let enum_defs = &crate::type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
+    let text_tables = EnvWithTables::over(scope.module, enum_defs, functions);
     let recorder = SourceUnitRecorder::new(spec.names, spec.element);
-    let mut unit_scope = scope.clone();
+    let mut unit_scope = scope.with_tables(&text_tables);
     unit_scope.expr_mode = ExprMode::SourceUnit(&recorder);
     let tree = compile_expr_guarded_with_expected(
         expr,
