@@ -4,8 +4,9 @@
 //! whose result is a value; a read that is not an expression (and beside
 //! it the same presence read through a `let` the part cannot affect, which
 //! is plain), and a named function the engine does not build, a state test
-//! in its body; a guard the unknown moves, a link read present and a link
-//! read absent; a forall block; another unknown. In each, the plain bounds
+//! in its body; a guard the unknown moves, an entry the part reaches of a
+//! keyed collection under a guard, a link read present and a link read
+//! absent; a forall block; another unknown. In each, the plain bounds
 //! leave values the constraint left out excludes.
 
 use reify_eval_instances::flat_problem::NotPlainBecause::{
@@ -174,6 +175,24 @@ fn reads_and_guards() -> Vec<Case> {
             ),
         )
         .left_out(&["u"], "Asm/constraint[2]", Guarded),
+        Case::stating(
+            Design::new(
+                "a keyed collection under a guard, its entry given an expression of the unknown \
+                 in braces and read by key, beside plain bounds",
+                "Asm",
+                "structure def Vent { param w : Length = 1mm }\n\
+                 structure def Asm { param on : Bool = true   let u : Length = {u}   \
+                 sub vents : Keyed<Vent> where on { \"a\" => { w = u * 2 } }   \
+                 constraint u >= 2mm   constraint u <= 20mm   constraint vents[\"a\"].w <= 16mm }",
+            )
+            .unknown(
+                "u",
+                "Asm.u",
+                &[Mm(1.0), Mm(2.0), Mm(8.0), Mm(10.0), Mm(20.0)],
+            ),
+        )
+        .left_out(&["u"], "Asm/constraint[2]", Guarded)
+        .unentered(&["u"], "Asm.vents[\"a\"]"),
         Case::stating(
             Design::new(
                 "a link the unknown cannot move, read present",
