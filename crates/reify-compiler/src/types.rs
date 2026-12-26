@@ -485,6 +485,7 @@ impl<T> Foreign<T> {
     /// for the origin, `compile` is not called, `envs` reports the absence at
     /// `site` on behalf of `needed_by` (the compiling module), and the result
     /// is `None`: the text is never compiled against the consumer's tables.
+    // G-allow: the consumers are the consumer-compiled-text sites of #11490, #11491, #11492 and #11494 (PRD cross-module-lexical-scoping C-E12)
     pub fn compile_with<P: ForeignEnvs + ?Sized, R>(
         &self,
         envs: &P,

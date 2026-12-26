@@ -331,7 +331,7 @@ fn a_tier_env_binds_only_the_tier() {
     );
 
     // A growing local slice overlays the tier's ctor view.
-    let over = env.ctor_view_over(&f.main.templates);
+    let over = env.tier_ctor_view_over(&f.main.templates);
     assert!(std::ptr::eq(over["L"], &f.main.templates[0]));
     assert_eq!(over["S"].module, f.parts.path);
 }

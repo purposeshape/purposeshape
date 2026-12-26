@@ -120,6 +120,7 @@ impl<'a> crate::ModuleEnvs<'a> {
     /// module of that path. Declared here, not beside the other
     /// constructors, so `compile_builder` does not import this module
     /// (INV-ARCH-1).
+    // G-allow: the consumers are the new core's ModuleContext (#11206) and the GUI recompile path's env cache, if its re-measurement keeps one (#13003)
     pub fn of_program(
         program: &'a CompiledProgram,
         std_fallback: Option<crate::StdFallback>,

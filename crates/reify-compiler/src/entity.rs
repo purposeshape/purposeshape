@@ -770,7 +770,7 @@ fn one_name_assignments(
 pub(crate) struct PreludeRegistries<'r, 't, 'e> {
     /// The compile's tier env, the env over no own definition. CONSTRUCTOR
     /// lowering reads its ctor view overlaid by the templates compiled so far
-    /// ([`ModuleEnv::ctor_view_over`]): the `EntityKind::Structure`-FILTERED
+    /// ([`ModuleEnv::tier_ctor_view_over`]): the `EntityKind::Structure`-FILTERED
     /// view of the prelude, because only `structure def`s are constructible via
     /// `Foo()` (task 3540 / esc-3540-177 RULING 1).
     pub(crate) tier_env: &'e ModuleEnv<'e>,
@@ -977,10 +977,10 @@ pub(crate) fn compile_entity(
     let entity_name = structure.name;
     // task 3540 (SIR-α): the ctor view `Foo()` lowers against
     // (esc-3540-177 RULING 1), by the rule fn bodies use too:
-    // `ModuleEnv::ctor_view_over`. Declared BEFORE `scope` so it
+    // `ModuleEnv::tier_ctor_view_over`. Declared BEFORE `scope` so it
     // outlives the scope's borrow (drop order is reverse-declaration).
     let entity_template_registry: HashMap<String, &TopologyTemplate> =
-        prelude.tier_env.ctor_view_over(compiled_templates);
+        prelude.tier_env.tier_ctor_view_over(compiled_templates);
     let mut scope = CompilationScope::new(entity_name);
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;

@@ -193,7 +193,7 @@ impl<'a> SourceOrderFnEnv<'a> {
     /// `templates_so_far` hold only what is declared ABOVE this fn:
     ///
     /// * constructors resolve against the prelude ctor view overlaid by
-    ///   `templates_so_far` ([`ModuleEnv::ctor_view_over`]), so a fn
+    ///   `templates_so_far` ([`ModuleEnv::tier_ctor_view_over`]), so a fn
     ///   body may construct a same-module structure declared above it and get
     ///   that structure's authoritative template — the same
     ///   no-forward-reference rule `compile_entity` obeys for entity → entity
@@ -221,7 +221,7 @@ impl<'a> SourceOrderFnEnv<'a> {
         templates_so_far: &[TopologyTemplate],
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<CompiledFunction> {
-        let template_registry = self.tier_env.ctor_view_over(templates_so_far);
+        let template_registry = self.tier_env.tier_ctor_view_over(templates_so_far);
         let declared_below = self.structure_defs_declared_below(templates_so_far);
         let env = FnCompileEnv {
             enum_defs: self.enum_defs,
@@ -354,7 +354,7 @@ fn unshadowed_prelude_winners(
     tier_env: &ModuleEnv<'_>,
 ) -> Vec<CompiledFunction> {
     tier_env
-        .functions_over(user)
+        .tier_functions_over(user)
         .winning_candidates()
         .iter()
         .filter(|candidate| candidate.origin != Origin::Local)

@@ -175,7 +175,7 @@ pub(crate) fn phase_entities(
     // task 3540 (SIR-α): the prelude ctor view, so the expression-lowering site
     // can recognise `Foo()` as a structure constructor (esc-3540-177 RULING 1);
     // `compile_entity` overlays the templates declared above it via
-    // `ModuleEnv::ctor_view_over`. Rule: `ModuleEnv::ctor_view`.
+    // `ModuleEnv::tier_ctor_view_over`. Rule: `ModuleEnv::ctor_view`.
     let prelude_template_registry: &HashMap<String, &TopologyTemplate> = tier_env.ctor_view();
 
     let trait_home_enums = trait_home_enum_names(&registries_env);

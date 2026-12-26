@@ -14,7 +14,7 @@
 //! kinds it has so far through [`OwnDefinitions`]' per-kind builders, which
 //! keep the disjoint borrows of the compile state the phases rely on. An env
 //! over [`OwnDefinitions::none`] is the tier env: the tier's tables, onto which
-//! [`ModuleEnv::ctor_view_over`] overlays a growing local slice.
+//! [`ModuleEnv::tier_ctor_view_over`] overlays a growing local slice.
 //!
 //! Dependency rule (INV-ARCH-1, `scripts/module-scc-baseline.json`): this
 //! file imports `name_env`, `types`, `units` and `trait_contracts`, never
@@ -41,7 +41,9 @@ use crate::units::{UnitEntry, UnitRegistry};
 /// [`Self::compiled`] takes every kind of a compiled module;
 /// [`Self::none`] takes none. A compile in progress starts from `none` and
 /// sets each kind it has from its own field with the `with_*` builders, so a
-/// caller can still borrow its other fields mutably.
+/// caller can still borrow its other fields mutably. A kind has a builder
+/// only once a compile phase reads it in progress; the others are read off a
+/// compiled module.
 #[derive(Debug, Clone, Copy)]
 pub struct OwnDefinitions<'a> {
     path: &'a ModulePath,
@@ -120,27 +122,9 @@ impl<'a> OwnDefinitions<'a> {
         Self { enum_defs, ..self }
     }
 
-    /// The module's own functions.
-    pub fn with_functions(self, functions: &'a [CompiledFunction]) -> Self {
-        Self { functions, ..self }
-    }
-
     /// The module's own traits.
     pub fn with_traits(self, trait_defs: &'a [CompiledTrait]) -> Self {
         Self { trait_defs, ..self }
-    }
-
-    /// The module's own units.
-    pub fn with_units(self, units: &'a [CompiledUnit]) -> Self {
-        Self { units, ..self }
-    }
-
-    /// The module's own type aliases.
-    pub fn with_type_aliases(self, type_aliases: &'a [CompiledTypeAlias]) -> Self {
-        Self {
-            type_aliases,
-            ..self
-        }
     }
 
     /// The module's own constraint defs.
@@ -163,30 +147,42 @@ impl<'a> OwnDefinitions<'a> {
 }
 
 /// The enum bindings of a module: every enum name it binds, the ones it may
-/// name, and the bound names it may not.
-pub struct EnumBindings<'a> {
-    bound: Bindings<'a, EnumDef>,
-    visible: Bindings<'a, EnumDef>,
-    hidden: HashSet<String>,
+/// name, and the bound names it may not. Each table is built on its own first
+/// read, so a caller that reads only [`Self::visible`] makes only the
+/// [`name_env::bind_visible`] call.
+#[derive(Clone, Copy)]
+pub struct EnumBindings<'e, 'a> {
+    env: &'e ModuleEnv<'a>,
 }
 
-impl<'a> EnumBindings<'a> {
+impl<'e, 'a> EnumBindings<'e, 'a> {
     /// Every enum name bound, by [`name_env::bind`]: own enums, then every
     /// tier module's enums.
-    pub fn bound(&self) -> &Bindings<'a, EnumDef> {
-        &self.bound
+    pub fn bound(self) -> &'e Bindings<'a, EnumDef> {
+        let env = self.env;
+        env.bound_enums
+            .get_or_init(|| name_env::bind(env.own.enum_defs, env.tier.iter().copied()))
     }
 
     /// The enums the module may name, by [`name_env::bind_visible`]: an
     /// import offers only its `pub` enums.
-    pub fn visible(&self) -> &Bindings<'a, EnumDef> {
-        &self.visible
+    pub fn visible(self) -> &'e Bindings<'a, EnumDef> {
+        let env = self.env;
+        env.visible_enums
+            .get_or_init(|| name_env::bind_visible(env.own.enum_defs, &env.tier))
     }
 
     /// The bound names [`Self::visible`] does not offer (a direct import's
     /// non-pub enums): the hide set of the module's enum table.
-    pub fn hidden(&self) -> &HashSet<String> {
-        &self.hidden
+    pub fn hidden(self) -> &'e HashSet<String> {
+        self.env.hidden_enums.get_or_init(|| {
+            let visible = self.visible();
+            self.bound()
+                .winners()
+                .filter(|e| visible.get(e.name.as_str()).is_none())
+                .map(|e| e.name.clone())
+                .collect()
+        })
     }
 }
 
@@ -257,11 +253,36 @@ fn first_per_name<'d>(
     }
 }
 
+/// Seed each unit `bindings` binds into `registry` as a prelude unit, under
+/// the path of the module that defines it. A local winner, which has no
+/// origin module, is entered under `local_path`; with `None`, a bind over no
+/// own unit is asserted to have none. The one tier-unit seeding rule, shared
+/// by `units_phase::seed_prelude_units` and [`ModuleEnv::units`].
+pub(crate) fn seed_unit_winners(
+    registry: &mut UnitRegistry,
+    bindings: &Bindings<'_, CompiledUnit>,
+    local_path: Option<&ModulePath>,
+) {
+    for winner in bindings.winning_candidates() {
+        let module = winner
+            .origin
+            .module()
+            .or(local_path)
+            .expect("a bind over no own unit has no local candidates");
+        registry.seed_prelude_unit(UnitEntry::from_compiled_for_prelude(
+            winner.definition,
+            module.to_string(),
+        ));
+    }
+}
+
 /// One module's environment; see the module docs.
 pub struct ModuleEnv<'a> {
     own: OwnDefinitions<'a>,
     tier: Vec<&'a CompiledModule>,
-    enums: OnceCell<EnumBindings<'a>>,
+    bound_enums: OnceCell<Bindings<'a, EnumDef>>,
+    visible_enums: OnceCell<Bindings<'a, EnumDef>>,
+    hidden_enums: OnceCell<HashSet<String>>,
     functions: OnceCell<Bindings<'a, CompiledFunction>>,
     traits: OnceCell<Bindings<'a, CompiledTrait>>,
     trait_registry: OnceCell<HashMap<String, &'a CompiledTrait>>,
@@ -287,7 +308,9 @@ impl<'a> ModuleEnv<'a> {
         Self {
             own: module,
             tier: tier.to_vec(),
-            enums: OnceCell::new(),
+            bound_enums: OnceCell::new(),
+            visible_enums: OnceCell::new(),
+            hidden_enums: OnceCell::new(),
             functions: OnceCell::new(),
             traits: OnceCell::new(),
             trait_registry: OnceCell::new(),
@@ -317,21 +340,8 @@ impl<'a> ModuleEnv<'a> {
     }
 
     /// The module's enum bindings.
-    pub fn enums(&self) -> &EnumBindings<'a> {
-        self.enums.get_or_init(|| {
-            let bound = name_env::bind(self.own.enum_defs, self.tier.iter().copied());
-            let visible = name_env::bind_visible(self.own.enum_defs, &self.tier);
-            let hidden = bound
-                .winners()
-                .filter(|e| visible.get(e.name.as_str()).is_none())
-                .map(|e| e.name.clone())
-                .collect();
-            EnumBindings {
-                bound,
-                visible,
-                hidden,
-            }
-        })
+    pub fn enums(&self) -> EnumBindings<'_, 'a> {
+        EnumBindings { env: self }
     }
 
     /// The module's function bindings, by [`name_env::bind`].
@@ -343,10 +353,18 @@ impl<'a> ModuleEnv<'a> {
     /// [`name_env::bind`] of `local`, a growing slice of the module's own
     /// functions, over the tier: the in-progress function table's binding.
     /// Not memoised: `local` changes between calls.
-    pub fn functions_over<'b>(
+    ///
+    /// For a tier env ([`OwnDefinitions::none`]) only: `local` stands in for
+    /// the module's own functions, so an env that has its own would lose
+    /// them, which debug builds assert against.
+    pub fn tier_functions_over<'b>(
         &'b self,
         local: &'b [CompiledFunction],
     ) -> Bindings<'b, CompiledFunction> {
+        debug_assert!(
+            self.own.functions.is_empty(),
+            "tier_functions_over on an env with its own functions would drop them"
+        );
         name_env::bind(local, self.tier.iter().copied())
     }
 
@@ -400,20 +418,15 @@ impl<'a> ModuleEnv<'a> {
             .get_or_init(|| name_env::bind(self.own.units, self.tier.iter().copied()))
     }
 
-    /// The module's unit registry: each unit [`Self::unit_bindings`] binds.
-    /// A tier unit is seeded as `units_phase::seed_prelude_units` seeds it;
-    /// an own unit is entered the same way under the module's own path, the
-    /// form a compile that is not the module's own sees it in.
+    /// The module's unit registry: each unit [`Self::unit_bindings`] binds,
+    /// seeded by [`seed_unit_winners`], the rule
+    /// `units_phase::seed_prelude_units` seeds by. An own unit is entered the
+    /// same way under the module's own path, the form a compile that is not
+    /// the module's own sees it in.
     pub fn units(&self) -> &UnitRegistry {
         self.units.get_or_init(|| {
             let mut registry = UnitRegistry::new();
-            for winner in self.unit_bindings().winning_candidates() {
-                let module = winner.origin.module().unwrap_or(self.own.path);
-                registry.seed_prelude_unit(UnitEntry::from_compiled_for_prelude(
-                    winner.definition,
-                    module.to_string(),
-                ));
-            }
+            seed_unit_winners(&mut registry, self.unit_bindings(), Some(self.own.path));
             registry
         })
     }
@@ -431,22 +444,33 @@ impl<'a> ModuleEnv<'a> {
             .get_or_init(|| name_env::prelude_ctor_view(&self.tier))
     }
 
-    /// The module's constructor view, by [`name_env::ctor_template_registry`]:
-    /// its own templates of every kind, then the tier STRUCTURES that win
-    /// their name.
+    /// The module's constructor view: its own templates of every kind, then
+    /// the tier STRUCTURES that win their name. That is
+    /// [`name_env::overlay_local_templates`] of the module's own templates on
+    /// the memoised tier view, so an env that reads this and
+    /// [`Self::tier_ctor_view_over`] builds the tier view once.
     pub fn ctor_view(&self) -> &HashMap<String, &'a TopologyTemplate> {
-        self.ctor_view
-            .get_or_init(|| name_env::ctor_template_registry(self.own.templates, &self.tier))
+        self.ctor_view.get_or_init(|| {
+            name_env::overlay_local_templates(self.tier_ctor_view(), self.own.templates)
+        })
     }
 
     /// The tier's constructor view with `local`, a growing slice of the
     /// module's own templates, in place of each entry of its name, by
     /// [`name_env::overlay_local_templates`]. Not memoised: `local` changes
     /// between calls.
-    pub fn ctor_view_over<'b>(
+    ///
+    /// For a tier env ([`OwnDefinitions::none`]) only: `local` stands in for
+    /// the module's own templates, so an env that has its own would lose
+    /// them, which debug builds assert against.
+    pub fn tier_ctor_view_over<'b>(
         &'b self,
         local: &'b [TopologyTemplate],
     ) -> HashMap<String, &'b TopologyTemplate> {
+        debug_assert!(
+            self.own.templates.is_empty(),
+            "tier_ctor_view_over on an env with its own templates would drop them"
+        );
         name_env::overlay_local_templates(self.tier_ctor_view(), local)
     }
 
@@ -515,6 +539,7 @@ impl<'a> ModuleEnv<'a> {
     }
 
     /// What each type name of the module binds.
+    // G-allow: the consumers are the compile scope (#11488) and the new core's ModuleContext (#11206); type_names_match_the_compiles_resolution_names pins it to the compile's own name sets
     pub fn type_names(&self) -> &TypeNames {
         self.type_names.get_or_init(|| self.build_type_names())
     }
@@ -611,11 +636,16 @@ pub type StdFallback = fn() -> &'static [CompiledModule];
 /// [`Unavailable`]: never a partial environment, and never the caller's
 /// tables (I4). Envs are handed to, not held by, a [`ModuleEnv`]; the memo is
 /// per provider, so per compile.
+///
+/// Every table is keyed by the held modules' own paths, borrowed: a DAG or
+/// stdlib build makes one provider per unit over the modules held so far
+/// (the loop inserts into the storage the provider borrows, so one provider
+/// cannot outlive a unit), and building one then copies no path.
 pub struct ModuleEnvs<'a> {
-    modules: HashMap<ModulePath, &'a CompiledModule>,
+    modules: HashMap<&'a ModulePath, &'a CompiledModule>,
     std_fallback: Option<StdFallback>,
-    std_modules: OnceCell<HashMap<ModulePath, &'a CompiledModule>>,
-    memo: RefCell<HashMap<ModulePath, Rc<ModuleEnv<'a>>>>,
+    std_modules: OnceCell<HashMap<&'a ModulePath, &'a CompiledModule>>,
+    memo: RefCell<HashMap<&'a ModulePath, Rc<ModuleEnv<'a>>>>,
     reported: RefCell<HashSet<(ModulePath, ModulePath)>>,
 }
 
@@ -624,7 +654,7 @@ impl<'a> ModuleEnvs<'a> {
     /// path, the later binds it. No std fallback.
     pub fn of_graph(modules: impl IntoIterator<Item = &'a CompiledModule>) -> Self {
         Self {
-            modules: modules.into_iter().map(|m| (m.path.clone(), m)).collect(),
+            modules: modules.into_iter().map(|m| (&m.path, m)).collect(),
             std_fallback: None,
             std_modules: OnceCell::new(),
             memo: RefCell::new(HashMap::new()),
@@ -655,8 +685,8 @@ impl<'a> ModuleEnvs<'a> {
             .get_or_init(|| {
                 fallback()
                     .iter()
-                    .map(|module| -> (ModulePath, &'a CompiledModule) {
-                        (module.path.clone(), module)
+                    .map(|module| -> (&'a ModulePath, &'a CompiledModule) {
+                        (&module.path, module)
                     })
                     .collect()
             })
@@ -685,47 +715,17 @@ impl<'a> ModuleEnvs<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let env = Rc::new(ModuleEnv::of(OwnDefinitions::compiled(module), &tier));
-        self.memo.borrow_mut().insert(path.clone(), Rc::clone(&env));
+        self.memo.borrow_mut().insert(&module.path, Rc::clone(&env));
         Ok(env)
-    }
-
-    /// Report, once per (`needed_by`, `missing`) pair for this provider, that
-    /// `needed_by` needs `missing`, for text written in `origin` at `site`.
-    pub fn report_unavailable(
-        &self,
-        origin: &ModulePath,
-        needed_by: &ModulePath,
-        missing: &ModulePath,
-        site: SourceSpan,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) {
-        let first = self
-            .reported
-            .borrow_mut()
-            .insert((needed_by.clone(), missing.clone()));
-        if !first {
-            return;
-        }
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "module '{}' needs the definitions of module '{}', which this compile does not have",
-                needed_by.to_dotted(),
-                missing.to_dotted(),
-            ))
-            .with_code(DiagnosticCode::ForeignModuleUnavailable)
-            .with_label(DiagnosticLabel::new(
-                site,
-                format!("names here resolve in module '{}'", origin.to_dotted()),
-            )),
-        );
     }
 }
 
 impl<'a> ForeignEnvs for ModuleEnvs<'a> {
     type Env = Rc<ModuleEnv<'a>>;
 
-    /// `needed_by` is the consumer when the origin itself is absent, and the
-    /// origin when one of its own tier modules is.
+    /// An absent environment is reported once per (needer, missing) pair for
+    /// this provider. The needer is `needed_by`, the consumer, when the origin
+    /// itself is absent, and the origin when one of its own tier modules is.
     fn foreign_env(
         &self,
         origin: &ModulePath,
@@ -733,12 +733,31 @@ impl<'a> ForeignEnvs for ModuleEnvs<'a> {
         site: SourceSpan,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<Self::Env> {
-        self.env(origin)
-            .map_err(|unavailable| {
-                let needer = unavailable.needed_by.as_ref().unwrap_or(needed_by);
-                self.report_unavailable(origin, needer, &unavailable.missing, site, diagnostics);
-            })
-            .ok()
+        let unavailable = match self.env(origin) {
+            Ok(env) => return Some(env),
+            Err(unavailable) => unavailable,
+        };
+        let needer = unavailable.needed_by.as_ref().unwrap_or(needed_by);
+        let first = self
+            .reported
+            .borrow_mut()
+            .insert((needer.clone(), unavailable.missing.clone()));
+        if first {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "module '{}' needs the definitions of module '{}', which this compile does \
+                     not have",
+                    needer.to_dotted(),
+                    unavailable.missing.to_dotted(),
+                ))
+                .with_code(DiagnosticCode::ForeignModuleUnavailable)
+                .with_label(DiagnosticLabel::new(
+                    site,
+                    format!("names here resolve in module '{}'", origin.to_dotted()),
+                )),
+            );
+        }
+        None
     }
 }
 

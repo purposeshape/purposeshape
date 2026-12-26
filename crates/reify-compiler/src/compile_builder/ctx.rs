@@ -265,7 +265,7 @@ impl CompilationCtx {
 
     /// Every module-local name that can win a ctor-view slot: the module's own
     /// structures (top-level and purpose-nested) and occurrences —
-    /// `name_env::ctor_template_registry` keeps every `Origin::Local` winner.
+    /// `ModuleEnv::ctor_view` keeps every module-local template.
     pub(crate) fn local_template_name_iter(&self) -> impl Iterator<Item = &str> + '_ {
         self.local_names_where(|kind| matches!(kind, EntityNameKind::Template(_)))
     }
