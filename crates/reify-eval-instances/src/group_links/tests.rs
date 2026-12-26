@@ -3,12 +3,18 @@
 //! `group_links`' pure functions. `read`, which needs a core context, is
 //! covered end to end by reify-eval-solve's solve tests.
 
+use std::sync::Arc;
+
 use reify_core::{PathName, PathStep};
 
-use super::{Key, LevelKey, presence_of, tie, tie_each};
+use super::{Key, LevelKey, expansions, presence_of, tie, tie_each};
 use crate::before_trial::LinkPresence;
+use crate::cause::Class;
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::core_seam::Read;
+use crate::problem::Problem;
 use crate::step_map;
+use crate::test_support::member_step;
 
 fn name(text: &str) -> PathName {
     PathName::new(text).expect("an identifier")
@@ -100,5 +106,27 @@ fn a_link_is_found_once_and_ties_each_unknown_once() {
     assert_eq!(
         links,
         [(c0, vec![a.clone(), b.clone()]), (inside, vec![b, a, c])]
+    );
+}
+
+/// An instance is expanded only where its problem reads a value before the
+/// first trial; one whose read gives none (failed, absent, or of
+/// undetermined presence) is left to one coarse tie. A step that cannot be
+/// expanded wants no read and consumes none, so the reads stay aligned
+/// with the steps that wanted one.
+#[test]
+fn an_instance_whose_problem_read_gives_no_value_is_not_expanded() {
+    let [s1, s2, s3, s4] = ["p", "q", "r", "s"].map(member_step);
+    let problem = Arc::new(Problem::default());
+    let steps = vec![None, Some(s1), Some(s2), Some(s3), Some(s4.clone())];
+    let read = vec![
+        Read::Failed,
+        Read::Absent,
+        Read::PresenceUndetermined(Class::Other),
+        Read::Value(problem.clone()),
+    ];
+    assert_eq!(
+        expansions(steps, read),
+        [None, None, None, None, Some((s4, problem))]
     );
 }
