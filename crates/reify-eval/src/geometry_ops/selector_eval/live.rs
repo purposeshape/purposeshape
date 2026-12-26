@@ -37,7 +37,7 @@ use crate::realized_world::first_leaf_target;
 /// Factored from the step-1 inline reconstruction in `resolve_selector_to_list`
 /// (task 4119 δ, step-6) so the composition arms in `try_eval_topology_selector`
 /// can reuse the same logic.
-pub(in crate::geometry_ops) fn reconstruct_selector_value(
+pub(super) fn reconstruct_selector_value(
     arg: &reify_ir::CompiledExpr,
     named_steps: &HashMap<String, KernelHandle>,
     values: &reify_ir::ValueMap,

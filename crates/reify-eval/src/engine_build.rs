@@ -11646,7 +11646,7 @@ impl Engine {
         }
         // (d) ResolveSelector coercion → `List<Geometry>` (curated edge/face
         //     selectors consumed by a 3-arg fillet/chamfer).
-        if let Some(value) = crate::geometry_ops::try_eval_resolve_selector(
+        if let Some(value) = crate::geometry_ops::selector_eval::resolve::try_eval_resolve_selector(
             default_expr,
             named_steps,
             values,
@@ -12023,7 +12023,7 @@ impl Engine {
                 diagnostics,
             ) {
                 values.insert(cell.id.clone(), value);
-            } else if let Some(value) = crate::geometry_ops::try_eval_resolve_selector(
+            } else if let Some(value) = crate::geometry_ops::selector_eval::resolve::try_eval_resolve_selector(
                 // Task 4118 (γ): the compiler-inserted `ResolveSelector` coercion
                 // node (and `IndexAccess` over a selector) resolves a typed
                 // `Value::Selector` cell to a `Value::List<Geometry>` HERE. The

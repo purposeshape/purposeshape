@@ -16,7 +16,7 @@ use crate::realized_world::RealizedWorld;
 /// cell; the pure `eval_datum_projection` cannot evaluate it (it reaches the
 /// kernel, the construction history, and the dedup primitive), so it is resolved
 /// HERE, mirroring the `ResolveSelector` coercion in
-/// [`try_eval_resolve_selector`](crate::geometry_ops::try_eval_resolve_selector). The member is read from the datum-projection
+/// [`try_eval_resolve_selector`](crate::geometry_ops::selector_eval::resolve::try_eval_resolve_selector). The member is read from the datum-projection
 /// table's `FeatureDatum` rows ([`FeatureDatumMember::from_name`]).
 ///
 /// Resolves the receiver to its realized feature handle (or its hydrated
