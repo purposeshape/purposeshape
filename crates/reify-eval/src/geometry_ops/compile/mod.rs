@@ -231,9 +231,7 @@ pub(crate) fn compile_geometry_op_in(
         }
         CompiledGeometryOp::Pattern { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
-            pattern::lookup_pattern(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, target_id, args, env, diagnostics)
+            pattern::compile_pattern(kind, target_id, args, env, diagnostics)
         }
         CompiledGeometryOp::Sweep {
             kind,
