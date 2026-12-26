@@ -33,8 +33,8 @@ mod tensegrity;
 pub(crate) mod test_support;
 
 pub(crate) use eigen_options::{
-    BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DampingKind, MechanismModalOptions,
-    ModalOptions,
+    BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DampingKind,
+    FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET, MechanismModalOptions, ModalOptions,
 };
 pub(crate) use elastic_material::{DensityNeed, material_density};
 pub(crate) use elastic_options::{

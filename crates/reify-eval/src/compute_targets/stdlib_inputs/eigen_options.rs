@@ -2,7 +2,8 @@
 //! set (PRD C1 inv 5):
 //!
 //! - [`ModalOptions`]: what `modal_analysis`, the FEA free-vibration solve,
-//!   reads: all eight params;
+//!   reads: all eight params, every one honored by
+//!   [`FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET`];
 //! - [`MechanismModalOptions`]: what the mechanism modal solve reads:
 //!   `n_modes`, `shift_frequency` and `damping`;
 //! - [`BucklingOptions`]: what `solver::buckling` reads: all seven params.
@@ -93,6 +94,30 @@ impl DecodeStdlibInput for ModalOptions {
         })
     }
 }
+
+/// INV-PD-1's C1 declaration for `modal::free_vibration`: the FEA
+/// eigensolve reads every `ModalOptions` param, `shift_frequency` since #7261
+/// (λ = (2π·f)² into `EigenSolverOptions.sigma`). `element_order` honored
+/// here is the counterpart of mechanism_modal's not-applicable entry (PRD C1
+/// invariant 3). It lives beside the decoder because a param's name is
+/// spelled only in `stdlib_inputs` (`tests/infra/test_trampoline_decode_ratchet.py`).
+#[rustfmt::skip]
+pub(crate) const FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "modal::free_vibration",
+    structure: "ModalOptions",
+    honored: &[
+        "n_modes",
+        "boundary_conditions",
+        "damping",
+        "shift_frequency",
+        "tol",
+        "max_iters",
+        "reference_direction",
+        "element_order",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
 
 /// The `ModalOptions` params the mechanism modal solve reads.
 #[derive(Debug, Clone, PartialEq)]

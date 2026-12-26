@@ -66,10 +66,11 @@ use crate::compute_targets::shift_diagnostics::{
     shift_at_eigenvalue_error, shift_skipped_modes_warning,
 };
 use crate::compute_targets::stdlib_inputs::{
-    DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
-    MechanismModalOptions, ModalOptions, PartitionedSupports, Target, partition_supports,
-    positional, read_direction, read_list, read_positional, required_direction, required_field,
-    required_value, structure_fields, support_structure_name,
+    DampingKind, DecodeFailure, DecodeStdlibInput, FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET,
+    FaceSupportSpec, InputDecodeError, MechanismModalOptions, ModalOptions, PartitionedSupports,
+    Target, check_honored_set, partition_supports, positional, read_direction, read_list,
+    read_positional, required_direction, required_field, required_value, structure_fields,
+    support_structure_name,
 };
 use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail};
@@ -1450,6 +1451,13 @@ pub(crate) fn run_modal_analysis(
         Ok(options) => options,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
     };
+    // INV-PD-1 C2/C3 after the decode, so a malformed option still reports as
+    // malformed; its warnings join the input-interpretation notes below.
+    let honored_set_warnings =
+        match check_honored_set(&value_inputs[4], &FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET) {
+            Ok(warnings) => warnings,
+            Err(err) => return ModalTrampolineRun::decode_failed(err),
+        };
     let (plan, damping_diagnostics) = match plan_modal_damping(&options.damping, &value_inputs[0]) {
         Ok(planned) => planned,
         Err(outcome) => {
@@ -1623,16 +1631,17 @@ pub(crate) fn run_modal_analysis(
 
     // BC-realization notes FIRST, then the damping plan's, then the solve's own:
     // an author reading a `W_ModalRigidBodyMode` warning wants the realization
-    // that produced it above the warning, not below. The damping notes sit
-    // between them because they describe the same INPUT-interpretation stage as
-    // the BC realization (what the trampoline made of the options you wrote),
-    // whereas `core.diagnostics` reports what the SOLVE then found. Ordering is
-    // deterministic by construction — all three are plain appends, none depends
-    // on iteration order.
+    // that produced it above the warning, not below. The INV-PD-1 not-applicable
+    // warnings and the damping notes sit between them because they describe the
+    // same INPUT-interpretation stage as the BC realization (what the trampoline
+    // made of the options you wrote), whereas `core.diagnostics` reports what the
+    // SOLVE then found. Ordering is deterministic by construction — all are
+    // plain appends, none depends on iteration order.
     // The grid cap Warning, when the ceiling bound, leads them all: it says
     // what mesh the realization ran on.
     let mut diagnostics = grid_diagnostics;
     diagnostics.extend(bc_diagnostics);
+    diagnostics.extend(honored_set_warnings);
     diagnostics.extend(damping_diagnostics);
     diagnostics.extend(core.diagnostics);
 
