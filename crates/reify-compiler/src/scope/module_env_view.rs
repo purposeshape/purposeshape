@@ -110,9 +110,8 @@ impl ModuleEnvView for EmptyModuleEnv<'_> {
 /// an imported trait default's revealing enum table, the reduced table of an
 /// annotation materialize and a source unit's text-module tables, each
 /// installed by `CompilationScope::with_tables` over the scope's own env.
-#[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct EnvWithTables<'e> {
+pub(crate) struct EnvWithTables<'e> {
     env: &'e dyn ModuleEnvView,
     enums: &'e EnumTable<'e>,
     functions: &'e [CompiledFunction],
@@ -120,7 +119,7 @@ pub struct EnvWithTables<'e> {
 
 impl<'e> EnvWithTables<'e> {
     /// `env`, answering `enums` and `functions` for its own tables.
-    pub fn over(
+    pub(crate) fn over(
         env: &'e dyn ModuleEnvView,
         enums: &'e EnumTable<'e>,
         functions: &'e [CompiledFunction],
