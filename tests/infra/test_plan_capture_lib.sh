@@ -17,6 +17,7 @@
 #                         — dump-level axis predicates (#6391)
 #   plan_strip_comments   — fork-free comment stripper (#6247)
 #   plan_header_field     — typed, order-independent plan header field reader
+#   plan_header_fields_are — several header fields of one line in one predicate
 #   plan_step_index       — 0-based index of a matching step in the commands block
 
 set -euo pipefail
@@ -948,6 +949,112 @@ assert "plan_header_field (l1): invokes no external filter (grep/sed/awk shadowe
 rm -f "$_HDR_FILTER_CALLS"
 assert "plan_header_field (l2): body contains no command substitution" \
     _defined_without plan_header_field '$('
+
+# ---------------------------------------------------------------------------
+# Section 10b: plan_header_fields_are — several header fields in one predicate
+#
+# A scope classification is several fields of one header line. Callers assert it
+# as ONE assertion, so the predicate reads every named field through
+# plan_header_field and passes only when each reads exactly its value. On a
+# failure its output names every field that differs and shows the header line it
+# read, so assert's FAIL dump carries the classification the plan really had.
+#
+# Fields are passed as separate NAME and value words, never as NAME=value, and
+# every fixture header line starts its physical line with '#': the
+# ordered-scope-grep ratchet counts code lines only.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- plan_header_fields_are: multi-field header predicate ---"
+
+# _fields_rc <want-rc> <needle>... -- <args...> — plan_header_fields_are <args>
+# returns exactly <want-rc>, and its output (stdout and stderr together) contains
+# every needle.
+_fields_rc() {
+    local _want="$1"; shift
+    local -a _needles=()
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do _needles+=("$1"); shift; done
+    shift
+    local _got _rc=0 _n
+    _got="$(plan_header_fields_are "$@" 2>&1)" || _rc=$?
+    printf 'rc=%s, want rc=%s; output [%s]\n' "$_rc" "$_want" "$_got"
+    [ "$_rc" -eq "$_want" ] || return 1
+    for _n in ${_needles[@]+"${_needles[@]}"}; do
+        [[ "$_got" == *"$_n"* ]] || { printf 'output lacks [%s]\n' "$_n"; return 1; }
+    done
+}
+
+_HFA_FOUR="# verify.sh plan — action=all profile=both scope=branch include_infra=1 nextest=1 role=merge
+# scope decision — RUN_RUST=1 RUN_GUI=0 RUN_OCCT_GATE=1 RUN_GUI_VITEST=0
+# narrowing — NARROW_ACTIVE=0 affected=ALL closure= from_diff=0
+# --- commands (executed in order; '&&' semantics — stop on first failure) ---
+echo RUN_GUI=1 RUN_RUST=0"
+
+# (a) every named field matches, on a four-field scope header.
+assert "plan_header_fields_are (a1): scope RUN_RUST 1, RUN_GUI 0, RUN_OCCT_GATE 1 -> rc 0" \
+    _fields_rc 0 -- "$_HFA_FOUR" scope RUN_RUST 1 RUN_GUI 0 RUN_OCCT_GATE 1
+assert "plan_header_fields_are (a2): the same plus RUN_GUI_VITEST 0 -> rc 0" \
+    _fields_rc 0 -- "$_HFA_FOUR" scope RUN_RUST 1 RUN_GUI 0 RUN_OCCT_GATE 1 RUN_GUI_VITEST 0
+
+# (b) ORDER-INDEPENDENCE, the reason the ratchet exists: a reordered header with
+# an extra leading field (Section 10 (h)'s RUN_NEW_AXIS shape) reads the same.
+_HFA_REORDERED="# verify.sh plan — action=all profile=debug scope=all include_infra=0 nextest=1 role=task
+# scope decision — RUN_NEW_AXIS=1 RUN_GUI_VITEST=0 RUN_OCCT_GATE=1 RUN_GUI=0 RUN_RUST=1
+# --- commands (executed in order; '&&' semantics — stop on first failure) ---
+cargo clippy --workspace --all-targets"
+assert "plan_header_fields_are (b): a reordered header with a new leading field reads the same -> rc 0" \
+    _fields_rc 0 -- "$_HFA_REORDERED" scope RUN_RUST 1 RUN_GUI 0 RUN_OCCT_GATE 1 RUN_GUI_VITEST 0
+
+# (c) one value differs: rc 1, and the output names the field, the value wanted,
+# the value read, and shows the header line.
+assert "plan_header_fields_are (c): RUN_GUI wanted 1 but reads 0 -> rc 1 naming field, want, got and the header" \
+    _fields_rc 1 "scope RUN_GUI" "want '1'" "got '0'" "# scope decision — " -- \
+        "$_HFA_FOUR" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
+
+# (d) a named field is absent from a present header line.
+assert "plan_header_fields_are (d): RUN_MISSING on a present scope header -> rc 1, output says absent" \
+    _fields_rc 1 "scope RUN_MISSING" "absent" "# scope decision — " -- \
+        "$_HFA_FOUR" scope RUN_RUST 1 RUN_MISSING 0
+
+# (e) the header line itself is absent.
+_HFA_NO_SCOPE="# verify.sh plan — action=all profile=debug scope=all include_infra=0 nextest=1 role=task
+# --- commands (executed in order; '&&' semantics — stop on first failure) ---
+cargo clippy --workspace --all-targets"
+assert "plan_header_fields_are (e): no scope header line -> rc 1, output says so" \
+    _fields_rc 1 "(no scope header line)" -- "$_HFA_NO_SCOPE" scope RUN_RUST 1
+
+# (f) the plan and narrowing line kinds.
+assert "plan_header_fields_are (f1): plan scope branch -> rc 0" \
+    _fields_rc 0 -- "$_HFA_FOUR" plan scope branch
+assert "plan_header_fields_are (f2): plan scope all on a branch plan -> rc 1" \
+    _fields_rc 1 "plan scope" "want 'all'" "got 'branch'" -- "$_HFA_FOUR" plan scope all
+assert "plan_header_fields_are (f3): narrowing NARROW_ACTIVE 0 affected ALL -> rc 0" \
+    _fields_rc 0 -- "$_HFA_FOUR" narrowing NARROW_ACTIVE 0 affected ALL
+assert "plan_header_fields_are (f4): narrowing affected reify-doc on an ALL plan -> rc 1" \
+    _fields_rc 1 "narrowing affected" "got 'ALL'" -- "$_HFA_FOUR" narrowing NARROW_ACTIVE 0 affected reify-doc
+
+# (g) an unknown line-kind is refused with plan_header_field's rc 2.
+assert "plan_header_fields_are (g): unknown line-kind -> rc 2, naming it" \
+    _fields_rc 2 "'bogus'" -- "$_HFA_FOUR" bogus RUN_RUST 1
+
+# (h) usage errors: an odd NAME/value count, or no pairs at all.
+assert "plan_header_fields_are (h1): a NAME with no value -> rc 2 with a usage line" \
+    _fields_rc 2 "usage: plan_header_fields_are" -- "$_HFA_FOUR" scope RUN_RUST 1 RUN_GUI
+assert "plan_header_fields_are (h2): no NAME/value pair at all -> rc 2 with a usage line" \
+    _fields_rc 2 "usage: plan_header_fields_are" -- "$_HFA_FOUR" scope
+
+# (i) no external filter, by Section 10 (l1)'s technique.
+assert "plan_header_fields_are (i0): is defined (precondition for i1)" \
+    declare -F plan_header_fields_are
+_HFA_FILTER_CALLS="$(mktemp)"
+(
+    grep() { printf 'grep\n' >> "$_HFA_FILTER_CALLS"; }
+    sed()  { printf 'sed\n'  >> "$_HFA_FILTER_CALLS"; }
+    awk()  { printf 'awk\n'  >> "$_HFA_FILTER_CALLS"; }
+    plan_header_fields_are "$_HFA_FOUR" scope RUN_RUST 1 RUN_GUI 1 >/dev/null 2>&1
+) || true
+assert "plan_header_fields_are (i1): invokes no external filter (grep/sed/awk shadowed and never called)" \
+    _ran_fork_free plan_header_fields_are "$_HFA_FILTER_CALLS"
+rm -f "$_HFA_FILTER_CALLS"
 
 # ---------------------------------------------------------------------------
 # Section 11: plan_step_index — step order without byte offsets
