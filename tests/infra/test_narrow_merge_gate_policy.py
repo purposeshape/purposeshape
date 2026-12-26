@@ -152,7 +152,6 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
     **_entries(
         INPUT,
         ("crates/reify-audit/src/pdoccover.rs", "docs/prds/v0_6/doc-chunk-truth-enforcement.md"),
-        ("scripts/test_reify_overlap_detector.py", "README.md"),
         ("tests/infra/scope_record_harness.py", "docs/getting-started.md"),
         ("tests/infra/test_affected_crates_lib.sh", "CLAUDE.md"),
         ("tests/infra/test_verify_pipeline_guard.sh", "docs/notes/spec-anchor-contract.md"),

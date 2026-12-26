@@ -1452,8 +1452,6 @@ tests/infra/test_reify_audit_predone_wrapper.sh :: jcodemunch_index.rs:522
 tests/infra/test_reify_audit_ptodo.sh :: test_helpers.sh:24
 tests/infra/test_reify_audit_ptodo.sh :: test_helpers.sh:48
 tests/infra/test_reify_audit_ptodo.sh :: verify.sh:1049
-tests/infra/test_reify_overlap_deploy_smoke.sh :: scripts/test_reify_overlap_detector.py:382
-tests/infra/test_reify_overlap_deploy_smoke.sh :: tests/infra/test_reify_overlap_detector.sh:31
 tests/infra/test_run_all_ambient_isolation.sh :: dark-factory-orchestrator.yaml:148
 tests/infra/test_run_all_ambient_isolation.sh :: scripts/verify.sh:1430
 tests/infra/test_run_all_ambient_isolation.sh :: tests/infra/test_verify_gate_exclude_heavy.sh:63
