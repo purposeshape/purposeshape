@@ -4,8 +4,9 @@
 //! 1. true of the problem (`answers`): each unknown's answer is the
 //!    definition's for its part;
 //! 2. the harm, directly (`harm`): a part decided whole fits at exactly
-//!    the decided values, and its constraints are not violated in the
-//!    solver's own final state;
+//!    the decided values, no listed candidate that fits is better, and
+//!    each of its constraints is, in the solver's own final state, in the
+//!    state the literal form at those values shows;
 //! 3. tried whole, 4. one decider, 7. parts, 8. quiet (`agreement`);
 //! 5. nesting and 6. order (`same`).
 //!
