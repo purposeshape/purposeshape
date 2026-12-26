@@ -1,5 +1,6 @@
     use super::*;
     use super::compile::compile_geometry_op;
+    use super::args::named::unresolved_arg_message;
     use super::test_support::*;
     use super::kinematic::try_eval_kinematic_query;
     use super::pose::compose_pose_chain;
