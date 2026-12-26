@@ -145,6 +145,11 @@ fn reaching_at<'b>(below: &'b [(Vec<PathStep>, Reaching)], at: &[PathStep]) -> &
         .unwrap_or_else(|| panic!("{at:?} is listed below: {below:?}"))
 }
 
+/// The typed steps of each instance `below` lists, in its order.
+fn listed_below(below: &[(Vec<PathStep>, Reaching)]) -> Vec<&[PathStep]> {
+    below.iter().map(|(steps, _)| steps.as_slice()).collect()
+}
+
 /// The unknowns `reaching` names, in its order.
 fn reaching_unknowns(reaching: &Reaching) -> Vec<UnknownName> {
     reaching
@@ -201,13 +206,7 @@ fn a_sub_reached_through_inputs_is_expanded_into_the_links_inside_it() {
     let [a, b] = ["a", "b"].map(unknown);
     let (_, below) = level(&owner.relation, &each_alone(&[a.clone(), b.clone()]));
     let at = vec![member("p")];
-    assert_eq!(
-        below
-            .iter()
-            .map(|(steps, _)| steps.clone())
-            .collect::<Vec<_>>(),
-        [at.clone()]
-    );
+    assert_eq!(listed_below(&below), [at.as_slice()]);
     let reaching = reaching_at(&below, &at);
     assert_eq!(reaching_unknowns(reaching), [a.clone(), b.clone()]);
     assert!(
@@ -249,13 +248,7 @@ fn a_typed_connect_s_connector_reached_through_inputs_is_expanded() {
     let [x, y] = ["x", "y"].map(unknown);
     let (_, below) = level(&owner.relation, &each_alone(&[x.clone(), y.clone()]));
     let at = vec![PathStep::Connect(0)];
-    assert_eq!(
-        below
-            .iter()
-            .map(|(steps, _)| steps.clone())
-            .collect::<Vec<_>>(),
-        [at.clone()]
-    );
+    assert_eq!(listed_below(&below), [at.as_slice()]);
     let reaching = reaching_at(&below, &at);
     assert_eq!(reaching_unknowns(reaching), [x, y]);
     assert!(
