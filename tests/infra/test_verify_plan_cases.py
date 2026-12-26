@@ -21,6 +21,7 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_plan_cases.sh.
 """
 
+import glob
 import itertools
 import json
 import os
@@ -505,10 +506,44 @@ SELECTIVE_LOOP = "( for _vt in "
 # A source scripts/verify-pipeline-infra-tests.txt maps to that member.
 SEMAPHORE_E2E_SOURCE = "tests/infra/copy_list_preflight_lib.sh"
 SEMAPHORE_E2E = "tests/infra/test_verify_semaphore_e2e.sh"
+STAGED_TEST_PLAN = ("test", "--scope", "staged", "--print-plan")
+
+
+def map_sources_selecting(root: Path, member: str) -> dict[str, tuple[str, ...]]:
+    """{source: its globs that select `member`}: each scripts/verify-pipeline-infra-tests.txt row whose glob,
+    expanded under `root` as the selective loop expands it, names `member`."""
+    sources: dict[str, list[str]] = {}
+    for line in (root / INFRA_MAP).read_text(encoding="utf-8").splitlines():
+        fields = line.split(None, 1)
+        if len(fields) != 2 or fields[0].startswith("#"):
+            continue
+        source, pattern = fields[0], fields[1].strip()
+        if member in glob.glob(pattern, root_dir=root):
+            sources.setdefault(source, []).append(pattern)
+    return {source: tuple(patterns) for source, patterns in sources.items()}
 
 
 class TestInfraAfterPreflight(PlanCases):
     """Every role's test and all plans make the lane preflight outputs before their first infra step."""
+
+    def assert_outputs_precede_the_first_infra_step(self, label: str, stdout: str):
+        commands = plan_sections(stdout)["commands"]
+        infra = next(
+            (index for index, line in enumerate(commands) if SELECTIVE_LOOP in line or RUN_ALL in line), None
+        )
+        self.assertIsNotNone(infra, f"[{label}] the plan holds an infra step\n{stdout}")
+        for output in LANE_PREFLIGHT_OUTPUTS:
+            first = next((index for index, line in enumerate(commands) if output in line), None)
+            self.assertIsNotNone(first, f"[{label}] the plan runs {output}\n{stdout}")
+            self.assertLess(
+                first, infra,
+                f"[{label}] {output} first runs at commands line {first}, after the first infra step"
+                f" at line {infra}",
+            )
+
+    def shim_reading_index(self, argv, env) -> Outcome:
+        """`argv` through the clone's verify.sh, as run_shim runs a scenario, reading the index `env` names."""
+        return run_shim(self.clone, Scenario("staged alone", tuple(argv), {"GIT_INDEX_FILE": env["GIT_INDEX_FILE"]}))
 
     def test_the_lane_preflight_outputs_precede_every_infra_step(self):
         self.clone.start_branch()
@@ -522,21 +557,26 @@ class TestInfraAfterPreflight(PlanCases):
         for (role, action), outcome in zip(cells, outcomes):
             label = f"role={role_label(role)} action={action}"
             with self.subTest(label):
-                commands = plan_sections(outcome.stdout)["commands"]
-                infra = next(
-                    (index for index, line in enumerate(commands) if SELECTIVE_LOOP in line or RUN_ALL in line), None
-                )
-                self.assertIsNotNone(infra, f"[{label}] the plan holds an infra step\n{outcome.stdout}")
-                for output in LANE_PREFLIGHT_OUTPUTS:
-                    first = next((index for index, line in enumerate(commands) if output in line), None)
-                    self.assertIsNotNone(first, f"[{label}] the plan runs {output}\n{outcome.stdout}")
-                    self.assertLess(
-                        first, infra,
-                        f"[{label}] {output} first runs at commands line {first}, after the first infra step"
-                        f" at line {infra}",
-                    )
+                self.assert_outputs_precede_the_first_infra_step(label, outcome.stdout)
                 if role is None:
                     self.assertIn(SEMAPHORE_E2E, outcome.stdout, f"[{label}] the selective loop runs the member")
+
+    def test_each_map_source_of_the_member_plans_the_outputs_first(self):
+        """Each infra-map source that selects the member, staged alone, plans both outputs before its first infra
+        step, so no inert source can select the member into a plan without the static gates."""
+        sources = map_sources_selecting(self.clone.root, SEMAPHORE_E2E)
+        self.assertIn(SEMAPHORE_E2E_SOURCE, sources, "premise: the map pairs the member with a known source")
+        outcomes = self.clone.read_each_staged_alone(sorted(sources), STAGED_TEST_PLAN, run=self.shim_reading_index)
+        for source, outcome in outcomes.items():
+            label = f"test --scope staged, {source} staged alone"
+            with self.subTest(label):
+                self.assertEqual(outcome.returncode, 0, f"exit code [{label}]\n{outcome.stderr}")
+                self.assert_outputs_precede_the_first_infra_step(label, outcome.stdout)
+                loops = tuple(f"{SELECTIVE_LOOP}{pattern}; do " for pattern in sources[source])
+                self.assertTrue(
+                    any(loop in outcome.stdout for loop in loops),
+                    f"[{label}] a selective loop runs one of {sources[source]}\n{outcome.stdout}",
+                )
 
 
 # --- what verify does before it plans ---

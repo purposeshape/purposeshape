@@ -780,6 +780,8 @@ STATIC_GATES = (
     Script("scripts/harness_layout.py", ("check-registration",), launcher=Launcher.PYTHON),
     Script("scripts/check-manifold-deps.sh"),
     Script("scripts/tree-sitter-generate.sh"),
+    # A second producer of the placeholder: GUI_CRATE_GUARD.around runs this setup again in front of each gui
+    # cargo pass. Keep the two in step when the placeholder's preconditions change.
     GUI_CRATE_GUARD.setup,
     Script("scripts/tree-sitter-freshness.sh", ("ensure",)),
 )
