@@ -36,7 +36,6 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
@@ -252,21 +251,28 @@ class TestRegionOrder(unittest.TestCase):
         self.assertIsNone(check.counted_by)
 
     def test_a_check_without_its_left_out_file_is_refused_over_a_narrower_debug_pass(self):
-        """(f) The emitter asks policy.refuse_partial_dep_info_check, saying whether the debug pass covers
-        the workspace and that it names the left-out file; were it to name none, a Packages pass refuses."""
-        real = policy.refuse_partial_dep_info_check
-
-        def naming_none(owner, covers_workspace, names_left_out):
-            real(owner, covers_workspace, False)
-
-        with mock.patch.object(policy, "refuse_partial_dep_info_check", side_effect=naming_none) as refusal:
-            self.composed(Role.MERGE, merge_region())
-            with self.assertRaises(ValueError) as raised:
-                self.composed(Role.TASK, task_region())
-        self.assertIn("covers_workspace=False", str(raised.exception))
-        self.assertEqual(
-            [(call.args[1], call.args[2]) for call in refusal.call_args_list], [(True, True), (False, True)]
+        """(f) build.dep_info_check_step reads the check's own words: over a Packages debug pass a check
+        naming no left-out file, or another pass's, is refused; one naming the debug pass's is the step."""
+        debug_left_out = PassFiles(PassName.DEBUG).left_out
+        release_left_out = PassFiles(PassName.RELEASE).left_out
+        refused = (
+            ("no --left-out", build.DEP_INFO_CHECK.args),
+            ("the release pass's file", (*build.DEP_INFO_CHECK.args, "--left-out", release_left_out)),
+            ("the file without its option", (*build.DEP_INFO_CHECK.args, debug_left_out)),
         )
+        for label_, args in refused:
+            with self.subTest(label_):
+                with self.assertRaises(ValueError) as raised:
+                    build.dep_info_check_step(debug_spec(), dataclasses.replace(build.DEP_INFO_CHECK, args=args))
+                self.assertIn("covers_workspace=False, names_left_out=False", str(raised.exception))
+        check = dataclasses.replace(
+            build.DEP_INFO_CHECK, args=(*build.DEP_INFO_CHECK.args, "--left-out", debug_left_out)
+        )
+        self.assertEqual(render.render_step(build.dep_info_check_step(debug_spec(), check)), CHECK_LINE)
+
+    def test_a_check_over_a_workspace_debug_pass_needs_no_left_out_file(self):
+        step = build.dep_info_check_step(debug_spec(selector=Workspace()), build.DEP_INFO_CHECK)
+        self.assertEqual((step.kind, step.phase, step.gate_path), (StepKind.TOOL, Phase.POSTFLIGHT, CHECK_SCRIPT))
 
     def test_a_region_without_a_debug_pass_names_builds_and_checks_none(self):
         cases = (
@@ -724,13 +730,13 @@ class TestDepInfoCheckRoles(unittest.TestCase):
         self.assertIs(policy.ROLE_TABLE[Role.TASK].harness_dep_info_check, True)
         self.assertFalse(policy.ROLE_TABLE[Role.TASK].force_scope_all, "premise: task narrows")
 
-    def test_a_role_policy_never_asks_the_refusal(self):
-        with mock.patch.object(
-            policy, "refuse_partial_dep_info_check", side_effect=AssertionError("asked")
-        ) as refusal:
-            dataclasses.replace(policy.ROLE_TABLE[Role.TASK], harness_dep_info_check=True)
-            dataclasses.replace(policy.ROLE_TABLE[Role.BACKGROUND], force_scope_all=False)
-        self.assertFalse(refusal.called)
+    def test_a_narrowing_role_policy_may_check_harness_dep_info(self):
+        """The check names its pass's left-out file, so no role table pairing of the two is refused."""
+        narrowed = dataclasses.replace(policy.ROLE_TABLE[Role.BACKGROUND], force_scope_all=False)
+        self.assertEqual((narrowed.force_scope_all, narrowed.harness_dep_info_check), (False, True))
+        self.assertFalse(policy.ROLE_TABLE[Role.OFFLINE].harness_dep_info_check, "premise: offline checks none")
+        checking = dataclasses.replace(policy.ROLE_TABLE[Role.OFFLINE], harness_dep_info_check=True)
+        self.assertEqual((checking.force_scope_all, checking.harness_dep_info_check), (False, True))
 
 
 if __name__ == "__main__":

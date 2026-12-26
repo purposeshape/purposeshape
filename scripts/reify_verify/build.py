@@ -1001,22 +1001,32 @@ def _selective_infra(inputs: PlanInputs) -> tuple[Step, ...]:
     )
 
 
-def _dep_info_check(inputs: PlanInputs, debug_spec: PassSpec) -> tuple[Step, ...]:
-    """The harness dep-info check, right after the role's debug build and before anything lists or runs
-    what it built (task 12926): it skips exactly the programs the debug pass's naming left out.
+def dep_info_check_step(debug_spec: PassSpec, check: Script) -> Step:
+    """The harness dep-info check step `check` over `debug_spec`'s build, refused unless it is safe.
 
     policy.refuse_partial_dep_info_check is the rule's one home: a check over
-    a debug pass that does not cover the workspace must name that file, and
-    this one always does.
+    a debug pass that does not cover the workspace must name that pass's
+    left-out file. The refusal reads `check`'s own words for that, so it
+    guards the step it returns: `--left-out` followed by any other path names
+    none.
     """
+    left_out = PassFiles(PASS_PHASES[(debug_spec.kind, debug_spec.profile)].name).left_out
+    args = check.args
+    names_left_out = any(word == "--left-out" and value == left_out for word, value in zip(args, args[1:]))
+    policy.refuse_partial_dep_info_check(
+        "the test region's harness dep-info check", isinstance(debug_spec.selector, Workspace), names_left_out
+    )
+    return _tool(Phase.POSTFLIGHT, check, check.path)
+
+
+def _dep_info_check(inputs: PlanInputs, debug_spec: PassSpec) -> tuple[Step, ...]:
+    """The harness dep-info check, right after the role's debug build and before anything lists or runs
+    what it built (task 12926): it skips exactly the programs the debug pass's naming left out."""
     if not inputs.role_policy.harness_dep_info_check:
         return ()
-    policy.refuse_partial_dep_info_check(
-        "the test region's harness dep-info check", isinstance(debug_spec.selector, Workspace), True
-    )
     left_out = PassFiles(PASS_PHASES[(debug_spec.kind, debug_spec.profile)].name).left_out
     check = replace(DEP_INFO_CHECK, args=(*DEP_INFO_CHECK.args, "--left-out", left_out))
-    return (_tool(Phase.POSTFLIGHT, check, check.path),)
+    return (dep_info_check_step(debug_spec, check),)
 
 
 def _mesh_worker_prebuild(inputs: PlanInputs) -> tuple[Step, ...]:
