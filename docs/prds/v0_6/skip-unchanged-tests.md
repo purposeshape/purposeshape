@@ -222,7 +222,8 @@ stand-in executable with canned answers, so that the gate needs no dark-factory 
 Dark-factory's tasks named under *After*: C1 dark_factory:15448, C2 :15447, P :15446, G :15454, I :15458.
 Files are the main ones; an architect may add others. Every leaf that changes a plan's commands also updates the
 `tests/infra` members that pin them, and a new module or member is registered in
-`scripts/verify-pipeline-infra-tests.txt` and `tests/infra/run-all-classification.manifest`.
+`scripts/verify-pipeline-infra-tests.txt`, and each new member's `.sh` wrapper declares its bucket in the
+`# run-all-bucket:` pragma on its line 2 (task 9303 retired `tests/infra/run-all-classification.manifest`).
 
 | # | Task | Files | Signal | After |
 |---|---|---|---|---|
@@ -234,7 +235,7 @@ Files are the main ones; an architect may add others. Every leaf that changes a 
 | γ #12931 | The infra prefix at both tiers and on the static checks; the content skip stands down as decision 2 says | `tests/infra/run_all.sh`, `tests/infra/run_all_content_skip_lib.sh`, `scripts/reify_verify/render.py`, `tests/infra/run-all-ambient-vars.manifest`, `tests/infra/adoption-ratchet.manifest` | unlocks δ; the closing line shows infra scripts that would replay | β3 |
 | δ #12932 | The GUI prefix; generating the grammar before the unit; vitest's cache and the reporters' files | `scripts/gui-vitest-run.sh`, `gui/package.json`, `scripts/reify_verify/build.py`, `scripts/reify_verify/render.py`, `scripts/reify_verify/testcounts.py` | unlocks β4; on a second run of one tree the vitest unit and the typecheck would replay. If something still prevents it, the report names it and θ leaves `gui` off | γ |
 | β4 #12933 | A command that runs one class as a merge verify plans it, in whatever role it is started, for recording outside the verify (A8.5) | `scripts/reify_verify/cli.py`, `scripts/reify_verify/policy.py`, `scripts/reify_verify/build.py` | unlocks ε; for each class it runs the same units with the same commands as a merge verify, started from the offline lane's environment | δ |
-| ε #12934 | Integration gate: the reify boundary tests | `tests/infra/run-all-classification.manifest` and new members | leaf: the members pass in the gate | β4 |
+| ε #12934 | Integration gate: the reify boundary tests | new members, each wrapper's `# run-all-bucket:` pragma | leaf: the members pass in the gate | β4 |
 | π #12935 | Run A8 P's harness on reify's own programs and scripts: outcomes, CPU and wall time traced and untraced, per class; every program of two builds of one tree compared. Then two verifies of one tree with the environment a dispatcher and the canonical build path give, first in log, then on | `docs/notes/verify-units-trace-cost.md`, `verify-units.toml` | leaf: the committed report; it names the host, the classes over 15%, the share of recorded units that held in the second verify and every value that differed, and adds the policy rows for tests that cannot be traced and programs whose content is unstable | ε, A8 P, A8 G |
 | θ #12936 | Allow the classes in `dark-factory-orchestrator.yaml`: `units_rust`, `units_infra` and, if δ made it recordable, `units_gui` to `auto`; classes over 15% into `units_offline_recording`, with their offline-lane command (β4). A class of which less than half held in π's second verify stays `off` until that is fixed | `dark-factory-orchestrator.yaml` | unlocks ρ; the keys are on main and dark-factory's loader accepts the file | α2, π, A8 I |
 | ρ #12937 | Deterministic: reload the configuration and confirm the running orchestrator took the keys | none | unlocks κ; done, with the reload's verdict | θ |
@@ -281,6 +282,12 @@ tests the loop finds: it files those.
 1. Whether all library programs can be left out together as one group. Decide in β1.
 2. How the split steps appear in the ledger's phases, and what `pre_exec_secs` then measures. #12901 changes it
    first; α1 keeps figures before and after comparable, or says in the ledger's note from when they are not.
+   **Decided in α1 (2026-12-26):** each pass has build and list phases of its own; compare across the landing by
+   summing them, as `docs/notes/verify-instrumentation-ledger.md` ("Across task 12926's landing") says.
 3. Whether the build, `begin` and `open` can run before the test slot is taken, so a held slot covers only
    running. Decide in α1.
+   **Decided in α1 (2026-12-26):** no; naming, build, check and listing stay inside the held slot (task 4862's
+   rule; dated note under D6 of `docs/prds/test-run-concurrency-semaphore.md`).
 4. Which binaries are started by tests of another package, and whether a step of their own builds them. Decide in α1.
+   **Decided in α1 (2026-12-26):** `reify-mesh-worker`, built by its own prebuild step, plus `reify`, which one
+   reify-spec-conformance test runs only when vouched fresh; see `docs/notes/nextest-split-pass-comparison.md`.
