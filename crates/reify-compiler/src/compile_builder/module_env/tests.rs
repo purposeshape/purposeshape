@@ -659,7 +659,6 @@ fn a_provider_missing_a_prelude_module_panics_naming_the_invariant() {
 
 // ---- The scope's seams (#11488): ModuleEnvView and ModuleProvider ----
 
-
 const SEAM_PRELUDE: &str = "\
 pub structure def Gear { }
 ";
@@ -762,7 +761,9 @@ fn module_envs_is_a_module_provider() {
     assert_eq!(through_seam.path, std_units);
     assert!(std::ptr::eq(
         through_seam,
-        with_std.module(&std_units).expect("ModuleEnvs::module agrees"),
+        with_std
+            .module(&std_units)
+            .expect("ModuleEnvs::module agrees"),
     ));
 
     let none: &dyn ModuleProvider = &NoModules;

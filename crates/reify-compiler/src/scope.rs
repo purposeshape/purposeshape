@@ -9,6 +9,7 @@ use crate::source_unit_tables::LOCAL_REFERENCE_ENTITY;
 use crate::types::{CompiledAssocFnSig, GuardedDeclGroup, TopologyTemplate};
 use crate::units::UnitRegistry;
 
+pub(crate) mod module_env_view;
 pub(crate) mod sub_facts;
 
 use sub_facts::{ArmMemberMap, MatchArmSub, ResolvedSub, StructureFacts, SubFacts, SubPorts};

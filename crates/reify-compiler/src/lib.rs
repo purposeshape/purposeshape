@@ -180,6 +180,9 @@ pub use compile_builder::module_env::{EnumBindings, ModuleEnv, OwnDefinitions, T
 #[doc(hidden)]
 // G-allow: the module-environment provider (PRD cross-module-lexical-scoping ζ); its consumers are the Foreign::compile_with call sites of #11490, #11491, #11492 and #11494
 pub use compile_builder::module_env::{ModuleEnvs, StdFallback, Unavailable};
+#[doc(hidden)]
+// G-allow: the compile scope's module-env and provider seams (PRD cross-module-lexical-scoping η); their consumers are reify-eval-source's definition scopes and the type-directed lookups of #11339 and #11485
+pub use scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider, NoModules};
 
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s

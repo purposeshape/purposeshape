@@ -29,6 +29,7 @@ use reify_core::{DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath
 use reify_ir::{CompiledFunction, EnumDef};
 
 use crate::name_env::{self, Bindings, Tier};
+use crate::scope::module_env_view::{ModuleEnvView, ModuleProvider};
 use crate::trait_contracts::TraitContracts;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledModule, CompiledTrait, CompiledTypeAlias,
@@ -607,6 +608,17 @@ impl<'a> ModuleEnv<'a> {
     }
 }
 
+/// The scope's view of the env (C-E5): its path and its constructor view.
+impl ModuleEnvView for ModuleEnv<'_> {
+    fn path(&self) -> &ModulePath {
+        self.module()
+    }
+
+    fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
+        self.ctor_view().get(name).copied()
+    }
+}
+
 /// Why a module has no environment: `missing` is not among the modules the
 /// provider holds (C-E4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,6 +730,13 @@ impl<'a> ModuleEnvs<'a> {
         let env = Rc::new(ModuleEnv::of(OwnDefinitions::compiled(module), &tier));
         self.memo.borrow_mut().insert(&module.path, Rc::clone(&env));
         Ok(env)
+    }
+}
+
+/// The scope's view of the provider (C-E4): [`ModuleEnvs::module`].
+impl ModuleProvider for ModuleEnvs<'_> {
+    fn compiled_module(&self, path: &ModulePath) -> Option<&CompiledModule> {
+        self.module(path)
     }
 }
 
