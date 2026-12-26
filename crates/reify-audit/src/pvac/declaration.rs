@@ -1,9 +1,9 @@
 //! PVAC's C1′ readers: every `FieldDispositionDeclaration` const literal and
 //! every C1′-2 `UndeclaredWrite` registry entry in one Rust source file, read
 //! as text over the shared `crate::const_literal`, which owns discovery
-//! (headers outside `#[cfg(test)]` items and comments), lines and the token
-//! readers. This module holds only PVAC's grammar, a leaf that knows nothing
-//! of the check that settles it.
+//! (headers outside `#[cfg(test)]` items and comments, and the stray literals
+//! no header holds), lines and the token readers. This module holds only
+//! PVAC's grammar, a leaf that knows nothing of the check that settles it.
 //!
 //! - **Declaration grammar.** After the `=`, exactly
 //!   `[path::]FieldDispositionDeclaration { field: value, .. }` with each of
@@ -18,11 +18,14 @@
 //! - Anything else (a non-literal value, a missing, unknown or repeated
 //!   field, struct-update `..`) is an `Unreadable` at the header, naming the
 //!   field and the token.
+//! - **Strays.** A literal of either type that is not its own header's (an
+//!   array element, a fn's value) is an `Unreadable` at its own line, so no
+//!   declaration or registry entry goes unread for its position.
 //! - **Lines.** A declaration or registry entry is at its header line; each
 //!   set entry at the line of its `field` literal.
 
 pub(crate) use crate::const_literal::Unreadable;
-use crate::const_literal::{Tokens, read_literals};
+use crate::const_literal::{Tokens, read_literals_and_strays};
 
 /// The type every C1′ declaration is typed and built as.
 const DECLARATION_TYPE: &str = "FieldDispositionDeclaration";
@@ -82,12 +85,12 @@ pub(crate) struct UndeclaredWriteEntry {
 /// Every `FieldDispositionDeclaration` in `content`, in source order: each
 /// readable one, and each header whose literal cannot be read.
 pub(crate) fn dispositions_in(content: &str) -> Vec<Result<FieldDispositions, Unreadable>> {
-    read_literals(content, DECLARATION_TYPE, read_declaration)
+    read_literals_and_strays(content, DECLARATION_TYPE, read_declaration)
 }
 
 /// Every `UndeclaredWrite` registry entry in `content`, in source order.
 pub(crate) fn undeclared_writes_in(content: &str) -> Vec<Result<UndeclaredWriteEntry, Unreadable>> {
-    read_literals(content, UNDECLARED_WRITE_TYPE, read_undeclared_write)
+    read_literals_and_strays(content, UNDECLARED_WRITE_TYPE, read_undeclared_write)
 }
 
 /// The declaration literal after a header's `=`, whose header is at `line`.

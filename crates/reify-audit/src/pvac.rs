@@ -56,7 +56,10 @@
 //!   because the textual reader depends on it; at the entry's line.
 //! - `structure-not-in-stdlib`: a declaration or registry entry naming a
 //!   structure no tracked stdlib file defines.
-//! - `declaration-unreadable`: a literal outside the reader's grammar.
+//! - `declaration-unreadable`: a literal outside the reader's grammar, or a
+//!   stray literal that is not its own typed `const`/`static` (an array
+//!   element, a fn's value), at the literal's line. Neither is counted in the
+//!   scan's stats.
 //! - `declaration-duplicated`: a second readable declaration of one
 //!   (producer, structure) pair, at its header, citing the first; both are
 //!   still checked. Two producers of one structure each declare it (C1′-4).
@@ -95,6 +98,12 @@
 //! - Fields a structure inherits from a trait, or declares inside a guarded
 //!   or match-arm group, are not read; a declaration naming one reads as
 //!   `field-not-on-structure`.
+//! - Discovery is textual (`crate::const_literal`): a literal is placed by
+//!   its own typed `const`/`static` header, and any other literal of either
+//!   type is a stray, `declaration-unreadable`. A destructuring pattern of
+//!   either type outside a `let` or `for` (a match arm, an
+//!   `if let Some(T { .. })`, a parameter) is read as a stray too. Destructure
+//!   with `let` in production code.
 
 mod declaration;
 

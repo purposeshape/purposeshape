@@ -617,6 +617,94 @@ fn a_declaration_outside_the_grammar_is_declaration_unreadable() {
     );
 }
 
+/// A declaration or registry entry that is not its own typed const (an
+/// array element, a fn's value) is never silently skipped: each is a
+/// `declaration-unreadable` at its literal's line, and the scan does not
+/// count it.
+#[test]
+fn a_literal_that_is_not_its_own_const_is_declaration_unreadable() {
+    const ALL: &str = "crates/demo/src/all.rs";
+    let array = edited(
+        &edited(
+            CLEAN_DECL,
+            "const DEMO_RES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {",
+            "const ALL: &[FieldDispositionDeclaration] = &[FieldDispositionDeclaration {",
+        ),
+        "\n};\n",
+        "\n}];\n",
+    );
+    let registry = edited(
+        &edited(
+            REGISTRY_RS,
+            "const RES_EXTRA_UNDECLARED_WRITE: UndeclaredWrite = UndeclaredWrite {",
+            "fn res_extra() -> UndeclaredWrite { UndeclaredWrite {",
+        ),
+        "owner: 3 };",
+        "owner: 3 } }",
+    );
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (ALL, &array), (REGISTRY, &registry)],
+        None,
+        vec![],
+    );
+    let highs = highs(&run.findings);
+    assert_eq!(highs.len(), 2, "{:#?}", run.findings);
+    for (finding, path, type_name) in [
+        (highs[0], ALL, "FieldDispositionDeclaration"),
+        (highs[1], REGISTRY, "UndeclaredWrite"),
+    ] {
+        assert_eq!(finding.kind(), Kind::PVac(PvacKind::DeclarationUnreadable));
+        assert_eq!(finding.subject(), &Subject::Path(path.to_string()));
+        assert_eq!(finding.line(), Some(HEADER), "{finding:#?}");
+        for name in [type_name, "own `const` or `static`"] {
+            assert!(
+                finding.detail().contains(name),
+                "{name:?}: {:?}",
+                finding.detail()
+            );
+        }
+    }
+    assert_eq!(run.stats.declarations, 1);
+    assert_eq!(run.stats.undeclared_writes, 0);
+}
+
+/// The types' own definitions, impls and `let` destructurings, as reify-ir
+/// writes them, are not literals, so they are no finding.
+#[test]
+fn the_types_definitions_impls_and_let_patterns_are_not_strays() {
+    const DEFS: &str = "crates/reify-ir/src/field_disposition.rs";
+    const DEFINITIONS: &str = "pub struct FieldDispositionDeclaration {\n\
+        \x20   pub producer: &'static str,\n\
+        }\n\
+        \n\
+        impl FieldDispositionDeclaration {\n\
+        \x20   pub fn producer(&self) -> &str {\n\
+        \x20       let FieldDispositionDeclaration { producer, .. } = self;\n\
+        \x20       producer\n\
+        \x20   }\n\
+        }\n\
+        \n\
+        pub struct UndeclaredWrite {\n\
+        \x20   pub owner: u32,\n\
+        }\n\
+        \n\
+        impl fmt::Display for UndeclaredWrite {\n\
+        \x20   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n\
+        \x20       let UndeclaredWrite { owner } = self;\n\
+        \x20       write!(f, \"#{owner}\")\n\
+        \x20   }\n\
+        }\n";
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (DEFS, DEFINITIONS)],
+        None,
+        vec![],
+    );
+    assert!(highs(&run.findings).is_empty(), "{:#?}", run.findings);
+    assert_eq!(run.stats.declarations, 1);
+}
+
 /// A second declaration of one (producer, structure) pair reds at its own
 /// header, citing the first; two producers of one structure read clean.
 #[test]

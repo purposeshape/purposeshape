@@ -11,10 +11,20 @@
 //!   segment merely ends in the name (`StaleUndeclaredWrite` for
 //!   `UndeclaredWrite`) is not that type. The literal may start on the next
 //!   line.
+//! - **Strays.** [`read_literals`] is header-only: a literal of the type that
+//!   is not a header's own (an element of a `const ALL: &[T]`, a fn's value)
+//!   is not seen. That is PDROP's reader. [`read_literals_and_strays`], which
+//!   PVAC reads with, also reports each such stray as an [`Unreadable`] at its
+//!   line. A stray is the name (optionally path-qualified) followed by `{`,
+//!   outside test items and every header's tokenized lines, unless the token
+//!   before it makes it a definition (`struct`, `enum`, `union`, `trait`), an
+//!   impl (`impl`, `impl<..>`, `for`), a return type (`->`) or a `let` or
+//!   `for` pattern. Any other destructuring pattern (a match arm, an
+//!   `if let Some(T { .. })`, a parameter) reads as a stray too.
 //! - **Reading.** Each header's grammar result is returned in source order,
 //!   or an [`Unreadable`] at the header line carrying the grammar's reason; a
-//!   literal outside the grammar is never silently skipped, and reading
-//!   resumes at the next header. The readers ([`Tokens::string`],
+//!   header literal outside the grammar is never silently skipped, and
+//!   reading resumes at the next header. The readers ([`Tokens::string`],
 //!   [`Tokens::task_number`], [`Tokens::slice`], [`Tokens::braced_fields`],
 //!   ..) name what they were reading and the token found, or the end of file.
 //! - **Lines.** Every token carries its 1-based line, so a grammar can place
@@ -35,12 +45,44 @@ pub(crate) struct Unreadable {
     pub(crate) reason: String,
 }
 
-/// Every literal typed `type_name` in `content`, in source order: each one
-/// `grammar` reads, and each header whose literal it cannot read. `grammar`
-/// is handed the tokens after the header's `=` and the header's line.
+/// Every header literal typed `type_name` in `content`, in source order:
+/// each one `grammar` reads, and each header whose literal it cannot read.
+/// `grammar` is handed the tokens after the header's `=` and the header's
+/// line. Discovery is header-only: a literal that is not a header's own is
+/// not seen ([`read_literals_and_strays`] reports it).
 pub(crate) fn read_literals<T>(
     content: &str,
     type_name: &str,
+    grammar: impl FnMut(&mut Tokens<'_, '_>, usize) -> Result<T, String>,
+) -> Vec<Result<T, Unreadable>> {
+    read(content, type_name, Strays::Ignore, grammar)
+}
+
+/// [`read_literals`], plus an [`Unreadable`] at the line of each stray
+/// literal: a `type_name { .. }` struct literal outside every `#[cfg(test)]`
+/// item that no header's literal holds, such as an array element or a fn's
+/// value. Each is in source order among the headers' results.
+pub(crate) fn read_literals_and_strays<T>(
+    content: &str,
+    type_name: &str,
+    grammar: impl FnMut(&mut Tokens<'_, '_>, usize) -> Result<T, String>,
+) -> Vec<Result<T, Unreadable>> {
+    read(content, type_name, Strays::Report, grammar)
+}
+
+/// Whether a read reports the literals no header holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strays {
+    Ignore,
+    Report,
+}
+
+/// The one discovery loop behind [`read_literals`] and
+/// [`read_literals_and_strays`].
+fn read<T>(
+    content: &str,
+    type_name: &str,
+    strays: Strays,
     mut grammar: impl FnMut(&mut Tokens<'_, '_>, usize) -> Result<T, String>,
 ) -> Vec<Result<T, Unreadable>> {
     if !content.contains(type_name) {
@@ -49,6 +91,9 @@ pub(crate) fn read_literals<T>(
     let view = CodeView::new(content, CommentSyntax::Slash);
     let in_test = test_line_mask(&view, TEST_ONLY_STRICT, BraceMode::LiteralAware);
     let lines = view.lines();
+    // The lines a stray could be on: outside test items, and not tokenized
+    // by any header's grammar.
+    let mut open: Vec<bool> = in_test.iter().map(|test| !test).collect();
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if in_test[index] || !line.code().contains(type_name) {
@@ -63,14 +108,82 @@ pub(crate) fn read_literals<T>(
             next_line: index + 1,
             pending: header.into_iter().skip(after_eq).collect(),
         };
-        found.push(
-            grammar(&mut tokens, index + 1).map_err(|reason| Unreadable {
-                line: index + 1,
-                reason,
-            }),
-        );
+        let read = grammar(&mut tokens, index + 1).map_err(|reason| Unreadable {
+            line: index + 1,
+            reason,
+        });
+        open[index..tokens.next_line].fill(false);
+        found.push((index + 1, read));
+    }
+    if strays == Strays::Report {
+        found.extend(stray_lines(lines, &open, type_name).into_iter().map(|line| {
+            let unreadable = Unreadable {
+                line,
+                reason: format!(
+                    "a `{type_name} {{ .. }}` literal that is not the initialiser of its own \
+                     `const` or `static` typed `{type_name}` (an array element, or a fn's \
+                     value), so no reader can place it; give it its own const (a destructuring \
+                     pattern reads as one too: destructure with `let`)"
+                ),
+            };
+            (line, Err(unreadable))
+        }));
+        found.sort_by_key(|(line, _)| *line);
+    }
+    found.into_iter().map(|(_, read)| read).collect()
+}
+
+/// The 1-based line of each `type_name { .. }` struct literal on the lines
+/// `open` marks, read as one token stream: the name, optionally
+/// path-qualified, followed by `{`, unless [`names_no_literal`] says the
+/// token before its path makes it something else.
+fn stray_lines(lines: &[CodeLine<'_>], open: &[bool], type_name: &str) -> Vec<usize> {
+    let tokens: Vec<Token> = lines
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| open[index])
+        .flat_map(|(index, line)| tokenize(line.code(), index + 1))
+        .collect();
+    let mut found = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let Tok::Ident(name) = &token.tok else {
+            continue;
+        };
+        if name != type_name || tokens.get(at + 1).map(|t| &t.tok) != Some(&Tok::Punct('{')) {
+            continue;
+        }
+        let mut start = at;
+        while start >= 2
+            && tokens[start - 1].tok == Tok::PathSep
+            && matches!(tokens[start - 2].tok, Tok::Ident(_))
+        {
+            start -= 2;
+        }
+        if start >= 1 && tokens[start - 1].tok == Tok::PathSep {
+            start -= 1;
+        }
+        let before = start.checked_sub(1).map(|i| &tokens[i].tok);
+        if !names_no_literal(before) {
+            found.push(token.line);
+        }
     }
     found
+}
+
+/// Whether `before`, the token before a `Name {` (path included), makes it
+/// something other than a struct literal: the name being defined or
+/// implemented (`struct`, `enum`, `union`, `trait`, `impl`, `impl<..>`'s
+/// `>`, `impl Trait for`), a return type (`->`'s `>`), or a `let` or `for`
+/// pattern.
+fn names_no_literal(before: Option<&Tok>) -> bool {
+    match before {
+        Some(Tok::Ident(word)) => matches!(
+            word.as_str(),
+            "struct" | "enum" | "union" | "trait" | "impl" | "for" | "let"
+        ),
+        Some(Tok::Punct('>')) => true,
+        _ => false,
+    }
 }
 
 /// The index of the token after the `=` of a `const`/`static` header typed
@@ -609,5 +722,88 @@ mod tests {
         assert_eq!(unreadable.line, 3);
         assert!(unreadable.reason.contains("`structure`"), "{unreadable:?}");
         assert_eq!(read[1].as_ref().expect("GOOD reads").field, "g");
+    }
+
+    /// Literals typed `UndeclaredWrite` in every position a struct literal
+    /// can take besides a header, beside every non-literal use of the name.
+    const STRAYS: &str = r#"pub struct UndeclaredWrite {
+    pub field: &'static str,
+}
+
+impl UndeclaredWrite {
+    pub fn field(&self) -> &str { self.field }
+}
+
+impl<'a> UndeclaredWrite {}
+
+impl fmt::Display for UndeclaredWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let UndeclaredWrite { field, .. } = self;
+        for UndeclaredWrite { field, .. } in WRITES {}
+        Ok(())
+    }
+}
+
+pub(crate) const GOOD: UndeclaredWrite = UndeclaredWrite { structure: "S", field: "g", owner: 2 };
+
+pub(crate) const ALL: &[UndeclaredWrite] = &[
+    UndeclaredWrite { structure: "S", field: "a", owner: 1 },
+    reify_ir::field_disposition::UndeclaredWrite { structure: "S", field: "b", owner: 1 },
+];
+
+fn admitted() -> UndeclaredWrite {
+    UndeclaredWrite { structure: "S", field: "c", owner: 1 }
+}
+
+fn admitted_by_path() -> crate::m::UndeclaredWrite {
+    Some(::reify_ir::UndeclaredWrite {
+        structure: "S", field: "d", owner: 1 }).unwrap()
+}
+
+const STALE: StaleUndeclaredWrite = StaleUndeclaredWrite { entry: GOOD };
+// const OLD: &[UndeclaredWrite] = &[UndeclaredWrite { structure: "S", field: "o", owner: 1 }];
+
+#[cfg(test)]
+mod tests {
+    const STUBS: &[UndeclaredWrite] = &[UndeclaredWrite { structure: "S", field: "t", owner: 3 }];
+}
+"#;
+
+    /// (6) With strays reported, each literal that is not a header's own is
+    /// an `Unreadable` at its line, in source order beside the headers: an
+    /// array element (first or later, path-qualified or not) and a fn's
+    /// value (tail or inside a call). The type's definition, its impls, a
+    /// return type, a `let` or `for` pattern, a header's own literal, a
+    /// different type that ends in the name, a comment and a test item are
+    /// not strays.
+    #[test]
+    fn strays_are_reported_at_their_lines_and_non_literals_are_not() {
+        let read = read_literals_and_strays(STRAYS, "UndeclaredWrite", undeclared_write);
+        let lines: Vec<Result<usize, usize>> = read
+            .iter()
+            .map(|read| match read {
+                Ok(write) => Ok(write.line),
+                Err(unreadable) => Err(unreadable.line),
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [Ok(19), Err(22), Err(23), Err(27), Err(31)],
+            "{read:#?}"
+        );
+        for read in &read[1..] {
+            let unreadable = read.as_ref().expect_err("a stray is unreadable");
+            assert!(
+                unreadable.reason.contains("own `const` or `static`"),
+                "the reason must say what a stray lacks: {unreadable:?}"
+            );
+        }
+    }
+
+    /// (7) Without strays reported, discovery is header-only, as PDROP reads
+    /// it: the same file yields its one header.
+    #[test]
+    fn header_only_reading_ignores_strays() {
+        assert_eq!(header_lines(STRAYS, "UndeclaredWrite"), [19]);
     }
 }
