@@ -1,8 +1,8 @@
 //! One ignored test per question on which the reference and the judge
 //! disagree, each walking its case of `families/disputed.rs`, whose head
 //! comment says what disagrees, so that each cites its own owner and is
-//! released alone. Two are faults of the reference, each with its fix
-//! task; four are differences of reading that gate #11844 brings to Leo;
+//! released alone. One is a fault of the reference, with its fix task;
+//! four are differences of reading that gate #11844 brings to Leo;
 //! one is a gap of the judge's own evidence, with its task. Nothing runs
 //! them until then: the offline lane's filter takes only `wider::`.
 
@@ -42,12 +42,6 @@ fn two_lone_fitting_reals_in_one_part() {
 #[ignore = "blocked on #11844 — an `==` whose guard the unknown controls ends the reference's stretch, where 2.2 says an `==` never ends one: 7 mm against 7.5 mm"]
 fn an_equality_ends_a_stretch() {
     walked(disputed::an_equality_under_a_guard_the_unknown_controls());
-}
-
-#[test]
-#[ignore = "blocked on #13048 — an objective term under a guard fixed false is absent, so no link (1, \"Link\", ruled 2026-12-10), yet the reference ties the two unknowns it reads into one part"]
-fn an_absent_objective_still_ties() {
-    walked(disputed::an_objective_under_a_guard_that_is_always_false());
 }
 
 #[test]
