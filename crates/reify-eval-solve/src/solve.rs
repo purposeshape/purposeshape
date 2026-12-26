@@ -43,7 +43,7 @@ use reify_ir::Value;
 
 use crate::acceptance::{self, JudgedTrial, Judgement, Terms};
 use crate::answers::{
-    self, Answered, Compared, DefaultAsk, Fitting, PartAnswer, PartOutcome, ShownAsk, ShowsNothing,
+    self, Answered, Compared, DefaultAsk, Fitting, NothingShown, PartAnswer, PartOutcome, ShownAsk,
 };
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
@@ -296,9 +296,11 @@ async fn tried<S: Search>(
 /// The answer of `part`, whose one real unknown `ask` leaves to the
 /// default: the stretch finder driven through trials ([`found_by_default`]).
 /// A trial that shows nothing gives the part what it showed (C4), at that
-/// trial's point; one that blocks the solve or reads a cycle ends it. Each
-/// trial's verdicts are kept, so a midpoint that did not fit carries its
-/// own.
+/// trial's point: the finder's first such, which no candidate order
+/// enters, since the finder's sequence is fixed by the sorted listed values
+/// and the fit of each trial. One that blocks the solve or reads a cycle
+/// ends it. Each trial's verdicts are kept, so a midpoint that did not fit
+/// carries its own.
 async fn defaulted(
     cx: &Cx,
     problem: &OwnProblem,
@@ -309,11 +311,7 @@ async fn defaulted(
     Ok(
         match found_by_default(cx, problem, present, part, &ask).await? {
             ByDefault::Found(found, tried) => PartAnswer::Decisions(ask.answered(*found, &tried)),
-            ByDefault::ShowsNothing {
-                value,
-                nothing,
-                verdicts,
-            } => ask.shown_nothing(value, *nothing, verdicts),
+            ByDefault::ShowsNothing(shown) => ask.shown_nothing(*shown),
         },
     )
 }
@@ -323,8 +321,13 @@ async fn defaulted(
 /// takes with each holding of the others (entries
 /// `default-never-ranks-candidates-that-differ-in-an-integer` and
 /// `default-never-ranks-across-a-real-unknown-an-objective-leaves-tied`).
-/// A trial that shows nothing gives the part what it showed (C4), as for
-/// one unknown left to the default.
+/// Every holding's ask runs, though one shows nothing: the asks come in
+/// the order the holdings were first held, the order the candidates were
+/// tried, so stopping at the first would let that order decide (C5, since
+/// #13046). A trial that blocks the solve or reads a cycle in any ask ends
+/// it, so it outranks a nothing in another whatever the order. Where any
+/// ask's trial showed nothing, the part answers the stronger such trial
+/// ([`NothingShown::stronger`]), as it does of its own trials (C4).
 async fn shown_by_defaults(
     cx: &Cx,
     problem: &OwnProblem,
@@ -333,6 +336,7 @@ async fn shown_by_defaults(
     shown: ShownAsk<UnknownName>,
 ) -> Result<PartAnswer<UnknownName>, Produced<SolveResult>> {
     let mut found = Vec::with_capacity(shown.asks.len());
+    let mut kept: Option<NothingShown> = None;
     for (_, asks) in &shown.asks {
         let mut taken = Vec::with_capacity(asks.len());
         for ask in asks {
@@ -349,33 +353,39 @@ async fn shown_by_defaults(
                     | StretchAnswer::NoneFound { .. }
                     | StretchAnswer::MidpointDoesNotFit { .. } => None,
                 }),
-                ByDefault::ShowsNothing {
-                    value,
-                    nothing,
-                    verdicts,
-                } => return Ok(ask.shown_nothing(value, *nothing, verdicts)),
+                ByDefault::ShowsNothing(nothing) => {
+                    kept = Some(match kept {
+                        Some(kept) => kept.stronger(*nothing),
+                        None => *nothing,
+                    });
+                    taken.push(None);
+                }
             }
         }
         found.push(taken);
     }
-    Ok(shown.answered(found))
+    Ok(match kept {
+        Some(kept) => shown.shown_nothing(kept),
+        None => shown.answered(found),
+    })
 }
 
 /// What the default found for `ask`'s unknown, with each value it tried
-/// and the verdicts its trial read; or the trial that showed nothing.
+/// and the verdicts its trial read; or the trial that showed nothing, its
+/// values the whole candidate.
 enum ByDefault {
     Found(Box<StretchAnswer>, Vec<(Value, Vec<TrialVerdict>)>),
-    ShowsNothing {
-        value: Value,
-        nothing: Box<ShowsNothing>,
-        verdicts: Vec<TrialVerdict>,
-    },
+    ShowsNothing(Box<NothingShown>),
 }
 
 /// The stretch finder for `ask`'s unknown driven through trials, each made
 /// by the one trial builder and judged by acceptance alone, as any proposal
 /// is, but never one of the search's, so no setting counts it. A trial
-/// that blocks the solve or reads a cycle ends it.
+/// that blocks the solve or reads a cycle ends it. The first trial that
+/// shows nothing ends the run too, for the finder cannot go on without a
+/// fit verdict: it is returned whole, the candidate's values in the part's
+/// order, so a caller folding several runs compares it by the part's value
+/// order ([`NothingShown::stronger`]).
 async fn found_by_default(
     cx: &Cx,
     problem: &OwnProblem,
@@ -402,11 +412,11 @@ async fn found_by_default(
                     Judgement::Fits { .. } => true,
                     Judgement::TurnedDown { .. } => false,
                     Judgement::ShowsNothing(nothing) => {
-                        return Ok(ByDefault::ShowsNothing {
-                            value,
-                            nothing: Box::new(nothing),
+                        return Ok(ByDefault::ShowsNothing(Box::new(NothingShown {
+                            values: ask.candidate(value),
+                            nothing,
                             verdicts,
-                        });
+                        })));
                     }
                     Judgement::Blocked { by, constraints } => return Err(blocked(by, constraints)),
                     Judgement::Cycle => return Err(core_seam::cycle()),

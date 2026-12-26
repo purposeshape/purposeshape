@@ -25,7 +25,11 @@
 //! part's order, each by its SI number where both have one, a number
 //! before a value that has none, then by content hash. The kept trial's
 //! candidate and verdicts are the point its "none found" carries, so the
-//! answer and its point always come from one trial.
+//! answer and its point always come from one trial
+//! ([`NothingShown::answer`]). The default's trials are kept by the same
+//! rule: where a part's open unknowns are shown by the default under
+//! several holdings, every holding's ask runs and the stronger of their
+//! trials that showed nothing is answered ([`ShownAsk::shown_nothing`]).
 //!
 //! Then the stop: where the search stopped before it proposed every
 //! candidate it has, a setting having run out (section 5.10), every unknown
@@ -264,6 +268,16 @@ impl NothingShown {
             Ordering::Equal | Ordering::Greater => self,
         }
     }
+
+    /// The answer of a part whose unknowns are `unknowns`, in the order of
+    /// this trial's values, where this is the trial it answers (C4): the
+    /// inner solve's own failure, or "none found" for every unknown
+    /// carrying this trial as its point. The one path from a kept trial to
+    /// an answer, for a part's trials and the default's alike.
+    pub(crate) fn answer<U: PartUnknown>(self, unknowns: &[U]) -> PartAnswer<U> {
+        let point = U::best_point(unknowns, self.values, self.verdicts);
+        shown_nothing(unknowns, self.nothing, Some(point))
+    }
 }
 
 /// The part's value order of two candidates' values, each in the part's
@@ -327,6 +341,21 @@ pub(crate) struct ShownAsk<U> {
 }
 
 impl<U> ShownAsk<U> {
+    /// The part's answer where `kept`, of the trials the default asked for
+    /// under every holding, is the stronger that showed nothing (C4, by
+    /// [`NothingShown::stronger`]): that trial is the point it carries.
+    pub(crate) fn shown_nothing(&self, kept: NothingShown) -> PartAnswer<U>
+    where
+        U: PartUnknown,
+    {
+        let unknowns: Vec<U> = self
+            .decisions
+            .iter()
+            .map(|(unknown, _)| unknown.clone())
+            .collect();
+        kept.answer(&unknowns)
+    }
+
     /// The part's decisions, the default having taken `found[i][j]` for
     /// the unknown of `asks[i]` under its `j`-th holding, where it took a
     /// value: each such unknown shown by the first two differing values it
@@ -398,18 +427,11 @@ impl<U: PartUnknown> DefaultAsk<U> {
             .collect()
     }
 
-    /// The part's answer where the trial the default asked for at `value`
-    /// showed `nothing` (C4), reading `verdicts`: that trial is the point
-    /// it carries.
-    pub(crate) fn shown_nothing(
-        &self,
-        value: Value,
-        nothing: ShowsNothing,
-        verdicts: Vec<TrialVerdict>,
-    ) -> PartAnswer<U> {
-        let unknowns = self.unknowns();
-        let point = U::best_point(&unknowns, self.candidate(value), verdicts);
-        shown_nothing(&unknowns, nothing, Some(point))
+    /// The part's answer where `shown`, a trial the default asked for, its
+    /// values the whole candidate ([`DefaultAsk::candidate`]), showed
+    /// nothing (C4): that trial is the point it carries.
+    pub(crate) fn shown_nothing(&self, shown: NothingShown) -> PartAnswer<U> {
+        shown.answer(&self.unknowns())
     }
 
     /// The point at the default's unknown's `value`, every other held, where
@@ -533,9 +555,7 @@ pub(crate) fn answer<U: PartUnknown>(outcome: PartOutcome<U>) -> Answered<U> {
         .collect();
     let named = |point: Point<TrialVerdict>| U::best_point(&names, point.values, point.verdicts);
     if let Some(kept) = shows_nothing {
-        let point = U::best_point(&names, kept.values, kept.verdicts);
-        let answer = shown_nothing(&names, kept.nothing, Some(point));
-        return before_the_ranks(&fitting, answer);
+        return before_the_ranks(&fitting, kept.answer(&names));
     }
     if let Some(stopped_by) = stopped {
         let reason = Reason::NoneFound {
