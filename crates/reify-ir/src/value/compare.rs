@@ -24,8 +24,9 @@ use super::value_type::{Value, ValueMap, normalize_range_flags, user_fields};
 //
 // `Value::Real`, `Value::Scalar`, `Value::Complex`, `Value::Orientation` and
 // `Value::AffineMap` order their floats by `float_identity::order`, which is
-// `total_cmp()` over the canonical floats: every NaN is `f64::NAN` and sorts
-// after +Infinity (see `impl Ord for Value`).
+// `total_cmp()` over the canonical floats: every NaN is the one canonical NaN
+// (`float_identity::CANONICAL_NAN_BITS`) and sorts after +Infinity (see
+// `impl Ord for Value`).
 //
 // Migration note: any persisted or long-lived `BTreeSet<Value>` or
 // `BTreeMap<Value, _>` containing NaN or negative-float keys created under the
