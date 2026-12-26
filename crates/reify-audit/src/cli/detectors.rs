@@ -690,6 +690,24 @@ mod tests {
         );
     }
 
+    /// PVAC is OPT-IN: its findings are High, and the exit code is the High
+    /// count, so a dead allowlist owner would red every bare run.
+    #[test]
+    fn pvac_is_opt_in_not_in_default_sweep() {
+        assert!(
+            !selects(pattern_flag::PVAC, None),
+            "PVAC must NOT run in the no-`--pattern` default sweep"
+        );
+        assert!(
+            selects(pattern_flag::PVAC, Some("PVAC")),
+            "PVAC must activate when --pattern PVAC is given"
+        );
+        assert!(
+            !selects(pattern_flag::PVAC, Some("P2")),
+            "PVAC must be excluded when a named non-PVAC pattern is given"
+        );
+    }
+
     /// An empty task corpus refuses a run whose every detector needs the
     /// corpus, and nothing wider.
     #[test]
