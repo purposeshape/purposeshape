@@ -27,7 +27,7 @@ use reify_solver_elastic::{
 use crate::cache::{CacheStore, CachedResult, FAILED_REALIZATION_STUB_HANDLE, NodeCache, NodeId};
 use crate::deps::{DependencyTrace, extract_realization_dependencies};
 use crate::dispatcher::{DispatchPlan, dispatch, per_stage_tolerance_for_plan};
-use crate::geometry_ops::compile_geometry_op_in;
+use crate::geometry_ops::compile::compile_geometry_op_in;
 use crate::journal::{EvalEvent, EventJournal, EventKind};
 use crate::kernel_owner::{export_kernel_for_owners, resolve_owning_kernel_name};
 use crate::op_env::OpEnv;
