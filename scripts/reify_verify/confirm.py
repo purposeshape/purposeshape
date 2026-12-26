@@ -38,8 +38,10 @@ or never run.
 For each profile with a recorded manifest, the sidecar beside it must pin
 HEAD's tree. The runner then plans the profile's own test run, steered to
 exactly the manifest's ids by the REIFY_VERIFY_RETRY_* inputs the merge-gate
-retry supplies, runs only the CARGO steps of its test region, and reads the
-failing ids from the JUnit report they leave. A step's failure is part of
+retry supplies, runs every rendered step of its test region in plan order
+(each pass's naming, build, listing and run since task 12926; the slot's
+sentinels are structural and stay unrun), and reads the failing ids from the
+JUnit report they leave. A step's failure is part of
 the answer, never the end of the run; a report missing afterwards is a
 refusal, since printing nothing would claim a clean tree. A role whose
 policy forces --profile both never reaches this runner: cli refuses it,
@@ -99,12 +101,12 @@ from reify_verify.invocation import Action, Invocation, PlanFormat, Scope
 from reify_verify.nextest import confirm_report, generate_config
 from reify_verify.plan import (
     CONFIRM_RECORDER,
+    Execution,
     Plan,
     Refused,
     SemaphoreAcquire,
     SemaphoreRelease,
     Step,
-    StepKind,
     VitestRecorded,
 )
 from reify_verify.policy import PROFILE_TABLE, ROLE_TABLE, Profile, ProfileSelection, resolve_profile
@@ -478,7 +480,10 @@ def _scratch_dir(confirm_run: ConfirmRun) -> str:
 
 
 def _test_region(plan: Plan) -> tuple[Step, ...]:
-    """The CARGO steps between the plan's slot acquire and its release."""
+    """The steps between the plan's slot acquire and its release that execute by render, in plan order.
+
+    Not only the CARGO ones: a pass's naming is a TOOL step (task 12926). Its build reads the programs file
+    naming writes, and its listing writes into the directory naming creates."""
     region, inside = [], False
     for step in plan.steps:
         match step.command:
@@ -486,7 +491,7 @@ def _test_region(plan: Plan) -> tuple[Step, ...]:
                 inside = True
             case SemaphoreRelease():
                 inside = False
-            case _ if inside and step.kind is StepKind.CARGO:
+            case _ if inside and step.kind.execution is Execution.RENDER:
                 region.append(step)
     return tuple(region)
 
