@@ -10,14 +10,15 @@
 # Assertions:
 #   A. scripts/heavy-test-filter-lib.sh exists on disk.
 #   B. REIFY_HEAVY_NEXTEST_FILTER is defined and non-empty once the lib is sourced.
-#   C. Each of the 13 expected binary-level atoms is present in the expression
+#   C. Each of the 14 expected binary-level atoms is present in the expression
 #      (task 6368 added the 7th, a test-scoped atom on harness_fea_solver_e2e;
 #      the 9th, eval_core's store_validity_wider, is test-scoped too, and so are
 #      the 10th, eval_core's snapshot_function_wider, the 11th, eval_core's
 #      trial_truth_wider, and the 12th, counts_pass's wider walk; the 13th,
-#      task 6909's reify-spec-conformance heavy_tier, is whole-binary).
+#      task 6909's reify-spec-conformance heavy_tier, is whole-binary; the
+#      14th, flat_problem's wider walk, is test-scoped).
 #   D. Drift-guard: the total count of `package(X) & binary(Y)` atoms parsed out
-#      of the expression is exactly 13 (catches silent membership drift -- an
+#      of the expression is exactly 14 (catches silent membership drift -- an
 #      extra or missing atom). The parser matches only the `package()`/`binary()`
 #      prefix of an atom, so the 7th atom's trailing `& test(...)` clause does
 #      not change how it is counted here.
@@ -122,7 +123,7 @@ assert "REIFY_HEAVY_NEXTEST_FILTER is defined and non-empty" \
     test -n "${REIFY_HEAVY_NEXTEST_FILTER:-}"
 
 # ---------------------------------------------------------------------------
-# Assertion C: each of the 13 expected atoms is present in the expression
+# Assertion C: each of the 14 expected atoms is present in the expression
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Assertion C: expected atoms present in the heavy filter ---"
@@ -173,11 +174,14 @@ assert "heavy filter contains package(reify-eval-instances) & binary(counts_pass
 assert "heavy filter contains package(reify-spec-conformance) & binary(heavy_tier) (task 6909, the conformance suite's heavy tiers)" \
     _atom_present "package(reify-spec-conformance) & binary(heavy_tier)"
 
+assert "heavy filter contains package(reify-eval-instances) & binary(flat_problem) & test(/^wider::/) (the wider walk of the flat-problem check)" \
+    _atom_present "package(reify-eval-instances) & binary(flat_problem) & test(/^wider::/)"
+
 # ---------------------------------------------------------------------------
-# Assertion D: drift-guard -- exactly 13 package(X) & binary(Y) atoms total
+# Assertion D: drift-guard -- exactly 14 package(X) & binary(Y) atoms total
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Assertion D: drift-guard -- exactly 13 binary-level atoms total ---"
+echo "--- Assertion D: drift-guard -- exactly 14 binary-level atoms total ---"
 
 # Parse every `package(X) & binary(Y)` atom out of the expression. Guarded with
 # `|| true` so a zero-match grep (RED state, filter unset/empty) does not trip
@@ -189,8 +193,8 @@ if [ -n "$_ATOMS" ]; then
     _ATOM_COUNT="$(printf '%s\n' "$_ATOMS" | wc -l | tr -d '[:space:]')"
 fi
 
-assert "exactly 13 package(X) & binary(Y) atoms parsed from heavy filter (count=${_ATOM_COUNT}; no silent membership drift)" \
-    test "$_ATOM_COUNT" -eq 13
+assert "exactly 14 package(X) & binary(Y) atoms parsed from heavy filter (count=${_ATOM_COUNT}; no silent membership drift)" \
+    test "$_ATOM_COUNT" -eq 14
 
 # ---------------------------------------------------------------------------
 # Assertion E: resolve-to-disk -- every parsed atom maps to a real test file
