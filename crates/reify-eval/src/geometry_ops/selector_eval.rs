@@ -11,3 +11,4 @@
 //! - `ad_hoc`: the `@face`/`@edge` ad-hoc selector dispatch.
 
 pub(super) mod helper;
+pub(super) mod leaf;
