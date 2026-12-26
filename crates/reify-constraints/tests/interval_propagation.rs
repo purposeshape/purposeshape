@@ -669,6 +669,45 @@ mod hc4_over_compiled_exprs {
         }
     }
 
+    /// A conditional nested in a branch leaves the outer conditional's other
+    /// branch in a branch too: the else branch's root is built after the
+    /// inner conditional, and still gives r no side.
+    #[test]
+    fn a_root_in_the_branch_after_a_nested_conditional_narrows_no_variable() {
+        let r = || real_ref("r");
+        let leaf = || {
+            le(
+                conditional_expr(
+                    ge(r(), num(1.0)),
+                    conditional_expr(
+                        ge(r(), num(3.0)),
+                        r(),
+                        binop(BinOp::Mul, num(2.0), r()),
+                    ),
+                    std_call("sqrt", vec![binop(BinOp::Sub, num(1.0), r())], real()),
+                ),
+                num(4.0),
+            )
+        };
+        let classes = Classes::of(&["r"]);
+        let revised = revise_alone(&leaf(), &classes, Slack::Exact);
+        assert_eq!(revised.revision, Revision::Consistent);
+        assert!(
+            revised.bx[0].is_entire(),
+            "r narrowed to {:?}",
+            revised.bx[0]
+        );
+
+        let leaves = [ge(r(), num(0.5)), leaf()];
+        for slack in [Slack::Exact, ACCEPTANCE] {
+            let (outcome, bx) = contract_from(&leaves, &classes, vec![Interval::ENTIRE], slack);
+            assert_eq!(outcome, Contraction::Consistent, "under {slack:?}");
+            for fits in [0.5, 1.0, 2.0, 3.0, 4.0] {
+                assert_contains_point(&bx, &[fits]);
+            }
+        }
+    }
+
     /// A root outside every branch keeps its domain side even when a
     /// conditional is its sibling: `sqrt(x) + [1, 2] <= 5` gives x in [0, 16].
     #[test]
