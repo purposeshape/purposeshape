@@ -15,7 +15,7 @@ mod common;
 
 use common::task_store;
 use reify_audit::kind::{Kind, PvacKind};
-use reify_audit::pvac::{self, PvacRun};
+use reify_audit::pvac::{self, PvacRun, PvacStats};
 use reify_audit::task_rows::{DbUse, StatusSource};
 use reify_audit::test_support::RepoFixture;
 use reify_audit::{EvidenceRef, Finding, Pattern, Severity, Subject, TaskMetadata};
@@ -568,4 +568,182 @@ fn the_run_reports_reading_the_tasks_db_iff_a_census_is_open() {
     assert_eq!(empty.tasks_db, DbUse::Read);
     let closed = run_with(RES_RI, &[(DECL, CLEAN_DECL)], None, vec![]);
     assert_eq!(closed.tasks_db, DbUse::NotRead);
+}
+
+// ---------------------------------------------------------------------------
+// The vacuity floor (mode e), the scan's stats and the read-phase kinds.
+// ---------------------------------------------------------------------------
+
+/// V9 (mode e): a producer-free tree is never clean: one run-level High
+/// `scan-vacuous` saying no declaration was discovered, and stats of zero.
+#[test]
+fn v9_a_tree_with_no_declaration_is_scan_vacuous() {
+    let run = run_with(
+        RES_RI,
+        &[(DECL, "pub fn produce() {}\n")],
+        None,
+        vec![],
+    );
+    assert_eq!(run.findings.len(), 1, "{:#?}", run.findings);
+    let vacuous = &run.findings[0];
+    assert_eq!(vacuous.kind(), Kind::PVac(PvacKind::ScanVacuous));
+    assert_eq!(vacuous.severity(), Severity::High);
+    assert_eq!(vacuous.subject(), &Subject::Run);
+    for name in ["no FieldDispositionDeclaration", "--project-root"] {
+        assert!(vacuous.detail().contains(name), "{name:?}: {:?}", vacuous.detail());
+    }
+    assert_eq!(run.stats.declarations, 0);
+    assert_eq!(run.stats.producers, 0);
+    assert!(run.stats.is_vacuous());
+}
+
+/// Mode e: declarations over an empty stdlib census are never clean either.
+#[test]
+fn a_tree_with_no_stdlib_structure_is_scan_vacuous() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut fixture = RepoFixture::new(tmp.path());
+    fixture.write(DECL, CLEAN_DECL);
+    let run = fixture.run(pvac::check);
+    assert_all_pvac(&run.findings);
+    let vacuous = of_kind(&run.findings, PvacKind::ScanVacuous);
+    assert_eq!(vacuous.len(), 1, "{:#?}", run.findings);
+    assert_eq!(vacuous[0].severity(), Severity::High);
+    assert_eq!(vacuous[0].subject(), &Subject::Run);
+    assert!(
+        vacuous[0].detail().contains("stdlib"),
+        "the detail must name the empty stdlib census: {:?}",
+        vacuous[0].detail()
+    );
+    assert_eq!(run.stats.stdlib_structures, 0);
+    assert!(run.stats.is_vacuous());
+}
+
+/// The stats count what was read: one declaration of one producer for one
+/// structure, its allowlisted field, the registry entry, and both stdlib
+/// structures; the labelled counts are the CLI's scan line.
+#[test]
+fn the_stats_count_what_the_scan_read() {
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (REGISTRY, REGISTRY_RS)],
+        None,
+        vec![],
+    );
+    assert_eq!(
+        run.stats,
+        PvacStats {
+            declarations: 1,
+            producers: 1,
+            structures: 1,
+            allowlisted: 1,
+            undeclared_writes: 1,
+            stdlib_structures: 2,
+        }
+    );
+    assert!(!run.stats.is_vacuous());
+    assert_eq!(
+        run.stats.counts(),
+        [
+            ("declarations", 1),
+            ("producers", 1),
+            ("structures", 1),
+            ("allowlisted", 1),
+            ("undeclared-writes", 1),
+            ("stdlib-structures", 2),
+        ]
+    );
+}
+
+/// A literal outside the grammar reds at its header.
+#[test]
+fn a_declaration_outside_the_grammar_is_declaration_unreadable() {
+    let decl = edited(CLEAN_DECL, "structure: \"Res\"", "structure: RES");
+    let run = run_with(RES_RI, &[(DECL, &decl)], None, vec![]);
+    let unreadable = of_kind(&run.findings, PvacKind::DeclarationUnreadable);
+    assert_eq!(unreadable.len(), 1, "{:#?}", run.findings);
+    assert_eq!(unreadable[0].severity(), Severity::High);
+    assert_eq!(unreadable[0].subject(), &Subject::Path(DECL.to_string()));
+    assert_eq!(unreadable[0].line(), Some(HEADER));
+    assert!(unreadable[0].detail().contains("`structure`"), "{unreadable:#?}");
+}
+
+/// A second declaration of one (producer, structure) pair reds at its own
+/// header, citing the first; two producers of one structure read clean.
+#[test]
+fn a_second_declaration_of_a_producer_and_structure_is_declaration_duplicated() {
+    const SECOND: &str = "crates/demo/src/second.rs";
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (SECOND, CLEAN_DECL)],
+        None,
+        vec![],
+    );
+    let duplicated = of_kind(&run.findings, PvacKind::DeclarationDuplicated);
+    assert_eq!(duplicated.len(), 1, "{:#?}", run.findings);
+    assert_eq!(highs(&run.findings).len(), 1, "{:#?}", run.findings);
+    assert_eq!(duplicated[0].subject(), &Subject::Path(SECOND.to_string()));
+    assert_eq!(duplicated[0].line(), Some(HEADER));
+    assert!(
+        duplicated[0].evidence().contains(&EvidenceRef::FileLine {
+            path: DECL.to_string(),
+            line: HEADER,
+            symbol: Some("Res".to_string()),
+        }),
+        "the duplicate cites the first: {duplicated:#?}"
+    );
+
+    let other_producer = edited(CLEAN_DECL, "demo::produce", "demo::other_produce");
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (SECOND, &other_producer)],
+        None,
+        vec![],
+    );
+    assert!(highs(&run.findings).is_empty(), "C1′-4: {:#?}", run.findings);
+    assert_eq!(run.stats.declarations, 2);
+    assert_eq!(run.stats.producers, 2);
+    assert_eq!(run.stats.structures, 1);
+}
+
+/// A stdlib file that does not parse is `input-unreadable`, while an
+/// `@optimized` the stdlib reader cannot read (PDROP's problem) is no PVAC
+/// finding.
+#[test]
+fn an_unparsed_stdlib_file_is_input_unreadable_and_an_unread_annotation_is_not() {
+    const BROKEN: &str = "crates/reify-compiler/stdlib/broken.ri";
+    let stdlib = format!("{RES_RI}\n@optimized(\"x\")\nstructure def Odd {{\n    param o : Int = 1\n}}\n");
+    let run = run_with(
+        &stdlib,
+        &[(DECL, CLEAN_DECL), (BROKEN, "structure def Broken {\n    param a : = \n")],
+        None,
+        vec![],
+    );
+    let highs = highs(&run.findings);
+    assert_eq!(highs.len(), 1, "{:#?}", run.findings);
+    assert_eq!(highs[0].kind(), Kind::PVac(PvacKind::InputUnreadable));
+    assert_eq!(highs[0].subject(), &Subject::Path(BROKEN.to_string()));
+    assert!(highs[0].detail().contains(BROKEN), "{highs:#?}");
+}
+
+/// Declarations in an integration test, in this crate's own sources, or in
+/// a `#[cfg(test)]` module are not read.
+#[test]
+fn test_only_and_self_crate_declarations_are_not_read() {
+    let broken = edited(CLEAN_DECL, "        \"a\",\n", "");
+    let in_test_module = format!(
+        "pub fn production() {{}}\n\n#[cfg(test)]\nmod tests {{\n{broken}\n}}\n"
+    );
+    let run = run_with(
+        RES_RI,
+        &[
+            (DECL, CLEAN_DECL),
+            ("crates/demo/tests/x.rs", &broken),
+            ("crates/reify-audit/src/fixture.rs", &broken),
+            ("crates/demo/src/other.rs", &in_test_module),
+        ],
+        None,
+        vec![],
+    );
+    assert!(highs(&run.findings).is_empty(), "{:#?}", run.findings);
+    assert_eq!(run.stats.declarations, 1);
 }
