@@ -40,6 +40,14 @@
 #       fields in the same order with the same values, and both begin with
 #       the 19 names consumers parse today (append-never-interpose; task 8647).
 #       An appended element naming an unset variable aborts the audit (Z4).
+#   AA — the vendored golden dark-factory records drive the audit (task 8709;
+#       tests/infra/fixtures/warm_lane_golden/). Unmodified, the golden plan
+#       reads plan_sync=UNKNOWN anchor-object-absent:<step-1's commit>, the
+#       ASSIGNED record reads ASSIGNED and pins from its task_id 4242, and the
+#       RELEASED record reads RELEASED with an empty task. Golden-derived
+#       compact, commit-first and steps-first plans give the anchor-correct
+#       OK/STRANDED verdict. Every other block's plan and lane-state fixtures
+#       are golden-derived too, through tests/infra/warm_lane_golden_fixtures.py.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -3838,7 +3846,7 @@ X_STATE="$X_MOUNT/.lane-state"
 # -- X(a): lane-state -----------------------------------------------------------
 make_lane_state "$X_MOUNT" _lane-x1 assigned 7001
 run_records lane-state "$X_STATE/_lane-x1.json"
-assert "X1: a producer-shaped record gives [state, task_id] one per line" \
+assert "X1: a golden-derived record gives [state, task_id] one per line" \
     _x_fields 0 assigned 7001
 
 make_lane_state "$X_MOUNT" _lane-x2 released

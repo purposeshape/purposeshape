@@ -30,7 +30,16 @@ producer's, and no consumer may depend on it.
   omitted or empty task_id or branch becomes null. <shape> is indented or
   compact.
 
-Each mode writes the record to stdout, with no trailing newline.
+    python3 -I tests/infra/warm_lane_golden_fixtures.py lane-states <golden-lane-states.json>
+
+  The golden's LaneState values, one per line, in file order. An empty list
+  prints nothing. The suite splits each value into an L_CASES row on `:`, so
+  a top level that is not a list, a value that is not a non-empty string, a
+  value holding `:` or a character below U+0020, and a duplicate value each
+  exit 1, naming the file and the value.
+
+The plan and lane-state modes write the record to stdout, with no trailing
+newline.
 
 THE INVARIANT: substitute only keys the golden already carries. A golden that
 lacks a substituted key, an empty template array, an unknown shape, or a
@@ -150,10 +159,27 @@ def lane_state(golden_path, shape, state, task_id="", branch=""):
     return _render(doc, shape)
 
 
+def lane_states(golden_path):
+    doc = _load(golden_path)
+    if not isinstance(doc, list):
+        raise FixtureError("the golden LaneState list's top level is not a list")
+    seen = set()
+    for value in doc:
+        if not isinstance(value, str) or not value:
+            raise FixtureError(f"LaneState value {value!r} is not a non-empty string")
+        if ":" in value or any(ord(ch) < 0x20 for ch in value):
+            raise FixtureError(f"LaneState value {value!r} holds ':' or a control character")
+        if value in seen:
+            raise FixtureError(f"LaneState value {value!r} is listed twice")
+        seen.add(value)
+    return "".join(value + "\n" for value in doc)
+
+
 def _usage():
     print(
         f"usage: {PROG} plan <golden-plan.json> <shape> <task_id> [<array>:<id>:<status>:<commit>]...\n"
-        f"       {PROG} lane-state <golden-lane-state.json> <shape> <state> [task_id] [branch]",
+        f"       {PROG} lane-state <golden-lane-state.json> <shape> <state> [task_id] [branch]\n"
+        f"       {PROG} lane-states <golden-lane-states.json>",
         file=sys.stderr,
     )
     return EXIT_USAGE
@@ -169,6 +195,9 @@ def main(argv):
     elif mode == "lane-state" and 3 <= len(args) <= 5:
         golden = args[0]
         build = lambda: lane_state(*args)
+    elif mode == "lane-states" and len(args) == 1:
+        golden = args[0]
+        build = lambda: lane_states(args[0])
     else:
         return _usage()
     try:
