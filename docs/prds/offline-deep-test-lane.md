@@ -552,6 +552,19 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   the atom, so the lane does not run it. Per-test times: "Run it" in
   `.claude/skills/flat-problem-against-trials/SKILL.md`.
 
+  The wider walk of the check of the reference solver's answers, `solve_answers`'s `wider::*` (the
+  heavy filterset's fifteenth atom, task 11881), is a heavy member **measured far within the tier's
+  3x false-kill floor**. Its fourteen tests are `#[ignore]`d, so of the offline lane's two heavy
+  passes only the release one runs them. Task 11881 ran them in release: each took MEASURED_RANGE,
+  MEASURED_TOTAL together, against 720s. A test walks its cases as written under every order of
+  candidates and of requests (past a bound, the gate's orders of candidates), then with every list
+  widened under the gate's orders, so its cost grows with the number of cases, of unknowns in a
+  design and of values in a list; if one comes near the floor, walk its family in more groups of
+  cases, as the nesting and default families are walked, or narrow the widening, and do not raise
+  the ceiling. The binary's seven other ignored tests, `disputed::*`, are ignored for tasks 13046,
+  13047 and 13048 and for gate 11844, and are outside the atom, so the lane does not run them.
+  Per-test times: "Run it" in `.claude/skills/solve-answers-true/SKILL.md`.
+
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
   `harness_fea_solver_e2e` heavy atoms. Before task 11244 those atoms ran first, because nextest's
   default order puts package `reify-eval` before `reify-eval-core`. They are the latest-starting atoms
