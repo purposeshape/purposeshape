@@ -23607,20 +23607,6 @@
     // ── CreatedByFeature/SplitByFeature provenance selectors (task 4831, P3β
     // step-5 RED) ──────────────────────────────────────────────────────────
 
-    #[test]
-    fn topology_selector_helper_created_by_split_by_feature_arity_is_two() {
-        assert_eq!(
-            TopologySelectorHelper::CreatedByFeature.expected_arity(),
-            2..=2,
-            "created_by_feature(solid, f) is arity 2"
-        );
-        assert_eq!(
-            TopologySelectorHelper::SplitByFeature.expected_arity(),
-            2..=2,
-            "split_by_feature(solid, f) is arity 2"
-        );
-    }
-
     /// Mirrors `try_eval_symbolic_topology_selector_v2_leaf_ctors`:
     /// `created_by_feature(solid, f)` / `split_by_feature(solid, f)` over a
     /// SYMBOLIC target must mint `Value::Selector(Face)` carrying

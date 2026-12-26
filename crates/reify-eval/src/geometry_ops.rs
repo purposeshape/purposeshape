@@ -53,6 +53,7 @@ pub(crate) mod args;
 pub(crate) mod pose;
 pub(crate) mod query;
 pub(crate) mod kinematic;
+pub(crate) mod selector_eval;
 
 /// Canonicalize sub-handle `kernel_handle` ids into the canonical edge/face
 /// order: ascending `kernel_handle` id, deduplicated. The single
