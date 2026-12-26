@@ -44,6 +44,7 @@ from executor_harness import (  # noqa: E402
     kill_pids,
     launch,
     nextest_builds,
+    nextest_listings,
     nextest_test_runs,
     open_fifo,
     plan_steps,
@@ -914,16 +915,18 @@ class TestStepEnvironment(unittest.TestCase):
                 self.assertNotIn("print-plan-placeholder", config)
 
     def test_every_nextest_pass_carries_the_cli_test_threads(self):
-        """A pass's run carries it; the debug pass's `--no-run` build (task 12901) runs no test and carries none."""
+        """A pass's run carries it; its build and its listing (task 12926) run no test and carry none."""
         for side, run in self.runs.items():
             with self.subTest(side=side):
                 passes = [line.split()[1:] for line in nextest_test_runs(run.stub_log)]
                 builds = [line.split()[1:] for line in nextest_builds(run.stub_log)]
+                listings = [line.split()[1:] for line in nextest_listings(run.stub_log)]
                 self.assertTrue(passes, "non-vacuity: a nextest pass ran")
-                self.assertTrue(builds, "non-vacuity: the debug pass's build ran")
+                self.assertEqual(len(builds), len(passes), "non-vacuity: each pass's build ran")
+                self.assertEqual(len(listings), len(passes), "non-vacuity: each pass's listing ran")
                 for argv in passes:
                     self.assertIn(CLI_TEST_THREADS, argv)
-                for argv in builds:
+                for argv in (*builds, *listings):
                     self.assertNotIn(CLI_TEST_THREADS, argv)
 
     def test_the_vitest_runner_inherits_the_defaulted_role(self):

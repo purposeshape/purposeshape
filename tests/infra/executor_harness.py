@@ -623,31 +623,50 @@ def _stub_body(label: str, key: str) -> str:
 
 
 _CARGO_PROBE = 'if [ "${1:-}" = nextest ] && [ "${2:-}" = --version ]; then exit 0; fi\n'
-# The cargo stub's subcommand key for a nextest build, `cargo nextest run --no-run …`: its own
-# cargo_knob(NEXTEST_BUILD, …) knobs drive it, so a cargo_knob("nextest", …) setup (a planted JUnit
-# report, an exit status) drives the runs alone and a build exits 0 writing no report by default.
-NEXTEST_BUILD = "nextest-build"
-_NEXTEST_BUILD_ARGV = "nextest run --no-run"
+# A Rust test pass is four steps (task 12926): naming (NAMING_SCRIPT), build (BUILD_SCRIPT, which
+# drives `cargo nextest list --list-type binaries-only` itself), listing (`cargo nextest list …`) and
+# run (`cargo nextest run …`). The two scripts run as overlay stubs, so a pass's build is driven by
+# tool_knob(BUILD_SCRIPT, …). The cargo stub keys a listing as NEXTEST_LIST, driven by its own
+# cargo_knob(NEXTEST_LIST, …) knobs, so a cargo_knob("nextest", …) setup (a planted JUnit report, an
+# exit status) drives the runs alone, and a listing exits 0 printing nothing by default.
+NAMING_SCRIPT = "scripts/name-test-programs.py"
+BUILD_SCRIPT = "scripts/build-test-programs.py"
+NEXTEST_LIST = "nextest-list"
+_NEXTEST_LIST_ARGV = "nextest list"
 _CARGO_KEY = (
-    f"CARGO_$(if [ \"${{1:-}} ${{2:-}} ${{3:-}}\" = '{_NEXTEST_BUILD_ARGV}' ]; then printf NEXTEST_BUILD; "
+    f"CARGO_$(if [ \"${{1:-}} ${{2:-}}\" = '{_NEXTEST_LIST_ARGV}' ]; then printf NEXTEST_LIST; "
     "else printf '%s' \"${1:-}\" | tr 'a-z-' 'A-Z_'; fi)"
 )
-# The cargo stub logs each call as `cargo <argv>`: every nextest call opens with NEXTEST_CALL, and a
-# nextest build, the call NEXTEST_BUILD keys, with NEXTEST_BUILD_CALL.
+# The cargo stub logs each call as `cargo <argv>`, and an overlay stub as `<script path> <argv>`: a
+# run opens with NEXTEST_CALL, a listing with NEXTEST_LIST_CALL and a build with NEXTEST_BUILD_CALL.
 NEXTEST_CALL = "cargo nextest run "
-NEXTEST_BUILD_CALL = f"cargo {_NEXTEST_BUILD_ARGV} "
+NEXTEST_LIST_CALL = f"cargo {_NEXTEST_LIST_ARGV} "
+NEXTEST_BUILD_CALL = f"{BUILD_SCRIPT} "
 
 
 def nextest_builds(stub_log: Iterable[str]) -> tuple[str, ...]:
-    """The nextest builds among the stub log's lines, in call order."""
+    """The test-pass builds (the build script's stub lines) among the stub log's lines, in call order."""
     return tuple(line for line in stub_log if line.startswith(NEXTEST_BUILD_CALL))
 
 
+def nextest_listings(stub_log: Iterable[str]) -> tuple[str, ...]:
+    """The `cargo nextest list` calls among the stub log's lines, in call order."""
+    return tuple(line for line in stub_log if line.startswith(NEXTEST_LIST_CALL))
+
+
 def nextest_test_runs(stub_log: Iterable[str]) -> tuple[str, ...]:
-    """The nextest calls among the stub log's lines that run tests, in call order: every one but a build."""
-    return tuple(
-        line for line in stub_log if line.startswith(NEXTEST_CALL) and not line.startswith(NEXTEST_BUILD_CALL)
-    )
+    """The `cargo nextest run` calls among the stub log's lines, in call order: every one runs tests."""
+    return tuple(line for line in stub_log if line.startswith(NEXTEST_CALL))
+
+
+def pass_of(line: str) -> str:
+    """The NEXTEST_PASSES name of the pass a naming, build, listing or run line (a stub log line or an
+    echo) belongs to, told by the target/reify-verify/<PassName>/ files it names; PASS_OF_ARGV is the
+    stubs' copy. A line naming no pass's files is refused."""
+    for directory, name in (("debug+gui", "gui_feature"), ("release", "release"), ("debug", "debug")):
+        if f"target/reify-verify/{directory}/" in line:
+            return name
+    raise ValueError(f"pass_of: {line!r} names no target/reify-verify/<pass>/ file")
 
 
 def _knob_word(text: str) -> str:
@@ -656,7 +675,7 @@ def _knob_word(text: str) -> str:
 
 def cargo_knob(subcommand: str, what: str = "RC") -> str:
     """The knob of the cargo stub's `subcommand` (RC, SIGNAL, FIFO, IGNORE_TERM, EXEC or STDIN_FILE);
-    NEXTEST_BUILD names a nextest build, "nextest" every other nextest call."""
+    NEXTEST_LIST names a nextest listing, "nextest" every other nextest call (a run)."""
     return f"STUB_CARGO_{_knob_word(subcommand)}_{what}"
 
 
@@ -780,18 +799,30 @@ def overlay_paths(records: list[dict]) -> dict[str, str]:
     return {path: launcher for path, launcher in named.items() if not _planning_input(path)}
 
 
-def _python_stub(label: str, key: str) -> str:
-    """A Python file that execs the shell stub `_stub_body(label, key)` with its own argv."""
+def _python_stub(label: str, key: str, prologue: str = "") -> str:
+    """A Python file that runs `prologue`, then execs the shell stub `_stub_body(label, key)` with its own argv."""
     body = _stub_body(label, key)
     return (
         "import os, sys\n"
+        f"{prologue}"
         f'os.execv("/bin/sh", ["sh", "-c", {body!r}, {label!r}, *sys.argv[1:]])\n'
     )
 
 
+# The naming script creates its pass's directory under target/reify-verify/ when it writes the
+# programs file, and the pass's listing redirects into that directory. The naming stub makes it
+# too (it writes no file in it), so the listing's redirect has a target as it has after real naming.
+_NAMING_PROLOGUE = (
+    "_argv = sys.argv[1:]\n"
+    "if '--programs' in _argv[:-1]:\n"
+    "    os.makedirs(os.path.dirname(_argv[_argv.index('--programs') + 1]) or '.', exist_ok=True)\n"
+)
+
+
 def _write_overlay_stub(path: Path, label: str, launcher: str) -> None:
     if launcher == PYTHON_LAUNCHER:
-        path.write_text(_python_stub(label, _tool_key(label)), encoding="utf-8")
+        prologue = _NAMING_PROLOGUE if label == NAMING_SCRIPT else ""
+        path.write_text(_python_stub(label, _tool_key(label), prologue), encoding="utf-8")
     else:
         write_stub(path, _stub_body(label, _tool_key(label)))
 
@@ -918,10 +949,34 @@ ALL_PASS_JUNIT = (
 )
 
 
+# Shell text setting $_pass to the NEXTEST_PASSES name of the pass whose listing or run this argv
+# is: each reads its pass's files under target/reify-verify/<PassName>/ (task 12926), the
+# gui-feature pass's PassName being debug+gui.
+PASS_OF_ARGV = (
+    'case " $* " in *"target/reify-verify/debug+gui/"*) _pass=gui_feature ;;'
+    ' *"target/reify-verify/release/"*) _pass=release ;; *) _pass=debug ;; esac\n'
+)
+
+
+def build_reds_in(pass_name: str, rc: int) -> Setup:
+    """A setup making the build script's overlay stub exit `rc` in the NEXTEST_PASSES pass `pass_name`
+    (told by PASS_OF_ARGV) and 0 in every other pass, writing no file either way."""
+    if pass_name not in NEXTEST_PASSES:
+        raise ValueError(f"build_reds_in: pass {pass_name!r} is not one of {NEXTEST_PASSES}")
+
+    def setup(inputs: Path) -> dict[str, str]:
+        stub = inputs / f"build-reds-in-{pass_name}"
+        write_stub(stub, PASS_OF_ARGV + f'if [ "$_pass" = {pass_name} ]; then exit {rc}; fi\nexit 0\n')
+        return {tool_knob(BUILD_SCRIPT, "EXEC"): str(stub)}
+
+    return setup
+
+
 def nextest_reports_red_in(profile: str, other_builds: bool = True) -> Setup:
     """A setup making the farm's `cargo nextest run` plant TWO_FAILURES_JUNIT at
-    REIFY_VERIFY_CONFIRM_JUNIT and exit 100 in `profile`'s pass, the debug pass being the one
-    without --release, and plant ALL_PASS_JUNIT and exit 0 in the other profile's; unless
+    REIFY_VERIFY_CONFIRM_JUNIT and exit 100 in `profile`'s pass, the pass told by the
+    target/reify-verify/<pass>/ files its run reads (PASS_OF_ARGV), and plant ALL_PASS_JUNIT and
+    exit 0 in the other profile's; unless
     `other_builds`, the other profile's pass instead exits BUILD_FAILED with no report, as a pass
     whose build fails does."""
     if profile not in PROFILES:
@@ -935,8 +990,8 @@ def nextest_reports_red_in(profile: str, other_builds: bool = True) -> Setup:
         stub = inputs / "nextest-run"
         write_stub(
             stub,
-            'case " $* " in *" --release "*) _profile=release ;; *) _profile=debug ;; esac\n'
-            f'if [ "$_profile" = {profile} ]; then _report={shlex.quote(str(red))}; _rc=100\n'
+            PASS_OF_ARGV
+            + f'if [ "$_pass" = {profile} ]; then _report={shlex.quote(str(red))}; _rc=100\n'
             f"else {other}; fi\n"
             'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
             'cp "$_report" "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
@@ -970,9 +1025,8 @@ NEXTEST_PASSES = ("debug", "release", "gui_feature")
 
 def nextest_reports_per_pass(passed: Mapping[str, int]) -> Setup:
     """A setup making the farm's `cargo nextest run` plant junit_of(`passed[pass]`) at
-    REIFY_VERIFY_CONFIRM_JUNIT and exit 0, the pass told by its argv: the gui-feature pass carries
-    `--features gui`, the release pass `--release`, the debug pass neither. `passed` names every
-    one of NEXTEST_PASSES."""
+    REIFY_VERIFY_CONFIRM_JUNIT and exit 0, the pass told by its argv (PASS_OF_ARGV). `passed`
+    names every one of NEXTEST_PASSES."""
     if set(passed) != set(NEXTEST_PASSES):
         raise ValueError(f"nextest_reports_per_pass: name each of {NEXTEST_PASSES}, not {sorted(passed)}")
 
@@ -982,9 +1036,8 @@ def nextest_reports_per_pass(passed: Mapping[str, int]) -> Setup:
         stub = inputs / "nextest-run"
         write_stub(
             stub,
-            'case " $* " in *" --features gui "*) _pass=gui_feature ;; *" --release "*) _pass=release ;;'
-            " *) _pass=debug ;; esac\n"
-            'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
+            PASS_OF_ARGV
+            + 'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
             f'cp {shlex.quote(str(inputs))}/"$_pass".xml "$REIFY_VERIFY_CONFIRM_JUNIT"\n',
         )
         return {cargo_knob("nextest", "EXEC"): str(stub)}
