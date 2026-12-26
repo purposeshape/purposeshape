@@ -267,18 +267,22 @@ class TestSelectionRefusals(unittest.TestCase):
         meta = metadata(package("p", [target("p", "lib"), target("speed", "bench", test=True)]))
         self.assert_refused(meta, WORKSPACE, "speed")
 
-    def test_an_untested_example_or_bench_is_no_program_and_no_refusal(self):
-        meta = metadata(
-            package(
-                "p",
-                [
-                    target("p", "lib"),
-                    target("demo", "example", test=False),
-                    target("speed", "bench", test=False),
-                ],
-            )
-        )
+    def test_an_untested_example_is_refused(self):
+        """review:12926:288ad7e0fb31 — a default test build compiles every example, and no target word here does."""
+        meta = metadata(package("p", [target("p", "lib"), target("demo", "example", test=False)]))
+        self.assert_refused(meta, WORKSPACE, "demo", "p", "example")
+
+    def test_an_untested_bench_is_no_program_and_no_refusal(self):
+        meta = metadata(package("p", [target("p", "lib"), target("speed", "bench", test=False)]))
         self.assertEqual(ids(programs.pass_programs(meta, WORKSPACE)), ["p"])
+
+    def test_an_example_outside_the_selected_packages_does_not_fire(self):
+        meta = metadata(
+            package("p", [target("p", "lib")]),
+            package("q", [target("q", "lib"), target("demo", "example", test=False)]),
+        )
+        selection = Selection(packages=("p",), features=(), release=False)
+        self.assertEqual(ids(programs.pass_programs(meta, selection)), ["p"])
 
     def test_refusals_outside_the_selected_packages_do_not_fire(self):
         meta = metadata(
