@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# run-all-bucket: intra-run-serial
+# run-all-bucket: pool
+# pool: it writes nothing in the lane outside its mktemp dirs (a read-only
+# preflight-output gate, and apply_hermetic_env's per-run knobs).
 # Integration gate (PRD task ε): e2e test of the composed semaphore through verify.sh.
 # Proves α+β+γ+δ compose correctly end-to-end by driving the REAL scripts/verify.sh
 # in execute mode and asserting:
