@@ -6,8 +6,11 @@
 # `verify.sh … --print-plan` output. A capture lands in PLAN_OUT; the narrowed
 # helpers also capture the typecheck plan into PLAN_OUT_NARROW_TC.
 #
-# Source contract: sourcing defines every helper and does nothing else. It builds
-# no fixture, installs no trap and sets no shell option, so a member runs
+# Source contract: sourcing sources test_helpers.sh, plan_capture_lib.sh and
+# copy_list_preflight_lib.sh, defines every helper, initialises the capture
+# slots (_TMPDIRS, PLAN_OUT, PLAN_OUT_NARROW_TC) and the shared _PG_FIX_PAT
+# constant, and exports REIFY_RELEASE_DELTA_SKIP=0 (rationale below). It builds
+# no fixture, installs no trap and changes no shell option, so a member runs
 # `set -euo pipefail` before sourcing and `trap cleanup EXIT` before its first
 # fixture. Constructors (make_fixture, make_branch_fixture,
 # make_rename_diff_fail_shim) take the NAME of the variable that receives the

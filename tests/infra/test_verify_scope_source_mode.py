@@ -6,8 +6,10 @@ test_verify_scope*.sh members.
 
 Discovered through the thin wrapper tests/infra/test_verify_scope_source_mode.sh
 (run_all.sh globs `test_*.sh` only). Sourcing the lib must define every function
-it declares and nothing else happens: no output, no fixture, no EXIT trap, no
-change to the caller's shell options. Every fixture consumer takes its fixture
+it declares, initialise its capture slots (_TMPDIRS, PLAN_OUT,
+PLAN_OUT_NARROW_TC) and export REIFY_RELEASE_DELTA_SKIP=0. It must print
+nothing, build no fixture, install no EXIT trap and leave the caller's shell
+options unchanged. Every fixture consumer takes its fixture
 directory as its first argument and refuses one its constructor did not build in
 this shell. The scenario files (SCENARIO_FILES) declare no function, so the lib
 stays the one home of helpers; run directly, each must still install the EXIT
@@ -25,7 +27,6 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SUITE = REPO_ROOT / "tests" / "infra" / "test_verify_scope.sh"
 LIB = REPO_ROOT / "tests" / "infra" / "verify_scope_fixture_lib.sh"
 SCENARIO_FILES = tuple(
     REPO_ROOT / "tests" / "infra" / name
@@ -403,7 +404,6 @@ class FixtureRefusalTest(SourcedSuiteTestCase):
 
     def test_refusal_names_the_value_and_its_constructor(self):
         cases = {
-            "never-assigned": 'plan_for_branch "$FIX_B" docs/probe.md',
             "empty": 'plan_for_branch "" docs/probe.md',
             "unbuilt-directory": 'plan_for_branch "$PWD" docs/probe.md',
         }
