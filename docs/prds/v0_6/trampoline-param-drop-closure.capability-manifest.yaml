@@ -717,7 +717,7 @@ tasks:
   task_id: 7086
   title: 'trampoline param-drop η′: PDROP gate-test drift-guard registration'
   capabilities:
-  - name: manifest-row-is-the-forcing-function
+  - name: bucket-pragma-is-the-forcing-function
     binding: 'capability->producer (substrate) - tests/infra/run-all-classification.manifest
       declares ''<test_basename> <bucket>'' for every discovered tests/infra/test_*.sh, with
       exactly three bucket values: pool, intra-run-serial and host-exclusive. tests/infra/test_run_all_classification.sh
@@ -730,9 +730,8 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'pdrop|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
       - tests/infra/test_*pdrop*.sh
       expect: present
   - name: registration-must-not-be-prose-ordered

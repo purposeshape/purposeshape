@@ -410,3 +410,9 @@ is a formality for this PRD, confirmed rather than assumed.
 Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
 
 - `manifest-row-is-the-forcing-function` (#7086; the second path is a glob because PTODO's split precedent can give η′ more than one member, and η′ creates them, so the check stays red until η′ lands): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_*pdrop*.sh`; pattern now `pdrop|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so the check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `bucket-pragma-is-the-forcing-function` (#7086; renamed from `manifest-row-is-the-forcing-function`, because the registration is now the member's own bucket line; the path stays a glob, and the check stays red until a PDROP member carrying a bucket line exists): paths now `tests/infra/test_*pdrop*.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

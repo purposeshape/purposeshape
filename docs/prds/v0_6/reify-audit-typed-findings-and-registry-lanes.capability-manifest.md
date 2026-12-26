@@ -179,3 +179,10 @@ Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `t
 
 - `pregistry-gate-registered` (#8821; ξ creates the member, so the check stays red until ξ lands): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_reify_audit_pregistry.sh`; pattern now `test_reify_audit_pregistry\.sh|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
 - `plinecite-gate-registered` (#8822): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_reify_audit_plinecite.sh`; pattern now `test_reify_audit_plinecite\.sh|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so each check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `pregistry-gate-registered` (#8821): paths now `tests/infra/test_reify_audit_pregistry.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+- `plinecite-gate-registered` (#8822): paths now `tests/infra/test_reify_audit_plinecite.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

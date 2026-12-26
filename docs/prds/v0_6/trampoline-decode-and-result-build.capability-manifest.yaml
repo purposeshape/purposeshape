@@ -37,8 +37,8 @@ tasks:
         verdict: PASS
         delivered_check:
           kind: "grep"
-          pattern: "test_trampoline_decode_ratchet|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$"
-          paths: ["tests/infra/run-all-classification.manifest", "tests/infra/test_trampoline_decode_ratchet.sh"]
+          pattern: "^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$"
+          paths: ["tests/infra/test_trampoline_decode_ratchet.sh"]
           expect: "present"
       - name: "upstream-6922-shape"
         binding: "producer:#6922 upstream (pending, under review on task/6922) — fea_inputs.rs / fea_value_shape.rs / FieldRejection / failed_outcome that α generalizes (R5 M3); re-measure after it lands. R5 polarity: modal-read-scalar-si-gone and buckling-panicking-material-reader-gone dropped (greened by #6941/#6922 before α)"
