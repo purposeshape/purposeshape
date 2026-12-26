@@ -11,24 +11,17 @@
 //! behavioral drift introduced by L5 fails a golden compare here with a clear,
 //! paste-ready diff. L5 MUST keep every golden in this file byte-identical green.
 //!
-//! # Coverage mechanism: compile-time-exhaustive `match`, NOT runtime iteration
+//! # Coverage mechanism: the compiler's own kind enums, plus exhaustive matches
 //!
-//! Per-kind coverage is enforced structurally: each `*_case(kind)` builder and
-//! each `*_golden(kind)` lookup is an EXHAUSTIVE `match` with **no `_` arm**, so
-//! adding a new variant to any kind enum in `reify-compiler` is a COMPILE error
-//! (E0004) here until a golden case is added — a strictly stronger guarantee than
-//! `strum::EnumIter` runtime iteration, and it touches zero `reify-compiler` src.
-//! Each family carries an `ALL_*` array that the `characterize_*_family` test
-//! iterates over. Every one of the nine kind families' arrays is also
-//! cross-checked at runtime against `reify_compiler::XKind::VARIANT_COUNT` — a
-//! real tripwire tied to the compiler's authoritative count, since
-//! `VARIANT_COUNT` is derived from `XKind::ALL` over there rather than from the
-//! `[Kind; N]` annotation here. Task #5754 added the eight `VARIANT_COUNT`s that
-//! were previously missing, so this used to hold for `ModifyKind` alone and now
-//! holds for all nine; see `coverage_all_variant_families_and_nested_kinds` for
-//! the per-family assertions, where each family's compile-time
-//! `const _: () = assert!(…)` lock lives, and an honest statement of the one
-//! residual gap the mechanism cannot close.
+//! Each kind family's `characterize_*_family` test iterates the compiler's own
+//! enum (`PrimitiveKind::iter()`, `SweepKind::iter()`, … via
+//! `strum::IntoEnumIterator`), so every variant is driven through
+//! `compile_geometry_op` and there is no test-local copy of an enum to keep in
+//! step with it. Each `*_case(kind)` builder and each `*_golden(kind)` lookup is
+//! an EXHAUSTIVE `match` with **no `_` arm**, so adding a new variant to any kind
+//! enum in `reify-compiler` is a COMPILE error (E0004) here until its case and
+//! golden exist. `_assert_variant_families_exhaustive` does the same for a new
+//! `CompiledGeometryOp` variant family. Nothing here is a hand-maintained count.
 //!
 //! # Reaching the function under test
 //!
@@ -47,17 +40,15 @@
 //! across runs. Goldens were captured via a RED→GREEN bootstrap (placeholder →
 //! run on current code → paste actual).
 //!
-//! # Suite census (the locked oracle L5 must preserve)
+//! # Suite layout (the locked oracle a refactor must preserve)
 //!
-//! 11 `CompiledGeometryOp` variant families × 56 nested kinds, across 12 tests:
-//! Primitive 8, Boolean 3, Modify 11 (+3 edges-selector branch cases), Transform
-//! 7, Pattern 5 (+2 value-form branch cases), Sweep 9, Curve 6, Profile 4,
-//! Surface 1, Isosurface 1, BatchDifference 1 (+1 unresolvable-tool case)
-//! (8+3+11+7+5+9+6+4+1+1+1 = 56). The `coverage_*` test pins the 11-family /
-//! 56-kind census; the per-family `characterize_*` tests plus
-//! `_assert_variant_families_exhaustive` are the compile-time tripwires for a
-//! newly-added variant or nested kind. L5 MUST keep all 12 tests byte-identical
-//! green.
+//! One `characterize_*_family` test per `CompiledGeometryOp` variant family. The
+//! nine kind families (Primitive, Boolean, Modify, Transform, Pattern, Sweep,
+//! Curve, Profile, Surface) iterate their kind enum; Modify adds edges-selector
+//! branch cases (`MODIFY_EDGES_VARIANTS`) and Pattern adds value-form branch
+//! cases (`PATTERN_VALUE_VARIANTS`). Isosurface and BatchDifference have no kind
+//! enum and iterate local marker/case arrays instead. Every golden stays
+//! byte-identical green across a behaviour-preserving refactor.
 
 use std::collections::HashMap;
 
@@ -68,6 +59,7 @@ use reify_compiler::{
 use reify_core::Diagnostic;
 use reify_ir::{CompiledExpr, GeometryHandleId, GeometryOp, Value, ValueMap};
 use reify_test_support::{angle_literal, direction_val, length_literal, real_literal};
+use strum::IntoEnumIterator;
 
 use reify_eval::geometry_op_characterization_probe::compile_geometry_op_probe;
 
@@ -277,24 +269,6 @@ fn drift_report(blocks: &[String]) -> String {
 // ---------------------------------------------------------------------------
 // Primitive family (8 kinds): Box/Cylinder/Sphere/Tube/Cone/Wedge/Torus/HalfSpace
 // ---------------------------------------------------------------------------
-
-/// Every `PrimitiveKind` variant, iterated by `characterize_primitive_family`.
-/// The exhaustive matches in `primitive_case`/`primitive_golden` are the primary
-/// compile-time tripwire: a new `PrimitiveKind` variant is a compile error until
-/// both match arms and this array are updated. This array's width is also
-/// cross-checked against `PrimitiveKind::VARIANT_COUNT` in
-/// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_PRIMITIVE` in `reify-eval/src/geometry_ops/compile/tests.rs`.
-const ALL_PRIMITIVE: [PrimitiveKind; 8] = [
-    PrimitiveKind::Box,
-    PrimitiveKind::Cylinder,
-    PrimitiveKind::Sphere,
-    PrimitiveKind::Tube,
-    PrimitiveKind::Cone,
-    PrimitiveKind::Wedge,
-    PrimitiveKind::Torus,
-    PrimitiveKind::HalfSpace,
-];
 
 /// Build a representative `Primitive` op for `k`, supplying each arm's required
 /// `eval_arg(...)` named args (see `geometry_ops/compile/primitive.rs`). EXHAUSTIVE
@@ -1381,13 +1355,8 @@ fn primitive_golden(k: PrimitiveKind) -> &'static str {
 
 #[test]
 fn characterize_primitive_family() {
-    // Tautological for [PrimitiveKind; 8] — fires only if the static-array type
-    // annotation and this literal are manually out of sync. Real coverage
-    // enforcement is the no-`_` match in primitive_case / primitive_golden.
-    assert_eq!(ALL_PRIMITIVE.len(), 8, "ALL_PRIMITIVE size and annotation mismatch");
-    let drift: Vec<String> = ALL_PRIMITIVE
-        .iter()
-        .filter_map(|&k| {
+    let drift: Vec<String> = PrimitiveKind::iter()
+        .filter_map(|k| {
             characterize(&format!("primitive:{k}"), &primitive_case(k), &[], primitive_golden(k))
         })
         .collect();
@@ -1403,26 +1372,6 @@ fn characterize_primitive_family() {
 fn boolean_step_handles() -> Vec<GeometryHandleId> {
     vec![GeometryHandleId(10), GeometryHandleId(11)]
 }
-
-/// Every `BooleanOp` variant, iterated by `characterize_boolean_family`.
-/// The exhaustive match in `boolean_golden` is the primary compile-time
-/// tripwire. This array's width is also cross-checked against
-/// `BooleanOp::VARIANT_COUNT` in `coverage_all_variant_families_and_nested_kinds`
-/// and locked at compile time immediately below.
-const ALL_BOOLEAN: [BooleanOp; 3] =
-    [BooleanOp::Union, BooleanOp::Difference, BooleanOp::Intersection];
-
-/// Compile-time registry lock for the Boolean family (task #5754).
-///
-/// `BooleanOp` has no production `*_COMPILERS` fn-table (booleans dispatch by
-/// inline match), so `ALL_BOOLEAN` here is the whole registry surface for this
-/// family — which is why its lock lives in this file rather than beside the
-/// other seven in `geometry_ops/compile/tests.rs`.
-const _: () = assert!(
-    ALL_BOOLEAN.len() == BooleanOp::VARIANT_COUNT,
-    "ALL_BOOLEAN / BooleanOp::VARIANT_COUNT mismatch — a variant was added without \
-     registering it; extend ALL_BOOLEAN and BooleanOp::ALL together"
-);
 
 /// Build a `Boolean` op for `op` with both operands resolvable via
 /// `boolean_step_handles` (`left = Step(0)`, `right = Step(1)`).
@@ -1473,12 +1422,9 @@ fn boolean_golden(op: BooleanOp) -> &'static str {
 
 #[test]
 fn characterize_boolean_family() {
-    // Tautological for [BooleanOp; 3] — see ALL_BOOLEAN doc for rationale.
-    assert_eq!(ALL_BOOLEAN.len(), 3, "ALL_BOOLEAN size and annotation mismatch");
     let handles = boolean_step_handles();
-    let drift: Vec<String> = ALL_BOOLEAN
-        .iter()
-        .filter_map(|&op| {
+    let drift: Vec<String> = BooleanOp::iter()
+        .filter_map(|op| {
             characterize(&format!("boolean:{op}"), &boolean_case(op), &handles, boolean_golden(op))
         })
         .collect();
@@ -1494,22 +1440,6 @@ fn characterize_boolean_family() {
 fn transform_step_handles() -> Vec<GeometryHandleId> {
     vec![GeometryHandleId(42)]
 }
-
-/// Every `TransformKind` variant, iterated by `characterize_transform_family`.
-/// The exhaustive matches in `transform_case`/`transform_golden` are the sole
-/// primary compile-time tripwire. This array's width is also cross-checked
-/// against `TransformKind::VARIANT_COUNT` in
-/// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_TRANSFORM` in `reify-eval/src/geometry_ops/compile/tests.rs`.
-const ALL_TRANSFORM: [TransformKind; 7] = [
-    TransformKind::Translate,
-    TransformKind::Rotate,
-    TransformKind::Scale,
-    TransformKind::RotateAround,
-    TransformKind::ApplyTransform,
-    TransformKind::AffineApply,
-    TransformKind::ScaleNonUniform,
-];
 
 /// Build a representative `Transform` op for `k`, supplying each arm's required
 /// args (see `geometry_ops/compile/transform.rs`). EXHAUSTIVE match (no `_`). Args
@@ -1677,12 +1607,9 @@ fn transform_golden(k: TransformKind) -> &'static str {
 
 #[test]
 fn characterize_transform_family() {
-    // Tautological for [TransformKind; 7] — see ALL_TRANSFORM doc for rationale.
-    assert_eq!(ALL_TRANSFORM.len(), 7, "ALL_TRANSFORM size and annotation mismatch");
     let handles = transform_step_handles();
-    let drift: Vec<String> = ALL_TRANSFORM
-        .iter()
-        .filter_map(|&k| {
+    let drift: Vec<String> = TransformKind::iter()
+        .filter_map(|k| {
             characterize(&format!("transform:{k}"), &transform_case(k), &handles, transform_golden(k))
         })
         .collect();
@@ -1698,28 +1625,6 @@ fn characterize_transform_family() {
 fn modify_step_handles() -> Vec<GeometryHandleId> {
     vec![GeometryHandleId(50)]
 }
-
-/// Every `ModifyKind` variant, iterated by `characterize_modify_family`.
-/// The exhaustive matches in `modify_case`/`modify_golden` are the per-kind
-/// compile-time tripwire. Additionally, `characterize_modify_family` performs a
-/// **real runtime cross-check** of `ALL_MODIFY.len()` against
-/// `reify_compiler::ModifyKind::VARIANT_COUNT` — the compiler's authoritative
-/// count — so adding a new `ModifyKind` in `reify-compiler` without updating
-/// this array fails the test at runtime even if the exhaustive matches were
-/// already patched.
-const ALL_MODIFY: [ModifyKind; 11] = [
-    ModifyKind::Fillet,
-    ModifyKind::Chamfer,
-    ModifyKind::ChamferAsymmetric,
-    ModifyKind::Shell,
-    ModifyKind::Draft,
-    ModifyKind::Thicken,
-    ModifyKind::ThickenAsymmetric,
-    ModifyKind::ZoneSlab,
-    ModifyKind::OffsetSolid,
-    ModifyKind::OffsetSurface,
-    ModifyKind::OffsetCurve,
-];
 
 /// The Modify kinds with a distinct 2-arg (no selector) vs 3-arg (edges
 /// selector) code path. The base `modify_case` exercises the 2-arg form; the
@@ -2517,18 +2422,9 @@ fn modify_edges_golden(k: ModifyKind) -> &'static str {
 
 #[test]
 fn characterize_modify_family() {
-    // Real runtime cross-check: ModifyKind::VARIANT_COUNT is derived from
-    // ModifyKind::ALL in reify-compiler (the compiler's source-of-truth), so
-    // adding a new ModifyKind without updating ALL_MODIFY fails here at runtime.
-    assert_eq!(
-        ALL_MODIFY.len(),
-        reify_compiler::ModifyKind::VARIANT_COUNT,
-        "ALL_MODIFY is out of sync with ModifyKind::VARIANT_COUNT — update both together"
-    );
     let handles = modify_step_handles();
-    let mut drift: Vec<String> = ALL_MODIFY
-        .iter()
-        .filter_map(|&k| {
+    let mut drift: Vec<String> = ModifyKind::iter()
+        .filter_map(|k| {
             characterize(&format!("modify:{k}"), &modify_case(k), &handles, modify_golden(k))
         })
         .collect();
@@ -2554,20 +2450,6 @@ fn characterize_modify_family() {
 fn pattern_step_handles() -> Vec<GeometryHandleId> {
     vec![GeometryHandleId(70)]
 }
-
-/// Every `PatternKind` variant, iterated by `characterize_pattern_family`.
-/// The exhaustive matches in `pattern_case`/`pattern_golden` are the sole
-/// primary compile-time tripwire. This array's width is also cross-checked
-/// against `PatternKind::VARIANT_COUNT` in
-/// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_PATTERN` in `reify-eval/src/geometry_ops/compile/tests.rs`.
-const ALL_PATTERN: [PatternKind; 5] = [
-    PatternKind::Linear,
-    PatternKind::Circular,
-    PatternKind::Mirror,
-    PatternKind::Linear2D,
-    PatternKind::Arbitrary,
-];
 
 /// The Pattern kinds with a second, `:value` fixture. For Mirror that is a
 /// distinct code path: the base `pattern_case` exercises its `origin`/`normal`
@@ -2737,12 +2619,9 @@ fn pattern_value_golden(k: PatternKind) -> &'static str {
 
 #[test]
 fn characterize_pattern_family() {
-    // Tautological for [PatternKind; 5] — see ALL_PATTERN doc for rationale.
-    assert_eq!(ALL_PATTERN.len(), 5, "ALL_PATTERN size and annotation mismatch");
     let handles = pattern_step_handles();
-    let mut drift: Vec<String> = ALL_PATTERN
-        .iter()
-        .filter_map(|&k| {
+    let mut drift: Vec<String> = PatternKind::iter()
+        .filter_map(|k| {
             characterize(&format!("pattern:{k}"), &pattern_case(k), &handles, pattern_golden(k))
         })
         .collect();
@@ -2769,25 +2648,6 @@ fn characterize_pattern_family() {
 fn sweep_step_handles() -> Vec<GeometryHandleId> {
     vec![GeometryHandleId(60), GeometryHandleId(61), GeometryHandleId(62)]
 }
-
-/// Every `SweepKind` variant, iterated by `characterize_sweep_family`.
-/// The exhaustive matches in `sweep_case`/`sweep_golden` are the sole
-/// primary compile-time tripwire. This array's width is also cross-checked
-/// against `SweepKind::VARIANT_COUNT` in
-/// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_SWEEP` in `reify-eval/src/geometry_ops/compile/tests.rs` — where that
-/// lock caught a real hole (that array had silently omitted `ExtrudeInfinite`).
-const ALL_SWEEP: [SweepKind; 9] = [
-    SweepKind::Loft,
-    SweepKind::Extrude,
-    SweepKind::Revolve,
-    SweepKind::Sweep,
-    SweepKind::ExtrudeSymmetric,
-    SweepKind::SweepGuided,
-    SweepKind::LoftGuided,
-    SweepKind::Pipe,
-    SweepKind::ExtrudeInfinite,
-];
 
 /// Build a representative `Sweep` op for `k`, supplying the profile/path/guide
 /// `GeomRef`s (resolvable via `sweep_step_handles`) and each arm's args.
@@ -3106,12 +2966,9 @@ fn sweep_golden(k: SweepKind) -> &'static str {
 
 #[test]
 fn characterize_sweep_family() {
-    // Tautological for [SweepKind; 9] — see ALL_SWEEP doc for rationale.
-    assert_eq!(ALL_SWEEP.len(), 9, "ALL_SWEEP size and annotation mismatch");
     let handles = sweep_step_handles();
-    let drift: Vec<String> = ALL_SWEEP
-        .iter()
-        .filter_map(|&k| {
+    let drift: Vec<String> = SweepKind::iter()
+        .filter_map(|k| {
             characterize(&format!("sweep:{k}"), &sweep_case(k), &handles, sweep_golden(k))
         })
         .collect();
@@ -3121,21 +2978,6 @@ fn characterize_sweep_family() {
 // ---------------------------------------------------------------------------
 // Curve family (6 kinds): LineSegment/Arc/Helix/InterpCurve/BezierCurve/NurbsCurve
 // ---------------------------------------------------------------------------
-
-/// Every `CurveKind` variant, iterated by `characterize_curve_family`.
-/// The exhaustive matches in `curve_case`/`curve_golden` are the sole
-/// primary compile-time tripwire. This array's width is also cross-checked
-/// against `CurveKind::VARIANT_COUNT` in
-/// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_CURVE` in `reify-eval/src/geometry_ops/compile/tests.rs`.
-const ALL_CURVE: [CurveKind; 6] = [
-    CurveKind::LineSegment,
-    CurveKind::Arc,
-    CurveKind::Helix,
-    CurveKind::InterpCurve,
-    CurveKind::BezierCurve,
-    CurveKind::NurbsCurve,
-];
 
 /// Build a representative `Curve` op for `k` (no target / no step handles).
 /// EXHAUSTIVE match (no `_`); see `geometry_ops/compile/curve.rs`. The Interp/Bezier
@@ -3328,11 +3170,8 @@ fn curve_golden(k: CurveKind) -> &'static str {
 
 #[test]
 fn characterize_curve_family() {
-    // Tautological for [CurveKind; 6] — see ALL_CURVE doc for rationale.
-    assert_eq!(ALL_CURVE.len(), 6, "ALL_CURVE size and annotation mismatch");
-    let drift: Vec<String> = ALL_CURVE
-        .iter()
-        .filter_map(|&k| {
+    let drift: Vec<String> = CurveKind::iter()
+        .filter_map(|k| {
             characterize(&format!("curve:{k}"), &curve_case(k), &[], curve_golden(k))
         })
         .collect();
@@ -3342,19 +3181,6 @@ fn characterize_curve_family() {
 // ---------------------------------------------------------------------------
 // Profile family (4 kinds): Rectangle/Circle/Polygon/Ellipse
 // ---------------------------------------------------------------------------
-
-/// Every `ProfileKind` variant, iterated by `characterize_profile_family`.
-/// The exhaustive matches in `profile_case`/`profile_golden` are the sole
-/// primary compile-time tripwire. This array's width is also cross-checked
-/// against `ProfileKind::VARIANT_COUNT` in
-/// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_PROFILE` in `reify-eval/src/geometry_ops/compile/tests.rs`.
-const ALL_PROFILE: [ProfileKind; 4] = [
-    ProfileKind::Rectangle,
-    ProfileKind::Circle,
-    ProfileKind::Polygon,
-    ProfileKind::Ellipse,
-];
 
 /// Build a representative `Profile` op for `k` (no target / no step handles).
 /// EXHAUSTIVE match (no `_`); see `geometry_ops/compile/profile.rs`. Rectangle/
@@ -3653,11 +3479,8 @@ fn profile_golden(k: ProfileKind) -> &'static str {
 
 #[test]
 fn characterize_profile_family() {
-    // Tautological for [ProfileKind; 4] — see ALL_PROFILE doc for rationale.
-    assert_eq!(ALL_PROFILE.len(), 4, "ALL_PROFILE size and annotation mismatch");
-    let drift: Vec<String> = ALL_PROFILE
-        .iter()
-        .filter_map(|&k| {
+    let drift: Vec<String> = ProfileKind::iter()
+        .filter_map(|k| {
             characterize(&format!("profile:{k}"), &profile_case(k), &[], profile_golden(k))
         })
         .collect();
@@ -3667,28 +3490,6 @@ fn characterize_profile_family() {
 // ---------------------------------------------------------------------------
 // Surface family (1 kind): NurbsSurface
 // ---------------------------------------------------------------------------
-
-/// All `SurfaceKind` variants iterated by `characterize_surface_family`.
-///
-/// NOTE: The eval lowering for Surface is the real nested-grid decode wired in
-/// task #4191 step-10; the golden below reflects the decoded `NurbsSurface` IR
-/// node (not the earlier step-6 stub error).
-///
-/// This array's width is cross-checked against `SurfaceKind::VARIANT_COUNT` in
-/// `coverage_all_variant_families_and_nested_kinds` and locked at compile time
-/// immediately below.
-const ALL_SURFACE: [SurfaceKind; 1] = [SurfaceKind::Nurbs];
-
-/// Compile-time registry lock for the Surface family (task #5754).
-///
-/// Like `BooleanOp`, `SurfaceKind` has no production `*_COMPILERS` fn-table
-/// (surfaces dispatch by inline match), so `ALL_SURFACE` here is the whole
-/// registry surface for this family.
-const _: () = assert!(
-    ALL_SURFACE.len() == SurfaceKind::VARIANT_COUNT,
-    "ALL_SURFACE / SurfaceKind::VARIANT_COUNT mismatch — a variant was added without \
-     registering it; extend ALL_SURFACE and SurfaceKind::ALL together"
-);
 
 /// Build a representative `Surface` op for `k` (no kernel step needed).
 /// EXHAUSTIVE match (no `_`); mirrors production arg shape for each kind.
@@ -3806,11 +3607,8 @@ fn surface_golden(k: SurfaceKind) -> &'static str {
 
 #[test]
 fn characterize_surface_family() {
-    // Tautological for [SurfaceKind; 1] — see ALL_SURFACE doc for rationale.
-    assert_eq!(ALL_SURFACE.len(), 1, "ALL_SURFACE size and annotation mismatch");
-    let drift: Vec<String> = ALL_SURFACE
-        .iter()
-        .filter_map(|&k| {
+    let drift: Vec<String> = SurfaceKind::iter()
+        .filter_map(|k| {
             characterize(&format!("surface:{k}"), &surface_case(k), &[], surface_golden(k))
         })
         .collect();
@@ -3869,8 +3667,6 @@ fn isosurface_golden(_k: ()) -> &'static str {
 
 #[test]
 fn characterize_isosurface_family() {
-    // Tautological for [(); 1] — see ALL_ISOSURFACE doc for rationale.
-    assert_eq!(ALL_ISOSURFACE.len(), 1, "ALL_ISOSURFACE size and annotation mismatch");
     let handles = isosurface_step_handles();
     let drift: Vec<String> = ALL_ISOSURFACE
         .iter()
@@ -3966,7 +3762,8 @@ fn characterize_batch_difference_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Coverage (the G2 user-observable signal)
+// Variant-family coverage: a new `CompiledGeometryOp` variant is a compile error
+// here; a new nested kind is one in its family's `*_case`/`*_golden` match.
 // ---------------------------------------------------------------------------
 
 /// Compile-time exhaustiveness guard over the 11 `CompiledGeometryOp` VARIANT
@@ -3991,138 +3788,4 @@ fn _assert_variant_families_exhaustive(op: &CompiledGeometryOp) {
         CompiledGeometryOp::Isosurface { .. } => {}
         CompiledGeometryOp::BatchDifference { .. } => {}
     }
-}
-
-/// The nine-kind-family census as documented in the doc block of
-/// [`coverage_all_variant_families_and_nested_kinds`] below.
-///
-/// Kept as a named constant so the prose and the assertion cannot drift apart
-/// silently: the test compares this against the sum of the nine
-/// `VARIANT_COUNT`s, so if the doc arithmetic is wrong the test fails.
-const DOCUMENTED_KIND_FAMILY_CENSUS: usize = 54;
-
-/// Runtime census cross-check for the 11-family / 56-nested-kind oracle
-/// (nine kind families totalling 54, plus the Isosurface and BatchDifference
-/// marker families).
-///
-/// # Coverage protection model (be precise — this matters for L5)
-///
-/// **Primary tripwire (compile-time):** each `*_case`/`*_golden` exhaustive
-/// `match` (no `_` arm) — adding a new nested kind is a compile error until the
-/// match arm and a golden exist. This is the real coverage enforcer for all
-/// families.
-///
-/// **Secondary tripwire (runtime, all nine kind families):** each `ALL_*.len()`
-/// is cross-checked against that family's `reify_compiler::XKind::VARIANT_COUNT`,
-/// so a new variant added to the compiler that is also reflected in `XKind::ALL`
-/// (and therefore increments `VARIANT_COUNT`) fails this test even if the array
-/// here hasn't been updated yet. Task #5754 added the eight missing
-/// `VARIANT_COUNT`s, so what was previously true of `ModifyKind` alone now holds
-/// for `PrimitiveKind`, `BooleanOp`, `TransformKind`, `PatternKind`, `SweepKind`,
-/// `CurveKind`, `ProfileKind` and `SurfaceKind` as well. These assertions are no
-/// longer tautological: `VARIANT_COUNT` is derived from the compiler's own
-/// `XKind::ALL`, not from the static `[Kind; N]` annotation here.
-///
-/// **Where each family's compile-time lock lives:** the same `ALL_*`/
-/// `VARIANT_COUNT` pairs are additionally locked with
-/// `const _: () = assert!(…)`, which fires at `cargo check` before any test
-/// runs. Seven of them sit beside their tables in
-/// `reify-eval/src/geometry_ops/compile/tests.rs::compile_geometry_op_registry_completeness`;
-/// Boolean's and Surface's sit beside `ALL_BOOLEAN`/`ALL_SURFACE` in this file,
-/// because those two families have no production `*_COMPILERS` fn-table (they
-/// dispatch by inline match) and so have no table over there to attach to.
-///
-/// **Residual gap (stated honestly, do not over-read the guarantee):** because
-/// `VARIANT_COUNT` is defined as `XKind::ALL.len()`, both sides move together —
-/// a variant added to the enum but never added to `XKind::ALL` is invisible to
-/// any assertion built on `VARIANT_COUNT`. Closing that needs enum-variant
-/// reflection, which stable Rust lacks (`std::mem::variant_count` is
-/// nightly-only). What closes it in practice is each family's exhaustive
-/// `Display` match in `reify-compiler`, plus the exhaustive `*_case`/`*_golden`
-/// matches here — both fail `cargo check` naming the family the instant a
-/// variant is added, forcing the author through `ALL`. `VARIANT_COUNT` then
-/// catches the unregistered registry row.
-///
-/// Census: 8 + 3 + 11 + 7 + 5 + 9 + 6 + 4 + 1 = 54 across the nine kind families
-/// (56 including the `ALL_ISOSURFACE` and BatchDifference marker families).
-#[test]
-fn coverage_all_variant_families_and_nested_kinds() {
-    // Per-family array widths, each cross-checked against the compiler's
-    // authoritative `VARIANT_COUNT` (task #5754). These are NO LONGER
-    // tautological: `XKind::VARIANT_COUNT` is derived from `XKind::ALL` in
-    // reify-compiler, so a variant added there but omitted from the `ALL_*`
-    // array here fails this assertion. (The same pairs are additionally locked
-    // at compile time — seven beside their tables in `geometry_ops/compile/tests.rs`,
-    // and Boolean/Surface beside theirs above.)
-    assert_eq!(ALL_PRIMITIVE.len(), PrimitiveKind::VARIANT_COUNT, "ALL_PRIMITIVE is out of sync with PrimitiveKind::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_BOOLEAN.len(), BooleanOp::VARIANT_COUNT, "ALL_BOOLEAN is out of sync with BooleanOp::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_MODIFY.len(), 11, "ALL_MODIFY census");
-    assert_eq!(ALL_TRANSFORM.len(), TransformKind::VARIANT_COUNT, "ALL_TRANSFORM is out of sync with TransformKind::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_PATTERN.len(), PatternKind::VARIANT_COUNT, "ALL_PATTERN is out of sync with PatternKind::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_SWEEP.len(), SweepKind::VARIANT_COUNT, "ALL_SWEEP is out of sync with SweepKind::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_CURVE.len(), CurveKind::VARIANT_COUNT, "ALL_CURVE is out of sync with CurveKind::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_PROFILE.len(), ProfileKind::VARIANT_COUNT, "ALL_PROFILE is out of sync with ProfileKind::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_SURFACE.len(), SurfaceKind::VARIANT_COUNT, "ALL_SURFACE is out of sync with SurfaceKind::VARIANT_COUNT — update both together");
-    // Isosurface is a marker family with no nested kind enum, so it has no
-    // VARIANT_COUNT to cross-check against; this one stays tautological.
-    assert_eq!(ALL_ISOSURFACE.len(), 1, "ALL_ISOSURFACE census (tautological — real tripwire is exhaustive match)");
-    // BatchDifference is likewise a marker family (no nested kind enum); its
-    // two cases exercise one variant, which counts once in the census.
-    assert_eq!(ALL_BATCH_DIFFERENCE.len(), 2, "ALL_BATCH_DIFFERENCE cases (tautological — real tripwire is exhaustive match)");
-
-    // Modify: real runtime cross-check against the compiler's source-of-truth.
-    assert_eq!(
-        ALL_MODIFY.len(),
-        reify_compiler::ModifyKind::VARIANT_COUNT,
-        "ALL_MODIFY is out of sync with ModifyKind::VARIANT_COUNT — update both together"
-    );
-
-    // Exactly 11 CompiledGeometryOp variant families are represented (matches the
-    // no-`_` guard in `_assert_variant_families_exhaustive`). This array's own
-    // .len() == 11 is also tautological (hardcoded 11 entries), but the
-    // _assert_variant_families_exhaustive match is the real compile-time guard.
-    // Widths taken from the compiler's VARIANT_COUNTs, NOT from the local arrays
-    // (task #5754) — so this roll-up is anchored to reify-compiler's source of
-    // truth rather than re-deriving itself from the very tables it is auditing.
-    // The nine per-family assertions above are what tie the local arrays to it.
-    let kind_family_counts = [
-        PrimitiveKind::VARIANT_COUNT,
-        BooleanOp::VARIANT_COUNT,
-        ModifyKind::VARIANT_COUNT,
-        TransformKind::VARIANT_COUNT,
-        PatternKind::VARIANT_COUNT,
-        SweepKind::VARIANT_COUNT,
-        CurveKind::VARIANT_COUNT,
-        ProfileKind::VARIANT_COUNT,
-        SurfaceKind::VARIANT_COUNT,
-    ];
-    let family_widths = [
-        kind_family_counts[0],
-        kind_family_counts[1],
-        kind_family_counts[2],
-        kind_family_counts[3],
-        kind_family_counts[4],
-        kind_family_counts[5],
-        kind_family_counts[6],
-        kind_family_counts[7],
-        kind_family_counts[8],
-        ALL_ISOSURFACE.len(),
-        1, // BatchDifference marker family: one variant, no nested kind
-    ];
-    assert_eq!(family_widths.len(), 11, "CompiledGeometryOp variant family count");
-
-    // The nine kind families' census, derived from VARIANT_COUNT, must match the
-    // figure documented in this test's doc block above. A doc/data mismatch here
-    // means the narrative has drifted from the compiler and must be corrected.
-    let kind_family_total: usize = kind_family_counts.iter().sum();
-    assert_eq!(
-        kind_family_total, DOCUMENTED_KIND_FAMILY_CENSUS,
-        "the nine-family VARIANT_COUNT census disagrees with the figure documented on \
-         coverage_all_variant_families_and_nested_kinds — fix the doc block, not this assert"
-    );
-
-    // Total nested-kind census across all eleven families (the nine kind
-    // families plus the Isosurface and BatchDifference markers).
-    let total: usize = family_widths.iter().sum();
-    assert_eq!(total, 56, "total nested-kind census; update if any ALL_* array is resized");
 }
