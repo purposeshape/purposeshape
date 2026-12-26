@@ -4447,4 +4447,132 @@ assert "AA7: HEADROOM state_unknown=0 (every golden record parsed, null fields i
 assert "AA7: HEADROOM plan_unknown=1 (the golden plan, and only it)" \
     bash -c '[ "$1" = "1" ]' _ "$(_headroom_field "$OUT" plan_unknown)"
 
+# ── AA8-AA10 — golden-DERIVED plans in three shapes give the anchor-correct
+# verdict. Each fixture is the golden plan with only values substituted (the
+# task_id, and each entry's id, status and commit), rendered compact,
+# commit-first or steps-first, with real fixture shas. The anchor is the last
+# done entry, by key, prerequisites then steps. The split topology puts pre-1
+# and step-1 on one dangling and one reachable commit, so each plausible wrong
+# reader inverts or blanks a verdict:
+#   - a document-order walk anchors steps-first on pre-1;
+#   - a parser pairing each status with the next commit misreads commit-first;
+#   - a line-based parser reads compact as `-`.
+# Each shape gets an OK lane and its STRANDED mirror.
+
+# _aa_split_lane DIR BRANCH — commit aa-dangling on a side branch and delete
+# the branch, so the commit is present but unreachable, then commit
+# aa-reachable on BRANCH. Publishes both full shas in AA_DANGLING and
+# AA_REACHABLE.
+AA_DANGLING=""
+AA_REACHABLE=""
+_aa_split_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    git -C "$dir" checkout -q -b _aa-side
+    _r_commit "$dir" aa-dangling
+    AA_DANGLING="$(git -C "$dir" rev-parse HEAD)"
+    git -C "$dir" checkout -q "$branch"
+    _r_commit "$dir" aa-reachable
+    AA_REACHABLE="$(git -C "$dir" rev-parse HEAD)"
+    git -C "$dir" branch -q -D _aa-side
+}
+
+# aa-shape.py SHAPE DERIVED GOLDEN — DERIVED has SHAPE's layout, and the
+# vendored GOLDEN does not, so each shape check can fail. DERIVED's top-level
+# key set is GOLDEN's, and each of its entries has the key set of its array's
+# golden entry.
+AA_PY_SHAPE="$_PY_HELPER_DIR/aa-shape.py"
+cat > "$AA_PY_SHAPE" << 'PYEOF'
+import json, sys
+
+ARRAYS = ("prerequisites", "steps")
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    return text, json.loads(text, object_pairs_hook=lambda pairs: pairs)
+
+def keys(obj):
+    return [k for k, _ in obj]
+
+def get(obj, key):
+    return dict(obj)[key]
+
+def entries(doc):
+    return [e for arr in ARRAYS for e in get(doc, arr)]
+
+def compact(text, doc):
+    return "\n" not in text
+
+def commit_first(text, doc):
+    found = entries(doc)
+    return bool(found) and all(
+        keys(e).index("commit") < keys(e).index("status") for e in found)
+
+def steps_first(text, doc):
+    return keys(doc).index("steps") < keys(doc).index("prerequisites")
+
+SHAPES = {"compact": compact, "commit-first": commit_first, "steps-first": steps_first}
+
+shape, derived_path, golden_path = sys.argv[1:]
+check = SHAPES[shape]
+d_text, derived = load(derived_path)
+g_text, golden = load(golden_path)
+assert check(d_text, derived), f"{derived_path} is not {shape}"
+assert not check(g_text, golden), f"control: the golden is already {shape}"
+assert set(keys(derived)) == set(keys(golden)), (sorted(keys(derived)), sorted(keys(golden)))
+for arr in ARRAYS:
+    want = set(keys(get(golden, arr)[0]))
+    for entry in get(derived, arr):
+        assert set(keys(entry)) == want, (arr, sorted(keys(entry)), sorted(want))
+PYEOF
+
+AA_SHAPE_MOUNT="$(mktemp -d /tmp/test-warm-lane-audit-aa-shape-XXXXXX)"
+_TMPDIRS+=("$AA_SHAPE_MOUNT")
+AA_SHAPES=(compact commit-first steps-first)
+declare -A AA_STR_DANGLING=()
+aa_task=9100
+for aa_shape in "${AA_SHAPES[@]}"; do
+    for aa_kind in ok str; do
+        aa_task=$(( aa_task + 1 ))
+        aa_lane="_lane-aa-$aa_shape-$aa_kind"
+        aa_dir="$AA_SHAPE_MOUNT/$aa_lane"
+        _aa_split_lane "$aa_dir" "task/$aa_task"
+        assert "AA-fix: $aa_lane's aa-dangling commit is present but not an ancestor of HEAD" \
+            bash -c 'git -C "$1" cat-file -e "$2^{commit}" && ! git -C "$1" merge-base --is-ancestor "$2" HEAD' \
+            _ "$aa_dir" "$AA_DANGLING"
+        assert "AA-fix: $aa_lane's aa-reachable commit is an ancestor of HEAD" \
+            git -C "$aa_dir" merge-base --is-ancestor "$AA_REACHABLE" HEAD
+        if [ "$aa_kind" = ok ]; then
+            make_plan_shaped "$aa_shape" "$aa_dir" "$aa_task" \
+                "prereq:pre-1:done:$AA_DANGLING" "step:step-1:done:$AA_REACHABLE" "step:step-2:pending:"
+        else
+            AA_STR_DANGLING[$aa_lane]="$AA_DANGLING"
+            make_plan_shaped "$aa_shape" "$aa_dir" "$aa_task" \
+                "prereq:pre-1:done:$AA_REACHABLE" "step:step-1:done:$AA_DANGLING" "step:step-2:pending:"
+        fi
+        assert "AA-fix: $aa_lane's plan is golden-derived and $aa_shape (the golden is not)" \
+            python3 -I "$AA_PY_SHAPE" "$aa_shape" "$aa_dir/.task/plan.json" "$GOLDEN_DIR/plan.json"
+    done
+done
+
+run_helper --mount "$AA_SHAPE_MOUNT"
+
+assert "AA8: exit 0 over the golden-derived shapes" test "$RC" -eq 0
+for aa_shape in "${AA_SHAPES[@]}"; do
+    assert "AA9: $aa_shape — step-1 on the reachable commit anchors: plan_sync=OK" \
+        _y_row_has "$OUT" "_lane-aa-$aa_shape-ok" plan_sync=OK
+    aa_lane="_lane-aa-$aa_shape-str"
+    assert "AA9: $aa_shape — step-1 on the dangling commit anchors: plan_sync=STRANDED" \
+        _y_row_has "$OUT" "$aa_lane" plan_sync=STRANDED
+    assert "AA9: $aa_shape — the STRANDED warning names (step-1 @ <its dangling commit>)" \
+        bash -c 'printf "%s\n" "$1" | grep -F "lane=$2: plan_sync=STRANDED" | grep -qF "(step-1 @ $3)"' \
+        _ "$ERR_OUT" "$aa_lane" "${AA_STR_DANGLING[$aa_lane]}"
+done
+assert "AA10: HEADROOM plan_stranded=3 (one mirror per shape)" \
+    bash -c '[ "$1" = "3" ]' _ "$(_headroom_field "$OUT" plan_stranded)"
+assert "AA10: HEADROOM plan_unknown=0 (every shape parsed)" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" plan_unknown)"
+unset aa_shape aa_kind aa_lane aa_dir aa_task
+
 test_summary
