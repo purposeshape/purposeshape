@@ -16,11 +16,11 @@ use reify_ast::FieldDef;
 
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::module_env::ModuleEnv;
 use crate::functions::compile_field;
 use crate::module_dir::ModuleDir;
-use crate::name_env;
 use crate::type_resolution::ResolutionCtx;
-use crate::types::{CompiledField, CompiledModule};
+use crate::types::CompiledField;
 
 /// Run phase-9 (fields). Compiles each `field_def` into a `CompiledField`
 /// pushed onto `ctx.fields`, resolving relative imported paths against
@@ -49,14 +49,12 @@ pub(crate) fn phase_fields(
     }
 }
 
-/// Build the field registry: every name bound by [`name_env`] (NS-P1: local,
-/// then imports, then std modules, first wins). Every local field binds; a
-/// prelude module contributes only its `pub` fields.
-pub(crate) fn build_field_registry<'a>(
-    local: &'a [CompiledField],
-    prelude: &[&'a CompiledModule],
-) -> HashMap<&'a str, &'a CompiledField> {
-    name_env::bind(local, prelude.iter().copied())
+/// Build the field registry: every name `env` binds
+/// ([`ModuleEnv::field_defs`]; NS-P1: local, then imports, then std modules,
+/// first wins). Every local field binds; a prelude module contributes only its
+/// `pub` fields.
+pub(crate) fn build_field_registry<'a>(env: &ModuleEnv<'a>) -> HashMap<&'a str, &'a CompiledField> {
+    env.field_defs()
         .winners()
         .map(|field| (field.name.as_str(), field))
         .collect()
@@ -69,6 +67,7 @@ mod tests {
     use reify_core::ModulePath;
 
     use super::build_field_registry;
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
     use crate::compile_builder::test_support::compile_src;
     use crate::types::{CompiledField, CompiledModule};
 
@@ -119,7 +118,10 @@ mod tests {
         let b = compile_at("b", &field_def("pub ", "first"));
         let std_lo = compile_at("std.lo", &field_def("pub ", "ranked"));
 
-        let registry = build_field_registry(&local.fields, &[&std_lo, &a, &b]);
+        let registry = build_field_registry(&ModuleEnv::of(
+            OwnDefinitions::none(&local.path).with_fields(&local.fields),
+            &[&std_lo, &a, &b],
+        ));
 
         assert!(
             ptr::eq(registry["shared"], field_of(&local, "shared")),

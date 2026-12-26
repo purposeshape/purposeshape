@@ -19,7 +19,7 @@
 //! A same-module structure declared BELOW the fn has no template yet; using it
 //! draws `DiagnosticCode::StructureDeclaredAfterFunction`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use reify_ast::FnDef;
 use reify_core::{Diagnostic, DiagnosticCode};
@@ -27,11 +27,12 @@ use reify_ir::CompiledFunction;
 
 use crate::call_table::{CallTable, PendingDefaults};
 use crate::compile_builder::ctx::{CompilationCtx, signature_stub};
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::functions::{
     FnCompileEnv, FnParamDefaults, FnSignature, compile_fn_body, compile_fn_param_defaults,
     resolve_fn_signature,
 };
-use crate::name_env::{self, Definition, FunctionSignature, Origin};
+use crate::name_env::{Definition, FunctionSignature, Origin};
 use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
 use crate::units::UnitRegistry;
@@ -88,13 +89,14 @@ pub(crate) fn phase_fn_param_defaults(
     prelude: &[&CompiledModule],
     fn_refs: &[&FnDef],
 ) {
-    let prelude_ctor_view = name_env::prelude_ctor_view(prelude);
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
+    let prelude_ctor_view = tier_env.ctor_view();
     let local_ctor_names = ctx.local_entity_names();
     let declared_callables = crate::functions::declared_callable_names(
         &ctx.declared_fn_names,
         ctx.resolution_ctors.structure_names(),
     );
-    let mut table = ResolutionTable::new(Vec::new(), prelude);
+    let mut table = ResolutionTable::new(Vec::new(), &tier_env);
     let mut pending = PendingDefaults::default();
     for (fn_def, sig) in fn_refs.iter().zip(&ctx.fn_signatures) {
         let outcome = if fn_def.params.iter().all(|p| p.default.is_none()) {
@@ -103,7 +105,7 @@ pub(crate) fn phase_fn_param_defaults(
             let env = FnCompileEnv {
                 enum_defs: &ctx.resolution_enums,
                 calls: CallTable::with_pending(table.functions(), &pending),
-                template_registry: Some(&prelude_ctor_view),
+                template_registry: Some(prelude_ctor_view),
                 unavailable_local_template_names: Some(&local_ctor_names),
                 declared_callable_names: &declared_callables,
                 unit_registry: &ctx.unit_registry,
@@ -148,7 +150,9 @@ pub(crate) fn phase_fn_param_defaults(
 /// declaration loop.
 pub(crate) struct SourceOrderFnEnv<'a> {
     enum_defs: &'a crate::type_resolution::EnumTable<'a>,
-    prelude_ctor_view: &'a HashMap<String, &'a TopologyTemplate>,
+    /// The tier env, whose ctor view each fn body's constructors resolve
+    /// against, overlaid by the templates declared above the fn.
+    tier_env: &'a ModuleEnv<'a>,
     /// The module's order-INDEPENDENT callable vocabulary (task #5371): the
     /// companion to the order-dependent `calls_above` each fn body resolves
     /// against. It changes nothing about which overload resolves; see
@@ -165,7 +169,7 @@ pub(crate) struct SourceOrderFnEnv<'a> {
 impl<'a> SourceOrderFnEnv<'a> {
     pub(crate) fn new(
         enum_defs: &'a crate::type_resolution::EnumTable<'a>,
-        prelude_ctor_view: &'a HashMap<String, &'a TopologyTemplate>,
+        tier_env: &'a ModuleEnv<'a>,
         declared_callable_names: HashSet<String>,
         local_structure_def_names: HashSet<String>,
         unit_registry: &'a UnitRegistry,
@@ -173,7 +177,7 @@ impl<'a> SourceOrderFnEnv<'a> {
     ) -> Self {
         Self {
             enum_defs,
-            prelude_ctor_view,
+            tier_env,
             declared_callable_names,
             local_structure_def_names,
             unit_registry,
@@ -189,7 +193,7 @@ impl<'a> SourceOrderFnEnv<'a> {
     /// `templates_so_far` hold only what is declared ABOVE this fn:
     ///
     /// * constructors resolve against the prelude ctor view overlaid by
-    ///   `templates_so_far` ([`name_env::overlay_local_templates`]), so a fn
+    ///   `templates_so_far` ([`ModuleEnv::ctor_view_over`]), so a fn
     ///   body may construct a same-module structure declared above it and get
     ///   that structure's authoritative template — the same
     ///   no-forward-reference rule `compile_entity` obeys for entity → entity
@@ -213,12 +217,11 @@ impl<'a> SourceOrderFnEnv<'a> {
         fn_def: &FnDef,
         sig: &FnSignature,
         defaults: &FnParamDefaults,
-        calls_above: &ResolutionTable<'_>,
+        calls_above: &ResolutionTable<'_, '_>,
         templates_so_far: &[TopologyTemplate],
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<CompiledFunction> {
-        let template_registry =
-            name_env::overlay_local_templates(self.prelude_ctor_view, templates_so_far);
+        let template_registry = self.tier_env.ctor_view_over(templates_so_far);
         let declared_below = self.structure_defs_declared_below(templates_so_far);
         let env = FnCompileEnv {
             enum_defs: self.enum_defs,
@@ -332,14 +335,15 @@ mod early_default_recheck {
 
 /// The compile-time overload-dispatch table: every user function, then each
 /// prelude function that wins its `(name, param types)` key under NS-P1
-/// ([`name_env`]: imports before std modules, first wins). A prelude function
-/// sharing a user function's key is shadowed.
+/// ([`crate::name_env`]: imports before std modules, first wins). A prelude
+/// function sharing a user function's key is shadowed. `tier_env` is the
+/// module's tier env, the prelude's bindings.
 fn build_resolution_functions(
     user: &[CompiledFunction],
-    prelude: &[&CompiledModule],
+    tier_env: &ModuleEnv<'_>,
 ) -> Vec<CompiledFunction> {
     let mut functions = user.to_vec();
-    functions.extend(unshadowed_prelude_winners(user, prelude));
+    functions.extend(unshadowed_prelude_winners(user, tier_env));
     functions
 }
 
@@ -347,9 +351,10 @@ fn build_resolution_functions(
 /// that wins its key under NS-P1 and shares no key with `user`.
 fn unshadowed_prelude_winners(
     user: &[CompiledFunction],
-    prelude: &[&CompiledModule],
+    tier_env: &ModuleEnv<'_>,
 ) -> Vec<CompiledFunction> {
-    name_env::bind(user, prelude.iter().copied())
+    tier_env
+        .functions_over(user)
         .winning_candidates()
         .iter()
         .filter(|candidate| candidate.origin != Origin::Local)
@@ -360,28 +365,33 @@ fn unshadowed_prelude_winners(
 /// [`build_resolution_functions`] over a user list that grows one fn at a time.
 ///
 /// [`Self::functions`] always equals
-/// `build_resolution_functions(&(seed ++ users_pushed_so_far), prelude)`. A
+/// `build_resolution_functions(&(seed ++ users_pushed_so_far), tier_env)`. A
 /// user fn that shadows no prelude winner's key is spliced in at the end of
 /// the user prefix; only one that does triggers a rebuild of the prelude tail,
 /// so the prelude winners are cloned once rather than once per user fn, and
 /// the user prefix is never re-cloned.
-pub(crate) struct ResolutionTable<'p> {
-    prelude: &'p [&'p CompiledModule],
+///
+/// It is the in-progress function table, a consumer separate from the
+/// module's env (C-E2): `tier_env`, the env over no own definition, supplies
+/// the prelude's function winners and their keys.
+pub(crate) struct ResolutionTable<'e, 'p> {
+    tier_env: &'e ModuleEnv<'p>,
     prelude_keys: HashSet<FunctionSignature<'p>>,
     functions: Vec<CompiledFunction>,
     user_len: usize,
 }
 
-impl<'p> ResolutionTable<'p> {
-    pub(crate) fn new(users: Vec<CompiledFunction>, prelude: &'p [&'p CompiledModule]) -> Self {
-        let prelude_keys = name_env::bind::<CompiledFunction, _>(&[], prelude.iter().copied())
+impl<'e, 'p> ResolutionTable<'e, 'p> {
+    pub(crate) fn new(users: Vec<CompiledFunction>, tier_env: &'e ModuleEnv<'p>) -> Self {
+        let prelude_keys = tier_env
+            .functions()
             .winners()
             .map(Definition::key)
             .collect();
         ResolutionTable {
-            prelude,
+            tier_env,
             prelude_keys,
-            functions: build_resolution_functions(&users, prelude),
+            functions: build_resolution_functions(&users, tier_env),
             user_len: users.len(),
         }
     }
@@ -394,7 +404,7 @@ impl<'p> ResolutionTable<'p> {
         if self.prelude_keys.contains(&user.key()) {
             self.functions.truncate(self.user_len);
             self.functions.push(user);
-            let prelude_tail = unshadowed_prelude_winners(&self.functions, self.prelude);
+            let prelude_tail = unshadowed_prelude_winners(&self.functions, self.tier_env);
             self.functions.extend(prelude_tail);
         } else {
             self.functions.insert(self.user_len, user);
@@ -483,13 +493,14 @@ mod tests {
     #[test]
     fn resolution_table_matches_build_resolution_functions_after_every_push() {
         let (prelude, users) = prelude_and_users();
-        let prelude_refs = [&prelude];
-        let mut table = ResolutionTable::new(Vec::new(), &prelude_refs);
+        let path = reify_core::ModulePath::single("test");
+        let tier_env = ModuleEnv::of(OwnDefinitions::none(&path), &[&prelude]);
+        let mut table = ResolutionTable::new(Vec::new(), &tier_env);
         for pushed in 1..=users.len() {
             table.push_user(users[pushed - 1].clone());
             assert_eq!(
                 signatures(table.functions()),
-                signatures(&build_resolution_functions(&users[..pushed], &prelude_refs)),
+                signatures(&build_resolution_functions(&users[..pushed], &tier_env)),
                 "after pushing {pushed} user fn(s)"
             );
         }
@@ -498,18 +509,19 @@ mod tests {
     #[test]
     fn a_seeded_resolution_table_matches_build_resolution_functions_and_hands_back_its_users() {
         let (prelude, users) = prelude_and_users();
-        let prelude_refs = [&prelude];
-        let mut table = ResolutionTable::new(users[..1].to_vec(), &prelude_refs);
+        let path = reify_core::ModulePath::single("test");
+        let tier_env = ModuleEnv::of(OwnDefinitions::none(&path), &[&prelude]);
+        let mut table = ResolutionTable::new(users[..1].to_vec(), &tier_env);
         assert_eq!(
             signatures(table.functions()),
-            signatures(&build_resolution_functions(&users[..1], &prelude_refs)),
+            signatures(&build_resolution_functions(&users[..1], &tier_env)),
             "straight after seeding with 1 user fn"
         );
         for held in 2..=users.len() {
             table.push_user(users[held - 1].clone());
             assert_eq!(
                 signatures(table.functions()),
-                signatures(&build_resolution_functions(&users[..held], &prelude_refs)),
+                signatures(&build_resolution_functions(&users[..held], &tier_env)),
                 "holding {held} user fn(s)"
             );
         }
@@ -595,11 +607,11 @@ mod tests {
                 &ResolutionCtx::empty(),
                 &mut Vec::new(),
             );
-            let prelude_view = HashMap::new();
+            let tier_env = ModuleEnv::of(OwnDefinitions::none(&parsed.path), &[]);
             let unit_registry = UnitRegistry::new();
             SourceOrderFnEnv::new(
                 &crate::type_resolution::EnumTable::default(),
-                &prelude_view,
+                &tier_env,
                 HashSet::new(),
                 HashSet::new(),
                 &unit_registry,
@@ -609,7 +621,7 @@ mod tests {
                 fn_def,
                 &sig,
                 &FnParamDefaults::Compiled(early),
-                &ResolutionTable::new(Vec::new(), &[]),
+                &ResolutionTable::new(Vec::new(), &tier_env),
                 &[],
                 &mut Vec::new(),
             )

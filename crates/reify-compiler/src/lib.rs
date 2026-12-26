@@ -703,9 +703,13 @@ fn compile_module_body(
     // Runs after all entity/auto/bound phases so templates are fully
     // populated. Mirrors eval's DefEnv template lookup set; see
     // conformance/sub_component_validation.rs. task 4528.
+    let sub_env = ModuleEnv::of(
+        OwnDefinitions::none(&compile_ctx.module).with_templates(&compile_ctx.templates),
+        prelude_refs,
+    );
     conformance::sub_component_validation::check_sub_structure_existence(
         &compile_ctx.templates,
-        prelude_refs,
+        |target| sub_env.resolves_visible_template(target),
         &mut compile_ctx.diagnostics,
     );
 
@@ -825,11 +829,9 @@ pub fn module_trait_contracts(
         parsed,
         prelude,
     );
-    let trait_registry = compile_builder::traits_phase::build_trait_registry(
-        &compiled.trait_defs,
-        resolution.prelude_refs,
-    );
-    TraitContracts::build(&trait_registry, |_| true)
+    ModuleEnv::of(OwnDefinitions::compiled(compiled), resolution.prelude_refs)
+        .trait_contracts()
+        .clone()
 }
 
 /// Compile a parsed module with prelude definitions provided as references.

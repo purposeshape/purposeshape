@@ -14,6 +14,7 @@ use reify_core::{ContentHash, Diagnostic, Type};
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::fields_phase::build_field_registry;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::functions::{check_field_composition_types, collect_composed_field_dependencies};
 use crate::scc;
 use crate::termination::check_recursive_termination;
@@ -172,7 +173,10 @@ pub(crate) fn phase_dup_sig_check(ctx: &mut CompilationCtx) {
 /// verify that the codomain of the inner field matches the domain of the
 /// outer field. Delegates to [`check_field_composition_types`].
 pub(crate) fn phase_field_composition(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
-    let field_registry = build_field_registry(&ctx.fields, prelude);
+    let field_registry = build_field_registry(&ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_fields(&ctx.fields),
+        prelude,
+    ));
 
     for field in &ctx.fields {
         if let CompiledFieldSource::Composed { expr } = &field.source {
@@ -213,7 +217,10 @@ pub(crate) fn phase_augment_composed_captures(
     // `__field.f3` as a self-dep), then reinsert it after the helper
     // returns. This preserves `collect_composed_field_dependencies`'s
     // single-arg shape while keeping the registry build O(n) total.
-    let mut registry = build_field_registry(&ctx.fields, prelude);
+    let mut registry = build_field_registry(&ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_fields(&ctx.fields),
+        prelude,
+    ));
     let mut deps_to_add: Vec<(usize, Vec<reify_core::ValueCellId>)> = Vec::new();
 
     for (idx, field) in ctx.fields.iter().enumerate() {

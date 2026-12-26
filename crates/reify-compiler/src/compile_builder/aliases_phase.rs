@@ -72,8 +72,7 @@ use reify_ast::TypeAliasDecl;
 use reify_core::{Diagnostic, DiagnosticLabel};
 
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::compile_builder::traits_phase::build_trait_registry;
-use crate::name_env;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::type_resolution::{
     ResolutionCtx, TypeAliasEntry, resolve_alias_dfs, validate_pub_parametric_alias_def_site,
 };
@@ -218,12 +217,16 @@ pub(crate) fn phase_validate_pub_parametric_alias_defs(
         return;
     }
 
-    let template_registry: HashMap<String, &TopologyTemplate> =
-        name_env::ctor_template_registry(&ctx.templates, prelude_refs);
+    let env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module)
+            .with_templates(&ctx.templates)
+            .with_traits(&ctx.trait_defs),
+        prelude_refs,
+    );
+    let template_registry: &HashMap<String, &TopologyTemplate> = env.ctor_view();
 
     // Build trait registry (same composition as phase_pending_bound_checks).
-    let trait_registry: HashMap<String, &CompiledTrait> =
-        build_trait_registry(&ctx.trait_defs, prelude_refs);
+    let trait_registry: &HashMap<String, &CompiledTrait> = env.trait_registry();
 
     // Derive the set of known trait names from the trait_registry keys.
     // ctx.resolution_trait_names is empty here — phase_traits moves it out

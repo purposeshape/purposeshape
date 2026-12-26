@@ -272,6 +272,7 @@ pub struct ModuleEnv<'a> {
     alias_bindings: OnceCell<Bindings<'a, CompiledTypeAlias>>,
     unit_bindings: OnceCell<Bindings<'a, CompiledUnit>>,
     units: OnceCell<UnitRegistry>,
+    tier_templates: OnceCell<Bindings<'a, TopologyTemplate>>,
     tier_ctor_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
     ctor_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
     sub_target_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
@@ -297,6 +298,7 @@ impl<'a> ModuleEnv<'a> {
             alias_bindings: OnceCell::new(),
             unit_bindings: OnceCell::new(),
             units: OnceCell::new(),
+            tier_templates: OnceCell::new(),
             tier_ctor_view: OnceCell::new(),
             ctor_view: OnceCell::new(),
             sub_target_view: OnceCell::new(),
@@ -337,6 +339,19 @@ impl<'a> ModuleEnv<'a> {
     pub fn functions(&self) -> &Bindings<'a, CompiledFunction> {
         self.functions
             .get_or_init(|| name_env::bind(self.own.functions, self.tier.iter().copied()))
+    }
+
+    /// [`name_env::bind`] of `local`, a growing slice of the module's own
+    /// functions, over the tier: the in-progress function table's binding.
+    /// Not memoised: `local` changes between calls.
+    pub fn functions_over<'b>(
+        &'b self,
+        local: &'b [CompiledFunction],
+    ) -> Bindings<'b, CompiledFunction> {
+        name_env::bind(
+            local,
+            self.tier.iter().map(|&module| -> &'b CompiledModule { module }),
+        )
     }
 
     /// The module's trait bindings, by [`name_env::bind`].
@@ -407,6 +422,13 @@ impl<'a> ModuleEnv<'a> {
         })
     }
 
+    /// Every template the tier binds by name, of any kind, by
+    /// [`name_env::bind`] over the tier alone, with each winner's origin.
+    pub fn tier_templates(&self) -> &Bindings<'a, TopologyTemplate> {
+        self.tier_templates
+            .get_or_init(|| name_env::bind::<TopologyTemplate, _>(&[], self.tier.iter().copied()))
+    }
+
     /// The tier's constructor view, by [`name_env::prelude_ctor_view`].
     fn tier_ctor_view(&self) -> &HashMap<String, &'a TopologyTemplate> {
         self.tier_ctor_view
@@ -417,9 +439,8 @@ impl<'a> ModuleEnv<'a> {
     /// its own templates of every kind, then the tier STRUCTURES that win
     /// their name.
     pub fn ctor_view(&self) -> &HashMap<String, &'a TopologyTemplate> {
-        self.ctor_view.get_or_init(|| {
-            name_env::overlay_local_templates(self.tier_ctor_view(), self.own.templates)
-        })
+        self.ctor_view
+            .get_or_init(|| name_env::ctor_template_registry(self.own.templates, &self.tier))
     }
 
     /// The tier's constructor view with `local`, a growing slice of the
@@ -438,11 +459,11 @@ impl<'a> ModuleEnv<'a> {
     /// templates in place of each entry of their name.
     pub fn sub_target_view(&self) -> &HashMap<String, &'a TopologyTemplate> {
         self.sub_target_view.get_or_init(|| {
-            let tier: HashMap<String, &'a TopologyTemplate> =
-                name_env::bind::<TopologyTemplate, _>(&[], self.tier.iter().copied())
-                    .winners()
-                    .map(|t| (t.name.clone(), t))
-                    .collect();
+            let tier: HashMap<String, &'a TopologyTemplate> = self
+                .tier_templates()
+                .winners()
+                .map(|t| (t.name.clone(), t))
+                .collect();
             name_env::overlay_local_templates(&tier, self.own.templates)
         })
     }

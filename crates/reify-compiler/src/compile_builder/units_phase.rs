@@ -11,6 +11,7 @@ use reify_ast::UnitDecl;
 use reify_core::{Diagnostic, DiagnosticLabel};
 
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::name_env;
 use crate::type_resolution::compile_unit;
 use crate::types::{CompiledModule, CompiledUnit};
@@ -26,7 +27,9 @@ pub fn seed_prelude_units(
     registry: &mut UnitRegistry,
     prelude: &[&CompiledModule],
 ) -> Vec<Diagnostic> {
-    let bindings = name_env::bind::<CompiledUnit, _>(&[], prelude.iter().copied());
+    // The prelude's tier env: no module is named here.
+    let tier_env = ModuleEnv::of(OwnDefinitions::unnamed(), prelude);
+    let bindings = tier_env.unit_bindings();
     for winner in bindings.winning_candidates() {
         let module = winner
             .origin

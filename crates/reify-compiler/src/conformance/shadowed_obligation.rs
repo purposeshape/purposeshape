@@ -21,9 +21,9 @@ use reify_ast::Declaration;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 
 use crate::entity_def_ref::EntityDefRef;
-use crate::name_env;
+use crate::name_env::Bindings;
 use crate::type_resolution::ResolutionCtx;
-use crate::types::{CompiledModule, TopologyTemplate};
+use crate::types::TopologyTemplate;
 
 /// The structure name `declared` obliges a conformer to write, when this
 /// module's enum shadow (`rctx`'s) makes that name unwritable.
@@ -46,14 +46,19 @@ pub(crate) fn shadowed_structure_name<'t>(
 /// obligation error is reported.
 pub(crate) struct ObligationProvenance<'a> {
     declarations: &'a [Declaration],
-    prelude: &'a [&'a CompiledModule],
+    /// The templates the module's tier binds, with each winner's origin: the
+    /// module env's `tier_templates`.
+    prelude_templates: &'a Bindings<'a, TopologyTemplate>,
 }
 
 impl<'a> ObligationProvenance<'a> {
-    pub(crate) fn new(declarations: &'a [Declaration], prelude: &'a [&'a CompiledModule]) -> Self {
+    pub(crate) fn new(
+        declarations: &'a [Declaration],
+        prelude_templates: &'a Bindings<'a, TopologyTemplate>,
+    ) -> Self {
         Self {
             declarations,
-            prelude,
+            prelude_templates,
         }
     }
 
@@ -109,7 +114,7 @@ impl<'a> ObligationProvenance<'a> {
     /// from the declaring trait's home module fixes that, and belongs to the
     /// `name_env` fold the module doc names.
     fn declaring_module(&self, name: &str) -> Option<String> {
-        name_env::bind::<TopologyTemplate, _>(&[], self.prelude.iter().copied())
+        self.prelude_templates
             .winning_candidates()
             .iter()
             .find(|candidate| candidate.definition.name == name)
@@ -125,6 +130,7 @@ mod tests {
     use reify_core::ModulePath;
 
     use super::*;
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
     use crate::type_resolution::{EnumShadow, ResolutionCtx};
 
     fn shadowing(names: &[&str]) -> EnumShadow {
@@ -203,7 +209,9 @@ mod tests {
     #[test]
     fn unknown_provenance_names_no_module_and_labels_only_the_conformer() {
         let conformer_span = SourceSpan::new(3, 9);
-        let error = ObligationProvenance::new(&[], &[]).obligation_error(
+        let path = ModulePath::single("consumer");
+        let tier_env = ModuleEnv::of(OwnDefinitions::none(&path), &[]);
+        let error = ObligationProvenance::new(&[], tier_env.tier_templates()).obligation_error(
             &conformer(conformer_span),
             "Tr",
             "m",
@@ -235,8 +243,9 @@ mod tests {
         );
         const CONSUMER: &str = "enum N { A }\n";
         let consumer = parsed("consumer", CONSUMER);
-        let prelude = [&lib];
-        let error = ObligationProvenance::new(&consumer.declarations, &prelude).obligation_error(
+        let tier_env = ModuleEnv::of(OwnDefinitions::none(&consumer.path), &[&lib]);
+        let error = ObligationProvenance::new(&consumer.declarations, tier_env.tier_templates())
+            .obligation_error(
             &conformer(SourceSpan::new(0, 1)),
             "Tr",
             "m",
