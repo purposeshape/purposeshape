@@ -386,7 +386,7 @@ mod tests {
         ("concentric", Arity::Exact(2)),
         ("flush", Arity::Exact(2)),
         ("offset", Arity::Exact(3)),
-        ("tangent", Arity::Range(3, 4)),
+        ("tangent", Arity::Range(2, 4)),
         ("fasten", Arity::Exact(2)),
         ("angle", Arity::Exact(3)),
         ("distance", Arity::Exact(3)),
@@ -596,7 +596,8 @@ mod tests {
 
     /// A relation row resolves at exactly its declared arity. The arity-2
     /// datum / geometry-query forms of `offset`, `angle` and `distance` stay
-    /// with their legacy families, and tangent's two arities are ONE row.
+    /// with their legacy families, and tangent's carried (2) and explicit
+    /// (3|4) arities are ONE row.
     #[test]
     fn lookup_resolves_relation_rows_only_at_their_declared_arity() {
         for (name, arity) in RELATION_ROWS {
@@ -610,7 +611,7 @@ mod tests {
                 );
             }
         }
-        for name in ["offset", "angle", "distance", "tangent"] {
+        for name in ["offset", "angle", "distance"] {
             assert_eq!(
                 lookup(name, 2),
                 None,
@@ -618,6 +619,7 @@ mod tests {
                  belongs to a legacy family"
             );
         }
+        assert_eq!(lookup("tangent", 2), Some(BuiltinId::Tangent));
         assert_eq!(lookup("tangent", 3), Some(BuiltinId::Tangent));
         assert_eq!(lookup("tangent", 4), Some(BuiltinId::Tangent));
     }
@@ -873,13 +875,11 @@ mod lint {
         /// Retiring those three is the analysis family's end-state migration —
         /// it needs τ-numeric's ArgSlot vocabulary + `E_BuiltinArgShape` wiring
         /// and leaf θ's corpus migration, and must land as one diff.
-        /// `tangent` encodes #5540's trailing-radius 3|4 arity, which no
-        /// document or ruling decides — the design doc rules only the
-        /// 2-operand surface form, pending #5588.
+        /// `tangent` left the ledger when #5588 landed the 2-operand form the
+        /// design doc rules (§7), with #5540's trailing radii as its override.
         /// Per PRD §7.3(7) this set is a claim, not an omission: every other
         /// row asserts an independent basis.
-        const EXPECTED_ARTIFACT_ROWS: &[&str] =
-            &["von_mises", "max_shear", "principal_stresses", "tangent"];
+        const EXPECTED_ARTIFACT_ROWS: &[&str] = &["von_mises", "max_shear", "principal_stresses"];
 
         let actual = artifact_basis_rows();
         assert_eq!(

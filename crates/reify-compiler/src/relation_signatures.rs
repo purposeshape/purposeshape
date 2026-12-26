@@ -1390,6 +1390,39 @@ mod tests {
         }
     }
 
+    /// A datum-trait-typed operand placeholder (`CylindricalFeature` etc.).
+    fn trait_arg(name: &str) -> CompiledExpr {
+        arg(Type::TraitObject(name.to_string()))
+    }
+
+    /// A feature operand carrying its radius (task #5588) classifies as the
+    /// same combo as its bare datum, at the carried arity 2 and at the explicit
+    /// arity alike, and the kind split stays undecidable.
+    #[test]
+    fn relation_delta_dof_tangent_classifies_feature_operands() {
+        let cf = || trait_arg("CylindricalFeature");
+        let sf = || trait_arg("SphericalFeature");
+        let pl = || arg(Type::Plane);
+        let r = || arg(Type::length());
+        let cases: [(Vec<CompiledExpr>, u32, &str); 7] = [
+            (vec![cf(), pl()], 2, "(CylindricalFeature, Plane)"),
+            (vec![pl(), cf()], 2, "(Plane, CylindricalFeature)"),
+            (vec![cf(), cf()], 1, "(CylindricalFeature, CylindricalFeature)"),
+            (vec![sf(), pl()], 1, "(SphericalFeature, Plane)"),
+            (vec![pl(), sf()], 1, "(Plane, SphericalFeature)"),
+            (vec![sf(), sf()], 1, "(SphericalFeature, SphericalFeature)"),
+            (vec![cf(), pl(), r()], 2, "(CylindricalFeature, Plane, r)"),
+        ];
+        for (args, dof, what) in &cases {
+            assert_eq!(relation_delta_dof("tangent", args), Some(*dof), "{what}");
+            assert_eq!(
+                relation_delta_dof_kinds("tangent", args),
+                None,
+                "{what}: the kind split stays undecidable for joint_self_check"
+            );
+        }
+    }
+
     // ── ΔDOF kind split: relation_delta_dof_kinds (task 4396 β) ───────────────
     //
     // The companion to `relation_delta_dof` that publishes the rotational vs
