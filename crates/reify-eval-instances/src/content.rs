@@ -27,7 +27,7 @@ use reify_eval_source::PortBody;
 use reify_eval_source::{
     Argument, ArgumentScope, At, AutoParameter, CollectionMember, CollectionRoot, Connection,
     Connector, DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable,
-    Sense, UnitId, UnresolvedTypeArgument, Visibility, WrittenAuto, WrittenObjective,
+    PathArgument, Sense, UnitId, UnresolvedTypeArgument, Visibility, WrittenAuto, WrittenObjective,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -79,6 +79,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         constructor_autos,
         objective,
         arguments,
+        path_arguments,
         applied,
         collection,
         connection,
@@ -102,6 +103,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     constructor_autos.hash(state);
     hash_objective(objective.as_ref(), state);
     hash_arguments(arguments, state);
+    hash_path_arguments(path_arguments, state);
     applied.hash(state);
     hash_collection(collection.as_ref(), state);
     hash_connection(connection.as_ref(), state);
@@ -219,6 +221,16 @@ pub(crate) fn hash_arguments<H: Hasher>(arguments: &[Argument], state: &mut H) {
     }
 }
 
+/// A list of arguments written by path, hashed as its count, then each one's
+/// hops and argument in order.
+pub(crate) fn hash_path_arguments<H: Hasher>(paths: &[PathArgument], state: &mut H) {
+    state.write_usize(paths.len());
+    for PathArgument { through, argument } in paths {
+        through.hash(state);
+        hash_argument(argument, state);
+    }
+}
+
 fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     let Argument {
         parameter,
@@ -254,11 +266,13 @@ fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut
             for KeyedEntry {
                 key,
                 arguments,
+                path_arguments,
                 braces,
             } in entries
             {
                 key.hash(state);
                 hash_arguments(arguments, state);
+                hash_path_arguments(path_arguments, state);
                 hash_braces(braces.as_ref(), state);
             }
         }

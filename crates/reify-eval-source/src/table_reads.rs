@@ -125,4 +125,13 @@ pub enum UnlistedUnknown {
     /// The cell `cell` of the port `port`'s body, written `auto`: a port's
     /// own unknown, which `problem` cannot list; not built here.
     PortCell { port: PathName, cell: PathName },
+    /// An `auto` written by path for `parameter` (`sub m : Mid { leaf.t =
+    /// auto }`): `through` is the sub, or the keyed collection, the braces are
+    /// written on, then the subs the path passes through, outermost first.
+    /// No instance declares a cell for it until leaf ψ₄ (#12087) declares
+    /// it at its writer.
+    PathArgument {
+        through: Vec<PathName>,
+        parameter: PathName,
+    },
 }

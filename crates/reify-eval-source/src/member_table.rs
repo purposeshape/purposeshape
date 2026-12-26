@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use reify_ast::{
-    ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl, ParamDecl,
-    PortDecl, PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
+    AssignmentPath, ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl,
+    MemberDecl, ParamDecl, PortDecl, PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr,
+    TypeExprKind,
 };
 use reify_compiler::{
     CompilationScope, CompiledSourceUnit, CompiledTrait, ElementBinder, SourceUnitNames,
@@ -49,7 +50,8 @@ use crate::table_collections::{TableCollections, element_written, list_or_keyed}
 use crate::table_reads::TableReads;
 use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument};
 use crate::unit::{
-    self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink, WrittenInstance,
+    self, Argument, PathArgument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink,
+    WrittenInstance,
 };
 use crate::unit_id::UnitId;
 use crate::written_auto::is_auto;
@@ -88,8 +90,12 @@ pub struct Member {
     /// form, and for an objective in a purpose's body.
     pub objective: Option<WrittenObjective>,
     /// The arguments a sub, an applied constraint definition or an applied
-    /// purpose writes; a purpose's subjects are none of them.
+    /// purpose writes; a purpose's subjects are none of them. A single sub's
+    /// assignment written by path is not among them.
     pub arguments: Vec<Argument>,
+    /// The arguments a single sub's braces write by path, for a parameter of
+    /// an instance below it ([`PathArgument`]); empty for every other form.
+    pub path_arguments: Vec<PathArgument>,
     /// What a `purpose Name(args)` line applies, and where it binds each
     /// subject; `None` for every other form, and for an application that is
     /// reported.
@@ -263,6 +269,8 @@ pub struct KeyedEntry {
     /// The arguments the entry's braces write, their guards numbered among
     /// the entry's own braces guards.
     pub arguments: Vec<Argument>,
+    /// The arguments the entry's braces write by path ([`PathArgument`]).
+    pub path_arguments: Vec<PathArgument>,
     /// The members the entry's braces write besides its assignments, lowered
     /// as a single sub's are ([`Member::braces`]). An entry is always written
     /// with braces, so this is `Some`, of an empty table when they hold
@@ -609,6 +617,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         constructor_autos: Vec::new(),
         objective: None,
         arguments: Vec::new(),
+        path_arguments: Vec::new(),
         applied: None,
         collection: None,
         connection: None,
@@ -821,6 +830,7 @@ struct LoweredForm {
     unit: Option<UnitId>,
     unknown: bool,
     arguments: Vec<Argument>,
+    path_arguments: Vec<PathArgument>,
     applied: Option<AppliedPurpose>,
     collection: Option<CollectionMember>,
     connection: Option<Connection>,
@@ -841,6 +851,7 @@ impl LoweredForm {
             unit: None,
             unknown: false,
             arguments: Vec::new(),
+            path_arguments: Vec::new(),
             applied: None,
             collection: None,
             connection: None,
@@ -877,6 +888,7 @@ impl LoweredForm {
             constructor_autos: Vec::new(),
             objective,
             arguments: self.arguments,
+            path_arguments: self.path_arguments,
             applied: self.applied,
             collection: self.collection,
             connection: self.connection,
@@ -1366,10 +1378,12 @@ impl<'l> Lowering<'l> {
             &mut self.units,
         );
         let single = list_or_keyed(sub).is_none();
-        let (arguments, braces) = if single {
-            self.written_instance(&WrittenInstance::of_sub(sub), written, site.own)
+        let (arguments, path_arguments, braces) = if single {
+            let (written, braces) =
+                self.written_instance(&WrittenInstance::of_sub(sub), written, site.own);
+            (written.arguments, written.paths, braces)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), Vec::new(), None)
         };
         if single
             && written.braces.is_none()
@@ -1386,6 +1400,7 @@ impl<'l> Lowering<'l> {
         }
         LoweredForm {
             arguments,
+            path_arguments,
             collection,
             at,
             braces,
@@ -1660,7 +1675,8 @@ impl<'l> Lowering<'l> {
             let (arguments, braces) = self.written_instance(&instance, written, own);
             entries.push(KeyedEntry {
                 key: PathKey::new(entry.key.as_str()),
-                arguments,
+                arguments: arguments.arguments,
+                path_arguments: arguments.paths,
                 braces,
             });
         }
@@ -1786,7 +1802,7 @@ impl<'l> Lowering<'l> {
         instance: &WrittenInstance<'_>,
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
-    ) -> (Vec<Argument>, Option<MemberTable>) {
+    ) -> (unit::InstanceArguments, Option<MemberTable>) {
         let target = resolved_sub(
             self.subs,
             instance.span,
@@ -1855,12 +1871,18 @@ impl<'l> Lowering<'l> {
                     },
                 });
         let units = own.and(braces_scope.as_ref());
+        let path_type = |path: &AssignmentPath| {
+            target
+                .as_ref()
+                .and_then(|target| path_parameter_type(target, path, self.modules))
+        };
         let arguments = unit::instance_arguments(
             instance,
             written.names,
             own,
             units,
             parameter_type,
+            path_type,
             self.diagnostics,
             &mut self.units,
         );
@@ -2105,6 +2127,39 @@ impl<'l> Lowering<'l> {
 /// What the sub `name` written at `span`, whose written target is `element`,
 /// resolves to: as `subs` resolves it, or in a purpose's body, whose subs are
 /// not resolved ahead, the definition `element` binds to in `names`.
+/// The declared type of the parameter `path` ends at, the path written in the
+/// braces of an instance of `target`: each hop but the last a single sub of
+/// the definition the previous hop resolves to, by its existing-compile
+/// template, read in the module that declares that definition. `None` where
+/// a hop does not resolve so, a hop of a generic or collection sub included,
+/// or the last name is no cell of a definition reached; whether the path is
+/// a fault is judged once every table exists ([`crate::path_arguments`]).
+fn path_parameter_type(
+    target: &SubTarget<'_>,
+    path: &AssignmentPath,
+    modules: &ModuleSet<'_, '_>,
+) -> Option<Type> {
+    let (last, hops) = path.hops().split_last()?;
+    let mut template = target.template;
+    let mut module = modules.module(target.name.module())?;
+    for hop in hops {
+        let sub = template
+            .sub_components
+            .iter()
+            .find(|sub| sub.name == hop.name)
+            .filter(|sub| !sub.is_collection && sub.type_args.is_empty())?;
+        let next = module.sub_target(&sub.structure_name)?;
+        if !next.template.type_params.is_empty() {
+            return None;
+        }
+        module = modules.module(next.name.module())?;
+        template = next.template;
+    }
+    template_cell_type(template, &last.name)
+        .filter(|ty| **ty != Type::Error)
+        .cloned()
+}
+
 fn resolved_sub<'s, 'm: 's>(
     subs: Option<&'s ResolvedSubs<'s>>,
     span: SourceSpan,

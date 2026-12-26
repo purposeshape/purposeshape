@@ -863,8 +863,6 @@ pub enum DiagnosticCode {
     CostRobustnessTradeoffNotAccepted,
     /// Error: a sub's argument names no parameter of its definition.
     SubArgumentNamesNoParameter,
-    /// Error: the new engine meets an assignment by path in a sub's braces.
-    PathArgumentNotBuilt,
     /// Error: a parse error with no more specific kind.
     ParseSyntaxError,
     /// Error: the grammar joined a member-list line onto the previous member.

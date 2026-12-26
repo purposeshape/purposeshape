@@ -698,7 +698,7 @@ impl<'d> Pass<'d> {
 /// written `auto`, or as a constructor's that has no anchor in `anchored`,
 /// in the units of `table`'s members, its subs' placements, its
 /// connectors' arguments and its ports' cells, and with `arguments` those
-/// its subs' arguments write.
+/// its subs' arguments write, and each `auto` they write by path.
 fn unlisted_in_units(
     frame: Frame<'_>,
     table: &MemberTable,
@@ -732,6 +732,17 @@ fn unlisted_in_units(
         if arguments {
             for written in written_instances(member) {
                 units.extend(written.arguments.iter().flat_map(argument_units));
+                for path in written.path_arguments {
+                    if path.argument.unknown {
+                        found.push(UnlistedUnknown::PathArgument {
+                            through: std::iter::once(written.holder.sub.clone())
+                                .chain(path.through.iter().cloned())
+                                .collect(),
+                            parameter: path.argument.parameter.clone(),
+                        });
+                    }
+                    units.extend(argument_units(&path.argument));
+                }
             }
         }
         if let Some(connector) = member.connector() {

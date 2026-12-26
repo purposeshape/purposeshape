@@ -123,7 +123,7 @@ pub use table_affects::{
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
-pub use unit::{Argument, ArgumentScope, Unit, Units};
+pub use unit::{Argument, ArgumentScope, PathArgument, Unit, Units};
 pub use unit_content::UnitContent;
 pub use unit_id::UnitId;
 
