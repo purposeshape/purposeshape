@@ -218,7 +218,7 @@ This matters because needle-list checks can only catch plan lines they already k
 
 **Three deliberate exception classes:**
 
-1. The **gui-feature steps** are *mixed* — each runs `./scripts/ensure-gui-sidecar-placeholder.sh` **and** cargo (`cargo clippy -p reify-gui --features gui` on the gui-feature clippy pass; the task-5076 gui-feature test pass runs `cargo nextest run -p reify-gui`). Both are CARGO steps: the boundary rule is conservative, and any step that reaches cargo keeps the export.
+1. The **gui-feature steps** are *mixed* — each runs `./scripts/ensure-gui-sidecar-placeholder.sh` **and** cargo (`cargo clippy -p reify-gui --features gui` on the gui-feature clippy pass; since task 12926 the task-5076 gui-feature test pass is a build, `scripts/build-test-programs.py ... -- -p reify-gui --features gui`, then a `cargo nextest list` and a `cargo nextest run` over that build's `--binaries-metadata` and `--cargo-metadata` files, filtered to `package(reify-gui)`). All are CARGO steps: the boundary rule is conservative, and any step that reaches cargo keeps the export. The pass's naming step (`scripts/name-test-programs.py`) is a TOOL step, under the scrub: it runs no sidecar placeholder, and its one cargo call is `cargo metadata --no-deps`, which builds nothing, like the one `scripts/harness_layout.py`'s TOOL steps make.
 2. The **backgrounded node lane** is a `MAIN_SHELL` step the executor runs structurally, in the background. It carries the scrub at the head of its own command (`render.node_lane_command`), not through `StepKind.scrubs`. The executor routes it by its kind and record, never by its text.
 3. **Builtin steps** (`echo`, `test`, `false`) and the two semaphore `SENTINEL` steps, which the executor handles itself. Nothing external to shadow.
 
@@ -275,7 +275,7 @@ The entry is a bridge until #9113 partitions the member over a fixture lib. By #
 
 **Offline-deep rows are not whole-tree evidence.** An offline-role `test all` ledger row runs a debug and a release nextest step, each filtered to the heavy partition (task 10837), so its PASS says nothing about other crates' lib tests.
 
-**Activation.** The knob is **red tier** (restart-only): a reload accepts it into the file but it stays inert until the next orchestrator restart or redeploy after landing. Guard: `tests/infra/test_merge_verify_workspace_seam.sh` pins the knob and checks that the merge-role `test_command` still plans `cargo nextest run --workspace`.
+**Activation.** The knob is **red tier** (restart-only): a reload accepts it into the file but it stays inert until the next orchestrator restart or redeploy after landing. Guard: `tests/infra/test_merge_verify_workspace_seam.sh` pins the knob and checks that the merge-role `test_command` still plans a whole-workspace debug pass: since task 12926, a `scripts/build-test-programs.py ... -- --workspace` build line and a `cargo nextest run` over the debug pass's binaries metadata that selects no package with a `package()` term (the heavy filter's `package() & binary()` exclusions do not count).
 
 ## Merge-worker trivial-pass drift guard (background)
 
