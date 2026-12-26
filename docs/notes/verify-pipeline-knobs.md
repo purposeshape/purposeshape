@@ -93,7 +93,6 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE` | text | `target/reify-confirm-failed-release.json` | tree OID the release manifest was recorded against |
 | `REIFY_VERIFY_CONFIRM_RECORD_GUI` | text | `target/reify-confirm-failed-gui.json` | failing gui vitest tests and the step's exit a recording run wrote, for --confirm-failed |
 | `REIFY_VERIFY_CONFIRM_EVENTS_GUI` | text | `target/reify-confirm-gui-events.jsonl` | event stream the gui vitest reporter appends during a recording run |
-| `REIFY_VERIFY_CONFIRM_JUNIT` | text | `target/nextest/default/reify-confirm.xml` | JUnit report nextest writes for the recording and confirm passes |
 | `REIFY_VERIFY_CONFIRM_LOG` | text | derived: `<repo root>/target/reify-confirm-failed.log` | private log that takes every --confirm-failed diagnostic |
 | `REIFY_VERIFY_CONFIRM_OUTCOME` | text | `target/reify-confirm-failed-outcome.json` | --confirm-failed's structured answer: the recorded ids it reproduced, cleared and left inconclusive |
 | `REIFY_VERIFY_CONFIRM_DETECT_RECORD` | text | `target/reify-confirm-failed-detect.json` | a recording test run's verdict, its tree, exit status and failing steps, which --confirm-failed reads when no leg recorded an id |
@@ -112,6 +111,8 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_REAPER_GRACE_SECS` | text | 10 | seconds teardown waits between TERM and KILL; a value that is not a number means no wait |
 | **Diagnostics** | | | |
 | `REIFY_VERIFY_DEBUG` | flag-one | empty | exactly 1: an internal Python error also prints its traceback to stderr |
+| **Test seams (not operator knobs)** | | | |
+| `REIFY_VERIFY_CONFIRM_JUNIT` | text | derived: `<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report` | test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes |
 
 ## Exit-75 premise correction & clock-stop seam
 

@@ -189,6 +189,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 | `default_profile` | debug | both | both (release before task 10837) | both |
 | `prio_class` (CARGO_PRIO incl. degraded-tool warnings) | `nice -n 15 ionice -c 2 -n 7 ` | `nice -n 5 ` | `nice -n 19 ionice -c3 ` | `nice -n 19 ionice -c3 ` |
 | `force_scope_all` | no | yes | no | yes |
+| `force_profile_both` (a narrower `--profile` widens to both, with the JSON header's `profile_widened` and, for `test`/`all`, a notice; task 12466) | no | yes | no | no |
 | `jobserver` | task FIFO | merge FIFO | none | task FIFO |
 | `heavy` | exclude-eligible (knob) | exclude-eligible (knob) | only | none (runs all) |
 | `runs_ignored_in` (`--run-ignored all`) | — | — | release | — |
@@ -276,7 +277,7 @@ ScopeDecision(run_rust, run_gui, run_occt_gate, run_gui_vitest, gui_path_signal,
 ### D7 — Machine-readable plan: `--print-plan=json`
 
 `--print-plan` (text) is unchanged. `--print-plan=json` prints JSON lines with `"v": 1`:
-- `header` (action, profile, profiles, scope, include_infra, role);
+- `header` (action, profile, profiles, profile_widened, scope, include_infra, role);
 - `scope` (the D5 record);
 - `narrowing` (narrow_active, affected[], closure[], from_diff);
 - `heavy_partition`;
@@ -354,6 +355,7 @@ New lines must never start with `FAILED `, end in ` FAILED`, begin `error: could
 
   It talks to `scripts/verify-ledger.py` through that script's CLI, as today. Since #9035 the ledger takes each step's typed `phase` and no longer re-parses step text.
 - **Confirm.** `--confirm-failed` is a separate, non-fatal runner (critic K1). It never routes through `run_step`'s exit-on-failure.
+  - Validation refuses it, exit 64, under a role whose `force_profile_both` is set (task 12466): that role's planner would widen each profile's one-profile rerun to both passes, which share one JUnit report.
   - After validation it saves the real stdout and stderr on two non-inheritable fds, then `dup2`s the private log over fd 2. Diagnostics from that point on reach the log, as today.
   - For each profile in `PROFILES` it builds its own `Invocation(action=test, profile=P, scope=all, include_infra=0)`, under the confirm env overrides today's child receives (`REIFY_VERIFY_RETRY_SCOPE=failed_only`, the manifest as both filter files, the tree OID, the scratch sidecar/manifest paths, `REIFY_VERIFY_NEXTEST_CONFIG`). It builds that plan in-process; there is no re-invocation and no awk.
   - It runs only the `CARGO` steps between the region sentinels. Sentinels are not executed, and the psi/compile gates precede ACQUIRE, so they are outside the region.

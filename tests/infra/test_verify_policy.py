@@ -489,6 +489,7 @@ D3_FIELDS = (
     "default_profile",
     "prio_class",
     "force_scope_all",
+    "force_profile_both",
     "jobserver",
     "heavy",
     "runs_ignored_in",
@@ -506,13 +507,13 @@ D3_FIELDS = (
 )
 T, F = True, False
 D3_ROWS = {
-    "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, "task", "exclude-eligible", [], T, F,
+    "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, F, "task", "exclude-eligible", [], T, F,
              None, "release-sensitive", "selective", F, F, F, T, F, F),
-    "merge": ("both", "nice -n 5 ", T, "merge", "exclude-eligible", [], T, F,
+    "merge": ("both", "nice -n 5 ", T, T, "merge", "exclude-eligible", [], T, F,
               None, "release-sensitive", "wholesale", T, T, F, T, T, T),
-    "offline": ("both", "nice -n 19 ionice -c3 ", F, "none", "only", ["release"], F, T,
+    "offline": ("both", "nice -n 19 ionice -c3 ", F, F, "none", "only", ["release"], F, T,
                 "13h", "workspace", "selective", F, F, F, F, F, F),
-    "background": ("both", "nice -n 19 ionice -c3 ", T, "task", "none", [], T, F,
+    "background": ("both", "nice -n 19 ionice -c3 ", T, F, "task", "none", [], T, F,
                    None, "release-sensitive", "wholesale", F, F, T, T, F, T),
 }
 D4_FIELDS = (
@@ -1031,6 +1032,58 @@ class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):
                     "(integrity gate never narrows, contract C2)"
                 )
                 self.assertEqual(notice in stderr.splitlines(), forced)
+
+
+class TestForcedProfile(unittest.TestCase):
+    """force_profile_both widens a narrower --profile to both, with a notice and the JSON header's
+    profile_widened; a role that does not force takes the argument, or its default_profile."""
+
+    PROFILE_ARGS = ((), ("--profile", "debug"), ("--profile", "release"), ("--profile", "both"))
+    NARROWER = ("debug", "release")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.roles, _ = python_roles(base_env())
+
+    def test_profile_argument_under_every_role(self):
+        for role in ROLES:
+            policy = self.roles[role]["policy"]
+            forced = policy["force_profile_both"]
+            for profile_args in self.PROFILE_ARGS:
+                asked = profile_args[1] if profile_args else None
+                with self.subTest(role=role, profile=asked):
+                    outcome = run_shim(
+                        ["test", "--scope", "all", *profile_args, "--print-plan=json"],
+                        base_env(DF_VERIFY_ROLE=role),
+                    )
+                    (header,) = [line for line in json_lines(outcome) if line["record"] == "header"]
+                    widened = forced and asked in self.NARROWER
+                    expected = "both" if forced else (asked or policy["default_profile"])
+                    self.assertEqual(header["profile"], expected)
+                    self.assertIn("profile_widened", header)
+                    self.assertEqual(header["profile_widened"], "role_forces_both" if widened else None)
+                    notice = f"verify.sh: DF_VERIFY_ROLE={role} — forcing --profile both (was --profile {asked})"
+                    self.assertEqual(notice in outcome.stderr.splitlines(), widened, outcome.stderr)
+                    self.assertFalse(
+                        any("forcing --profile both" in line for line in outcome.stderr.splitlines())
+                        and not widened,
+                        outcome.stderr,
+                    )
+
+    def test_an_action_without_tests_announces_no_widening(self):
+        # --profile steers only the test family; lint and typecheck ignore it.
+        for action in ("lint", "typecheck"):
+            with self.subTest(action=action):
+                outcome = run_shim(
+                    [action, "--scope", "all", "--profile", "debug", "--print-plan=json"],
+                    base_env(DF_VERIFY_ROLE="merge"),
+                )
+                self.assertEqual(outcome.returncode, 0, outcome.stderr)
+                self.assertEqual(
+                    [line for line in outcome.stderr.splitlines() if "forcing --profile both" in line],
+                    [],
+                    outcome.stderr,
+                )
 
 
 class TestPrioDegradedTools(unittest.TestCase):

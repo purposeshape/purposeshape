@@ -685,7 +685,21 @@ class TestNextestConfigPath(unittest.TestCase):
         default = config["profile"]["default"]
         self.assertEqual(default["test-threads"], 3)
         self.assertIsInstance(config["test-groups"]["occt"]["max-threads"], int)
-        self.assertEqual(default["junit"]["path"], "reify-confirm.xml")
+
+    def test_the_generated_config_and_the_readers_name_one_confirm_report(self):
+        env = base_env(TMPDIR=str(self.tmpdir), REIFY_NEXTEST_TEST_THREADS="2")
+        self.assertNotIn("REIFY_VERIFY_CONFIRM_JUNIT", env)
+        config = nextest.generate_config(env, None, REPO_ROOT)
+        self.assertIsInstance(config, nextest.NextestConfig)
+        self.addCleanup(Path(config.path).unlink, missing_ok=True)
+        generated = tomllib.loads(Path(config.path).read_text())
+        # nextest resolves a profile's report under <target dir>/nextest/<profile>/.
+        written = Path("target") / "nextest" / "default" / generated["profile"]["default"]["junit"]["path"]
+        self.assertEqual(written, Path(nextest.confirm_report(env)))
+
+    def test_the_confirm_report_test_seam_is_taken_verbatim(self):
+        env = base_env(REIFY_VERIFY_CONFIRM_JUNIT="some/where/else.xml")
+        self.assertEqual(nextest.confirm_report(env), "some/where/else.xml")
 
     def test_a_callers_mesh_worker_is_named_verbatim(self):
         config = self.generated_config(
@@ -718,6 +732,18 @@ class TestNextestConfigPath(unittest.TestCase):
                 self.assertEqual(run.returncode, 64, run.stderr)
                 self.assertEqual(run.stdout, "")
                 self.assertIn("REIFY_MESH_WORKER", run.stderr)
+                self.assertEqual(self.config_files(), set())
+
+    def test_a_report_name_toml_or_the_readers_cannot_hold_is_refused(self):
+        # One file beside nextest's other reports, in a TOML string held verbatim.
+        for value in ("a/b.xml", 'a"b.xml', "a\\b.xml", "a\nb.xml", "a\tb.xml"):
+            with self.subTest(value=value):
+                run = self.generate(base_env(TMPDIR=str(self.tmpdir), **{nextest.JUNIT_NAME: value}))
+                self.assertEqual(run.returncode, 64, run.stderr)
+                self.assertEqual(run.stdout, "")
+                errors = [line for line in run.stderr.splitlines() if line.startswith("gen-nextest-config.sh: ERROR")]
+                self.assertEqual(len(errors), 1, run.stderr)
+                self.assertIn(nextest.JUNIT_NAME, errors[0])
                 self.assertEqual(self.config_files(), set())
 
     def test_a_relative_mesh_worker_path_is_refused(self):
@@ -1174,7 +1200,7 @@ class TestDeferredFailure(unittest.TestCase):
         cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
 
     def plan(self, steps) -> Plan:
-        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE)
+        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE, None)
         return Plan(
             retry_marker=None, header=header, selective_infra_note=False, scope=self.inputs.decision,
             narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,

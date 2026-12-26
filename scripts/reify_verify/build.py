@@ -91,8 +91,10 @@ from reify_verify.policy import (
     InfraTier,
     PrioResolution,
     Profile,
+    ResolvedProfile,
     RolePolicy,
     resolve_prio,
+    resolve_profile,
     test_build_wall,
     test_wall,
 )
@@ -244,6 +246,7 @@ class Decided:
 
     families: "Families"
     decision: ScopeDecision
+    profile: ResolvedProfile
     step_env: StepEnvironment
     selection: Selection
     narrowing: Narrowing
@@ -282,7 +285,9 @@ def _decide(
 ) -> Decided | Refused:
     """The scope (MERGE_HEAD and the merge base under the raw env), then everything else under
     the planning env. A refusal keeps the diagnostics printed before it."""
+    families = Families.of(action)
     resolved = scope.resolve_scope(invocation, repo_root, env)
+    profile = resolve_profile(invocation.role, invocation.profile_arg)
     step_env = environment.build(invocation.role, role_policy, env, repo_root)
     planning = step_env.planning
     decision, gather_warnings = scope.decide_resolved(resolved, repo_root, planning)
@@ -292,6 +297,9 @@ def _decide(
     )
     diagnostics = (
         *resolved.notices,
+        # --profile steers only the test family: lint and typecheck ignore it, so a widening
+        # that changes nothing they run is not announced.
+        *(profile.notices if families.test else ()),
         *step_env.warnings,
         *gather_warnings,
         *selection_warnings,
@@ -302,7 +310,7 @@ def _decide(
         return Refused((*diagnostics, *declared.lines), declared.exit_code)
     skips, delta_diagnostics = releasescope.decide_release_delta(role_policy, repo_root, planning)
     return Decided(
-        Families.of(action), decision, step_env, selected, narrowed, declared, skips,
+        families, decision, profile, step_env, selected, narrowed, declared, skips,
         (*diagnostics, *delta_diagnostics),
     )
 
@@ -343,7 +351,8 @@ def _compose(
     vitest, vitest_warnings = arm
     header = PlanHeader(
         action=action,
-        profile_selection=invocation.profile_arg or role_policy.default_profile,
+        profile_selection=decided.profile.selection,
+        profile_widened=decided.profile.widened,
         scope=decided.decision.mode,
         include_infra=invocation.include_infra,
         role=invocation.role,

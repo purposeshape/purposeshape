@@ -49,6 +49,9 @@ from reify_verify.policy import (
 
 GEN_NEXTEST_CONFIG = ScriptCall("scripts/gen-nextest-config.sh")
 CLI_TEST_THREADS = "REIFY_NEXTEST_CLI_TEST_THREADS"
+JUNIT_NAME = "REIFY_NEXTEST_JUNIT_NAME"
+# The JUnit report's file name: generate_config hands it to the generator, confirm_report composes its path.
+CONFIRM_REPORT_NAME = "reify-confirm.xml"
 PLACEHOLDER_NAME = "reify-nextest-occt.<print-plan-placeholder>"
 
 
@@ -72,6 +75,19 @@ class NextestConfig:
         """Remove a generated file no plan will name; the caller's file and the placeholder stay."""
         if self.origin is ConfigOrigin.GENERATED:
             Path(self.path).unlink(missing_ok=True)
+
+
+def confirm_report(env: Mapping[str, str]) -> str:
+    """The JUnit report every recording and confirm pass writes, from the repo root.
+
+    nextest resolves a profile's reports under <target dir>/nextest/<profile>/,
+    and every pass runs the default profile, so the report is
+    target/nextest/default/CONFIRM_REPORT_NAME. The REIFY_VERIFY_CONFIRM_JUNIT
+    test seam, when set, replaces the path the readers take; it never moves
+    where nextest writes.
+    """
+    seam = knobs.resolve(knobs.CONFIRM_REPORT_TEST_SEAM, env).value
+    return str(seam) if seam else f"target/nextest/default/{CONFIRM_REPORT_NAME}"
 
 
 def nextest_config_path(
@@ -105,7 +121,11 @@ def generate_config(
     the generator alone: an exported value would reach every nested infra
     suite.
     """
-    generator_env = {**planning_env, CLI_TEST_THREADS: str(test_threads) if test_threads else ""}
+    generator_env = {
+        **planning_env,
+        CLI_TEST_THREADS: str(test_threads) if test_threads else "",
+        JUNIT_NAME: CONFIRM_REPORT_NAME,
+    }
     result = bashcall.run_script(GEN_NEXTEST_CONFIG, (), repo_root, generator_env)
     if result.returncode != 0:
         return Refused(
@@ -209,7 +229,7 @@ class ConfirmRecording:
 
         A path the recorder's quotes cannot hold refuses the plan.
         """
-        read = {knobs.CONFIRM_JUNIT.name: str(knobs.resolve(knobs.CONFIRM_JUNIT, raw_env).value)}
+        read = {knobs.CONFIRM_REPORT_TEST_SEAM.name: confirm_report(raw_env)}
         for profile in profiles:
             policy = PROFILE_TABLE[profile]
             for knob in (policy.confirm_manifest, policy.confirm_sidecar):
@@ -218,7 +238,7 @@ class ConfirmRecording:
         if refused is not None:
             return refused
         return cls(
-            read[knobs.CONFIRM_JUNIT.name],
+            read[knobs.CONFIRM_REPORT_TEST_SEAM.name],
             tuple(
                 (
                     profile,

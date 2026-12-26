@@ -1085,6 +1085,14 @@ class TestConfirmPurity(unittest.TestCase):
 
     MERGED = {
         "confirmed": stubbed("two of three recorded ids still fail", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state()),
+        # A report path with no slash sits at the repo root; the confirm's scratch dir goes beside it.
+        "confirmed, slash-less report": stubbed(
+            "two of three recorded ids still fail, the report named with no slash",
+            *CONFIRM_DEBUG,
+            **OFFLINE,
+            REIFY_VERIFY_CONFIRM_JUNIT="reify-confirm.xml",
+            setup=confirm_state(),
+        ),
         "confirmed in release": stubbed(
             "two of three recorded release ids still fail", *CONFIRM_RELEASE, **OFFLINE,
             setup=confirm_state(profile="release"),
@@ -1103,12 +1111,17 @@ class TestConfirmPurity(unittest.TestCase):
     TREE_DRIFT = stubbed(
         "a sidecar recorded for another tree", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state(tree_oid=OTHER_TREE)
     )
+    # The merge role forces --profile both, which would widen each leg's one-profile rerun.
+    MERGE_ROLE = stubbed(
+        "a debug recording confirmed under the merge role", *CONFIRM_DEBUG, DF_VERIFY_ROLE="merge",
+        setup=confirm_state(),
+    )
 
     @classmethod
     def setUpClass(cls):
         runs = run_many_py(cls.MERGED.values(), _confirm_log, merged=True)
         cls.runs = dict(zip(cls.MERGED, runs))
-        cls.tree_drift = run_many_py([cls.TREE_DRIFT], _confirm_log)[0]
+        cls.tree_drift, cls.merge_role = run_many_py([cls.TREE_DRIFT, cls.MERGE_ROLE], _confirm_log)
 
     def merged(self, name) -> tuple[int, str]:
         outcome = self.runs[name][0].outcome
@@ -1121,6 +1134,12 @@ class TestConfirmPurity(unittest.TestCase):
         returncode, output = self.merged("confirmed")
         expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
         self.assertEqual((returncode, output), (100, expected), self.log("confirmed"))
+
+    def test_a_slash_less_report_path_still_answers(self):
+        """Reproduces defect finding:fk-b2717f17bfa4: the scratch dir was the report path itself."""
+        returncode, output = self.merged("confirmed, slash-less report")
+        expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((returncode, output), (100, expected), self.log("confirmed, slash-less report"))
 
     def test_a_release_id_is_printed_bare(self):
         returncode, output = self.merged("confirmed in release")
@@ -1141,6 +1160,18 @@ class TestConfirmPurity(unittest.TestCase):
             "verify.sh: ERROR — confirm refused: tree drift — the debug manifest was recorded against tree "
             f"{OTHER_TREE}, but HEAD's tree is now {head_tree()}\n",
         )
+
+    def test_a_role_forcing_both_profiles_is_refused_before_any_rerun(self):
+        outcome, log = self.merge_role
+        self.assertEqual(outcome.outcome.returncode, 64, outcome.outcome.stderr)
+        self.assertEqual(outcome.outcome.stdout, "")
+        lines = outcome.outcome.stderr.splitlines()
+        self.assertEqual(len(lines), 1, outcome.outcome.stderr)
+        self.assertTrue(
+            lines[0].startswith("verify.sh: ERROR — --confirm-failed is refused under DF_VERIFY_ROLE=merge: "),
+            lines[0],
+        )
+        self.assertEqual(log, "", "the refusal precedes the private log, so nothing was rerun")
 
     def test_no_manifest_and_no_detect_record_refuses(self):
         returncode, output = self.merged("no manifest")

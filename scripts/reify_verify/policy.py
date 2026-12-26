@@ -130,11 +130,24 @@ def refuse_partial_dep_info_check(owner: str, dep_info_check: bool, force_scope_
         )
 
 
+def refuse_unforced_default_profile(
+    owner: str, force_profile_both: bool, default_profile: ProfileSelection
+) -> None:
+    """A role that widens every narrower --profile to both runs both when it is given none, too:
+    otherwise the forced profile would hang on whether the caller passed the flag."""
+    if force_profile_both and default_profile is not ProfileSelection.BOTH:
+        raise ValueError(
+            f"{owner}: a role that forces both profiles defaults to both "
+            f"(force_profile_both={force_profile_both}, default_profile={default_profile.value})"
+        )
+
+
 @dataclass(frozen=True)
 class RolePolicy:
     default_profile: ProfileSelection
     prio_class: PrioClass
     force_scope_all: bool
+    force_profile_both: bool
     jobserver: JobserverPool
     heavy: HeavyFilter
     runs_ignored_in: tuple[Profile, ...]
@@ -161,6 +174,7 @@ class RolePolicy:
             "RolePolicy", self.heavy is HeavyFilter.ONLY, bool(self.runs_ignored_in)
         )
         refuse_partial_dep_info_check("RolePolicy", self.harness_dep_info_check, self.force_scope_all)
+        refuse_unforced_default_profile("RolePolicy", self.force_profile_both, self.default_profile)
 
 
 @dataclass(frozen=True)
@@ -205,6 +219,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.DEBUG,
             prio_class=TASK_PRIO,
             force_scope_all=False,
+            force_profile_both=False,
             jobserver=JobserverPool.TASK,
             heavy=HeavyFilter.EXCLUDE_ELIGIBLE,
             runs_ignored_in=(),
@@ -224,6 +239,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.BOTH,
             prio_class=MERGE_PRIO,
             force_scope_all=True,
+            force_profile_both=True,
             jobserver=JobserverPool.MERGE,
             heavy=HeavyFilter.EXCLUDE_ELIGIBLE,
             runs_ignored_in=(),
@@ -243,6 +259,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.BOTH,
             prio_class=IDLE_PRIO,
             force_scope_all=False,
+            force_profile_both=False,
             jobserver=JobserverPool.NONE,
             heavy=HeavyFilter.ONLY,
             runs_ignored_in=(Profile.RELEASE,),
@@ -262,6 +279,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             default_profile=ProfileSelection.BOTH,
             prio_class=IDLE_PRIO,
             force_scope_all=True,
+            force_profile_both=False,
             jobserver=JobserverPool.TASK,
             heavy=HeavyFilter.NONE,
             runs_ignored_in=(),
@@ -317,6 +335,40 @@ def _check_keys(table: Mapping, enum: type[Enum], name: str) -> None:
 
 _check_keys(ROLE_TABLE, Role, "ROLE_TABLE")
 _check_keys(PROFILE_TABLE, Profile, "PROFILE_TABLE")
+
+
+class ProfileWidening(Enum):
+    """Why a run tests more profiles than its --profile named."""
+
+    ROLE_FORCES_BOTH = "role_forces_both"
+
+
+@dataclass(frozen=True)
+class ResolvedProfile:
+    """The profiles a run actually tests, why they widened (None: they did not), and the notices saying so."""
+
+    selection: ProfileSelection
+    widened: ProfileWidening | None
+    notices: tuple[str, ...]
+
+    def __post_init__(self):
+        if self.widened is not None and self.selection is not ProfileSelection.BOTH:
+            raise ValueError(f"ResolvedProfile: a widened profile is both ({self!r})")
+
+
+def resolve_profile(role: Role, profile_arg: ProfileSelection | None) -> ResolvedProfile:
+    """The --profile argument, or the role's default_profile; a force_profile_both role widens a
+    narrower argument to both, as a force_scope_all role widens a narrower scope."""
+    role_policy = ROLE_TABLE[role]
+    if profile_arg is None:
+        return ResolvedProfile(role_policy.default_profile, None, ())
+    if role_policy.force_profile_both and profile_arg is not ProfileSelection.BOTH:
+        notice = (
+            f"verify.sh: DF_VERIFY_ROLE={role.value} — forcing --profile both "
+            f"(was --profile {profile_arg.value})"
+        )
+        return ResolvedProfile(ProfileSelection.BOTH, ProfileWidening.ROLE_FORCES_BOTH, (notice,))
+    return ResolvedProfile(profile_arg, None, ())
 
 
 def test_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]) -> knobs.Resolution:

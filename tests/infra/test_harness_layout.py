@@ -1362,9 +1362,14 @@ class TestPlannerSeams(unittest.TestCase):
                 self.assertEqual(len(debug), 1, debug)
                 self.assertEqual(step["index"], debug[0] + 1)
 
-    def test_a_release_only_merge_plans_no_dep_info_check(self):
+    def test_a_release_only_merge_request_still_plans_the_dep_info_check(self):
         steps = plan_steps(["all", "--scope", "all", "--profile", "release"], DF_VERIFY_ROLE="merge")
-        self.assertFalse(any(is_dep_info_check(step) for step in steps))
+        checks = [step for step in steps if is_dep_info_check(step)]
+        self.assertEqual(len(checks), 1, [step["gate_path"] for step in steps])
+        (step,) = checks
+        debug = [later["index"] for later in steps if later["phase"] == "debug_nextest"]
+        self.assertEqual(len(debug), 1, debug)
+        self.assertEqual(step["index"], debug[0] + 1)
 
     def staged_plan(self, path: str) -> list[dict]:
         scratch = tempfile.TemporaryDirectory(prefix="harness-layout-index-")

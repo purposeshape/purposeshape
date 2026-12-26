@@ -27,7 +27,6 @@ reify-eval.workspace = true
 # reify-mesh-morph normal-deps reify-eval but NOT reify-cli, so no cycle.
 reify-mesh-morph.workspace = true
 reify-constraints.workspace = true
-reify-geometry.workspace = true
 reify-kernel-occt.workspace = true
 reify-kernel-manifold.workspace = true
 reify-kernel-openvdb.workspace = true

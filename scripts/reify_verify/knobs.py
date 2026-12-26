@@ -285,9 +285,10 @@ CONFIRM_EVENTS_GUI = Knob(
     "REIFY_VERIFY_CONFIRM_EVENTS_GUI", Parser.TEXT, "target/reify-confirm-gui-events.jsonl",
     "event stream the gui vitest reporter appends during a recording run",
 )
-CONFIRM_JUNIT = Knob(
-    "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT, "target/nextest/default/reify-confirm.xml",
-    "JUnit report nextest writes for the recording and confirm passes",
+CONFIRM_REPORT_TEST_SEAM = Knob(
+    "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT,
+    DerivedDefault("<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report"),
+    "test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes",
 )
 CONFIRM_LOG = Knob(
     "REIFY_VERIFY_CONFIRM_LOG", Parser.TEXT,
