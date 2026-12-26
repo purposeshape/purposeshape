@@ -1,7 +1,7 @@
 //! The transform family: `translate`, `rotate`, `scale` (uniform, and the
 //! per-axis `ScaleNonUniform` form), `rotate_around`, `apply_transform` and
-//! `affine_apply`, each compiled by a `transform_*` fn registered in
-//! `TRANSFORM_COMPILERS`.
+//! `affine_apply`, each compiled by a `transform_*` fn that
+//! [`compile_transform`]'s exhaustive match over `TransformKind` dispatches to.
 
 use reify_core::Diagnostic;
 use reify_ir::GeometryHandleId;
@@ -13,16 +13,6 @@ use crate::geometry_ops::args::named::{
     required_dimensionless_arg, required_direction_arg, required_length_args,
     required_length_point3_arg,
 };
-
-use super::dispatch_table::lock_dispatch_table;
-
-type TransformCompileFn = fn(
-    kind: &reify_compiler::TransformKind,
-    target_id: GeometryHandleId,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 fn transform_translate(
     kind: &reify_compiler::TransformKind,
@@ -313,19 +303,31 @@ fn transform_scale_non_uniform(
     })
 }
 
-pub(super) static TRANSFORM_COMPILERS: &[(reify_compiler::TransformKind, TransformCompileFn)] = &[
-    (reify_compiler::TransformKind::Translate, transform_translate),
-    (reify_compiler::TransformKind::Rotate, transform_rotate),
-    (reify_compiler::TransformKind::Scale, transform_scale),
-    (reify_compiler::TransformKind::RotateAround, transform_rotate_around),
-    (reify_compiler::TransformKind::ApplyTransform, transform_apply),
-    (reify_compiler::TransformKind::AffineApply, transform_affine_apply),
-    (reify_compiler::TransformKind::ScaleNonUniform, transform_scale_non_uniform),
-];
-lock_dispatch_table!(TRANSFORM_COMPILERS, reify_compiler::TransformKind);
-
-pub(super) fn lookup_transform(kind: reify_compiler::TransformKind) -> Option<TransformCompileFn> {
-    TRANSFORM_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a transform op: one exhaustive match over `TransformKind` (no `_` arm), so a new
+/// variant is a compile error here until it is routed to its compile fn.
+pub(super) fn compile_transform(
+    kind: &reify_compiler::TransformKind,
+    target_id: GeometryHandleId,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::TransformKind;
+    match kind {
+        TransformKind::Translate => transform_translate(kind, target_id, args, env, diagnostics),
+        TransformKind::Rotate => transform_rotate(kind, target_id, args, env, diagnostics),
+        TransformKind::Scale => transform_scale(kind, target_id, args, env, diagnostics),
+        TransformKind::RotateAround => {
+            transform_rotate_around(kind, target_id, args, env, diagnostics)
+        }
+        TransformKind::ApplyTransform => transform_apply(kind, target_id, args, env, diagnostics),
+        TransformKind::AffineApply => {
+            transform_affine_apply(kind, target_id, args, env, diagnostics)
+        }
+        TransformKind::ScaleNonUniform => {
+            transform_scale_non_uniform(kind, target_id, args, env, diagnostics)
+        }
+    }
 }
 
 #[cfg(test)]
