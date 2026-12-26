@@ -154,13 +154,17 @@ module_overrides:
 #
 # SWEEP REMOVED, HEAVY SET MOVED (task 10837). The role=background main-tip sweep,
 # switched off for every project on 2026-11-29 (esc-10458-1 ruling 4), was removed
-# from dark-factory by its task 12492, so this key bounds no cadenced heavy run. The
-# heavy set runs in the offline deep lane instead (DF_VERIFY_ROLE=offline, in the
-# debug and release profiles since task 10837), under that role's own verify.sh walls
-# and dark-factory's git.offline_lane_run_timeout_secs, not under this key. Which wall
-# binds which role is normative in docs/prds/offline-deep-test-lane.md DA6. The
-# paragraphs below record why the 2160s per-test heavy ceiling was sized as it was,
-# and they still describe any role=background verify.
+# from dark-factory by its task 12492. The offline deep lane is the heavy set's
+# dedicated runner (DF_VERIFY_ROLE=offline, in the debug and release profiles since
+# task 10837), under that role's own verify.sh walls and dark-factory's
+# git.offline_lane_run_timeout_secs. Which wall binds which role is normative in
+# docs/prds/offline-deep-test-lane.md DA6. role=background verifies did not end with
+# the sweep: the review checkpoint's Phase 1 (next paragraph) is still a
+# role=background run, due every `review.interval` landings (dark-factory default 5;
+# this file sets no `review:` block). It runs the whole suite at
+# `--profile both --scope all`, heavy set included, and this key is its outer wall.
+# The paragraphs below record why the 2160s per-test heavy ceiling was sized as it
+# was, and they describe that run.
 #
 # THIS KEY IS ALSO THE OUTER WALL FOR role=background VERIFIES (task 7552). The
 # main-tip sweep that motivated this paragraph was removed by dark-factory 12492;
@@ -218,9 +222,10 @@ verify_command_timeout_secs: 7200
 # debug+release passes cold together". That is false — role=background is non-merge and
 # forces --profile both. The conclusion it supported is unaffected (the merge path is still
 # bounded by the key below, not the one above), but a role=background verify runs both
-# passes under verify_command_timeout_secs. Its cadenced caller, the main-tip sweep, was
-# removed by dark-factory 12492, and since task 10837 the heavy set's debug and
-# release passes run in the offline deep lane instead; see that key's own comment.
+# passes under verify_command_timeout_secs. The main-tip sweep that once called it was
+# removed by dark-factory 12492, the review checkpoint's Phase 1 is its remaining
+# caller, and since task 10837 the offline deep lane is the heavy set's dedicated
+# runner; see that key's own comment.
 # dark-factory orchestrator/src/orchestrator/verify.py's
 # `_resolve_verify_timeout` resolves the cold merge-verify OUTER wall via a
 # cascade whose FIRST branch returns this key when set (the is_merge_verify
