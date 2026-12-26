@@ -110,6 +110,7 @@ PDROP_BASELINE = "crates/reify-audit/pdrop-baseline.txt"
 STDLIB_CENSUS_PREFIX = "crates/reify-compiler/stdlib/"
 STDLIB_CENSUS_SUFFIX = ".ri"
 DECLARATION_SCOPE_SELF_CRATE = "reify-audit"
+PDROP_SCANNER_PREFIXES = ("crates/reify-audit/src/pdrop", "crates/reify-audit/src/bin/pdrop-")
 TEST_UNIT_GLOB = "crates/*/tests/*.rs"
 
 INFRA_LEAF_WALL = "10m"
@@ -327,7 +328,13 @@ def _pdoccover_input_path(path: str) -> bool:
 
 
 def _pdrop_input_path(path: str) -> bool:
-    return path == PDROP_BASELINE or _in_stdlib_census(path) or _in_declaration_scope(path)
+    """The ledger, the stdlib census, the declaration scope, or PDROP's own scanner sources."""
+    return (
+        path == PDROP_BASELINE
+        or path.startswith(PDROP_SCANNER_PREFIXES)
+        or _in_stdlib_census(path)
+        or _in_declaration_scope(path)
+    )
 
 
 def _in_stdlib_census(path: str) -> bool:

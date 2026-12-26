@@ -1324,6 +1324,8 @@ scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pprdstatus_wirin
 # Task 8809: the PDOCCOVER gate suite reads the findings array through the
 # same parser.
 scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pdoccover.sh
+# Task 13055: the PDROP matrix's assertions live in its .py, so a .py-only diff selects the wrapper.
+tests/infra/test_reify_audit_pdrop.py    tests/infra/test_reify_audit_pdrop.sh
 # Task 8664: scripts/await-merge-landing.py reaches merge_status through
 # scripts/escalation_mcp.py, and its suite runs on the shared stub, so an edit
 # to either selects its wrapper.
