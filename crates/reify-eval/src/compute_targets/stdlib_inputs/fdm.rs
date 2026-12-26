@@ -273,7 +273,7 @@ mod tests {
     use reify_core::{DiagnosticCode, DimensionVector};
     use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
     use reify_ir::{UnitVec3, Value};
-    use reify_test_support::stdlib_defaults::stdlib_default_instance;
+    use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
 
     use super::super::test_support::{
         as_printed_options, assert_one_coded_error, assert_partitions_its_structure, coupon_none,
@@ -281,8 +281,10 @@ mod tests {
     };
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
     use super::{
-        AsPrintedOptions, FDM_SLICE_FDM_PROCESS_HONORED_SET, FDM_SLICE_OPTIONS_HONORED_SET,
-        FdmProcess, FdmSliceOptions, check_fdm_slice_inputs,
+        AS_PRINTED_MATERIAL_COUPON_HONORED_SET, AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET,
+        AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET, AsPrintedOptions,
+        FDM_SLICE_FDM_PROCESS_HONORED_SET, FDM_SLICE_OPTIONS_HONORED_SET, FdmProcess,
+        FdmSliceOptions, check_as_printed_inputs, check_fdm_slice_inputs,
     };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
@@ -789,5 +791,52 @@ mod tests {
         )
         .unwrap_or_else(|err| panic!("{err}"));
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // ── INV-PD-1: fdm::as_printed_material's C1 declarations ─────────────────
+
+    #[test]
+    fn the_as_printed_process_declaration_partitions_fdm_process() {
+        assert_partitions_its_structure(&AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET);
+    }
+
+    #[test]
+    fn the_as_printed_options_declaration_partitions_as_printed_options() {
+        assert_partitions_its_structure(&AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET);
+    }
+
+    #[test]
+    fn the_as_printed_coupon_declaration_partitions_fdm_coupon_override() {
+        assert_partitions_its_structure(&AS_PRINTED_MATERIAL_COUPON_HONORED_SET);
+    }
+
+    /// The stdlib's own `FDMProcess()` and `AsPrintedOptions()` are silent,
+    /// and so is a fully overridden orthotropic coupon: every coupon param
+    /// is honored.
+    #[test]
+    fn the_declared_as_printed_defaults_and_a_full_coupon_are_silent() {
+        let process = stdlib_default_instance("FDMProcess");
+        let defaults = stdlib_default_instance("AsPrintedOptions");
+        let modulus = |gpa: f64| some(scalar(gpa * 1.0e9, DimensionVector::PRESSURE));
+        let coupon = with_fields(
+            stdlib_default_instance("FDMCouponOverride"),
+            &[
+                ("ex", modulus(2.1)),
+                ("ey", modulus(2.0)),
+                ("ez", modulus(1.6)),
+                ("gxy", modulus(0.8)),
+                ("infill_gibson_ashby_c", some(Value::Real(1.1))),
+                ("infill_gibson_ashby_n", some(Value::Real(2.2))),
+            ],
+        );
+        let full = with_fields(
+            defaults.clone(),
+            &[("coupon", coupon), ("orthotropic", Value::Bool(true))],
+        );
+        for options in [defaults, full] {
+            let warnings =
+                check_as_printed_inputs(&process, &options).unwrap_or_else(|err| panic!("{err}"));
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
     }
 }

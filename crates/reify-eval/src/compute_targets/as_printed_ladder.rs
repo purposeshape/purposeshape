@@ -429,8 +429,8 @@ mod tests {
         emit_fixture_counting_body, run_count, write_stub_script,
     };
     use crate::compute_targets::stdlib_inputs::test_support::{
-        as_printed_options, assert_one_coded_error, assert_quiet_failure, fdm_process, with_field,
-        without_field,
+        as_printed_options, assert_one_coded_error, assert_quiet_failure, fdm_process,
+        provenance_citing, with_field, without_field,
     };
     use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, FdmProcess};
     use crate::engine_compute::RealizedContent;
@@ -993,5 +993,55 @@ G1 X30 Y10 E2.0
             diagnostic.message
         );
         assert!(new_warm_state.is_none(), "no prior cache, none made");
+    }
+
+    /// The field and the diagnostics of `outcome`, a `Completed` one.
+    fn completed_diagnostics(outcome: &ComputeOutcome) -> (&Value, &[reify_core::Diagnostic]) {
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        (result, diagnostics)
+    }
+
+    /// (l) INV-PD-1: a provenance param is a citation record the ladder never
+    /// reads. Off its default the field is unchanged and a ParamNotApplicable
+    /// Warning names it, on the R-fast rung and on an unrealized body alike.
+    /// The fixture process without it draws no such warning: its hand-built
+    /// material is honored here, unlike on `fdm::slice`.
+    #[test]
+    fn a_provenance_off_its_default_completes_with_a_not_applicable_warning() {
+        const PATH: &str = "FDMProcess.infill_density_provenance";
+        let body = realized_body();
+        let plain = inputs_at(0);
+        let mut cited = inputs_at(0);
+        cited[1] = with_field(
+            fdm_process(),
+            "infill_density_provenance",
+            provenance_citing("a measured coupon"),
+        );
+        for realizations in [&body[..], &[]] {
+            let plain_outcome = dispatch(&plain, realizations, None, None);
+            let (plain_field, plain_diagnostics) = completed_diagnostics(&plain_outcome);
+            assert!(
+                !plain_diagnostics
+                    .iter()
+                    .any(|d| d.code == Some(DiagnosticCode::ParamNotApplicable)),
+                "the fixture process draws no not-applicable warning: {plain_diagnostics:?}"
+            );
+            let cited_outcome = dispatch(&cited, realizations, None, None);
+            let (field, diagnostics) = completed_diagnostics(&cited_outcome);
+            assert_eq!(field, plain_field, "a citation changes no field");
+            assert!(
+                diagnostics.iter().any(|d| d.severity == Severity::Warning
+                    && d.code == Some(DiagnosticCode::ParamNotApplicable)
+                    && d.message.contains(PATH)),
+                "a ParamNotApplicable warning must name {PATH}: {diagnostics:?}"
+            );
+        }
     }
 }

@@ -674,8 +674,8 @@ mod tests {
     use reify_core::DimensionVector;
 
     use super::super::stdlib_inputs::test_support::{
-        assert_one_coded_error, assert_quiet_failure, fdm_process, fdm_slice_options, with_field,
-        without_field,
+        assert_one_coded_error, assert_quiet_failure, fdm_process, fdm_slice_options,
+        provenance_citing, with_field, without_field,
     };
     #[cfg(unix)]
     use crate::compute_targets::slicer_stub::{
@@ -1794,19 +1794,6 @@ mod tests {
 
     // ── INV-PD-1: fdm::slice's C1 declarations, checked after the decode ────
 
-    /// A `MaterialPropertyProvenance` citing `source`, text no stdlib default
-    /// carries.
-    fn provenance(source: &str) -> Value {
-        structure(
-            "MaterialPropertyProvenance",
-            vec![
-                ("source", Value::String(source.to_owned())),
-                ("reference", Value::String("a test reference".to_owned())),
-                ("notes", Value::String("a test note".to_owned())),
-            ],
-        )
-    }
-
     /// `outcome` is the slicer-absent `Completed`: it still carries its
     /// `FdmSlicerUnavailable` Info, and a Warning coded `ParamNotApplicable`
     /// names `path`.
@@ -1854,7 +1841,7 @@ mod tests {
         let process = with_field(
             fdm_process(),
             "layer_height_provenance",
-            provenance("a measured coupon"),
+            provenance_citing("a measured coupon"),
         );
         assert_completes_warning_not_applicable(
             &dispatch_without_a_slicer(process),
