@@ -79,3 +79,61 @@ fn the_pass_panics_at_a_unit_whose_tree_was_rewritten_after_it_was_built() {
     definition.units = Units::new(units);
     Pass::settled(std::slice::from_ref(&definition), &[]);
 }
+
+/// Whether the table of `definition` in `output` reaches a path argument.
+fn reaches(output: &SourceOutput, definition: &str) -> bool {
+    output
+        .definitions
+        .get(&entry(definition))
+        .unwrap_or_else(|| panic!("the source defines {definition}"))
+        .members
+        .reads()
+        .reaches_path_argument
+}
+
+/// Whether the braces of the sub `sub` of `definition` in `output` reach a
+/// path argument.
+fn braces_reach(output: &SourceOutput, definition: &str, sub: &str) -> bool {
+    output
+        .definitions
+        .get(&entry(definition))
+        .unwrap_or_else(|| panic!("the source defines {definition}"))
+        .members
+        .iter()
+        .find(|member| {
+            member
+                .name
+                .as_ref()
+                .is_some_and(|name| name.as_str() == sub)
+        })
+        .and_then(|member| member.braces.as_ref())
+        .unwrap_or_else(|| panic!("{definition} writes braces for `{sub}`"))
+        .reads()
+        .reaches_path_argument
+}
+
+/// A table reaches a path argument written in it, or in a definition it
+/// reaches through a sub or makes an instance of, at any depth; braces
+/// reach one where a unit in them may make an instance and their writer
+/// reaches one (leaf ψ₃ #12085).
+#[test]
+fn a_table_reaches_a_path_argument_written_in_it_or_in_a_definition_it_uses() {
+    let output = accepted(
+        "structure def LeafW { param w : Length = 3mm }\n\
+         structure def Mid { sub leaf : LeafW }\n\
+         structure def Writes { sub m : Mid { leaf.w = 4mm } }\n\
+         structure def Holds { sub w : Writes }\n\
+         structure def Deeper { sub h : Holds }\n\
+         structure def Makes { sub made = Writes() }\n\
+         structure def Plain { sub m : Mid   sub k : Mid { let q : Length = 1mm } }\n\
+         structure def Braced { sub m : Mid { let q = Writes() } }\n",
+    );
+    for definition in ["Writes", "Holds", "Deeper", "Makes", "Braced"] {
+        assert!(reaches(&output, definition), "{definition} reaches one");
+    }
+    for definition in ["LeafW", "Mid", "Plain"] {
+        assert!(!reaches(&output, definition), "{definition} reaches none");
+    }
+    assert!(braces_reach(&output, "Braced", "m"));
+    assert!(!braces_reach(&output, "Plain", "k"));
+}

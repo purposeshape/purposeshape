@@ -324,6 +324,18 @@ impl WrittenArguments {
         &self.paths
     }
 
+    /// Whether an argument given by path continues below the instance given
+    /// these: one its declarer wrote by path, or a handed one with a sub
+    /// still to pass through.
+    pub(crate) fn path_continues_below(&self) -> bool {
+        !self.paths.is_empty()
+            || self.handed.iter().any(|line| {
+                line.arguments()
+                    .iter()
+                    .any(|argument| !argument.below.is_empty())
+            })
+    }
+
     /// Each parameter the declarer wrote an argument for by name, once, in
     /// written order.
     pub(crate) fn own_parameters(&self) -> Vec<PathName> {
