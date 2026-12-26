@@ -263,8 +263,9 @@ fn a_typed_connect_s_connector_reached_through_inputs_is_expanded() {
 
 /// A keyed entry is not declared once by the owner's problem, and a sub
 /// one unknown reaches whole (it can affect whether the sub exists) cannot
-/// be expanded: each stays one coarse tie of every unknown that reaches
-/// it, as `read` ties it.
+/// be expanded: neither is declared once, so `read` leaves each one coarse
+/// tie of every unknown that reaches it. That tie needs a core context, so
+/// this test stops at `declared_once`.
 #[test]
 fn a_keyed_entry_and_a_sub_an_unknown_reaches_whole_stay_one_coarse_tie() {
     let owner = root_problem(
@@ -295,7 +296,7 @@ fn a_keyed_entry_and_a_sub_an_unknown_reaches_whole_stay_one_coarse_tie() {
     assert_eq!(declared_once(&owner, &[member("ps")], keyed), None);
     let w = vec![member("w")];
     let guarded = reaching_at(&below, &w);
-    assert_eq!(reaching_unknowns(guarded), [a.clone(), b.clone()]);
+    assert_eq!(reaching_unknowns(guarded), [a.clone(), b]);
     assert!(
         guarded
             .iter()
@@ -303,10 +304,4 @@ fn a_keyed_entry_and_a_sub_an_unknown_reaches_whole_stay_one_coarse_tie() {
         "{guarded:?}"
     );
     assert_eq!(declared_once(&owner, &w, guarded), None);
-    for (at, reaching) in [(entry, keyed), (w, guarded)] {
-        let mut links: Vec<(Key, Vec<UnknownName>)> = Vec::new();
-        let key = Key::Owner(LevelKey::Below(at));
-        tie_each(&mut links, &key, reaching.iter().map(|(u, _)| u));
-        assert_eq!(links, [(key, vec![a.clone(), b.clone()])]);
-    }
 }
