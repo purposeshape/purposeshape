@@ -39,6 +39,7 @@ pub mod engine_activity;
 pub mod engine_lock;
 pub mod engine_state_view;
 pub mod eval_queue;
+pub mod export_error;
 pub mod gui_state_schema;
 pub mod kernel_status;
 pub mod large_stack;

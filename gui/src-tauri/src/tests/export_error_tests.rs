@@ -105,7 +105,10 @@ fn the_same_design_exports_once_its_product_is_declared_last() {
         );
         let written = std::fs::metadata(&path)
             .unwrap_or_else(|e| panic!("{format}: the export target {path} must exist: {e}"));
-        assert!(written.len() > 0, "{format}: the exported file must not be empty");
+        assert!(
+            written.len() > 0,
+            "{format}: the exported file must not be empty"
+        );
     }
 }
 
