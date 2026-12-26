@@ -1,0 +1,188 @@
+//! The orders that must not change an answer (C5): an order of candidates,
+//! each list the reference is given in a permutation; and an order of
+//! requests, paths asked before anything else is read.
+
+use reify_core::InstancePath;
+
+use crate::case::UnknownAt;
+use crate::design::{Design, Literal};
+
+/// A permutation of each list of a design: its unknowns' lists, then the
+/// lists of the unknowns below, in the design's order.
+#[derive(Debug, Clone)]
+pub struct CandidateOrder {
+    pub name: String,
+    pub permutations: Vec<Vec<usize>>,
+}
+
+/// Paths asked first.
+#[derive(Debug, Clone)]
+pub struct RequestOrder {
+    pub name: String,
+    pub first: Vec<InstancePath>,
+}
+
+/// One order of candidates with one order of requests.
+#[derive(Debug, Clone)]
+pub struct Order {
+    pub candidates: CandidateOrder,
+    pub requests: RequestOrder,
+}
+
+impl Order {
+    pub fn name(&self) -> String {
+        format!(
+            "candidates {}, requests {}",
+            self.candidates.name, self.requests.name
+        )
+    }
+}
+
+impl CandidateOrder {
+    /// `design` with each list in this order's permutation.
+    pub fn applied(&self, design: &Design) -> Design {
+        let mut design = design.clone();
+        let lists = design
+            .unknowns
+            .iter_mut()
+            .map(|unknown| &mut unknown.values)
+            .chain(design.inner.iter_mut().map(|(_, values)| values));
+        for (values, permutation) in lists.zip(&self.permutations) {
+            *values = permuted(values, permutation);
+        }
+        design
+    }
+}
+
+/// The gate's orders of candidates: as listed, every list reversed, every
+/// list rotated by one.
+pub fn gate_candidates(design: &Design) -> Vec<CandidateOrder> {
+    let lengths = list_lengths(design);
+    let each = |name: &str, of: fn(usize) -> Vec<usize>| CandidateOrder {
+        name: name.to_owned(),
+        permutations: lengths.iter().map(|&len| of(len)).collect(),
+    };
+    vec![
+        each("as listed", |len| (0..len).collect()),
+        each("reversed", |len| (0..len).rev().collect()),
+        each("rotated by one", |len| {
+            (0..len).map(|k| (k + 1) % len).collect()
+        }),
+    ]
+}
+
+/// Every order of candidates: the product of every permutation of every
+/// list.
+pub fn every_candidates(design: &Design) -> Vec<CandidateOrder> {
+    list_lengths(design)
+        .iter()
+        .fold(vec![Vec::new()], |partial, &len| {
+            partial
+                .iter()
+                .flat_map(|prefix: &Vec<Vec<usize>>| {
+                    permutations(len).into_iter().map(move |permutation| {
+                        let mut next = prefix.clone();
+                        next.push(permutation);
+                        next
+                    })
+                })
+                .collect()
+        })
+        .into_iter()
+        .enumerate()
+        .map(|(index, permutations)| CandidateOrder {
+            name: format!("permutation {index} {permutations:?}"),
+            permutations,
+        })
+        .collect()
+}
+
+/// The orders of requests: every unknown's decision node first, in each
+/// permutation of the unknowns where there are at most three, else in each
+/// rotation; the root's summary first; the first counting constraint
+/// first.
+pub fn requests(
+    unknowns: &[UnknownAt],
+    summary: &InstancePath,
+    constraints: &[InstancePath],
+) -> Vec<RequestOrder> {
+    let orders = if unknowns.len() <= 3 {
+        permutations(unknowns.len())
+    } else {
+        (0..unknowns.len())
+            .map(|start| {
+                (0..unknowns.len())
+                    .map(|k| (k + start) % unknowns.len())
+                    .collect()
+            })
+            .collect()
+    };
+    let mut requests: Vec<RequestOrder> = orders
+        .into_iter()
+        .map(|order| RequestOrder {
+            name: format!(
+                "decisions {}",
+                order
+                    .iter()
+                    .map(|&k| unknowns[k].slot)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            first: order.iter().map(|&k| unknowns[k].decision_node()).collect(),
+        })
+        .collect();
+    requests.push(RequestOrder {
+        name: "the summary".to_owned(),
+        first: vec![summary.clone()],
+    });
+    if let Some(constraint) = constraints.first() {
+        requests.push(RequestOrder {
+            name: format!("`{constraint}`"),
+            first: vec![constraint.clone()],
+        });
+    }
+    requests
+}
+
+/// Every pairing of an order of candidates with an order of requests.
+pub fn paired(candidates: &[CandidateOrder], requests: &[RequestOrder]) -> Vec<Order> {
+    candidates
+        .iter()
+        .flat_map(|candidates| {
+            requests.iter().map(move |requests| Order {
+                candidates: candidates.clone(),
+                requests: requests.clone(),
+            })
+        })
+        .collect()
+}
+
+fn list_lengths(design: &Design) -> Vec<usize> {
+    design
+        .unknowns
+        .iter()
+        .map(|unknown| unknown.values.len())
+        .chain(design.inner.iter().map(|(_, values)| values.len()))
+        .collect()
+}
+
+fn permuted(values: &[Literal], permutation: &[usize]) -> Vec<Literal> {
+    permutation.iter().map(|&k| values[k]).collect()
+}
+
+/// Every permutation of `0..len`, the identity first.
+fn permutations(len: usize) -> Vec<Vec<usize>> {
+    if len == 0 {
+        return vec![Vec::new()];
+    }
+    permutations(len - 1)
+        .into_iter()
+        .flat_map(|shorter| {
+            (0..len).rev().map(move |at| {
+                let mut longer = shorter.clone();
+                longer.insert(at, len - 1);
+                longer
+            })
+        })
+        .collect()
+}

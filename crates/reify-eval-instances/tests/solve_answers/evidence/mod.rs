@@ -1,0 +1,439 @@
+//! The judge's evidence for one level in one context: what the engine
+//! shows at every combination of the level's listed values, each a fresh
+//! host given the source with a literal for each of the level's slots,
+//! turned into the contract's data part by part.
+//!
+//! From the `auto` form only what the compiler pass says is read
+//! (`relation.rs`), which the solver and the judge may share; its own check
+//! is counts_pass. Nothing reads a decision, a solve or a planning node of
+//! the level's owner.
+//!
+//! - An unknown whose cell is absent in the literal form is absent and in
+//!   no part.
+//! - The counting constraints are those any literal-form host finds that
+//!   the relation counts for some present unknown.
+//! - A link is a counting constraint, or a term used for a present
+//!   unknown, with the unknowns it counts or is used for. A link absent at
+//!   every combination is absent before the first trial and is no link:
+//!   this check's simplification of specification 1, "Link".
+//! - A part's candidate holds every other unknown at its first listed
+//!   value. Each holding of the others must show the part's constraints
+//!   alike (specification 1, "Trial", PROPOSED); a difference is the
+//!   finding "a link reaches two parts".
+//! - A term's `read_directly_by` comes from the owner's relation for an
+//!   objective the owner holds, and is empty for one held below.
+
+mod combinations;
+mod problem;
+mod read;
+mod tries;
+mod verdict;
+
+use reify_core::InstancePath;
+use reify_eval_instances::UnknownName;
+
+pub use read::Unjudged;
+use read::{Reading, State, TermRead};
+pub use tries::LevelTries;
+
+use crate::case::{Case, Context};
+use crate::definition::{Candidate, PartProblem, Sense, Term, TermShown, Trial, Verdict};
+use crate::design::Design;
+use crate::relation::{Reaches, Relations};
+use crate::trials::{TermAt, worked_out};
+
+/// What the engine shows of one level in one context.
+pub struct LevelEvidence {
+    pub design: Design,
+    /// The design's unknowns that are present, by index into its list; a
+    /// contract `Unknown` is a position here.
+    pub present: Vec<usize>,
+    pub absent: Vec<usize>,
+    /// The counting constraints, each with the present unknowns it counts
+    /// for.
+    pub constraints: Vec<(InstancePath, Vec<usize>)>,
+    /// The used terms, each with the present unknowns it is used for.
+    pub terms: Vec<(TermAt, Vec<usize>)>,
+    /// Each combination of the design's unknowns, with what it showed.
+    pub readings: Vec<(Vec<usize>, Reading)>,
+    equalities: Vec<InstancePath>,
+    writers: Vec<InstancePath>,
+    goal_sense: Option<Sense>,
+    names: Vec<UnknownName>,
+    relations: Relations,
+}
+
+/// One part's problem and candidates, with what could not be judged.
+/// Where `unjudged` is not empty, nothing else here may be judged.
+#[derive(Debug)]
+pub struct PartEvidence {
+    /// The part's unknowns, by index into the design's list.
+    pub unknowns: Vec<usize>,
+    pub constraints: Vec<InstancePath>,
+    pub terms: Vec<TermAt>,
+    pub problem: PartProblem,
+    pub candidates: Vec<(Candidate, Trial)>,
+    pub unjudged: Vec<Unjudged>,
+    pub reaches_two_parts: Vec<String>,
+}
+
+impl LevelEvidence {
+    pub fn read(case: &Case, context: &Context) -> Result<Self, Unjudged> {
+        let design = case.level(context);
+        let trials = worked_out(&design)?;
+        let (host, loaded) = design
+            .with_auto()
+            .loaded()
+            .map_err(|why| format!("written with `auto`: {why}"))?;
+        let mut relations = Relations::read(host, loaded, design.owner_path());
+        let names = (0..design.unknowns.len())
+            .map(|index| {
+                relations
+                    .unknown_named(&design.unknown_path(index))
+                    .ok_or_else(|| {
+                        format!(
+                            "the owner's problem lists no `{}`",
+                            design.unknowns[index].at
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let reached: Vec<_> = names
+            .iter()
+            .map(|name| relations.reached(std::slice::from_ref(name)))
+            .collect();
+        let counted: Vec<(InstancePath, Vec<usize>)> = trials
+            .constraints
+            .iter()
+            .map(|at| {
+                let by = (0..names.len()).filter(|&u| relations.counts(&reached[u], at));
+                (at.clone(), by.collect())
+            })
+            .collect();
+        let used: Vec<(TermAt, Vec<usize>)> = trials
+            .terms
+            .iter()
+            .map(|term| {
+                let by = (0..names.len()).filter(|&u| relations.uses_term(&reached[u], term));
+                (term.clone(), by.collect())
+            })
+            .collect();
+        let equalities = case.equality_paths();
+        let read_constraints: Vec<InstancePath> =
+            counted.iter().map(|(at, _)| at.clone()).collect();
+        let read_terms: Vec<TermAt> = used.iter().map(|(term, _)| term.clone()).collect();
+        let shown = combinations::shown(&design, &read_constraints, &equalities, &read_terms)?;
+        let present = shown.present;
+        let keep = |by: &Vec<usize>| -> Vec<usize> {
+            present
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| by.contains(u))
+                .map(|(p, _)| p)
+                .collect()
+        };
+        let (constraints, kept_constraints) = kept(counted, keep);
+        let (terms, kept_terms) = kept(used, keep);
+        let readings = shown
+            .readings
+            .into_iter()
+            .map(|(combination, reading)| {
+                (combination, reading.kept(&kept_constraints, &kept_terms))
+            })
+            .collect();
+        let writers = terms
+            .iter()
+            .map(|(term, _)| case.writer_of(&term.instance, term.objective))
+            .collect();
+        Ok(Self {
+            design,
+            present,
+            absent: shown.absent,
+            constraints,
+            terms,
+            readings,
+            equalities,
+            writers,
+            goal_sense: case.goal.as_ref().map(|own| own.sense),
+            names,
+            relations,
+        })
+    }
+
+    /// Each link with the present unknowns it ties: a counting constraint
+    /// or a used term that is not absent at every combination.
+    pub fn links(&self) -> Vec<Vec<usize>> {
+        let constraints = self.constraints.iter().enumerate().filter(|(k, _)| {
+            !self
+                .readings
+                .iter()
+                .all(|(_, reading)| reading.states[*k] == Ok(State::Absent))
+        });
+        let terms = self.terms.iter().enumerate().filter(|(k, _)| {
+            !self
+                .readings
+                .iter()
+                .all(|(_, reading)| reading.terms[*k] == Ok(TermRead::Absent))
+        });
+        constraints
+            .map(|(_, (_, by))| by.clone())
+            .chain(terms.map(|(_, (_, by))| by.clone()))
+            .collect()
+    }
+
+    /// The evidence for the part of the present unknowns at `part`.
+    pub fn part(&mut self, part: &[usize]) -> PartEvidence {
+        let unknowns: Vec<usize> = part.iter().map(|&p| self.present[p]).collect();
+        let constraints = linked_to(&self.constraints, part);
+        let terms = linked_to(&self.terms, part);
+        let reached = self.relations.reached(&self.part_names(&unknowns));
+        let mut unjudged = Vec::new();
+        let mut reaches_two_parts = Vec::new();
+        let mut held = Vec::new();
+        for candidate in self.part_candidates(&unknowns) {
+            let combination = self.holding(&unknowns, &candidate);
+            let reading = reading_at(&self.readings, &combination);
+            let shown = verdicts(
+                &mut self.relations,
+                reading,
+                &constraints,
+                &reached,
+                &mut unjudged,
+            );
+            for (other, other_reading) in &self.readings {
+                if other == &combination || unknowns.iter().any(|&u| other[u] != combination[u]) {
+                    continue;
+                }
+                let elsewhere = verdicts(
+                    &mut self.relations,
+                    other_reading,
+                    &constraints,
+                    &reached,
+                    &mut unjudged,
+                );
+                if elsewhere != shown {
+                    reaches_two_parts.push(format!(
+                        "a link reaches two parts: at {} the part's constraints show {shown:?}, at {} {elsewhere:?}",
+                        self.design.describe(&combination),
+                        self.design.describe(other)
+                    ));
+                }
+            }
+            let misses = misses(reading, &constraints, &mut unjudged);
+            held.push((candidate, combination, shown, misses));
+        }
+        let shown_terms: Vec<Vec<TermShown>> = terms
+            .iter()
+            .map(|&k| {
+                let reads = held.iter().filter_map(|(_, combination, _, _)| {
+                    match &reading_at(&self.readings, combination).terms[k] {
+                        Ok(read) => Some(read),
+                        Err(why) => {
+                            unjudged.push(why.clone());
+                            None
+                        }
+                    }
+                });
+                verdict::terms_shown(&reads.collect::<Vec<_>>())
+            })
+            .collect();
+        let problem = self
+            .problem(&unknowns, &constraints, &terms)
+            .unwrap_or_else(|why| {
+                unjudged.push(why);
+                PartProblem {
+                    unknowns: Vec::new(),
+                    equalities: Vec::new(),
+                    terms: Vec::new(),
+                }
+            });
+        let candidates = held
+            .into_iter()
+            .enumerate()
+            .map(|(index, (candidate, _, verdicts, misses))| {
+                let terms = shown_terms
+                    .iter()
+                    .filter_map(|shown| shown.get(index).copied())
+                    .collect();
+                (
+                    candidate,
+                    Trial {
+                        verdicts,
+                        misses,
+                        terms,
+                    },
+                )
+            })
+            .collect();
+        unjudged.sort();
+        unjudged.dedup();
+        PartEvidence {
+            unknowns,
+            constraints: constraints
+                .iter()
+                .map(|&k| self.constraints[k].0.clone())
+                .collect(),
+            terms: terms.iter().map(|&k| self.terms[k].0.clone()).collect(),
+            problem,
+            candidates,
+            unjudged,
+            reaches_two_parts,
+        }
+    }
+
+    /// The extra trials of the part at `part`, between listed values.
+    pub fn tries(&mut self, part: &[usize]) -> LevelTries<'_> {
+        let unknowns: Vec<usize> = part.iter().map(|&p| self.present[p]).collect();
+        let constraints = linked_to(&self.constraints, part)
+            .into_iter()
+            .map(|k| self.constraints[k].0.clone())
+            .collect();
+        let names = self.part_names(&unknowns);
+        LevelTries::new(
+            &self.design,
+            unknowns,
+            constraints,
+            names,
+            &mut self.relations,
+        )
+    }
+
+    fn part_names(&self, unknowns: &[usize]) -> Vec<UnknownName> {
+        unknowns.iter().map(|&u| self.names[u].clone()).collect()
+    }
+
+    /// Every candidate of the part of `unknowns`, as positions into each
+    /// one's list.
+    fn part_candidates(&self, unknowns: &[usize]) -> Vec<Candidate> {
+        Design {
+            unknowns: unknowns
+                .iter()
+                .map(|&u| self.design.unknowns[u].clone())
+                .collect(),
+            ..self.design.clone()
+        }
+        .combinations()
+    }
+
+    /// The combination of the design's unknowns holding `candidate` for
+    /// `unknowns` and every other at its first listed value.
+    fn holding(&self, unknowns: &[usize], candidate: &[usize]) -> Vec<usize> {
+        let mut combination = vec![0; self.design.unknowns.len()];
+        for (&u, &value) in unknowns.iter().zip(candidate) {
+            combination[u] = value;
+        }
+        combination
+    }
+
+    fn problem(
+        &mut self,
+        unknowns: &[usize],
+        constraints: &[usize],
+        terms: &[usize],
+    ) -> Result<PartProblem, Unjudged> {
+        let listed = unknowns
+            .iter()
+            .map(|&u| problem::listed(&self.design.unknowns[u].values))
+            .collect();
+        let equalities = constraints
+            .iter()
+            .map(|&k| self.equalities.contains(&self.constraints[k].0))
+            .collect();
+        let part_names = self.part_names(unknowns);
+        let terms = terms
+            .iter()
+            .map(|&k| self.term(k, &part_names))
+            .collect::<Result<_, _>>()?;
+        Ok(PartProblem {
+            unknowns: listed,
+            equalities,
+            terms,
+        })
+    }
+
+    fn term(&mut self, k: usize, part_names: &[UnknownName]) -> Result<Term, Unjudged> {
+        let dimension = self
+            .readings
+            .iter()
+            .find_map(|(_, reading)| match &reading.terms[k] {
+                Ok(TermRead::Value { dimension, .. }) => Some(dimension.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "no value seen".to_owned());
+        let used = problem::UsedTerm {
+            at: &self.terms[k].0,
+            writer: &self.writers[k],
+            owner: &self.design.owner_path(),
+            goal_sense: self.goal_sense,
+            dimension,
+        };
+        problem::term(&mut self.relations, &used, part_names)
+    }
+}
+
+/// The entries linked to an unknown of `part`, by index.
+fn linked_to<T>(entries: &[(T, Vec<usize>)], part: &[usize]) -> Vec<usize> {
+    (0..entries.len())
+        .filter(|&k| entries[k].1.iter().any(|p| part.contains(p)))
+        .collect()
+}
+
+fn reading_at<'r>(readings: &'r [(Vec<usize>, Reading)], combination: &[usize]) -> &'r Reading {
+    &readings
+        .iter()
+        .find(|(at, _)| at == combination)
+        .unwrap_or_else(|| panic!("every combination was read, {combination:?} too"))
+        .1
+}
+
+/// The verdicts of the constraints at `constraints` in `reading`, a cause
+/// judged by what `reached` can affect; each that cannot be judged goes to
+/// `unjudged`.
+fn verdicts(
+    relations: &mut Relations,
+    reading: &Reading,
+    constraints: &[usize],
+    reached: &Reaches,
+    unjudged: &mut Vec<Unjudged>,
+) -> Vec<Verdict> {
+    constraints
+        .iter()
+        .filter_map(|&k| match &reading.states[k] {
+            Ok(state) => Some(verdict::verdict(state, &mut |place| {
+                relations.affects_place(reached, place)
+            })),
+            Err(why) => {
+                unjudged.push(why.clone());
+                None
+            }
+        })
+        .collect()
+}
+
+/// The misses of the satisfied stated `==` constraints at `constraints`.
+fn misses(reading: &Reading, constraints: &[usize], unjudged: &mut Vec<Unjudged>) -> Vec<f64> {
+    constraints
+        .iter()
+        .filter_map(|&k| reading.misses[k].clone())
+        .filter_map(|miss| miss.map_err(|why| unjudged.push(why)).ok())
+        .collect()
+}
+
+/// The entries some present unknown keeps, each with the positions among
+/// the present unknowns that `keep` maps its unknowns to; and the indices
+/// kept, into the original list.
+fn kept<T>(
+    entries: Vec<(T, Vec<usize>)>,
+    keep: impl Fn(&Vec<usize>) -> Vec<usize>,
+) -> (Vec<(T, Vec<usize>)>, Vec<usize>) {
+    let mut kept_entries = Vec::new();
+    let mut indices = Vec::new();
+    for (index, (entry, by)) in entries.into_iter().enumerate() {
+        let by = keep(&by);
+        if !by.is_empty() {
+            kept_entries.push((entry, by));
+            indices.push(index);
+        }
+    }
+    (kept_entries, indices)
+}
