@@ -873,12 +873,14 @@ pub(crate) fn compile_entity(
     // The entity's env: the templates compiled before it over the tier, the
     // rule fn bodies use too. Its ctor view is what `Foo()` lowers against
     // (task 3540, esc-3540-177 RULING 1) and the scope's member-walk
-    // registry. Declared BEFORE `scope` so it outlives the scope's borrow
-    // (drop order is reverse-declaration).
+    // registry; it overlays them on the tier env's tier ctor view, built
+    // once per phase. Declared BEFORE `scope` so it outlives the scope's
+    // borrow (drop order is reverse-declaration).
     let entity_env = ModuleEnv::of(
         OwnDefinitions::none(module).with_templates(compiled_templates),
         prelude.tier_env.tier(),
-    );
+    )
+    .reusing_tier_ctor_view(prelude.tier_env);
     let mut scope = CompilationScope::new(entity_name, &entity_env, prelude.provider);
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;

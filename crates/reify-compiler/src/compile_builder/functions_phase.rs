@@ -231,11 +231,13 @@ impl<'a> SourceOrderFnEnv<'a> {
     ) -> Option<CompiledFunction> {
         // The fn body's env: the templates compiled before its slot over the
         // tier. Its ctor view is both the body's constructor role and its
-        // member-walk registry.
+        // member-walk registry; it overlays them on the tier env's tier ctor
+        // view, built once per phase.
         let fn_env = ModuleEnv::of(
             OwnDefinitions::none(self.module).with_templates(templates_so_far),
             self.tier_env.tier(),
-        );
+        )
+        .reusing_tier_ctor_view(self.tier_env);
         let declared_below = self.structure_defs_declared_below(templates_so_far);
         let env = FnCompileEnv {
             enum_defs: self.enum_defs,

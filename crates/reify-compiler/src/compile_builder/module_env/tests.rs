@@ -717,6 +717,45 @@ fn module_env_view_path_and_constructor_agree_with_the_env() {
     assert!(view.constructor("Nope").is_none());
 }
 
+/// The constructor view of an env, by name, as the template each name binds.
+fn ctor_view_refs(env: &ModuleEnv<'_>) -> std::collections::BTreeMap<String, DefRef> {
+    env.ctor_view()
+        .iter()
+        .map(|(name, template)| (name.clone(), template.def_ref()))
+        .collect()
+}
+
+/// An env that reuses a tier env's tier constructor view reads that very
+/// table and builds none of its own, and binds the constructor view an env
+/// over the same definitions and tier builds alone: the in-progress env of an
+/// entity or fn body costs one overlay, not a bind of every tier template.
+#[test]
+fn an_env_reusing_a_tier_envs_ctor_view_binds_as_one_built_alone() {
+    let (main, prelude) = seam_fixture();
+    let tier = [&prelude];
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&main.path), &tier);
+    let own = OwnDefinitions::none(&main.path).with_templates(&main.templates);
+
+    let reusing = ModuleEnv::of(own, tier_env.tier()).reusing_tier_ctor_view(&tier_env);
+    let alone = ModuleEnv::of(own, &tier);
+
+    assert!(
+        std::ptr::eq(reusing.tier_ctor_view(), tier_env.tier_ctor_view()),
+        "the reusing env reads the tier env's own table"
+    );
+    assert!(
+        reusing.tier_ctor_view.get().is_none(),
+        "the reusing env builds no tier view of its own"
+    );
+    assert_eq!(ctor_view_refs(&reusing), ctor_view_refs(&alone));
+    assert!(
+        ctor_view_refs(&reusing).contains_key("Widget")
+            && ctor_view_refs(&reusing).contains_key("Gear"),
+        "NON-VACUITY: the view holds an own template and a tier one: {:?}",
+        ctor_view_refs(&reusing)
+    );
+}
+
 /// The empty env binds its path and no constructor, not even one a real
 /// module's ctor view binds.
 #[test]
