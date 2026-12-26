@@ -69,6 +69,15 @@ impl Unit {
         instance_making::may_make_instances(&self.tree)
     }
 
+    /// Whether evaluating this unit may make an instance: rule B's question
+    /// answered with the bodies of the source functions the unit reaches
+    /// ([`Unit::functions`]), so a call of one makes an instance only where
+    /// its callee may. For the flat problem (solve-on-the-core 5.6); rule B's
+    /// [`Unit::may_make_instances`] stays conservative for its other readers.
+    pub fn may_make_instances_looking_into_functions(&self) -> bool {
+        instance_making::may_make_instances_looking_into(&self.tree, &self.functions)
+    }
+
     /// Each `auto` the tree writes as a constructor call's argument, with the
     /// reference it compiled to, in site order; a call with no static chain,
     /// in a lambda body or a quantifier's predicate, contributes none.
