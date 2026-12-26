@@ -143,8 +143,8 @@ fn against_trial(read: &solver::Read, verdict: &VerdictSeen, reach: &mut Reach) 
         reach.trial_sides += 1;
         if !same_sides(ours, theirs) {
             broken.push(format!(
-                "comparison {index} is {:?} of {:?} and {:?} by the solver's arithmetic, {:?} of \
-                 {:?} and {:?} under the trial",
+                "comparison {index} is {:?} of {} and {} by the solver's arithmetic, {:?} of {} \
+                 and {} under the trial",
                 ours.op, ours.left, ours.right, theirs.op, theirs.left, theirs.right
             ));
         }
@@ -218,7 +218,9 @@ fn measures_differ(
             .any(|(one, other)| !same_value(one, other))
     {
         differ.push(format!(
-            "the trial's differences are {theirs:?}, the literal form's {differences:?}"
+            "the trial's differences are {}, the literal form's {}",
+            listed(&theirs),
+            listed(differences)
         ));
     }
     let implied = match tree.state() {
@@ -232,6 +234,11 @@ fn measures_differ(
         ));
     }
     differ
+}
+
+fn listed(values: &[reify_ir::Value]) -> String {
+    let each: Vec<String> = values.iter().map(ToString::to_string).collect();
+    format!("[{}]", each.join(", "))
 }
 
 /// The trial's state of a verdict in the literal form's words.

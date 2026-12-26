@@ -116,8 +116,8 @@ fn same_measure(
         let ours = comparison.difference();
         if !same_value(&ours, engine) {
             broken.push(format!(
-                "comparison {index} ({:?} of {:?} and {:?}) differs by {ours:?} by the solver's \
-                 arithmetic, {engine:?} by the engine",
+                "comparison {index} ({:?} of {} and {}) differs by {ours} by the solver's \
+                 arithmetic, {engine} by the engine",
                 comparison.op, comparison.left, comparison.right
             ));
         }
