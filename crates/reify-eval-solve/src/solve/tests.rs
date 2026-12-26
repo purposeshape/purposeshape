@@ -746,6 +746,48 @@ fn an_inner_solve_s_blocked_failure_is_named_below_the_outer_solve_s_instance() 
     );
 }
 
+/// The check's "two different nothings" (tests/solve_answers, families
+/// `shows_nothing`), `auto` written for `u` and `k`: an inner `k` pinned
+/// at 2 mm, unbounded above where `p` is 1, so its solve finds none there;
+/// and an inner `j`, present where `p` is 2, which nothing lists, so its
+/// solve answers "not built yet" for the discrete search.
+const TWO_NOTHINGS: &str = "structure def Inner { param p : Int   pub let k : Length = auto   \
+    constraint k == 2mm where p != 1   constraint k >= 2mm where p == 1 }\n\
+    structure def Failing { param p : Int   \
+    where p == 2 { pub let j : Int = auto   constraint j >= 0 } }\n\
+    structure def Asm { let u : Int = auto   sub a : Inner { p = u }   \
+    sub b : Failing { p = u }   constraint self.a.k <= 5mm }\n";
+
+// Reproduces #13046 (spec Part 3, C4 with C5; the check's reading 2).
+/// C4 with C5: u = 1's trial shows an inner "none found" and u = 2's an
+/// inner failure. A failure inside outranks a "none found" inside, so `u`
+/// answers the failure under every order its candidates are listed in,
+/// never "none found" where 1 happens to be tried before 2.
+#[test]
+fn two_different_nothings_answer_the_inner_failure_under_every_order_of_candidates() {
+    let orders: [[i64; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in orders {
+        let answered = answers(
+            TWO_NOTHINGS,
+            "Asm",
+            &[("Asm.u", ints(&order)), ("Asm.a.k", mms(&[1.0, 2.0, 3.0]))],
+            &["Asm/solves.u"],
+        );
+        assert_eq!(
+            answered,
+            vec![not_built_yet(UnbuiltSolve::DiscreteSearch)],
+            "u listed {order:?}"
+        );
+    }
+}
+
 /// With the inner `k` listed too, each outer trial runs the inner solve,
 /// and the last trial agrees with the accepting one.
 #[test]

@@ -729,37 +729,138 @@ fn a_trial_that_showed_nothing_outranks_the_stop() {
     );
 }
 
-/// Of two trials that showed nothing, the first gives the part its
-/// answer (C4): a later one does not replace it, in either order.
+/// "None found" inside, stopped by `stopped_by`, tying no constraint.
+fn inner_none_found(stopped_by: StoppedBy) -> ShowsNothing {
+    ShowsNothing::NoneFound {
+        stopped_by,
+        tie: Vec::new(),
+    }
+}
+
+/// "Not built yet" inside, naming the search `kind`.
+fn inner_not_built(kind: UnbuiltSolve) -> ShowsNothing {
+    ShowsNothing::Failure(SolveFailure::NotBuiltYet { kind })
+}
+
+/// The answer of a part of `unknowns` two of whose trials showed nothing,
+/// `first`'s and then `second`'s, each its candidate's values with what it
+/// showed; and the answer with the two trials run the other way round.
+/// Which nothing a part answers never rests on the order its trials ran
+/// (C5), so a test asserts the two are one answer.
+fn both_orders(
+    unknowns: &[(&'static str, UnknownSort)],
+    first: (Vec<Value>, ShowsNothing),
+    second: (Vec<Value>, ShowsNothing),
+) -> [Answered<&'static str>; 2] {
+    let run = |trials: [&(Vec<Value>, ShowsNothing); 2]| {
+        let mut part = outcome(unknowns);
+        for (values, nothing) in trials {
+            part.showed_nothing(values.clone(), nothing.clone(), Vec::new());
+        }
+        answer(part)
+    };
+    [run([&first, &second]), run([&second, &first])]
+}
+
+/// The stop every unknown's "none found" names in `answered`.
+fn the_stop(answered: Answered<&'static str>) -> StoppedBy {
+    let stops: Vec<StoppedBy> = decisions(answered)
+        .into_iter()
+        .map(|(_, decision)| match decision {
+            Decision::NotDecided(Reason::NoneFound { stopped_by, .. }) => stopped_by,
+            other => panic!("\"none found\", not {other:?}"),
+        })
+        .collect();
+    assert!(
+        stops.windows(2).all(|pair| pair[0] == pair[1]),
+        "every unknown names one stop: {stops:?}"
+    );
+    stops[0].clone()
+}
+
+// Reproduces #13046 (spec Part 3, C4 with C5; the check's reading 2).
+/// Of two trials that showed nothing, a failure inside outranks a "none
+/// found" inside, whichever ran first: the part answers the failure.
+/// The "none found" is at the candidate first in value order, so the
+/// kind, not the candidate, decides.
 #[test]
-fn of_two_trials_that_showed_nothing_the_first_is_kept() {
+fn a_failure_inside_outranks_a_none_found_inside_in_either_order() {
     let inner = SolveFailure::NotBuiltYet {
         kind: UnbuiltSolve::RealSearch,
     };
-    let none_found = ShowsNothing::NoneFound {
-        stopped_by: StoppedBy::NoCandidates,
-        tie: Vec::new(),
-    };
+    for answered in both_orders(
+        &[("n", D)],
+        (ints(&[1]), inner_none_found(StoppedBy::NoCandidates)),
+        (ints(&[2]), ShowsNothing::Failure(inner.clone())),
+    ) {
+        assert_eq!(failure(answered), inner);
+    }
+}
 
-    let mut part = outcome(&[("n", D)]);
-    part.showed_nothing(ints(&[1]), ShowsNothing::Failure(inner.clone()), Vec::new());
-    part.showed_nothing(ints(&[2]), none_found.clone(), Vec::new());
-    assert_eq!(failure(answer(part)), inner);
+// Reproduces #13046 (C5).
+/// Of two trials whose inner solves answered "none found" with different
+/// stops, the part answers the stop of the candidate first in value
+/// order, whichever ran first.
+#[test]
+fn of_two_none_found_the_first_candidate_in_value_order_gives_the_stop() {
+    for answered in both_orders(
+        &[("n", D)],
+        (ints(&[2]), inner_none_found(StoppedBy::NoCandidates)),
+        (ints(&[1]), inner_none_found(stopped_at(4))),
+    ) {
+        assert_eq!(the_stop(answered), stopped_at(4));
+    }
+}
 
-    let mut part = outcome(&[("n", D)]);
-    part.showed_nothing(ints(&[1]), none_found, Vec::new());
-    part.showed_nothing(ints(&[2]), ShowsNothing::Failure(inner), Vec::new());
-    assert_eq!(
-        decisions(answer(part)),
-        vec![(
-            "n",
-            Decision::NotDecided(Reason::NoneFound {
-                stopped_by: StoppedBy::NoCandidates,
-                tie: Vec::new(),
-                best: test_point(),
-            })
-        )]
-    );
+// Reproduces #13046 (C5).
+/// Of two trials whose inner solves answered different failures of
+/// their own, the part answers the failure of the candidate first in
+/// value order, whichever ran first.
+#[test]
+fn of_two_failures_the_first_candidate_in_value_order_gives_the_failure() {
+    for answered in both_orders(
+        &[("n", D)],
+        (ints(&[2]), inner_not_built(UnbuiltSolve::DiscreteSearch)),
+        (ints(&[1]), inner_not_built(UnbuiltSolve::RealSearch)),
+    ) {
+        assert_eq!(
+            failure(answered),
+            SolveFailure::NotBuiltYet {
+                kind: UnbuiltSolve::RealSearch
+            }
+        );
+    }
+}
+
+// Reproduces #13046 (C5).
+/// The value order compares numbers by their value, not their text (9
+/// before 10), and a part's values unknown by unknown in the part's
+/// order: the first unknown that differs decides, so [1, 5] comes before
+/// [1, 7] and [0, 9] before [1, 0]. Shown by the stop each carries.
+#[test]
+fn the_value_order_compares_numbers_by_value_and_unknowns_in_part_order() {
+    for answered in both_orders(
+        &[("n", D)],
+        (ints(&[10]), inner_none_found(stopped_at(10))),
+        (ints(&[9]), inner_none_found(stopped_at(9))),
+    ) {
+        assert_eq!(the_stop(answered), stopped_at(9));
+    }
+    let two = [("a", D), ("b", D)];
+    for answered in both_orders(
+        &two,
+        (ints(&[1, 7]), inner_none_found(stopped_at(17))),
+        (ints(&[1, 5]), inner_none_found(stopped_at(15))),
+    ) {
+        assert_eq!(the_stop(answered), stopped_at(15));
+    }
+    for answered in both_orders(
+        &two,
+        (ints(&[1, 0]), inner_none_found(stopped_at(10))),
+        (ints(&[0, 9]), inner_none_found(stopped_at(9))),
+    ) {
+        assert_eq!(the_stop(answered), stopped_at(9));
+    }
 }
 
 /// Fitting candidates are kept in the order their trials ran: an
