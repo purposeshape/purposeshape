@@ -156,10 +156,27 @@ pass into build, listing and run: the release build has
 `REIFY_VERIFY_TEST_LIST_TIMEOUT` (10m), and each run knob now walls the run
 alone.
 
-**Why splitting is safe.** Each half gets the wall the whole pass had, so no
-step that the old wall passed can be killed by the new one. Before the split, a
-slow build turned into a kill. That kill cost the whole leg plus a retry, and
-the retry passed only because the killed attempt had left the build warm.
+**Why splitting is safe.** For the debug and gui-feature passes, each half gets
+the wall the whole pass had, so no step that the old wall passed can be killed
+by the new one. Before the split, a slow build turned into a kill. That kill
+cost the whole leg plus a retry, and the retry passed only because the killed
+attempt had left the build warm.
+
+The release pass is the exception. Its build has 60m, where the old 90m wall
+covered build and run together, so a release build of 60 to 90m, which the old
+wall let through, is now killed, by name. The measured basis: release build
+plus listing on merge legs since 2026-12-01 (n=98) peaked at 3,362 s, leaving
+238 s, about 6.6%, under the 3,600 s build wall. The 1-minute load average
+around that step was 123 at its start and 168 at its end, and the next-longest
+(2,684 s) started at 250 [ledger, read 2026-12-26]. Under the split the build
+alone takes at most that figure, since the listing now has its own wall.
+
+60m was preferred over a wider release build wall for two reasons. It mirrors
+task 12901's debug choice. And every release build second is a second in the
+merge outer-wall chain (see the **Merge** item below): a 90m release build
+would put that chain at 19,200 s, equal to the merge outer wall. That leaves
+none of the 1,800 s margin tasks 5383 and 12907 kept, and keeping the margin
+would mean raising `merge_verify_cold_command_timeout_secs` again, to 21,000 s.
 
 In the window, passing runs' execution took 947 to 2,946 s (merge) and up to
 2,894 s (task) [ledger], so each would fit a run wall of its own. The two 12-25
