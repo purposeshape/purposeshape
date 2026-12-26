@@ -9,6 +9,7 @@ mod auto_placement;
 mod can_read;
 mod free_auto_value;
 mod instance_making;
+mod path_arguments;
 mod sub_placement;
 mod tradeoff_objective;
 mod unit;

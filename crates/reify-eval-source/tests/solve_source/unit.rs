@@ -35,7 +35,10 @@ fn assert_no_error(output: &SourceOutput) {
         .iter()
         .filter(|diagnostic| diagnostic.severity == Severity::Error)
         .collect();
-    assert!(errors.is_empty(), "the source compiles with no error: {errors:#?}");
+    assert!(
+        errors.is_empty(),
+        "the source compiles with no error: {errors:#?}"
+    );
 }
 
 fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
@@ -82,7 +85,10 @@ fn a_path_argument_is_listed_in_its_own_list() {
     assert_eq!(through(path), ["mid", "leaf"]);
     assert_eq!(path.argument.parameter.as_str(), "w");
     assert_eq!(path.argument.written, ArgumentScope::Braces);
-    assert!(path.argument.unit.is_some(), "the value has a unit: {path:#?}");
+    assert!(
+        path.argument.unit.is_some(),
+        "the value has a unit: {path:#?}"
+    );
     assert!(!path.argument.unknown);
     assert!(path.argument.guard.is_none());
     assert_eq!(path.argument.text.as_deref(), Some("mid.leaf.w = 7mm"));
@@ -146,14 +152,22 @@ fn an_auto_written_by_path_compiles_and_is_an_unknown_the_writer_cannot_list() {
     let path = &m.path_arguments[0];
     assert_eq!(through(path), ["leaf"]);
     assert_eq!(path.argument.parameter.as_str(), "t");
-    assert!(path.argument.unknown, "`leaf.t = auto` is an unknown: {path:#?}");
-    assert!(path.argument.unit.is_none(), "an `auto` has no unit: {path:#?}");
+    assert!(
+        path.argument.unknown,
+        "`leaf.t = auto` is an unknown: {path:#?}"
+    );
+    assert!(
+        path.argument.unit.is_none(),
+        "an `auto` has no unit: {path:#?}"
+    );
     assert_eq!(path.argument.text.as_deref(), Some("leaf.t = auto"));
     assert!(
-        top.reads().unlisted.contains(&UnlistedUnknown::PathArgument {
-            through: vec![name("m"), name("leaf")],
-            parameter: name("t"),
-        }),
+        top.reads()
+            .unlisted
+            .contains(&UnlistedUnknown::PathArgument {
+                through: vec![name("m"), name("leaf")],
+                parameter: name("t"),
+            }),
         "the writer cannot list the unknown: {:#?}",
         top.reads().unlisted
     );
