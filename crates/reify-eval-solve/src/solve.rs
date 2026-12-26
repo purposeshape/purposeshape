@@ -118,10 +118,10 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
         .await
         .map_err(|failed| core_seam::blocked_by_read(id, &failed))?;
 
-    let links: Vec<(usize, Vec<UnknownName>)> = before
+    let links: Vec<(usize, &[UnknownName])> = before
         .links
         .iter()
-        .map(|link| link.tied.clone())
+        .map(|link| link.tied.as_slice())
         .enumerate()
         .collect();
     let absent: Vec<usize> = before
