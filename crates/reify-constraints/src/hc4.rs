@@ -319,14 +319,15 @@ impl Relation {
     }
 
     /// Project each node's narrowed value onto its operands, root to leaves,
-    /// skipping every node of a conditional's branches. A value read as
-    /// `None` is the empty set.
+    /// skipping every node of a conditional's branches. Every value read is
+    /// one the node takes ([`taken`]); `None` comes only from a narrowing,
+    /// and is the empty set.
     fn backward(&self, values: &mut [Option<Interval>], bx: &mut [Interval]) -> Option<()> {
         for (index, placed) in self.nodes.iter().enumerate().rev() {
             if placed.evaluated == Evaluated::InABranch {
                 continue;
             }
-            let z = values[index]?;
+            let z = taken(values, index);
             match placed.node {
                 Node::Const(_) | Node::Opaque | Node::Hull(..) => {}
                 Node::Var(i) => {
@@ -335,39 +336,89 @@ impl Relation {
                     }
                 }
                 Node::Add(a, b) => {
-                    values[a] = Some(values[a]?.intersect(z - values[b]?)?);
-                    values[b] = Some(values[b]?.intersect(z - values[a]?)?);
+                    values[a] = Some(taken(values, a).intersect(z - taken(values, b))?);
+                    values[b] = Some(taken(values, b).intersect(z - taken(values, a))?);
                 }
                 Node::Sub(a, b) => {
-                    values[a] = Some(values[a]?.intersect(z + values[b]?)?);
-                    values[b] = Some(values[b]?.intersect(values[a]? - z)?);
+                    values[a] = Some(taken(values, a).intersect(z + taken(values, b))?);
+                    values[b] = Some(taken(values, b).intersect(taken(values, a) - z)?);
                 }
                 Node::Mul(a, b) => {
-                    values[a] = Some(Interval::mul_preimage(z, values[a]?, values[b]?)?);
-                    values[b] = Some(Interval::mul_preimage(z, values[b]?, values[a]?)?);
-                }
-                Node::Div(a, b) => {
-                    values[a] = Some(Interval::div_numerator_preimage(z, values[a]?, values[b]?)?);
-                    values[b] = Some(Interval::div_denominator_preimage(
-                        z, values[b]?, values[a]?,
+                    values[a] = Some(Interval::mul_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::mul_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
                     )?);
                 }
-                Node::Neg(a) => values[a] = Some(values[a]?.intersect(-z)?),
-                Node::Powi(a, n) => values[a] = Some(Interval::powi_preimage(z, values[a]?, n)?),
-                Node::Sqrt(a) => values[a] = Some(Interval::sqrt_preimage(z, values[a]?)?),
-                Node::Abs(a) => values[a] = Some(Interval::abs_preimage(z, values[a]?)?),
+                Node::Div(a, b) => {
+                    values[a] = Some(Interval::div_numerator_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::div_denominator_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
+                    )?);
+                }
+                Node::Neg(a) => values[a] = Some(taken(values, a).intersect(-z)?),
+                Node::Powi(a, n) => {
+                    values[a] = Some(Interval::powi_preimage(z, taken(values, a), n)?)
+                }
+                Node::Sqrt(a) => values[a] = Some(Interval::sqrt_preimage(z, taken(values, a))?),
+                Node::Abs(a) => values[a] = Some(Interval::abs_preimage(z, taken(values, a))?),
                 Node::Min(a, b) => {
-                    values[a] = Some(Interval::min_preimage(z, values[a]?, values[b]?)?);
-                    values[b] = Some(Interval::min_preimage(z, values[b]?, values[a]?)?);
+                    values[a] = Some(Interval::min_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::min_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
+                    )?);
                 }
                 Node::Max(a, b) => {
-                    values[a] = Some(Interval::max_preimage(z, values[a]?, values[b]?)?);
-                    values[b] = Some(Interval::max_preimage(z, values[b]?, values[a]?)?);
+                    values[a] = Some(Interval::max_preimage(
+                        z,
+                        taken(values, a),
+                        taken(values, b),
+                    )?);
+                    values[b] = Some(Interval::max_preimage(
+                        z,
+                        taken(values, b),
+                        taken(values, a),
+                    )?);
                 }
             }
         }
         Some(())
     }
+}
+
+/// The value the backward pass reads at an always-evaluated node, its own or
+/// an operand's. The tree builder marks every node of a conditional's
+/// branches, and no other, [`Evaluated::InABranch`], so an always-evaluated
+/// node's operands are always-evaluated unless it is a hull, which reads
+/// none; and once `compare` has found both sides a value, every
+/// always-evaluated node took one forward and every narrowing keeps one. A
+/// `None` here is therefore a mismarked node, not the empty set: it fails a
+/// debug build, and a release build reads it as the whole line, which can
+/// only narrow less, never as a proof that the relation cannot hold.
+fn taken(values: &[Option<Interval>], at: usize) -> Interval {
+    debug_assert!(
+        values[at].is_some(),
+        "hc4 backward pass: always-evaluated node {at} takes no value; every node of a \
+         conditional's branches, and no other, must be marked Evaluated::InABranch"
+    );
+    values[at].unwrap_or(Interval::ENTIRE)
 }
 
 /// The values `node` takes over `bx`, given its operands' `values`; `None`
