@@ -5,7 +5,7 @@
 //! `resolution_enums` is the strictly larger set used for resolving enum
 //! references from inside the user's decls: every name bound by
 //! [`crate::name_env`] (NS-P1), local enums first, one definition per name.
-//! A name-directed lookup sees only the names [`name_env::bind_visible`] offers
+//! A name-directed lookup sees only the names [`name_env::bind_visible`](crate::name_env::bind_visible) offers
 //! (local enums, a direct import's `pub` enums, every std module's enums); a
 //! type-directed one sees them all.
 
@@ -17,7 +17,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::name_env;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::type_resolution::{
     EnumShadow, EnumTable, ResolutionCtx, resolve_argless_enum_annotation, resolve_type_expr,
     unresolved_alias_body_name,
@@ -85,7 +85,7 @@ pub(crate) fn enum_decls_aligned_with<'p>(
 ///
 /// `prelude` is the effective prelude (empty under `#no_prelude`) so a payload
 /// field may reference a prelude enum, exactly as a `param` type can. The enums
-/// in scope are the ones the module may name: [`name_env::bind_visible`]'s.
+/// in scope are the ones the module may name: [`name_env::bind_visible`](crate::name_env::bind_visible)'s.
 pub(crate) fn resolve_enum_variant_payloads(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
@@ -101,7 +101,11 @@ pub(crate) fn resolve_enum_variant_payloads(
     // reference a sibling or prelude enum (e.g. `ConvergenceStatus.NotConverged
     // { reason: BudgetReason }`). It borrows `enum_defs` through pass 1 only;
     // the write-back in pass 2 starts after its last use.
-    let enums_in_scope = name_env::bind_visible(&enum_defs, prelude);
+    let enum_env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_enums(&enum_defs),
+        prelude,
+    );
+    let enums_in_scope = enum_env.enums().visible();
 
     let enum_decls = enum_decls_aligned_with(parsed, &enum_defs);
 
@@ -248,31 +252,31 @@ pub(crate) fn resolve_enum_variant_payloads(
     ctx.enum_defs = enum_defs;
 }
 
-/// The enums visible from `prelude` on its own (no local tier), one per name,
-/// in [`name_env::bind_visible`] precedence order. Cached once by
+/// The enums visible from a tier env (no local enum), one per name, in
+/// [`name_env::bind_visible`](crate::name_env::bind_visible) precedence order. Cached once by
 /// [`PreludeContext::new`] for the parser's enum-name seed.
-pub(crate) fn bind_prelude_enum_defs(prelude: &[&CompiledModule]) -> Vec<EnumDef> {
-    name_env::bind_visible::<EnumDef>(&[], prelude)
-        .winners()
-        .cloned()
-        .collect()
+/// [`PreludeContext::new`]: crate::prelude_context::PreludeContext::new
+pub(crate) fn bind_prelude_enum_defs(tier_env: &ModuleEnv<'_>) -> Vec<EnumDef> {
+    tier_env.enums().visible().winners().cloned().collect()
 }
 
 /// Run phase-6: `ctx.resolution_enums` becomes every enum name bound by
 /// [`crate::name_env`] — module-local enums first, then the prelude winners —
 /// so each type-directed `.find(|e| e.name == n)` consumer binds the NS-P1
-/// winner. The bound names [`name_env::bind_visible`] does not offer (a direct
+/// winner. The bound names [`name_env::bind_visible`](crate::name_env::bind_visible) does not offer (a direct
 /// import's non-pub enums) are hidden from name-directed lookups: the table
 /// carries them as its hide set.
 pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
-    let bound = name_env::bind(&ctx.enum_defs, prelude.iter().copied());
-    let visible = name_env::bind_visible(&ctx.enum_defs, prelude);
-    let hidden = bound
-        .winners()
-        .filter(|e| visible.get(e.name.as_str()).is_none())
-        .map(|e| e.name.clone())
-        .collect();
-    ctx.resolution_enums = EnumTable::new(bound.winners().cloned().collect(), hidden);
+    let env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_enums(&ctx.enum_defs),
+        prelude,
+    );
+    let enums = env.enums();
+    let table = EnumTable::new(
+        enums.bound().winners().cloned().collect(),
+        enums.hidden().clone(),
+    );
+    ctx.resolution_enums = table;
 }
 
 /// The enum shadow of this module's compile. It holds two sets drawn from ONE
@@ -295,44 +299,62 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// rewrite PAYLOADS and head defaults, never names or arity, and `prelude` is
 /// fixed before it is built, so the generic members are final too.
 /// `ctx.resolution_enums` is still EMPTY when it is built, which is
-/// why the imported enums are bound from `prelude` through [`name_env`] rather
+/// why the imported enums are bound from `prelude` through [`name_env`](crate::name_env) rather
 /// than read from `ctx`.
 pub(crate) fn enum_shadow(ctx: &CompilationCtx, prelude: &[&CompiledModule]) -> EnumShadow {
-    let shadowing: Vec<&EnumDef> = enums_shadowing(ctx, prelude).collect();
+    let local_template_names = local_template_names(ctx);
+    let env = shadow_env(ctx, &local_template_names, prelude);
+    let shadowing = env.shadowing_enums();
     let generic = shadowing
         .iter()
         .filter(|e| !e.type_params.is_empty())
         .map(|e| e.name.clone())
         .collect();
-    let names = shadowing.into_iter().map(|e| e.name.clone()).collect();
+    let names = shadowing.iter().map(|e| e.name.clone()).collect();
     EnumShadow::new(names, generic)
 }
 
 /// The shadow set alone: the names of the enums a bare type name means over a
 /// same-named template, for a region that lowers no type-parameter head. The
-/// membership rule is [`name_env::enums_shadowing_templates`]; this adapts
+/// membership rule is [`name_env::enums_shadowing_templates`](crate::name_env::enums_shadowing_templates); this adapts
 /// [`CompilationCtx`] to it, as [`enum_shadow`] does.
 pub(crate) fn build_enum_shadow_set(
     ctx: &CompilationCtx,
     prelude: &[&CompiledModule],
 ) -> HashSet<String> {
-    enums_shadowing(ctx, prelude)
+    let local_template_names = local_template_names(ctx);
+    shadow_env(ctx, &local_template_names, prelude)
+        .shadowing_enums()
+        .iter()
         .map(|e| e.name.clone())
         .collect()
 }
 
-/// The local template names come from `CompilationCtx::local_template_name_iter`
-/// (introduced by #10070), never `ctx.resolution_ctors`' structure names: that set
-/// also holds the prelude's template names, which
-/// [`name_env::enums_shadowing_templates`] ranks by tier itself. Passed as local,
-/// they would outrank every enum and empty the shadow set for exactly the
-/// motivating cases (`Fit`, `Appearance`), silently undoing #5429.
-fn enums_shadowing<'a>(
+/// The names the module's own templates define, before they are compiled.
+///
+/// They come from `CompilationCtx::local_template_name_iter` (introduced by
+/// #10070), never `ctx.resolution_ctors`' structure names: that set also holds
+/// the prelude's template names, which [`name_env::enums_shadowing_templates`](crate::name_env::enums_shadowing_templates)
+/// ranks by tier itself. Passed as local, they would outrank every enum and
+/// empty the shadow set for exactly the motivating cases (`Fit`,
+/// `Appearance`), silently undoing #5429.
+fn local_template_names(ctx: &CompilationCtx) -> HashSet<&str> {
+    ctx.local_template_name_iter().collect()
+}
+
+/// The env whose [`ModuleEnv::shadowing_enums`] is the module's shadow set:
+/// its own enums, its declared template names and `prelude`.
+fn shadow_env<'a>(
     ctx: &'a CompilationCtx,
+    local_template_names: &'a HashSet<&'a str>,
     prelude: &[&'a CompiledModule],
-) -> impl Iterator<Item = &'a EnumDef> {
-    let local_template_names: HashSet<&str> = ctx.local_template_name_iter().collect();
-    name_env::enums_shadowing_templates(&ctx.enum_defs, &local_template_names, prelude).into_iter()
+) -> ModuleEnv<'a> {
+    ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module)
+            .with_enums(&ctx.enum_defs)
+            .with_template_names(local_template_names),
+        prelude,
+    )
 }
 
 #[cfg(test)]

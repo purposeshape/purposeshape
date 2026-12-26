@@ -75,6 +75,14 @@ impl<'a> OwnDefinitions<'a> {
         }
     }
 
+    /// No definition and no module path: the tier env of a prelude shared by
+    /// modules not named yet (`PreludeContext`). Its [`ModuleEnv::module`] is
+    /// the empty path.
+    pub fn unnamed() -> Self {
+        static UNNAMED: ModulePath = ModulePath(Vec::new());
+        Self::none(&UNNAMED)
+    }
+
     /// No definition of the module at `path`: an env over it binds only its
     /// tier.
     pub fn none(path: &'a ModulePath) -> Self {
@@ -153,13 +161,6 @@ impl<'a> OwnDefinitions<'a> {
         self.path
     }
 
-    /// The names the module's own templates define, first definition first.
-    fn template_name_set(&self) -> HashSet<&'a str> {
-        match self.template_names {
-            Some(names) => names.clone(),
-            None => self.templates.iter().map(|t| t.name.as_str()).collect(),
-        }
-    }
 }
 
 /// The enum bindings of a module: every enum name it binds, the ones it may
@@ -274,6 +275,7 @@ pub struct ModuleEnv<'a> {
     tier_ctor_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
     ctor_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
     sub_target_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
+    shadowing_enums: OnceCell<Vec<&'a EnumDef>>,
     type_names: OnceCell<TypeNames>,
 }
 
@@ -298,6 +300,7 @@ impl<'a> ModuleEnv<'a> {
             tier_ctor_view: OnceCell::new(),
             ctor_view: OnceCell::new(),
             sub_target_view: OnceCell::new(),
+            shadowing_enums: OnceCell::new(),
             type_names: OnceCell::new(),
         }
     }
@@ -452,6 +455,25 @@ impl<'a> ModuleEnv<'a> {
             .is_some()
     }
 
+    /// The enums a bare type name means over a same-named template, by
+    /// [`name_env::enums_shadowing_templates`] over the module's own template
+    /// names, in its winner order.
+    pub fn shadowing_enums(&self) -> &[&'a EnumDef] {
+        self.shadowing_enums.get_or_init(|| {
+            let own = &self.own;
+            match own.template_names {
+                Some(names) => {
+                    name_env::enums_shadowing_templates(own.enum_defs, names, &self.tier)
+                }
+                None => {
+                    let names: HashSet<&str> =
+                        own.templates.iter().map(|t| t.name.as_str()).collect();
+                    name_env::enums_shadowing_templates(own.enum_defs, &names, &self.tier)
+                }
+            }
+        })
+    }
+
     /// What each type name of the module binds.
     pub fn type_names(&self) -> &TypeNames {
         self.type_names.get_or_init(|| self.build_type_names())
@@ -510,12 +532,11 @@ impl<'a> ModuleEnv<'a> {
                 .map(|e| (e.name.as_str(), e.def_ref())),
         );
 
-        let template_names = own.template_name_set();
-        names.shadowing_enums =
-            name_env::enums_shadowing_templates(own.enum_defs, &template_names, &self.tier)
-                .into_iter()
-                .map(|e| e.name.clone())
-                .collect();
+        names.shadowing_enums = self
+            .shadowing_enums()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
         names
     }
 }

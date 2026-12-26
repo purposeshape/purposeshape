@@ -43,6 +43,7 @@ use reify_core::Diagnostic;
 use reify_ir::EnumDef;
 
 use crate::compile_builder::enums_phase::bind_prelude_enum_defs;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::name_env;
 use crate::types::{CompiledModule, CompiledTypeAlias};
 
@@ -105,10 +106,12 @@ impl<'a> PreludeContext<'a> {
     /// Use [`from_slice`](Self::from_slice) when you own the `CompiledModule`
     /// values (e.g. `&'static [CompiledModule]` from `load_stdlib()`).
     pub fn new(prelude: &[&'a CompiledModule]) -> Self {
-        let resolution_enums = bind_prelude_enum_defs(prelude);
+        // The prelude's tier env: no module is named yet.
+        let tier_env = ModuleEnv::of(OwnDefinitions::unnamed(), prelude);
+        let resolution_enums = bind_prelude_enum_defs(&tier_env);
         // The prelude's own NS-P1 alias binding: winners are seeded, and every
         // shadowed pub alias is kept for its collision warning.
-        let alias_bindings = name_env::bind::<CompiledTypeAlias, _>(&[], prelude.iter().copied());
+        let alias_bindings = tier_env.alias_bindings();
         let pub_aliases: Vec<CompiledTypeAlias> = alias_bindings.winners().cloned().collect();
         Self {
             modules: prelude.to_vec(),
