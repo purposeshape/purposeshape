@@ -11,7 +11,9 @@ use reify_eval_instances::{
 
 use crate::debug_mode::assert_quiet;
 use crate::expected_value;
+use crate::ordered_answers::answers_on;
 use crate::scenario_builders::{compiled, in_entry, path};
+use crate::solving::{solve_host, solve_kinds};
 use crate::value_match::value_mismatch;
 
 /// The instance kind, whose body runs once per instance node the core
@@ -188,7 +190,11 @@ fn a_guarded_path_argument_is_given_where_its_guard_holds() {
          structure def TopGoff {{ sub m : MidG2 {{ on = false   leaf.t = 5mm where on }} }}\n"
     );
     let (mut host, loaded) = load(&source, "TopG");
-    assert_value("TopG.m.leaf.t", &ask(&mut host, &loaded, "TopG.m.leaf.t"), "5 mm");
+    assert_value(
+        "TopG.m.leaf.t",
+        &ask(&mut host, &loaded, "TopG.m.leaf.t"),
+        "5 mm",
+    );
     assert_quiet(&mut host);
     let (mut host, loaded) = load(&source, "TopGoff");
     assert_value(
@@ -304,7 +310,10 @@ fn the_verdict_on_arguments_judges_a_path_where_its_braces_are_written() {
     assert_quiet(&mut host);
 
     let (mut host, loaded) = load(THROUGH_GUARDED, "TopP1off");
-    assert_eq!(ask(&mut host, &loaded, "TopP1off.m.leaf"), HostAnswer::Absent);
+    assert_eq!(
+        ask(&mut host, &loaded, "TopP1off.m.leaf"),
+        HostAnswer::Absent
+    );
     assert_eq!(
         ask(&mut host, &loaded, "TopP1off.m/arguments"),
         verdict(VerdictAnswer::Violated)
@@ -347,4 +356,155 @@ fn a_hop_of_undetermined_presence_leaves_the_verdict_undetermined() {
         ask(&mut host, &loaded, "TopU.m/arguments"),
         verdict(VerdictAnswer::Undetermined(Class::Other))
     );
+}
+
+/// The failure "not built yet" naming `unbuilt`, as the host answers it.
+fn not_built(unbuilt: Unbuilt) -> HostAnswer {
+    HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NotBuilt(unbuilt)))
+}
+
+/// Instances whose relation a path argument can bear on, each beside an
+/// unknown of its own: `TopX2.m`, given a path continuing below it; `W`,
+/// whose table writes one in its sub's braces; `Up`, whose sub's definition
+/// writes one.
+const RELATION: &str = "structure def LeafW { param w : Length = 3mm }\n\
+                        structure def Mid { sub leaf : LeafW }\n\
+                        structure def MidX { param x : Length = auto   constraint x >= 1mm   \
+                        sub leaf : LeafW }\n\
+                        structure def TopX2 { sub m : MidX { leaf.w = 4mm } }\n\
+                        structure def W { param y : Length = auto   constraint y >= 1mm   sub \
+                        m : Mid { leaf.w = 4mm } }\n\
+                        structure def WNoUnknown { sub m : Mid { leaf.w = 4mm } }\n\
+                        structure def Up { param z : Length = auto   constraint z >= 1mm   sub \
+                        w : WNoUnknown }\n";
+
+/// An instance that lists an unknown of its own and is given a path that
+/// continues below it refuses its problem, never listing it in part: the
+/// γ₁ relation does not follow a path (#12087). The refusal reaches the
+/// unknown: on a host with the solve crate's kinds, its planning node is
+/// blocked by the refused problem, and so is the unknown, which reads its
+/// decision there (a failed problem blocks the planning node, PRD
+/// solve-on-the-core 5.4).
+#[test]
+fn an_instance_given_a_path_through_it_refuses_a_problem_with_an_unknown() {
+    let unbuilt = Unbuilt::PathArgumentRelation;
+    assert_eq!(
+        InstanceFailure::NotBuilt(unbuilt.clone()).code(),
+        "no-kind-supplied"
+    );
+    let answered = answers_on(
+        solve_host(),
+        RELATION,
+        "TopX2",
+        &solve_kinds(),
+        None,
+        &[
+            "TopX2.m/problem",
+            "TopX2.m/solves",
+            "TopX2.m.x",
+            "TopX2/problem",
+        ],
+    );
+    assert_eq!(answered[0], not_built(unbuilt));
+    assert_eq!(answered[1], HostAnswer::Failed(AnswerFailure::Blocked));
+    assert_eq!(answered[2], HostAnswer::Failed(AnswerFailure::Blocked));
+    assert!(
+        matches!(answered[3], HostAnswer::Problem(_)),
+        "`TopX2` lists no unknown of its own, so nothing a path changes bears on its problem: \
+         {:?}",
+        answered[3]
+    );
+}
+
+/// An instance with an unknown of its own whose table, or a definition its
+/// table reaches, writes a path argument refuses its problem the same way.
+#[test]
+fn a_table_reaching_a_path_argument_refuses_a_problem_with_an_unknown() {
+    for root in ["W", "Up"] {
+        let (mut host, loaded) = load(RELATION, root);
+        assert_eq!(
+            ask(&mut host, &loaded, &format!("{root}/problem")),
+            not_built(Unbuilt::PathArgumentRelation),
+            "`{root}`"
+        );
+        assert_quiet(&mut host);
+    }
+    let (mut host, loaded) = load(RELATION, "Up");
+    assert!(
+        matches!(
+            ask(&mut host, &loaded, "Up.w/problem"),
+            HostAnswer::Problem(_)
+        ),
+        "`Up.w` lists no unknown, so its problem is listed"
+    );
+}
+
+/// An `auto` written by path is an unknown no instance lists yet: its
+/// writer's problem is refused, and the parameter it is written for
+/// answers that failure.
+#[test]
+fn an_auto_written_by_path_refuses_its_writer_s_problem() {
+    const SOURCE: &str = "structure def LeafT { param t : Length = 3mm   constraint t >= 1mm }\n\
+                          structure def MidT { sub leaf : LeafT }\n\
+                          structure def TopAuto { sub m : MidT { leaf.t = auto } }\n";
+    let (mut host, loaded) = load(SOURCE, "TopAuto");
+    assert_eq!(
+        ask(&mut host, &loaded, "TopAuto/problem"),
+        not_built(Unbuilt::Unknown)
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "TopAuto.m.leaf.t"),
+        not_built(Unbuilt::Unknown)
+    );
+}
+
+/// The catalogue's path entries have no unknown in a writer or an instance
+/// in between, so no problem of theirs is refused, and the final receiver
+/// of a handed value lists no unknown for it.
+#[test]
+fn entries_with_no_unknown_on_the_way_refuse_nothing() {
+    const USE_PATH: &str = "structure def LeafW { param w : Length = 3mm }\n\
+                            structure def MidW { sub leaf : LeafW }\n\
+                            structure def Outer { sub mid : MidW }\n\
+                            structure def UsePath { sub s : Outer { mid.leaf.w = 7mm } }\n";
+    const WRITTEN_TWICE: &str = "structure def Leaf { param t : Length = auto   constraint t \
+                                 >= 3mm   constraint t <= 9mm   pub let mass = t * 2 }\n\
+                                 structure def Mid5 { sub leaf : Leaf { t = 5mm } }\n\
+                                 structure def TopS4 { sub m : Mid5 { leaf.t = 4mm } }\n";
+    for (source, root, problems) in [
+        (
+            THROUGH_GUARDED,
+            "TopP1",
+            &["TopP1", "TopP1.m", "TopP1.m.leaf"][..],
+        ),
+        (
+            WRITTEN_TWICE,
+            "TopS4",
+            &["TopS4", "TopS4.m", "TopS4.m.leaf"][..],
+        ),
+        (
+            USE_PATH,
+            "UsePath",
+            &[
+                "UsePath",
+                "UsePath.s",
+                "UsePath.s.mid",
+                "UsePath.s.mid.leaf",
+            ][..],
+        ),
+    ] {
+        let (mut host, loaded) = load(source, root);
+        for at in problems {
+            let HostAnswer::Problem(problem) = ask(&mut host, &loaded, &format!("{at}/problem"))
+            else {
+                panic!("`{at}`'s problem is listed");
+            };
+            assert!(
+                problem.unknowns.is_empty(),
+                "`{at}` lists no unknown: {:?}",
+                problem.unknowns
+            );
+        }
+        assert_quiet(&mut host);
+    }
 }
