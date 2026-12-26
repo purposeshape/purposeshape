@@ -4027,14 +4027,36 @@ _y_cbs_plan() {
 }
 
 # _y_row_has OUT LANE COLUMN=VALUE — LANE's table row carries COLUMN=VALUE.
+#
+# Both predicates run in this shell, where pipefail is on, so the last grep
+# reads all of its input (`>/dev/null`, never -q). bash's printf writes a
+# multi-line string one line per write(). A reader that quits at its first
+# match leaves the writer to die of SIGPIPE, and pipefail turns that 141 into
+# "no such row". Y0 below makes that race certain.
 _y_row_has() {
-    printf '%s\n' "$1" | grep -qE "lane=$2 .*$3( |\$)"
+    printf '%s\n' "$1" | grep -E "lane=$2 .*$3( |\$)" >/dev/null
 }
 
 # _y_warn_has ERR PREFIX NEEDLE — the stderr line holding PREFIX also holds NEEDLE.
 _y_warn_has() {
-    printf '%s\n' "$1" | grep -F "$2" | grep -qF "$3"
+    printf '%s\n' "$1" | grep -F "$2" | grep -F "$3" >/dev/null
 }
+
+# ── Y0 — the predicates answer for a present line however much output follows
+# it: 5000 lines after the match. Each also still answers no for a line that
+# is absent.
+y0_out="lane=_lane-y0 role=lane plan_sync=OK"
+y0_out+=$'\n'"$(seq -f 'lane=_lane-y0-filler-%g role=lane plan_sync=-' 1 5000)"
+_y0_absent() { ! "$@"; }
+assert "Y0: _y_row_has finds a row followed by 5000 more lines" \
+    _y_row_has "$y0_out" _lane-y0 plan_sync=OK
+assert "Y0: _y_row_has answers no for a row that is absent" \
+    _y0_absent _y_row_has "$y0_out" _lane-y0-absent plan_sync=OK
+assert "Y0: _y_warn_has finds a line followed by 5000 more lines holding its prefix" \
+    _y_warn_has "$y0_out" "lane=_lane-y0" plan_sync=OK
+assert "Y0: _y_warn_has answers no for a needle that is absent" \
+    _y0_absent _y_warn_has "$y0_out" "lane=_lane-y0" plan_sync=STRANDED
+unset y0_out
 
 # ── Y1 — commit before status (the bug signal). The hand parser paired each
 # status with the FOLLOWING commit, so this shape read '-' and a stranded lane
