@@ -207,9 +207,9 @@ impl OwnProblem {
                 GuardedLink::Objective(_) => None,
             })
             .filter(|(_, link)| {
-                link.affected_by.as_ref().is_some_and(|affected_by| {
-                    !affected_by.unknowns.iter().any(|u| unknowns.contains(u))
-                })
+                link.affected_by
+                    .as_ref()
+                    .is_some_and(|affected_by| affected_by.names_none_of(unknowns))
             })
             .map(|(at, link)| LinkRead {
                 constraint: ConstraintName::below_owner(vec![at.clone()]),

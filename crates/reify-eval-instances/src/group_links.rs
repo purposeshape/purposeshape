@@ -105,8 +105,7 @@ pub async fn read(
     let owner = problem.as_problem();
     let constraints = before_trial::link_presence(cx, problem, unknowns).await?;
     let (mut links, below) = level(&owner.relation, &each_alone(unknowns));
-    let unaffected =
-        |affectors: &Affectors| !affectors.unknowns.iter().any(|u| unknowns.contains(u));
+    let unaffected = |affectors: &Affectors| affectors.names_none_of(unknowns);
     let mut objectives: Vec<(ObjectiveAt, LinkPresence)> =
         objectives_read(cx, owner, &[], &links, unaffected)
             .await?

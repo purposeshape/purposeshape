@@ -218,6 +218,17 @@ pub struct Affectors {
     pub inputs: Vec<Input>,
 }
 
+impl Affectors {
+    /// Whether no unknown it names is among `unknowns`, so that nothing of
+    /// that group can affect what it is the affectors of.
+    pub(crate) fn names_none_of(&self, unknowns: &[UnknownName]) -> bool {
+        !self
+            .unknowns
+            .iter()
+            .any(|unknown| unknowns.contains(unknown))
+    }
+}
+
 /// A value the instance writes that another instance reads, and the
 /// unknowns it reads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
