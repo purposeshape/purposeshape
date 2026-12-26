@@ -226,6 +226,31 @@ mod tests {
         assert_eq!(err.input, INPUT);
     }
 
+    /// An all-honored declaration over a structure the stdlib does not
+    /// define, so `declared_default_value` would panic on it. Its trampoline
+    /// id is a test-only one, like `FORCE_TET_NOT_APPLICABLE`'s.
+    const ALL_HONORED_WITHOUT_A_STDLIB_CTOR: HonoredSetDeclaration = HonoredSetDeclaration {
+        trampoline: "test::all_honored_without_a_stdlib_ctor",
+        structure: "NoSuchStdlibStructure",
+        honored: &["force_tet"],
+        ignored: &[],
+        not_applicable: &[],
+    };
+
+    #[test]
+    fn an_all_honored_declaration_is_silent_without_evaluating_the_defaults() {
+        let options = defaults_with(&[("force_tet", Value::Bool(true))]);
+        let warnings = check_honored_set(&options, &ALL_HONORED_WITHOUT_A_STDLIB_CTOR).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn an_all_honored_declaration_still_refuses_an_unresolved_value() {
+        let err = check_honored_set(&Value::Undef, &ALL_HONORED_WITHOUT_A_STDLIB_CTOR).unwrap_err();
+        assert!(err.is_unresolved(), "{err:?}");
+        assert_eq!(err.input, "NoSuchStdlibStructure");
+    }
+
     /// The one real W_PARAM_NOT_APPLICABLE warning `FORCE_TET_NOT_APPLICABLE`
     /// draws for `force_tet: true`.
     fn one_not_applicable_warning() -> Vec<Diagnostic> {
