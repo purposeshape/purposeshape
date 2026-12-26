@@ -519,6 +519,7 @@ impl<'a> ModuleEnv<'a> {
     /// (PRD §10 Q5).
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
+    // G-allow: a test-support measurement hook, called only by the Q5 test module_env_cost_of_one_recompile_is_reported
     pub fn build_every_table(&self) {
         self.enums();
         self.functions();
