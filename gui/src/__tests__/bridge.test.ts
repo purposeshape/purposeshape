@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RawGuiState, RawConstraintData, EvaluationStatus, MechanismDescriptor, PublishedState, RawPublishedState } from '../types';
-import { CONSTRAINT_STATUSES, DebugListenerBindFailure } from '../types';
+import { CONSTRAINT_STATUSES, DebugListenerBindFailure, EXPORT_ERROR_KINDS, ExportError } from '../types';
 import { makeRawConstraint } from './constraintFixtures';
 
 // Mock Tauri API modules
@@ -209,6 +209,38 @@ describe('bridge commands', () => {
       format: 'step',
       path: '/tmp/output.step',
     });
+  });
+
+  it.each([
+    ['no_product_body', EXPORT_ERROR_KINDS.noProductBody],
+    ['failed', EXPORT_ERROR_KINDS.failed],
+  ])('exportGeometry rejects with an ExportError when export reports a %s rejection', async (wireKind, kind) => {
+    const message = 'Build error: all realized bodies are aux; no product geometry to export';
+    mockInvoke.mockRejectedValue({ kind: wireKind, message });
+
+    const rejection = await exportGeometry('step', '/tmp/output.step').then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+
+    expect(rejection).toBeInstanceOf(ExportError);
+    expect(rejection).toHaveProperty('kind', kind);
+    expect(rejection).toHaveProperty('message', message);
+  });
+
+  it.each([
+    ['a plain-string IPC failure', 'IPC channel closed'],
+    ['an object of another kind', { kind: 'something_else', message: 'x' }],
+  ])('exportGeometry passes %s through unchanged', async (_name, rejected) => {
+    mockInvoke.mockRejectedValue(rejected);
+
+    const rejection = await exportGeometry('stl', '/tmp/output.stl').then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+
+    expect(rejection).toBe(rejected);
+    expect(rejection).not.toBeInstanceOf(ExportError);
   });
 
   it('getEntityTree calls invoke with get_entity_tree and returns payload', async () => {
