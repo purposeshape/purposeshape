@@ -642,10 +642,11 @@ pub(crate) fn instance_assoc_fn_symbol(conformer: &str, trait_name: &str, method
 /// `fn_ref()` renamed to `symbol`: module and params (with `self`) are then
 /// exactly those of the function the post-entity registration pass pushes
 /// (`phase_register_instance_assoc_fns`, a clone of that same function). Else it
-/// is `(compiling module, symbol)` with `[StructureRef(conformer)] ++ params`:
-/// right for a local conformer the registry does not hold yet, and a recorded
-/// miss at evaluation for a receiver two imports away until #11485. `None`
-/// when neither the registry nor the scope's `compiling_module` names one.
+/// is `(the scope's module, symbol)` with `[StructureRef(conformer)] ++ params`,
+/// the module being the one the scope's env names
+/// ([`CompilationScope::module`]): right for a local conformer the registry
+/// does not hold yet, and a recorded miss at evaluation for a receiver two
+/// imports away until #11485.
 fn instance_call_key(
     scope: &CompilationScope<'_>,
     conformer: &str,
@@ -653,7 +654,7 @@ fn instance_call_key(
     method: &str,
     symbol: &str,
     candidate_params: &[Type],
-) -> Option<reify_ir::FnRef> {
+) -> reify_ir::FnRef {
     let registered = scope
         .template_registry
         .and_then(|registry| registry.get(conformer))
@@ -671,16 +672,15 @@ fn instance_call_key(
     if let Some(af) = registered {
         let mut key = af.function.fn_ref();
         key.def.name = symbol.to_string();
-        return Some(key);
+        return key;
     }
-    let module = scope.compiling_module?;
     let params = std::iter::once(Type::StructureRef(conformer.to_string()))
         .chain(candidate_params.iter().cloned())
         .collect();
-    Some(reify_ir::FnRef::new(
-        reify_core::DefRef::new(module.clone(), symbol),
+    reify_ir::FnRef::new(
+        reify_core::DefRef::new(scope.module.path().clone(), symbol),
         params,
-    ))
+    )
 }
 
 /// Build a `CompiledExpr` for a `UserFunctionCall` node whose callee is the
@@ -6096,25 +6096,14 @@ fn compile_expr_guarded_with_expected_inner(
             //     the compiled object prepended as the bound `self` argument. The
             //     symbol is the sole source of truth shared with the registration
             //     pass. The callee key is the registered function's (C-I7).
-            let Some(callee) = instance_call_key(
+            let callee = instance_call_key(
                 scope,
                 &conformer,
                 trait_name,
                 method,
                 &symbol,
                 &candidate_params,
-            ) else {
-                return make_poison_literal(
-                    diagnostics,
-                    Diagnostic::error(format!(
-                        "internal compiler error: cannot name the module of '{}' for the \
-                         instance call of '{}::{}' on '{}'",
-                        symbol, trait_name, method, conformer
-                    ))
-                    .with_code(DiagnosticCode::UnboundCallee)
-                    .with_label(DiagnosticLabel::new(expr.span, "callee module unknown")),
-                );
-            };
+            );
             let mut call_args = Vec::with_capacity(compiled_args.len() + 1);
             call_args.push(compiled_object);
             call_args.extend(compiled_args);

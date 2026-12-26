@@ -49,7 +49,7 @@ pub struct EmptyModuleEnv<'p> {
 
 impl<'p> EmptyModuleEnv<'p> {
     /// The empty env of the module at `path`.
-    pub fn at(path: &'p ModulePath) -> Self {
+    pub const fn at(path: &'p ModulePath) -> Self {
         Self { path }
     }
 }

@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, SubComponentDecl,
-    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
+    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, ModuleEnvView, ModuleProvider,
+    SubComponentDecl, TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
 };
 use reify_core::{DefinitionName, SourceSpan, Type};
 
@@ -26,11 +26,18 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// call names a trait there. For a member inherited from a trait, the
     /// conformer's module's instead (see [`Self::own`]).
     calls: &'t TraitContracts,
-    /// The path of the module whose contracts `calls` are, which keys a trait
-    /// instance call whose conformer the registry does not hold
-    /// (`CompilationScope::compiling_module`, PRD cross-module-lexical-scoping
-    /// C-I7).
-    calls_module: &'m reify_core::ModulePath,
+    /// The environment of the module whose contracts `calls` are, which the
+    /// scope carries (`CompilationScope::module`, PRD
+    /// cross-module-lexical-scoping C-E5): its path keys a trait instance call
+    /// whose conformer the registry does not hold (C-I7). Held here, not by
+    /// the module's context, which is shared across threads
+    /// ([`ModuleContext::module_env`]), and boxed as the seam's trait object,
+    /// which keeps these names covariant where the env is not.
+    module_env: Box<dyn ModuleEnvView + 'm>,
+    /// The module-environment provider of that module, which the scope
+    /// carries (`CompilationScope::provider`, C-E4), boxed for the same
+    /// reason.
+    provider: Box<dyn ModuleProvider + 'm>,
     /// The contracts of the module that declares `own`, where its type
     /// parameters' bounds are written.
     bounds: &'t TraitContracts,
@@ -190,7 +197,8 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             own,
             units: text.unit_registry(),
             calls: text.trait_contracts(),
-            calls_module: text.path(),
+            module_env: Box::new(text.module_env()),
+            provider: Box::new(text.provider()),
             bounds: declaring.trait_contracts(),
             fields: text.fields(),
             meta: None,
@@ -216,7 +224,14 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
         let mut scope = match self.own {
             Own::Definition(own) => {
-                let mut scope = scope_over(own, &self.registry, &self.sub_keys, self.units);
+                let mut scope = scope_over(
+                    own,
+                    &self.registry,
+                    &self.sub_keys,
+                    self.units,
+                    &*self.module_env,
+                    &*self.provider,
+                );
                 register_fields(&mut scope, self.fields);
                 if let Some(meta) = self.meta {
                     scope.meta_entries = meta.clone();
@@ -229,10 +244,17 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
                 name,
                 cells,
                 traits,
-            } => purpose_scope_over(name, cells, traits, &self.registry, self.units),
+            } => purpose_scope_over(
+                name,
+                cells,
+                traits,
+                &self.registry,
+                self.units,
+                &*self.module_env,
+                &*self.provider,
+            ),
         };
         self.calls.apply_calls(&mut scope);
-        scope.set_compiling_module(self.calls_module);
         scope
     }
 
@@ -460,17 +482,20 @@ fn register_fields(scope: &mut CompilationScope<'_>, fields: &[&CompiledField]) 
 }
 
 /// The scope the expressions of the purpose `name` compile in, over
-/// `registry` and `units`, before its trait contracts are applied: `cells`
-/// registered as its own, and `traits`' member types. A purpose is no
-/// entity: nothing in it is `self` (PRD D10(e)).
+/// `registry`, `units`, `module_env` and `provider`, before its trait
+/// contracts are applied: `cells` registered as its own, and `traits`'
+/// member types. A purpose is no entity: nothing in it is `self` (PRD
+/// D10(e)).
 fn purpose_scope_over<'u>(
     name: &str,
     cells: &[(String, Type)],
     traits: &[(String, HashMap<String, Type>)],
     registry: &'u HashMap<String, &'u TopologyTemplate>,
     units: &'u UnitRegistry,
+    module_env: &'u dyn ModuleEnvView,
+    provider: &'u dyn ModuleProvider,
 ) -> CompilationScope<'u> {
-    let mut scope = CompilationScope::new(name);
+    let mut scope = CompilationScope::new(name, module_env, provider);
     scope.set_template_registry(registry);
     scope.set_unit_registry(units);
     for (cell, ty) in cells {
@@ -480,16 +505,18 @@ fn purpose_scope_over<'u>(
     scope
 }
 
-/// The scope the expressions of `own` compile in, over `registry` and
-/// `units`, before its trait contracts are applied; each sub's target is
-/// registered under its name in `sub_keys`.
+/// The scope the expressions of `own` compile in, over `registry`, `units`,
+/// `module_env` and `provider`, before its trait contracts are applied; each
+/// sub's target is registered under its name in `sub_keys`.
 fn scope_over<'u>(
     own: &'u TopologyTemplate,
     registry: &'u HashMap<String, &'u TopologyTemplate>,
     sub_keys: &HashMap<(SourceSpan, String), String>,
     units: &'u UnitRegistry,
+    module_env: &'u dyn ModuleEnvView,
+    provider: &'u dyn ModuleProvider,
 ) -> CompilationScope<'u> {
-    let mut scope = CompilationScope::new(&own.name);
+    let mut scope = CompilationScope::new(&own.name, module_env, provider);
     scope.is_entity_scope = true;
     scope.set_template_registry(registry);
     scope.set_unit_registry(units);

@@ -23,7 +23,7 @@ fn compile_expr_recursion_cap_fires_past_max_depth() {
         },
         span: reify_core::SourceSpan::new(0, 1),
     };
-    let scope = CompilationScope::new("test");
+    let scope = CompilationScope::unbound("test");
     let enum_defs = crate::type_resolution::EnumTable::default();
     let functions: Vec<CompiledFunction> = vec![];
 
@@ -108,7 +108,7 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
         kind: reify_ast::ExprKind::ListLiteral(vec![num(), num(), num()]),
         span: reify_core::SourceSpan::new(0, 1),
     };
-    let scope = CompilationScope::new("test");
+    let scope = CompilationScope::unbound("test");
     let enum_defs = crate::type_resolution::EnumTable::default();
     let functions: Vec<CompiledFunction> = vec![];
 
@@ -141,7 +141,7 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
 /// and this test documents and guards that contract.
 #[test]
 fn collection_sub_fallback_without_a_sub_record_uses_field_name() {
-    let mut scope = CompilationScope::new("S");
+    let mut scope = CompilationScope::unbound("S");
     // Populate collection_sub_names so the name is recognised as a collection sub,
     // but record no sub facts for it.
     scope.collection_sub_names.insert("parts".to_string());
@@ -253,7 +253,7 @@ fn compile_expr_inner_cluster_missing_per_arm_returns_helper_diagnostic() {
 
     // Build the scope: entity "Bolt" with a registered "head" cluster but no
     // per-arm type map — this is the bug-condition the test pins.
-    let mut scope = CompilationScope::new("Bolt");
+    let mut scope = CompilationScope::unbound("Bolt");
     scope.is_entity_scope = true;
     let group = GuardedDeclGroup {
         name: "head".to_string(),
@@ -461,7 +461,7 @@ fn structure_def_zero_arg_call_lowers_to_ctor() {
         std::collections::HashMap::new();
     registry.insert("Steel_AISI_1045".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -515,7 +515,7 @@ fn structure_def_positional_args_bind_in_declaration_order() {
         std::collections::HashMap::new();
     registry.insert("PointLoad".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -572,7 +572,7 @@ fn structure_def_ctor_call_carries_source_span() {
         std::collections::HashMap::new();
     registry.insert("FixedSupport".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -604,7 +604,7 @@ fn builtin_call_not_perturbed_by_ctor_path() {
     // a FunctionCall (the stdlib path), NOT a StructureInstanceCtor.
     let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -652,7 +652,7 @@ fn body_mass_props_resolves_to_function_call_returning_mass_properties() {
     // it must stay a stdlib FunctionCall, NOT a StructureInstanceCtor.
     let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -718,7 +718,7 @@ fn joint_ctor_calls_resolve_to_function_calls_returning_nominal_struct_types() {
     // Empty template registry → joint names are not structure-defs → FunctionCall.
     let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -914,7 +914,7 @@ fn gamma_lowering_wildcard_and_variantbind_produce_compiled_patterns() {
         span: sp,
     };
 
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(&expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags);
 
@@ -991,7 +991,7 @@ fn variantbind_binder_brought_into_arm_scope() {
         span: sp,
     };
 
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(&expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags);
 
@@ -1117,7 +1117,7 @@ fn structure_def_with_let_cells_lowering_emits_lets_in_ctor() {
     let mut registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
     registry.insert("DimTol".to_string(), &tmpl);
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -1197,7 +1197,7 @@ fn string_lit_expr(s: &str) -> reify_ast::Expr {
 
 #[test]
 fn list_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int));
@@ -1210,7 +1210,7 @@ fn list_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
 
 #[test]
 fn list_arm_none_empty_warns_and_defaults_to_real() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr_guarded_with_expected(
@@ -1232,7 +1232,7 @@ fn list_arm_none_empty_warns_and_defaults_to_real() {
 #[test]
 fn list_arm_engaged_nested_empty_resolves_inner_elem_type() {
     // [[]] with expected List<List<Int>> → inner [] must resolve to List<Int> (no warning)
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let inner_empty = list_lit_expr(vec![]);
     let outer = list_lit_expr(vec![inner_empty]);
     let mut diags: Vec<Diagnostic> = vec![];
@@ -1247,7 +1247,7 @@ fn list_arm_engaged_nested_empty_resolves_inner_elem_type() {
 #[test]
 fn list_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
     // [true] with expected List<Int> → result is List<Bool> (§11: no enforcement)
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let list_expr = list_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int));
@@ -1264,7 +1264,7 @@ fn list_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
 
 #[test]
 fn set_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Set(Box::new(Type::Int));
@@ -1278,7 +1278,7 @@ fn set_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
 #[test]
 fn set_arm_engaged_nested_empty_list_elem_resolves() {
     // set{ [] } with expected Set<List<Int>> → inner [] resolves to List<Int>, no warning
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let inner_empty = list_lit_expr(vec![]);
     let expr = set_lit_expr(vec![inner_empty]);
     let mut diags: Vec<Diagnostic> = vec![];
@@ -1293,7 +1293,7 @@ fn set_arm_engaged_nested_empty_list_elem_resolves() {
 #[test]
 fn set_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
     // set{true} with expected Set<Int> → result is Set<Bool> (§11: no enforcement), no diag
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Set(Box::new(Type::Int));
@@ -1306,7 +1306,7 @@ fn set_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
 
 #[test]
 fn set_arm_none_empty_warns_and_defaults_to_real() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr_guarded_with_expected(
@@ -1328,7 +1328,7 @@ fn set_arm_none_empty_warns_and_defaults_to_real() {
 #[test]
 fn map_arm_engaged_empty_resolves_to_expected_key_val_no_warning() {
     // empty map with expected Map<String, Int> → no warning, result is Map<String, Int>
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Map(Box::new(Type::String), Box::new(Type::Int));
@@ -1342,7 +1342,7 @@ fn map_arm_engaged_empty_resolves_to_expected_key_val_no_warning() {
 #[test]
 fn map_arm_engaged_value_nested_empty_list_resolves() {
     // map{"k": []} with expected Map<String, List<Int>> → value [] resolves to List<Int>, no warning
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let key = string_lit_expr("k");
     let val = list_lit_expr(vec![]);
     let expr = map_lit_expr(vec![(key, val)]);
@@ -1362,7 +1362,7 @@ fn map_arm_engaged_value_nested_empty_list_resolves() {
 fn map_arm_engaged_non_empty_uses_actual_child_types_not_expected() {
     // map{"k": true} with expected Map<String, Int> → result is Map<String, Bool>
     // (§11: no enforcement on non-empty engaged literals), no diag
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let key = string_lit_expr("k");
     let val = bool_lit_expr(true);
     let expr = map_lit_expr(vec![(key, val)]);
@@ -1381,7 +1381,7 @@ fn map_arm_engaged_non_empty_uses_actual_child_types_not_expected() {
 #[test]
 fn map_arm_none_empty_warns_and_defaults_to_string_real() {
     // None empty map → warn at key step, key defaults to String, val to Real
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr_guarded_with_expected(
@@ -1411,7 +1411,7 @@ fn map_arm_none_empty_warns_and_defaults_to_string_real() {
 fn list_arm_kind_mismatch_error_empty() {
     // [] with expected Int (not List<_>) → exactly one CollectionLiteralKindMismatch error;
     // result_type is the natural default List<dimensionless_scalar> (no Type::Error poison).
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ List<_>
@@ -1452,7 +1452,7 @@ fn list_arm_kind_mismatch_error_empty() {
 #[test]
 fn list_arm_kind_mismatch_error_nonempty() {
     // [true] with expected Int (not List<_>) → exactly one CollectionLiteralKindMismatch error.
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ List<_>
@@ -1483,7 +1483,7 @@ fn list_arm_kind_mismatch_error_nonempty() {
 fn set_arm_kind_mismatch_error_empty() {
     // set{} with expected List<Int> (not Set<_>) → exactly one CollectionLiteralKindMismatch error;
     // result_type is the natural default Set<dimensionless_scalar> (no Type::Error poison).
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int)); // kind mismatch: List ≠ Set<_>
@@ -1519,7 +1519,7 @@ fn set_arm_kind_mismatch_error_empty() {
 #[test]
 fn set_arm_kind_mismatch_error_nonempty() {
     // set{true} with expected List<Int> (not Set<_>) → exactly one CollectionLiteralKindMismatch error.
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int)); // kind mismatch: List ≠ Set<_>
@@ -1550,7 +1550,7 @@ fn set_arm_kind_mismatch_error_nonempty() {
 fn map_arm_kind_mismatch_error_empty() {
     // map{} with expected Int (not Map<_,_>) → exactly one CollectionLiteralKindMismatch error;
     // result_type is the natural default Map<String, dimensionless_scalar> (no Type::Error poison).
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ Map<_,_>
@@ -1586,7 +1586,7 @@ fn map_arm_kind_mismatch_error_empty() {
 #[test]
 fn map_arm_kind_mismatch_error_nonempty() {
     // map{"k": true} with expected Int (not Map<_,_>) → exactly one CollectionLiteralKindMismatch error.
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![(string_lit_expr("k"), bool_lit_expr(true))]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ Map<_,_>

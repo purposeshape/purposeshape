@@ -14,7 +14,7 @@ use reify_core::{ContentHash, Diagnostic, Type};
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::fields_phase::build_field_registry;
-use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
 use crate::functions::{check_field_composition_types, collect_composed_field_dependencies};
 use crate::scc;
 use crate::termination::check_recursive_termination;
@@ -84,7 +84,7 @@ pub(crate) fn phase_recursion_detection(ctx: &mut CompilationCtx) {
 /// param, which the call node's callee lists first (C-I7).
 ///
 /// **Body re-keying:** δ compiles the body in
-/// `CompilationScope::new(&fn_def.name)`, so its `self` / let references are baked
+/// `CompilationScope::new(&fn_def.name, …)`, so its `self` / let references are baked
 /// as `ValueCellId(<bare fn name>, member)`. The evaluator binds params and lets
 /// at `ValueCellId(func.name, member)`, and this pass overwrites `func.name` with
 /// the mangled `symbol` — so the body's cell entities must be remapped from the
@@ -117,7 +117,7 @@ pub(crate) fn phase_register_instance_assoc_fns(ctx: &mut CompilationCtx) {
 
             // Re-key the body's param / let cell references to the mangled name.
             // δ's `compile_assoc_function` compiles the body in
-            // `CompilationScope::new(&fn_def.name)`, so every `self` / let
+            // `CompilationScope::new(&fn_def.name, …)`, so every `self` / let
             // reference is baked as `ValueCellId(<bare fn name>, member)`. The
             // evaluator binds params and let-bindings at
             // `ValueCellId(func.name, member)` (`eval_compiled_function_with_values`,
@@ -268,12 +268,19 @@ pub(crate) fn phase_augment_composed_captures(
 pub(crate) fn phase_purposes(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
+    envs: &ModuleEnvs<'_>,
 ) -> Vec<CompiledPurpose> {
     let purpose_template_registry: HashMap<String, &TopologyTemplate> = ctx
         .templates
         .iter()
         .map(|t: &TopologyTemplate| (t.name.clone(), t))
         .collect();
+    // Every template of the module and no tier: a purpose sees no prelude
+    // template.
+    let purpose_env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_templates(&ctx.templates),
+        &[],
+    );
 
     let mut purposes = Vec::new();
     for decl in &parsed.declarations {
@@ -284,6 +291,8 @@ pub(crate) fn phase_purposes(
                 &ctx.resolution_functions,
                 &purpose_template_registry,
                 &ctx.unit_registry,
+                &purpose_env,
+                envs,
                 &mut ctx.diagnostics,
             );
             purposes.push(compiled);

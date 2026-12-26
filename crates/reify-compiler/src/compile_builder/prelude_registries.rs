@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::compile_builder::module_env::ModuleEnv;
 use crate::conformance::ObligationProvenance;
+use crate::scope::module_env_view::ModuleProvider;
 use crate::types::{TopologyTemplate, find_template};
 
 /// The prelude-derived lookup tables `compile_entity` threads through the
@@ -40,6 +41,9 @@ pub(crate) struct PreludeRegistries<'r, 'e> {
     /// because a sub target may be an occurrence (`sub o = STLOutput(…)`),
     /// only via [`resolve_sub_target_template`].
     pub(crate) tier_env: &'e ModuleEnv<'e>,
+    /// The compile's module-environment provider, which each entity scope
+    /// carries (`CompilationScope::provider`).
+    pub(crate) provider: &'r dyn ModuleProvider,
     /// Entity names THIS module declares itself (local only — never seeded
     /// from the prelude). Suppresses the prelude fallback for a name the
     /// module owns; see property 1 of [`resolve_sub_target_template`].

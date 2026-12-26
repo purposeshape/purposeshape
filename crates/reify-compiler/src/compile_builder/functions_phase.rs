@@ -27,12 +27,13 @@ use reify_ir::CompiledFunction;
 
 use crate::call_table::{CallTable, PendingDefaults};
 use crate::compile_builder::ctx::{CompilationCtx, signature_stub};
-use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
 use crate::functions::{
     FnCompileEnv, FnParamDefaults, FnSignature, compile_fn_body, compile_fn_param_defaults,
     resolve_fn_signature,
 };
 use crate::name_env::{Definition, FunctionSignature, Origin};
+use crate::scope::module_env_view::ModuleProvider;
 use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
 use crate::units::UnitRegistry;
@@ -87,6 +88,7 @@ pub(crate) fn phase_fn_signatures(ctx: &mut CompilationCtx, fn_refs: &[&FnDef]) 
 pub(crate) fn phase_fn_param_defaults(
     ctx: &mut CompilationCtx,
     prelude: &[&CompiledModule],
+    envs: &ModuleEnvs<'_>,
     fn_refs: &[&FnDef],
 ) {
     let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
@@ -109,7 +111,8 @@ pub(crate) fn phase_fn_param_defaults(
                 unavailable_local_template_names: Some(&local_ctor_names),
                 declared_callable_names: &declared_callables,
                 unit_registry: &ctx.unit_registry,
-                module: &ctx.module,
+                module_env: &tier_env,
+                provider: envs,
             };
             let mut scratch = Vec::new();
             let defaults = compile_fn_param_defaults(fn_def, sig, &env, &mut scratch);
@@ -164,6 +167,9 @@ pub(crate) struct SourceOrderFnEnv<'a> {
     unit_registry: &'a UnitRegistry,
     /// The module being compiled, which each fn compiled here records.
     module: &'a reify_core::ModulePath,
+    /// The compile's module-environment provider, which each fn body's scope
+    /// carries.
+    provider: &'a dyn ModuleProvider,
 }
 
 impl<'a> SourceOrderFnEnv<'a> {
@@ -174,6 +180,7 @@ impl<'a> SourceOrderFnEnv<'a> {
         local_structure_def_names: HashSet<String>,
         unit_registry: &'a UnitRegistry,
         module: &'a reify_core::ModulePath,
+        provider: &'a dyn ModuleProvider,
     ) -> Self {
         Self {
             enum_defs,
@@ -182,6 +189,7 @@ impl<'a> SourceOrderFnEnv<'a> {
             local_structure_def_names,
             unit_registry,
             module,
+            provider,
         }
     }
 
@@ -222,6 +230,12 @@ impl<'a> SourceOrderFnEnv<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<CompiledFunction> {
         let template_registry = self.tier_env.tier_ctor_view_over(templates_so_far);
+        // The fn body's env: the templates compiled before its slot over the
+        // tier.
+        let fn_env = ModuleEnv::of(
+            OwnDefinitions::none(self.module).with_templates(templates_so_far),
+            self.tier_env.tier(),
+        );
         let declared_below = self.structure_defs_declared_below(templates_so_far);
         let env = FnCompileEnv {
             enum_defs: self.enum_defs,
@@ -232,7 +246,8 @@ impl<'a> SourceOrderFnEnv<'a> {
             unavailable_local_template_names: Some(&declared_below),
             declared_callable_names: &self.declared_callable_names,
             unit_registry: self.unit_registry,
-            module: self.module,
+            module_env: &fn_env,
+            provider: self.provider,
         };
         let param_defaults = match defaults {
             FnParamDefaults::Compiled(defaults) => {
@@ -616,6 +631,7 @@ mod tests {
                 HashSet::new(),
                 &unit_registry,
                 &parsed.path,
+                &crate::scope::module_env_view::NoModules,
             )
             .compile_function_decl(
                 fn_def,

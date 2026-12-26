@@ -12,6 +12,7 @@ use crate::expr::compile_expr;
 use crate::fn_return_check::{FnOwner, reconcile_fn_return};
 use crate::module_dir::ModuleDir;
 use crate::scope::CompilationScope;
+use crate::scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider};
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
     ResolutionCtx, is_dimension_kinded, lower_type_params, resolve_type_expr,
@@ -271,16 +272,19 @@ pub(crate) struct FnCompileEnv<'a> {
     /// (task #8173). Required, so no free-fn scope is built registry-less by
     /// omission.
     pub(crate) unit_registry: &'a UnitRegistry,
-    /// The module whose compile builds these functions; every function
-    /// compiled against this env records it (C-I4). A trait static fn's env
+    /// The environment of the module whose compile builds these functions,
+    /// which each scope this env makes carries; every function compiled
+    /// against this env records its path (C-I4). A trait static fn's env
     /// names the trait's module.
-    pub(crate) module: &'a reify_core::ModulePath,
+    pub(crate) module_env: &'a dyn ModuleEnvView,
+    /// The module-environment provider each scope this env makes carries.
+    pub(crate) provider: &'a dyn ModuleProvider,
 }
 
 impl<'a> FnCompileEnv<'a> {
     /// A scope carrying this env's registries and no value bindings.
     fn scope(&self, fn_name: &str) -> CompilationScope<'a> {
-        let mut scope = CompilationScope::new(fn_name);
+        let mut scope = CompilationScope::new(fn_name, self.module_env, self.provider);
         if let Some(reg) = self.template_registry {
             scope.set_template_registry(reg);
         }
@@ -471,7 +475,7 @@ pub(crate) fn compile_fn_body(
 
     let compiled = CompiledFunction {
         name: sig.name.clone(),
-        module: env.module.clone(),
+        module: env.module_env.path().clone(),
         doc: sig.doc.clone(),
         is_pub: sig.is_pub,
         params: sig.params.clone(),
@@ -806,6 +810,7 @@ pub(crate) struct AssocFnConformer<'a> {
 /// The caller's `rctx` carries the enum fallback of `enum_defs`, so the fn's
 /// type-parameter defaults resolve under it, as the type_param_defaults phase
 /// resolves them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_assoc_function(
     fn_def: &reify_ast::FnDef,
     sig: &CompiledAssocFnSig,
@@ -813,6 +818,8 @@ pub(crate) fn compile_assoc_function(
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     rctx: &ResolutionCtx,
+    // The provider the conformer's entity scope carries.
+    provider: &dyn ModuleProvider,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
     let AssocFnConformer {
@@ -869,10 +876,12 @@ pub(crate) fn compile_assoc_function(
     // Borrowed outright rather than merged with an empty fn set: the merge
     // would reproduce `structure_names` byte-for-byte at every call.
     let declared_callables = Some(rctx.structures());
+    // An assoc fn's scopes resolve no constructor (esc-5371-12).
+    let module_env = EmptyModuleEnv::at(module);
 
     // Compile default expressions in a neutral scope (definition-time semantics,
     // matching `compile_function`). The `self` receiver never carries a default.
-    let mut neutral_scope = CompilationScope::new(&fn_def.name);
+    let mut neutral_scope = CompilationScope::new(&fn_def.name, &module_env, provider);
     neutral_scope.declared_callable_names = declared_callables;
     neutral_scope.mark_pending_stubs(calls);
     let param_defaults: Vec<Option<CompiledExpr>> = fn_def
@@ -889,7 +898,7 @@ pub(crate) fn compile_assoc_function(
 
     // Body scope with all params (including the `self` receiver) registered so a
     // body that names `self` resolves against the conformer type.
-    let mut scope = CompilationScope::new(&fn_def.name);
+    let mut scope = CompilationScope::new(&fn_def.name, &module_env, provider);
     scope.declared_callable_names = declared_callables;
     scope.mark_pending_stubs(calls);
     for (name, ty) in &params {
@@ -1051,12 +1060,16 @@ fn field_codomain_compatible(body_ty: &Type, codomain_ty: &Type) -> bool {
 ///
 /// `module_dir` is the declaring module's file directory, if it has a file: a
 /// relative imported `path` resolves against it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_field(
     field_def: &reify_ast::FieldDef,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     rctx: &ResolutionCtx,
     module_dir: Option<&ModuleDir>,
+    // The module the field is declared in, and the provider of its compile.
+    module: &reify_core::ModulePath,
+    provider: &dyn ModuleProvider,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledField {
     // Resolve domain and codomain types. A structurally-invalid type-expr (e.g.
@@ -1234,7 +1247,9 @@ pub(crate) fn compile_field(
 
     // Create a scope for compiling field source expressions
     let functions = calls.functions;
-    let mut scope = CompilationScope::new(&field_def.name);
+    // A field source resolves no constructor.
+    let module_env = EmptyModuleEnv::at(module);
+    let mut scope = CompilationScope::new(&field_def.name, &module_env, provider);
     scope.mark_pending_stubs(calls);
 
     let source = match &field_def.source {
@@ -2038,6 +2053,8 @@ mod tests {
                 CallTable::complete(&[]),
                 &ResolutionCtx::empty(),
                 None,
+                &reify_core::ModulePath::single("test"),
+                &crate::scope::module_env_view::NoModules,
                 &mut diags,
             );
             assert!(
@@ -2080,6 +2097,8 @@ mod tests {
                 CallTable::complete(&[]),
                 &ResolutionCtx::empty(),
                 None,
+                &reify_core::ModulePath::single("test"),
+                &crate::scope::module_env_view::NoModules,
                 &mut diags,
             );
             assert!(
@@ -2127,6 +2146,8 @@ mod tests {
             CallTable::complete(&[]),
             &ResolutionCtx::empty(),
             None,
+            &reify_core::ModulePath::single("test"),
+            &crate::scope::module_env_view::NoModules,
             &mut diags,
         );
         assert!(
@@ -2144,6 +2165,8 @@ mod tests {
             CallTable::complete(&[]),
             &ResolutionCtx::empty(),
             None,
+            &reify_core::ModulePath::single("test"),
+            &crate::scope::module_env_view::NoModules,
             &mut diags,
         );
         assert!(

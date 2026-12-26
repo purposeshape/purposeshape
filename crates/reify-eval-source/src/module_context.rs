@@ -9,8 +9,9 @@ use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
     CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
-    EntityKind, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry,
-    WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts, seed_prelude_units,
+    EntityKind, ModuleEnv, ModuleEnvs, OwnDefinitions, PreludeContext, TopologyTemplate,
+    TraitContracts, UnitEntry, UnitRegistry, WrittenTypes, assoc_fn_symbol, is_known_builtin,
+    module_trait_contracts, seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName, SourceSpan};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -181,6 +182,29 @@ impl<'m> ModuleContext<'m> {
             compiled_against: compiled_against.to_vec(),
             written_types: OnceLock::new(),
         }
+    }
+
+    /// The module's environment over the prelude the existing compile
+    /// compiled it against (C-E1), which a compile scope of its text carries
+    /// (C-E5). A new env each call: a context is shared across threads (the
+    /// stdlib's are cached in a static, `stdlib_modules::contexts`) and an env,
+    /// which builds its tables on first read, is not `Sync`, so the caller
+    /// holds it. Building one builds no table.
+    pub(crate) fn module_env(&self) -> ModuleEnv<'m> {
+        ModuleEnv::of(
+            OwnDefinitions::compiled(self.compiled),
+            &self.compiled_against,
+        )
+    }
+
+    /// The module-environment provider over that prelude, with the stdlib as
+    /// its std fallback (C-E4), which a compile scope of its text carries. A
+    /// new provider each call, for the reason [`Self::module_env`] gives.
+    pub(crate) fn provider(&self) -> ModuleEnvs<'m> {
+        ModuleEnvs::of_slice(
+            &self.compiled_against,
+            Some(reify_compiler::stdlib_loader::load_stdlib),
+        )
     }
 
     /// Each name the module's constructor calls can name, with the

@@ -43,7 +43,7 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::defs_phase::build_constraint_def_registry;
 use crate::compile_builder::fields_phase::build_field_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
-use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
 use crate::compile_builder::pass_schedule::{PassSchedule, PassStep};
 use crate::compile_builder::prelude_registries::PreludeRegistries;
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
@@ -62,6 +62,7 @@ use crate::expr::compile_expr;
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
+use crate::scope::module_env_view::{EmptyModuleEnv, ModuleProvider};
 use crate::template_substitution::MonomorphOrigin;
 use crate::type_arg_bounds::{
     BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
@@ -103,6 +104,7 @@ pub(crate) fn phase_entities(
     parsed: &ParsedModule,
     trait_names: &HashSet<String>,
     prelude: &[&CompiledModule],
+    envs: &ModuleEnvs<'_>,
 ) -> RejectedParamDefaults {
     // The tier env: every prelude view this phase reads, built once.
     let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
@@ -169,12 +171,6 @@ pub(crate) fn phase_entities(
     // the Structure-filtered map below leaves `let res = self.o.resolution`
     // typed `Type::Error` with a bogus `RealizationDecl`.
 
-    // task 3540 (SIR-α): the prelude ctor view, so the expression-lowering site
-    // can recognise `Foo()` as a structure constructor (esc-3540-177 RULING 1);
-    // `compile_entity` overlays the templates declared above it via
-    // `ModuleEnv::tier_ctor_view_over`. Rule: `ModuleEnv::ctor_view`.
-    let prelude_template_registry: &HashMap<String, &TopologyTemplate> = tier_env.ctor_view();
-
     let trait_home_enums = trait_home_enum_names(&registries_env);
     let obligation_provenance =
         ObligationProvenance::new(&parsed.declarations, tier_env.tier_templates());
@@ -184,6 +180,7 @@ pub(crate) fn phase_entities(
     // the tier env).
     let prelude_registries = PreludeRegistries {
         tier_env: &tier_env,
+        provider: envs,
         local_entity_names: &local_entity_names,
         trait_home_enums: &trait_home_enums,
         obligation_provenance: &obligation_provenance,
@@ -199,7 +196,7 @@ pub(crate) fn phase_entities(
     // purpose (task 4639).
     let ambient_defaults = collect_ambient_defaults(
         parsed,
-        prelude_template_registry,
+        &prelude_registries,
         &rctx,
         &ctx.resolution_enums,
         CallTable::with_pending(&ctx.resolution_functions, &ctx.fns_with_pending_defaults),
@@ -253,6 +250,7 @@ pub(crate) fn phase_entities(
         ctx.local_structure_def_names(),
         &ctx.unit_registry,
         &ctx.module,
+        envs,
     );
 
     // The order the loop compiles in: entities after the local entities they
@@ -422,6 +420,8 @@ pub(crate) fn phase_entities(
                     &rctx,
                     &ctx.resolution_enums,
                     CallTable::with_pending(&resolution_functions, &pending),
+                    &ctx.module,
+                    envs,
                     &mut ctx.diagnostics,
                 );
             }
@@ -499,7 +499,8 @@ fn fn_tables_misaligned(fn_def: &reify_ast::FnDef, idx: usize, mismatch: &str) -
 /// purpose resolve against it first (task 4639).
 fn collect_ambient_defaults(
     parsed: &ParsedModule,
-    prelude_template_registry: &HashMap<String, &TopologyTemplate>,
+    // The tier env the `<file>` scope carries, and the compile's provider.
+    prelude: &PreludeRegistries<'_, '_>,
     rctx: &ResolutionCtx,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
@@ -512,9 +513,9 @@ fn collect_ambient_defaults(
     // `Material(...)` constructor lowers to a `StructureInstanceCtor` with a
     // `StructureRef("Material")` result type). Mirrors compile_entity's scope
     // wiring, minus `is_entity_scope` — there is no `self` at file scope.
-    let mut scope = CompilationScope::new("<file>");
+    let mut scope = CompilationScope::new("<file>", prelude.tier_env, prelude.provider);
     scope.set_unit_registry(unit_registry);
-    scope.set_template_registry(prelude_template_registry);
+    scope.set_template_registry(prelude.tier_env.ctor_view());
     scope.mark_pending_stubs(calls);
 
     let mut table = AmbientDefaults::default();
@@ -720,6 +721,10 @@ fn compile_joint_self_check(
     rctx: &ResolutionCtx,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
+    // The joint's module, whose env resolves no constructor in a joint body,
+    // and the compile's provider.
+    module: &reify_core::ModulePath,
+    provider: &dyn ModuleProvider,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let functions = calls.functions;
@@ -730,7 +735,8 @@ fn compile_joint_self_check(
         joint.type_params.iter().map(|tp| tp.name.clone()).collect();
 
     // (1) Build the datum-param scope.
-    let mut scope = CompilationScope::new(&joint.name);
+    let module_env = EmptyModuleEnv::at(module);
+    let mut scope = CompilationScope::new(&joint.name, &module_env, provider);
     scope.mark_pending_stubs(calls);
     for param in &joint.params {
         let ty = resolve_type_expr(
@@ -909,8 +915,8 @@ pub(crate) fn phase_pending_bound_checks(
     // task 3540 (SIR-α): seed with prelude `structure def` templates first,
     // then overlay local `ctx.templates` (local overrides prelude on name
     // collision — same "prelude first, then local" composition as
-    // `build_trait_registry` and the `prelude_template_registry` in
-    // `phase_entities`). Before SIR-α, `point_load(...)`/`fixed_support(...)`
+    // `build_trait_registry` and the tier ctor view of `phase_entities`'
+    // `<file>` scope). Before SIR-α, `point_load(...)`/`fixed_support(...)`
     // were `Value::Map` stdlib builtins, so trait-arg conformance never needed
     // to resolve a *prelude* structure's `trait_bounds`. Now that those wave-1
     // structures lower to `StructureInstanceCtor` with a

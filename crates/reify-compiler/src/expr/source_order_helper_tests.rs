@@ -52,7 +52,7 @@ fn span() -> reify_core::SourceSpan {
 #[test]
 fn pending_default_error_names_the_omitted_pending_param() {
     let pending = pending_solve();
-    let mut scope = CompilationScope::new("S");
+    let mut scope = CompilationScope::unbound("S");
     scope.fns_with_pending_defaults = Some(&pending);
     let solve = solve_real_opts();
     let diag = pending_default_error(
@@ -74,7 +74,7 @@ fn pending_default_error_names_the_omitted_pending_param() {
 #[test]
 fn pending_default_error_is_none_when_an_omitted_param_has_no_default() {
     let pending = pending_solve();
-    let mut scope = CompilationScope::new("S");
+    let mut scope = CompilationScope::unbound("S");
     scope.fns_with_pending_defaults = Some(&pending);
     let solve = solve_real_opts();
     assert!(pending_default_error(&scope, "solve", &[&solve], &[], span()).is_none());
@@ -83,7 +83,7 @@ fn pending_default_error_is_none_when_an_omitted_param_has_no_default() {
 #[test]
 fn pending_default_error_ignores_a_same_name_overload_that_is_not_pending() {
     let pending = pending_solve();
-    let mut scope = CompilationScope::new("S");
+    let mut scope = CompilationScope::unbound("S");
     scope.fns_with_pending_defaults = Some(&pending);
     let solve = solve_real_opts();
     let string_overload = sig_stub(
@@ -104,7 +104,7 @@ fn pending_default_error_ignores_a_same_name_overload_that_is_not_pending() {
 
 #[test]
 fn pending_default_error_is_none_without_a_pending_set() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let solve = solve_real_opts();
     assert!(
         pending_default_error(

@@ -16,12 +16,21 @@ use std::collections::{BTreeSet, HashMap};
 
 use reify_compiler::{
     CompilationScope, CompiledModule, CompiledSourceUnit, ElementBinder, ElementStanding,
-    InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, ReferenceRead, ReferenceRoot,
-    RequestArgument, ResolvedSub, SourceStep, SourceUnitNames, SourceUnitSpec, StructuralQuery,
-    TopologyTemplate,
+    EmptyModuleEnv, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, NoModules,
+    ReferenceRead, ReferenceRoot, RequestArgument, ResolvedSub, SourceStep, SourceUnitNames,
+    SourceUnitSpec, StructuralQuery, TopologyTemplate,
 };
-use reify_core::{Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
+use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
+
+/// A scope for `name` over the empty env of the empty module path and a
+/// provider that holds no module: the scopes here resolve their constructors
+/// through the template registry they are handed.
+fn bare_scope(name: &str) -> CompilationScope<'static> {
+    static PATH: ModulePath = ModulePath(Vec::new());
+    static ENV: EmptyModuleEnv<'static> = EmptyModuleEnv::at(&PATH);
+    CompilationScope::new(name, &ENV, &NoModules)
+}
 
 /// Parse `text` as one expression, by wrapping it in a throwaway definition.
 ///
@@ -87,7 +96,7 @@ fn definition_scope<'a>(
     name: &str,
 ) -> CompilationScope<'a> {
     let own = template(module, name);
-    let mut scope = CompilationScope::new(name);
+    let mut scope = bare_scope(name);
     scope.is_entity_scope = true;
     scope.set_template_registry(registry);
     for cell in own
@@ -513,7 +522,7 @@ structure def Asm {
         module.diagnostics
     );
 
-    let mut fresh = CompilationScope::new("Asm");
+    let mut fresh = bare_scope("Asm");
     fresh.register("k", Type::dimensionless_scalar());
     fresh.is_entity_scope = true;
     let (tree, _) = compile_existing("k", &fresh, &module);
@@ -1971,7 +1980,7 @@ purpose thin(subject : Structure, limit : Length) {
 /// purpose's value parameter and `let` are its own cells; its subjects are
 /// none, and are named by the mode instead (PRD D10(e), readings B5).
 fn purpose_scope<'a>(registry: &'a HashMap<String, &'a TopologyTemplate>) -> CompilationScope<'a> {
-    let mut scope = CompilationScope::new("thin");
+    let mut scope = bare_scope("thin");
     scope.set_template_registry(registry);
     let length = Type::length();
     scope.register("limit", length.clone());

@@ -628,7 +628,7 @@ mod tests {
         assert_eq!(kind_of(&kinds, &members, "a"), &LetKind::Value);
 
         // A forward-declared sub: its type is known, its members are not.
-        let mut scope = CompilationScope::new("S");
+        let mut scope = CompilationScope::unbound("S");
         scope.record_sub_members("s", "Child", None);
         kinds.refine_cross_sub_aliases(&scope);
 
@@ -647,7 +647,7 @@ mod tests {
         );
         let mut kinds = classify(&members);
 
-        let mut scope = CompilationScope::new("S");
+        let mut scope = CompilationScope::unbound("S");
         scope.record_sub_members(
             "s",
             "Child",

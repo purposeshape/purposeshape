@@ -216,7 +216,7 @@ fn try_resolve_cross_sub_geometry_value_ref_emits_typed_discriminator() {
 
     use crate::scope::sub_facts::ResolvedSub;
 
-    let mut scope = CompilationScope::new("Outer");
+    let mut scope = CompilationScope::unbound("Outer");
     // Empty member types so the realization-name branch governs.
     scope.record_sub_members(
         "inner",
@@ -260,7 +260,7 @@ fn span() -> reify_core::SourceSpan {
 #[test]
 fn later_declared_structure_error_fires_only_for_names_declared_later() {
     let later = HashSet::from(["Later".to_string()]);
-    let mut scope = CompilationScope::new("f");
+    let mut scope = CompilationScope::unbound("f");
     scope.set_unavailable_local_template_names(&later);
     let diag = later_declared_structure_error(&scope, "Later", span())
         .expect("a structure declared below the fn is a declaration-order error");
@@ -278,6 +278,6 @@ fn later_declared_structure_error_fires_only_for_names_declared_later() {
 
 #[test]
 fn later_declared_structure_error_is_none_for_scopes_without_the_rule() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     assert!(later_declared_structure_error(&scope, "Later", span()).is_none());
 }

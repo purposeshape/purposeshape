@@ -842,7 +842,7 @@ mod tests {
     ) -> R {
         let registry: HashMap<String, &TopologyTemplate> =
             templates.iter().map(|t| (t.name.clone(), t)).collect();
-        let mut scope = CompilationScope::new(entity);
+        let mut scope = CompilationScope::unbound(entity);
         scope.set_template_registry(&registry);
         body(&scope)
     }
@@ -1285,7 +1285,7 @@ mod tests {
     ) -> R {
         let registry: HashMap<String, &TopologyTemplate> =
             templates.iter().map(|t| (t.name.clone(), t)).collect();
-        let mut scope = CompilationScope::new(entity);
+        let mut scope = CompilationScope::unbound(entity);
         scope.set_template_registry(&registry);
         scope.is_entity_scope = seed.is_entity_scope;
         for (name, ty) in seed.names {
@@ -1809,7 +1809,7 @@ mod tests {
     /// (h) DEFER — function and field scopes carry no template registry at all.
     #[test]
     fn resolve_member_path_defers_when_the_scope_has_no_template_registry() {
-        let mut scope = CompilationScope::new("Test");
+        let mut scope = CompilationScope::unbound("Test");
         scope.names.insert(
             "m".to_string(),
             (

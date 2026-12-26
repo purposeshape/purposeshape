@@ -19,6 +19,7 @@ use reify_core::Type;
 
 use crate::expr::compile_expr;
 use crate::scope::CompilationScope;
+use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
 use crate::types::TopologyTemplate;
 use reify_ir::{AnnotationArgValue, CompiledExpr, CompiledFunction, EnumDef};
 
@@ -53,8 +54,9 @@ pub struct MaterializationAnnotationArg {
 /// 2. For each declaration in its `materialization_args`, take the annotation's
 ///    positional arg at `positional_index`.
 /// 3. If the arg value is [`AnnotationArgValue::Expr`], compile the expression
-///    using a minimal `CompilationScope::new(&template.name)`, which binds none
-///    of the template's params.
+///    using a minimal `CompilationScope` over the template's module's empty env
+///    ([`EmptyModuleEnv`]) and [`NoModules`], which binds none of the
+///    template's params and resolves no constructor.
 /// 4. Record the result as a [`MaterializationAnnotationArg`].
 ///
 /// Expression compile diagnostics are routed to a **throwaway sink** so
@@ -113,7 +115,8 @@ pub fn compile_materialization_annotation_args(
             // Compile with a minimal scope that binds none of the template's params.
             // Throwaway diagnostics: unresolved-ident errors surface as Undef at
             // materialization time, triggering AnnotationEvalFailed there.
-            let scope = CompilationScope::new(&template.name);
+            let module_env = EmptyModuleEnv::at(&template.module);
+            let scope = CompilationScope::new(&template.name, &module_env, &NoModules);
             let mut throwaway: Vec<reify_core::Diagnostic> = Vec::new();
             let reduced =
                 first_per_signature.get_or_insert_with(|| first_function_per_signature(functions));

@@ -501,7 +501,7 @@ mod tests {
             SolverHintKind::PreferredStrategy,
             "bogus_xyz_strategy",
         )];
-        let scope = CompilationScope::new("Test");
+        let scope = CompilationScope::unbound("Test");
         let functions: &[CompiledFunction] = &[];
         let mut diagnostics = Vec::new();
         validate_solver_hint_collections(&hints, &scope, functions, &mut diagnostics);
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn validate_collections_accepts_name_in_scope() {
         let hints = vec![make_hint(SolverHintKind::DiscreteSet, "my_collection")];
-        let mut scope = CompilationScope::new("Test");
+        let mut scope = CompilationScope::unbound("Test");
         scope.register("my_collection", Type::dimensionless_scalar());
         let functions: &[CompiledFunction] = &[];
         let mut diagnostics = Vec::new();
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn validate_collections_accepts_name_via_functions() {
         let hints = vec![make_hint(SolverHintKind::DiscreteSet, "fn_collection")];
-        let scope = CompilationScope::new("Test");
+        let scope = CompilationScope::unbound("Test");
         let params: Vec<(String, Type)> = vec![];
         let stub_fn = reify_ir::CompiledFunction {
             module: reify_test_support::builders::test_module(),
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn validate_collections_errors_on_unresolvable_name() {
         let hints = vec![make_hint(SolverHintKind::DiscreteSet, "ghost_collection")];
-        let scope = CompilationScope::new("Test");
+        let scope = CompilationScope::unbound("Test");
         let functions: &[CompiledFunction] = &[];
         let mut diagnostics = Vec::new();
         validate_solver_hint_collections(&hints, &scope, functions, &mut diagnostics);

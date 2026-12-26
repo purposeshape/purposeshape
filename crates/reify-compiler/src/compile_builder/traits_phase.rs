@@ -17,9 +17,10 @@ use crate::annotations::{deprecation_message, emit_deprecation_warning};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::functions_phase::ResolutionTable;
-use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
 use crate::expr::trait_static_fn_symbol;
 use crate::functions::{FnCompileEnv, compile_function};
+use crate::scope::module_env_view::EmptyModuleEnv;
 use crate::traits::compile_trait;
 use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, CompiledTrait, DefaultKind};
@@ -82,6 +83,7 @@ pub(crate) fn trait_home_enum_names(env: &ModuleEnv<'_>) -> HashMap<String, Hash
 pub(crate) fn phase_traits(
     ctx: &mut CompilationCtx,
     prelude: &[&CompiledModule],
+    envs: &ModuleEnvs<'_>,
     trait_refs: &[&TraitDecl],
 ) -> HashSet<String> {
     // 1. The trait_names and structure_names sets were pre-computed by
@@ -132,7 +134,7 @@ pub(crate) fn phase_traits(
     }
 
     // 4. Register namespaced trait-static functions.
-    register_trait_static_fns(ctx, prelude, &trait_names);
+    register_trait_static_fns(ctx, prelude, envs, &trait_names);
 
     trait_names
 }
@@ -150,6 +152,7 @@ pub(crate) fn phase_traits(
 fn register_trait_static_fns(
     ctx: &mut CompilationCtx,
     prelude: &[&CompiledModule],
+    envs: &ModuleEnvs<'_>,
     trait_names: &HashSet<String>,
 ) {
     let mut static_fns = body_carrying_static_fns(&ctx.trait_defs).peekable();
@@ -162,6 +165,9 @@ fn register_trait_static_fns(
     );
     let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
     let mut calls_above = ResolutionTable::new(ctx.fn_signature_stubs(), &tier_env);
+    // The trait's module, whose env resolves no constructor in a static fn
+    // body (esc-5371-12).
+    let trait_env = EmptyModuleEnv::at(&ctx.module);
     for (trait_name, fn_def) in static_fns {
         let mut namespaced_fn = fn_def.clone();
         namespaced_fn.name = trait_static_fn_symbol(trait_name, &fn_def.name);
@@ -178,7 +184,8 @@ fn register_trait_static_fns(
             declared_callable_names: &declared_callables,
             // A local trait's static fns compile in the trait's own module.
             unit_registry: &ctx.unit_registry,
-            module: &ctx.module,
+            module_env: &trait_env,
+            provider: envs,
         };
         if let Some(f) = compile_function(
             &namespaced_fn,
