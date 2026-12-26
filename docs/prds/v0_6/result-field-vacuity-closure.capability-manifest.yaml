@@ -156,9 +156,8 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: '[Pp][Vv][Aa][Cc]|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
       - tests/infra/test_*pvac*.sh
       expect: present
   - name: liveness-lane-and-pdrop-machinery-upstream

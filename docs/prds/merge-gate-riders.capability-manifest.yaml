@@ -101,8 +101,8 @@ tasks:
         verdict: PASS
         delivered_check:
           kind: grep
-          pattern: "test_verify_release_delta_skip|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$"
-          paths: ["tests/infra/run-all-classification.manifest", "tests/infra/test_verify_release_delta_skip.sh"]
+          pattern: "^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$"
+          paths: ["tests/infra/test_verify_release_delta_skip.sh"]
           expect: present
       - name: "c2-profile-axis-carve-out-documented"
         binding: "contracts-machine-checked — verify-scope-contract.md C2 (:37) amended same-diff with sweep-conditionality"

@@ -691,7 +691,6 @@ tasks:
       kind: grep
       pattern: host-exclusive
       paths:
-      - tests/infra/run-all-classification.manifest
       - tests/infra/run-all-classification-lib.sh
       expect: present
       role: substrate

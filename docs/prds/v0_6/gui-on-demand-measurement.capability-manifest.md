@@ -424,3 +424,9 @@ Check-surface λ #9019 (`docs/prds/v0_6/check-surface-subject-and-measurement-co
 Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. This check was widened so it gives the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note):
 
 - `run-all-classification-covers-only-infra-shell-tests` (#6745): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/run-all-classification-lib.sh`, which holds the bucket list once the manifest is gone; pattern unchanged (`host-exclusive`). The check is now declared `role: substrate`. It records a precondition ζ relies on (the A13 finding above), not a deliverable, and it already holds on main, so the authoring gate refuses a changed copy of it as a producer check (`vacuous_present`).
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so the check below now reads only `tests/infra/run-all-classification-lib.sh`, which holds the bucket list. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `run-all-classification-covers-only-infra-shell-tests` (#6745): paths now `tests/infra/run-all-classification-lib.sh`; pattern unchanged (`host-exclusive`), still `role: substrate`.

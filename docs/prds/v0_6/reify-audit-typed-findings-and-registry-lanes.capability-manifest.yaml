@@ -498,9 +498,8 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'test_reify_audit_pregistry\.sh|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
       - tests/infra/test_reify_audit_pregistry.sh
       expect: present
   - name: plinecite-census-row
@@ -531,9 +530,8 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'test_reify_audit_plinecite\.sh|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
       - tests/infra/test_reify_audit_plinecite.sh
       expect: present
   - name: rename-mode
