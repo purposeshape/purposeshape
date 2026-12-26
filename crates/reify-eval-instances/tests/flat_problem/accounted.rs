@@ -96,10 +96,15 @@ pub fn as_stated(part: &Part<'_>, stated: Option<&Stated>, reach: &mut Reach) ->
         .collect();
     if !same_members(&left_out, &stated.left_out) {
         broken.push(format!(
-            "{} leaves out {}, where the design states {:?}",
+            "{} leaves out {}, where the design states {}",
             part.describe(),
             described(flat.not_plain(), part),
-            stated.left_out
+            listed(
+                stated
+                    .left_out
+                    .iter()
+                    .map(|(at, because)| format!("`{at}` ({because:?})"))
+            )
         ));
     }
     let unentered: Vec<InstancePath> = flat
@@ -109,27 +114,28 @@ pub fn as_stated(part: &Part<'_>, stated: Option<&Stated>, reach: &mut Reach) ->
         .collect();
     if !same_members(&unentered, &stated.unentered) {
         broken.push(format!(
-            "{} cannot enter {unentered:?}, where the design states {:?}",
+            "{} cannot enter {}, where the design states {}",
             part.describe(),
-            stated.unentered
+            listed(unentered.iter().map(|at| format!("`{at}`"))),
+            listed(stated.unentered.iter().map(|at| format!("`{at}`")))
         ));
     }
     broken
 }
 
 fn described(not_plain: &[NotPlain], part: &Part<'_>) -> String {
-    let each: Vec<String> = not_plain
-        .iter()
-        .map(|not| {
-            format!(
-                "`{}` ({:?}, at `{}`)",
-                part.at(&not.constraint.typed()),
-                not.because,
-                part.at(&not.at.typed())
-            )
-        })
-        .collect();
-    format!("[{}]", each.join(", "))
+    listed(not_plain.iter().map(|not| {
+        format!(
+            "`{}` ({:?}, at `{}`)",
+            part.at(&not.constraint.typed()),
+            not.because,
+            part.at(&not.at.typed())
+        )
+    }))
+}
+
+fn listed(each: impl Iterator<Item = String>) -> String {
+    format!("[{}]", each.collect::<Vec<_>>().join(", "))
 }
 
 fn same_members<T: PartialEq>(one: &[T], other: &[T]) -> bool {
