@@ -348,12 +348,11 @@ impl CompilationCtx {
     /// Consume this ctx and assemble the final [`CompiledModule`].
     ///
     /// Combines the owned state accumulated across all phases with the external
-    /// `compiled_purposes` (produced by `post_passes::phase_purposes`) and the
-    /// `content_hash` (produced by `hash::compute_module_hash`). Calls
-    /// `alias_registry.into_compiled(&module)` to finalize type aliases.
-    /// Assemble the compiled module. `compiled_against` is the effective
-    /// prelude slice the compile resolved against (C-E3), already empty under
-    /// `#no_prelude`.
+    /// `compiled_purposes` (produced by `post_passes::phase_purposes`), the
+    /// `content_hash` (produced by `hash::compute_module_hash`) and
+    /// `compiled_against`, the effective prelude slice the compile resolved
+    /// against (C-E3), already empty under `#no_prelude`. Calls
+    /// `alias_registry.into_compiled(&self.module)` to finalize type aliases.
     pub(crate) fn into_compiled_module(
         self,
         parsed: &ParsedModule,

@@ -2159,8 +2159,7 @@ pub struct InstanceMemberRef {
 pub struct CompiledUnit {
     pub name: String,
     /// The module whose compile declared this unit (C-I4). It joins no
-    /// content hash, display or diagnostic text; a substituted or monomorph
-    /// copy keeps the generic's stamp (C-I12).
+    /// content hash, display or diagnostic text.
     pub module: reify_core::ModulePath,
     pub is_pub: bool,
     pub dimension: DimensionVector,
@@ -2252,8 +2251,7 @@ pub struct CompiledConstraintParam {
 pub struct CompiledConstraintDef {
     pub name: String,
     /// The module whose compile declared this constraint def (C-I4). It joins no
-    /// content hash, display or diagnostic text; a substituted or monomorph
-    /// copy keeps the generic's stamp (C-I12).
+    /// content hash, display or diagnostic text.
     pub module: reify_core::ModulePath,
     /// `true` if declared with the `pub` modifier (exported to importing modules).
     pub is_pub: bool,
