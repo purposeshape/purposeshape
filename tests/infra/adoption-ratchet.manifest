@@ -97,9 +97,10 @@ inline-tasks-schema-py | [Cc][Rr][Ee][Aa][Tt][Ee] +[Tt][Aa][Bb][Ll][Ee] +([Ii][F
 # blind spots: other wrappers (nice, nohup, time, xargs) and a double-quoted
 # argument inside an env or timeout prefix.
 ptodo-raw-audit-call | (^|[;&|(]|(^|[ ;&|(])((then|do|else|if|elif|while|until|!|command|exec) |(env|timeout) [^"]*)) *"?[$][{]?REIFY_AUDIT_BIN([^A-Za-z0-9_]|$) | tests/infra/test_reify_audit_ptodo.sh | 1 | λ #8712
-# ordered-scope-grep: scope-decision fields are read with plan_capture_lib.sh's
-# plan_header_field, order-independently; ξ #9113 lowers this to 0.
-ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | 82 | θ #9105
+# ordered-scope-grep: scope, plan and narrowing header fields are read by name,
+# order-independently, through plan_capture_lib.sh's plan_header_field and
+# plan_header_fields_are; ξ #9113 lowered this to 0.
+ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/*.sh | 0 | θ #9105
 # planner-fixture-name-literal: the planner derives its coupled fixture sets (D6), so no reify_verify module quotes a fixture name.
 planner-fixture-name-literal | [A-Za-z0-9_]+[.]ri['"] | scripts/reify_verify/*.py | 0 | S18 β #9097
 # gui-reload-pipeline: the reload pipeline runs once, in
