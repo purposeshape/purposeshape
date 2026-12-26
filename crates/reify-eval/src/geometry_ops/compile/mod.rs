@@ -31,6 +31,7 @@ use super::{
 mod dispatch_table;
 mod primitive;
 mod profile;
+mod curve;
 
 /// [`compile_geometry_op_in`] over an [`OpEnv`] built from the three
 /// evaluation inputs, for the unit tests and the characterization probe.

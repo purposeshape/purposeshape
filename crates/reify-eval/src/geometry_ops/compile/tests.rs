@@ -1,8 +1,7 @@
 use super::primitive::lookup_primitive;
 use super::profile::lookup_profile;
-use crate::geometry_ops::{
-    lookup_curve, lookup_modify, lookup_pattern, lookup_sweep, lookup_transform,
-};
+use super::curve::lookup_curve;
+use crate::geometry_ops::{lookup_modify, lookup_pattern, lookup_sweep, lookup_transform};
 
     // ── L5 registry completeness tests ──────────────────────────────────────
 
