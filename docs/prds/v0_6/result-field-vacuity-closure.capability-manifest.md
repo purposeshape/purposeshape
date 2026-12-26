@@ -9,9 +9,10 @@ adversarial-verification narrative, the "batch queues clean" statements and the 
 provenance. They are not current statements of fact: every `delivered_check` flipped green as its
 leaf landed. **Do not "refresh" them.**
 
-- **LIVE:** the PRD (`result-field-vacuity-closure.md`) §4 contract and §7 disposition table, which
-  the capability descriptors point at; and the yaml sidecar, which stays the normative home of the
-  `delivered_check` descriptors (the task ids stamped there are the immutable leaf ids).
+- **LIVE:** the PRD parts named in the LIVE vs AS-AUTHORED map of the PRD's own header
+  (`result-field-vacuity-closure.md`, "Which half of this document is live."; not restated here);
+  and the yaml sidecar, which stays the normative home of the `delivered_check` descriptors (the
+  task ids stamped there are the immutable leaf ids).
 - **AS-AUTHORED:** everything in this file's prose — decompose-time As-of anchor (main `4dc3e1da77`),
   the D3 resolution summary, the leaf table, and the bindings mirror.
 

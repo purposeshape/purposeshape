@@ -3,24 +3,55 @@
 **Milestone:** v0_6 · **Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #7099, β #7100, δ #7101, γ #7102, ε #7103; the ζ discharge filed the owners #7097, #7098 and rewrote #7012 (none is a leaf of this PRD; each is expected to outlive it). Close leaf η #7105. · **Date:** 2026-08-31 · **Shipped-status recorded:** 2026-12-26 · **Approach:** B + H (contract + two-way boundary tests)
 
 **The body below is the AS-AUTHORED design record, with in-place amendments.** The measured censuses
-(§2), the sketch and boundary-test sketch (§3, §5), the pre-conditions and cross-PRD table (§8, §9),
-the decomposition plan's observable-signal and prerequisite columns (§10) and the open-question
-discussion (§12) are dated 2026-08-31 pre-implementation measurements (plus leaf-time amendments),
-retained as provenance for why the decomposition was shaped as it was. Their present-tense gap
-descriptions (`placeholder_part()` as the only `.part` producer, "no detector", "no declaration
-mechanism", undeclared files in the ~22-file family) describe the codebase **before this PRD's own
-leaves closed those gaps** — the PRD succeeding is what made them false. They are not current
-statements of fact, and their code anchors have drifted. **Do not "refresh" the as-authored half**;
-it is a snapshot.
+of §2 (outside the live parts the map below names), the approach sketch (§3) and §5's
+achievability note, the pre-conditions and cross-PRD table (§8, §9), the decomposition plan's
+observable-signal and prerequisite columns (§10) and §12's open-question text are dated
+2026-08-31 pre-implementation measurements (plus leaf-time amendments), retained as provenance for
+why the decomposition was shaped as it was. Their present-tense gap descriptions
+(`placeholder_part()` as the only `.part` producer, "no detector", "no declaration mechanism",
+undeclared files in the ~22-file family) describe the codebase **before this PRD's own leaves
+closed those gaps** — the PRD succeeding is what made them false. They are not current statements
+of fact, and their code anchors have drifted. **Do not "refresh" the as-authored half**; it is a
+snapshot.
 
 **Which half of this document is live.**
 
-- **LIVE — maintained, must stay true:** §1 (the guarantee), §4 (the contract C1′–C4′, which is what
-  INV-PD-2 in `docs/legibility/design-invariants.md` defers to), §6 (resolved design decisions), and
-  §7 (the disposition table, whose allowlist rows name owners that PVAC checks for liveness — a
-  dead owner must be re-pointed here and in the producer's declaration, not left).
-- **AS-AUTHORED RECORD — §2, §3, §5, §8, §9, §10, §12** and the gap-fill amendments, as described
-  above. §10's leaf rows record *which task owns a leaf*; resolve status from the task record.
+- **LIVE — maintained, must stay true:** §1 (the guarantee); §4 (the contract C1′–C4′, which
+  INV-PD-2 in `docs/legibility/design-invariants.md` defers to, and which the module docs of
+  `reify_ir::field_disposition`, PVAC, the declaring builders and the test-side checks cite); §6
+  (the resolved design decisions D1–D9, cited by PVAC's module doc and by the declarations'
+  gate-only D2 reasons); and §7 (the disposition table). §7's allowlist owners are the ones the
+  producers' C1′ declarations carry, and PVAC reads those declarations for owner liveness, so a
+  dead owner is re-pointed in the declaration and here together, never left. Four parts of
+  sections the next bullet otherwise freezes are LIVE too, because code or a maintained doc defers
+  to them:
+  - **(a) §2.1's "Ratified disposition" paragraph** — part identity is a join key, not a payload.
+    `crates/reify-compiler/stdlib/modal_analysis.ri` cites it in its module header's encoding
+    note 2 and in the `structure def Part` comment.
+  - **(b) §2.5's 2026-12-17 δ amendment (#7101)** — the census table, the C1′-2 registry note
+    (`BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE`) and the "Measured and NOT declared"
+    list. `docs/legibility/design-invariants.md` points here from INV-PD-2's **Enforcement** note
+    (the census and the constructions deliberately left undeclared) and from the convention /
+    unenforced census row "Rust-written result key sets … outside the C3 builders", which names it
+    census handle and owner. Maintenance duty: a new Rust producer of a `.ri`-declared result
+    structure adds its row to the census table, or its not-declared reason to the list.
+  - **(c) §5's V1–V9 scenario table.** The V7/V8 tests in `crates/reify-eval/src/modal_ops.rs`,
+    `crates/reify-eval/src/compute_targets/modal_result/test_support.rs` and
+    `crates/reify-test-support/src/field_honesty.rs` cite it as V7's and V8's definition.
+  - **(d) §12 OQ1's and OQ4's "Resolved in …" blocks** — OQ1's α #7099 resolution with the dated
+    β #7100 and γ #7102 amendments under it, and OQ4's δ #7101 resolution. OQ1 is cited by
+    `crates/reify-audit/src/pvac.rs` (its module doc's canonical definition),
+    `crates/reify-ir/src/field_disposition.rs` and `tests/infra/test_trampoline_decode_ratchet.py`
+    (`FIELD_DISPOSITION_DECLARATION`). OQ4(i) pins the `registry_free` idiom as mandatory for result
+    producers, and γ's discovery relies on it.
+
+  Inside a LIVE part, a sentence carrying its own date ("Measured 2026-…", "On 2026-12-26 that was
+  …") is an as-of measurement, not a maintained count.
+- **AS-AUTHORED RECORD — everything else:** the Code-anchors, Provenance and Normative-substrate
+  paragraphs below this map; the §2.1–§2.4, §2.6 and §2.7 narrative, outside (a); §2.5's first
+  (2026-08-31) paragraph; §3; §5's G6 note with its #7100 amendment, and its Seam (G1) paragraph;
+  §8, §9 and §10; §11; §12's question text, OQ2 and OQ3; and the Gap-fill amendments section.
+  §10's leaf rows record *which task owns a leaf*; resolve status from the task record.
 - **Enforcement lives elsewhere.** The gate is `reify-audit --pattern PVAC`
   (`tests/infra/test_reify_audit_pvac.sh`); the invariant and its census row are in
   `docs/legibility/design-invariants.md`.
