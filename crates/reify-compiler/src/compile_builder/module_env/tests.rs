@@ -877,7 +877,9 @@ fn module_env_view_enum_table_is_the_compiles_resolution_enums() {
 }
 
 /// A function's resolution key and the module that defines it.
-fn function_keys(functions: &[CompiledFunction]) -> Vec<(String, Vec<reify_core::Type>, ModulePath)> {
+fn function_keys(
+    functions: &[CompiledFunction],
+) -> Vec<(String, Vec<reify_core::Type>, ModulePath)> {
     functions
         .iter()
         .map(|function| {

@@ -19,7 +19,7 @@ use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::type_resolution::{
-    EnumShadow, EnumTable, ResolutionCtx, resolve_argless_enum_annotation, resolve_type_expr,
+    EnumShadow, ResolutionCtx, resolve_argless_enum_annotation, resolve_type_expr,
     unresolved_alias_body_name,
 };
 use crate::types::CompiledModule;
@@ -265,18 +265,15 @@ pub(crate) fn bind_prelude_enum_defs(tier_env: &ModuleEnv<'_>) -> Vec<EnumDef> {
 /// so each type-directed `.find(|e| e.name == n)` consumer binds the NS-P1
 /// winner. The bound names [`name_env::bind_visible`](crate::name_env::bind_visible) does not offer (a direct
 /// import's non-pub enums) are hidden from name-directed lookups: the table
-/// carries them as its hide set.
+/// carries them as its hide set. The table is the env's own
+/// ([`ModuleEnv::resolution_enums`]), so a scope over the module's env resolves
+/// enums by the same rule.
 pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
     let env = ModuleEnv::of(
         OwnDefinitions::none(&ctx.module).with_enums(&ctx.enum_defs),
         prelude,
     );
-    let enums = env.enums();
-    let table = EnumTable::new(
-        enums.bound().winners().cloned().collect(),
-        enums.hidden().clone(),
-    );
-    ctx.resolution_enums = table;
+    ctx.resolution_enums = env.resolution_enums().clone();
 }
 
 /// The enum shadow of this module's compile. It holds two sets drawn from ONE

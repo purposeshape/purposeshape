@@ -12,7 +12,7 @@ use crate::units::UnitRegistry;
 pub(crate) mod module_env_view;
 pub(crate) mod sub_facts;
 
-use module_env_view::{ModuleEnvView, ModuleProvider};
+use module_env_view::{EnvWithTables, ModuleEnvView, ModuleProvider};
 use sub_facts::{ArmMemberMap, MatchArmSub, ResolvedSub, StructureFacts, SubFacts, SubPorts};
 
 // --- Compilation context ---
@@ -484,6 +484,34 @@ impl<'u> CompilationScope<'u> {
         static UNBOUND_ENV: module_env_view::EmptyModuleEnv<'static> =
             module_env_view::EmptyModuleEnv::at(&UNBOUND_PATH);
         CompilationScope::new(entity_name, &UNBOUND_ENV, &module_env_view::NoModules)
+    }
+
+    /// This scope over `env`, an overlay of its own env: every binding is
+    /// kept, and its expressions resolve against `env`'s enum and function
+    /// tables. How a position installs tables other than its scope's own: an
+    /// imported trait default's revealing enum table
+    /// (`conformance::checker`) and a source unit's text-module tables
+    /// (`source_unit::compile_source_unit`).
+    ///
+    /// `env` must be over [`Self::module`], which debug builds assert: an
+    /// overlay of another env would change the derived scope's constructor
+    /// role and path.
+    pub(crate) fn with_tables<'v>(&self, env: &'v EnvWithTables<'v>) -> CompilationScope<'v>
+    where
+        'u: 'v,
+    {
+        debug_assert!(
+            std::ptr::addr_eq(
+                env.env() as *const dyn ModuleEnvView,
+                self.module as *const dyn ModuleEnvView,
+            ),
+            "with_tables: the overlay must be over the scope's own env, or the derived scope \
+             of `{}` would bind other names",
+            self.entity_name,
+        );
+        let mut scope: CompilationScope<'v> = self.clone();
+        scope.module = env;
+        scope
     }
 
     /// The unit being compiled, in the source-unit mode.

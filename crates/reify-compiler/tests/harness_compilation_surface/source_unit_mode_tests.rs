@@ -15,10 +15,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledModule, CompiledSourceUnit, ElementBinder, ElementStanding,
-    EmptyModuleEnv, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, ModuleEnvView,
-    NoModules, ReferenceRead, ReferenceRoot, RequestArgument, ResolvedSub, SourceStep,
-    SourceUnitNames, SourceUnitSpec, StructuralQuery, TopologyTemplate,
+    CompilationScope, CompiledFunction, CompiledModule, CompiledSourceUnit, ElementBinder,
+    ElementStanding, EmptyModuleEnv, EnumTable, InstanceRequest, LOCAL_REFERENCE_ENTITY,
+    LocalReference, ModuleEnvView, NoModules, ReferenceRead, ReferenceRoot, RequestArgument,
+    ResolvedSub, SourceStep, SourceUnitNames, SourceUnitSpec, StructuralQuery, TopologyTemplate,
 };
 use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
@@ -50,6 +50,14 @@ impl ModuleEnvView for RegistryEnv<'_> {
 
     fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
         Some(&self.0)
+    }
+
+    fn enum_table(&self) -> &EnumTable<'_> {
+        EnumTable::empty()
+    }
+
+    fn function_table(&self) -> &[CompiledFunction] {
+        &[]
     }
 }
 

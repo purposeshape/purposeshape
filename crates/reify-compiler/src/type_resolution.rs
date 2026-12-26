@@ -34,8 +34,13 @@ use crate::units::{
 /// which of the two it means. The hide set travels with the table it filters, so every
 /// reader that receives the table also receives the hide set; an imported trait's default
 /// code compiles against a [`Self::revealing`] copy (esc-5525-9).
+///
+/// `pub` because the scope-side seam `ModuleEnvView::enum_table` returns one and is
+/// implemented outside this crate; only [`Self::all_nameable_borrowed`] and
+/// [`Self::empty`] are offered there.
+#[doc(hidden)]
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EnumTable<'a> {
+pub struct EnumTable<'a> {
     defs: EnumDefs<'a>,
     hidden: HashSet<String>,
 }
@@ -69,11 +74,17 @@ impl EnumTable<'static> {
     pub(crate) fn all_nameable(defs: Vec<reify_ir::EnumDef>) -> Self {
         Self::new(defs, HashSet::new())
     }
+
+    /// The table of no enum: the enum table of an env that binds no name.
+    pub fn empty() -> &'static EnumTable<'static> {
+        static EMPTY: LazyLock<EnumTable<'static>> = LazyLock::new(EnumTable::default);
+        &EMPTY
+    }
 }
 
 impl<'a> EnumTable<'a> {
     /// `defs`, every one of them nameable, borrowed rather than copied.
-    pub(crate) fn all_nameable_borrowed(defs: &'a [reify_ir::EnumDef]) -> Self {
+    pub fn all_nameable_borrowed(defs: &'a [reify_ir::EnumDef]) -> Self {
         EnumTable {
             defs: EnumDefs::Borrowed(defs),
             hidden: HashSet::new(),

@@ -6,9 +6,9 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledField, CompiledModule, CompiledPort, GuardedDeclGroup, ModuleEnvView,
-    ModuleEnvs, ModuleProvider, SubComponentDecl, TopologyTemplate, TraitContracts, UnitRegistry,
-    ValueCellDecl,
+    CompilationScope, CompiledField, CompiledFunction, CompiledModule, CompiledPort, EnumTable,
+    GuardedDeclGroup, ModuleEnvView, ModuleEnvs, ModuleProvider, SubComponentDecl,
+    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
 };
 use reify_core::{DefinitionName, ModulePath, SourceSpan, Type};
 
@@ -35,8 +35,11 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// names themselves, not that module's `ModuleEnv`: the module's context
     /// binds over the whole stdlib tier, where the env binds the existing
     /// compile's effective prelude, so the context keeps its own bindings
-    /// until #11206, and the env is added here when a seam method first reads
-    /// one of its tables.
+    /// until #11206. That includes the enums and functions a unit resolves
+    /// against: they are its text module's, which
+    /// `reify_compiler::compile_source_unit` installs over these names, so
+    /// these names' own enum and function tables are empty
+    /// ([`ModuleEnvView::enum_table`], [`ModuleEnvView::function_table`]).
     path: &'m ModulePath,
     /// The module-environment provider of that module, which the scope
     /// carries (`CompilationScope::provider`, C-E4): a [`TextProvider`],
@@ -283,6 +286,9 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
 /// The env a unit's scope carries: its text module's path, and the unit's
 /// own bindings as its constructor view and member-walk registry, so every
 /// call the scope lowers as a constructor names a definition the unit binds.
+/// It binds no enum and no function: a unit's enums and functions are its
+/// text module's, which `reify_compiler::compile_source_unit` installs over
+/// this env, until #11206.
 impl ModuleEnvView for DefinitionNames<'_, '_> {
     fn path(&self) -> &ModulePath {
         self.path
@@ -294,6 +300,14 @@ impl ModuleEnvView for DefinitionNames<'_, '_> {
 
     fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
         Some(&self.registry)
+    }
+
+    fn enum_table(&self) -> &EnumTable<'_> {
+        EnumTable::empty()
+    }
+
+    fn function_table(&self) -> &[CompiledFunction] {
+        &[]
     }
 }
 

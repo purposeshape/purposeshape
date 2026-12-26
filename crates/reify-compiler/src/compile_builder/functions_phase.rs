@@ -27,12 +27,14 @@ use reify_ir::CompiledFunction;
 
 use crate::call_table::{CallTable, PendingDefaults};
 use crate::compile_builder::ctx::{CompilationCtx, signature_stub};
-use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
+use crate::compile_builder::module_env::{
+    ModuleEnv, ModuleEnvs, OwnDefinitions, unshadowed_tier_winners,
+};
 use crate::functions::{
     FnCompileEnv, FnParamDefaults, FnSignature, compile_fn_body, compile_fn_param_defaults,
     resolve_fn_signature,
 };
-use crate::name_env::{Definition, FunctionSignature, Origin};
+use crate::name_env::{Definition, FunctionSignature};
 use crate::scope::module_env_view::ModuleProvider;
 use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
@@ -363,18 +365,14 @@ fn build_resolution_functions(
 }
 
 /// The prelude tail of [`build_resolution_functions`]: each prelude function
-/// that wins its key under NS-P1 and shares no key with `user`.
+/// that wins its key under NS-P1 and shares no key with `user`, by
+/// [`unshadowed_tier_winners`], the rule a module env's function table reads
+/// too.
 fn unshadowed_prelude_winners(
     user: &[CompiledFunction],
     tier_env: &ModuleEnv<'_>,
 ) -> Vec<CompiledFunction> {
-    tier_env
-        .tier_functions_over(user)
-        .winning_candidates()
-        .iter()
-        .filter(|candidate| candidate.origin != Origin::Local)
-        .map(|candidate| candidate.definition.clone())
-        .collect()
+    unshadowed_tier_winners(&tier_env.tier_functions_over(user))
 }
 
 /// [`build_resolution_functions`] over a user list that grows one fn at a time.

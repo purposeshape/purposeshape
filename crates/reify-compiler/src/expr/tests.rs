@@ -432,6 +432,14 @@ impl crate::scope::module_env_view::ModuleEnvView for RegistryEnv<'_> {
     ) -> Option<&std::collections::HashMap<String, &crate::types::TopologyTemplate>> {
         Some(self.0)
     }
+
+    fn enum_table(&self) -> &EnumTable<'_> {
+        EnumTable::empty()
+    }
+
+    fn function_table(&self) -> &[CompiledFunction] {
+        &[]
+    }
 }
 
 fn call_expr(name: &str, args: Vec<reify_ast::Expr>) -> reify_ast::Expr {

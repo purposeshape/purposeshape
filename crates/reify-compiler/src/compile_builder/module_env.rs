@@ -32,9 +32,10 @@ use std::rc::Rc;
 use reify_core::{DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, SourceSpan};
 use reify_ir::{CompiledFunction, EnumDef};
 
-use crate::name_env::{self, Bindings, Tier};
+use crate::name_env::{self, Bindings, Origin, Tier};
 use crate::scope::module_env_view::{ModuleEnvView, ModuleProvider};
 use crate::trait_contracts::TraitContracts;
+use crate::type_resolution::EnumTable;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledModule, CompiledTrait, CompiledTypeAlias,
     CompiledUnit, ForeignEnvs, TopologyTemplate,
@@ -281,6 +282,23 @@ pub(crate) fn seed_unit_winners(
     }
 }
 
+/// The tier tail of a function table: each function `bindings` binds that
+/// wins its `(name, param types)` key and is not one of the module's own.
+/// A tier function sharing an own function's key is shadowed, so it is not a
+/// winner. The one rule the compile's call table
+/// (`functions_phase::ResolutionTable`) and [`ModuleEnv`]'s
+/// [`ModuleEnvView::function_table`] append their tier functions by.
+pub(crate) fn unshadowed_tier_winners(
+    bindings: &Bindings<'_, CompiledFunction>,
+) -> Vec<CompiledFunction> {
+    bindings
+        .winning_candidates()
+        .iter()
+        .filter(|candidate| candidate.origin != Origin::Local)
+        .map(|candidate| candidate.definition.clone())
+        .collect()
+}
+
 /// One module's environment; see the module docs.
 pub struct ModuleEnv<'a> {
     own: OwnDefinitions<'a>,
@@ -288,7 +306,9 @@ pub struct ModuleEnv<'a> {
     bound_enums: OnceCell<Bindings<'a, EnumDef>>,
     visible_enums: OnceCell<Bindings<'a, EnumDef>>,
     hidden_enums: OnceCell<HashSet<String>>,
+    enum_table: OnceCell<EnumTable<'static>>,
     functions: OnceCell<Bindings<'a, CompiledFunction>>,
+    function_table: OnceCell<Vec<CompiledFunction>>,
     traits: OnceCell<Bindings<'a, CompiledTrait>>,
     trait_registry: OnceCell<HashMap<String, &'a CompiledTrait>>,
     trait_contracts: OnceCell<TraitContracts>,
@@ -320,7 +340,9 @@ impl<'a> ModuleEnv<'a> {
             bound_enums: OnceCell::new(),
             visible_enums: OnceCell::new(),
             hidden_enums: OnceCell::new(),
+            enum_table: OnceCell::new(),
             functions: OnceCell::new(),
+            function_table: OnceCell::new(),
             traits: OnceCell::new(),
             trait_registry: OnceCell::new(),
             trait_contracts: OnceCell::new(),
@@ -559,6 +581,23 @@ impl<'a> ModuleEnv<'a> {
         self.sub_target_view();
         self.shadowing_enums();
         self.type_names();
+        self.enum_table();
+        self.function_table();
+    }
+
+    /// The module's enum table: every enum [`Self::enums`] binds, with the
+    /// bound names the module may not name hidden. It is the table
+    /// `enums_phase::bind_resolution_enums` installs for the module's compile,
+    /// and the scope seam's [`ModuleEnvView::enum_table`]; it owns its enums,
+    /// so a compile can keep a copy past this env.
+    pub(crate) fn resolution_enums(&self) -> &EnumTable<'static> {
+        self.enum_table.get_or_init(|| {
+            let enums = self.enums();
+            EnumTable::new(
+                enums.bound().winners().cloned().collect(),
+                enums.hidden().clone(),
+            )
+        })
     }
 
     /// What each type name of the module binds.
@@ -629,8 +668,10 @@ impl<'a> ModuleEnv<'a> {
     }
 }
 
-/// The scope's view of the env (C-E5): its path, and its constructor view,
-/// which is also the scope's member-walk registry.
+/// The scope's view of the env (C-E5): its path; its constructor view, which
+/// is also the scope's member-walk registry; and its enum and function
+/// tables, by the rules the module's own compile builds them by, so a scope
+/// over this env resolves in this module.
 impl ModuleEnvView for ModuleEnv<'_> {
     fn path(&self) -> &ModulePath {
         self.module()
@@ -642,6 +683,23 @@ impl ModuleEnvView for ModuleEnv<'_> {
 
     fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
         Some(self.ctor_view())
+    }
+
+    /// [`ModuleEnv::resolution_enums`].
+    fn enum_table(&self) -> &EnumTable<'_> {
+        self.resolution_enums()
+    }
+
+    /// The module's own functions, then [`unshadowed_tier_winners`] of
+    /// [`Self::functions`]: the call table
+    /// `functions_phase::build_resolution_functions` builds over the module's
+    /// functions.
+    fn function_table(&self) -> &[CompiledFunction] {
+        self.function_table.get_or_init(|| {
+            let mut table = self.own.functions.to_vec();
+            table.extend(unshadowed_tier_winners(self.functions()));
+            table
+        })
     }
 }
 

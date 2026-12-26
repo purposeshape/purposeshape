@@ -6,8 +6,8 @@ use reify_ir::CompiledExpr;
 use super::CompilationScope;
 use super::module_env_view::{EmptyModuleEnv, EnvWithTables};
 use super::sub_facts::{MatchArmSub, ResolvedSub};
-use crate::type_resolution::EnumTable;
 use crate::compile_builder::test_support::compile_src;
+use crate::type_resolution::EnumTable;
 use crate::types::{CompiledModule, GuardedDeclArm, GuardedDeclGroup, TopologyTemplate};
 
 // ── match-arm-group registration (task 2372, step-3) ─────────────────────
@@ -795,7 +795,10 @@ fn a_scope_with_tables_keeps_its_bindings_and_answers_the_overlays_tables() {
     let overlay = EnvWithTables::over(scope.module, &table, &m.functions);
     let derived = scope.with_tables(&overlay);
 
-    assert!(derived.resolve("x").is_some(), "the registered name resolves");
+    assert!(
+        derived.resolve("x").is_some(),
+        "the registered name resolves"
+    );
     assert_eq!(derived.entity_name, scope.entity_name);
     assert!(std::ptr::eq(
         derived.template_registry.expect("the registry is kept"),

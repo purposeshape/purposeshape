@@ -183,6 +183,12 @@ pub use compile_builder::module_env::{ModuleEnvs, StdFallback, Unavailable};
 #[doc(hidden)]
 // G-allow: the compile scope's module-env and provider seams (PRD cross-module-lexical-scoping η); their consumers are reify-eval-source's definition scopes and the type-directed lookups of #11339 and #11485
 pub use scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider, NoModules};
+#[doc(hidden)]
+// G-allow: the seam's table overlay (PRD cross-module-lexical-scoping θ); its consumers are reify-eval-source's definition scopes, the compiler harness test's scopes, and the env-built scopes of #11490, #11491, #11493 and #11206
+pub use scope::module_env_view::EnvWithTables;
+#[doc(hidden)]
+// G-allow: the enum table the seam's ModuleEnvView::enum_table returns (PRD cross-module-lexical-scoping θ); its consumers are reify-eval-source's definition scopes, the compiler harness test's scopes, and the env-built scopes of #11490, #11491, #11493 and #11206
+pub use type_resolution::EnumTable;
 
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
