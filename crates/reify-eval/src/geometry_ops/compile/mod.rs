@@ -221,9 +221,7 @@ pub(crate) fn compile_geometry_op_in(
         }
         CompiledGeometryOp::Modify { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
-            modify::lookup_modify(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, target_id, args, env, diagnostics)
+            modify::compile_modify(kind, target_id, args, env, diagnostics)
         }
         CompiledGeometryOp::Transform { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;

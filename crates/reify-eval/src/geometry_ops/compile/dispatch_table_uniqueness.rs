@@ -4,7 +4,6 @@
 //! `geometry_modify.rs` runs for `ModifyKind::CASES` in
 //! `single_geom_target_kinds_cases_table_unique_variant_set`.
 
-use super::modify::MODIFY_COMPILERS;
 use super::sweep::SWEEP_COMPILERS;
 use std::collections::HashSet;
 
@@ -24,11 +23,6 @@ macro_rules! assert_dispatch_table_keys_unique {
             <$kind>::VARIANT_COUNT,
         );
     }};
-}
-
-#[test]
-fn modify_compilers_keys_are_unique() {
-    assert_dispatch_table_keys_unique!(MODIFY_COMPILERS, reify_compiler::ModifyKind);
 }
 
 #[test]

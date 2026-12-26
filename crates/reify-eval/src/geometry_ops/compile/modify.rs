@@ -1,8 +1,8 @@
 //! The modify family: `fillet`, `chamfer`, `chamfer_asymmetric`, `shell`,
 //! `draft`, `thicken`, `thicken_asymmetric`, `zone_slab`, `offset_solid`,
-//! `offset_surface` and `offset_curve`, each compiled by a `modify_*` fn
-//! registered in `MODIFY_COMPILERS`, plus the curated-edge helpers the
-//! fillet, chamfer, shell and draft arms share.
+//! `offset_surface` and `offset_curve`, each compiled by a `modify_*` fn that
+//! [`compile_modify`]'s exhaustive match over `ModifyKind` dispatches to, plus
+//! the curated-edge helpers the fillet, chamfer, shell and draft arms share.
 
 use reify_core::Diagnostic;
 use reify_ir::{GeometryHandleId, decode_direction};
@@ -13,16 +13,6 @@ use crate::geometry_ops::args::named::{
     decode_plane, labelled, required_angle_value, required_length_value, required_length_values,
     required_resolved_arg, unresolved_arg_message,
 };
-
-use super::dispatch_table::lock_dispatch_table;
-
-type ModifyCompileFn = fn(
-    kind: &reify_compiler::ModifyKind,
-    target_id: GeometryHandleId,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 /// Canonicalize sub-handle `kernel_handle` ids into the canonical edge/face
 /// order: ascending `kernel_handle` id, deduplicated. The single
@@ -724,24 +714,31 @@ fn modify_offset_curve(
     })
 }
 
-pub(super) static MODIFY_COMPILERS: &[(reify_compiler::ModifyKind, ModifyCompileFn)] = &[
-    (reify_compiler::ModifyKind::Fillet, modify_fillet),
-    (reify_compiler::ModifyKind::Chamfer, modify_chamfer),
-    (reify_compiler::ModifyKind::ChamferAsymmetric, modify_chamfer_asymmetric),
-    (reify_compiler::ModifyKind::Shell, modify_shell),
-    (reify_compiler::ModifyKind::Draft, modify_draft),
-    (reify_compiler::ModifyKind::Thicken, modify_thicken),
-    (
-        reify_compiler::ModifyKind::ThickenAsymmetric,
-        modify_thicken_asymmetric,
-    ),
-    (reify_compiler::ModifyKind::ZoneSlab, modify_zone_slab),
-    (reify_compiler::ModifyKind::OffsetSolid, modify_offset_solid),
-    (reify_compiler::ModifyKind::OffsetSurface, modify_offset_surface),
-    (reify_compiler::ModifyKind::OffsetCurve, modify_offset_curve),
-];
-lock_dispatch_table!(MODIFY_COMPILERS, reify_compiler::ModifyKind);
-
-pub(super) fn lookup_modify(kind: reify_compiler::ModifyKind) -> Option<ModifyCompileFn> {
-    MODIFY_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a modify op: one exhaustive match over `ModifyKind` (no `_` arm), so a new
+/// variant is a compile error here until it is routed to its compile fn.
+pub(super) fn compile_modify(
+    kind: &reify_compiler::ModifyKind,
+    target_id: GeometryHandleId,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::ModifyKind;
+    match kind {
+        ModifyKind::Fillet => modify_fillet(kind, target_id, args, env, diagnostics),
+        ModifyKind::Chamfer => modify_chamfer(kind, target_id, args, env, diagnostics),
+        ModifyKind::ChamferAsymmetric => {
+            modify_chamfer_asymmetric(kind, target_id, args, env, diagnostics)
+        }
+        ModifyKind::Shell => modify_shell(kind, target_id, args, env, diagnostics),
+        ModifyKind::Draft => modify_draft(kind, target_id, args, env, diagnostics),
+        ModifyKind::Thicken => modify_thicken(kind, target_id, args, env, diagnostics),
+        ModifyKind::ThickenAsymmetric => {
+            modify_thicken_asymmetric(kind, target_id, args, env, diagnostics)
+        }
+        ModifyKind::ZoneSlab => modify_zone_slab(kind, target_id, args, env, diagnostics),
+        ModifyKind::OffsetSolid => modify_offset_solid(kind, target_id, args, env, diagnostics),
+        ModifyKind::OffsetSurface => modify_offset_surface(kind, target_id, args, env, diagnostics),
+        ModifyKind::OffsetCurve => modify_offset_curve(kind, target_id, args, env, diagnostics),
+    }
 }
