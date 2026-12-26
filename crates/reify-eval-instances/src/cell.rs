@@ -79,8 +79,8 @@ use crate::core_seam::{self, Answered};
 use crate::decision::Decision;
 use crate::declaration_choice;
 use crate::declarations::{
-    ARGUMENT_GUARD, ARGUMENT_INSTANCE, ARGUMENT_LINE, AT_ROOT, AUTOS_AT, AtRoot, DECISION, DEFAULT,
-    GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, Position, UNIT, WRITER, WRITERS_UNKNOWN,
+    ARGUMENT_GUARD, ARGUMENT_HANDED, ARGUMENT_INSTANCE, AT_ROOT, AUTOS_AT, AtRoot, DECISION,
+    DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, Position, UNIT, WRITER, WRITERS_UNKNOWN,
     at_position,
 };
 use crate::guards::{self, GuardReading};
@@ -227,8 +227,8 @@ async fn under_argument_guard(
     k: u64,
     position: Position,
 ) -> Produced<CellResult> {
-    let handed = match core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_LINE)).await {
-        Ok(line) => line.is_some(),
+    let handed = match core_seam::optional::<(), _>(cx, &Ref::binding(ARGUMENT_HANDED)).await {
+        Ok(flag) => flag.is_some(),
         Err(answered) => return answered,
     };
     let (guard_at, roots) = if handed {

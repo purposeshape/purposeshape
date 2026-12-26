@@ -63,10 +63,12 @@ pub(crate) const ARGUMENT_INSTANCE: &str = "argument_instance";
 /// The writer a guarded argument handed down by path reads `self` at, its
 /// line's [`HANDED_WRITER`] passed on, beside [`ARGUMENT_INSTANCE`].
 pub(crate) const ARGUMENT_WRITER: &str = "argument_writer";
-/// The line of the guarded argument handed down by path a cell is given, a
-/// constant bound only on such a cell: it reads its argument's guard and
-/// unit through [`ARGUMENT_INSTANCE`] and [`ARGUMENT_WRITER`].
-pub(crate) const ARGUMENT_LINE: &str = "argument_line";
+/// Whether a cell is given a guarded argument handed down by path: a `()`
+/// constant bound only on such a cell, which then reads its argument's
+/// guard and unit through [`ARGUMENT_INSTANCE`] and [`ARGUMENT_WRITER`].
+/// Its presence is all it says; which line the argument came from is in
+/// those two bindings.
+pub(crate) const ARGUMENT_HANDED: &str = "argument_handed";
 /// The element a forall block's constraint is about, which its unit's
 /// variable names.
 pub(crate) const ELEMENT: &str = "element";
@@ -675,8 +677,8 @@ fn bound_like_a_cell(
                 GuardedArgument::Handed { line, unit } => guarded
                     .bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
                     .bind(
-                        ARGUMENT_LINE,
-                        Binding::Constant(Input::of(*line as u64, content_of(&(*line as u64)))),
+                        ARGUMENT_HANDED,
+                        Binding::Constant(Input::of((), content_of(&()))),
                     )
                     .bind(
                         ARGUMENT_INSTANCE,
