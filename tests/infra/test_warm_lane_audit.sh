@@ -61,6 +61,8 @@ source "$SCRIPT_DIR/test_helpers.sh"
 # and how they are refreshed. A missing golden is a broken checkout, not a case
 # to skip, so it stops the suite before any block runs.
 GOLDEN_DIR="$SCRIPT_DIR/fixtures/warm_lane_golden"
+# The builder every other plan and lane-state fixture is derived through.
+GOLDEN_FIXTURES="$SCRIPT_DIR/warm_lane_golden_fixtures.py"
 for _golden in plan.json lane-state.json lane-state-released.json lane-states.json; do
     [ -f "$GOLDEN_DIR/$_golden" ] || {
         echo "ERROR: vendored golden $GOLDEN_DIR/$_golden missing; see tests/infra/fixtures/warm_lane_golden/PROVENANCE.md"
@@ -178,72 +180,36 @@ make_lane() {
     esac
 }
 
-# _join_plan_entries ENTRY... — joins already-rendered plan entries with a
-# ",\n" separator (and a trailing newline when non-empty), so an EMPTY array
-# renders as a genuinely empty `[]` body rather than a stray comma. Split out
-# because both plan arrays need it and bash has no join primitive.
-_join_plan_entries() {
-    local e i=0
-    for e in "$@"; do
-        [ "$i" -eq 0 ] || printf ',\n'
-        printf '%s' "$e"
-        i=$(( i + 1 ))
-    done
-    [ "$i" -eq 0 ] || printf '\n'
-}
-
-# make_plan DIR TASK_ID SPEC...
-# Writes DIR/.task/plan.json in the REAL producer's shape (dark-factory
-# orchestrator plan_tools.py: json.dumps(..., indent=2) over top-level
-# task_id/title/analysis/files/prerequisites/steps, with each entry carrying
-# id/type/description/status/commit).
-#
-# Two shape details follow the producer: a pending entry's `commit` is
-# unquoted `null`, and `prerequisites` is emitted before `steps`. Block X pins
-# the reader on the shapes this helper does not write (commit before status,
-# steps before prerequisites, a done entry with a null commit).
+# make_plan_shaped SHAPE DIR TASK_ID SPEC...
+# Writes DIR/.task/plan.json DERIVED from the vendored golden plan.json by
+# tests/infra/warm_lane_golden_fixtures.py: the golden with its top-level
+# task_id set to TASK_ID, and its prerequisites and steps rebuilt with one
+# entry per SPEC, each a copy of the golden's first entry of that array with
+# id, status and commit substituted. Every other key and value is the golden's.
 #
 # Each SPEC is  <array>:<id>:<status>:<commit>  with <array> in {prereq, step}
-# and an empty <commit> emitting `null`. Arbitrary-byte records (corrupt
-# input, prose containing escaped key text) go through make_plan_raw instead,
-# mirroring the make_lane_state / make_lane_state_raw split above.
-make_plan() {
-    local dir="$1" task_id="$2"; shift 2
-    local -a mp_prereq=() mp_step=()
-    local spec mp_array mp_id mp_status mp_commit mp_commit_json entry
-    for spec in "$@"; do
-        IFS=':' read -r mp_array mp_id mp_status mp_commit <<< "$spec"
-        mp_commit_json='null'
-        if [ -n "$mp_commit" ]; then
-            mp_commit_json="\"$mp_commit\""
-        fi
-        entry="$(printf '    {\n      "id": "%s",\n      "type": "impl",\n      "description": "fixture entry %s",\n      "status": "%s",\n      "commit": %s\n    }' \
-            "$mp_id" "$mp_id" "$mp_status" "$mp_commit_json")"
-        case "$mp_array" in
-            prereq) mp_prereq+=("$entry") ;;
-            *)      mp_step+=("$entry") ;;
-        esac
-    done
+# and an empty <commit> giving a null commit. SHAPE is indented, compact,
+# commit-first or steps-first; the builder's docstring defines each. A golden
+# the builder cannot derive from, or a malformed SPEC, aborts the suite here
+# under `set -e`. Arbitrary-byte records (corrupt input, prose containing
+# escaped key text, a key the golden lacks or a key removed) go through
+# make_plan_raw instead, mirroring the make_lane_state / make_lane_state_raw
+# split below.
+make_plan_shaped() {
+    local shape="$1" dir="$2" task_id="$3"
+    shift 3
     mkdir -p "$dir/.task"
-    {
-        printf '{\n  "task_id": "%s",\n' "$task_id"
-        printf '  "title": "fixture plan for task %s",\n' "$task_id"
-        printf '  "analysis": "fixture analysis",\n'
-        printf '  "files": [],\n'
-        printf '  "prerequisites": [\n'
-        _join_plan_entries "${mp_prereq[@]+"${mp_prereq[@]}"}"
-        printf '  ],\n'
-        printf '  "steps": [\n'
-        _join_plan_entries "${mp_step[@]+"${mp_step[@]}"}"
-        printf '  ],\n'
-        printf '  "_schema_version": 1\n}'
-    } > "$dir/.task/plan.json"
+    python3 -I "$GOLDEN_FIXTURES" plan "$GOLDEN_DIR/plan.json" "$shape" "$task_id" "$@" \
+        > "$dir/.task/plan.json"
 }
+
+# make_plan DIR TASK_ID SPEC... — make_plan_shaped in the indented shape.
+make_plan() { make_plan_shaped indented "$@"; }
 
 # make_plan_raw DIR TEXT
 # Writes arbitrary bytes to DIR/.task/plan.json -- the corrupt-record and
 # escaped-key-prose cases, which by construction cannot go through make_plan.
-# Mirrors the make_lane_state / make_lane_state_raw split above.
+# Mirrors the make_lane_state / make_lane_state_raw split below.
 make_plan_raw() {
     local dir="$1" text="$2"
     mkdir -p "$dir/.task"
@@ -333,38 +299,29 @@ _hold_lane_lock_shared() {
     _wait_for_reader_lock "$ready" 30
 }
 
-# make_lane_state <mount> <lane> <state> [task_id] [branch]
-# Writes <mount>/.lane-state/<lane>.json in the EXACT byte shape dark-factory's
-# LaneRecord.to_json() emits (orchestrator/src/orchestrator/lane_lifecycle.py:
-# json.dumps(to_dict(), indent=2) -- dataclass field order state/task_id/title/
-# branch/seeded_from_sha/updated_at, unquoted `null` for a None field, and NO
-# trailing newline). Creates the state dir on first use.
+# make_lane_state_shaped <shape> <mount> <lane> <state> [task_id] [branch]
+# Writes <mount>/.lane-state/<lane>.json DERIVED from the vendored golden
+# lane-state.json by tests/infra/warm_lane_golden_fixtures.py: the golden ASSIGNED
+# record with state, task_id and branch substituted. Every other key and value
+# is the golden's. Creates the state dir on first use. <shape> is indented or
+# compact.
 #
-# An omitted/empty task_id or branch is emitted as JSON `null`, not `""` --
-# that is the real producer's shape for an unassigned lane, and it is the
-# fixture the record-vs-branch pin fallback is asserted against.
+# An omitted/empty task_id or branch becomes a JSON null, not `""` -- the
+# unassigned-lane value the record-vs-branch pin fallback is asserted against.
 #
-# updated_at is a FIXED timestamp, not `date`: no fixture in this suite may
-# depend on wall-clock (DD5); the audit never reads this field.
-make_lane_state() {
-    local mount="$1" lane="$2" state="$3" task_id="${4:-}" branch="${5:-}"
+# updated_at is the golden's fixed timestamp, never `date`: no fixture in this
+# suite may depend on wall-clock (DD5); the audit never reads this field.
+make_lane_state_shaped() {
+    local shape="$1" mount="$2" lane="$3" state="$4" task_id="${5:-}" branch="${6:-}"
     local state_dir="$mount/.lane-state"
     mkdir -p "$state_dir"
-    # Plain `if`, not `[ -n .. ] && ..`: an AND-list whose left side fails
-    # yields a non-zero list status, which `set -e` may treat as a function
-    # failure at the call site. Never worth the subtlety in fixture code.
-    local task_json='null' branch_json='null' title_json='null'
-    if [ -n "$task_id" ]; then
-        task_json="\"$task_id\""
-        title_json="\"lane fixture task $task_id\""
-    fi
-    if [ -n "$branch" ]; then
-        branch_json="\"$branch\""
-    fi
-    printf '{\n  "state": "%s",\n  "task_id": %s,\n  "title": %s,\n  "branch": %s,\n  "seeded_from_sha": null,\n  "updated_at": "2026-07-26T12:43:10.704531+00:00"\n}' \
-        "$state" "$task_json" "$title_json" "$branch_json" \
-        > "$state_dir/$lane.json"
+    python3 -I "$GOLDEN_FIXTURES" lane-state "$GOLDEN_DIR/lane-state.json" \
+        "$shape" "$state" "$task_id" "$branch" > "$state_dir/$lane.json"
 }
+
+# make_lane_state <mount> <lane> <state> [task_id] [branch] —
+# make_lane_state_shaped in the indented shape.
+make_lane_state() { make_lane_state_shaped indented "$@"; }
 
 # make_lane_state_raw <mount> <lane> <text>
 # Writes arbitrary bytes to <mount>/.lane-state/<lane>.json -- the corrupt- and
@@ -2312,10 +2269,10 @@ assert "R6a: the absent-anchor fixture's commit really is absent from the object
     bash -c '! git -C "$1" cat-file -e "deadbeef0123^{commit}" 2>/dev/null' _ \
     "$R5_MOUNT/_lane-absent"
 
-# R7 — nothing recorded YET: every entry pending with an unquoted `null`
-# commit. This is the fresh-lane shape, and it must stay `-`. Folding it into
-# UNKNOWN would make that counter permanently large and bury the records that
-# genuinely could not be evaluated.
+# R7 — nothing recorded YET: every entry pending with a null commit. This is
+# the fresh-lane shape, and it must stay `-`. Folding it into UNKNOWN would
+# make that counter permanently large and bury the records that genuinely
+# could not be evaluated.
 make_lane "$R5_MOUNT/_lane-allpending" "task/9008"
 _add_ahead_commit "$R5_MOUNT/_lane-allpending"
 make_plan "$R5_MOUNT/_lane-allpending" 9008 \
