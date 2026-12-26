@@ -1,4 +1,63 @@
-pub enum DatumTrait {}
+//! The stdlib traits that bound a feature by the radius-carrying datum it
+//! projects (`crates/reify-compiler/stdlib/geometry_traits.ri`); conformance
+//! is verified on the feature's datum bundle at resolve time.
+
+use reify_core::Type;
+
+use crate::datum_attrs::DatumForm;
+use crate::datum_projection::FeatureDatumMember;
+use crate::geometry_id::FaceSurfaceKind;
+
+/// A datum-bearing feature trait: the feature projects one datum whose source
+/// surface carries a radius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DatumTrait {
+    /// `CylindricalFeature`: one cylinder axis and its radius.
+    Cylindrical,
+    /// `SphericalFeature`: one sphere centre and its radius.
+    Spherical,
+}
+
+impl DatumTrait {
+    pub const ALL: [DatumTrait; 2] = [DatumTrait::Cylindrical, DatumTrait::Spherical];
+
+    /// The trait's stdlib name, the one Rust spelling of it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            DatumTrait::Cylindrical => "CylindricalFeature",
+            DatumTrait::Spherical => "SphericalFeature",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+
+    /// The datum trait a type names: a `TraitObject` with a datum-trait name.
+    pub fn of_type(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::TraitObject(name) => Self::from_name(name),
+            _ => None,
+        }
+    }
+
+    /// The feature datum a conforming feature projects uniquely.
+    pub const fn projection(self) -> FeatureDatumMember {
+        match self {
+            DatumTrait::Cylindrical => FeatureDatumMember::Axis,
+            DatumTrait::Spherical => FeatureDatumMember::Point,
+        }
+    }
+
+    /// Whether a datum of `form` can witness this trait.
+    pub fn accepts(self, form: DatumForm) -> bool {
+        let surface = match self {
+            DatumTrait::Cylindrical => FaceSurfaceKind::Cylinder,
+            DatumTrait::Spherical => FaceSurfaceKind::Sphere,
+        };
+        form == DatumForm::Surface(surface)
+    }
+}
 
 #[cfg(test)]
 mod tests {

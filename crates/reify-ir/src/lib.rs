@@ -115,6 +115,7 @@ pub use expr::{
     TAG_USER_FUNCTION_CALL, TAG_VALUE_REF, UnOp,
 };
 pub use datum_attrs::{DatumAttrs, DatumForm};
+pub use datum_trait::DatumTrait;
 pub use geometry::{
     AnalyticDatum, AnalyticDatumWireError,
     AttributeHistory, AxisSign, BRepKind, BooleanOpHistoryRecords, BooleanOpParents,
