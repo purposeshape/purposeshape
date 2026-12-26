@@ -11,7 +11,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use reify_core::PathStep;
+use reify_core::{PathElement, PathStep};
 use reify_eval_core::{Cx, Step};
 
 use super::outcome::{FlatFailed, NotPlainBecause};
@@ -238,9 +238,13 @@ impl<'a> Reach<'a> {
 
     /// The instance at `at`, which is not the owner, entered or resolved:
     /// one a formula made or opened is a value where the part cannot affect
-    /// its maker, else not plain; an element is not plain where the part
-    /// can affect its collection's count; a sub under a guard is not plain;
-    /// one the part does not reach, or that is absent, is a value.
+    /// its maker, else not plain; an entry read by key is entered as a sub
+    /// is, below the instance that declares its keyed collection, and is
+    /// not plain where no entered instance declares one there
+    /// ([`Reach::keyed_holder`]); an element is not plain where the part can
+    /// affect its collection's count; a sub, or an entry, under a guard is
+    /// not plain; one the part does not reach, or that is absent, is a
+    /// value.
     async fn enter(&mut self, at: &[Step]) -> Result<Instance, FlatFailed> {
         let here = PlaceName::new(at.to_vec(), Located::Below);
         let not_plain = |because| Ok(Instance::Resolved(Reached::NotPlain(because, here.clone())));
@@ -255,7 +259,12 @@ impl<'a> Reach<'a> {
                 Ok(Affects::Yes | Affects::Unlisted) => not_plain(NotPlainBecause::MadeInstance),
             };
         }
-        let holder: Vec<Step> = if step_map::element_of(last).is_some() {
+        let holder: Vec<Step> = if let Some(PathElement::Key(_)) = step_map::element_of(last) {
+            match self.keyed_holder(at).await? {
+                Ok(holder) => holder,
+                Err(reached) => return Ok(Instance::Resolved(reached)),
+            }
+        } else if step_map::element_of(last).is_some() {
             let Some((collection_holder, collection)) = part_reach::held(at) else {
                 return not_plain(NotPlainBecause::Count);
             };
@@ -314,6 +323,47 @@ impl<'a> Reach<'a> {
             Read::PresenceUndetermined(_) => not_plain(NotPlainBecause::Guarded),
             Read::Failed => Err(FlatFailed::Read(ReadFailed::below(at))),
         }
+    }
+
+    /// The instance that declares the keyed collection whose entry, read by
+    /// key, is at `at`: the instance above the collection's member step,
+    /// where the reach enters it and its problem declares a keyed
+    /// collection at that step. Else what the entry resolves to: the
+    /// holder's own resolution where it is not entered, and `Count` where
+    /// the step before the key is no member or the holder declares no keyed
+    /// collection there, since the reach cannot tell what the key names.
+    async fn keyed_holder(
+        &mut self,
+        at: &[Step],
+    ) -> Result<Result<Vec<Step>, Reached>, FlatFailed> {
+        let count = Reached::NotPlain(
+            NotPlainBecause::Count,
+            PlaceName::new(at.to_vec(), Located::Below),
+        );
+        let Some((collection, holder)) = at
+            .split_last()
+            .and_then(|(_, collection_at)| collection_at.split_last())
+        else {
+            return Ok(Err(count));
+        };
+        if step_map::member_name(collection).is_none() {
+            return Ok(Err(count));
+        }
+        match self.instance(holder).await? {
+            Reached::Entered => {}
+            reached => return Ok(Err(reached)),
+        }
+        let Some(Instance::Entered(entered)) = self.instances.get(holder) else {
+            unreachable!("an instance reached as entered is entered")
+        };
+        let keyed = entered.problem.children.iter().any(|child| {
+            child.at == *collection && matches!(child.instances, ChildInstances::Keyed(_))
+        });
+        Ok(if keyed {
+            Ok(holder.to_vec())
+        } else {
+            Err(count)
+        })
     }
 }
 

@@ -518,7 +518,7 @@ impl<'a> Resolver<'a> {
                         let unit = self.unit(&unit).await?;
                         self.references(steps, false, &problem, &unit).await
                     }
-                    Formula::WritersUnknown(site) => match writer_of(&holder) {
+                    Formula::WritersUnknown(site) => match cause_follow::writer_below(&holder) {
                         Some(writer) => {
                             let passed_on = joined(&writer, [&step_map::auto(&site)]);
                             self.aliases
@@ -660,11 +660,4 @@ fn typed_geometry(tree: &CompiledExpr) -> bool {
     let mut found = false;
     tree.walk(&mut |node| found |= is_geometry_type(&node.result_type));
     found
-}
-
-/// The writer of the sub at `instance`: its declarer; none for an element
-/// or a made or opened instance, whose unknowns this leaf does not follow.
-fn writer_of(instance: &[Step]) -> Option<Vec<Step>> {
-    let (last, declarer) = instance.split_last()?;
-    step_map::member_name(last).map(|_| declarer.to_vec())
 }

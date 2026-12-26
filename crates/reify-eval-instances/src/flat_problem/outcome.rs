@@ -255,7 +255,9 @@ pub enum NotPlainBecause {
     /// instance's own solve.
     InnerSolve,
     /// It reaches a collection's count, or an element read by index, where
-    /// the part can affect the count or the collection's presence.
+    /// the part can affect the count or the collection's presence; or an
+    /// entry read by key below a member that its instance does not declare
+    /// as a keyed collection.
     Count,
     /// It reaches a formula that may make an instance (a call of a function
     /// written in source only where its callee may, looking into the
