@@ -593,7 +593,6 @@ fn v9_a_tree_with_no_declaration_is_scan_vacuous() {
     }
     assert_eq!(run.stats.declarations, 0);
     assert_eq!(run.stats.producers, 0);
-    assert!(run.stats.is_vacuous());
 }
 
 /// Mode e: declarations over an empty stdlib census are never clean either.
@@ -614,7 +613,6 @@ fn a_tree_with_no_stdlib_structure_is_scan_vacuous() {
         vacuous[0].detail()
     );
     assert_eq!(run.stats.stdlib_structures, 0);
-    assert!(run.stats.is_vacuous());
 }
 
 /// The stats count what was read: one declaration of one producer for one
@@ -639,7 +637,6 @@ fn the_stats_count_what_the_scan_read() {
             stdlib_structures: 2,
         }
     );
-    assert!(!run.stats.is_vacuous());
     assert_eq!(
         run.stats.counts(),
         [

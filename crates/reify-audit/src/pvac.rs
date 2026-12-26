@@ -115,10 +115,9 @@ pub struct PvacRun {
     pub tasks_db: DbUse,
 }
 
-/// What one PVAC scan read, counted over its readable inputs: the C4′ (e)
-/// floor's one home ([`PvacStats::is_vacuous`]), and the labelled counts the
-/// CLI prints as its scan line ([`PvacStats::counts`]), which the merge
-/// gate's runner re-asserts.
+/// What one PVAC scan read, counted over its readable inputs: what the C4′
+/// (e) floor reads, and the labelled counts the CLI prints as its scan line
+/// ([`PvacStats::counts`]), which the merge gate's runner re-asserts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PvacStats {
     /// Readable `FieldDispositionDeclaration`s.
@@ -136,11 +135,10 @@ pub struct PvacStats {
 }
 
 impl PvacStats {
-    /// The C4′ (e) floor: a scan that read no declaration, or no stdlib
-    /// structure, checked nothing, so it is a broken scanner, never a clean
-    /// tree.
-    // G-allow: the floor's one home; its production caller is `floor_finding` in this file, which the orphan audit does not count, and it is public so tests/pvac.rs pins the floor on the same stats the CLI's scan line prints.
-    pub fn is_vacuous(&self) -> bool {
+    /// The C4′ (e) floor's one home: a scan that read no declaration, or no
+    /// stdlib structure, checked nothing, so it is a broken scanner, never a
+    /// clean tree.
+    fn is_vacuous(&self) -> bool {
         self.declarations == 0 || self.stdlib_structures == 0
     }
 
@@ -741,7 +739,11 @@ fn owned_entries<'a>(path: &'a str, declaration: &'a FieldDispositions) -> Vec<O
     allowlisted.chain(upgrades).collect()
 }
 
-/// What an owner-bearing entry's owner owns.
+/// What an owner-bearing entry's owner owns. Each class's half of the owner
+/// lane's mapping is its own: how a detail phrases the entry, the remedy a
+/// dead owner's High carries, the kind that High takes, and the Low (if any)
+/// a standing owner leaves. [`OwnedEntry::finding`] holds the other half, the
+/// verdict, once for every class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnerClass {
     /// An allowlisted field: the owner will make it real.
@@ -750,6 +752,60 @@ enum OwnerClass {
     Upgrade,
     /// A C1′-2 registry entry: the owner will declare or delete the write.
     UndeclaredWrite,
+}
+
+impl OwnerClass {
+    /// What the entry does, as a detail says it after its holder.
+    fn phrase(self, structure: &str, field: &str, owner: u32) -> String {
+        match self {
+            OwnerClass::Allowlisted => format!("allowlists `{structure}.{field}` to #{owner}"),
+            OwnerClass::Upgrade => {
+                format!("degrades `{structure}.{field}` citing #{owner} for its upgrade")
+            }
+            OwnerClass::UndeclaredWrite => format!(
+                "admits `{structure}.{field}`, a field `{structure}` does not declare, to #{owner}"
+            ),
+        }
+    }
+
+    /// What a dead owner's High tells the author to do.
+    fn remedy(self) -> &'static str {
+        match self {
+            OwnerClass::Allowlisted => {
+                "repoint the entry to a live, completable owning task, or populate or degrade \
+                 the field"
+            }
+            OwnerClass::Upgrade => {
+                "repoint the upgrade cite to a live, completable task, or drop it (`upgrade: \
+                 None`)"
+            }
+            OwnerClass::UndeclaredWrite => {
+                "repoint the entry to a live, completable owning task, declare the field in the \
+                 .ri, or delete the write"
+            }
+        }
+    }
+
+    /// The kind of a dead owner's High, given the verdict's `owner-*` kind: a
+    /// registry entry's is `undeclared-write-unowned` whatever the verdict,
+    /// a field's is the verdict's own.
+    fn dead_kind(self, verdict: PvacKind) -> PvacKind {
+        match self {
+            OwnerClass::UndeclaredWrite => PvacKind::UndeclaredWriteUnowned,
+            OwnerClass::Allowlisted | OwnerClass::Upgrade => verdict,
+        }
+    }
+
+    /// The Low a live or unchecked owner leaves: the visible allowlist for an
+    /// allowlisted field or a registry entry, and nothing for an upgrade
+    /// cite, since a degraded field is honest already.
+    fn standing_kind(self) -> Option<PvacKind> {
+        match self {
+            OwnerClass::Allowlisted => Some(PvacKind::AllowlistEntry),
+            OwnerClass::UndeclaredWrite => Some(PvacKind::UndeclaredWrite),
+            OwnerClass::Upgrade => None,
+        }
+    }
 }
 
 /// One entry whose owner the owner lane classifies, at `line` of `path`.
@@ -765,12 +821,12 @@ struct OwnedEntry<'a> {
 }
 
 impl OwnedEntry<'_> {
-    /// The owner lane's ONE mapping from (entry class, owner verdict) to a
-    /// finding, through `AuditContext::owner_liveness`: a live owner, or one
-    /// no census checked, leaves an allowlisted field or a registry entry a
-    /// Low (the visible allowlist) and an upgrade cite silent; a terminal,
-    /// parked or absent owner is High, `undeclared-write-unowned` for a
-    /// registry entry and `owner-*` otherwise.
+    /// The owner lane's ONE mapping from an owner verdict to a finding,
+    /// through `AuditContext::owner_liveness`, reading the entry's
+    /// [`OwnerClass`] for everything class-specific: a live owner, or one no
+    /// census checked, leaves the class's standing Low (or nothing); a
+    /// terminal, parked or absent owner is a High of the class's dead kind,
+    /// carrying its remedy.
     fn finding(&self, ctx: &AuditContext<'_>) -> Option<Finding> {
         let OwnedEntry {
             structure,
@@ -779,47 +835,20 @@ impl OwnedEntry<'_> {
             class,
             ..
         } = *self;
-        let what = match class {
-            OwnerClass::Allowlisted => format!("allowlists `{structure}.{field}` to #{owner}"),
-            OwnerClass::Upgrade => {
-                format!("degrades `{structure}.{field}` citing #{owner} for its upgrade")
-            }
-            OwnerClass::UndeclaredWrite => format!(
-                "admits `{structure}.{field}`, a field `{structure}` does not declare, to #{owner}"
-            ),
-        };
-        let remedy = match class {
-            OwnerClass::Allowlisted => {
-                "repoint the entry to a live, completable owning task, or populate or degrade \
-                 the field"
-            }
-            OwnerClass::Upgrade => {
-                "repoint the upgrade cite to a live, completable task, or drop it (`upgrade: \
-                 None`)"
-            }
-            OwnerClass::UndeclaredWrite => {
-                "repoint the entry to a live, completable owning task, declare the field in the \
-                 .ri, or delete the write"
-            }
-        };
-        let dead = |kind: PvacKind, verdict: String| {
-            let kind = match class {
-                OwnerClass::UndeclaredWrite => PvacKind::UndeclaredWriteUnowned,
-                OwnerClass::Allowlisted | OwnerClass::Upgrade => kind,
-            };
-            (kind, Severity::High, format!("{verdict}; {remedy}"))
-        };
-        let standing = |why: String| match class {
-            OwnerClass::Allowlisted => Some((PvacKind::AllowlistEntry, Severity::Low, why)),
-            OwnerClass::UndeclaredWrite => Some((PvacKind::UndeclaredWrite, Severity::Low, why)),
-            OwnerClass::Upgrade => None,
+        let standing = |why: String| Some((class.standing_kind()?, Severity::Low, why));
+        let dead = |verdict: PvacKind, why: String| {
+            Some((
+                class.dead_kind(verdict),
+                Severity::High,
+                format!("{why}; {}", class.remedy()),
+            ))
         };
         let (kind, severity, why) = match ctx.owner_liveness(owner) {
-            None => standing("owner liveness not checked: no task-status census".to_string())?,
+            None => standing("owner liveness not checked: no task-status census".to_string()),
             Some(TaskLiveness::Live { status }) => standing(format!(
                 "its owner #{owner} is live (status={status}), so the entry stands until \
                  #{owner} lands"
-            ))?,
+            )),
             Some(TaskLiveness::Terminal { status }) => dead(
                 PvacKind::OwnerTerminal,
                 format!(
@@ -837,14 +866,18 @@ impl OwnedEntry<'_> {
                 PvacKind::OwnerAbsent,
                 format!("its owner #{owner} is absent: not in the run's task census"),
             ),
-        };
+        }?;
         Some(Finding::at_line(
             Kind::PVac(kind),
             severity,
             self.path,
             self.line,
             Some(format!("{structure}.{field}")),
-            format!("{} {what}: {why}", self.holder),
+            format!(
+                "{} {}: {why}",
+                self.holder,
+                class.phrase(structure, field, owner)
+            ),
         ))
     }
 }
