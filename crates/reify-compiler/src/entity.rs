@@ -2808,7 +2808,6 @@ pub(crate) fn compile_entity(
                     g,
                     None, // no outer guard
                     &mut scope,
-                    enum_defs,
                     functions,
                     diagnostics,
                     &mut guarded_groups,
@@ -3345,7 +3344,6 @@ pub(crate) fn compile_entity(
                         if let Some(ops) = compile_geometry_call(
                             element,
                             &scope,
-                            enum_defs,
                             functions,
                             diagnostics,
                             0,
@@ -3403,7 +3401,6 @@ pub(crate) fn compile_entity(
                     if let Some(ops) = compile_geometry_call(
                         &let_decl.value,
                         &scope,
-                        enum_defs,
                         functions,
                         diagnostics,
                         0,
@@ -3441,7 +3438,6 @@ pub(crate) fn compile_entity(
                         && let Some(ops) = compile_geometry_call(
                             default_expr,
                             &scope,
-                            enum_defs,
                             functions,
                             diagnostics,
                             0,
@@ -3482,7 +3478,6 @@ pub(crate) fn compile_entity(
                 let deps = GeometryRealizationDeps {
                     entity_name,
                     scope: &scope,
-                    enum_defs,
                     functions,
                     kinds: &kinds,
                     geometry_lets: &geometry_lets,
@@ -4727,7 +4722,6 @@ fn collect_geometry_exprs<'a>(
 struct GeometryRealizationDeps<'a> {
     entity_name: &'a str,
     scope: &'a CompilationScope<'a>,
-    enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     functions: &'a [CompiledFunction],
     kinds: &'a MemberKinds<'a>,
     geometry_lets: &'a HashMap<&'a str, &'a reify_ast::Expr>,
@@ -4750,7 +4744,7 @@ struct GeometryRealizationSink<'a> {
     /// `constraints` list above. Borrowed mutably here and not through
     /// `GeometryRealizationDeps`: every `guarded_groups` mutation site
     /// precedes the third-pass loop this sink is built in, and `deps` borrows
-    /// only `scope` / `enum_defs` / `functions` / `kinds` / `geometry_lets`,
+    /// only `scope` / `functions` / `kinds` / `geometry_lets`,
     /// so the two borrows are disjoint.
     guarded_groups: &'a mut Vec<CompiledGuardedGroup>,
 }
@@ -4857,7 +4851,6 @@ fn emit_guarded_geometry_realizations(
                     && let Some(ops) = compile_geometry_call(
                         default_expr,
                         deps.scope,
-                        deps.enum_defs,
                         deps.functions,
                         sink.diagnostics,
                         0,
