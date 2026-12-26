@@ -2386,3 +2386,145 @@ fn instance_call_keys_on_the_scope_module_when_the_registry_lacks_the_conformer(
         other => panic!("expected a UserFunctionCall, got {other:?}"),
     }
 }
+
+// ── The constructor role reads the scope's module env (#11488) ──────────
+
+/// A module defining `structure def Widget(w: Length = 1mm)`.
+fn widget_module() -> crate::types::CompiledModule {
+    crate::compile_builder::test_support::compile_src(
+        "structure def Widget { param w : Length = 1mm }",
+    )
+}
+
+/// `Widget(args)` compiled in `scope`.
+fn compile_widget_call(
+    scope: &CompilationScope<'_>,
+    args: Vec<(Option<&str>, reify_ast::Expr)>,
+) -> (CompiledExpr, Vec<Diagnostic>) {
+    let n = args.len();
+    let (arg_names, args): (Vec<Option<String>>, Vec<reify_ast::Expr>) = args
+        .into_iter()
+        .map(|(name, arg)| (name.map(str::to_string), arg))
+        .unzip();
+    assert_eq!(arg_names.len(), n);
+    let call = reify_ast::Expr {
+        kind: reify_ast::ExprKind::FunctionCall {
+            name: "Widget".to_string(),
+            args,
+            arg_names,
+        },
+        span: SourceSpan::prelude(),
+    };
+    let mut diags: Vec<Diagnostic> = vec![];
+    let compiled = compile_expr(
+        &call,
+        scope,
+        &crate::type_resolution::EnumTable::default(),
+        &[],
+        &mut diags,
+    );
+    (compiled, diags)
+}
+
+fn auto_expr() -> reify_ast::Expr {
+    reify_ast::Expr {
+        kind: reify_ast::ExprKind::Auto {
+            free: false,
+            params: vec![],
+        },
+        span: SourceSpan::prelude(),
+    }
+}
+
+fn draws_auto_not_at_binding_site(diags: &[Diagnostic]) -> bool {
+    diags
+        .iter()
+        .any(|d| d.code == Some(reify_core::DiagnosticCode::AutoNotAtBindingSite))
+}
+
+/// A scope over a real env whose own templates hold `Widget`, with no
+/// template registry, lowers `Widget()` as its constructor.
+#[test]
+fn constructor_lowers_from_the_module_env() {
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+    use crate::compile_builder::test_support::constructed_params;
+    use crate::scope::module_env_view::NoModules;
+
+    let module = widget_module();
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&module), &[]);
+    let mut scope = CompilationScope::new("Host", &env, &NoModules);
+    scope.is_entity_scope = true;
+    assert!(scope.template_registry.is_none());
+
+    let (compiled, diags) = compile_widget_call(&scope, vec![]);
+    assert_eq!(
+        constructed_params(&compiled),
+        Some(vec!["w".to_string()]),
+        "Widget() constructs Widget, filling w from its default; got {:?}, {diags:?}",
+        compiled.kind
+    );
+}
+
+/// The member-walk registry alone does not make a constructor: a scope over
+/// the empty env whose template registry holds `Widget` lowers no
+/// `StructureInstanceCtor`.
+#[test]
+fn the_member_walk_registry_does_not_make_a_constructor() {
+    use crate::compile_builder::test_support::constructed_params;
+    use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let module = widget_module();
+    let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> = module
+        .templates
+        .iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+    let path = module.path.clone();
+    let env = EmptyModuleEnv::at(&path);
+    let mut scope = CompilationScope::new("Host", &env, &NoModules);
+    scope.is_entity_scope = true;
+    scope.set_template_registry(&registry);
+
+    let (compiled, _) = compile_widget_call(&scope, vec![]);
+    assert_eq!(
+        constructed_params(&compiled),
+        None,
+        "got {:?}",
+        compiled.kind
+    );
+}
+
+/// The `auto`-argument gate asks the same question as the lowering: over the
+/// env that binds `Widget`, `Widget(w: auto)` is a binding site; over the
+/// registry alone it is a function call, which draws `AutoNotAtBindingSite`.
+#[test]
+fn auto_arg_gate_reads_the_module_env() {
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+    use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let module = widget_module();
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&module), &[]);
+    let mut over_env = CompilationScope::new("Host", &env, &NoModules);
+    over_env.is_entity_scope = true;
+    let (_, diags) = compile_widget_call(&over_env, vec![(Some("w"), auto_expr())]);
+    assert!(
+        !draws_auto_not_at_binding_site(&diags),
+        "Widget(w: auto) over the env is a construction site; got {diags:?}"
+    );
+
+    let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> = module
+        .templates
+        .iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+    let path = module.path.clone();
+    let empty = EmptyModuleEnv::at(&path);
+    let mut over_registry = CompilationScope::new("Host", &empty, &NoModules);
+    over_registry.is_entity_scope = true;
+    over_registry.set_template_registry(&registry);
+    let (_, diags) = compile_widget_call(&over_registry, vec![(Some("w"), auto_expr())]);
+    assert!(
+        draws_auto_not_at_binding_site(&diags),
+        "Widget(w: auto) over the registry alone is a function call; got {diags:?}"
+    );
+}

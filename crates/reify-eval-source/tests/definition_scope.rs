@@ -876,3 +876,35 @@ fn a_meta_read_the_existing_compile_refuses_stays_refused() {
         );
     }
 }
+
+const MAIN_CONSTRUCTS_ITS_OWN_WIDGET: &str = "module main\n\
+     import lib\n\
+     structure def Widget { param w : Length = 1mm }\n\
+     structure def Host { let made = Widget() }\n";
+
+/// A definition's constructor call binds the definition its text module
+/// binds the name to: the module's own `Widget`, over an import's same-named
+/// `pub` one (#11488: the constructor role reads the text module's env).
+#[test]
+fn a_definitions_constructor_call_binds_its_modules_own_definition_over_an_imports_namesake() {
+    let lib = "module lib\n\
+               pub structure def Widget { param v : Length = 5mm }\n";
+    let (_dir, entry) = two_files(MAIN_CONSTRUCTS_ITS_OWN_WIDGET, lib);
+    let output = lowered(&entry, MAIN_CONSTRUCTS_ITS_OWN_WIDGET);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let host = definition(&output, &entry_definition("Host"));
+    assert!(
+        host.uses.contains(&entry_definition("Widget")),
+        "`Widget()` makes an instance of main's own `Widget`: {:?}",
+        host.uses
+    );
+    assert!(
+        !host.uses.contains(&module_definition("lib", "Widget")),
+        "the import's `Widget` is shadowed: {:?}",
+        host.uses
+    );
+}

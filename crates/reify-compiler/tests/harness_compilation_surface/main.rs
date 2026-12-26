@@ -2,6 +2,7 @@
 
 mod compile_api_tests;
 mod compile_builder_smoke_tests;
+mod constructor_role_tests;
 mod design_trees_smoke;
 mod direction_form_corpus_compile;
 mod doc_propagation_tests;
