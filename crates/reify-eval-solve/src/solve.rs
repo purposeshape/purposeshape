@@ -83,7 +83,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {

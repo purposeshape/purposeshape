@@ -8,7 +8,7 @@
 //! [`best_points`]'s; this module only calls it.
 //!
 //! C4 is judged first, conservatively: where any trial showed nothing, the
-//! part answers what the first such trial showed, "none found" or the inner
+//! part answers what one such trial showed, "none found" or the inner
 //! solve's own failure, whatever fits. The outer solve may not count that
 //! candidate as not fitting, and its closeness is unknown, so it could be
 //! the sole best. Specification Part 3 lets the answer be settled where it
@@ -16,13 +16,24 @@
 //! reference never settles it. That is never wrong, since "none found" is
 //! always allowed, but it is less precise than the definition.
 //!
+//! Which trial that is never rests on the order the trials ran (C5; built
+//! by #13046, the check's reading 2, while gate θ₁ #11844 has not ruled):
+//! a failure inside outranks a "none found" inside
+//! ([`ShowsNothing::outranks`]); between two of one kind, the trial whose
+//! candidate comes first in the part's value order
+//! ([`NothingShown::stronger`]): values compared unknown by unknown in the
+//! part's order, each by its SI number where both have one, a number
+//! before a value that has none, then by content hash. The kept trial's
+//! candidate and verdicts are the point its "none found" carries, so the
+//! answer and its point always come from one trial.
+//!
 //! Then the stop: where the search stopped before it proposed every
 //! candidate it has, a setting having run out (section 5.10), every unknown
 //! of the part answers "none found", naming what stopped it, whatever fits:
 //! a candidate not tried could have been the best, so the part claims none
 //! (5.5 step 3), and no rank or default runs; it carries the best point it
 //! reached ([`best_points::BestPoints::best`]). C4's "none found" carries
-//! the first candidate whose trial showed nothing. Otherwise, with no
+//! the kept trial's candidate. Otherwise, with no
 //! fitting candidate, each unknown answers "no value fits", a value and
 //! never a failure (2.7), naming each constraint that turned a best point
 //! down with its verdict at that trial.
@@ -48,6 +59,8 @@
 //! tell a part with no objective from one whose objectives a stop left
 //! unreached; with no fitting candidate it records none.
 
+use std::cmp::Ordering;
+
 use reify_eval_instances::{
     BestPoint, ConstraintName, Decision, Edge, InnerReason, RankRecord, Reason, SettledBy, Side,
     SolveFailure, StoppedBy, TrialVerdict, UnbuiltSolve, UnknownName, UnknownSort,
@@ -57,7 +70,7 @@ use reify_ir::Value;
 use crate::best_points::{BestPoints, Point};
 use crate::closeness::Closeness;
 use crate::ranks::{self, Candidate, Ranked, TermReading};
-use crate::si_number::real;
+use crate::si_number::{real, si_number};
 use crate::stretch::StretchAnswer;
 
 /// An unknown of a part, as the part's answer names it: by equality, and,
@@ -92,11 +105,12 @@ pub(crate) struct PartOutcome<U> {
     best: BestPoints<TrialVerdict>,
     /// The inner solve that decided nothing, where it turned one down.
     inner: Option<InnerReason>,
-    /// What the first trial that showed nothing showed. The first alone is
-    /// kept: any such trial makes it the part's answer (C4), as the
-    /// reference does not check whether the answer can be settled without
-    /// that candidate.
-    shows_nothing: Option<ShowsNothing>,
+    /// The trial that showed nothing the part answers: of all such, the
+    /// stronger by [`NothingShown::stronger`], whatever order they ran in.
+    /// Any such trial makes it the part's answer (C4), as the reference
+    /// does not check whether the answer can be settled without that
+    /// candidate.
+    shows_nothing: Option<NothingShown>,
     /// What stopped the search before it proposed every candidate it has.
     stopped: Option<StoppedBy>,
 }
@@ -151,17 +165,24 @@ impl<U> PartOutcome<U> {
     }
 
     /// A trial of the candidate `values` that showed `nothing`, reading
-    /// `verdicts`: the first such is kept (C4).
+    /// `verdicts`: kept where it is stronger than the one kept so far
+    /// ([`NothingShown::stronger`]), so the order trials run in never
+    /// decides which is kept (C4 with C5).
     pub(crate) fn showed_nothing(
         &mut self,
         values: Vec<Value>,
         nothing: ShowsNothing,
         verdicts: Vec<TrialVerdict>,
     ) {
-        if self.shows_nothing.is_none() {
-            self.best.showed_nothing(values, verdicts);
-            self.shows_nothing = Some(nothing);
-        }
+        let shown = NothingShown {
+            values,
+            nothing,
+            verdicts,
+        };
+        self.shows_nothing = Some(match self.shows_nothing.take() {
+            Some(kept) => kept.stronger(shown),
+            None => shown,
+        });
     }
 }
 
@@ -196,6 +217,75 @@ pub(crate) enum ShowsNothing {
     },
     /// A solve inside answered a failure of its own, the cycle aside.
     Failure(SolveFailure),
+}
+
+impl ShowsNothing {
+    /// Whether this outranks `other`, whatever order the two were read
+    /// in: a failure inside outranks a "none found" inside, within one
+    /// trial and across the trials of a part (the check's reading 2, built
+    /// by #13046 while gate θ₁ #11844 has not ruled). Two of one kind
+    /// outrank neither the other. The one statement of the rule: the
+    /// trial's judgement (`acceptance`) and the part's fold
+    /// ([`NothingShown::stronger`]) both ask it.
+    pub(crate) fn outranks(&self, other: &ShowsNothing) -> bool {
+        matches!(
+            (self, other),
+            (ShowsNothing::Failure(_), ShowsNothing::NoneFound { .. })
+        )
+    }
+}
+
+/// A trial that showed nothing: its candidate's values in the part's
+/// order, what it showed, and every verdict it read, in the order read.
+/// Kept whole, so the answer a part gives for it and the point that answer
+/// carries come from one trial.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NothingShown {
+    pub(crate) values: Vec<Value>,
+    pub(crate) nothing: ShowsNothing,
+    pub(crate) verdicts: Vec<TrialVerdict>,
+}
+
+impl NothingShown {
+    /// The stronger of this and `other`, whichever was tried first (C5):
+    /// the one whose nothing outranks the other's
+    /// ([`ShowsNothing::outranks`]); between two of one kind, the one whose
+    /// candidate comes first in the part's value order; with equal values,
+    /// this one.
+    pub(crate) fn stronger(self, other: Self) -> Self {
+        if other.nothing.outranks(&self.nothing) {
+            return other;
+        }
+        if self.nothing.outranks(&other.nothing) {
+            return self;
+        }
+        match value_order(&other.values, &self.values) {
+            Ordering::Less => other,
+            Ordering::Equal | Ordering::Greater => self,
+        }
+    }
+}
+
+/// The part's value order of two candidates' values, each in the part's
+/// order: the first unknown at which they differ decides, a value read by
+/// its SI number ([`si_number`], the one reading every comparison of the
+/// solve takes of a number) where both are numbers, a number before a
+/// value that is none, and otherwise, or at equal numbers, by content
+/// hash. A total order that no list order enters.
+fn value_order(a: &[Value], b: &[Value]) -> Ordering {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| {
+            let by_number = match (si_number(a), si_number(b)) {
+                (Some((a, _)), Some((b, _))) => a.total_cmp(&b),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            };
+            by_number.then_with(|| a.content_hash().0.cmp(&b.content_hash().0))
+        })
+        .find(|order| order.is_ne())
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
 /// A part's answer: a decision for each of its unknowns, in its order, or a
@@ -442,8 +532,9 @@ pub(crate) fn answer<U: PartUnknown>(outcome: PartOutcome<U>) -> Answered<U> {
         .map(|(unknown, _)| unknown.clone())
         .collect();
     let named = |point: Point<TrialVerdict>| U::best_point(&names, point.values, point.verdicts);
-    if let Some(nothing) = shows_nothing {
-        let answer = shown_nothing(&names, nothing, best.shown_nothing().map(named));
+    if let Some(kept) = shows_nothing {
+        let point = U::best_point(&names, kept.values, kept.verdicts);
+        let answer = shown_nothing(&names, kept.nothing, Some(point));
         return before_the_ranks(&fitting, answer);
     }
     if let Some(stopped_by) = stopped {

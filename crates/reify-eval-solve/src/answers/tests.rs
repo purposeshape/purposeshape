@@ -20,7 +20,8 @@ const R: UnknownSort = UnknownSort::Real;
 
 /// A test's unknowns name no place, so the best point a test part's
 /// answer carries holds its trial's verdicts alone; which candidate it
-/// is, `best_points`' tests pin, and the solve's tests show it named.
+/// is, `best_points`' tests pin for a stop, the stop each kept trial
+/// names shows here for C4, and the solve's tests show it named.
 impl PartUnknown for &'static str {
     fn best_point(
         _unknowns: &[Self],
