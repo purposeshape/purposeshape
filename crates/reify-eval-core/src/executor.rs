@@ -1208,9 +1208,10 @@ impl Executor {
 
     /// Notes that the run at `key` made the request `next` at `at`, a read
     /// or a section (`InProgress::asks`), and releases the lookups joined
-    /// to it there, each to follow that request itself; whether the run,
-    /// having lost its last waiter so, was dropped (contract 10).
-    fn note_request(&mut self, key: NodeKey, at: Key, next: Next) -> bool {
+    /// to it there, each to follow that request itself. True when the run,
+    /// having lost its last waiter so, was dropped (contract 10), so the
+    /// caller must not go on with it.
+    fn noted_request_dropped_the_run(&mut self, key: NodeKey, at: Key, next: Next) -> bool {
         let joiners = self.in_progress.asks(key, at, next);
         let released = !joiners.is_empty();
         self.release_joined(joiners);
@@ -1831,7 +1832,7 @@ impl Executor {
             Posted::Ask(Ask::Read(wanted)) => {
                 let wanted: Arc<[Wanted]> = wanted.into();
                 let at = task.filed_at();
-                if self.note_request(key, at, Next::Read(Arc::clone(&wanted))) {
+                if self.noted_request_dropped_the_run(key, at, Next::Read(Arc::clone(&wanted))) {
                     return;
                 }
                 let task = self
@@ -1876,7 +1877,7 @@ impl Executor {
                     None => None,
                 };
                 if let Some(at) = at {
-                    if self.note_request(key, at, Next::Section(ask.resource)) {
+                    if self.noted_request_dropped_the_run(key, at, Next::Section(ask.resource)) {
                         return;
                     }
                     // From its section request on, the run stands at the
