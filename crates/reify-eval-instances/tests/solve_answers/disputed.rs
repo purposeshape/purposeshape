@@ -1,7 +1,7 @@
 //! One ignored test per question on which the reference and the judge
 //! disagree, each walking its case of `families/disputed.rs`, whose head
 //! comment says what disagrees, so that each cites its own owner and is
-//! released alone. Three are faults of the reference, each with its fix
+//! released alone. Two are faults of the reference, each with its fix
 //! task; four are differences of reading that gate #11844 brings to Leo;
 //! one is a gap of the judge's own evidence, with its task. Nothing runs
 //! them until then: the offline lane's filter takes only `wider::`.
@@ -12,12 +12,6 @@ use crate::gate::walked_cases;
 
 fn walked(case: Case) {
     walked_cases("disputed", vec![case], &[]);
-}
-
-#[test]
-#[ignore = "blocked on #13046 — the outer answer is what the first trial that showed nothing showed: an inner none found or an inner failure, by the order of candidates"]
-fn the_answer_changes_with_which_nothing_is_tried_first() {
-    walked(disputed::two_different_nothings());
 }
 
 #[test]

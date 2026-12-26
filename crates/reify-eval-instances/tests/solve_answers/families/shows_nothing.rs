@@ -33,12 +33,15 @@
 //! - "an inner none found no outer constraint reads": 2.1, "for something a
 //!   counting constraint reads": the outer unknown reaches the inner
 //!   instance but not its unknown, and is decided.
+//! - "two different nothings": an inner "none found" under one outer
+//!   candidate and an inner failure under another, C4 with C5 ("The answer
+//!   depends on the problem and the solver's settings alone"): a failure
+//!   inside outranks a "none found" inside (reading 2), so `u` answers the
+//!   failure under every order. Released from `disputed.rs` by #13046.
 //!
-//! Two cases of this family are in `disputed.rs`: "two different
-//! nothings", an inner "none found" under one outer candidate and an inner
-//! failure under another (C4 with C5); and "an inner none found the outer
-//! unknown cannot affect" (2.1, PROPOSED, the sentence above, which does
-//! not ask whether the part can affect the inner solve).
+//! One case of this family is in `disputed.rs`: "an inner none found the
+//! outer unknown cannot affect" (2.1, PROPOSED, the sentence above, which
+//! does not ask whether the part can affect the inner solve).
 
 use crate::case::Case;
 use crate::design::Literal::{self, Int, Mm};
@@ -111,5 +114,19 @@ pub fn cases() -> Vec<Case> {
         )
         .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
         .unknown("Asm.a", "k", "Asm.a.k", &ONE_TO_THREE_MM),
+        Case::new(
+            "two different nothings",
+            "Asm",
+            format!(
+                "{NONE_FOUND_AT_ONE}structure def Failing {{ param p : Int   \
+                 where p == 2 {{ pub let j : Int = auto   constraint j >= 0 }} }}\n\
+                 structure def Asm {{ let u : Int = {{u}}   sub a : Inner {{ p = u }}   \
+                 sub b : Failing {{ p = u }}   constraint self.a.k <= 5mm }}"
+            ),
+        )
+        .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
+        .unknown("Asm.a", "k", "Asm.a.k", &ONE_TO_THREE_MM)
+        .equality("Asm.a/constraint[0]")
+        .every_order(),
     ]
 }
