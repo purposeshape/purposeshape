@@ -36,14 +36,22 @@
 //! is declared, or absent where it made nothing, and every listed instance
 //! has a summary. Only the instance a node belongs to reads that node's
 //! list, so each made instance is counted once.
+//!
+//! Last, where it reads the planning node, it reads each of the instance's
+//! unknown cells in one batch, and carries each that is undefined because
+//! its solve decided nothing, with the solve's reason, outside the groups
+//! (PRD solve-on-the-core 5.8, leaf η #11843), whether or not anything
+//! reads it. An unknown cell that failed or whose presence is undetermined
+//! is not read again here: the batch of other members counted it.
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref, Step};
 
+use crate::cell_result::CellResult;
 use crate::core_seam::{self, Fate, Read};
 use crate::declarations::{INSTANCE, MadeList, READS, SummaryReads};
 use crate::kind_ids;
 use crate::step_map;
-use crate::summary_result::{Below, Group, SummaryResult};
+use crate::summary_result::{Below, Group, SummaryResult, Undecided};
 use crate::verdict::{Verdict, VerdictState};
 
 pub(crate) struct SummaryKind;
@@ -51,7 +59,7 @@ pub(crate) struct SummaryKind;
 impl Kind for SummaryKind {
     type Out = SummaryResult;
     const ID: KindId = kind_ids::SUMMARY;
-    const VERSION: u32 = 8;
+    const VERSION: u32 = 9;
 
     async fn run(cx: &Cx) -> Produced<SummaryResult> {
         let reads = match core_seam::need::<SummaryReads, _>(cx, &Ref::binding(READS)).await {
@@ -74,6 +82,9 @@ impl Kind for SummaryKind {
             .await,
         );
         count_made(cx, &makers, &mut summary).await;
+        if reads.solves {
+            carry_undecided(cx, &reads.unknowns, &mut summary.undecided).await;
+        }
         core_seam::value(summary)
     }
 
@@ -96,7 +107,8 @@ impl Kind for SummaryKind {
                     + std::mem::size_of_val(group.failed.as_slice())
             })
             .sum();
-        u64::try_from(std::mem::size_of_val(out) + listed).unwrap_or(u64::MAX)
+        let undecided = std::mem::size_of_val(out.undecided.as_slice());
+        u64::try_from(std::mem::size_of_val(out) + listed + undecided).unwrap_or(u64::MAX)
     }
 }
 
@@ -249,6 +261,28 @@ async fn count_others(
         }
     }
     answered
+}
+
+/// Reads each of `unknowns`, the instance's unknown cells, in one batch,
+/// and carries in `undecided` each that is undefined because its solve
+/// decided nothing, with the reason. One that failed, whose presence is
+/// undetermined or that is absent carries nothing: its failure and presence
+/// are counted with the other members.
+async fn carry_undecided(cx: &Cx, unknowns: &[Step], undecided: &mut Vec<Undecided>) {
+    let read = core_seam::read_each::<CellResult>(cx, &of_instance(unknowns, &[])).await;
+    for (step, read) in unknowns.iter().zip(read) {
+        let Read::Value(cell) = read else { continue };
+        let reason = cell
+            .undefined
+            .as_ref()
+            .and_then(|undefined| undefined.cause().undecided_reason());
+        if let Some(reason) = reason {
+            undecided.push(Undecided {
+                at: Below::at(step.clone()),
+                reason: reason.clone(),
+            });
+        }
+    }
 }
 
 /// Reads the list of what each of `makers` made in one batch, then the

@@ -35,7 +35,7 @@ pub(crate) struct DecisionKind;
 impl Kind for DecisionKind {
     type Out = Decision;
     const ID: KindId = kind_ids::DECISION;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<Decision> {
         let unknown = match core_seam::constant::<UnknownName, Decision>(cx, UNKNOWN).await {

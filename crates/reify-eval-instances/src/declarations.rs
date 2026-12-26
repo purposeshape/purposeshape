@@ -186,22 +186,23 @@ fn given_solves(declaration: Declaration, solve: Binding) -> Declaration {
 }
 
 /// The solve of its declarer's unknowns: of the kind `kind` the `solves`
-/// row gives, bound its declarer as its instance; where `given`, the
-/// declarer's own declarer's solve passed on; and where `in_braces`, the
-/// declarer was written with braces, whose constraints read names of the
-/// writer, the declarer's writer passed on. Unsupplied, naming the solve,
-/// where the row is empty.
-pub(crate) fn solves(kind: Option<KindId>, given: bool, in_braces: bool) -> Declaration {
+/// row gives, bound its declarer as its instance and the declarer's writer
+/// passed on, whose names a braces constraint reads and whose children the
+/// report for a loop looks among for the solve's own place; and where
+/// `given`, the declarer's own declarer's solve passed on. Where the
+/// declarer has no writer (a root, a made or an opened instance), the
+/// passed writer names nothing, and a read through it answers absent.
+/// Unsupplied, naming the solve, where the row is empty.
+pub(crate) fn solves(kind: Option<KindId>, given: bool) -> Declaration {
     let Some(kind) = kind else {
         return unsupplied(&InstanceFailure::NotBuilt(Unbuilt::Solve));
     };
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
-    let mut declaration = Declaration::new(kind).bind(INSTANCE, Binding::Declarer(Vec::new()));
+    let declaration = Declaration::new(kind)
+        .bind(INSTANCE, Binding::Declarer(Vec::new()))
+        .bind(WRITER, passed(WRITER));
     if given {
-        declaration = declaration.bind(DECLARER_SOLVES, passed(DECLARER_SOLVES));
-    }
-    if in_braces {
-        declaration = declaration.bind(WRITER, passed(WRITER));
+        return declaration.bind(DECLARER_SOLVES, passed(DECLARER_SOLVES));
     }
     declaration
 }
@@ -861,6 +862,12 @@ pub(crate) struct SummaryReads {
     /// instance writes an unknown or an objective (PRD solve-on-the-core
     /// 5.4).
     pub(crate) solves: bool,
+    /// The instance's unknown cells: each member that reads its solve's
+    /// decision, its definition's then its braces', then each unknown
+    /// written as an argument (PRD solve-on-the-core 5.8, leaf η #11843).
+    /// Each is also in `others` or `non_member_cells`, where its failure
+    /// and its presence are counted.
+    pub(crate) unknowns: Vec<Step>,
 }
 
 /// The summary of its declarer: bound that instance, and handed, as a

@@ -212,4 +212,33 @@ mod tests {
             "a measure runs only when asked"
         );
     }
+
+    /// Two definitions whose member tables differ only in their measures,
+    /// each the sub `r` of a holder (scenario H6, PRD instances-on-the-core
+    /// 5.8): a sub's measure is its own constraint's, whichever sub was
+    /// asked first, where a table's content missing its measures had the
+    /// second sub declared with the first's measure shape beside its own
+    /// unit.
+    #[test]
+    fn a_sub_s_measure_is_its_own_after_a_sub_whose_table_differs_only_in_its_measures() {
+        const ALIKE: &str = "structure def Slot { param t : Length = 2mm   constraint t <= 5mm or \
+                             t >= 9mm }\nstructure def NotFive { param t : Length = 2mm   \
+                             constraint t != 5mm }\nstructure def HS { sub r : Slot }\n\
+                             structure def HN { sub r : NotFive }\n";
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(ALIKE),
+            &MemberKinds::built(),
+            &[in_entry("HS"), in_entry("HN")],
+            &Settings::default(),
+        );
+        assert_eq!(host.answer(&loaded, &path("HS.r")), Ok(HostAnswer::Present));
+        let (differences, implies) = measured(&mut host, &loaded, "HN.r/constraint[0]");
+        assert_millimetres(&differences, &[-3.0]);
+        assert_eq!(implies, ImpliedState::Satisfied);
+        let (differences, implies) = measured(&mut host, &loaded, "HS.r/constraint[0]");
+        assert_millimetres(&differences, &[-3.0, -7.0]);
+        assert_eq!(implies, ImpliedState::Satisfied);
+        assert!(host.take_reports().is_empty());
+    }
 }

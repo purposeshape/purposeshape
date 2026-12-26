@@ -5,9 +5,10 @@
 use reify_core::{InstancePath, PathName, PathStep};
 use reify_eval_core::{Hash128, Input};
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, Edge, HostAnswer, ObjectiveLine, PartRanksAnswer,
-    RankDid, RankRecord, ReasonAnswer, Registration, Settings, SettledBy, Side, SnapshotInputs,
-    SolveAnswer, SolveFailure, StoppedBy, UnbuiltSolve, Writer,
+    AnswerFailure, BestPointAnswer, Class, DecisionAnswer, Edge, HostAnswer, ObjectiveLine,
+    PartRanksAnswer, RankDid, RankRecord, ReasonAnswer, Registration, Settings, SettledBy, Side,
+    SnapshotInputs, SolveAnswer, SolveFailure, StoppedBy, TrialStateAnswer, TrialVerdictAnswer,
+    UnbuiltSolve, Writer,
 };
 use reify_eval_source::Sense;
 use reify_ir::Value;
@@ -18,7 +19,7 @@ use crate::setting_value::SettingValue;
 use crate::settings::Setting;
 use crate::test_host::{
     answers, answers_beside, answers_geometry_row_emptied, answers_registered,
-    answers_with_settings, mm, solves,
+    answers_with_settings, at_places_in_order, mm, solves,
 };
 
 /// `value`, decided where fit and the `==` comparison left it one value.
@@ -45,6 +46,23 @@ fn mms(values: &[f64]) -> Vec<Value> {
 /// `values` as integers.
 fn ints(values: &[i64]) -> Vec<Value> {
     values.iter().copied().map(Value::Int).collect()
+}
+
+/// The verdict of the owner's constraint `k` at a trial, in `state`.
+fn verdict_of(k: u64, state: TrialStateAnswer) -> TrialVerdictAnswer {
+    TrialVerdictAnswer {
+        constraint: vec![PathStep::Constraint(k)],
+        state,
+    }
+}
+
+/// The best point holding the owner's member `unknown` at `value`, its
+/// trial showing `verdicts`.
+fn best_at(unknown: &str, value: Value, verdicts: Vec<TrialVerdictAnswer>) -> BestPointAnswer {
+    BestPointAnswer {
+        values: vec![(vec![member(unknown)], value)],
+        verdicts,
+    }
 }
 
 /// `Host::solve` reads the solve of the group holding an unknown through
@@ -103,6 +121,10 @@ fn an_eq_decides_the_listed_value_that_meets_it() {
     );
 }
 
+/// `solve-that-finds-nothing`'s shape (PRD 5.8, leaf η #11843): 2 mm is
+/// turned down by `x >= 5mm` alone, 4 mm by both, 6 mm by `x <= 3mm`
+/// alone, so the best points are 2 mm and 6 mm, and "no value fits" names
+/// each constraint that turned one down, with its verdict at that trial.
 #[test]
 fn no_listed_value_fits_names_each_constraint_that_turned_one_down() {
     let answered = answers(
@@ -114,7 +136,32 @@ fn no_listed_value_fits_names_each_constraint_that_turned_one_down() {
     assert_eq!(
         answered,
         vec![not_decided(ReasonAnswer::NoValueFits {
-            turned_down: vec![vec![PathStep::Constraint(0)], vec![PathStep::Constraint(1)]],
+            turned_down: vec![
+                verdict_of(0, TrialStateAnswer::Violated),
+                verdict_of(1, TrialStateAnswer::Violated),
+            ],
+            inner: None,
+        })]
+    );
+}
+
+/// `constraint-violated-at-every-value-still-counts`'s `Asm` (PRD 5.8,
+/// leaf η #11843): 10 mm is turned down by `x == 20mm` and `x - x >= 1mm`,
+/// 20 mm by `x - x >= 1mm` alone, so 20 mm is the best point and "no value
+/// fits" names only `x - x >= 1mm`, violated at its trial.
+#[test]
+fn no_value_fits_names_only_the_constraints_that_turned_a_best_point_down() {
+    let answered = answers(
+        "structure def Asm { let x : Length = auto   constraint x == 20mm   \
+         constraint x - x >= 1mm }",
+        "Asm",
+        &[("Asm.x", mms(&[10.0, 20.0]))],
+        &["Asm/solves.x"],
+    );
+    assert_eq!(
+        answered,
+        vec![not_decided(ReasonAnswer::NoValueFits {
+            turned_down: vec![verdict_of(1, TrialStateAnswer::Violated)],
             inner: None,
         })]
     );
@@ -162,7 +209,14 @@ fn a_part_with_an_objective_is_decided_by_it() {
         &[("A.x", mms(&[4.0, 6.0]))],
         &["A/solves.x"],
     );
-    assert_eq!(answered, vec![by_objective(mm(4.0), 0)]);
+    assert_eq!(
+        answered,
+        vec![by_objective(
+            mm(4.0),
+            0,
+            vec![line(&[], "minimize x", Sense::Minimize)]
+        )]
+    );
 }
 
 /// An unknown with no listed candidates names the search that would derive
@@ -215,15 +269,55 @@ fn an_unknown_under_an_undefined_guard_is_presence_undetermined_naming_it() {
         vec![not_decided(ReasonAnswer::PresenceUndetermined {
             guard: vec![PathStep::Guard(0)],
             class: Class::Partial,
+            cause: vec![vec![member("on")]],
         })]
     );
+}
+
+/// Leaf η (#11843): `unknowns/undetermined-presence-in-solve-left-open`'s
+/// `Asm/auto[b.len]`, under `where use_b` with `use_b` a root's parameter
+/// with no value, has no decision: presence undetermined, with its guard
+/// and where the guard's cause starts, `use_b`, as the reads before the
+/// first trial found it.
+#[test]
+fn an_unknown_left_presence_undetermined_carries_where_its_guard_s_cause_starts() {
+    let source = "structure def Beam { param len : Length   constraint len == 7mm }\n\
+                  structure def Asm { param use_b : Bool   let x : Length = auto   \
+                  constraint x == 20mm   sub b : Beam where use_b { len = auto }   \
+                  constraint self.b.len == x / 2 where use_b }\n";
+    let answered = answers(
+        source,
+        "Asm",
+        &[("Asm.x", mms(&[14.0, 20.0]))],
+        &[&decision_at("Asm/auto[b.len]"), "Asm/solves.x"],
+    );
+    let [presence, x] = answered.as_slice() else {
+        unreachable!("two answers")
+    };
+    let HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::PresenceUndetermined {
+        guard,
+        class,
+        cause,
+    })) = presence
+    else {
+        panic!("presence undetermined, not {presence:?}")
+    };
+    assert!(matches!(guard[..], [PathStep::Guard(_)]), "{guard:?}");
+    assert_eq!(*class, Class::Partial);
+    assert_eq!(cause, &[vec![member("use_b")]]);
+    assert_eq!(x, &decided(mm(20.0)));
 }
 
 // What is read before the first trial (D6, specification Part 5 point
 // 11), and parts (specification 1, "Part"; Part 5 point 2).
 
-fn blocked_by(by: Vec<PathStep>) -> HostAnswer {
-    HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked { by }))
+/// The solve blocked at `by`, naming `constraints` as the counting
+/// constraints whose failure started there (esc-11843-1).
+fn blocked_by(by: Vec<PathStep>, constraints: Vec<Vec<PathStep>>) -> HostAnswer {
+    HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked {
+        by,
+        constraints,
+    }))
 }
 
 fn member(name: &str) -> PathStep {
@@ -277,7 +371,8 @@ fn a_given_argument_that_fails_blocks_the_solve_naming_it() {
         &[("Asm.a.k", mms(&[5.0]))],
         &["Asm.a.k"],
     );
-    assert_eq!(answered, vec![blocked_by(vec![member("len")])]);
+    // Read before the first trial: no constraint's failure blocked it.
+    assert_eq!(answered, vec![blocked_by(vec![member("len")], Vec::new())]);
 }
 
 /// `solve-braces/writer-flange-read-by-braces-constraint-is-cycle`: the
@@ -385,7 +480,15 @@ fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_s
         &[("S.x", mms(&[4.0, 6.0]))],
         &["S.x"],
     );
-    assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
+    // The third constraint's failure blocked it, and it is named; the two
+    // bounds read only `x`.
+    assert_eq!(
+        answered,
+        vec![blocked_by(
+            vec![member("blank")],
+            vec![vec![PathStep::Constraint(2)]]
+        )]
+    );
 }
 
 /// Specification 2.1: a counting constraint that fails where the part can
@@ -420,7 +523,13 @@ fn a_counting_constraint_failing_for_a_cause_the_candidate_affects_turns_it_down
         &listed,
         &["S/solves.x"],
     );
-    assert_eq!(outside, vec![blocked_by(vec![member("blank")])]);
+    assert_eq!(
+        outside,
+        vec![blocked_by(
+            vec![member("blank")],
+            vec![vec![PathStep::Constraint(2)]]
+        )]
+    );
 }
 
 /// A guarded sub whose own constraint counts for no unknown.
@@ -494,7 +603,11 @@ fn a_structure_read_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve(
         &[("Top.n", ints(&[1, 2]))],
         &["Top/solves.n"],
     );
-    assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
+    // A structure read names no constraint.
+    assert_eq!(
+        answered,
+        vec![blocked_by(vec![member("blank")], Vec::new())]
+    );
 }
 
 /// D10 does not depend on the order the constraints are written in: with
@@ -505,9 +618,10 @@ fn a_structure_read_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve(
 fn a_blocking_failure_read_after_a_violation_still_blocks_in_either_order() {
     let blocking = "constraint x * 100mm * 1mm <= volume(blank)";
     let bounds = "constraint x >= 3mm   constraint x <= 9mm";
-    for body in [
-        format!("{bounds}   {blocking}"),
-        format!("{blocking}   {bounds}"),
+    // The blocking constraint is named by its place as written.
+    for (body, written_at) in [
+        (format!("{bounds}   {blocking}"), 2),
+        (format!("{blocking}   {bounds}"), 0),
     ] {
         let source = format!(
             "structure def S {{ param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
@@ -519,7 +633,10 @@ fn a_blocking_failure_read_after_a_violation_still_blocks_in_either_order() {
             answers_geometry_row_emptied(&source, "S", &[("S.x", mms(&[1.0]))], &["S.x"]);
         assert_eq!(
             answered,
-            vec![blocked_by(vec![member("blank")])],
+            vec![blocked_by(
+                vec![member("blank")],
+                vec![vec![PathStep::Constraint(written_at)]]
+            )],
             "constraints written as: {body}"
         );
     }
@@ -550,7 +667,7 @@ fn a_block_in_one_part_outranks_a_real_tie_in_another_whichever_is_written_first
             &[("S.a", mms(&[4.0, 6.0])), ("S.b", mms(&[4.0]))],
             &["S/solves.a", "S/solves.b"],
         );
-        let blocked = blocked_by(vec![member("blank")]);
+        let blocked = blocked_by(vec![member("blank")], vec![vec![PathStep::Constraint(2)]]);
         assert_eq!(
             answered,
             vec![blocked.clone(), blocked],
@@ -619,9 +736,13 @@ fn an_inner_solve_s_blocked_failure_is_named_below_the_outer_solve_s_instance() 
         &[("Asm.u", mms(&[10.0, 20.0])), ("Asm.a.k", mms(&[90.0]))],
         &["Asm/solves.u"],
     );
+    // The inner solve's constraint that blocked it, named below `Asm` too.
     assert_eq!(
         answered,
-        vec![blocked_by(vec![member("a"), member("blank")])]
+        vec![blocked_by(
+            vec![member("a"), member("blank")],
+            vec![vec![member("a"), PathStep::Constraint(0)]]
+        )]
     );
 }
 
@@ -676,6 +797,33 @@ fn a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down() {
     assert_eq!(
         answered,
         vec![decided(mm(20.0)), HostAnswer::Value(mm(20.0))]
+    );
+}
+
+/// The same model with 100 mm alone listed: its one candidate runs into
+/// the depth limit, a structure read that names no constraint, so the
+/// unknown has no value fitting, naming no constraint (leaf η #11843).
+#[test]
+fn a_part_turned_down_only_by_the_depth_limit_names_no_constraint() {
+    let answered = answers_with_settings(
+        Settings {
+            path_depth: Some(3),
+            ..Settings::default()
+        },
+        "structure def Tree { param span : Length   constraint span >= 1mm   \
+         sub child : Tree where span > 10mm { span = self.span / 2 } }\n\
+         structure def Top { let s : Length = auto   constraint s <= 1000mm   \
+         sub tree = Tree(span: s) }\n",
+        "Top",
+        &[("Top.s", mms(&[100.0]))],
+        &["Top/solves.s"],
+    );
+    assert_eq!(
+        answered,
+        vec![not_decided(ReasonAnswer::NoValueFits {
+            turned_down: Vec::new(),
+            inner: None,
+        })]
     );
 }
 
@@ -796,7 +944,7 @@ fn scenario_v1() {
     assert_eq!(
         answered,
         vec![not_decided(ReasonAnswer::NoValueFits {
-            turned_down: vec![vec![PathStep::Constraint(1)]],
+            turned_down: vec![verdict_of(1, TrialStateAnswer::Violated)],
             inner: None,
         })]
     );
@@ -805,12 +953,13 @@ fn scenario_v1() {
 // Leaf ζ (#11842): the written objectives, rank by rank, and the default
 // (specification 2.2, "Second" and "Third"; PRD 5.7).
 
-/// `value`, decided by the objectives' rank `rank`.
-fn by_objective(value: Value, rank: usize) -> HostAnswer {
+/// `value`, decided by the objectives' rank `rank`, whose lines are
+/// `lines` (leaf η #11843).
+fn by_objective(value: Value, rank: usize, lines: Vec<ObjectiveLine>) -> HostAnswer {
     HostAnswer::Decision(DecisionAnswer::Decided {
         value,
         notes: Vec::new(),
-        settled_by: SettledBy::Objective { rank },
+        settled_by: SettledBy::Objective { rank, lines },
     })
 }
 
@@ -939,7 +1088,10 @@ fn a_written_objective_decides_the_listed_value_it_prefers() {
     let answered = answers(source, "A", &lists, &["A/solves.t", "A.t"]);
     assert_eq!(
         answered,
-        vec![by_objective(mm(4.0), 0), HostAnswer::Value(mm(4.0))]
+        vec![
+            by_objective(mm(4.0), 0, vec![line(&[], "minimize t", Sense::Minimize)]),
+            HostAnswer::Value(mm(4.0))
+        ]
     );
     let solved = solves(source, "A", &lists, &["A.t"]);
     assert_eq!(
@@ -962,7 +1114,14 @@ fn a_discrete_unknown_an_objective_reads_is_decided_by_it() {
         &[("A.n", vec![Value::Int(1), Value::Int(2), Value::Int(3)])],
         &["A/solves.n"],
     );
-    assert_eq!(answered, vec![by_objective(Value::Int(1), 0)]);
+    assert_eq!(
+        answered,
+        vec![by_objective(
+            Value::Int(1),
+            0,
+            vec![line(&[], "minimize n", Sense::Minimize)]
+        )]
+    );
 }
 
 /// (b) `braces-objective-ranks-as-its-writers`: `sub p : PlateOwn
@@ -974,18 +1133,21 @@ fn a_braces_line_ranks_as_its_writers_before_the_owners_own() {
                   constraint t <= 9mm   minimize t }\n\
                   structure def Asm8 { sub p : PlateOwn { maximize t } }\n";
     let lists = [("Asm8.p.t", mms(&[3.0, 6.0, 9.0]))];
-    let answered = answers(source, "Asm8", &lists, &["Asm8.p/solves.t", "Asm8.p.t"]);
-    assert_eq!(
-        answered,
-        vec![by_objective(mm(9.0), 0), HostAnswer::Value(mm(9.0))]
-    );
-    let solved = solves(source, "Asm8", &lists, &["Asm8.p.t"]);
     let braces = ObjectiveLine {
         writer: Writer::OwnersWriter,
         line: "maximize t".into(),
         sense: Sense::Maximize,
         in_braces_of: Some(Vec::new()),
     };
+    let answered = answers(source, "Asm8", &lists, &["Asm8.p/solves.t", "Asm8.p.t"]);
+    assert_eq!(
+        answered,
+        vec![
+            by_objective(mm(9.0), 0, vec![braces.clone()]),
+            HostAnswer::Value(mm(9.0))
+        ]
+    );
+    let solved = solves(source, "Asm8", &lists, &["Asm8.p.t"]);
     assert_eq!(
         ranks_of(&solved[0]),
         vec![vec![
@@ -995,6 +1157,40 @@ fn a_braces_line_ranks_as_its_writers_before_the_owners_own() {
                 RankDid::NotReached
             ),
         ]]
+    );
+}
+
+/// Leaf η (#11843): a value an objective settled carries the lines of the
+/// rank that settled it. `user-objective-ranks-before-the-used-parts-own`'s
+/// `Asm6`: rank 0, `maximize y` alone, settles `y` at 50 mm; rank 1, the
+/// beam's `minimize len`, settles `a.len` at 50 mm.
+#[test]
+fn a_value_an_objective_settled_carries_the_lines_of_its_rank() {
+    let source = "structure def Beam { param len : Length   constraint len >= 10mm   \
+                  constraint len <= 100mm   minimize len }\n\
+                  structure def Asm6 { sub a : Beam { len = auto }   let y : Length = auto   \
+                  constraint y >= 0mm   constraint y <= self.a.len   constraint y <= 50mm   \
+                  maximize y }\n";
+    let lists = [
+        ("Asm6/auto[a.len]", mms(&[10.0, 50.0, 100.0])),
+        ("Asm6.y", mms(&[0.0, 50.0, 100.0])),
+    ];
+    let answered = answers(
+        source,
+        "Asm6",
+        &lists,
+        &["Asm6/solves.y", &decision_at("Asm6/auto[a.len]")],
+    );
+    assert_eq!(
+        answered,
+        vec![
+            by_objective(mm(50.0), 0, vec![line(&[], "maximize y", Sense::Maximize)]),
+            by_objective(
+                mm(50.0),
+                1,
+                vec![line(&["a"], "minimize len", Sense::Minimize)]
+            ),
+        ]
     );
 }
 
@@ -1035,6 +1231,26 @@ fn ranks_by_text(answer: &HostAnswer) -> Vec<Vec<RankRecord>> {
         .collect()
 }
 
+/// `answer` with the lines of the rank that settled a decided value
+/// [`by_text`].
+fn settled_by_text(answer: HostAnswer) -> HostAnswer {
+    match answer {
+        HostAnswer::Decision(DecisionAnswer::Decided {
+            value,
+            notes,
+            settled_by: SettledBy::Objective { rank, lines },
+        }) => HostAnswer::Decision(DecisionAnswer::Decided {
+            value,
+            notes,
+            settled_by: SettledBy::Objective {
+                rank,
+                lines: by_text(lines),
+            },
+        }),
+        other => other,
+    }
+}
+
 /// `answer` with the lines of an objectives-conflict reason [`by_text`].
 fn conflict_by_text(answer: HostAnswer) -> HostAnswer {
     match answer {
@@ -1064,9 +1280,24 @@ fn two_parts_lines_of_opposite_sense_share_a_rank_and_conflict_only_with_no_best
     let len = decision_at("AsmBP/auto[a.len]");
     let h = decision_at("AsmBP/auto[p.h]");
     let answered = answers(OPPOSITE_SENSES, "AsmBP", &lists, &[&len, &h]);
+    let answered: Vec<HostAnswer> = answered.into_iter().map(settled_by_text).collect();
     assert_eq!(
         answered,
-        vec![by_objective(mm(50.0), 1), by_objective(mm(50.0), 0)]
+        vec![
+            by_objective(
+                mm(50.0),
+                1,
+                vec![
+                    line(&["p"], "maximize h", Sense::Maximize),
+                    line(&["a"], "minimize len", Sense::Minimize),
+                ]
+            ),
+            by_objective(
+                mm(50.0),
+                0,
+                vec![line(&[], "maximize self.p.h", Sense::Maximize)]
+            ),
+        ]
     );
     let solved = solves(OPPOSITE_SENSES, "AsmBP", &lists, &["AsmBP/auto[a.len]"]);
     assert_eq!(
@@ -1132,6 +1363,7 @@ fn a_term_undefined_for_a_cause_the_part_cannot_affect_leaves_the_objective_unde
             rank: 0,
             objective: objective.clone(),
             term: 0,
+            text: Some("t * load".into()),
             cause: vec![vec![member("load")]],
         })]
     );
@@ -1176,6 +1408,16 @@ fn a_run_of_fitting_values_reaching_the_last_listed_value_is_none_found_above() 
                 missing_bound: Side::Above,
             },
             tie: Vec::new(),
+            // The trial that showed it: the last listed value, 6 mm, where
+            // both constraints are satisfied (leaf η #11843).
+            best: Some(Box::new(best_at(
+                "x",
+                mm(6.0),
+                vec![
+                    verdict_of(0, TrialStateAnswer::Satisfied),
+                    verdict_of(1, TrialStateAnswer::Satisfied),
+                ],
+            ))),
         })]
     );
 }
@@ -1341,6 +1583,15 @@ fn a_stopped_part_with_an_objective_answers_none_found_naming_the_setting() {
                 value: 2,
             },
             tie: Vec::new(),
+            // The best point the search reached: the first fitting
+            // candidate tried, 4 mm, no fitting one being closer, with the
+            // verdict of each counting constraint at its trial (leaf η
+            // #11843).
+            best: Some(Box::new(best_at(
+                "t",
+                mm(4.0),
+                vec![verdict_of(0, TrialStateAnswer::Satisfied)],
+            ))),
         })]
     );
 }
@@ -1362,7 +1613,10 @@ fn an_eq_missed_only_by_rounding_leaves_the_choice_to_the_objective() {
         ("Asm.a.k", mms(&[30.0, 40.0, 50.0])),
     ];
     let answered = answers(source, "Asm", &lists, &["Asm/solves.u", "Asm.a/solves.k"]);
-    assert_eq!(answered[0], by_objective(mm(60.0), 0));
+    assert_eq!(
+        answered[0],
+        by_objective(mm(60.0), 0, vec![line(&[], "minimize u", Sense::Minimize)])
+    );
     assert_eq!(
         answered[1],
         HostAnswer::Decision(DecisionAnswer::Decided {
@@ -1371,4 +1625,46 @@ fn an_eq_missed_only_by_rounding_leaves_the_choice_to_the_objective() {
             settled_by: SettledBy::Pinned,
         })
     );
+}
+
+/// `AsmH` and `AsmMid`, whose member tables differ only in what one
+/// constraint reads of the child, each the sub `r` of a holder and asked
+/// there after both roots, `AsmH`'s holder first (scenario H6, PRD
+/// instances-on-the-core 5.8): the child's answer is the one it gives at
+/// the root, where a table's content missing what its sources can affect
+/// had the second holder's sub read the first's table.
+#[test]
+fn a_nested_child_s_answer_at_a_second_place_is_its_answer_at_the_root() {
+    let source = "structure def Beam { param len : Length   param k : Length = auto   \
+                  constraint k >= 0mm   constraint k <= len }\n\
+                  structure def AsmH { sub a : Beam { len = auto }   \
+                  constraint self.a.k == 30mm   constraint self.a.len <= 100mm }\n\
+                  structure def AsmMid { sub a : Beam { len = auto }   \
+                  constraint self.a.len >= 10mm   constraint self.a.len <= 100mm }\n\
+                  structure def HoldH { sub r : AsmH }\n\
+                  structure def HoldMid { sub r : AsmMid }\n";
+    let candidates = [
+        ("AsmH/auto[a.len]", mms(&[20.0, 60.0, 120.0])),
+        ("AsmH.a.k", mms(&[-10.0, 0.0, 30.0, 60.0, 130.0])),
+        ("AsmMid/auto[a.len]", mms(&[5.0, 10.0, 55.0, 100.0, 105.0])),
+        ("AsmMid.a.k", mms(&[-10.0, 0.0, 130.0])),
+    ];
+    let paths = [
+        "AsmH.a/solves.k",
+        "AsmMid.a/solves.k",
+        "HoldH.r.a/solves.k",
+        "HoldMid.r.a/solves.k",
+    ];
+    let found: Vec<HostAnswer> = at_places_in_order(
+        source,
+        &["AsmH", "AsmMid", "HoldH", "HoldMid"],
+        &candidates,
+        &paths,
+    )
+    .into_iter()
+    .map(|(answer, _)| answer)
+    .collect();
+    assert_ne!(found[0], found[1], "the two roots decide apart: {found:?}");
+    assert_eq!(found[2], found[0], "`HoldH.r.a` decides as `AsmH.a`");
+    assert_eq!(found[3], found[1], "`HoldMid.r.a` decides as `AsmMid.a`");
 }

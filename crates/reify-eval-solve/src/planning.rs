@@ -19,7 +19,7 @@ pub(crate) struct PlanningKind;
 impl Kind for PlanningKind {
     type Out = Planning;
     const ID: KindId = kind_ids::PLANNING;
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<Planning> {
         match before_trial::problem(cx).await {
@@ -78,7 +78,7 @@ fn declared_in(group: &Group, step: &Step) -> Option<Declaration> {
         return Some(solve::declared(group));
     }
     if *step == report_step(group) {
-        return Some(report::declared(solve_at));
+        return Some(report::declared(solve_at, group));
     }
     group
         .unknowns

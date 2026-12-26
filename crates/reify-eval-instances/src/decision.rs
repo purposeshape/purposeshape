@@ -7,15 +7,18 @@
 //! What a reader of the unknown sees is mapped here, once
 //! ([`Decision::cell_result`]), so the unknown's cell and a parameter given
 //! an argument under a guard that is false read a decision alike without
-//! one kind importing the other. What a trial supposes of an unknown
-//! ([`Supposed`]) is built by that same function, so a trial cannot suppose
-//! content its cell would not hold (Leo's ruling of 2026-12-15,
-//! esc-11425-3). A trial's candidate, which nothing has settled yet, is read
-//! exactly as a decided value is.
+//! one kind importing the other: the decided value, or undefined with the
+//! solve's reason as its cause, of the reason's class (leaf η #11843).
+//! What a trial supposes of an unknown ([`Supposed`]) is built by that
+//! same function, so a trial cannot suppose content its cell would not
+//! hold (Leo's ruling of 2026-12-15, esc-11425-3). A trial's candidate,
+//! which nothing has settled yet, is read exactly as a decided value is.
 //!
 //! As amended on 2026-12-15, a decided value carries the strict-bound note
 //! and no other. Leaf ζ (#11842) added what settled it, which a reader of
 //! the unknown's cell never sees: it is the solve's account of its choice.
+//! Leaf η (#11843) made a value an objective settled carry every line of
+//! the rank that settled it, so the decision says on its own what did.
 
 use reify_eval_core::Hash128;
 use reify_ir::Value;
@@ -23,6 +26,7 @@ use reify_ir::Value;
 use crate::cause::Undefined;
 use crate::cell_result::CellResult;
 use crate::content::content_of;
+use crate::objective_line::ObjectiveLine;
 use crate::solve_reason::Reason;
 
 /// An unknown's decision: decided with a value, or not decided with a
@@ -46,8 +50,13 @@ pub struct Decided {
 pub enum SettledBy {
     /// Fit and the `==` comparison left the unknown one value.
     Pinned,
-    /// The objectives: the first rank after which it had one value.
-    Objective { rank: usize },
+    /// The objectives: the first rank after which it had one value, and
+    /// every line of that rank, in the order its record holds them (leaf η
+    /// #11843), so the decision says on its own what settled it.
+    Objective {
+        rank: usize,
+        lines: Vec<ObjectiveLine>,
+    },
     /// The default (PRD 5.6 step 1), with the unbroken stretch of fitting
     /// values it chose in.
     Default { stretch: Box<Stretch> },
@@ -100,7 +109,7 @@ impl SettledBy {
     fn content(&self) -> Hash128 {
         match self {
             SettledBy::Pinned => content_of(&"pinned"),
-            SettledBy::Objective { rank } => content_of(&("objective", rank)),
+            SettledBy::Objective { rank, lines } => content_of(&("objective", rank, lines)),
             SettledBy::Default { stretch } => content_of(&(
                 "default",
                 stretch.low.content_hash(),
@@ -121,13 +130,13 @@ impl Decision {
     }
 
     /// What a reader of the unknown reads: the decided value, whatever
-    /// settled it, or undefined because the solve found nothing, of class
-    /// other.
+    /// settled it, or undefined with the solve's reason as its cause, of
+    /// the reason's class (leaf η #11843).
     pub(crate) fn cell_result(&self) -> CellResult {
         match self {
             Decision::Decided(decided) => decided_cell(&decided.value),
-            Decision::NotDecided(_) => {
-                CellResult::new(Value::Undef, Some(Undefined::solve_found_nothing()), &[])
+            Decision::NotDecided(reason) => {
+                CellResult::new(Value::Undef, Some(Undefined::undecided(reason)), &[])
             }
         }
     }
@@ -182,17 +191,30 @@ impl Supposed {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::PathName;
+    use std::sync::Arc;
+
+    use reify_core::{PathName, PathStep};
+    use reify_eval_source::Sense;
     use reify_ir::Value;
 
     use super::{Decided, Decision, Note, SettledBy, Stretch, Supposed};
     use crate::cause::{Cause, Class};
-    use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
+    use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
+    use crate::objective_line::{ObjectiveLine, Writer};
     use crate::solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
     use crate::step_map;
+    use crate::trial_verdict::{TrialState, TrialVerdict};
 
     fn constraint(k: u64) -> ConstraintName {
         ConstraintName::below_owner(vec![step_map::constraint(k)])
+    }
+
+    /// The constraint `k`, violated at a trial.
+    fn violated(k: u64) -> TrialVerdict {
+        TrialVerdict {
+            constraint: constraint(k),
+            state: TrialState::Violated,
+        }
     }
 
     fn guard(k: u64) -> GuardName {
@@ -203,11 +225,41 @@ mod tests {
         PathName::new(name).expect("a test name is a name")
     }
 
+    /// The place at the owner's member `name`.
+    fn place(name: &str) -> PlaceName {
+        PlaceName::new(vec![step_map::member(&member(name))], Located::Below)
+    }
+
+    /// The line `text` of sense `sense`, written by the instance at the
+    /// members `writer` below the owner.
+    fn line(writer: &[&str], text: &str, sense: Sense) -> ObjectiveLine {
+        ObjectiveLine {
+            writer: Writer::Below(
+                writer
+                    .iter()
+                    .map(|name| PathStep::Member(member(name)))
+                    .collect(),
+            ),
+            line: Arc::from(text),
+            sense,
+            in_braces_of: None,
+        }
+    }
+
+    /// Settled by the objectives' rank `rank`, whose lines are `lines`.
+    fn by_objective(rank: usize, lines: Vec<ObjectiveLine>) -> SettledBy {
+        SettledBy::Objective { rank, lines }
+    }
+
+    fn maximize_y() -> ObjectiveLine {
+        line(&[], "maximize y", Sense::Maximize)
+    }
+
     /// One of each reason β builds.
     fn reasons() -> [Reason; 4] {
         [
             Reason::NoValueFits {
-                turned_down: vec![constraint(0)],
+                turned_down: vec![violated(0)],
                 inner: None,
             },
             Reason::NotUnique {
@@ -216,10 +268,12 @@ mod tests {
             Reason::NoneFound {
                 stopped_by: StoppedBy::NoCandidates,
                 tie: Vec::new(),
+                best: None,
             },
             Reason::PresenceUndetermined {
                 guard: guard(0),
                 class: Class::Partial,
+                cause: vec![place("on")],
             },
         ]
     }
@@ -236,19 +290,23 @@ mod tests {
     }
 
     /// One of each way a value is settled (leaf ζ #11842): by fit and the
-    /// `==` comparison, by an objective's rank, by the default with its
-    /// stretch.
-    fn settled() -> [SettledBy; 5] {
+    /// `==` comparison, by an objective's rank with the lines of that rank
+    /// (leaf η #11843), by the default with its stretch.
+    fn settled() -> [SettledBy; 8] {
         let stretch = |low: f64, high: f64| SettledBy::Default {
             stretch: Box::new(Stretch {
                 low: Value::length(low / 1000.0),
                 high: Value::length(high / 1000.0),
             }),
         };
+        let len = line(&["a"], "minimize len", Sense::Minimize);
         [
             SettledBy::Pinned,
-            SettledBy::Objective { rank: 0 },
-            SettledBy::Objective { rank: 1 },
+            by_objective(0, vec![maximize_y()]),
+            by_objective(1, vec![maximize_y()]),
+            by_objective(0, vec![len.clone()]),
+            by_objective(0, vec![maximize_y(), len.clone()]),
+            by_objective(0, vec![len, maximize_y()]),
             stretch(3.0, 12.0),
             stretch(3.0, 11.0),
         ]
@@ -295,15 +353,52 @@ mod tests {
         }
     }
 
+    /// Leaf η (#11843): an unknown the solve decided nothing for reads as
+    /// undefined with the solve's reason as its cause, of the reason's
+    /// class, so the reason reaches whatever reads the cell (PRD 5.8).
     #[test]
-    fn every_reason_is_read_as_undefined_because_the_solve_found_nothing() {
-        for reason in reasons() {
-            let read = Decision::NotDecided(reason).cell_result();
+    fn every_reason_reaches_the_cell_as_its_cause() {
+        let mut every = reasons().to_vec();
+        every.push(Reason::PresenceUndetermined {
+            guard: guard(0),
+            class: Class::Other,
+            cause: vec![place("on")],
+        });
+        let cells: Vec<_> = every
+            .iter()
+            .map(|reason| Decision::NotDecided(reason.clone()).cell_result())
+            .collect();
+        for (i, (reason, read)) in every.iter().zip(&cells).enumerate() {
             assert!(read.value.is_undef());
-            let undefined = read.undefined.expect("an undefined value has a cause");
-            assert_eq!(*undefined.cause(), Cause::SolveFoundNothing);
-            assert_eq!(undefined.class(), Class::Other);
+            let undefined = read
+                .undefined
+                .as_ref()
+                .expect("an undefined value has a cause");
+            let carried = undefined
+                .cause()
+                .undecided_reason()
+                .unwrap_or_else(|| panic!("the cause carries the reason: {undefined:?}"));
+            assert_eq!(carried.content(), reason.content(), "{reason:?}");
+            assert_eq!(carried, reason);
+            assert_eq!(undefined.class(), reason.class(), "{reason:?}");
+            assert_eq!(
+                read.content(),
+                Decision::NotDecided(reason.clone()).cell_result().content(),
+                "{reason:?}"
+            );
+            for (other, other_read) in every[i + 1..].iter().zip(&cells[i + 1..]) {
+                assert_ne!(
+                    read.content(),
+                    other_read.content(),
+                    "{reason:?} and {other:?}"
+                );
+            }
         }
+        let partial = &cells[3];
+        assert_eq!(
+            partial.undefined.as_ref().map(|u| u.class()),
+            Some(Class::Partial)
+        );
     }
 
     #[test]
@@ -358,8 +453,8 @@ mod tests {
         let content = |reason: Reason| Decision::NotDecided(reason).content();
         let fits = |turned_down, inner| Reason::NoValueFits { turned_down, inner };
         assert_ne!(
-            content(fits(vec![constraint(0)], None)),
-            content(fits(vec![constraint(1)], None))
+            content(fits(vec![violated(0)], None)),
+            content(fits(vec![violated(1)], None))
         );
         let inner = InnerReason {
             unknown: UnknownName::below_owner(vec![
@@ -369,11 +464,12 @@ mod tests {
             reason: Box::new(Reason::NoneFound {
                 stopped_by: StoppedBy::NoCandidates,
                 tie: Vec::new(),
+                best: None,
             }),
         };
         assert_ne!(
-            content(fits(vec![constraint(0)], None)),
-            content(fits(vec![constraint(0)], Some(inner)))
+            content(fits(vec![violated(0)], None)),
+            content(fits(vec![violated(0)], Some(inner)))
         );
         assert_ne!(
             content(Reason::NotUnique {
@@ -386,6 +482,7 @@ mod tests {
         let none_found = |stopped_by| Reason::NoneFound {
             stopped_by,
             tie: Vec::new(),
+            best: None,
         };
         let stops = [
             StoppedBy::NoCandidates,
@@ -419,7 +516,11 @@ mod tests {
                 );
             }
         }
-        let undetermined = |guard, class| Reason::PresenceUndetermined { guard, class };
+        let undetermined = |guard, class| Reason::PresenceUndetermined {
+            guard,
+            class,
+            cause: vec![place("on")],
+        };
         assert_ne!(
             content(undetermined(guard(0), Class::Partial)),
             content(undetermined(guard(0), Class::Other))
@@ -427,6 +528,37 @@ mod tests {
         assert_ne!(
             content(undetermined(guard(0), Class::Partial)),
             content(undetermined(guard(1), Class::Partial))
+        );
+        assert_ne!(
+            content(undetermined(guard(0), Class::Partial)),
+            content(Reason::PresenceUndetermined {
+                guard: guard(0),
+                class: Class::Partial,
+                cause: vec![place("use_b")],
+            }),
+            "the guard's cause is in the content (leaf η #11843)"
+        );
+    }
+
+    /// Leaf η (#11843): a value an objective settled carries the lines of
+    /// the rank that settled it, as that rank's record holds them, so a
+    /// decision read by path says on its own what settled it (scenario
+    /// H1).
+    #[test]
+    fn a_value_an_objective_settled_carries_the_lines_of_its_rank() {
+        let settled = by_objective(0, vec![maximize_y()]);
+        let decided = Decision::decided(Value::Int(3), settled.clone());
+        let Decision::Decided(carried) = &decided else {
+            unreachable!("decided")
+        };
+        let SettledBy::Objective { rank, lines } = carried.settled_by() else {
+            panic!("settled by an objective: {:?}", carried.settled_by())
+        };
+        assert_eq!(*rank, 0);
+        assert_eq!(lines, &[maximize_y()]);
+        assert_ne!(
+            decided.content(),
+            Decision::decided(Value::Int(3), by_objective(0, Vec::new())).content()
         );
     }
 
@@ -446,7 +578,7 @@ mod tests {
         let decided = Decision::Decided(Decided::new(
             Value::Int(3),
             vec![Note::StrictBound],
-            SettledBy::Objective { rank: 0 },
+            by_objective(0, vec![maximize_y()]),
         ));
         for decision in [decided, Decision::NotDecided(reasons()[0].clone())] {
             assert_eq!(

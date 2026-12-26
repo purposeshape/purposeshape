@@ -24,11 +24,12 @@ use reify_eval_source::DefinitionList;
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem, SourceFile};
 use crate::debug_mode::report_problems;
+use crate::decision_nodes::summary_of;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
     Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, entry_kinds,
-    orders_differ, rows_at, settings, summary_of,
+    orders_differ, rows_at, settings,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;

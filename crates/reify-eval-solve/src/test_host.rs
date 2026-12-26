@@ -10,7 +10,7 @@ use std::path::Path;
 
 use reify_core::{DefinitionName, InstancePath, PathName, Severity};
 use reify_eval_instances::{
-    Host, HostAnswer, Loaded, MemberKinds, Registration, Settings, SnapshotInputs,
+    BodyRuns, Host, HostAnswer, Loaded, MemberKinds, Registration, Settings, SnapshotInputs,
 };
 use reify_eval_source::{MemberKind, compile_entry};
 use reify_ir::Value;
@@ -268,6 +268,63 @@ fn asked(
     let answers = paths
         .iter()
         .map(|at| under.ask.asked(&mut host, &loaded, at))
+        .collect();
+    let reports = host.take_reports();
+    assert!(
+        reports.is_empty(),
+        "the core reported faults of itself: {reports:?}"
+    );
+    answers
+}
+
+/// What one debug host answers at each of `paths`, asked in that order
+/// and once each, with the body runs each ask cost: the program loaded
+/// at every one of `roots`, with this crate's kinds and the candidates.
+/// For a node reused at a second place, a sub of a holder root (scenario
+/// H6, PRD instances-on-the-core 5.8): unlike [`answers`], the order is
+/// the test's, since what a second place finds is what the first left.
+pub(crate) fn at_places_in_order(
+    source: &str,
+    roots: &[&str],
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<(HostAnswer, BodyRuns)> {
+    let output = compile_entry(Path::new("/nonexistent/solve-test.ri"), source)
+        .unwrap_or_else(|refusal| panic!("the second output lowers {source:?}: {refusal:?}"));
+    let errors: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{source:?} compiles: {errors:?}");
+    let listed = ReferenceCandidates::new(
+        candidates
+            .iter()
+            .map(|(at, values)| (path(at), values.clone())),
+    )
+    .unwrap_or_else(|refused| panic!("{candidates:?} are taken: {refused:?}"));
+    let (key, input) = listed.input();
+    let mut host = Host::debugging_with(crate::kinds(Registration::new()));
+    let roots: Vec<DefinitionName> = roots
+        .iter()
+        .map(|root| DefinitionName::new(None, PathName::new(*root).expect("an identifier")))
+        .collect();
+    let loaded = host.load_with_inputs(
+        &output.definitions,
+        &crate::with_solves(MemberKinds::built()),
+        &roots,
+        &Settings::default(),
+        &SnapshotInputs::new().with(key, input),
+    );
+    let answers = paths
+        .iter()
+        .map(|at| {
+            let before = host.body_runs();
+            let answer = host
+                .answer(&loaded, &path(at))
+                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"));
+            (answer, host.body_runs().since(&before))
+        })
         .collect();
     let reports = host.take_reports();
     assert!(

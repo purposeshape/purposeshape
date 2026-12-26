@@ -1312,7 +1312,7 @@ impl<'l> Lowering<'l> {
                 (None, unit)
             }
         };
-        let arguments = self.arguments(site.applied.as_ref(), site.own);
+        let arguments = self.arguments(site.applied.as_ref(), site.written.names, site.own);
         LoweredForm {
             unit,
             arguments,
@@ -1719,12 +1719,14 @@ impl<'l> Lowering<'l> {
     fn arguments(
         &mut self,
         applied: Option<&AppliedConstraint<'_>>,
+        text: &ModuleContext<'_>,
         own: Option<&UnitScope<'_, '_>>,
     ) -> Vec<Argument> {
         match applied {
             Some(applied) => unit::call_arguments(
                 &applied.arguments,
                 applied.name,
+                text,
                 own,
                 |_| None,
                 self.diagnostics,
@@ -1855,6 +1857,7 @@ impl<'l> Lowering<'l> {
         let units = own.and(braces_scope.as_ref());
         let arguments = unit::instance_arguments(
             instance,
+            written.names,
             own,
             units,
             parameter_type,
@@ -2144,11 +2147,38 @@ fn objective(decl: &MemberDecl, module: &ModuleContext<'_>) -> Option<WrittenObj
         MemberDecl::Maximize(maximize) => (Sense::Maximize, &maximize.expr),
         _ => return None,
     };
-    let line = format!("{} {}", sense.word(), module.source(expr.span));
     Some(WrittenObjective {
         sense,
-        line: line.into(),
+        line: objective_line(sense, module.source(expr.span)).into(),
     })
+}
+
+/// The line of an objective of `sense` whose expression's source text is
+/// `text`: the sense's word, a space, and the text. [`objective_text`]
+/// undoes it, so the line's form is known here alone.
+fn objective_line(sense: Sense, text: &str) -> String {
+    format!("{} {text}", sense.word())
+}
+
+/// The source text of `objective`'s expression, as [`objective_line`]
+/// wrote it into its line.
+///
+/// # Panics
+///
+/// Where the line is not of that form, which only an objective this
+/// module did not write can be.
+pub fn objective_text(objective: &WrittenObjective) -> &str {
+    objective
+        .line
+        .strip_prefix(objective.sense.word())
+        .and_then(|rest| rest.strip_prefix(' '))
+        .unwrap_or_else(|| {
+            panic!(
+                "an objective's line is its sense's word, a space and its expression's text \
+                 (member_table.rs::objective_line): {:?}",
+                objective.line
+            )
+        })
 }
 
 /// The scope a unit written `written` compiles in when its names are those

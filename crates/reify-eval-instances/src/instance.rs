@@ -69,14 +69,12 @@ pub(crate) struct PresentInstance {
 }
 
 /// The instance's solve: the kind its row of the table of member kinds
-/// gives, none where that row is empty, whether the instance's declarer
-/// gave it that declarer's own solve, and whether its declarer wrote it
-/// braces, whose constraints read names of their writer.
+/// gives, none where that row is empty, and whether the instance's
+/// declarer gave it that declarer's own solve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Solve {
     kind: Option<KindId>,
     given: bool,
-    in_braces: bool,
 }
 
 /// What one table declares: its members, its constraints, the `k`th at
@@ -119,7 +117,7 @@ struct DeclaredGuard {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 26;
+    const VERSION: u32 = 27;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -169,12 +167,8 @@ impl Kind for InstanceKind {
             )));
         }
         if *step == step_map::solves() {
-            let Solve {
-                kind,
-                given,
-                in_braces,
-            } = out.solve;
-            return Some(declarations::solves(kind, given, in_braces));
+            let Solve { kind, given } = out.solve;
+            return Some(declarations::solves(kind, given));
         }
         if let Some(query) = step_map::structural_query_of(step) {
             return Some(declarations::member_values(&out.own.member_values(query)));
@@ -318,8 +312,9 @@ impl PresentInstance {
     /// constraint, each forall block, each member that declares a summary,
     /// each connector, every other named member, each guard, count and
     /// placement cell, each unknown written as an argument, and each
-    /// purpose instance; and `solves` where [`SummaryReads`] says. The
-    /// summary reads the verdict on arguments, a fixed child, untold.
+    /// purpose instance; `solves` where [`SummaryReads`] says; and, again,
+    /// each unknown cell, whose undecided reason it carries. The summary
+    /// reads the verdict on arguments, a fixed child, untold.
     fn summary_reads(&self) -> SummaryReads {
         let (blocks, constraints): (Vec<_>, Vec<_>) = self
             .constraint_steps()
@@ -343,6 +338,12 @@ impl PresentInstance {
             blocks: steps_of(blocks),
             purposes: applied_purpose::steps(&self.own.purposes).collect(),
             solves: self.own.writes_unknown_or_objective || self.braces.writes_unknown_or_objective,
+            unknowns: self
+                .member_steps()
+                .filter(|(_, member)| member.reads_own_solve())
+                .map(|(step, _)| step)
+                .chain(self.auto_steps())
+                .collect(),
         }
     }
 
@@ -547,7 +548,6 @@ impl Written<'_> {
             solve: Solve {
                 kind: member_kinds.solves(),
                 given: self.given_solves,
-                in_braces: self.braces.is_some(),
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
             terms: term_cells::declared((self.table, own_site), braces_site),
@@ -1135,8 +1135,12 @@ mod tests {
             }
             .present(Position::Only, !given_solves, &solves_row)
         };
-        let at_root =
-            Declaration::new(SOLVE).bind(declarations::INSTANCE, Binding::Declarer(Vec::new()));
+        let at_root = Declaration::new(SOLVE)
+            .bind(declarations::INSTANCE, Binding::Declarer(Vec::new()))
+            .bind(
+                declarations::WRITER,
+                Binding::Passed(Ref::binding(declarations::WRITER)),
+            );
         let passed = at_root.clone().bind(
             declarations::DECLARER_SOLVES,
             Binding::Passed(Ref::binding(declarations::DECLARER_SOLVES)),

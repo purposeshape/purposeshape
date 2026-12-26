@@ -22,6 +22,7 @@ use crate::solve_probe::{
 };
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::test_support::{compiled, in_entry, member_step};
+use crate::trial_verdict::TrialState;
 
 use reify_eval_core::Kind;
 use reify_eval_source::Sense;
@@ -256,6 +257,7 @@ fn inner_decisions_tell_none_found_from_no_value_fits() {
         DecisionSeen::Decision(Decision::NotDecided(Reason::NoneFound {
             stopped_by: StoppedBy::NoCandidates,
             tie: Vec::new(),
+            best: None,
         }))
     );
     assert_eq!(
@@ -281,7 +283,12 @@ fn presence_reads_an_unknown_s_guards_before_the_first_trial() {
     );
     assert_eq!(*named(&answer.presences, "n"), Presence::Own);
     assert_eq!(*named(&answer.presences, "hidden"), Presence::NotOwn);
-    let Presence::Undetermined { guard, class } = named(&answer.presences, "maybe") else {
+    let Presence::Undetermined {
+        guard,
+        class,
+        cause,
+    } = named(&answer.presences, "maybe")
+    else {
         panic!("an undefined guard: {:?}", answer.presences)
     };
     assert_eq!(*class, Class::Partial, "a root's parameter with no value");
@@ -289,6 +296,58 @@ fn presence_reads_an_unknown_s_guards_before_the_first_trial() {
         matches!(guard.typed()[..], [PathStep::Guard(_)]),
         "the guard cell's own step: {guard:?}"
     );
+    let starts: Vec<Vec<PathStep>> = cause.iter().map(PlaceName::typed).collect();
+    assert_eq!(
+        starts,
+        [vec![member("on")]],
+        "the guard's cause starts at `on` (leaf η #11843)"
+    );
+}
+
+/// The corpus entry `unknowns/undetermined-presence-in-solve-left-open`:
+/// `sub b : Beam where use_b { len = auto }`, `use_b` a root's parameter
+/// with no value.
+const PRESENCE_ENTRY: &str =
+    include_str!("../../tests/corpus/unknowns/undetermined-presence-in-solve-left-open.ri");
+
+/// Leaf η (#11843; PRD 5.8): an unknown whose guard is undefined is of
+/// undetermined presence with the guard, and with where the guard's cause
+/// starts, followed before the first trial as a gap is: `Asm/auto[b.len]`
+/// under `where use_b` starts at `use_b`. `x`, under no guard, is the
+/// solve's own.
+#[test]
+fn an_unknown_of_undetermined_presence_carries_where_its_guard_s_cause_starts() {
+    let answer = probed(PRESENCE_ENTRY);
+    assert_eq!(*named(&answer.presences, "x"), Presence::Own);
+    let undetermined: Vec<_> = answer
+        .presences
+        .iter()
+        .filter_map(|(unknown, presence)| match presence {
+            Presence::Undetermined {
+                guard,
+                class,
+                cause,
+            } => Some((unknown.typed(), guard.typed(), *class, cause.clone())),
+            _ => None,
+        })
+        .collect();
+    let [(unknown, guard, class, cause)] = undetermined.as_slice() else {
+        panic!(
+            "one unknown of undetermined presence, `auto[b.len]`: {:?}",
+            answer.presences
+        )
+    };
+    assert!(
+        matches!(unknown[..], [PathStep::Auto(_)]),
+        "the sub's `auto` site: {unknown:?}"
+    );
+    assert!(
+        matches!(guard[..], [PathStep::Guard(_)]),
+        "the guard cell's own step: {guard:?}"
+    );
+    assert_eq!(*class, Class::Partial, "a root's parameter with no value");
+    let starts: Vec<Vec<PathStep>> = cause.iter().map(PlaceName::typed).collect();
+    assert_eq!(starts, [vec![member("use_b")]], "it starts at `use_b`");
 }
 
 /// The corpus entry `gap-cause-followed-through-let`, whose four roots
@@ -555,6 +614,72 @@ fn a_verdict_of_undetermined_presence_has_its_gap() {
         "S/constraint[1] is of undetermined presence: {at:?}"
     );
     assert_eq!(at.starts, vec![(vec![member("p")], false)]);
+}
+
+/// What a solve reports of a verdict at a trial (PRD 5.8, leaf η #11843)
+/// is what the walk read of it: [`TrialVerdict::of`] names the verdict's
+/// constraint, and gives a violated verdict as violated, an undetermined
+/// one with the starts of its gap, and a failed one with where its failure
+/// starts. A structure read names no constraint, so it gives no verdict:
+/// the probe records one for each verdict reading alone.
+#[test]
+fn a_trial_verdict_is_what_the_walk_read_of_the_verdict() {
+    let five = Value::length(0.005);
+    let violated = gap_probed(
+        "structure def S { param x : Length = auto   constraint x >= 9mm }\n",
+        &["S"],
+    );
+    let at = verdict(trials(&violated, "S"), &five, &[PathStep::Constraint(0)]);
+    assert_eq!(
+        at.trial_verdict.constraint.typed(),
+        [PathStep::Constraint(0)]
+    );
+    assert_eq!(at.trial_verdict.state, TrialState::Violated);
+
+    let gaps = gap_probed(GAP_ENTRY, &["BracketLet"]);
+    let at = verdict(
+        trials(&gaps, "BracketLet"),
+        &five,
+        &[PathStep::Constraint(1)],
+    );
+    let load = PlaceName::new(vec![member_step("load")], Located::Below);
+    assert_eq!(
+        at.trial_verdict.constraint.typed(),
+        [PathStep::Constraint(1)]
+    );
+    assert!(
+        matches!(
+            &at.trial_verdict.state,
+            TrialState::Undetermined { starts, .. } if *starts == [load.clone()]
+        ),
+        "undetermined, its gap starting at `load`: {:?}",
+        at.trial_verdict
+    );
+
+    let failed = gap_probed_with(
+        "structure def S { param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
+         constraint x >= 3mm   constraint x <= 9mm   constraint x * 100mm * 1mm <= \
+         volume(blank) }\n",
+        &["S"],
+        geometry_row_emptied(),
+    );
+    let trial = &trials(&failed, "S")[0];
+    let at = verdict(trials(&failed, "S"), &five, &[PathStep::Constraint(2)]);
+    let blank = PlaceName::new(vec![member_step("blank")], Located::Below);
+    assert_eq!(
+        at.trial_verdict.state,
+        TrialState::Failed {
+            starts: vec![blank]
+        }
+    );
+    assert_eq!(
+        trial
+            .verdicts
+            .iter()
+            .map(|verdict| verdict.trial_verdict.state.clone())
+            .collect::<Vec<_>>()[..2],
+        [TrialState::Satisfied, TrialState::Satisfied]
+    );
 }
 
 /// A guarded sub whose own constraint counts for no unknown.
@@ -1294,6 +1419,77 @@ fn an_undefined_terms_gap_is_followed_and_the_part_asked_of_each_start() {
     );
     assert_eq!(post.gap, None, "a term with a value has no gap");
     assert_eq!(trial.term_affects[1], Vec::<bool>::new());
+}
+
+/// Leaf η (#11843; PRD 5.8): a term that is its objective's whole
+/// expression, its objective's only term, carries its text, the
+/// objective's line after its sense word: `minimize t * load` gives `t *
+/// load` (the term `t` scaled by the constant `load`, whose cell holds `t *
+/// load`), and a line in braces is read alike (`maximize t`, written by
+/// `Asm` in `Asm.p`'s braces; `maximize self.p.h`, `AsmBP`'s own). A term's
+/// cell carries its constant factors and its sign, and a `let` changes no
+/// answer, so `minimize 2 * k`, `maximize -k` and `minimize total` are each
+/// one term with their line's text. A term that is part of a sum
+/// (`minimize rail + post`) has no text of its own: nothing re-renders an
+/// expression.
+#[test]
+fn a_term_that_is_its_objective_s_whole_expression_carries_its_text() {
+    let texts = |answer: &TermProbeAnswer| -> Vec<(String, Option<String>)> {
+        let mut texts: Vec<_> = answer.trials[0]
+            .terms
+            .iter()
+            .map(|seen| {
+                (
+                    seen.objective.line.to_string(),
+                    seen.text.as_deref().map(str::to_owned),
+                )
+            })
+            .collect();
+        texts.sort();
+        texts
+    };
+    let text = |line: &str, text: Option<&str>| (line.to_owned(), text.map(str::to_owned));
+    let answers = term_probed_at(
+        TERM_GAPS,
+        &["Bracket", "RailPost"],
+        &["Bracket/solves", "RailPost/solves"],
+    );
+    assert_eq!(
+        texts(&answers[0]),
+        [text("minimize t * load", Some("t * load"))]
+    );
+    assert_eq!(
+        texts(&answers[1]),
+        [
+            text("minimize rail + post", None),
+            text("minimize rail + post", None),
+        ]
+    );
+    let answers = term_probed_at(LINES, &["AsmBP", "Asm"], &["AsmBP/solves", "Asm/solves"]);
+    assert_eq!(
+        texts(&answers[0]),
+        [
+            text("maximize h", Some("h")),
+            text("maximize self.p.h", Some("self.p.h")),
+            text("minimize len", Some("len")),
+        ]
+    );
+    assert_eq!(
+        texts(&answers[1]),
+        [text("maximize t", Some("t")), text("minimize t", Some("t"))]
+    );
+    let shapes = "structure def Shapes { param k : Length = auto   param j : Length = auto   \
+                  let total = k * j   constraint k >= 1mm   constraint j >= 1mm   \
+                  minimize 2 * k   maximize -k   minimize total }\n";
+    let answers = term_probed_at(shapes, &["Shapes"], &["Shapes/solves"]);
+    assert_eq!(
+        texts(&answers[0]),
+        [
+            text("maximize -k", Some("-k")),
+            text("minimize 2 * k", Some("2 * k")),
+            text("minimize total", Some("total")),
+        ]
+    );
 }
 
 /// Each term names the part's unknowns that read its objective directly,

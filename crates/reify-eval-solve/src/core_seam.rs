@@ -31,7 +31,11 @@
 //!   a solve's own failure told apart by the instance crate's
 //!   `SolveFailure::is_solves_own`, the one home of that rule, and the
 //!   answers that pass such a failure on as the body's own (δ: the decision
-//!   and report nodes reading their group's solve).
+//!   and report nodes reading their group's solve);
+//! - `cycles_at`: whether what one ref, read alone in its request, answered
+//!   is the core's cycle, a ring of waits, whatever the type of a value
+//!   there (η, #11843: the report node finds the reads that close its
+//!   solve's loop by it, through the instance crate's `loop_side`).
 
 use std::sync::Arc;
 
@@ -126,6 +130,13 @@ pub(crate) async fn read<T: Value>(cx: &Cx, at: &Ref) -> Read<T> {
         }
         Outcome::Failure(_) => Read::Failed,
     }
+}
+
+/// Whether what `at`, read alone in its request, answered is the core's
+/// cycle. The core answers a failure as it is whatever type it is read as,
+/// so the read asks for no type of value (`()`): a value there is no cycle.
+pub(crate) async fn cycles_at(cx: &Cx, at: &Ref) -> bool {
+    matches!(read::<()>(cx, at).await, Read::Cycle)
 }
 
 /// The body answers the ring's cycle as its own, which the core files as

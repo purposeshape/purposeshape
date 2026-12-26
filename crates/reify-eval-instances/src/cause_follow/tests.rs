@@ -185,3 +185,33 @@ fn a_verdict_that_is_not_undetermined_has_no_gap() {
                      stress = load / (t * 20mm)  constraint stress <= 200MPa }\n";
     assert_eq!(gap(satisfied, "B", "B/constraint[0]"), None);
 }
+
+/// An unknown its solve decided nothing for is undefined with the solve's
+/// reason as its cause (leaf η #11843), a root cause: a gap behind it
+/// starts at the unknown's own cell. The walk probe decides each own
+/// unknown by its name, `none…` deciding nothing.
+#[test]
+fn a_gap_behind_an_undecided_unknown_starts_at_the_unknown() {
+    use reify_eval_core::Kind;
+
+    use crate::host::Registration;
+    use crate::solve_probe::{ProbeDecisionKind, WalkProbeKind};
+
+    let mut host = Host::with_registration(
+        Registration::new()
+            .kind::<WalkProbeKind>()
+            .kind::<ProbeDecisionKind>(),
+    );
+    let loaded = host.load(
+        &compiled("structure def Asm { param none_m : Int = auto  constraint none_m > 0 }\n"),
+        &MemberKinds::built().with_solves(WalkProbeKind::ID),
+        &[in_entry("Asm")],
+        &Settings::default(),
+    );
+    let at = InstancePath::from_str("Asm/constraint[0]").expect("a test path parses");
+    let answer = host
+        .gap(&loaded, &at)
+        .unwrap_or_else(|refused| panic!("{at} can be asked: {refused:?}"))
+        .expect("the verdict reads an undecided unknown, so it is undetermined");
+    assert_starts(&answer.starts_at, &[vec![member("none_m")]]);
+}

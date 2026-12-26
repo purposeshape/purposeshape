@@ -15,7 +15,13 @@
 //! either class; an `undetermined_because` row by an undetermined verdict
 //! of that class, or by a member whose presence is undetermined of that
 //! class; a summary row by a summary whose three counts, summed over its
-//! groups, are the row's.
+//! groups, are the row's. Leaf η (#11843) compares the rest of a summary:
+//! a `check` row, asked at its instance's summary, by what the summary's
+//! `check` answers; a `counts_failure` row by a summary whose `failed` list
+//! holds the row's place below the summary's instance. A failure row
+//! pinning `blocked_by` is met by its code and by where the host finds the
+//! failure starts, asked beside the answer (`Host::blocked_by`, each place
+//! below the root), holding the row's place.
 //!
 //! A decision row is met by the decision the host answers at its
 //! unknown's decision node (leaf ε₂, #11840): by a decision whose word is
@@ -24,9 +30,9 @@
 //! row, `one_of` by any, `range` within its bounds, `near` within its
 //! distance. The two reasons a written objective leaves, `objectives-conflict`
 //! and `objective-undetermined` (leaf ζ, #11842), are met by their word as
-//! any reason is; what a decision carries is still leaf η's to compare,
-//! theirs among it. A `not_failed` row is met by any answer that is no
-//! failure (leaf ζ).
+//! any reason is. What a decision carries, where the row pins it, must also
+//! meet the row, as carried_check.rs compares it (leaf η, #11843). A
+//! `not_failed` row is met by any answer that is no failure (leaf ζ).
 //!
 //! A form of docs/prds/solve-on-the-core.md is a mismatch naming the leaf
 //! that compares it (section 12.1 rule 9) until that leaf writes the
@@ -40,45 +46,72 @@
 //! (leaf γ₁, #11836), `gap` and `affected_by` rows in `gap_check` (leaf
 //! γ₂, #11837), `measure` rows in `measure_check` (leaf ε₁, #11838), and
 //! `ranks` rows in `ranks_check`, against the solve `Host::solve` answers
-//! (leaf ζ, #11842). A `display` or `export_set` row is met as
+//! (leaf ζ, #11842), and `report` rows in `report_check`, against the
+//! report node of each group of each solve the row names (leaf η,
+//! #11843). A `display` or `export_set` row is met as
 //! display_forms.rs compares it (geometry-on-the-core 5.8, leaf ι, #12303).
 
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
-    ReasonAnswer, SolveFailure, Totals, VerdictAnswer,
+    AnswerFailure, Class, DecisionAnswer, DemandError, GroupAnswer, HostAnswer, InstanceFailure,
+    KernelKind, SolveFailure, Totals, VerdictAnswer,
 };
 use reify_ir::Value;
 
+use crate::carried_check;
 use crate::decision_form::{Bound, Decision, DecisionWord, Near, ValuePart};
 use crate::display_forms;
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
+use crate::relation_forms::Check;
 use crate::value_match::{Closeness, in_si, value_mismatch_by};
 
-/// How `answer` misses `form`, as text; none where it meets it. An `open`
-/// row is never missed: its answer is not pinned.
-pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
-    mismatch_by(form, answer, Closeness::Exact)
+/// Where the failure of a blocked answer starts, as the host answers it
+/// beside the row's own answer (`Host::blocked_by`): each place typed below
+/// the root; none where the answer is no blocked failure.
+pub type Blocked = Result<Option<Vec<Vec<PathStep>>>, DemandError>;
+
+/// How `answer` misses `form`, the row's at `at`, as text; none where it
+/// meets it. `blocked` is where the failure of the answer starts, asked
+/// beside it for a failure row pinning `blocked_by`. An `open` row is never
+/// missed: its answer is not pinned.
+pub fn mismatch(
+    at: &InstancePath,
+    form: &Form,
+    answer: &HostAnswer,
+    blocked: Option<&Blocked>,
+) -> Option<String> {
+    mismatch_by(at, form, answer, blocked, Closeness::Exact)
 }
 
 /// As [`mismatch`], each number a value or a decided value's row pins met
 /// within the tolerance the reference's stretch finder halves to as well
 /// (leaf ζ, #11842): how the reference run compares a row about a root
 /// whose candidate list is marked `by_halving`.
-pub fn halved_mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
-    mismatch_by(form, answer, Closeness::WithinStatedTolerance)
+pub fn halved_mismatch(at: &InstancePath, form: &Form, answer: &HostAnswer) -> Option<String> {
+    mismatch_by(at, form, answer, None, Closeness::WithinStatedTolerance)
 }
 
-fn mismatch_by(form: &Form, answer: &HostAnswer, closeness: Closeness) -> Option<String> {
+fn mismatch_by(
+    at: &InstancePath,
+    form: &Form,
+    answer: &HostAnswer,
+    blocked: Option<&Blocked>,
+    closeness: Closeness,
+) -> Option<String> {
     let not_yet = |leaf: Owner| not_compared_yet(form, answer, leaf);
     let met = match form {
         Form::Presence(Presence::Present) => matches!(answer, HostAnswer::Present),
         Form::Presence(Presence::Absent) => matches!(answer, HostAnswer::Absent),
         Form::Failure(failure) => match failure_not_compared_by(failure) {
             Some(leaf) => return not_yet(leaf),
-            None => failure_met(failure, answer),
+            None => match &failure.blocked_by {
+                Some(expected) if failure_met(failure, answer) => {
+                    return blocked_by_mismatch(at, expected, blocked);
+                }
+                _ => failure_met(failure, answer),
+            },
         },
         Form::Open { .. } => true,
         Form::Value(expected) => match answer {
@@ -114,6 +147,17 @@ fn mismatch_by(form: &Form, answer: &HostAnswer, closeness: Closeness) -> Option
             }
             _ => false,
         },
+        Form::Check(expected) => match answer {
+            HostAnswer::Summary(answered) => answered.check() == host_check(*expected),
+            _ => false,
+        },
+        Form::CountsFailure(expected) => match answer {
+            HostAnswer::Summary(answered) => {
+                let instance = at.steps().split_last().map_or(&[][..], |(_, above)| above);
+                below(at, instance, expected).is_some_and(|steps| answered.failed.contains(&steps))
+            }
+            _ => false,
+        },
         Form::Presence(Presence::Undetermined) => matches!(
             answer,
             HostAnswer::Failed(AnswerFailure::PresenceUndetermined(_))
@@ -129,12 +173,9 @@ fn mismatch_by(form: &Form, answer: &HostAnswer, closeness: Closeness) -> Option
                 "a {form:?} row is not one answer's to meet: the runner compares it elsewhere"
             ));
         }
-        Form::Decision(decision) if !decision.carried_keys().is_empty() => {
-            return not_yet(Need::SolveReport.owner());
-        }
         Form::Decision(decision) => match answer {
             HostAnswer::Decision(answered) => {
-                return decision_mismatch(decision, answered, closeness);
+                return decision_mismatch(at, decision, answered, closeness);
             }
             _ => false,
         },
@@ -163,8 +204,11 @@ fn mismatch_by(form: &Form, answer: &HostAnswer, closeness: Closeness) -> Option
                  the measure the host finds beside the constraint's verdict"
             ));
         }
-        Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
-            return not_yet(Need::SolveReport.owner());
+        Form::Report(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: report_check compares it against \
+                 the report node of each group of each solve it names"
+            ));
         }
         Form::NotFailed => !matches!(answer, HostAnswer::Failed(_)),
         Form::Duty(_) => return not_yet(Need::ResultInSolve.owner()),
@@ -197,10 +241,13 @@ fn description_mismatch(expected: &str, answer: &HostAnswer) -> Option<String> {
     }
 }
 
-/// How the decision `answered` misses the row `row`, as text; none where
-/// its word is one of the row's and, decided, its value meets the row's
-/// value part where it pins one.
+/// How the decision `answered` misses the row `row` at `at`, as text;
+/// none where its word is one of the row's, decided, its value meets the
+/// row's value part where it pins one, and what it carries meets what the
+/// row pins of it (carried_check.rs), its owner the instance holding the
+/// unknown at `at`.
 fn decision_mismatch(
+    at: &InstancePath,
     row: &Decision,
     answered: &DecisionAnswer,
     closeness: Closeness,
@@ -213,24 +260,29 @@ fn decision_mismatch(
             words.join(" or ")
         ));
     }
-    let (DecisionAnswer::Decided { value, .. }, Some(part)) = (answered, &row.value) else {
+    if let (DecisionAnswer::Decided { value, .. }, Some(part)) = (answered, &row.value)
+        && let Some(why) = value_part_mismatch(part, value, closeness)
+    {
+        return Some(format!("decided {value:?}: {why}"));
+    }
+    if row.carried_keys().is_empty() {
         return None;
+    }
+    let Some((_, owner)) = at.steps().split_last() else {
+        return Some(format!(
+            "a decision row at `{at}`, which names no unknown below an instance"
+        ));
     };
-    value_part_mismatch(part, value, closeness).map(|why| format!("decided {value:?}: {why}"))
+    let owner = InstancePath::from_steps(at.root().clone(), owner.to_vec())
+        .unwrap_or_else(|error| unreachable!("a prefix of {at} is a path: {error:?}"));
+    carried_check::carried_mismatch(&owner, &row.carried, answered, closeness)
 }
 
 /// The word that names `answered`.
 fn word_of(answered: &DecisionAnswer) -> DecisionWord {
     match answered {
         DecisionAnswer::Decided { .. } => DecisionWord::Decided,
-        DecisionAnswer::NotDecided(reason) => match reason {
-            ReasonAnswer::NoValueFits { .. } => DecisionWord::NoValueFits,
-            ReasonAnswer::NotUnique { .. } => DecisionWord::NotUnique,
-            ReasonAnswer::NoneFound { .. } => DecisionWord::NoneFound,
-            ReasonAnswer::PresenceUndetermined { .. } => DecisionWord::PresenceUndetermined,
-            ReasonAnswer::ObjectivesConflict { .. } => DecisionWord::ObjectivesConflict,
-            ReasonAnswer::ObjectiveUndetermined { .. } => DecisionWord::ObjectiveUndetermined,
-        },
+        DecisionAnswer::NotDecided(reason) => carried_check::reason_word(reason),
     }
 }
 
@@ -355,18 +407,51 @@ fn not_compared_yet(form: &Form, answer: &HostAnswer, leaf: Owner) -> Option<Str
 }
 
 /// The leaf that compares what a failure pins beyond what is compared
-/// today, until it writes that comparison: the first of objective and
-/// solve-report whose part the row pins. None for a code, a task and a
-/// kind, each of which is compared today.
+/// today, until it writes that comparison: objective's, where the row pins
+/// objectives. None for a code, a task, a kind and `blocked_by`, each of
+/// which is compared today.
 fn failure_not_compared_by(failure: &Failure) -> Option<Owner> {
-    let parts = [
-        (!failure.objectives.is_empty(), Need::Objective),
-        (failure.blocked_by.is_some(), Need::SolveReport),
-    ];
-    parts
-        .into_iter()
-        .find(|(pinned, _)| *pinned)
-        .map(|(_, word)| word.owner())
+    (!failure.objectives.is_empty()).then(|| Need::Objective.owner())
+}
+
+/// How where the failure of the answer at `at` starts, as the host found
+/// it beside the answer (`blocked`), misses the row's `expected`: the
+/// places must hold it, each typed below the root (leaf η, #11843).
+fn blocked_by_mismatch(
+    at: &InstancePath,
+    expected: &InstancePath,
+    blocked: Option<&Blocked>,
+) -> Option<String> {
+    let want = format!("expected the failure to start at `{expected}`");
+    let places = match blocked {
+        None => {
+            return Some(format!(
+                "{want}, but its run asked the host no `blocked_by`"
+            ));
+        }
+        Some(Err(refused)) => {
+            return Some(format!(
+                "{want}, but the host refuses where it starts: {refused}"
+            ));
+        }
+        Some(Ok(None)) => {
+            return Some(format!(
+                "{want}, but the host finds no blocked failure at `{at}`"
+            ));
+        }
+        Some(Ok(Some(places))) => places,
+    };
+    let met = expected.root() == at.root() && places.iter().any(|place| place == expected.steps());
+    (!met).then(|| {
+        let found: Vec<String> = places
+            .iter()
+            .map(|steps| {
+                InstancePath::from_steps(at.root().clone(), steps.clone())
+                    .map_or_else(|_| format!("{steps:?}"), |place| place.to_string())
+            })
+            .collect();
+        format!("{want}, the host finds it starts at {found:?}")
+    })
 }
 
 fn failure_met(row: &Failure, answer: &HostAnswer) -> bool {
@@ -421,7 +506,12 @@ fn code_met(code: FailureCode, answer: &HostAnswer) -> bool {
             )
         ),
         FailureCode::Cycle => matches!(failure, AnswerFailure::Cycle),
-        FailureCode::Blocked => matches!(failure, AnswerFailure::Blocked),
+        // A solve's own "blocked", which its unknowns answer as theirs
+        // (PRD solve-on-the-core 5.8), is the code too.
+        FailureCode::Blocked => matches!(
+            failure,
+            AnswerFailure::Blocked | AnswerFailure::Solve(SolveFailure::Blocked { .. })
+        ),
         FailureCode::Limit => matches!(failure, AnswerFailure::Limit),
         FailureCode::TypeArgumentUnresolved => matches!(
             failure,
@@ -515,6 +605,14 @@ fn verdict_met(expected: Verdict, answered: VerdictAnswer) -> bool {
     }
 }
 
+fn host_check(check: Check) -> reify_eval_instances::Check {
+    match check {
+        Check::Fails => reify_eval_instances::Check::Fails,
+        Check::Passes => reify_eval_instances::Check::Passes,
+        Check::PassesWithPartialFlag => reify_eval_instances::Check::PassesWithPartialFlag,
+    }
+}
+
 fn host_class(class: UndeterminedClass) -> Class {
     match class {
         UndeterminedClass::Partial => Class::Partial,
@@ -526,18 +624,25 @@ fn host_class(class: UndeterminedClass) -> Class {
 mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
-        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
-        ObjectiveLine, PlanningAnswer, ReasonAnswer, SettledBy, SolveFailure, StoppedBy,
-        UnbuiltSolve, Writer,
+        AnswerFailure, Class, DecisionAnswer, GroupAnswer, GroupCounts, HostAnswer,
+        InstanceFailure, KernelKind, ObjectiveLine, PlanningAnswer, ReasonAnswer, SettledBy,
+        SolveFailure, StoppedBy, SummaryAnswer, TrialStateAnswer, TrialVerdictAnswer, UnbuiltSolve,
+        Writer,
     };
     use reify_eval_source::{MemberKind, Sense};
     use reify_ir::Value;
     use serde::Deserialize;
 
-    use super::{groups_mismatch, mismatch};
+    use super::{Blocked, groups_mismatch};
     use crate::expectation::{Expectation, Form};
     use crate::ordered_answers::mm;
     use crate::scenario_builders::path;
+
+    /// How `answer` misses `form`, a row about `Asm.x`, with nothing asked
+    /// beside it.
+    fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
+        super::mismatch(&path("Asm.x"), form, answer, None)
+    }
 
     #[derive(Deserialize)]
     struct Rows {
@@ -570,25 +675,188 @@ mod tests {
         );
     }
 
-    /// What a decision carries is leaf η's to compare (#11843), the two
-    /// reasons a written objective leaves among them: a row pinning
-    /// `conflict` or `undetermined_term` is not met before it does.
+    /// A decision row carrying keys is compared by carried_check (leaf η,
+    /// #11843) after its word: each reason of `reasons()` meets a row
+    /// pinning what it carries, and a row pinning something else is missed
+    /// naming the key, the two reasons a written objective leaves among
+    /// them.
     #[test]
-    fn what_an_objective_reason_carries_is_compared_by_eta() {
-        for body in [
-            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
-            r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "t * load", cause = "Asm.load" } }"#,
+    fn a_decision_row_carrying_keys_is_compared_by_what_the_decision_carries() {
+        let [
+            (_, no_value_fits),
+            _,
+            _,
+            _,
+            (_, objectives_conflict),
+            (_, objective_undetermined),
+        ] = reasons();
+        for (body, met, key, missing) in [
+            (
+                r#"{ word = "no-value-fits", named = ["Asm/constraint[0]"] }"#,
+                &no_value_fits,
+                "named",
+                r#"{ word = "no-value-fits", named = ["Asm/constraint[1]"] }"#,
+            ),
+            (
+                r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
+                &objectives_conflict,
+                "conflict",
+                r#"{ word = "objectives-conflict", conflict = { rank = 1, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
+            ),
+            (
+                r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "t * load", cause = "Asm.load" } }"#,
+                &objective_undetermined,
+                "undetermined_term",
+                r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "t", cause = "Asm.load" } }"#,
+            ),
         ] {
-            names_leaf(&decision(body), "#11843");
+            assert_eq!(mismatch(&decision(body), met), None, "{body}");
+            let found = mismatch(&decision(missing), met)
+                .unwrap_or_else(|| panic!("{missing} is missed by {met:?}"));
+            assert!(found.contains(&format!("`{key}`")), "{found}");
+            assert!(!found.contains("compares this form"), "{found}");
+        }
+        let pinned = decision(r#"{ word = "decided", settled_by = { by = "pinned" } }"#);
+        assert_eq!(mismatch(&pinned, &decided(mm(3.0))), None);
+        let by_rank =
+            decision(r#"{ word = "decided", settled_by = { by = "objective", rank = 0 } }"#);
+        let found = mismatch(&by_rank, &decided(mm(3.0))).expect("a pinned value misses");
+        assert!(found.contains("`settled_by`"), "{found}");
+    }
+
+    fn summary(violated: u32, partial: u32, other: u32, failed: Vec<Vec<PathStep>>) -> HostAnswer {
+        let none = GroupCounts {
+            violated: 0,
+            undetermined_partial: 0,
+            undetermined_other: 0,
+            failed: 0,
+        };
+        HostAnswer::Summary(SummaryAnswer {
+            constraints: GroupCounts {
+                violated,
+                undetermined_partial: partial,
+                undetermined_other: other,
+                failed: 0,
+            },
+            purposes: none,
+            arguments: none,
+            members: GroupCounts {
+                failed: u32::try_from(failed.len()).expect("a few"),
+                ..none
+            },
+            undecided: Vec::new(),
+            failed,
+        })
+    }
+
+    /// A `check` row is met by what the summary's `check` answers (leaf
+    /// η, #11843), and missed by any other answer.
+    #[test]
+    fn a_check_row_is_met_by_what_the_summary_s_check_answers() {
+        let fails = summary(1, 0, 0, Vec::new());
+        let flagged = summary(0, 1, 0, Vec::new());
+        let passes = summary(0, 0, 0, Vec::new());
+        for (row, met, missed) in [
+            ("fails", &fails, [&flagged, &passes]),
+            ("passes-with-partial-flag", &flagged, [&fails, &passes]),
+            ("passes", &passes, [&fails, &flagged]),
+        ] {
+            let row = form(&format!("check = \"{row}\""));
+            assert_eq!(mismatch(&row, met), None, "{row:?}");
+            for missed in missed {
+                assert!(mismatch(&row, missed).is_some(), "{row:?}: {missed:?}");
+            }
+            let found = mismatch(&row, &HostAnswer::Present).expect("no summary misses");
+            assert!(!found.contains("compares this form"), "{found}");
         }
     }
 
+    /// A `counts_failure` row is met by a summary whose `failed` list holds
+    /// the row's path below the summary's instance (leaf η, #11843).
     #[test]
-    fn what_settled_a_decided_value_is_compared_by_eta() {
-        names_leaf(
-            &decision(r#"{ word = "decided", settled_by = { by = "pinned" } }"#),
-            "#11843",
+    fn a_counts_failure_row_is_met_by_the_summary_listing_it_failed() {
+        let at = path("S/summary");
+        let text = "[[expect]]\npath = \"S/summary\"\ncounts_failure = \"S.x\"\n";
+        let row = toml::from_str::<Rows>(text)
+            .unwrap_or_else(|error| panic!("the row loads: {error}"))
+            .expect
+            .remove(0)
+            .form;
+        let x = || vec![PathStep::Member(PathName::new("x").expect("an identifier"))];
+        let y = || vec![PathStep::Member(PathName::new("y").expect("an identifier"))];
+        assert_eq!(
+            super::mismatch(&at, &row, &summary(0, 0, 0, vec![y(), x()]), None),
+            None
         );
+        for missed in [
+            summary(0, 0, 0, Vec::new()),
+            summary(0, 0, 0, vec![y()]),
+            HostAnswer::Present,
+        ] {
+            let found = super::mismatch(&at, &row, &missed, None)
+                .unwrap_or_else(|| panic!("{missed:?} misses the row"));
+            assert!(!found.contains("compares this form"), "{found}");
+        }
+    }
+
+    /// A failure row pinning `blocked_by` is met by its code and by the
+    /// places the host finds the failure starts at, beside the answer,
+    /// holding the row's place (leaf η, #11843).
+    #[test]
+    fn a_blocked_by_row_is_met_by_where_the_failure_starts() {
+        let row = form(r#"failure = { code = "blocked", blocked_by = "Asm.y" }"#);
+        let at = path("Asm.x");
+        let blocked = HostAnswer::Failed(AnswerFailure::Blocked);
+        let starts = |names: &[&str]| -> Blocked {
+            Ok(Some(
+                names
+                    .iter()
+                    .map(|name| vec![PathStep::Member(PathName::new(*name).expect("a name"))])
+                    .collect(),
+            ))
+        };
+        assert_eq!(
+            super::mismatch(&at, &row, &blocked, Some(&starts(&["y"]))),
+            None
+        );
+        for (answer, beside) in [
+            (&blocked, Some(starts(&["z"]))),
+            (&blocked, Some(Ok(None))),
+            (&blocked, None),
+            (
+                &HostAnswer::Failed(AnswerFailure::Cycle),
+                Some(starts(&["y"])),
+            ),
+        ] {
+            let found = super::mismatch(&at, &row, answer, beside.as_ref())
+                .unwrap_or_else(|| panic!("{answer:?} beside {beside:?} misses the row"));
+            assert!(!found.contains("compares this form"), "{found}");
+        }
+        let found = super::mismatch(&at, &row, &blocked, Some(&starts(&["z"])))
+            .expect("another place misses");
+        assert!(
+            found.contains("Asm.y") && found.contains("Asm.z"),
+            "{found}"
+        );
+    }
+
+    /// An unknown whose solve is blocked answers the solve's own "blocked"
+    /// as its own (PRD solve-on-the-core 5.8): it meets the code `blocked`,
+    /// and its `blocked_by` is compared as any other's (leaf η, #11843).
+    #[test]
+    fn a_solves_own_blocked_meets_the_code_blocked() {
+        let row = form(r#"failure = { code = "blocked", blocked_by = "Asm.y" }"#);
+        let at = path("Asm.x");
+        let own = HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked {
+            by: vec![PathStep::Member(PathName::new("y").expect("a name"))],
+            constraints: Vec::new(),
+        }));
+        let at_y: Blocked = Ok(Some(vec![vec![PathStep::Member(
+            PathName::new("y").expect("a name"),
+        )]]));
+        assert_eq!(super::mismatch(&at, &row, &own, Some(&at_y)), None);
+        let code_only = form(r#"failure = "blocked""#);
+        assert_eq!(super::mismatch(&at, &code_only, &own, None), None);
     }
 
     fn decided(value: Value) -> HostAnswer {
@@ -623,7 +891,10 @@ mod tests {
             (
                 "no-value-fits",
                 not_decided(ReasonAnswer::NoValueFits {
-                    turned_down: vec![vec![PathStep::Constraint(0)]],
+                    turned_down: vec![TrialVerdictAnswer {
+                        constraint: vec![PathStep::Constraint(0)],
+                        state: TrialStateAnswer::Violated,
+                    }],
                     inner: None,
                 }),
             ),
@@ -638,6 +909,7 @@ mod tests {
                 not_decided(ReasonAnswer::NoneFound {
                     stopped_by: StoppedBy::LastTrialDisagrees,
                     tie: Vec::new(),
+                    best: None,
                 }),
             ),
             (
@@ -647,6 +919,7 @@ mod tests {
                         PathName::new("on").expect("an identifier"),
                     )],
                     class: Class::Other,
+                    cause: Vec::new(),
                 }),
             ),
             (
@@ -665,6 +938,7 @@ mod tests {
                     rank: 0,
                     objective: objective("a", "minimize t * load", Sense::Minimize),
                     term: 0,
+                    text: Some("t * load".into()),
                     cause: vec![vec![PathStep::Member(
                         PathName::new("load").expect("an identifier"),
                     )]],
@@ -816,7 +1090,8 @@ mod tests {
     /// answer's to meet. Nor is a `measure` row, which leaf ε₁ (#11838)
     /// compares against `Host::measure` in `measure_check`, nor a `ranks`
     /// row, which leaf ζ (#11842) compares against `Host::solve` in
-    /// `ranks_check`.
+    /// `ranks_check`; nor a `report` row, which leaf η (#11843) compares
+    /// against `Host::report` of each group it names, in `report_check`.
     #[test]
     fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
         for body in [
@@ -824,6 +1099,7 @@ mod tests {
             r#"affected_by = ["Asm.t"]"#,
             r#"measure = "none""#,
             r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
+            r#"report = { solves = ["Asm.a/solves", "Asm.b/solves"], closing_reads = ["len = self.b.k"], auto_at = ["Asm.a.k"] }"#,
         ] {
             let message = mismatch(&form(body), &HostAnswer::Present)
                 .unwrap_or_else(|| panic!("one answer never meets {body}"));
@@ -1041,17 +1317,9 @@ mod tests {
 
     #[test]
     fn a_failure_row_pinning_more_than_its_code_names_the_leaf_that_compares_it() {
-        for (body, leaf) in [
-            (
-                r#"failure = { code = "not-built-yet", objectives = ["minimize self.t"] }"#,
-                "#11842",
-            ),
-            (
-                r#"failure = { code = "blocked", blocked_by = "Asm.y" }"#,
-                "#11843",
-            ),
-        ] {
-            names_leaf(&form(body), leaf);
-        }
+        names_leaf(
+            &form(r#"failure = { code = "not-built-yet", objectives = ["minimize self.t"] }"#),
+            "#11842",
+        );
     }
 }

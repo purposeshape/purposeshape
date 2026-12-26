@@ -14,7 +14,7 @@ pub(crate) struct MemberTableKind;
 impl Kind for MemberTableKind {
     type Out = MemberTable;
     const ID: KindId = kind_ids::MEMBER_TABLE;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<MemberTable> {
         match core_seam::need::<MemberTable, _>(cx, &Ref::binding(TABLE)).await {

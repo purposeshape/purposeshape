@@ -36,5 +36,5 @@ verdict = "undetermined"
 
 [[expect]]
 path = "Tie/constraint[3]"
-gap = { starts_at = ["Tie.load"] }
-as_written = '''undetermined (cause: `load` has no value)'''
+gap = { starts_at = ["Tie.load", "Tie.a", "Tie.b"] }
+as_written = '''undetermined (it read `load`, which has no value, and `a` and `b`, which their solve left undecided)'''

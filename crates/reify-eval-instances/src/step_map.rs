@@ -164,8 +164,20 @@ pub(crate) fn made(chain: &CallChain) -> Step {
 /// The call chain `step` is the made instance of; none for a step of
 /// another space.
 pub(crate) fn made_chain(step: &Step) -> Option<CallChain> {
+    chain_in(MADE, step)
+}
+
+/// The call chain `step` is the instance opened at, `/open[chain]`; none
+/// for a step of another space.
+fn open_chain_of(step: &Step) -> Option<CallChain> {
+    chain_in(OPEN, step)
+}
+
+/// The call chain of `step`, a step of `space` keyed by its chain; none
+/// for a step of another space.
+fn chain_in(space: Space, step: &Step) -> Option<CallChain> {
     match (step.space(), step.key()) {
-        (MADE, StepKey::Chain(links)) => CallChain::of_links(
+        (at, StepKey::Chain(links)) if at == space => CallChain::of_links(
             links
                 .iter()
                 .map(|link| match *link {
@@ -771,12 +783,13 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
     }
 }
 
-/// The typed steps of `step`, one of the steps a problem holds below its
-/// instance: a member, a constraint, a guard cell, a count cell, an
-/// element, an unknown with no name of its own, a placement cell, a
-/// connector sub, a made instance, or a braces member, constraint, guard
-/// cell or connector sub, which is two.
-/// Panics on any other, which no problem holds.
+/// The typed steps of `step`, one of the steps a problem or a summary
+/// holds below its instance: a member, a constraint, a guard cell, a count
+/// cell, an element, an unknown with no name of its own, a placement cell,
+/// a connector sub, a made or an opened instance, the planning node, a
+/// purpose instance, the verdict on arguments, or a braces member,
+/// constraint, guard cell or connector sub, which is two.
+/// Panics on any other, which neither holds.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
         vec![PathStep::Member(name)]
@@ -804,8 +817,18 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Braces, PathStep::Connect(k)]
     } else if let Some(chain) = made_chain(step) {
         vec![PathStep::Made(chain)]
+    } else if let Some(chain) = open_chain_of(step) {
+        vec![PathStep::Open(Some(chain))]
+    } else if *step == open() {
+        vec![PathStep::Open(None)]
+    } else if *step == solves() {
+        vec![PathStep::Solves]
+    } else if let Some(k) = purpose_index(step) {
+        vec![PathStep::Purpose(k)]
+    } else if *step == arguments() {
+        vec![PathStep::Arguments]
     } else {
-        panic!("a problem holds no step of {step:?}'s space")
+        panic!("neither a problem nor a summary holds a step of {step:?}'s space")
     }
 }
 

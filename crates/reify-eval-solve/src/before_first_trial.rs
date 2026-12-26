@@ -5,10 +5,10 @@
 //! what the group is given (decision D6; specification 1, "Given", and
 //! Part 5 point 11: per group); each unknown's presence (a guard that does
 //! not hold leaves it out; an undefined one gives it no decision, with
-//! that reason, in no part; a failed one blocks the solve); and the guards
-//! of the links no unknown of the group can affect, an absent link
-//! splitting the group into parts. A failure among these reads blocks the
-//! solve, naming what failed.
+//! that reason and where the guard's cause starts, in no part; a failed
+//! one blocks the solve); and the guards of the links no unknown of the
+//! group can affect, an absent link splitting the group into parts. A
+//! failure among these reads blocks the solve, naming what failed.
 
 use reify_eval_core::Cx;
 use reify_eval_instances::before_trial::{
@@ -46,9 +46,18 @@ pub(crate) async fn read(
         match before_trial::presence(cx, unknown).await {
             Presence::Own => before.own.push(name.clone()),
             Presence::NotOwn => {}
-            Presence::Undetermined { guard, class } => before
-                .undetermined
-                .push((name.clone(), Reason::PresenceUndetermined { guard, class })),
+            Presence::Undetermined {
+                guard,
+                class,
+                cause,
+            } => before.undetermined.push((
+                name.clone(),
+                Reason::PresenceUndetermined {
+                    guard,
+                    class,
+                    cause,
+                },
+            )),
             Presence::Failed(failed) => return Err(failed),
         }
     }

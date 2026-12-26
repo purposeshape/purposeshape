@@ -166,13 +166,7 @@ struct Term {
 /// where a place it names has no root path (the owner's writer of a root's
 /// solve).
 fn term_of(at: &InstancePath, instance: &[PathStep], line: &ObjectiveLine) -> Option<Term> {
-    let writer = match &line.writer {
-        Writer::Below(steps) => below(at, instance, steps)?,
-        Writer::OwnersWriter => {
-            let (_, parent) = instance.split_last()?;
-            below(at, parent, &[])?
-        }
-    };
+    let writer = writer_path(at, instance, &line.writer)?;
     let in_braces_of = match &line.in_braces_of {
         Some(steps) => Some(below(at, instance, steps)?),
         None => None,
@@ -186,6 +180,27 @@ fn term_of(at: &InstancePath, instance: &[PathStep], line: &ObjectiveLine) -> Op
         },
         in_braces_of,
     })
+}
+
+/// The root path of `writer`, who wrote a line of the solve of the
+/// instance at `instance` of `at`'s root, as a row names a writer: below
+/// the instance by its steps, or the owner's writer, the instance that
+/// wrote the owner's braces, as the instance's parent. None where it has
+/// no root path (the owner's writer of a root's solve). Shared with
+/// carried_check.rs, which renders a conflict's objectives so (leaf η
+/// #11843).
+pub fn writer_path(
+    at: &InstancePath,
+    instance: &[PathStep],
+    writer: &Writer,
+) -> Option<InstancePath> {
+    match writer {
+        Writer::Below(steps) => below(at, instance, steps),
+        Writer::OwnersWriter => {
+            let (_, parent) = instance.split_last()?;
+            below(at, parent, &[])
+        }
+    }
 }
 
 /// `rank` as a row would name it, for a mismatch's text.

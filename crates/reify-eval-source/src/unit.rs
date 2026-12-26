@@ -21,7 +21,7 @@ use crate::determinacy_intrinsic;
 use crate::guard::{BracesGuards, Guard};
 use crate::instance_making;
 use crate::local_scope::LocalScope;
-use crate::module_context::identifier;
+use crate::module_context::{ModuleContext, identifier};
 use crate::reference_table::{ElementOf, ReferenceTable};
 use crate::table_collections::element_written;
 use crate::unit_content::UnitContent;
@@ -212,6 +212,14 @@ pub struct Argument {
     /// instance's definition declares one: what an argument written `auto`
     /// is solved as (the sort of its unknown, PRD solve-on-the-core 5.5).
     pub parameter_type: Option<Type>,
+    /// The argument as written, from source: `<parameter> = <expression>`
+    /// in braces, `<parameter>: <expression>` in a call's parentheses, the
+    /// expression exactly as written (an `auto` included); none only where
+    /// the expression has no source text. A report names the argument by
+    /// it, and nothing re-renders a compiled expression (PRD
+    /// solve-on-the-core 5.11: the report for a loop names each closing
+    /// read as its source text; leaf η #11843).
+    pub text: Option<Arc<str>>,
 }
 
 /// Which scope an argument's names resolve in.
@@ -642,9 +650,11 @@ impl<'d> WrittenInstance<'d> {
 /// unit. An assignment's guard is numbered among the braces' guards, and its
 /// condition, a `Bool`, compiles in `braces` too. With no scope, the
 /// arguments and guards are listed with no unit. An assignment written by
-/// path is reported as not built yet, and lists no argument.
+/// path is reported as not built yet, and lists no argument. Each
+/// argument's text is taken from `text`, the module whose text wrote it.
 pub(crate) fn instance_arguments<'t>(
     written: &WrittenInstance<'_>,
+    text: &ModuleContext<'_>,
     call: Option<&UnitScope<'_, '_>>,
     braces: Option<&UnitScope<'_, '_>>,
     parameter_type: impl Fn(&str) -> Option<&'t Type>,
@@ -654,6 +664,7 @@ pub(crate) fn instance_arguments<'t>(
     let mut arguments = call_arguments(
         written.call,
         written.of,
+        text,
         call,
         &parameter_type,
         diagnostics,
@@ -697,6 +708,7 @@ pub(crate) fn instance_arguments<'t>(
             unknown,
             constructor_autos: Vec::new(),
             parameter_type: parameter_type(parameter).cloned(),
+            text: argument_text(text, parameter, " = ", value),
         });
     }
     arguments
@@ -715,10 +727,12 @@ fn path_not_built(path: &AssignmentPath, of: &str) -> Diagnostic {
 
 /// The arguments written in the parentheses of a call `of` writes, each
 /// `(parameter, value)`, with units compiled in `scope` as
-/// [`instance_arguments`] does.
+/// [`instance_arguments`] does, and text taken from `text`, the module
+/// whose text wrote them.
 pub(crate) fn call_arguments<'t>(
     written: &[(String, Expr)],
     of: &str,
+    text: &ModuleContext<'_>,
     scope: Option<&UnitScope<'_, '_>>,
     parameter_type: impl Fn(&str) -> Option<&'t Type>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -744,9 +758,25 @@ pub(crate) fn call_arguments<'t>(
             unknown,
             constructor_autos: Vec::new(),
             parameter_type: parameter_type(parameter).cloned(),
+            text: argument_text(text, parameter, ": ", value),
         });
     }
     arguments
+}
+
+/// The text of the argument `value` written for `parameter` in `text`, the
+/// module whose text wrote it: the parameter, `separator`, then the
+/// expression's source text as written; none where the expression has no
+/// source text. As leaf ζ takes an objective's line
+/// (`member_table.rs::objective`), it is read from source, never rendered.
+fn argument_text(
+    text: &ModuleContext<'_>,
+    parameter: &str,
+    separator: &str,
+    value: &Expr,
+) -> Option<Arc<str>> {
+    let written = text.source(value.span);
+    (!written.is_empty()).then(|| format!("{parameter}{separator}{written}").into())
 }
 
 fn argument_reader(parameter: &str, of: &str) -> Reader {
