@@ -13,10 +13,12 @@
 //!   of the owner's problem, or both answer "cycle".
 //! - The harm (`harmed`): with the reference trying the same values for
 //!   the owner's unknowns, a decided candidate violates no constraint the
-//!   trials show varying with an unknown of the owner. This judges the
-//!   instance crate's own reading of the relation (`part_reach`, the walk
-//!   of a part, the reference's acceptance), which `relation.rs` cannot
-//!   call.
+//!   trials show varying with an unknown of the owner. A candidate
+//!   decided between listed values, the default's midpoint
+//!   (docs/prds/solve-on-the-core.md D15), is judged at a trial worked out
+//!   at that point. This judges the instance crate's own reading of the
+//!   relation (`part_reach`, the walk of a part, the reference's
+//!   acceptance), which `relation.rs` cannot call.
 //!
 //! The measure (`listed`, `excess`): each (unknown, constraint) pair the
 //! relation counts, and those of them no pair of trials shows varying. The
@@ -27,9 +29,9 @@ use reify_core::InstancePath;
 use reify_eval_instances::{AnswerFailure, HostAnswer, UnknownName};
 use reify_ir::Value;
 
-use crate::design::Design;
+use crate::design::{Design, Literal};
 use crate::relation::{Reaches, Relations};
-use crate::trials::{Held, Seen, TermAt, Trials, worked_out};
+use crate::trials::{Held, Seen, TermAt, Trial, Trials, worked_out};
 
 /// What judging one design found.
 #[derive(Debug, Default)]
@@ -369,6 +371,9 @@ fn cycle(design: &Design, relations: &mut Relations, index: usize) -> bool {
     )
 }
 
+/// Where the reference decides every unknown of the owner, judges the
+/// trial at the decided values: the listed trial, or one worked out at a
+/// decision between listed values (the default's midpoint).
 fn harm(
     design: &Design,
     trials: &Trials,
@@ -376,37 +381,94 @@ fn harm(
     varying: &[Vec<InstancePath>],
     judged: &mut Judged,
 ) {
-    let mut combination = Vec::new();
-    for (index, unknown) in design.unknowns.iter().enumerate() {
-        let (host, loaded) = relations.host();
-        let Ok(HostAnswer::Value(value)) = host.answer(loaded, &design.unknown_path(index)) else {
-            return;
-        };
-        if value.is_undef() {
-            return;
-        }
-        let Some(picked) = unknown
-            .values
-            .iter()
-            .position(|literal| same_value(&literal.value(), &value))
-        else {
-            judged.harmed.push(format!(
-                "`{}` is decided {value}, which is none of its listed values",
-                unknown.slot
-            ));
-            return;
-        };
-        combination.push(picked);
-    }
-    let Some(trial) = trials.at(&combination) else {
+    let Some(values) = decided_values(design, relations) else {
         return;
     };
+    if let Some(combination) = listed_combination(design, &values) {
+        if let Some(trial) = trials.at(&combination) {
+            judged_at(trial, &design.describe(&combination), varying, judged);
+        }
+        return;
+    }
+    match written(design, &values).and_then(|literals| trial_at_decision(design, literals)) {
+        Ok((trial, described)) => judged_at(&trial, &described, varying, judged),
+        Err(fault) => judged.fault = Some(fault),
+    }
+}
+
+/// Each of the owner's unknowns decided, in the design's order; none
+/// where one is not decided a value, or is decided undef.
+fn decided_values(design: &Design, relations: &mut Relations) -> Option<Vec<Value>> {
+    (0..design.unknowns.len())
+        .map(|index| {
+            let (host, loaded) = relations.host();
+            match host.answer(loaded, &design.unknown_path(index)) {
+                Ok(HostAnswer::Value(value)) if !value.is_undef() => Some(value),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The combination of listed values `values` are; none where one is none
+/// of its unknown's listed values.
+fn listed_combination(design: &Design, values: &[Value]) -> Option<Vec<usize>> {
+    design
+        .unknowns
+        .iter()
+        .zip(values)
+        .map(|(unknown, value)| {
+            unknown
+                .values
+                .iter()
+                .position(|literal| same_value(&literal.value(), value))
+        })
+        .collect()
+}
+
+/// `values` as the literals the walk writes; or, for the first it cannot
+/// write, why.
+fn written(design: &Design, values: &[Value]) -> Result<Vec<Literal>, String> {
+    design
+        .unknowns
+        .iter()
+        .zip(values)
+        .map(|(unknown, value)| {
+            Literal::of(value).ok_or_else(|| {
+                format!(
+                    "`{}` is decided {value}, which the walk cannot write as a literal",
+                    unknown.slot
+                )
+            })
+        })
+        .collect()
+}
+
+/// The one trial of the design pinned at `literals`, with that point in
+/// words; or why it could not be made, which is a fault of the design or
+/// of the crates, like any trial's.
+fn trial_at_decision(design: &Design, literals: Vec<Literal>) -> Result<(Trial, String), String> {
+    let point = design.pinned(literals);
+    let described = point.describe(&vec![0; point.unknowns.len()]);
+    let made = worked_out(&point)
+        .map_err(|why| format!("the trial at the decision {described}: {why}"))?;
+    let trial = made
+        .trials
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("the trial at the decision {described} was not made"))?;
+    Ok((trial, described))
+}
+
+/// Counts a decided run, and reports each constraint varying with the
+/// owner's unknowns that `trial`, at the decided point `described`,
+/// shows violated.
+fn judged_at(trial: &Trial, described: &str, varying: &[Vec<InstancePath>], judged: &mut Judged) {
     judged.reached.decided += 1;
     for constraint in varying.iter().flatten() {
         if trial.verdicts.get(constraint) == Some(&Seen::Violated) {
             judged.harmed.push(format!(
-                "decided at {}, where `{constraint}`, which varies with the owner's unknowns, is violated",
-                design.describe(&combination)
+                "decided at {described}, where `{constraint}`, which varies with the owner's unknowns, is violated"
             ));
         }
     }

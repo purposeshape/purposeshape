@@ -47,6 +47,20 @@ impl Literal {
             Literal::Bool(value) => Value::Bool(value),
         }
     }
+
+    /// The literal the walk writes for `value`, the inverse of `value`; or
+    /// none where the walk writes no literal of its kind.
+    pub fn of(value: &Value) -> Option<Literal> {
+        match value {
+            Value::Scalar {
+                si_value,
+                dimension,
+            } if *dimension == DimensionVector::LENGTH => Some(Literal::Mm(si_value * 1000.0)),
+            Value::Int(value) => Some(Literal::Int(*value)),
+            Value::Bool(value) => Some(Literal::Bool(*value)),
+            _ => None,
+        }
+    }
 }
 
 /// One of the owner's own unknowns.
@@ -209,6 +223,23 @@ impl Design {
             unknown.values = wider(&unknown.values);
         }
         self
+    }
+
+    /// The design at one point, each of the owner's unknowns listing only
+    /// its value in `values`: for the trial at a decision between listed
+    /// values.
+    pub fn pinned(&self, values: Vec<Literal>) -> Design {
+        assert_eq!(
+            values.len(),
+            self.unknowns.len(),
+            "a point of `{}` gives each of its unknowns one value",
+            self.name
+        );
+        let mut pinned = self.clone();
+        for (unknown, value) in pinned.unknowns.iter_mut().zip(values) {
+            unknown.values = vec![value];
+        }
+        pinned
     }
 
     /// The combination `combination` picks, in words.
