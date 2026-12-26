@@ -78,10 +78,11 @@ crates/reify-eval/src/engine_compute.rs 1
 crates/reify-eval/src/engine_constraints.rs 1
 crates/reify-eval/src/engine_edit.rs 6
 crates/reify-eval/src/engine_eval.rs 19
-crates/reify-eval/src/geometry_ops.rs 35
+crates/reify-eval/src/geometry_ops.rs 32
 crates/reify-eval/src/geometry_ops/args/named.rs 5
 crates/reify-eval/src/geometry_ops/args/positional.rs 9
 crates/reify-eval/src/geometry_ops/compile/mod.rs 14
+crates/reify-eval/src/geometry_ops/compile/profile.rs 3
 crates/reify-eval/src/geometry_ops/kinematic.rs 3
 crates/reify-eval/src/geometry_ops/pose.rs 10
 crates/reify-eval/src/geometry_ops/query.rs 29

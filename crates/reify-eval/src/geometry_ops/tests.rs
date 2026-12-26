@@ -12,6 +12,7 @@
         TransformKind,
     };
     use reify_ir::{GeometryHandleId, ValueMap};
+    use reify_solver_elastic::DEGENERATE_RING_AREA_TOLERANCE;
     use super::selector_eval::datum_projection::try_eval_feature_datum_projection;
     use super::selector_eval::live::try_eval_topology_selector;
     use super::selector_eval::resolve::try_eval_resolve_selector;
