@@ -1380,12 +1380,33 @@ class TestRolePolicyInvariants(unittest.TestCase):
             self.assertIn(part, message)
 
     def test_the_dep_info_check_needs_a_whole_workspace_debug_pass(self):
+        """Until the check's emitter owns the refusal, a role names no left-out file, so it refuses here."""
         task = policy.ROLE_TABLE[Role.TASK]
         self.assertFalse(task.force_scope_all, "premise: task does not force --scope all")
         with self.assertRaises(ValueError) as raised:
             dataclasses.replace(task, harness_dep_info_check=True)
         message = str(raised.exception)
-        for part in ("RolePolicy", "harness_dep_info_check=True", "force_scope_all=False"):
+        for part in ("RolePolicy", "covers_workspace=False", "names_left_out=False"):
+            self.assertIn(part, message)
+
+    def test_a_partial_dep_info_check_is_refused_only_when_it_names_no_left_out_file(self):
+        """Task 12926: a check over a narrower debug pass is sound once it names the programs left out."""
+        for covers_workspace, names_left_out in ((True, True), (True, False), (False, True)):
+            with self.subTest(covers_workspace=covers_workspace, names_left_out=names_left_out):
+                policy.refuse_partial_dep_info_check("Owner", covers_workspace, names_left_out)
+        with self.assertRaises(ValueError) as raised:
+            policy.refuse_partial_dep_info_check("Owner", False, False)
+        message = str(raised.exception)
+        for part in ("Owner", "covers_workspace=False", "names_left_out=False"):
+            self.assertIn(part, message)
+
+    def test_a_role_forcing_both_profiles_defaults_to_both(self):
+        merge = policy.ROLE_TABLE[Role.MERGE]
+        self.assertTrue(merge.force_profile_both, "premise: merge forces both profiles")
+        with self.assertRaises(ValueError) as raised:
+            dataclasses.replace(merge, default_profile=ProfileSelection.DEBUG)
+        message = str(raised.exception)
+        for part in ("RolePolicy", "force_profile_both=True", "default_profile=debug"):
             self.assertIn(part, message)
 
     def test_a_recording_role_may_run_the_gui_feature_pass(self):

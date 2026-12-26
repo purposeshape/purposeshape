@@ -451,6 +451,20 @@ class TestKnobRegistry(unittest.TestCase):
         self.assertEqual((record["parser"], record["default"]), ("duration", "60m"))
         self.assertEqual(record["value"], "60m")
 
+    SPLIT_PASS_WALL_KNOBS = (
+        ("REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE", "60m"),
+        ("REIFY_VERIFY_GUI_FEATURE_TEST_BUILD_TIMEOUT", "45m"),
+        ("REIFY_VERIFY_TEST_LIST_TIMEOUT", "10m"),
+    )
+
+    def test_the_split_pass_walls_are_duration_knobs(self):
+        """Task 12926: the release and gui-feature builds, and every listing, have walls of their own."""
+        for name, default in self.SPLIT_PASS_WALL_KNOBS:
+            with self.subTest(knob=name):
+                record = self.records[name]
+                self.assertEqual((record["parser"], record["default"]), ("duration", default))
+                self.assertEqual(record["value"], default)
+
     def test_a_derived_default_is_not_a_value(self):
         record = self.records["REIFY_VERIFY_LEDGER_DIR"]
         self.assertIsNone(record["value"])
