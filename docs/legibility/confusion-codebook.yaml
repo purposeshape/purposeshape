@@ -9842,6 +9842,27 @@ entries:
     manifested_phase: unknown
     note: A warm-lane session's cat of the per-lane iterations.jsonl at the expected .task path returns No such file or directory, matching the entry's missing-at-expected-path mechanism.
     evidence_quote: '(record 37) [no such file or directory] cat: /home/leo/src/warm-lanes/worktrees/_lane-5/.task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-25'
+    project: reify
+    session: cf5120e3-8151-4eeb-8ab7-8b2a39624e5a
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Per-lane task-meta iterations.jsonl is looked up at .task/iterations.jsonl and is absent, so the cat fails with no such file. The digest does not show the phase, so both phases are unknown.
+    evidence_quote: '(record 34) [no such file or directory] cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-25'
+    project: reify
+    session: b282ccdf-7c17-4794-9f44-d0c22b67b3a8
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Agent ran wc on the per-lane .task/iterations.jsonl and got no such file; the digest does not show what phase the lane was in.
+    evidence_quote: 'wc: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-25'
+    project: reify
+    session: d9915df1-a55b-4d70-a678-5331b8af2b7b
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows an iterations.jsonl artifact missing at the path the agent expected, which is the mechanism this entry names. The digest does not show the lane or phase context, so both phases are unknown.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10660,6 +10681,13 @@ entries:
     manifested_phase: unknown
     note: Read of the warm-lane .task/plan.json returns 'does not exist' from the lane worktree cwd. The digest shows the missing plan.json, but not the bootstrap step that should have created it, so phases are unknown.
     evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-38/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-38.'
+  - date: '2026-12-25'
+    project: reify
+    session: 22170747-3eec-4538-a4dd-6bd6ca82169e
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Warm-lane session (cwd _lane-15) reads .task/plan.json and gets 'does not exist', matching the missing warm-lane plan.json bootstrap mechanism. The digest does not show whether this occurred during bootstrap, so phases are unknown.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-15/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-15.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -13281,6 +13309,13 @@ entries:
     manifested_phase: unknown
     note: A `pkill -f` pattern textually matches the invoking Bash command line, which contains the same path, so the shell kills itself and exits 144.
     evidence_quote: pkill -f /tmp/r7700/seats/rust/poll.py; pkill -f 'python3 poll.py'; cd /tmp/r7700/seats/rust; cat > times.py <<'E' -> [exit 144] Exit code 144
+  - date: '2026-12-25'
+    project: reify
+    session: eb2d9b2f-0f45-4720-bf7f-db1ed2cf8539/subagents/agent-a669188dfde49d4f7
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: pkill -f with a pattern that appears verbatim in the invoking command line matched the shell's own argv, so the shell killed itself (exit 144) before the rest of the chain ran.
+    evidence_quote: 'Bash({"command": "pkill -f \"find / -name junit.xml\" ; cd /tmp/prd7700/reify-facts/ws && ls target/nextest target/nextest/*; ls /tmp/prd7700/reify-facts/target-part | head"}) -> [exit 144] Exit code 144'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -14362,6 +14397,13 @@ entries:
     manifested_phase: unknown
     note: pkill -f with a pattern that textually appears in the invoking command line exited 144, the self-kill signature.
     evidence_quote: cat /tmp/claude-1000/-home-leo-src-reify/a26274fe-9bc1-4e5e-8886-7d34103521ba/tasks/b4u4rr8lx.output; pkill -f "until ! pgrep" ; ls -la /tmp/reify-instcheck/*.out -> [exit 144] Exit code 144
+  - date: '2026-12-25'
+    project: reify
+    session: eb2d9b2f-0f45-4720-bf7f-db1ed2cf8539/subagents/agent-a669188dfde49d4f7
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: pkill -f pattern self-matched the killer command's own argv, terminating the Bash tool call with exit 144.
+    evidence_quote: 'Bash({"command": "pkill -f \"find / -name junit.xml\" ; cd /tmp/prd7700/reify-facts/ws && ls target/nextest target/nextest/*; ls /tmp/prd7700/reify-facts/target-part | head"}) -> [exit 144] Exit code 144'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261218
