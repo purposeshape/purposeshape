@@ -203,6 +203,96 @@ fn type_names_follow_todays_order_rules() {
     );
 }
 
+/// A tier module whose occurrence and trait no other module names.
+const MORE: &str = "\
+occurrence def Op { }
+trait Far { }
+";
+
+/// A module whose own structure names come from every declaration kind the
+/// compile's structure chain reads: a structure, an occurrence and a
+/// purpose-nested structure, plus a structure and a trait that share a name
+/// with a tier definition.
+const NAMES_MAIN: &str = "\
+structure def L { }
+occurrence def Oc { }
+purpose Explore() { structure def InP { } }
+structure def S { }
+trait Mine { }
+trait Tr { }
+";
+
+/// (b') `TypeNames` states the rules the module's type resolution binds by,
+/// and `names_phase::build_resolution_names` builds the compile's own name
+/// sets: the two must not drift. Its structure and trait names equal the
+/// compile's `resolution_ctors` structures and `resolution_trait_names`, over
+/// the compiled module and over the in-progress definitions alike.
+#[test]
+fn type_names_match_the_compiles_resolution_names() {
+    use crate::compile_builder::ctx::CompilationCtx;
+    use crate::compile_builder::resolution_context::resolution_context;
+    use crate::prelude_context::PreludeContext;
+
+    let f = Fixture::new();
+    let more = compile_at("more", MORE, std::slice::from_ref(&f.std_lo));
+    let tier = [&f.parts, &more, &f.std_lo];
+    let parsed = reify_syntax::parse(NAMES_MAIN, path("main"));
+    assert!(parsed.errors.is_empty(), "fixture: {:?}", parsed.errors);
+    let prelude = PreludeContext::new(&tier);
+    let resolution = resolution_context(
+        CompilationCtx::for_module(parsed.path.clone()),
+        &parsed,
+        &prelude,
+    );
+    let ctx = &resolution.ctx;
+    let compile_structures = names(ctx.resolution_ctors.structure_names());
+    let compile_traits = names(&ctx.resolution_trait_names);
+    for name in ["L", "Oc", "InP", "S", "X", "Hidden", "Op"] {
+        assert!(
+            compile_structures.contains(name),
+            "NON-VACUITY: the compile's structure names hold {name}: {compile_structures:?}"
+        );
+    }
+    for name in ["Mine", "Tr", "Tr2", "Far"] {
+        assert!(
+            compile_traits.contains(name),
+            "NON-VACUITY: the compile's trait names hold {name}: {compile_traits:?}"
+        );
+    }
+
+    let compiled = compile_at(
+        "main",
+        NAMES_MAIN,
+        &[f.parts.clone(), more.clone(), f.std_lo.clone()],
+    );
+    let compiled_env = ModuleEnv::of(OwnDefinitions::compiled(&compiled), &tier);
+    let compiled_names = compiled_env.type_names();
+    assert_eq!(
+        compiled_names.structure_names().collect::<BTreeSet<_>>(),
+        compile_structures,
+        "TypeNames over the compiled module binds the compile's structure names"
+    );
+    assert_eq!(
+        compiled_names.trait_names().collect::<BTreeSet<_>>(),
+        compile_traits,
+        "TypeNames over the compiled module binds the compile's trait names"
+    );
+
+    let declared: HashSet<&str> = ctx.local_template_name_iter().collect();
+    let in_progress = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_template_names(&declared),
+        resolution.prelude_refs,
+    );
+    assert_eq!(
+        in_progress
+            .type_names()
+            .structure_names()
+            .collect::<BTreeSet<_>>(),
+        compile_structures,
+        "TypeNames over the in-progress template names binds the compile's structure names"
+    );
+}
+
 /// (c) The constructor view binds structures only after the name is won, so
 /// std's `X` structure loses to parts' occurrence `X`; the sub-target view
 /// keeps that occurrence.
