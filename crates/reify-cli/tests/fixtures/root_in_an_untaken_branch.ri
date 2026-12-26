@@ -1,0 +1,9 @@
+module root_in_an_untaken_branch
+// Every r from 2 to 4 fits: r >= 1 takes the first branch, so the square root
+// in the second is never evaluated where r fits (task 13035).
+pub structure Asm {
+    param r : Real = auto
+
+    constraint r >= 2.0
+    constraint (if r >= 1.0 then r else sqrt(1.0 - r)) <= 4.0
+}
