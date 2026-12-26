@@ -35,10 +35,10 @@ Four things the walk showed that break no clause, recorded because a consumer of
 ## Run it
 
 ```
-cargo test -p reify-eval-instances --test flat_problem -- --nocapture
+cargo test -p reify-eval-instances --test flat_problem
 ```
 
-Six gate tests, one per family, and one ignored for #13035. `cargo` is the trampoline on PATH (`CLAUDE.md`, "Canonical build path"). On 2026-12-26, at a load average of 96 on 32 cores, the test binary alone took 26.2 CPU-seconds (12.6 s of wall time) in the dev profile. `--nocapture` prints one line per design with what it reached, then a total per family. Without it a passing run prints nothing; a failing test prints every broken design with its source written with `auto`, the part, the point and both sides' answers.
+Six gate tests, one per family, and one ignored for #13035. `cargo` is the trampoline on PATH (`CLAUDE.md`, "Canonical build path"). On 2026-12-26, at a load average of 96 on 32 cores, the test binary alone took 26.2 CPU-seconds (12.6 s of wall time) in the dev profile. A passing run prints nothing but the test names; a failing test prints every broken design with its source written with `auto`, the part, the point and both sides' answers. Add `-- --nocapture` for one line per design with what it reached and a total per family, which is what to read when a count is in question.
 
 The **wider walk** is the same families with each of the owner's unknowns over more values (`Design::widened`: every midpoint of adjacent values and a step beyond each end): six `#[ignore]`d tests in `wider.rs`. The offline deep-test lane runs them in release after merges: they are the fourteenth atom of its heavy filterset (`scripts/heavy-test-filter-lib.sh`, with the matching ceiling block in `.config/nextest.toml`; DA6 of `docs/prds/offline-deep-test-lane.md` has the measured margin). To run them by hand, and nothing else that is ignored:
 
@@ -68,7 +68,7 @@ Code: `crates/reify-eval-instances/tests/flat_problem/`. It shares the design bu
 **The judge never reads a flat problem.** It is two things, and a difference between them is reported under its own heading:
 
 - *The literal form* (`literal_form.rs`). For each combination of the owner's unknowns' values, a fresh host of the instance and solve kinds is given the source with a literal written in each slot, and asked every constraint at or below the owner with its state and its measure (`Host::measure`). An unknown below the owner stays `auto`, and the reference decides it from the values the design lists.
-- *The trial, as the reference opens one* (`trial_side.rs`). At every combination of a group's values the probe opens a trial (`Trial::supposing`) and walks the part asking measures (`trial_walk::walk_part`), the calls `reify-eval-solve`'s `trials.rs` and `acceptance.rs` make. The grid reaches the probe as a snapshot input (`grid.rs`). A part short of its group is not walked.
+- *The trial, as the reference opens one* (`trial_side.rs`). At every combination of a group's values the probe opens a trial (`Trial::supposing`) and walks the part asking measures (`trial_walk::walk_part`, in `crates/reify-eval-instances/src/trial_walk.rs`), the calls `reify-eval-solve`'s `trials.rs` and `acceptance.rs` make. The grid reaches the probe as a snapshot input (`grid.rs`). A part short of its group is not walked.
 
 **The solver's arithmetic** (`solver.rs`) is `reify-constraints`' public pieces, on the flat problem alone: the value map at a point (`fold_dependent_cells`, cross-checked against `build_trial_values` over every value either holds), each comparison of a constraint's connective spine with both sides, whether the solver accepts the constraint (`leaf_verdicts`), the domains `derive_domains` gives, and the part's box contracted by the problem's constraints through `hc4`.
 
@@ -125,9 +125,11 @@ The last seven are the mutations an adversarial review of the check proposed. It
 
 ## Reading a failure
 
-A failed family prints each broken design: its name, each broken claim with the part and the point, and its source written with `auto`. The source can be saved as a `.ri` file to replay.
+A failed family prints each broken design: its name, each broken claim with the part and the point, and its source written with `auto`. The source can be saved as a `.ri` file to replay. The panic ends with "the walk left these counts at zero: [...]"; an empty list there means no count was left at zero.
 
-- **"`<constraint>`: the engine reads it S; the solver accepts it: b"**, **"comparison k (… ) differs by A by the solver's arithmetic, B by the engine"**, and the same with "the trial": clause 1. The flat problem evaluates a constraint otherwise than the engine. Suspect resolution, renumbering or a value read before the first trial when the change touched the module. Values print in SI.
+**After a change of your own.** The check was green at the commit the coverage record names, but for the one test ignored for #13035. So a design that fails with your change and not without it shows a fault of the change, not of the check: confirm by running the check on the tree without the change if you did not see it green first. Read the clause 1 lines first. A constraint that evaluates wrongly also moves the bounds derived from it, so clause 3 lines on the same design usually follow from the clause 1 break and are not a second fault.
+
+- **"`<constraint>`: the engine reads it S; the solver accepts it: b"**, **"comparison k (… ) differs by A by the solver's arithmetic, B by the engine"**, and the same with "the trial": clause 1. The flat problem evaluates a constraint otherwise than the engine. When the change touched the module, suspect what it does to a constraint on the way: which place a reference resolves to (`resolve.rs`), the renumbering, a value read before the first trial, or the constraint rebuilt from its measure, its comparisons and the `and`, `or`, `implies` and `not` between them (`assemble.rs`). Values print in SI.
 - **"build_trial_values gives … where the fold gives …"**: the solver's two ways of building its value map differ.
 - **"the flat problem holds a constraint the engine reads absent"**: a constraint under a guard, or a link read absent, was taken.
 - **"`<constraint>` varies with it (…) but is neither taken nor left out"**, **"the trial's walk of the part reads `<constraint>` … but it is neither taken nor left out"**: clause 2, lost.
@@ -142,7 +144,7 @@ A failed family prints each broken design: its name, each broken claim with the 
 
 ## Relation to scenario V6 and to the counts pass
 
-Scenario V6 (`tests/corpus_runner/flat_problem_scenarios.rs`) compares each corpus part's flat problem with a trial at points the problem's own derived domains give. This check walks small shapes instead of the corpus, at a fixed grid inside, on and outside each bound, which a wrong bound cannot move; it judges by the literal form too, which shares nothing with the instance crate's reading of what counts; and it holds the bounds themselves, which V6 only uses.
+Scenario V6 (`crates/reify-eval-instances/tests/corpus_runner/flat_problem_scenarios.rs`) compares each corpus part's flat problem with a trial at points the problem's own derived domains give. This check walks small shapes instead of the corpus, at a fixed grid inside, on and outside each bound, which a wrong bound cannot move; it judges by the literal form too, which shares nothing with the instance crate's reading of what counts; and it holds the bounds themselves, which V6 only uses.
 
 The counts-pass check holds that the relation lists every constraint an unknown can affect. This check takes that relation as the crate reads it, and holds what the flat problem makes of it. A constraint the relation misses shows here as "lost" only where its state or measure moves on the grid.
 
@@ -165,7 +167,7 @@ To see whether the covered code moved since the sync commit:
 git diff --stat "$(git log -1 --format=%H --grep='^Merge task/12000-flat-problem-check' main)" -- crates/reify-eval-instances/src/flat_problem.rs crates/reify-eval-instances/src/flat_problem crates/reify-eval-instances/src/problem_formulas.rs crates/reify-eval-instances/src/formulas.rs crates/reify-constraints/src/solver/derive.rs crates/reify-constraints/src/domain.rs crates/reify-constraints/src/hc4.rs crates/reify-constraints/src/interval.rs crates/reify-constraints/src/inequality.rs crates/reify-constraints/src/trial.rs crates/reify-constraints/src/solver/residual.rs crates/reify-eval-solve/src/acceptance.rs
 ```
 
-If it prints anything, read the diff against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the families still reach the code that changed: the check passes, every count is above zero, and for a change to a rule the variant for that rule above still fails. `/maintain-formal-verification-skill` does that as a pass of its own.
+On a branch whose history does not hold that merge yet, the inner command names no commit and git answers "bad revision": the record then describes the branch's own base. If the diff prints anything, read it against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the families still reach the code that changed: the check passes, every count is above zero, and for a change to a rule the variant for that rule above still fails. `/maintain-formal-verification-skill` does that as a pass of its own.
 
 ## When a change is intended
 
