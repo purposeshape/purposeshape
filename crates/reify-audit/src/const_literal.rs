@@ -232,7 +232,7 @@ impl Tokens<'_, '_> {
 
     /// The next token when it is the punctuation `c`, else an error naming
     /// `what` was being read and the token found instead.
-    pub(crate) fn punct(&mut self, c: char, what: &str) -> Result<(), String> {
+    fn punct(&mut self, c: char, what: &str) -> Result<(), String> {
         match self.next() {
             Some(Token {
                 tok: Tok::Punct(p), ..
@@ -242,7 +242,7 @@ impl Tokens<'_, '_> {
     }
 
     /// Consume `c` when it is next; `true` when it was.
-    pub(crate) fn eat(&mut self, c: char) -> bool {
+    fn eat(&mut self, c: char) -> bool {
         let found = matches!(self.peek(), Some(Token { tok: Tok::Punct(p), .. }) if *p == c);
         if found {
             self.next();
