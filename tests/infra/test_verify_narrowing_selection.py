@@ -256,12 +256,13 @@ CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh
 LAYOUT = (LAYOUT_LEAF, {})
 PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
 PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
+PDROP = ("tests/infra/test_reify_audit_pdrop.sh", {})
 LOCK_CHARTER = ("tests/infra/test_lock_charter_guard.sh", {})
 STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
 SELECTOR_LEAF_GLOBS = frozenset(
     glob
     for glob, _ in (
-        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, LAYOUT, PDIAG, PDOCCOVER,
+        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, LAYOUT, PDIAG, PDOCCOVER, PDROP,
         LOCK_CHARTER,
     )
 )
@@ -331,7 +332,7 @@ SELECTION_SCENARIOS = {
         "branch", branch_commit("crates/reify-doc/tests/zz.rs")
     ),
     "branch new compiler source": SelectionScenario(
-        "branch", branch_commit("crates/reify-compiler/src/zz.rs"), (PDIAG, PDOCCOVER)
+        "branch", branch_commit("crates/reify-compiler/src/zz.rs"), (PDIAG, PDOCCOVER, PDROP)
     ),
     "branch new compiler _tests source": SelectionScenario(
         "branch", branch_commit("crates/reify-compiler/src/zz_tests.rs"), (PDOCCOVER,)
@@ -345,7 +346,7 @@ SELECTION_SCENARIOS = {
         (PDOCCOVER,),
     ),
     "branch-only rust change": SelectionScenario(
-        "branch", branch_commit("crates/reify-doc/src/lib.rs"), (PDIAG,)
+        "branch", branch_commit("crates/reify-doc/src/lib.rs"), (PDIAG, PDROP)
     ),
     "branch added path outside the allowlist": SelectionScenario(
         "branch", branch_commit(OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)

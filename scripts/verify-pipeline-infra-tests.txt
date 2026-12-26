@@ -1446,6 +1446,10 @@ crates/reify-audit/src/ptodo.rs    tests/infra/test_verify_selector_copies.sh
 crates/reify-audit/src/pdiag.rs    tests/infra/test_verify_selector_copies.sh
 crates/reify-audit/src/pdoccover.rs    tests/infra/test_verify_selector_copies.sh
 crates/reify-audit/src/pdoccover_baseline.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/stdlib_census.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/declaration_scope.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/source_shape.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/pdrop_baseline.rs    tests/infra/test_verify_selector_copies.sh
 scripts/reify_verify/bashcall.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/bashcall.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/gitcall.py    tests/infra/test_verify_*.sh

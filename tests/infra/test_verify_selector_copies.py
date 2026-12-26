@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 test_verify_selector_copies.py — scripts/reify_verify/selection.py's copies of
-reify-audit's ptodo, pdiag and pdoccover predicates select what the Rust
-source reads (S18 β, task 9097; PRD
+reify-audit's ptodo, pdiag, pdoccover and pdrop predicates select what the
+Rust source reads (S18 β, task 9097; pdrop, task 13055; PRD
 docs/prds/v0_6/verify-structured-plan-and-role-table.md §2.3, §8, D13).
 
 Every check drives a public seam as a subprocess, `python3 -I -B
@@ -37,10 +37,31 @@ from scope_record_harness import (  # noqa: E402
 PTODO_LEAF = "tests/infra/test_reify_audit_ptodo.sh"
 PDIAG_LEAF = "tests/infra/test_reify_audit_pdiag.sh"
 PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
+PDROP_LEAF = "tests/infra/test_reify_audit_pdrop.sh"
 
 
 def tearDownModule():
     discard_clone()
+
+
+def unnested_batches(paths):
+    """`paths` split, in order, into batches in which no path is an ancestor directory of another,
+    so each batch can be written to one tree (a corpus may name `a/src` as a file and `a/src/b.rs`)."""
+    batches: list[list[str]] = []
+    for path in paths:
+        home = next(
+            (
+                batch
+                for batch in batches
+                if not any(other.startswith(f"{path}/") or path.startswith(f"{other}/") for other in batch)
+            ),
+            None,
+        )
+        if home is None:
+            batches.append([path])
+        else:
+            home.append(path)
+    return batches
 
 
 class TestSelectorCopiesMatchReifyAudit(InClone):
@@ -49,9 +70,10 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
     The corpora are derived as test_verify_scope.sh's PT-DRIFT and
     test_verify_scope_branch.sh's PDIAG-DRIFT and PDOCCOVER-DRIFT derive them,
     so the copies cannot drift from
-    ptodo.rs, pdiag.rs or pdoccover.rs alone. Each path that must
-    select a leaf runs alone; the paths that must not run together, since any
-    one of them selecting it is the failure.
+    ptodo.rs, pdiag.rs or pdoccover.rs alone. PDROP's corpora (stdlib_census.rs,
+    declaration_scope.rs, source_shape.rs, pdrop_baseline.rs) are derived here
+    only. Each path that must select a leaf runs alone; the paths that must not
+    run together, since any one of them selecting it is the failure.
     """
 
     @classmethod
@@ -61,6 +83,7 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         cls.extensions = reify_audit_inputs.ptodo_swept_extensions(cls.clone.root)
         cls.pdiag = reify_audit_inputs.pdiag_corpus(cls.clone.root)
         cls.pdoccover = reify_audit_inputs.pdoccover_inputs(cls.clone.root)
+        cls.pdrop = reify_audit_inputs.pdrop_inputs(cls.clone.root)
 
     def test_premise_the_corpora_are_not_vacuous(self):
         self.assertTrue(self.extensions, "is_swept_ext yielded no extension")
@@ -72,6 +95,12 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         self.assertEqual(
             self.pdoccover.oracle_pairs, self.pdoccover.oracle_starts, "an in_oracle_scope root the scrape cannot read"
         )
+        for field in ("stdlib_prefix", "stdlib_suffix", "baseline", "self_crate"):
+            self.assertTrue(getattr(self.pdrop, field), f"pdrop_inputs found no {field}: {self.pdrop}")
+        for predicate, corpus in (("in_scope", self.pdrop.declaration_scope), ("is_test_path", self.pdrop.test_path)):
+            with self.subTest(predicate=predicate):
+                self.assertTrue(corpus.accepted and corpus.refused, corpus)
+                self.assertEqual(corpus.read_calls, corpus.test_calls, f"an {predicate} test the scrape cannot read")
 
     def test_every_swept_extension_selects_the_ptodo_gate(self):
         paths = [f"docs/pt_probe.{extension}" for extension in self.extensions]
@@ -126,6 +155,53 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         self.assertNotIn(
             PDOCCOVER_LEAF, self.clone.branch_leaves(refused), f"one of {refused} selected the PDOCCOVER ratchet"
         )
+
+    def test_every_pdrop_input_selects_the_pdrop_ratchet(self):
+        inputs = [
+            f"{self.pdrop.stdlib_prefix}pdrop_drift/probe{self.pdrop.stdlib_suffix}",
+            self.pdrop.baseline,
+            *self.pdrop.declaration_scope.accepted,
+        ]
+        for path in inputs:
+            with self.subTest(input=path):
+                self.assertIn(PDROP_LEAF, self.clone.branch_leaves([path]))
+
+    def test_no_pdrop_non_input_selects_the_pdrop_ratchet(self):
+        refused = [
+            *self.pdrop.declaration_scope.refused,
+            f"crates/{self.pdrop.self_crate}/src/declaration_scope_drift_probe.rs",
+            f"{self.pdrop.stdlib_prefix}pdrop_drift_probe{self.pdrop.stdlib_suffix}.orig",
+            f"{self.pdrop.baseline}.orig",
+        ]
+        for batch in unnested_batches(refused):
+            with self.subTest(batch=batch):
+                self.assertNotIn(
+                    PDROP_LEAF, self.clone.branch_leaves(batch), f"one of {batch} selected the PDROP ratchet"
+                )
+
+    def test_is_test_path_corpus_draws_both_ratchets_production_line(self):
+        """pdiag.rs::is_swept_path and declaration_scope.rs::in_scope both end in `!is_test_path`.
+
+        A test path selects neither ratchet, whatever its shape. A non-test
+        `.rs` path, re-homed under a directory in_scope's own corpus accepts,
+        selects both: it fired none of is_test_path's directory rules, and its
+        basename rules survive the move.
+        """
+        for batch in unnested_batches(self.pdrop.test_path.accepted):
+            with self.subTest(test_paths=batch):
+                leaves = self.clone.branch_leaves(batch)
+                self.assertNotIn(PDIAG_LEAF, leaves, f"one of {batch} selected the PDIAG ratchet")
+                self.assertNotIn(PDROP_LEAF, leaves, f"one of {batch} selected the PDROP ratchet")
+        home = self.pdrop.declaration_scope.accepted[0].rsplit("/", 1)[0]
+        production = [
+            f"{home}/{path.rsplit('/', 1)[-1]}" for path in self.pdrop.test_path.refused if path.endswith(".rs")
+        ]
+        self.assertTrue(production, f"is_test_path refuses no .rs path: {self.pdrop.test_path}")
+        for path in production:
+            with self.subTest(production=path):
+                leaves = self.clone.branch_leaves([path])
+                self.assertIn(PDIAG_LEAF, leaves)
+                self.assertIn(PDROP_LEAF, leaves)
 
 
 if __name__ == "__main__":
