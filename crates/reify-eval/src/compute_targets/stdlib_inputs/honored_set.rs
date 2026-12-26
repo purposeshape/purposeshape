@@ -8,6 +8,7 @@ use reify_ir::Value;
 use reify_ir::honored_set::{HonoredSetDeclaration, ParamNotApplicable};
 
 use super::{DecodeFailure, InputDecodeError, structure_fields};
+use crate::ComputeOutcome;
 
 /// The stdlib's zero-arg `structure()`: every field at its `.ri`-declared
 /// default, a defaultless one absent.
@@ -41,6 +42,43 @@ pub(crate) fn check_honored_set(
             Some(not_honored.param),
             DecodeFailure::NotHonored(not_honored),
         )),
+    }
+}
+
+/// The outcome a trampoline returns once [`check_honored_set`] has passed:
+/// the check's coded not-applicable warnings lead the outcome's own
+/// diagnostics. A Completed or Failed outcome gets them spliced in front of
+/// its `diagnostics`, everything else kept; Cancelled is returned unchanged.
+pub(crate) fn with_honored_set_warnings(
+    outcome: ComputeOutcome,
+    warnings: Vec<Diagnostic>,
+) -> ComputeOutcome {
+    if warnings.is_empty() {
+        return outcome;
+    }
+    let lead = |own: Vec<Diagnostic>| warnings.into_iter().chain(own).collect();
+    match outcome {
+        ComputeOutcome::Completed {
+            result,
+            new_warm_state,
+            cost_per_byte,
+            diagnostics,
+            structured_detail,
+        } => ComputeOutcome::Completed {
+            result,
+            new_warm_state,
+            cost_per_byte,
+            diagnostics: lead(diagnostics),
+            structured_detail,
+        },
+        ComputeOutcome::Failed {
+            diagnostics,
+            structured_detail,
+        } => ComputeOutcome::Failed {
+            diagnostics: lead(diagnostics),
+            structured_detail,
+        },
+        ComputeOutcome::Cancelled => ComputeOutcome::Cancelled,
     }
 }
 
