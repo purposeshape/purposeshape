@@ -45,6 +45,7 @@ use crate::compile_builder::fields_phase::build_field_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
 use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::compile_builder::pass_schedule::{PassSchedule, PassStep};
+use crate::compile_builder::prelude_registries::PreludeRegistries;
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
 use crate::conformance::ObligationProvenance;
 use crate::conformance::arg_conformance::{
@@ -55,9 +56,7 @@ use crate::conformance::joint_bound::check_expr_mechanism_joint_bound;
 use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::connect::PendingConnectAutoParam;
 use crate::diagnostics::same_diagnostic;
-use crate::entity::{
-    AutoResolutionRequest, PendingSubOverrideAuto, PreludeRegistries, compile_entity,
-};
+use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto, compile_entity};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::pending_bound_check::PendingBoundCheck;
@@ -159,18 +158,16 @@ pub(crate) fn phase_entities(
     // matches ImportDecl.path (see task 2226).
     let mut resolved_import_paths: Option<HashSet<String>> = None;
 
-    // task 5867: prelude templates keyed by name for SUB-TARGET resolution
-    // (`entity::resolve_sub_target_template`), which the `Sub` pre-passes in
-    // `entity.rs` consult to record each sub's facts (`CompilationScope::record_sub`,
-    // `record_match_arm_cluster`).
+    // task 5867: SUB-TARGET resolution (`prelude_registries::resolve_sub_target_template`),
+    // which the `Sub` pre-passes in `entity.rs` consult to record each sub's
+    // facts (`CompilationScope::record_sub`, `record_match_arm_cluster`), reads
+    // `tier_env.sub_target_view()`: prelude templates keyed by name.
     //
-    // This one carries NO `EntityKind` filter, and must not: sub targets may be
+    // That view carries NO `EntityKind` filter, and must not: sub targets may be
     // occurrences — `sub o = STLOutput(…)` is a shipped shape (reify-cli's
     // `output_driver_*.ri` fixtures). MEASURED: resolving sub targets against
     // the Structure-filtered map below leaves `let res = self.o.resolution`
     // typed `Type::Error` with a bogus `RealizationDecl`.
-    let prelude_sub_target_registry: &HashMap<String, &TopologyTemplate> =
-        tier_env.sub_target_view();
 
     // task 3540 (SIR-α): the prelude ctor view, so the expression-lowering site
     // can recognise `Foo()` as a structure constructor (esc-3540-177 RULING 1);
@@ -183,10 +180,10 @@ pub(crate) fn phase_entities(
         ObligationProvenance::new(&parsed.declarations, tier_env.tier_templates());
 
     // One bundle for the entity-compile recursion, so the two prelude views
-    // cannot be transposed at a call site (they are read by field name).
+    // cannot be transposed at a call site (they are read by method name off
+    // the tier env).
     let prelude_registries = PreludeRegistries {
         tier_env: &tier_env,
-        sub_target: prelude_sub_target_registry,
         local_entity_names: &local_entity_names,
         trait_home_enums: &trait_home_enums,
         obligation_provenance: &obligation_provenance,
@@ -866,9 +863,9 @@ fn compile_entity_decl(
     templates: &mut Vec<TopologyTemplate>,
     rejected_param_defaults: &mut RejectedParamDefaults,
     // task 5867: the prelude-derived lookup tables, bundled — see
-    // `entity::PreludeRegistries` for why they travel as one named-field value
-    // rather than as adjacent same-typed positional parameters.
-    prelude_registries: &PreludeRegistries<'_, '_, '_>,
+    // `prelude_registries::PreludeRegistries` for why they travel as one
+    // named-field value rather than as adjacent same-typed positional parameters.
+    prelude_registries: &PreludeRegistries<'_, '_>,
     // The module being compiled (C-I4, C-I7).
     module: &reify_core::ModulePath,
 ) {
