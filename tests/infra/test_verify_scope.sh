@@ -71,8 +71,8 @@ make_fixture FIX
 echo ""
 echo "--- Scenario 1: docs/*.md + *.yaml only -> no Rust, no GUI ---"
 plan_for "$FIX" staged docs/note.md config/thing.yaml
-assert "docs/yaml-only: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "docs/yaml-only: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "docs/yaml-only: exactly two command leaves — the cited-test-path and canonical-config-path gates (tasks #7831, #7797), nothing heavy" \
     test "$(plan_cmdcount)" -eq 2
 assert "docs/yaml-only: one leaf IS tests/infra/test_cited_test_paths_resolve.sh" \
@@ -110,8 +110,8 @@ echo ""
 echo "--- Scenario PG-1: docs + manifest + NEW prd-gate .ri fixture -> no heavy checks, THREE cheap leaves (tasks 6817, #7831, #7797) ---"
 plan_for "$FIX" staged docs/prds/v0_6/foo.md docs/prds/v0_6/foo.capability-manifest.yaml \
     tests/prd-gate/fixtures/new_prd_fixture.ri
-assert "PG-1/docs+fixture: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "PG-1/docs+fixture: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "PG-1/docs+fixture: exactly three command leaves — the cheap PTODO, cited-test-path and canonical-config-path gates, not a re-escalation" \
     test "$(plan_cmdcount)" -eq 3
 assert "PG-1/docs+fixture: hook still completes in seconds — no cargo nextest --workspace" \
@@ -133,8 +133,8 @@ printf '// scope probe: a compiled test reads %s\n' tests/prd-gate/fixtures/geom
 git -C "$FIX" add tests/pg_probe/coupled_fixture_probe.rs
 git -C "$FIX" commit -q -m "probe: a *.rs naming a prd-gate fixture"
 plan_for "$FIX" staged tests/prd-gate/fixtures/geometry_let_selector_consumer.ri
-assert "PG-2/coupled fixture: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (a tracked *.rs names it)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_OUT"
+assert "PG-2/coupled fixture: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (a tracked *.rs names it)" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 echo ""
 echo "--- Scenario PG-3: tests/prd-gate/*.json (non-.ri) -> stays conservative (control) ---"
@@ -143,7 +143,7 @@ echo "--- Scenario PG-3: tests/prd-gate/*.json (non-.ri) -> stays conservative (
 # deliberate act, which this control turns into an explicit test edit.
 plan_for "$FIX" staged tests/prd-gate/corpus-probe-set.json
 assert "PG-3/probe-set json: RUN_RUST=1 (carve-out is fixtures/*.ri, not tests/prd-gate/**)" \
-    plan_has 'RUN_RUST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1
 
 echo ""
 echo "--- Scenario PG-4: examples/**/*.ri -> stays conservative (control) ---"
@@ -152,7 +152,7 @@ echo "--- Scenario PG-4: examples/**/*.ri -> stays conservative (control) ---"
 # test input.
 plan_for "$FIX" staged examples/foo/bar.ri
 assert "PG-4/examples .ri: RUN_RUST=1 (examples/*.ri is in reify-eval's corpus sweep)" \
-    plan_has 'RUN_RUST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1
 
 echo ""
 echo "--- Scenario PG-5: crate change + NEW prd-gate fixture together -> RUN_RUST=1 (control: the arm never subtracts) ---"
@@ -160,7 +160,7 @@ echo "--- Scenario PG-5: crate change + NEW prd-gate fixture together -> RUN_RUS
 # mixed diff can never be masked by the new no-heavy arm.
 plan_for "$FIX" staged crates/reify-doc/src/lib.rs tests/prd-gate/fixtures/new_prd_fixture.ri
 assert "PG-5/mixed diff: RUN_RUST=1 (monotone accumulator — the fixture arm cannot subtract)" \
-    plan_has 'RUN_RUST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1
 
 # ---------------------------------------------------------------------------
 # Scenario PG-RENAME/PG-RENAME-b: the RENAME vector (task 5536 amendment).
@@ -197,14 +197,14 @@ echo "--- Scenario PG-RENAME: git mv of a Rust-consumed fixture -> RUN_RUST=1 (s
 plan_for_staged_rename "$FIX_PGR" tests/prd-gate/fixtures/geometry_let_selector_consumer.ri \
                        tests/prd-gate/fixtures/renamed_probe_v2.ri
 assert "PG-RENAME: renaming a coupled fixture still classifies RUN_RUST=1 (destination basename alone would say no-heavy)" \
-    plan_has 'RUN_RUST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1
 
 echo ""
 echo "--- Scenario PG-RENAME-b: git mv of an UNCOUPLED fixture -> still no heavy checks (control: recovery does not over-escalate) ---"
 plan_for_staged_rename "$FIX_PGR" tests/prd-gate/fixtures/uncoupled_probe.ri \
                        tests/prd-gate/fixtures/uncoupled_probe_v2.ri
-assert "PG-RENAME-b: renaming an uncoupled fixture stays RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "PG-RENAME-b: renaming an uncoupled fixture stays RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 
 # ---------------------------------------------------------------------------
 # Scenario PG-DRIFT-LEDGER / PG-DRIFT-DIR: the coupling premises (task 5536).
@@ -323,8 +323,8 @@ assert "PT-1: plan contains tests/infra/test_reify_audit_ptodo.sh selective leaf
     plan_has 'tests/infra/test_reify_audit_ptodo\.sh'
 assert "PT-1: leaf runs through the selective-infra timeout+bash loop shape" \
     plan_has 'test_reify_audit_ptodo.*timeout.*bash'
-assert "PT-1: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0 unchanged (gate ADDED, not a re-escalation)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "PT-1: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0 unchanged (gate ADDED, not a re-escalation)" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "PT-1: still no cargo test/nextest workspace pass (5536's win preserved)" \
     plan_lacks 'cargo (test|nextest run) --workspace'
 assert "PT-1: still no cargo clippy (5536's win preserved)" \
@@ -510,8 +510,8 @@ assert "CT-1: plan contains the tests/infra/test_cited_test_paths_resolve.sh sel
     plan_has 'tests/infra/test_cited_test_paths_resolve\.sh'
 assert "CT-1: leaf runs through the selective-infra timeout+bash loop shape" \
     plan_has 'test_cited_test_paths_resolve.*timeout.*bash'
-assert "CT-1: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0 unchanged (gate ADDED, not a re-escalation)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "CT-1: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0 unchanged (gate ADDED, not a re-escalation)" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "CT-1: no cargo test/nextest workspace pass (the gate is hermetic bash — 0.76s of scan inside an 11-18s leaf)" \
     plan_lacks 'cargo (test|nextest run) --workspace'
 assert "CT-1: no cargo clippy" plan_lacks 'cargo clippy'
@@ -669,8 +669,8 @@ assert "CANON-MERGE-SUPPRESSED: no selective tests/infra/test_orchestrator_confi
 echo ""
 echo "--- Scenario 2: gui/src/*.ts -> GUI only (Rust skipped) ---"
 plan_for "$FIX" staged gui/src/editor/foo.ts
-assert "gui/src: scope decision RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "gui/src: scope decision RUN_RUST=0, RUN_GUI=1, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "gui/src: GUI npm block present" plan_has 'cd gui &&'
 assert "gui/src: no cargo clippy" plan_lacks 'cargo clippy'
 assert "gui/src: no cargo test/nextest pass" plan_lacks 'cargo (test|nextest run) --workspace'
@@ -683,8 +683,8 @@ assert "gui/src: no tree-sitter generate (Rust prereq)" plan_lacks 'tree-sitter-
 echo ""
 echo "--- Scenario 3: crates/reify-doc (non-OCCT) -> ungated tail, NO gated ---"
 plan_for "$FIX" staged crates/reify-doc/src/lib.rs
-assert "reify-doc: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "reify-doc: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "reify-doc: clippy present" plan_has 'cargo clippy --workspace'
 # Runner identity: verify refuses to plan without cargo-nextest
 # (test_verify_plan_cases.py TestStartup).
@@ -699,7 +699,7 @@ echo ""
 echo "--- Scenario 4: crates/reify-eval (OCCT-touching) -> gated + ungated ---"
 plan_for "$FIX" staged crates/reify-eval/src/cache.rs
 assert "reify-eval: scope decision RUN_OCCT_GATE=1" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_OUT"
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "reify-eval: no gated OCCT pass (task 4451: OCCT folded into nextest pool)" plan_lacks 'cargo-test-occt-gated\.sh'
 assert "reify-eval: nextest workspace pass present (OCCT folded in, task 4451)" plan_has 'cargo (test|nextest run) --workspace'
 assert "reify-eval: nextest workspace pass has NO --exclude (task 4451)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
@@ -710,8 +710,8 @@ assert "reify-eval: nextest workspace pass has NO --exclude (task 4451)" plan_la
 echo ""
 echo "--- Scenario 5: gui/src-tauri -> Rust+GUI, OCCT-clean (no gated pass) ---"
 plan_for "$FIX" staged gui/src-tauri/src/main.rs
-assert "gui/src-tauri: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "gui/src-tauri: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "gui/src-tauri: clippy present" plan_has 'cargo clippy --workspace'
 assert "gui/src-tauri: gated OCCT pass ABSENT" plan_lacks 'cargo-test-occt-gated\.sh'
 
@@ -722,7 +722,7 @@ echo ""
 echo "--- Scenario 6: Cargo.lock -> workspace-global, gated ---"
 plan_for "$FIX" staged Cargo.lock
 assert "Cargo.lock: scope decision RUN_OCCT_GATE=1" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_OUT"
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "Cargo.lock: no gated OCCT pass (task 4451: OCCT folded into nextest pool)" plan_lacks 'cargo-test-occt-gated\.sh'
 assert "Cargo.lock: nextest workspace pass present with no --exclude (task 4451)" plan_has 'cargo (test|nextest run) --workspace'
 assert "Cargo.lock: nextest workspace pass has NO --exclude (OCCT folded in)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
@@ -733,8 +733,8 @@ assert "Cargo.lock: nextest workspace pass has NO --exclude (OCCT folded in)" pl
 echo ""
 echo "--- Scenario 7: unknown top-level path -> conservative gate ---"
 plan_for "$FIX" staged some_unrecognised_file
-assert "unknown path: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_OUT"
+assert "unknown path: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 # ---------------------------------------------------------------------------
 # Scenario 8: MERGE_HEAD forces --scope all even with a docs-only stage
@@ -749,10 +749,10 @@ fixture_plan "$FIX" "Scenario 8: MERGE_OUT" MERGE_OUT bash scripts/verify.sh all
 rm -f "$FIX/.git/MERGE_HEAD"
 git -C "$FIX" reset -q -- . 2>/dev/null || true
 rm -f "$FIX/docs/note.md"
-assert "MERGE_HEAD: docs-only stage is overridden to full scope (RUN_RUST=1 RUN_OCCT_GATE=1)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$MERGE_OUT"
+assert "MERGE_HEAD: docs-only stage is overridden to full scope (RUN_RUST=1, RUN_OCCT_GATE=1)" \
+    plan_header_fields_are "$MERGE_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "MERGE_HEAD: scope reported as all in plan header" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$MERGE_OUT"
+    plan_header_fields_are "$MERGE_OUT" plan scope all
 
 # ---------------------------------------------------------------------------
 # Scenario 9: --print-plan is a pure dry run (exit 0, no index mutation)
@@ -810,10 +810,10 @@ git -C "$FIX_MOD" commit -q -m "seed MODIFY/DELETE/RENAME-vector targets"
 echo ""
 echo "--- Scenario B1: docs-only branch -> no Rust, no GUI, empty plan ---"
 plan_for_branch "$FIX_B" docs/note.md
-assert "branch/docs: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "branch/docs: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "branch/docs: scope=branch reported in plan header" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=branch"' _ "$PLAN_OUT"
+    plan_header_fields_are "$PLAN_OUT" plan scope branch
 assert "branch/docs: zero command leaves (empty plan)" \
     test "$(plan_cmdcount)" -eq 0
 
@@ -826,8 +826,8 @@ echo ""
 echo "--- Scenario PG-1b: docs + manifest + NEW prd-gate .ri fixture on a BRANCH -> no heavy checks ---"
 plan_for_branch "$FIX_B" docs/prds/v0_6/foo.md docs/prds/v0_6/foo.capability-manifest.yaml \
     tests/prd-gate/fixtures/new_prd_fixture.ri
-assert "PG-1b/branch docs+fixture: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "PG-1b/branch docs+fixture: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "PG-1b/branch docs+fixture: zero command leaves (empty plan)" \
     test "$(plan_cmdcount)" -eq 0
 
@@ -949,8 +949,8 @@ assert "PT-RATCHET-FUTUREROW: that leaf is UN-ARMED (the branch-scope guard decl
 echo ""
 echo "--- Scenario B2: crates/reify-doc (non-OCCT) branch -> ungated tail, NO gated ---"
 plan_for_branch "$FIX_B" crates/reify-doc/src/lib.rs
-assert "branch/reify-doc: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "branch/reify-doc: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "branch/reify-doc: clippy present" plan_has 'cargo clippy --workspace'
 assert "branch/reify-doc: nextest workspace pass present (no --exclude, task 4451)" plan_has 'cargo (test|nextest run) --workspace'
 assert "branch/reify-doc: nextest workspace pass has NO --exclude (OCCT folded in, task 4451)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
@@ -962,8 +962,8 @@ assert "branch/reify-doc: gated OCCT pass ABSENT" plan_lacks 'cargo-test-occt-ga
 echo ""
 echo "--- Scenario B3: gui/src/*.ts branch -> GUI only (Rust skipped) ---"
 plan_for_branch "$FIX_B" gui/src/editor/foo.ts
-assert "branch/gui/src: scope decision RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "branch/gui/src: scope decision RUN_RUST=0, RUN_GUI=1, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "branch/gui/src: GUI npm block present" plan_has 'cd gui &&'
 assert "branch/gui/src: no cargo clippy" plan_lacks 'cargo clippy'
 assert "branch/gui/src: no cargo test/nextest pass" plan_lacks 'cargo (test|nextest run) --workspace'
@@ -992,7 +992,7 @@ git -C "$FIX_B5" add crates/reify-doc/src/lib.rs
 fixture_plan "$FIX_B5" "Scenario B5: PLAN_B5" PLAN_B5 bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 # FIX_B5 left dirty; cleaned up by the EXIT trap via _TMPDIRS.
 assert "B5/staged-uncommitted: RUN_RUST=1 (staged file classified by --scope branch)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1"' _ "$PLAN_B5"
+    plan_header_fields_are "$PLAN_B5" scope RUN_RUST 1
 assert "B5/staged-uncommitted: gated OCCT pass ABSENT (reify-doc is non-OCCT)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "cargo-test-occt-gated"' _ "$PLAN_B5"
 
@@ -1007,8 +1007,8 @@ assert "B5/staged-uncommitted: gated OCCT pass ABSENT (reify-doc is non-OCCT)" \
 echo ""
 echo "--- Scenario B6: crates/reify-eval (OCCT-touching) branch -> gated pass present ---"
 plan_for_branch "$FIX_B" crates/reify-eval/src/lib.rs
-assert "branch/reify-eval: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_OUT"
+assert "branch/reify-eval: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "branch/reify-eval: no gated OCCT pass (task 4451: OCCT folded into nextest pool)" plan_lacks 'cargo-test-occt-gated\.sh'
 assert "branch/reify-eval: nextest workspace pass present (OCCT in pool, task 4451)" plan_has 'cargo (test|nextest run) --workspace'
 assert "branch/reify-eval: nextest workspace pass has NO --exclude (task 4451)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
@@ -1033,9 +1033,9 @@ rm -f "$FIX_B4/.git/MERGE_HEAD"
 git -C "$FIX_B4" checkout -q main
 git -C "$FIX_B4" branch -q -D task-branch
 assert "B4/MERGE_HEAD+branch: scope=all in plan header (merge forces full scope)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_B4"
-assert "B4/MERGE_HEAD+branch: full scope (RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_B4"
+    plan_header_fields_are "$PLAN_B4" plan scope all
+assert "B4/MERGE_HEAD+branch: full scope (RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1)" \
+    plan_header_fields_are "$PLAN_B4" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 # ---------------------------------------------------------------------------
 # Scenario C5: no local main ref -> fail-wide to scope=all (contract C5)
@@ -1047,9 +1047,9 @@ make_branch_fixture FIX_C5
 git -C "$FIX_C5" branch -m main work  # rename main so no local 'main' ref exists
 fixture_plan "$FIX_C5" "Scenario C5: PLAN_C5" PLAN_C5 bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 assert "C5/no-main: scope=all in plan header (fail-wide, contract C5)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_C5"
-assert "C5/no-main: full scope forced (RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_C5"
+    plan_header_fields_are "$PLAN_C5" plan scope all
+assert "C5/no-main: full scope forced (RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1)" \
+    plan_header_fields_are "$PLAN_C5" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 # ---------------------------------------------------------------------------
 # Scenario B-LAYOUT: a test unit a branch grows in a consolidatable crate
@@ -1160,7 +1160,7 @@ plan_for_branch_modify "$FIX_MOD" crates/reify-eval/src/lib.rs
 assert "B-LAYOUT-mod-src: plan LACKS test_harness_layout.sh (a modified non-test file never fires)" \
     plan_lacks 'tests/infra/test_harness_layout\.sh'
 assert "B-LAYOUT-mod-src: plan non-empty (helper produced a real plan — a modified crates/reify-eval/src/lib.rs forces the Rust poles)" \
-    plan_has 'RUN_RUST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1
 
 # ---------------------------------------------------------------------------
 # Scenario B-LAYOUT-merge: DF_VERIFY_ROLE=merge + a consolidatable-crate test
@@ -1186,7 +1186,7 @@ git -C "$FIX_LAYOUT_MERGE" checkout -q main
 git -C "$FIX_LAYOUT_MERGE" branch -q -D task-branch
 # FIX_LAYOUT_MERGE left dirty; cleaned up by the EXIT trap via _TMPDIRS.
 assert "B-LAYOUT-merge: scope=all in plan header (DF_VERIFY_ROLE=merge forces full scope)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_LAYOUT_MERGE"
+    plan_header_fields_are "$PLAN_LAYOUT_MERGE" plan scope all
 assert "B-LAYOUT-merge: selective harness-layout pole ABSENT (run_all.sh owns it wholesale at the merge tier)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "tests/infra/test_harness_layout\.sh"' _ "$PLAN_LAYOUT_MERGE"
 
@@ -1302,7 +1302,7 @@ fixture_plan "$FIX_MOD" "Scenario B-PDIAG-del: PLAN_OUT" PLAN_OUT bash scripts/v
 git -C "$FIX_MOD" checkout -q main
 git -C "$FIX_MOD" branch -q -D task-branch
 assert "B-PDIAG-del-vacuity: the deletion reached decide_scope (RUN_RUST=1), so the absence below is the selector's choice" \
-    plan_has 'RUN_RUST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1
 assert "B-PDIAG-del: plan LACKS test_reify_audit_pdiag.sh" \
     plan_lacks "$_PDIAG_LEAF"
 
@@ -1353,7 +1353,7 @@ rm -f "$FIX_B/crates/reify-eval/src/pdiag_probe.rs"
 assert "B-PDIAG-merge-vacuity: the SAME branch under plain --scope branch DOES emit the PDIAG leaf" \
     plan_has "$_PDIAG_LEAF"
 assert "B-PDIAG-merge: scope=all in plan header (DF_VERIFY_ROLE=merge forces full scope)" \
-    plan_match "$_PDIAG_PLAN_MERGE" 'scope=all'
+    plan_header_fields_are "$_PDIAG_PLAN_MERGE" plan scope all
 assert "B-PDIAG-merge: selective PDIAG leaf ABSENT (run_all.sh owns it wholesale at the merge tier)" \
     refute plan_match "$_PDIAG_PLAN_MERGE" "$_PDIAG_LEAF"
 assert "B-PDIAG-all: selective PDIAG leaf ABSENT under --scope all" \
@@ -1526,7 +1526,7 @@ rm -f "$FIX_B/crates/reify-mcp/src/tools/chunks/pdoccover_merge_probe.md"
 assert "B-PDOCCOVER-merge-vacuity: the SAME branch under plain --scope branch DOES emit the PDOCCOVER leaf" \
     plan_has "$_PDOCCOVER_LEAF"
 assert "B-PDOCCOVER-merge: scope=all in plan header (DF_VERIFY_ROLE=merge forces full scope)" \
-    plan_match "$_PDOCCOVER_PLAN_MERGE" 'scope=all'
+    plan_header_fields_are "$_PDOCCOVER_PLAN_MERGE" plan scope all
 assert "B-PDOCCOVER-merge: selective PDOCCOVER leaf ABSENT (run_all.sh owns it wholesale at the merge tier)" \
     refute plan_match "$_PDOCCOVER_PLAN_MERGE" "$_PDOCCOVER_LEAF"
 assert "B-PDOCCOVER-all: selective PDOCCOVER leaf ABSENT under --scope all" \
@@ -1593,11 +1593,11 @@ git -C "$FIX_DEL_CRATE" checkout -q main
 git -C "$FIX_DEL_CRATE" branch -q -D task-branch
 # FIX_DEL_CRATE left dirty; cleaned up by the EXIT trap via _TMPDIRS.
 assert "DEL-crate-branch: scope=branch reported in plan header" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=branch"' _ "$PLAN_DEL_CRATE"
-assert "DEL-crate-branch: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 (deleted non-OCCT crate classified)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_DEL_CRATE"
+    plan_header_fields_are "$PLAN_DEL_CRATE" plan scope branch
+assert "DEL-crate-branch: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0 (deleted non-OCCT crate classified)" \
+    plan_header_fields_are "$PLAN_DEL_CRATE" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "DEL-crate-branch/override: NARROW_ACTIVE=1 affected=reify-doc (non-global deletion narrows when override set)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "NARROW_ACTIVE=1 affected=reify-doc"' _ "$PLAN_DEL_CRATE_NARROWED"
+    plan_header_fields_are "$PLAN_DEL_CRATE_NARROWED" narrowing NARROW_ACTIVE 1 affected reify-doc
 
 # ---------------------------------------------------------------------------
 # Scenario DEL-occt-branch: deleting an OCCT-touching crate file on a branch
@@ -1626,8 +1626,8 @@ fixture_plan "$FIX_DEL_OCCT" "Scenario DEL-occt-branch: PLAN_DEL_OCCT" PLAN_DEL_
 git -C "$FIX_DEL_OCCT" checkout -q main
 git -C "$FIX_DEL_OCCT" branch -q -D task-branch
 # FIX_DEL_OCCT left dirty; cleaned up by the EXIT trap via _TMPDIRS.
-assert "DEL-occt-branch: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (deleted OCCT-touching crate forces gate)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_DEL_OCCT"
+assert "DEL-occt-branch: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (deleted OCCT-touching crate forces gate)" \
+    plan_header_fields_are "$PLAN_DEL_OCCT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 # ---------------------------------------------------------------------------
 # Scenario DEL-global-branch: deleting a workspace-global (Cargo.lock) on a
@@ -1648,10 +1648,10 @@ fixture_plan "$FIX_DEL_GLOBAL" "Scenario DEL-global-branch: PLAN_DEL_GLOBAL" PLA
 git -C "$FIX_DEL_GLOBAL" checkout -q main
 git -C "$FIX_DEL_GLOBAL" branch -q -D task-branch
 # FIX_DEL_GLOBAL left dirty; cleaned up by the EXIT trap via _TMPDIRS.
-assert "DEL-global-branch: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (deleted workspace-global -> conservative gate)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_DEL_GLOBAL"
+assert "DEL-global-branch: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (deleted workspace-global -> conservative gate)" \
+    plan_header_fields_are "$PLAN_DEL_GLOBAL" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "DEL-global-branch: NARROW_ACTIVE=0 affected=ALL (deleted global defeats narrowing)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "NARROW_ACTIVE=0 affected=ALL"' _ "$PLAN_DEL_GLOBAL"
+    plan_header_fields_are "$PLAN_DEL_GLOBAL" narrowing NARROW_ACTIVE 0 affected ALL
 
 # ---------------------------------------------------------------------------
 # Scenario DEL-crate-staged: staging the deletion of a non-OCCT crate file
@@ -1670,8 +1670,8 @@ git -C "$FIX_DEL_STAGED" rm -q crates/reify-doc/src/lib.rs
 fixture_plan "$FIX_DEL_STAGED" "Scenario DEL-crate-staged: PLAN_DEL_STAGED" PLAN_DEL_STAGED bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan
 # FIX_DEL_STAGED left dirty (deletion staged, uncommitted); cleaned up by the
 # EXIT trap via _TMPDIRS.
-assert "DEL-crate-staged: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 (staged deletion of non-OCCT crate classified)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_DEL_STAGED"
+assert "DEL-crate-staged: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0 (staged deletion of non-OCCT crate classified)" \
+    plan_header_fields_are "$PLAN_DEL_STAGED" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0
 
 # ===========================================================================
 # Branch-scope narrowing scenarios: REIFY_AFFECTED_CRATES_OVERRIDE drives
@@ -1717,7 +1717,7 @@ plan_for_branch_narrowed "$FIX_B" "reify-doc reify-eval" crates/reify-doc/src/li
 assert "Intersect/C3: PLAN_OUT non-empty (verify.sh exited OK)" \
     bash -c '[ -n "$1" ]' _ "$PLAN_OUT"
 assert "Intersect/C3: RUN_OCCT_GATE=0 from changed file (reify-doc is non-OCCT)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+    plan_header_fields_are "$PLAN_OUT" scope RUN_OCCT_GATE 0
 assert "Intersect/C3: no cargo-test-occt-gated.sh in plan (task 4451: OCCT folded into nextest pool)" \
     bash -c '! printf "%s\n" "$1" | grep -q "cargo-test-occt-gated\.sh"' _ "$PLAN_OUT"
 # Same runner-agnostic convention as the plan_has/plan_lacks asserts above
@@ -1851,9 +1851,9 @@ fixture_plan "$FIX_MG_B6A" "Scenario MG-B6a: PLAN_MG_B6A" PLAN_MG_B6A DF_VERIFY_
 git -C "$FIX_MG_B6A" checkout -q main
 git -C "$FIX_MG_B6A" branch -q -D task-branch
 assert "MG-B6a: scope=all in plan header (role=merge forces full scope)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_MG_B6A"
-assert "MG-B6a: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (forced scope=all -> full workspace)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_MG_B6A"
+    plan_header_fields_are "$PLAN_MG_B6A" plan scope all
+assert "MG-B6a: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (forced scope=all -> full workspace)" \
+    plan_header_fields_are "$PLAN_MG_B6A" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "MG-B6a: clippy keeps --workspace (override narrowing defeated by role-guard)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_MG_B6A"
 assert "MG-B6a: ungated tail keeps --workspace (override narrowing defeated by role-guard)" \
@@ -1897,9 +1897,9 @@ fixture_plan "$FIX_MG_B6B" "Scenario MG-B6b: PLAN_MG_B6B" PLAN_MG_B6B DF_VERIFY_
 git -C "$FIX_MG_B6B" checkout -q main
 git -C "$FIX_MG_B6B" branch -q -D task-branch
 assert "MG-B6b: scope=all in plan header (docs-only branch forced to full scope)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_MG_B6B"
-assert "MG-B6b: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (forced full scope, not empty docs plan)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_MG_B6B"
+    plan_header_fields_are "$PLAN_MG_B6B" plan scope all
+assert "MG-B6b: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (forced full scope, not empty docs plan)" \
+    plan_header_fields_are "$PLAN_MG_B6B" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 # ---------------------------------------------------------------------------
 # Scenario MG-B5: merge gate full; no narrowing ON THE NARROWING AXIS
@@ -1975,7 +1975,7 @@ fixture_plan "$FIX_MG_B5" "Scenario MG-B5: PLAN_MG_B5_CONTROL" PLAN_MG_B5_CONTRO
 git -C "$FIX_MG_B5" checkout -q main
 git -C "$FIX_MG_B5" branch -q -D task-branch
 assert "MG-B5: scope=all in plan header" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_MG_B5"
+    plan_header_fields_are "$PLAN_MG_B5" plan scope all
 assert "MG-B5: clippy keeps --workspace (scope=all ignores override, C1 contract)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_MG_B5"
 assert "MG-B5: nextest debug tail keeps --workspace (task 4451: OCCT folded in, no --exclude)" \
@@ -2090,7 +2090,7 @@ fixture_plan "$FIX_PT_MERGE" "Scenario PT-CTRL-MERGE: PLAN_PT_MERGE" PLAN_PT_MER
 git -C "$FIX_PT_MERGE" checkout -q main
 git -C "$FIX_PT_MERGE" branch -q -D task-branch
 assert "PT-CTRL-MERGE: scope=all in plan header (role=merge forces full scope even though --scope staged was requested)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_PT_MERGE"
+    plan_header_fields_are "$PLAN_PT_MERGE" plan scope all
 assert "PT-CTRL-MERGE: plan lacks the selective ptodo leaf (INV-5 exactly-one — the full run_all.sh pool already runs test_reify_audit_ptodo.sh wholesale at merge; a selective copy would double-run it)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "tests/infra/test_reify_audit_ptodo\.sh"' _ "$PLAN_PT_MERGE"
 
@@ -2117,9 +2117,9 @@ fixture_plan "$FIX_BG_B6B" "Scenario BG-B6b: PLAN_BG_B6B" PLAN_BG_B6B DF_VERIFY_
 git -C "$FIX_BG_B6B" checkout -q main
 git -C "$FIX_BG_B6B" branch -q -D task-branch
 assert "BG-B6b: scope=all in plan header (background forces full scope despite --scope branch)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_BG_B6B"
-assert "BG-B6b: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (forced full scope, not a narrowed branch plan)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_BG_B6B"
+    plan_header_fields_are "$PLAN_BG_B6B" plan scope all
+assert "BG-B6b: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (forced full scope, not a narrowed branch plan)" \
+    plan_header_fields_are "$PLAN_BG_B6B" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 # ===========================================================================
 # VS-* scenarios: selective infra test injection (task 4523)
@@ -2328,10 +2328,10 @@ assert "DS-neg: plan lacks test_verify_compile_gate glob (unmapped doc, no selec
 # stays narrow. GEC-RENAME (review round 2 point 2) pins the rename gap.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario GEC-pos: docs/gui-event-channels.md only -> RUN_RUST=0 RUN_GUI=1 (task 6281) ---"
+echo "--- Scenario GEC-pos: docs/gui-event-channels.md only -> RUN_RUST=0, RUN_GUI=1 (task 6281) ---"
 plan_for "$FIX" staged docs/gui-event-channels.md
-assert "GEC-pos: scope decision RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "GEC-pos: scope decision RUN_RUST=0, RUN_GUI=1, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "GEC-pos: Rust-side consumer selected via the infra-test map (independent of RUN_RUST)" \
     plan_has 'tests/infra/test_check_event_inventory.sh'
 assert "GEC-pos: GUI npm block present (carries eventChannelConsumerCoverage.test.ts)" \
@@ -2340,8 +2340,8 @@ assert "GEC-pos: GUI npm block present (carries eventChannelConsumerCoverage.tes
 echo ""
 echo "--- Scenario GEC-neg: unrelated docs/*.md file -> stays no heavy checks (control) ---"
 plan_for "$FIX" staged docs/some-other-doc.md
-assert "GEC-neg: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "GEC-neg: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 
 echo ""
 echo "--- Scenario GEC-neg2: docs/gui-event-channels/solver-progress.md (per-channel spec page) -> stays no heavy checks (control) ---"
@@ -2352,8 +2352,8 @@ echo "--- Scenario GEC-neg2: docs/gui-event-channels/solver-progress.md (per-cha
 # every one of those pages; this scenario only stays green while the
 # carve-out is scoped to the single top-level doc.
 plan_for "$FIX" staged docs/gui-event-channels/solver-progress.md
-assert "GEC-neg2: scope decision RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "GEC-neg2: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 
 # ---------------------------------------------------------------------------
 # Scenario GEC-RENAME (task 6281 review round 2): a git mv of
@@ -2375,10 +2375,10 @@ git -C "$FIX_GECR" add docs/gui-event-channels.md
 git -C "$FIX_GECR" commit -q -m "seed GEC-RENAME source"
 
 echo ""
-echo "--- Scenario GEC-RENAME: git mv of docs/gui-event-channels.md -> RUN_RUST=1 RUN_GUI=1 (source recovered from the R entry) ---"
+echo "--- Scenario GEC-RENAME: git mv of docs/gui-event-channels.md -> RUN_RUST=1, RUN_GUI=1 (source recovered from the R entry) ---"
 plan_for_staged_rename "$FIX_GECR" docs/gui-event-channels.md docs/gui-event-channels-v2.md
-assert "GEC-RENAME: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 (rename source forces rust=1)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
+assert "GEC-RENAME: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0 (rename source forces rust=1)" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0
 
 # ---------------------------------------------------------------------------
 # EX-1 (task 7427): examples/**/*.ri keeps today's full classification.
@@ -2391,16 +2391,16 @@ assert "GEC-RENAME: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 (rename 
 # pins the mapping as never-SUBTRACTING heavy checks.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario EX-1: examples/*.ri staged -> RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (control) ---"
+echo "--- Scenario EX-1: examples/*.ri staged -> RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (control) ---"
 plan_for "$FIX" staged examples/foo.ri
-assert "EX-1: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1'
+assert "EX-1: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 echo ""
 echo "--- Scenario EX-1n: NESTED examples/<dir>/*.ri staged -> same classification ---"
 plan_for "$FIX" staged examples/auto/probe.ri
-assert "EX-1n: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (case glob * spans /)" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1'
+assert "EX-1n: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (case glob * spans /)" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 
 # ---------------------------------------------------------------------------
 # GV-* (task 7427): the vitest lane is gated on the affected-crate closure.
@@ -2420,10 +2420,9 @@ assert "EX-1n: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (case glob * 
 # tests/infra/test_affected_crates_lib.sh (reify-doc's closure excludes
 # reify-gui; reify-eval's includes it), so they cannot drift into fiction.
 #
-# The header field is APPENDED after RUN_OCCT_GATE, never inserted — the same
-# convention scripts/verify.sh documents for the adjacent `closure=` field.
-# Each assertion below matches the full RUN_RUST=… RUN_GUI=… RUN_OCCT_GATE=…
-# RUN_GUI_VITEST=… run, so a reordering fails here too.
+# Each classification assertion below reads RUN_RUST, RUN_GUI, RUN_OCCT_GATE and
+# RUN_GUI_VITEST by name through plan_header_fields_are, so it holds wherever
+# the printer places a field, and a missing field reds it.
 # ---------------------------------------------------------------------------
 
 # The gui block's own inner chain, distinguished from the sidecar block's
@@ -2445,8 +2444,8 @@ echo ""
 echo "--- Scenario GV-1: crate OUTSIDE reify-gui's cone -> tsc yes, vitest NO ---"
 plan_for_branch_env "$FIX_B" "REIFY_AFFECTED_CRATES_OVERRIDE=reify-cli reify-doc reify-doc-build reify-eval" \
     crates/reify-doc/src/lib.rs
-assert "GV-1: RUN_GUI_VITEST=0 appended after RUN_OCCT_GATE (RUN_RUST=1 RUN_GUI=1 kept)" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 RUN_GUI_VITEST=0'
+assert "GV-1: RUN_GUI_VITEST=0 beside RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0 RUN_GUI_VITEST 0
 assert "GV-1: gui typecheck still runs (generated bindings)" \
     plan_has "$_GUI_LANE_TSC_ONLY"
 assert "GV-1: vitest skipped — no gui-vitest-run.sh anywhere in the plan" \
@@ -2457,15 +2456,15 @@ echo "--- Scenario GV-2: crate INSIDE reify-gui's cone -> full npm ci && typeche
 plan_for_branch_env "$FIX_B" "REIFY_AFFECTED_CRATES_OVERRIDE=reify-eval reify-gui reify-cli" \
     crates/reify-eval/src/lib.rs
 assert "GV-2: RUN_GUI_VITEST=1 (reify-gui ∈ closure)" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-2: gui lane carries the full npm ci && typecheck && test chain" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
 echo ""
 echo "--- Scenario GV-3: frontend change, no Rust at all -> vitest runs ---"
 plan_for_branch_env "$FIX_B" "" gui/src/App.tsx
-assert "GV-3: RUN_RUST=0 RUN_GUI=1 RUN_GUI_VITEST=1 (a frontend-read path changed)" \
-    _check_scope_header 'RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0 RUN_GUI_VITEST=1'
+assert "GV-3: RUN_RUST=0, RUN_GUI=1, RUN_GUI_VITEST=1 (a frontend-read path changed)" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 1 RUN_OCCT_GATE 0 RUN_GUI_VITEST 1
 assert "GV-3: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
@@ -2477,7 +2476,7 @@ echo ""
 echo "--- Scenario GV-4: C5 unmappable path (ALL sentinel) -> vitest runs ---"
 plan_for_branch_env "$FIX_B" "" scripts/foo.sh
 assert "GV-4: RUN_GUI_VITEST=1 — a widened closure can never SKIP the lane" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-4: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
@@ -2490,7 +2489,7 @@ echo ""
 echo "--- Scenario GV-4b: malformed closure knob + crates/** path -> fail WIDE to vitest ---"
 plan_for_branch_env "$FIX_B" "REIFY_AFFECTED_CRATES_OVERRIDE=   " crates/reify-doc/src/lib.rs
 assert "GV-4b: RUN_GUI_VITEST=1 — a whitespace-only knob is 'unavailable', not 'excludes reify-gui'" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0 RUN_GUI_VITEST 1
 assert "GV-4b: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
@@ -2498,7 +2497,7 @@ echo ""
 echo "--- Scenario GV-5a: --scope all -> vitest unconditional (C2) ---"
 plan_for "$FIX" all crates/reify-doc/src/lib.rs
 assert "GV-5a: RUN_GUI_VITEST=1 at scope=all — the merge gate never narrows" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-5a: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
@@ -2510,7 +2509,7 @@ echo ""
 echo "--- Scenario GV-5b: DF_VERIFY_ROLE=merge --scope branch (forced to all) -> vitest runs ---"
 plan_for_branch_env "$FIX_B" "DF_VERIFY_ROLE=merge" crates/reify-doc/src/lib.rs
 assert "GV-5b: RUN_GUI_VITEST=1 under the merge role" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-5b: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
@@ -2538,8 +2537,8 @@ _GV6_PIN="$(printf '%s\n' "$_GV6_PINS" \
 assert "GV-6: a pinned fixture was derived (guard is not vacuous)" \
     test -n "$_GV6_PIN"
 plan_for "$FIX" staged "$_GV6_PIN"
-assert "GV-6: $_GV6_PIN -> RUN_RUST=0 RUN_GUI=1 RUN_GUI_VITEST=1 (the ledger is the point of gui=1)" \
-    _check_scope_header 'RUN_RUST=0 RUN_GUI=1 RUN_OCCT_GATE=0 RUN_GUI_VITEST=1'
+assert "GV-6: $_GV6_PIN -> RUN_RUST=0, RUN_GUI=1, RUN_GUI_VITEST=1 (the ledger is the point of gui=1)" \
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 1 RUN_OCCT_GATE 0 RUN_GUI_VITEST 1
 assert "GV-6: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
@@ -2575,7 +2574,7 @@ plan_for_branch_env "$FIX_B" "" tests/infra/foo.sh
 assert "GV-7: plan capture is complete (the plan_lacks below must not be satisfied by a truncated dump)" \
     plan_capture_complete "$PLAN_OUT"
 assert "GV-7: RUN_GUI_VITEST=1 on a computed-empty closure (carried by GUI_PATH_SIGNAL, not the closure)" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-7: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 # Positive control on the command BODY specifically: proves test passes were
@@ -2591,7 +2590,7 @@ echo ""
 echo "--- Scenario GV-8: examples/*.ri branch diff -> vitest runs (grammar ledger reads examples/) ---"
 plan_for_branch_env "$FIX_B" "" examples/foo.ri
 assert "GV-8: RUN_GUI_VITEST=1 for a corpus edit" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-8: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
@@ -2611,7 +2610,7 @@ plan_for_branch_env "$FIX_B" "REIFY_AFFECTED_CRATES_OVERRIDE=reify-cli reify-doc
     crates/reify-doc/src/lib.rs
 unset REIFY_GUI_RETRY_SPECS
 assert "GV-9: RUN_GUI_VITEST=1 — a requested spec is never silently dropped" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 0 RUN_GUI_VITEST 1
 assert "GV-9: the gui lane forwards the requested spec, not a bare runner invocation" \
     plan_has "cd gui && .*npm ci && npm run typecheck && ../scripts/gui-vitest-run.sh src/__tests__/foo\.test\.ts'"
 
@@ -2652,7 +2651,7 @@ assert "GV-FAILWIDE-1: the shim fired (the fail-wide return was actually taken)"
 assert "GV-FAILWIDE-1: the C5 WARNING is still printed" \
     bash -c 'grep -q "rename-source diff failed — failing WIDE" "$1"' _ "$FW_SHIM/stderr.log"
 assert "GV-FAILWIDE-1: RUN_GUI_VITEST=1 — failing wide runs the whole lane" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-FAILWIDE-1: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 # The load-bearing companion to GV-7, and the ONLY fixture that can be one.
@@ -2680,7 +2679,7 @@ plan_for_branch_env "$FIX_B" "PATH=$FW_SHIM:$PATH" crates/reify-doc/src/lib.rs
 assert "GV-FAILWIDE-2: the shim fired (the fail-wide return was actually taken)" \
     test -s "$FW_SHIM/fired"
 assert "GV-FAILWIDE-2: RUN_GUI_VITEST=1 — failing wide runs the whole lane" \
-    _check_scope_header 'RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 RUN_GUI_VITEST=1'
+    plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1 RUN_GUI_VITEST 1
 assert "GV-FAILWIDE-2: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 assert "GV-FAILWIDE-2: an UNAVAILABLE closure still emits the gui-feature pass on the branch tier too" \

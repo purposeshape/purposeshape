@@ -443,14 +443,6 @@ plan_for_noinfra() {
     for f in "$@"; do rm -f "$fix/$f"; done
 }
 
-# _check_scope_header <pattern> — plan_has <pattern>, but first echoes the
-# header line so a FAIL reports the classification it actually saw rather than
-# just "no match".
-_check_scope_header() {
-    printf '%s\n' "$PLAN_OUT" | grep -E '^# scope decision' || echo "(no scope-decision line in PLAN_OUT)"
-    plan_has "$1"
-}
-
 # make_rename_diff_fail_shim VARNAME — build the GV-FAILWIDE-* PATH shim
 # directory, writing its path to the named variable: a git that fails ONLY the
 # exact --diff-filter=R argument and execs the real git otherwise. Each firing

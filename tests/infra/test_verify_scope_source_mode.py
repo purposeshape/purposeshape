@@ -310,7 +310,6 @@ class FixtureRefusalTest(SourcedSuiteTestCase):
             "plan_lacks",
             "plan_cmdcount",
             "refute",
-            "_check_scope_header",
             "verify_pipeline_map_globs_resolve",
         }
     )
