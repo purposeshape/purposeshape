@@ -27,10 +27,10 @@ record of the copy. It is not one of the copied bytes.
 
 | File | dark-factory blob id | Consumer |
 |---|---|---|
-| `plan.json` | `237bd3960a71c1794b9457288c43a261554de42b` | `tests/infra/test_warm_lane_audit.sh` |
-| `lane-state.json` | `3ce3ecd8d215995639bae8559b2a1b68ceb3c0b6` | `tests/infra/test_warm_lane_audit.sh` |
-| `lane-state-released.json` | `d76de3429468b470b1af13df0c8fd1929dbd4e21` | `tests/infra/test_warm_lane_audit.sh` |
-| `lane-states.json` | `d181b806fe09ec322c9c6ea82825b5ed75a147c6` | `tests/infra/test_warm_lane_audit.sh` |
+| `plan.json` | `237bd3960a71c1794b9457288c43a261554de42b` | `tests/infra/test_warm_lane_audit.sh`, `tests/infra/test_warm_lane_golden_fixtures.sh` |
+| `lane-state.json` | `3ce3ecd8d215995639bae8559b2a1b68ceb3c0b6` | `tests/infra/test_warm_lane_audit.sh`, `tests/infra/test_warm_lane_golden_fixtures.sh` |
+| `lane-state-released.json` | `d76de3429468b470b1af13df0c8fd1929dbd4e21` | `tests/infra/test_warm_lane_audit.sh`, `tests/infra/test_warm_lane_golden_fixtures.sh` |
+| `lane-states.json` | `d181b806fe09ec322c9c6ea82825b5ed75a147c6` | `tests/infra/test_warm_lane_audit.sh`, `tests/infra/test_warm_lane_golden_fixtures.sh` |
 
 `git hash-object <file>` on each vendored file must print the blob id in its
 row.
@@ -61,7 +61,10 @@ not repeated here.
 5. Run `bash tests/infra/test_warm_lane_audit.sh`. If a case over the
    unmodified goldens (Block AA, or Block X's X17) turns red, the producer
    changed a field the audit reads. Fix the audit. Never edit a golden to make
-   the suite pass.
+   the suite pass. Run `bash tests/infra/test_warm_lane_golden_fixtures.sh`
+   too: if its positive controls turn red, the producer renamed or dropped a
+   field `tests/infra/warm_lane_golden_fixtures.py` substitutes. Fix the
+   builder and its callers, not the golden.
 
 ## Refresh owner
 

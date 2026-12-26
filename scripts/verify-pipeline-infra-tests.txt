@@ -1178,6 +1178,14 @@ tests/infra/fixtures/warm_lane_golden/lane-state-released.json  tests/infra/test
 tests/infra/fixtures/warm_lane_golden/lane-states.json          tests/infra/test_warm_lane_audit.sh
 # ...and the builder that derives every other fixture from them.
 tests/infra/warm_lane_golden_fixtures.py                        tests/infra/test_warm_lane_audit.sh
+# The builder's own member drives its refusals over temp goldens derived from
+# the vendored ones; its assertions live in the .py beside the wrapper.
+tests/infra/warm_lane_golden_fixtures.py                        tests/infra/test_warm_lane_golden_fixtures.sh
+tests/infra/test_warm_lane_golden_fixtures.py                   tests/infra/test_warm_lane_golden_fixtures.sh
+tests/infra/fixtures/warm_lane_golden/plan.json                 tests/infra/test_warm_lane_golden_fixtures.sh
+tests/infra/fixtures/warm_lane_golden/lane-state.json           tests/infra/test_warm_lane_golden_fixtures.sh
+tests/infra/fixtures/warm_lane_golden/lane-state-released.json  tests/infra/test_warm_lane_golden_fixtures.sh
+tests/infra/fixtures/warm_lane_golden/lane-states.json          tests/infra/test_warm_lane_golden_fixtures.sh
 # The first-party oracle, whose header now names lib_task_status.sh as the consumer contract.
 scripts/lane-task-status.sh            tests/infra/test_lane_task_status.sh
 

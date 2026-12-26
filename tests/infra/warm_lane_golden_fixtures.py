@@ -2,13 +2,14 @@
 """Golden-derived warm-lane records for tests/infra/test_warm_lane_audit.sh (task 8709).
 
 tests/infra/fixtures/warm_lane_golden/ holds dark-factory's golden records,
-vendored byte for byte (see PROVENANCE.md there). The audit suite hands those
-bytes to the audit unmodified exactly once. Every other plan or lane-state
-fixture it needs is DERIVED here: the golden is loaded, only field VALUES are
-substituted, and the record is rendered in a named shape with the json module.
-Substituting values keeps the derived key set the producer's, including keys
-the audit never reads. The rendered layout is this builder's, not the
-producer's, and no consumer may depend on it.
+vendored byte for byte (see PROVENANCE.md there). Where the audit suite uses
+those bytes unmodified, it copies them and never passes them through this
+builder. Every other plan or lane-state fixture it needs is DERIVED here: the
+golden is loaded, only field VALUES are substituted, and the record is
+rendered in a named shape with the json module. Substituting values keeps the
+derived key set the producer's, including keys the audit never reads. The
+rendered layout is this builder's, not the producer's, and no consumer may
+depend on it.
 
     python3 -I tests/infra/warm_lane_golden_fixtures.py plan \\
         <golden-plan.json> <shape> <task_id> [<array>:<id>:<status>:<commit>]...
@@ -48,6 +49,7 @@ offending key or value, and points at PROVENANCE.md. So a field that
 dark-factory renames turns the suite red when the fixture is built, instead of
 being re-added here under its old name. A usage error exits 2. The suite calls
 this builder as a plain command, so a failure aborts it under `set -e`.
+tests/infra/test_warm_lane_golden_fixtures.py drives each refusal.
 
 Stdlib only. The file is not named test_*, so no runner discovers it as a test.
 """
