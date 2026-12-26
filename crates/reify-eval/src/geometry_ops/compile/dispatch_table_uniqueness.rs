@@ -8,7 +8,8 @@ use super::primitive::PRIMITIVE_COMPILERS;
 use super::profile::PROFILE_COMPILERS;
 use super::curve::CURVE_COMPILERS;
 use super::transform::TRANSFORM_COMPILERS;
-use crate::geometry_ops::{MODIFY_COMPILERS, PATTERN_COMPILERS, SWEEP_COMPILERS};
+use super::pattern::PATTERN_COMPILERS;
+use crate::geometry_ops::{MODIFY_COMPILERS, SWEEP_COMPILERS};
 use std::collections::HashSet;
 
 /// Asserts every key in `$table` is distinct, i.e. the table has exactly one row per

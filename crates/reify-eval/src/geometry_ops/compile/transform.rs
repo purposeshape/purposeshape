@@ -1,6 +1,7 @@
-//! The transform family: `translate`, `rotate`, `scale`, `rotate_around`,
-//! `apply_transform`, `affine_apply` and `scale_non_uniform`, each compiled by a
-//! `transform_*` fn registered in `TRANSFORM_COMPILERS`.
+//! The transform family: `translate`, `rotate`, `scale` (uniform, and the
+//! per-axis `ScaleNonUniform` form), `rotate_around`, `apply_transform` and
+//! `affine_apply`, each compiled by a `transform_*` fn registered in
+//! `TRANSFORM_COMPILERS`.
 
 use reify_core::Diagnostic;
 use reify_ir::GeometryHandleId;
