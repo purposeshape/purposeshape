@@ -17,6 +17,7 @@ use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::GuardTest;
+use crate::handed_arguments::LineFrom;
 use crate::kernel_slot::{CALL_NAME, DESCRIPTION, KernelChildren, call_argument};
 use crate::kind_ids;
 use crate::made_arguments::{MadeArgument, MadeArguments};
@@ -45,6 +46,29 @@ pub(crate) const INSTANCE: &str = "instance";
 /// The instance that wrote a sub's arguments, which a unit's `self` names
 /// in braces.
 pub(crate) const WRITER: &str = "writer";
+/// The instance the braces of a line of arguments handed down by path are
+/// written on, which a bare name in the line's units names; bound per line
+/// ([`handed_binding`]) on an instance handed lines
+/// ([`crate::handed_arguments`]).
+pub(crate) const HANDED_INSTANCE: &str = "handed_instance";
+/// The writer of the instance a handed line's braces are written on, which
+/// `self` in the line's units names; bound per line beside
+/// [`HANDED_INSTANCE`].
+pub(crate) const HANDED_WRITER: &str = "handed_writer";
+/// The instance a guarded argument handed down by path is read at, its
+/// line's [`HANDED_INSTANCE`] passed on: bound only on a cell given one,
+/// whose own default still reads its own [`INSTANCE`]
+/// ([`crate::adapter::roots::Roots`]).
+pub(crate) const ARGUMENT_INSTANCE: &str = "argument_instance";
+/// The writer a guarded argument handed down by path reads `self` at, its
+/// line's [`HANDED_WRITER`] passed on, beside [`ARGUMENT_INSTANCE`].
+pub(crate) const ARGUMENT_WRITER: &str = "argument_writer";
+/// Whether a cell is given a guarded argument handed down by path: a `()`
+/// constant bound only on such a cell, which then reads its argument's
+/// guard and unit through [`ARGUMENT_INSTANCE`] and [`ARGUMENT_WRITER`].
+/// Its presence is all it says; which line the argument came from is in
+/// those two bindings.
+pub(crate) const ARGUMENT_HANDED: &str = "argument_handed";
 /// The element a forall block's constraint is about, which its unit's
 /// variable names.
 pub(crate) const ELEMENT: &str = "element";
@@ -280,6 +304,12 @@ pub(crate) enum CellSource {
     /// A braces assignment: the writer's unit at `unit`, a bare name read at
     /// the cell's own instance and `self` at the writer.
     Braces { unit: InputKey },
+    /// An argument handed down by path on the instance's line `line`
+    /// ([`crate::handed_arguments`]): the line's writer's unit at `unit`, a
+    /// bare name read at the instance the line's braces are written on and
+    /// `self` at that instance's writer, both the instance's bindings for
+    /// the line passed on.
+    Handed { line: usize, unit: InputKey },
     /// A braces assignment under the braces guard `guard`, of the cell's
     /// instance: `argument` where the guard holds, else the default of the
     /// declaration rule E chooses among `defaults`, one per declaration of
@@ -332,6 +362,10 @@ pub(crate) enum OwnDefault {
 pub(crate) enum GuardedArgument {
     /// The writer's unit at this key, read as `Braces` reads it.
     Unit(InputKey),
+    /// An argument handed down by path on the instance's line `line`: the
+    /// line's writer's unit at `unit`, read as `Handed` reads it, under a
+    /// guard of the instance the line's braces are written on.
+    Handed { line: usize, unit: InputKey },
     /// The unknown of the writer at this site, as `WritersUnknown` reads it.
     WritersUnknown(AutoSite),
 }
@@ -508,7 +542,8 @@ pub(crate) fn geometry_member(
                 .bind(WRITER, Binding::Passed(Ref::binding(WRITER)))
                 .bind(PLACED_SUB, Binding::Passed(Ref::binding(PLACED_SUB)))
         }
-        CellSource::Own(_)
+        CellSource::Handed { .. }
+        | CellSource::Own(_)
         | CellSource::WritersUnknown { .. }
         | CellSource::OwnUnknown { .. }
         | CellSource::InPort { .. }
@@ -612,6 +647,16 @@ fn bound_like_a_cell(
         CellSource::InPort { unit } => runs(declaration)
             .bind(UNIT, Binding::Input(unit.clone()))
             .bind(INSTANCE, Binding::Passed(Ref::binding(INSTANCE))),
+        CellSource::Handed { line, unit } => runs(declaration)
+            .bind(UNIT, Binding::Input(unit.clone()))
+            .bind(
+                INSTANCE,
+                Binding::Passed(Ref::binding(handed_binding(HANDED_INSTANCE, *line))),
+            )
+            .bind(
+                WRITER,
+                Binding::Passed(Ref::binding(handed_binding(HANDED_WRITER, *line))),
+            ),
         CellSource::GuardedBraces {
             argument,
             guard,
@@ -629,6 +674,20 @@ fn bound_like_a_cell(
                 GuardedArgument::Unit(unit) => {
                     guarded.bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
                 }
+                GuardedArgument::Handed { line, unit } => guarded
+                    .bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
+                    .bind(
+                        ARGUMENT_HANDED,
+                        Binding::Constant(Input::of((), content_of(&()))),
+                    )
+                    .bind(
+                        ARGUMENT_INSTANCE,
+                        Binding::Passed(Ref::binding(handed_binding(HANDED_INSTANCE, *line))),
+                    )
+                    .bind(
+                        ARGUMENT_WRITER,
+                        Binding::Passed(Ref::binding(handed_binding(HANDED_WRITER, *line))),
+                    ),
                 GuardedArgument::WritersUnknown(site) => writers_unknown(guarded, site),
             };
             defaults.iter().zip(Position::each(defaults.len())).fold(
@@ -820,13 +879,16 @@ fn own_unit(declaration: Declaration, unit: &InputKey) -> Declaration {
 }
 
 /// A parameter its instance's declarer wrote an argument for: the `k` of
-/// the braces guard that argument is written under, if any, and whether the
-/// instance's table declares that name anywhere.
+/// the braces guard that argument is written under, if any, whether the
+/// instance's table declares that name anywhere, and, for an argument
+/// written by path, the subs the path passes through below the instance,
+/// outermost first (empty for one written by name).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Given {
     pub(crate) parameter: PathName,
     pub(crate) argument_guard: Option<u64>,
     pub(crate) declared: bool,
+    pub(crate) through: Vec<PathName>,
 }
 
 /// The built-in verdict on its declarer's arguments: bound that instance,
@@ -963,12 +1025,15 @@ pub(crate) fn member_values(values: &MemberValues) -> Declaration {
 }
 
 /// What a sub instantiates: its definition, the arguments its declarer
-/// wrote, and the members it wrote in the sub's braces, if it wrote braces.
+/// wrote, with the lines handed down to it, the members it wrote in the
+/// sub's braces, if it wrote braces, and where each handed line's bindings
+/// come from, in line order.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Instantiation {
     pub(crate) definition: DefinitionName,
     pub(crate) arguments: WrittenArguments,
     pub(crate) braces: Option<WrittenBraces>,
+    pub(crate) handed: Vec<LineFrom>,
 }
 
 /// What a collection is: its elements' definition, with the arguments its
@@ -1182,6 +1247,13 @@ impl Position {
     }
 }
 
+/// The name of the binding `name`, [`HANDED_INSTANCE`] or
+/// [`HANDED_WRITER`], for an instance's handed line `line`. Built here alone,
+/// and never parsed back.
+pub(crate) fn handed_binding(name: &str, line: usize) -> String {
+    format!("{name}[{line}]")
+}
+
 /// The name of the binding `name` that holds what the declaration at
 /// `position` of its node's name gives: `name` itself for its only one,
 /// so a node of one declaration binds exactly the names it always has.
@@ -1247,7 +1319,10 @@ pub(crate) fn unsupplied(failure: &InstanceFailure) -> Declaration {
 /// declaration is chosen ([`given_solves`]). Each declaration's table, and
 /// as constants its definition, arguments and braces, are bound at its
 /// position ([`at_position`]); its braces only where it was written with
-/// them.
+/// them. A sub handed lines of path arguments binds, per line, the instance
+/// its braces are written on and that instance's writer
+/// ([`handed_lines`]), once for every declaration, since its lines are the
+/// name's.
 pub(crate) fn member(kind: KindId, subs: &[Instantiation], at_root: bool) -> Declaration {
     let declaration = Declaration::new(kind)
         .bind(DEFS, definition_table_binding(at_root))
@@ -1259,6 +1334,7 @@ pub(crate) fn member(kind: KindId, subs: &[Instantiation], at_root: bool) -> Dec
         .bind(WRITER, Binding::Declarer(Vec::new()))
         .bind(TOLERANCE, declarers_class());
     let declaration = given_solves(declaration, Binding::Declarer(vec![step_map::solves()]));
+    let declaration = handed_lines(declaration, &subs[0].handed);
     subs.iter()
         .zip(Position::each(subs.len()))
         .fold(declaration, |declaration, (sub, position)| {
@@ -1266,7 +1342,12 @@ pub(crate) fn member(kind: KindId, subs: &[Instantiation], at_root: bool) -> Dec
                 definition,
                 arguments,
                 braces,
+                handed,
             } = sub;
+            debug_assert_eq!(
+                handed, &subs[0].handed,
+                "a name's declarations are handed its lines alike"
+            );
             let declaration = declaration
                 .bind(
                     at_position(TABLE, position),
@@ -1277,6 +1358,32 @@ pub(crate) fn member(kind: KindId, subs: &[Instantiation], at_root: bool) -> Dec
                     definition_constant(definition),
                 );
             written(declaration, arguments, braces.as_ref(), position)
+        })
+}
+
+/// `declaration`, of a sub handed lines whose bindings come from `lines`,
+/// bound per line `j` [`HANDED_INSTANCE`] and [`HANDED_WRITER`]: for the
+/// line of its declarer's braces, the declarer and the declarer's writer;
+/// for a line its declarer was handed, the declarer's two bindings for that
+/// line passed on.
+fn handed_lines(declaration: Declaration, lines: &[LineFrom]) -> Declaration {
+    lines
+        .iter()
+        .enumerate()
+        .fold(declaration, |declaration, (j, from)| {
+            let (instance, writer) = match from {
+                LineFrom::DeclarersBraces => (
+                    Binding::Declarer(Vec::new()),
+                    Binding::Passed(Ref::binding(WRITER)),
+                ),
+                LineFrom::DeclarersLine(i) => (
+                    Binding::Passed(Ref::binding(handed_binding(HANDED_INSTANCE, *i))),
+                    Binding::Passed(Ref::binding(handed_binding(HANDED_WRITER, *i))),
+                ),
+            };
+            declaration
+                .bind(handed_binding(HANDED_INSTANCE, j), instance)
+                .bind(handed_binding(HANDED_WRITER, j), writer)
         })
 }
 

@@ -222,6 +222,30 @@ pub struct Argument {
     pub text: Option<Arc<str>>,
 }
 
+/// An argument written in a sub's braces, or a keyed entry's, by a path
+/// through subs (`leaf.t = 5mm`, docs/prds/solve-on-the-core.md D17 and leaf
+/// ψ₃): an argument for a parameter of an instance below the one the braces
+/// are written on. It is listed apart from the instance's own arguments, so
+/// no reader that keys an argument by its parameter takes it for one of the
+/// instance's own definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathArgument {
+    /// The subs the path passes through, outermost first: the path's hops
+    /// but its last. Never empty.
+    pub through: Vec<PathName>,
+    /// The argument: `parameter` is the path's last name, its unit compiles
+    /// in the braces' scope, its guard is numbered among the braces' guards,
+    /// and its text is the path as written, ` = `, then the expression.
+    pub argument: Argument,
+}
+
+/// The arguments a single sub or a keyed entry writes: those that name a
+/// parameter of its own definition, and those written by path.
+pub(crate) struct InstanceArguments {
+    pub(crate) arguments: Vec<Argument>,
+    pub(crate) paths: Vec<PathArgument>,
+}
+
 /// Which scope an argument's names resolve in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArgumentScope {
@@ -645,49 +669,52 @@ impl<'d> WrittenInstance<'d> {
 
 /// The arguments `written` writes: its call-form arguments, whose units
 /// compile in `call`, then its braces assignments, whose units compile in
-/// `braces`, each expected to be of the type `parameter_type` gives its
-/// parameter. An argument written `auto` is marked an unknown and has no
-/// unit. An assignment's guard is numbered among the braces' guards, and its
-/// condition, a `Bool`, compiles in `braces` too. With no scope, the
-/// arguments and guards are listed with no unit. An assignment written by
-/// path is reported as not built yet, and lists no argument. Each
+/// `braces`, each expected to be of the type `parameter_type` gives the
+/// names it is written by: one name for a call-form argument or a one-name
+/// assignment, each hop for an assignment written by path
+/// ([`crate::path_arguments::parameter_type`]). An argument written `auto`
+/// is marked an unknown and has no unit. An assignment's guard is numbered
+/// among the braces' guards, and its condition, a `Bool`, compiles in
+/// `braces` too. With no scope, the arguments and guards are listed with no
+/// unit. An assignment written by path is listed apart, as a
+/// [`PathArgument`], the same way; whether the path names a parameter is
+/// judged once every table exists ([`crate::path_arguments`]). Each
 /// argument's text is taken from `text`, the module whose text wrote it.
-pub(crate) fn instance_arguments<'t>(
+pub(crate) fn instance_arguments(
     written: &WrittenInstance<'_>,
     text: &ModuleContext<'_>,
     call: Option<&UnitScope<'_, '_>>,
     braces: Option<&UnitScope<'_, '_>>,
-    parameter_type: impl Fn(&str) -> Option<&'t Type>,
+    parameter_type: impl Fn(&[&str]) -> Option<Type>,
     diagnostics: &mut Vec<Diagnostic>,
     sink: &mut UnitSink,
-) -> Vec<Argument> {
+) -> InstanceArguments {
+    let call_types: BTreeMap<&str, Option<Type>> = written
+        .call
+        .iter()
+        .map(|(parameter, _)| (parameter.as_str(), parameter_type(&[parameter.as_str()])))
+        .collect();
     let mut arguments = call_arguments(
         written.call,
         written.of,
         text,
         call,
-        &parameter_type,
+        |parameter: &str| call_types.get(parameter)?.as_ref(),
         diagnostics,
         sink,
     );
-    for &(path, _, _) in &written.assignments {
-        if path.as_name().is_none() {
-            diagnostics.push(path_not_built(path, written.of));
-        }
-    }
+    let mut paths = Vec::new();
     let braces_guards = written.braces_guards();
-    for (parameter, value, guard) in written.named_assignments() {
-        let reader = argument_reader(parameter, written.of);
+    for &(path, value, guard) in &written.assignments {
+        let names: Vec<&str> = path.hops().iter().map(|hop| hop.name.as_str()).collect();
+        let expected = parameter_type(&names);
+        let parameter = names.last().expect("an assignment path is never empty");
+        let written_name = path.to_string();
+        let reader = argument_reader(&written_name, written.of);
         let unknown = is_auto(value);
-        let unit = braces.filter(|_| !unknown).map(|scope| {
-            scope.unit(
-                value,
-                parameter_type(parameter),
-                reader.clone(),
-                diagnostics,
-                sink,
-            )
-        });
+        let unit = braces
+            .filter(|_| !unknown)
+            .map(|scope| scope.unit(value, expected.as_ref(), reader.clone(), diagnostics, sink));
         let guard = guard.map(|clause| Guard {
             index: braces_guards.index(&clause.condition),
             unit: braces.map(|scope| {
@@ -700,29 +727,28 @@ pub(crate) fn instance_arguments<'t>(
                 )
             }),
         });
-        arguments.push(Argument {
+        let argument = Argument {
             parameter: identifier(parameter),
             written: ArgumentScope::Braces,
             guard,
             unit,
             unknown,
             constructor_autos: Vec::new(),
-            parameter_type: parameter_type(parameter).cloned(),
-            text: argument_text(text, parameter, " = ", value),
-        });
+            parameter_type: expected,
+            text: argument_text(text, &written_name, " = ", value),
+        };
+        match path.as_name() {
+            Some(_) => arguments.push(argument),
+            None => paths.push(PathArgument {
+                through: path.hops()[..path.hops().len() - 1]
+                    .iter()
+                    .map(|hop| identifier(&hop.name))
+                    .collect(),
+                argument,
+            }),
+        }
     }
-    arguments
-}
-
-/// The report that the assignment `path`, written by path in the braces of
-/// `of`, is an argument this output does not build yet: it lists no
-/// argument for it, neither the path nor any hop of it.
-fn path_not_built(path: &AssignmentPath, of: &str) -> Diagnostic {
-    Diagnostic::error(format!(
-        "`{path}` in the braces of `{of}`: an argument written by path is not built yet (#12085)"
-    ))
-    .with_code(DiagnosticCode::PathArgumentNotBuilt)
-    .with_label(DiagnosticLabel::new(path.span(), "written by path"))
+    InstanceArguments { arguments, paths }
 }
 
 /// The arguments written in the parentheses of a call `of` writes, each

@@ -1,0 +1,238 @@
+//! How an argument written by path is carried down (docs/prds/solve-on-the-core.md
+//! leaf ψ₃, #12085; specification 2.8). An argument a declarer writes in a
+//! sub's braces by a path through subs (`leaf.t = 5mm` written on `m`) is
+//! no argument of the instance its braces are written on: `m` hands it to
+//! its sub `leaf`, the path's first hop stripped, as one line of handed
+//! arguments, and each instance on the way hands it on until the path is
+//! spent at the instance whose parameter it names.
+//!
+//! A line ([`HandedLine`]) keeps what its writer wrote, the definition whose
+//! text holds the units, its arguments with the path left below the
+//! instance that holds it, and how many instances up its braces were
+//! written (`up`). The instance holding a line also binds, per line, the
+//! instance its braces were written on and that instance's writer
+//! ([`crate::declarations::HANDED_INSTANCE`],
+//! [`crate::declarations::HANDED_WRITER`]), so a unit of the line reads a
+//! bare name where its braces' rule reads it and `self` at its writer (PRD
+//! 5.4). Those bindings are places, never part of the line's content: two
+//! instances handed equal lines are equal in content, and one handed a line
+//! differs from one handed none (scenario P1).
+//!
+//! The hand-off rule ([`handed_to`]): the sub `h` of an instance `X`
+//! receives, outermost first, each line `X` was itself handed whose next hop
+//! is `h`, then the line of `X`'s declarer's path arguments whose next hop
+//! is `h`. Each keeps only its arguments whose next hop is `h`, that hop
+//! stripped, and counts one more instance up.
+
+use std::hash::{Hash, Hasher};
+
+use reify_core::{DefinitionName, PathName};
+use reify_eval_source::{Argument, PathArgument};
+
+use crate::content::hash_argument;
+
+/// An argument a line hands down: the subs still to pass through below the
+/// instance holding the line, outermost first, and the argument, its
+/// `parameter` the path's last name. Where no sub is left, the argument is
+/// for a parameter of the instance holding the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HandedArgument {
+    pub(crate) below: Vec<PathName>,
+    pub(crate) argument: Argument,
+}
+
+impl HandedArgument {
+    /// The argument, its next hop stripped, where that hop is `sub`.
+    fn through(&self, sub: &PathName) -> Option<HandedArgument> {
+        let (next, rest) = self.below.split_first()?;
+        (next == sub).then(|| HandedArgument {
+            below: rest.to_vec(),
+            argument: self.argument.clone(),
+        })
+    }
+
+    /// Whether the argument is for the parameter `parameter` of the
+    /// instance holding its line.
+    pub(crate) fn is_for(&self, parameter: &PathName) -> bool {
+        self.below.is_empty() && self.argument.parameter == *parameter
+    }
+}
+
+/// One line of arguments handed down by path: written by `writer`, in the
+/// braces of the instance `up` instances above the one holding the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HandedLine {
+    writer: DefinitionName,
+    arguments: Vec<HandedArgument>,
+    up: u32,
+}
+
+impl HandedLine {
+    /// The definition whose text wrote the line's arguments, whose units
+    /// they are.
+    pub(crate) fn writer(&self) -> &DefinitionName {
+        &self.writer
+    }
+
+    /// The line's arguments, in written order.
+    pub(crate) fn arguments(&self) -> &[HandedArgument] {
+        &self.arguments
+    }
+
+    /// How many instances above the one holding the line its braces were
+    /// written on: one for its declarer's braces.
+    pub(crate) fn up(&self) -> u32 {
+        self.up
+    }
+
+    /// The line the sub `sub` receives of this one: its arguments whose
+    /// next hop is `sub`, that hop stripped, one instance further down;
+    /// none where no argument passes through `sub`.
+    fn through(&self, sub: &PathName) -> Option<HandedLine> {
+        let arguments: Vec<HandedArgument> = self
+            .arguments
+            .iter()
+            .filter_map(|argument| argument.through(sub))
+            .collect();
+        (!arguments.is_empty()).then(|| HandedLine {
+            writer: self.writer.clone(),
+            arguments,
+            up: self.up + 1,
+        })
+    }
+}
+
+impl Hash for HandedLine {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.writer.hash(state);
+        state.write_usize(self.arguments.len());
+        for HandedArgument { below, argument } in &self.arguments {
+            below.hash(state);
+            hash_argument(argument, state);
+        }
+        self.up.hash(state);
+    }
+}
+
+/// Where the two bindings of a line a sub receives come from, on the
+/// instance that declares the sub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LineFrom {
+    /// The declaring instance's own braces, written by its declarer: the
+    /// declaring instance itself and its writer.
+    DeclarersBraces,
+    /// The line at this index the declaring instance was itself handed: its
+    /// two bindings passed on.
+    DeclarersLine(usize),
+}
+
+/// The lines the sub `sub` of an instance receives, outermost first, each
+/// with where its bindings come from: of `handed`, the lines that instance
+/// was handed, each one whose next hop is `sub`; then, of `paths`, the
+/// arguments its declarer, `writer`, wrote by path in its braces, those
+/// whose first hop is `sub`, as one line.
+pub(crate) fn handed_to(
+    sub: &PathName,
+    handed: &[HandedLine],
+    writer: &DefinitionName,
+    paths: &[PathArgument],
+) -> Vec<(HandedLine, LineFrom)> {
+    let passed_on = handed
+        .iter()
+        .enumerate()
+        .filter_map(|(j, line)| Some((line.through(sub)?, LineFrom::DeclarersLine(j))));
+    let braces = HandedLine {
+        writer: writer.clone(),
+        arguments: paths
+            .iter()
+            .map(|path| HandedArgument {
+                below: path.through.clone(),
+                argument: path.argument.clone(),
+            })
+            .collect(),
+        up: 0,
+    }
+    .through(sub)
+    .map(|line| (line, LineFrom::DeclarersBraces));
+    passed_on.chain(braces).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::PathName;
+    use reify_eval_source::PathArgument;
+
+    use super::{LineFrom, handed_to};
+    use crate::test_support::{compiled, in_entry, member_of};
+
+    const SOURCE: &str = "structure def LeafW { param w : Length = 3mm  param v : Length = \
+                          1mm }\nstructure def Mid { sub leaf : LeafW  sub other : LeafW }\n\
+                          structure def Holder { sub m : Mid }\nstructure def Given { sub h : \
+                          Holder { m.leaf.w = 4mm   m.other.v = 2mm   m.leaf.v = 5mm } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn paths() -> Vec<PathArgument> {
+        member_of(&compiled(SOURCE), "Given", "h")
+            .path_arguments
+            .clone()
+    }
+
+    #[test]
+    fn a_sub_receives_the_arguments_whose_next_hop_it_is_one_instance_down() {
+        let paths = paths();
+        assert_eq!(paths.len(), 3, "{paths:#?}");
+        let to_m = handed_to(&name("m"), &[], &in_entry("Given"), &paths);
+        let [(line, LineFrom::DeclarersBraces)] = to_m.as_slice() else {
+            panic!("`m` receives one line from its declarer's braces: {to_m:#?}");
+        };
+        assert_eq!(line.up(), 1);
+        assert_eq!(line.writer(), &in_entry("Given"));
+        assert_eq!(line.arguments().len(), 3);
+        assert!(handed_to(&name("other"), &[], &in_entry("Given"), &paths).is_empty());
+
+        let handed: Vec<_> = to_m.into_iter().map(|(line, _)| line).collect();
+        let to_leaf = handed_to(&name("leaf"), &handed, &in_entry("Holder"), &[]);
+        let [(line, LineFrom::DeclarersLine(0))] = to_leaf.as_slice() else {
+            panic!("`leaf` receives `m`'s line passed on: {to_leaf:#?}");
+        };
+        assert_eq!(line.up(), 2);
+        let parameters: Vec<&str> = line
+            .arguments()
+            .iter()
+            .map(|argument| {
+                assert!(argument.below.is_empty());
+                argument.argument.parameter.as_str()
+            })
+            .collect();
+        assert_eq!(parameters, ["w", "v"], "written order, `other`'s left out");
+        assert!(line.arguments()[0].is_for(&name("w")));
+    }
+
+    #[test]
+    fn lines_handed_from_further_out_come_first() {
+        let paths = paths();
+        let handed: Vec<_> = handed_to(&name("m"), &[], &in_entry("Given"), &paths)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        let own = paths
+            .iter()
+            .map(|path| PathArgument {
+                through: path.through[1..].to_vec(),
+                argument: path.argument.clone(),
+            })
+            .collect::<Vec<_>>();
+        let lines = handed_to(&name("leaf"), &handed, &in_entry("Holder"), &own);
+        let from: Vec<LineFrom> = lines.iter().map(|(_, from)| *from).collect();
+        assert_eq!(
+            from,
+            [LineFrom::DeclarersLine(0), LineFrom::DeclarersBraces],
+            "the line handed from further out first, then the declarer's braces"
+        );
+        assert_eq!(lines[0].0.up(), 2);
+        assert_eq!(lines[1].0.up(), 1);
+    }
+}

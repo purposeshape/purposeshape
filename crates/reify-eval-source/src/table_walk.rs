@@ -14,7 +14,7 @@ use crate::definition_list::Definition;
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::sub_placement::At;
-use crate::unit::{Argument, Units};
+use crate::unit::{Argument, PathArgument, Units};
 use crate::unit_id::UnitId;
 
 /// Where an instance's sub, or one entry of its keyed collection, is
@@ -67,6 +67,8 @@ pub(crate) struct Written<'d> {
     pub(crate) holder: Holder,
     pub(crate) target: &'d DeclaredType,
     pub(crate) arguments: &'d [Argument],
+    /// The arguments it is written by path, for an instance below it.
+    pub(crate) path_arguments: &'d [PathArgument],
     pub(crate) braces: Option<&'d MemberTable>,
 }
 
@@ -83,6 +85,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
             },
             target: &member.declared_type,
             arguments: &member.arguments,
+            path_arguments: &member.path_arguments,
             braces: member.braces.as_ref(),
         }],
         (_, Some(CollectionMember::Keyed(entries))) => entries
@@ -94,6 +97,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
                 },
                 target: &member.declared_type,
                 arguments: &entry.arguments,
+                path_arguments: &entry.path_arguments,
                 braces: entry.braces.as_ref(),
             })
             .collect(),

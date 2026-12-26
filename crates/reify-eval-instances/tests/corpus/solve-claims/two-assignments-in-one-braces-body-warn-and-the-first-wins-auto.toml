@@ -10,6 +10,7 @@ candidates_line = { holds = "no-other-reason", text = '''no: other reason (nothi
 
 [[expect]]
 compile_warning = "compile warning naming `leaf.t = auto`"
+code = "RepeatedBracesAssignment"
 raised_by = "path-argument"
 
 [[expect]]

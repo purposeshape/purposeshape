@@ -25,7 +25,7 @@ use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
 use crate::connection::{self, ConnectWritten, Connection, Connector, InBraces, Place};
 use crate::constructor_auto::ConstructorAuto;
 use crate::count_constraint;
-use crate::definition_scope::{DefinitionNames, template_cell_type};
+use crate::definition_scope::DefinitionNames;
 use crate::forall_range::{self, ForallOver, Ranged};
 use crate::group::{BranchCondition, conditioned_branches, held_branches};
 use crate::guard::{self, BracesGuards, Guard};
@@ -34,10 +34,12 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
 use crate::objective::{Sense, WrittenObjective};
+use crate::path_arguments::{self, PathArguments};
 use crate::port_body;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
+use crate::repeated_assignments::RepeatedAssignments;
 use crate::repeated_names::{Context, Namespace, RepeatedNames};
 use crate::search_reads::SearchReads;
 use crate::specialisation::Substitution;
@@ -49,7 +51,8 @@ use crate::table_collections::{TableCollections, element_written, list_or_keyed}
 use crate::table_reads::TableReads;
 use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument};
 use crate::unit::{
-    self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink, WrittenInstance,
+    self, Argument, PathArgument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink,
+    WrittenInstance,
 };
 use crate::unit_id::UnitId;
 use crate::written_auto::is_auto;
@@ -88,8 +91,12 @@ pub struct Member {
     /// form, and for an objective in a purpose's body.
     pub objective: Option<WrittenObjective>,
     /// The arguments a sub, an applied constraint definition or an applied
-    /// purpose writes; a purpose's subjects are none of them.
+    /// purpose writes; a purpose's subjects are none of them. A single sub's
+    /// assignment written by path is not among them.
     pub arguments: Vec<Argument>,
+    /// The arguments a single sub's braces write by path, for a parameter of
+    /// an instance below it ([`PathArgument`]); empty for every other form.
+    pub path_arguments: Vec<PathArgument>,
     /// What a `purpose Name(args)` line applies, and where it binds each
     /// subject; `None` for every other form, and for an application that is
     /// reported.
@@ -195,9 +202,10 @@ impl Member {
 
 /// Whether a member is visible from outside the instance that has it, by
 /// spec 7.4's default: a `let` is visible only when written `pub`; a param, a
-/// sub, a collection and a port always are; every other form never is. The
-/// `priv` modifier is the existing compile's to check, in its expression
-/// compiler.
+/// collection and a port always are; a sub is unless written `priv`, which
+/// makes it no hop of a path argument (docs/prds/solve-on-the-core.md D18);
+/// every other form never is. The `priv` modifier on any other form is the
+/// existing compile's to check, in its expression compiler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Visibility {
     Public,
@@ -263,6 +271,8 @@ pub struct KeyedEntry {
     /// The arguments the entry's braces write, their guards numbered among
     /// the entry's own braces guards.
     pub arguments: Vec<Argument>,
+    /// The arguments the entry's braces write by path ([`PathArgument`]).
+    pub path_arguments: Vec<PathArgument>,
     /// The members the entry's braces write besides its assignments, lowered
     /// as a single sub's are ([`Member::braces`]). An entry is always written
     /// with braces, so this is `Some`, of an empty table when they hold
@@ -441,6 +451,12 @@ pub(crate) struct LoweredTable {
     /// Its subs' and keyed entries' arguments, checked against their
     /// definitions once every table exists.
     pub(crate) argument_names: ArgumentNames,
+    /// Its subs' and keyed entries' arguments written by path, resolved once
+    /// every table exists.
+    pub(crate) path_arguments: PathArguments,
+    /// The assignments its subs' and keyed entries' braces repeat, warned of
+    /// once every table is lowered.
+    pub(crate) repeated_assignments: RepeatedAssignments,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -499,6 +515,8 @@ pub(crate) fn lower_definition<'p, 'm>(
         subject_checks: Vec::new(),
         repeated_names: RepeatedNames::default(),
         argument_names: ArgumentNames::default(),
+        path_arguments: PathArguments::default(),
+        repeated_assignments: RepeatedAssignments::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -575,6 +593,8 @@ pub(crate) fn lower_purpose<'p, 'm>(
         subject_checks: Vec::new(),
         repeated_names: RepeatedNames::default(),
         argument_names: ArgumentNames::default(),
+        path_arguments: PathArguments::default(),
+        repeated_assignments: RepeatedAssignments::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -609,6 +629,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         constructor_autos: Vec::new(),
         objective: None,
         arguments: Vec::new(),
+        path_arguments: Vec::new(),
         applied: None,
         collection: None,
         connection: None,
@@ -821,6 +842,7 @@ struct LoweredForm {
     unit: Option<UnitId>,
     unknown: bool,
     arguments: Vec<Argument>,
+    path_arguments: Vec<PathArgument>,
     applied: Option<AppliedPurpose>,
     collection: Option<CollectionMember>,
     connection: Option<Connection>,
@@ -841,6 +863,7 @@ impl LoweredForm {
             unit: None,
             unknown: false,
             arguments: Vec::new(),
+            path_arguments: Vec::new(),
             applied: None,
             collection: None,
             connection: None,
@@ -877,6 +900,7 @@ impl LoweredForm {
             constructor_autos: Vec::new(),
             objective,
             arguments: self.arguments,
+            path_arguments: self.path_arguments,
             applied: self.applied,
             collection: self.collection,
             connection: self.connection,
@@ -972,6 +996,8 @@ struct Lowering<'l> {
     subject_checks: Vec<SubjectCheck>,
     repeated_names: RepeatedNames,
     argument_names: ArgumentNames,
+    path_arguments: PathArguments,
+    repeated_assignments: RepeatedAssignments,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -1009,6 +1035,8 @@ impl<'l> Lowering<'l> {
             subject_checks: self.subject_checks,
             repeated_names: self.repeated_names,
             argument_names: self.argument_names,
+            path_arguments: self.path_arguments,
+            repeated_assignments: self.repeated_assignments,
         }
     }
 
@@ -1366,10 +1394,12 @@ impl<'l> Lowering<'l> {
             &mut self.units,
         );
         let single = list_or_keyed(sub).is_none();
-        let (arguments, braces) = if single {
-            self.written_instance(&WrittenInstance::of_sub(sub), written, site.own)
+        let (arguments, path_arguments, braces) = if single {
+            let (written, braces) =
+                self.written_instance(&WrittenInstance::of_sub(sub), written, site.own);
+            (written.arguments, written.paths, braces)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), Vec::new(), None)
         };
         if single
             && written.braces.is_none()
@@ -1386,6 +1416,7 @@ impl<'l> Lowering<'l> {
         }
         LoweredForm {
             arguments,
+            path_arguments,
             collection,
             at,
             braces,
@@ -1660,7 +1691,8 @@ impl<'l> Lowering<'l> {
             let (arguments, braces) = self.written_instance(&instance, written, own);
             entries.push(KeyedEntry {
                 key: PathKey::new(entry.key.as_str()),
-                arguments,
+                arguments: arguments.arguments,
+                path_arguments: arguments.paths,
                 braces,
             });
         }
@@ -1786,7 +1818,7 @@ impl<'l> Lowering<'l> {
         instance: &WrittenInstance<'_>,
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
-    ) -> (Vec<Argument>, Option<MemberTable>) {
+    ) -> (unit::InstanceArguments, Option<MemberTable>) {
         let target = resolved_sub(
             self.subs,
             instance.span,
@@ -1795,12 +1827,6 @@ impl<'l> Lowering<'l> {
             written.names,
         )
         .and_then(Result::ok);
-        let parameters = target.as_ref().map(|target| target.template);
-        let parameter_type = |parameter: &str| {
-            parameters
-                .and_then(|template| template_cell_type(template, parameter))
-                .filter(|ty| **ty != Type::Error)
-        };
         let writes_braces = instance.members.is_some() || !instance.assignments.is_empty();
         let target_subs = target
             .as_ref()
@@ -1817,6 +1843,7 @@ impl<'l> Lowering<'l> {
             }
             _ => None,
         };
+        self.repeated_assignments.record(instance, written.names);
         let written_lets = braces::written_lets(instance.members.unwrap_or_default());
         let let_names: Vec<&str> = written_lets
             .iter()
@@ -1826,6 +1853,7 @@ impl<'l> Lowering<'l> {
             self.diagnostics
                 .extend(braces::repeated_lets(&written_lets, instance.of, target));
             self.argument_names.record(instance, &target.name);
+            self.path_arguments.record(instance, &target.name);
         }
         let target_scope = braces_names.as_ref().map(|(_, names)| names.scope());
         let lets = self.braces_lets(instance.of, &written_lets, written, target_scope.as_ref());
@@ -1855,6 +1883,11 @@ impl<'l> Lowering<'l> {
                     },
                 });
         let units = own.and(braces_scope.as_ref());
+        let parameter_type = |names: &[&str]| {
+            target
+                .as_ref()
+                .and_then(|target| path_arguments::parameter_type(target, names, self.modules))
+        };
         let arguments = unit::instance_arguments(
             instance,
             written.names,
@@ -2231,6 +2264,7 @@ fn declared_names<'d>(decl: &'d MemberDecl, into: &mut Vec<&'d str>) {
 fn visibility(decl: &MemberDecl) -> Visibility {
     match decl {
         MemberDecl::Let(binding) if binding.is_pub => Visibility::Public,
+        MemberDecl::Sub(sub) if sub.is_priv => Visibility::Private,
         MemberDecl::Param(_) | MemberDecl::Sub(_) | MemberDecl::Port(_) => Visibility::Public,
         MemberDecl::Let(_)
         | MemberDecl::Constraint(_)

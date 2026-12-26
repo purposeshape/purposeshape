@@ -39,6 +39,12 @@ pub struct TableReads {
     pub inside: Readable,
     /// The unknowns the table holds that `problem` cannot list yet.
     pub unlisted: Vec<UnlistedUnknown>,
+    /// Whether an argument written by path can bear on what the table's
+    /// instance relates: written in the table, or in a definition it uses,
+    /// at any depth ([`crate::path_reach`], leaf ψ₃ #12085). The relations
+    /// here do not follow a path, so a problem holding an unknown beside
+    /// one is refused until #12087.
+    pub reaches_path_argument: bool,
 }
 
 /// What one instance a table writes can read, in the writer's terms.
@@ -125,4 +131,13 @@ pub enum UnlistedUnknown {
     /// The cell `cell` of the port `port`'s body, written `auto`: a port's
     /// own unknown, which `problem` cannot list; not built here.
     PortCell { port: PathName, cell: PathName },
+    /// An `auto` written by path for `parameter` (`sub m : Mid { leaf.t =
+    /// auto }`): `through` is the sub, or the keyed collection, the braces are
+    /// written on, then the subs the path passes through, outermost first.
+    /// No instance declares a cell for it until leaf ψ₄ (#12087) declares
+    /// it at its writer.
+    PathArgument {
+        through: Vec<PathName>,
+        parameter: PathName,
+    },
 }

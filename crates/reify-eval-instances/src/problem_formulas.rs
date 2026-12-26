@@ -125,9 +125,9 @@ fn cell_formula(source: &CellSource) -> Formula {
             [OwnDefault::Nothing] => Formula::Nothing,
             _ => Formula::Guarded,
         },
-        CellSource::Call { unit, .. } | CellSource::Braces { unit } => {
-            Formula::Unit { unit: unit.clone() }
-        }
+        CellSource::Call { unit, .. }
+        | CellSource::Braces { unit }
+        | CellSource::Handed { unit, .. } => Formula::Unit { unit: unit.clone() },
         CellSource::GuardedBraces { .. } => Formula::Guarded,
         CellSource::WritersUnknown { site } => Formula::WritersUnknown(site.clone()),
         CellSource::OwnUnknown { site } => Formula::OwnSiteUnknown(site.clone()),

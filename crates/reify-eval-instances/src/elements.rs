@@ -102,6 +102,7 @@ mod tests {
                 in_entry("Manifold"),
                 written_for("vents"),
                 Vec::new(),
+                Vec::new(),
             ),
             braces: None,
         }

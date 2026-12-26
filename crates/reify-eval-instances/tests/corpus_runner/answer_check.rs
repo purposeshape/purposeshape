@@ -220,7 +220,12 @@ fn mismatch_by(
         }
         Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
         Form::Problem(_) => return not_yet(Need::Claim.owner()),
-        Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
+        Form::Identity { .. } => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: identity_check compares it by the \
+                 instance bodies asking the path it names runs"
+            ));
+        }
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
 }
@@ -1077,8 +1082,6 @@ mod tests {
                 "#12089",
             ),
             ("problem = { unknowns = [] }", "#12087"),
-            (r#"identical_to = "Asm.d""#, "#12085"),
-            (r#"not_identical_to = "Asm.d""#, "#12085"),
         ] {
             names_leaf(&form(body), leaf);
         }
@@ -1091,7 +1094,10 @@ mod tests {
     /// compares against `Host::measure` in `measure_check`, nor a `ranks`
     /// row, which leaf ζ (#11842) compares against `Host::solve` in
     /// `ranks_check`; nor a `report` row, which leaf η (#11843) compares
-    /// against `Host::report` of each group it names, in `report_check`.
+    /// against `Host::report` of each group it names, in `report_check`;
+    /// nor an `identical_to` or `not_identical_to` row, which leaf ψ₃
+    /// (#12085) compares by the instance bodies the core runs, in
+    /// `identity_check`.
     #[test]
     fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
         for body in [
@@ -1100,6 +1106,8 @@ mod tests {
             r#"measure = "none""#,
             r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
             r#"report = { solves = ["Asm.a/solves", "Asm.b/solves"], closing_reads = ["len = self.b.k"], auto_at = ["Asm.a.k"] }"#,
+            r#"identical_to = "Asm.d""#,
+            r#"not_identical_to = "Asm.d""#,
         ] {
             let message = mismatch(&form(body), &HostAnswer::Present)
                 .unwrap_or_else(|| panic!("one answer never meets {body}"));

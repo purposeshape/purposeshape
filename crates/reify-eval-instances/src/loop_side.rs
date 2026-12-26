@@ -245,8 +245,10 @@ fn closing_read(writer: &Problem, relation: &ArgumentRelation) -> ClosingRead {
     }
 }
 
-/// The source text of `read`: the last argument written for its parameter
-/// (the one the instance takes), as written; a writer's name, the name.
+/// The source text of `read`: the first argument written for its parameter
+/// (the one the instance takes, decision D19 of
+/// docs/prds/solve-on-the-core.md, specification 4.9), as written; a
+/// writer's name, the name.
 /// None for an argument whose source text was not recorded: its bare
 /// parameter is not the read as written.
 fn text_of(writer: &Problem, read: &ArgumentRead) -> Option<String> {
@@ -256,7 +258,6 @@ fn text_of(writer: &Problem, read: &ArgumentRead) -> Option<String> {
             .and_then(|arguments| {
                 arguments
                     .iter()
-                    .rev()
                     .find(|argument| argument.parameter == *parameter)
             })
             .and_then(|argument| argument.text.as_deref())

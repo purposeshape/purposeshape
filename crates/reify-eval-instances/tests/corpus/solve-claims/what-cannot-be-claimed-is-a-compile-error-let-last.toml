@@ -9,3 +9,4 @@ candidates_line = { holds = "no-other-reason", text = '''no: other reason (compi
 
 [[expect]]
 compile_error = "compile error naming `x`, a `let` of `LeafX`: a `let` cannot be set from outside; `LeafX` keeps `x` (6 mm)"
+code = "PathLastNameIsLet"

@@ -25,6 +25,7 @@ use reify_eval_core::{Cx, Ref, Step};
 use reify_eval_source::Unit;
 
 use super::call::{Call, Called};
+use super::roots::Roots;
 use super::rounds::{Next, Rounds, UnitEnd};
 use crate::auto_sites::AutosAt;
 use crate::cell_result::CellResult;
@@ -46,10 +47,23 @@ pub(crate) enum Ended {
 }
 
 /// Drives `unit`, the constructor `auto`s it writes named at `autos_at`
-/// where it writes any, to its end.
+/// where it writes any, to its end, its references read through the node's
+/// own [`INSTANCE`](crate::declarations::INSTANCE) and
+/// [`WRITER`](crate::declarations::WRITER).
 pub(crate) async fn run(cx: &Cx, unit: &Unit, autos_at: Option<&AutosAt>) -> Ended {
+    run_rooted(cx, unit, autos_at, Roots::OWN).await
+}
+
+/// Drives `unit` to its end as [`run`] does, its references read through
+/// `roots`.
+pub(crate) async fn run_rooted(
+    cx: &Cx,
+    unit: &Unit,
+    autos_at: Option<&AutosAt>,
+    roots: Roots,
+) -> Ended {
     let mut made = Vec::new();
-    let ended = to_the_end(cx, unit, autos_at, &mut made).await;
+    let ended = to_the_end(cx, unit, autos_at, roots, &mut made).await;
     if !made.is_empty() {
         let list = MadeList(made);
         core_seam::declare::<MadeList>(cx, step_map::made_list(), declarations::made_list(&list))
@@ -64,9 +78,10 @@ async fn to_the_end(
     cx: &Cx,
     unit: &Unit,
     autos_at: Option<&AutosAt>,
+    roots: Roots,
     made: &mut Vec<Step>,
 ) -> Ended {
-    let mut rounds = Rounds::new(unit, autos_at);
+    let mut rounds = Rounds::rooted(unit, autos_at, roots);
     let mut slot = None;
     loop {
         match rounds.next() {

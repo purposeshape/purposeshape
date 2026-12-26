@@ -34,6 +34,12 @@ pub(crate) struct Problem {
     /// cell reads its unit's names at the instance's writer, which is where
     /// a cause it gives is followed (`crate::cause_follow`).
     pub(crate) read_at_writer: Vec<PathName>,
+    /// Each parameter handed an argument down by path
+    /// ([`crate::handed_arguments`]): its cell reads its unit's names at the
+    /// instance its line's braces are written on, `up` writers above its
+    /// instance, and `self` at that instance's writer, which is where a
+    /// cause it gives is followed (`crate::cause_follow`).
+    pub(crate) read_handed: Vec<HandedRead>,
     /// What its unknowns and inputs can affect, for the arguments and braces
     /// its instance was given (PRD solve-on-the-core 5.3).
     pub(crate) relation: ProblemRelation,
@@ -52,6 +58,17 @@ pub(crate) struct Problem {
     /// each runs and where its names are read, or why it runs none (PRD
     /// solve-on-the-core 15 point 7), which the flat problem reads.
     pub(crate) formulas: Formulas,
+}
+
+/// A parameter handed an argument down by path: how many writers above its
+/// instance the argument's braces were written, and whether the argument
+/// is guarded, so its cell reads the argument through bindings of their own
+/// and its own default at its own instance.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HandedRead {
+    pub(crate) parameter: PathName,
+    pub(crate) up: u32,
+    pub(crate) guarded: bool,
 }
 
 /// A constraint of the problem's own listed under guards, and the unknowns

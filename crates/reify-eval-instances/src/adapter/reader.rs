@@ -62,6 +62,7 @@ use reify_ir::Value;
 use super::call::Call;
 use super::make::{Made, Make};
 use super::open::Open;
+use super::roots::Roots;
 use super::rounds::Placement;
 use super::state_tests::{StandIn, StateTests};
 use super::unbuilt::names_a_member_of_an_instance;
@@ -79,6 +80,8 @@ pub(super) struct Reader<'r> {
     /// The placements each placed read asks, outermost first.
     placed: &'r HashMap<ValueCellId, Vec<Ref>>,
     answers: Answers<'r>,
+    /// The binding names each core ref asked is read through.
+    roots: Roots,
     asked: RefCell<Asked>,
 }
 
@@ -220,6 +223,7 @@ impl<'r> Reader<'r> {
         autos: &'r Autos,
         placed: &'r HashMap<ValueCellId, Vec<Ref>>,
         answers: Answers<'r>,
+        roots: Roots,
     ) -> Self {
         Self {
             references,
@@ -227,6 +231,7 @@ impl<'r> Reader<'r> {
             autos,
             placed,
             answers,
+            roots,
             asked: RefCell::default(),
         }
     }
@@ -247,6 +252,7 @@ impl<'r> Reader<'r> {
             let mut asked = self.asked.borrow_mut();
             match at() {
                 Ok(at) => {
+                    let at = self.roots.rebased(at);
                     if !asked.missing.iter().any(|(missing, _)| missing == id) {
                         asked.missing.push((id.clone(), at));
                     }

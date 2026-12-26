@@ -14,8 +14,9 @@ use crate::module_context::{ModuleContext, ModuleSet, module_name};
 use crate::refusal::SourceRefusal;
 
 /// The standard library's definitions, in registration order, and the
-/// errors their lowering raised. Its warnings are not kept: they would repeat
-/// on every entry and say nothing about it.
+/// errors their lowering raised. Its warnings, the second output's own
+/// included, are not kept: they would repeat on every entry and say nothing
+/// about it.
 pub(crate) struct StdlibPart {
     pub(crate) definitions: Vec<Definition>,
     pub(crate) errors: Vec<Diagnostic>,
@@ -68,7 +69,8 @@ fn lower() -> Result<StdlibPart, SourceRefusal> {
         )?);
     }
     definition_list::lower_specialisations(&mut lowered, &[], &modules, &mut diagnostics)?;
-    let definitions = definition_units::finish(lowered, &[], &modules, &mut diagnostics);
+    let definitions =
+        definition_units::finish(lowered, &[], &modules, &mut diagnostics, &mut Vec::new());
     diagnostics.retain(|diagnostic| diagnostic.severity == Severity::Error);
     Ok(StdlibPart {
         definitions,

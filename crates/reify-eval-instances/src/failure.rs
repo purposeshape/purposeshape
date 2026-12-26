@@ -161,7 +161,10 @@ pub enum Unbuilt {
     /// "The anchored forms"), so a constructor's `auto` anywhere else stays
     /// refused, and a per-element unknown in a quantifier's predicate would
     /// be new language. A purpose application's `auto` value argument waits
-    /// on a ruling (#11509).
+    /// on a ruling (#11509). So is an `auto` written by path in a sub's
+    /// braces (`m.leaf.t = auto`, leaf ψ₃ #12085): its writer's problem is
+    /// refused, and the parameter it is handed to answers this, until #12087
+    /// declares its cell at its writer.
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
     /// kinds is empty: the solve crate supplies its kind (its solve
@@ -185,9 +188,26 @@ pub enum Unbuilt {
     /// that lists the name. Building their evaluation, or ruling them
     /// compile errors, is #11758's.
     SeveralDeclarations,
-    /// A parameter given several braces assignments, any of them guarded:
-    /// no rule yet says which is given (#10885).
+    /// A parameter given several braces assignments, any of them guarded,
+    /// in one braces body or across several, an argument handed down by path
+    /// among them: no rule yet says which is given (#10885).
     SeveralGuardedArguments,
+    /// A problem a path argument can bear on (leaf ψ₃ #12085,
+    /// [`crate::handed_arguments`]). The γ₁ relations (can-read, can-affect,
+    /// what an argument reads) are computed per definition and do not follow
+    /// a path, so a path argument written in or below an instance with an
+    /// unknown of its own, or one passing through it, could make them
+    /// over- or under-count; and an `auto` parameter handed a guarded
+    /// argument by path would list its unknown under a guard of an instance
+    /// above its own, which a problem cannot name. Rather than an
+    /// approximation, the problem is refused: one listing an unknown of its
+    /// instance's own whose table or braces reach a path argument
+    /// (reify-eval-source's `TableReads::reaches_path_argument`), or whose
+    /// instance is given a path continuing below it, and one whose `auto`
+    /// parameter is handed a guarded argument. The final receiver of an
+    /// unguarded handed value is not refused: its parameter is given.
+    /// Teaching the relations to follow a path is #12087's.
+    PathArgumentRelation,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed

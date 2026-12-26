@@ -36,6 +36,7 @@ use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
+use crate::path_reach::PathReach;
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 use crate::table_walk::{
@@ -173,6 +174,8 @@ impl Absorb for Closures {
 struct Pass<'d> {
     definitions: HashMap<&'d DefinitionName, &'d Definition>,
     closures: HashMap<&'d DefinitionName, Closures>,
+    /// The definitions that reach an argument written by path.
+    path_reach: PathReach<'d>,
     /// The closures of a definition not yet visited.
     none: Closures,
 }
@@ -186,9 +189,11 @@ impl<'d> Pass<'d> {
         for definition in &order {
             definition.units.debug_assert_reads_current();
         }
+        let path_reach = PathReach::settled(&definitions);
         let mut pass = Pass {
             definitions,
             closures: HashMap::new(),
+            path_reach,
             none: Closures::default(),
         };
         settle(&mut pass, &order);
@@ -665,6 +670,7 @@ impl<'d> Pass<'d> {
             making: Box::new(self.making(definition)),
             inside,
             unlisted: unlisted_in_units(frame, &definition.members, anchored, true),
+            reaches_path_argument: self.path_reach.reaches(&definition.name),
         };
         let braces = braces_tables(&definition.members)
             .into_iter()
@@ -672,7 +678,10 @@ impl<'d> Pass<'d> {
                 let table = written
                     .braces
                     .expect("braces_tables lists only braces written");
-                let mut reads = TableReads::default();
+                let mut reads = TableReads {
+                    reaches_path_argument: self.path_reach.braces_reach(definition, table),
+                    ..TableReads::default()
+                };
                 if let Some(target) = self.target(written.target) {
                     let braces = Frame::braces(target, definition, Some(table));
                     let (constraints, inside) = self.table_read(braces, table);
@@ -698,7 +707,7 @@ impl<'d> Pass<'d> {
 /// written `auto`, or as a constructor's that has no anchor in `anchored`,
 /// in the units of `table`'s members, its subs' placements, its
 /// connectors' arguments and its ports' cells, and with `arguments` those
-/// its subs' arguments write.
+/// its subs' arguments write, and each `auto` they write by path.
 fn unlisted_in_units(
     frame: Frame<'_>,
     table: &MemberTable,
@@ -732,6 +741,17 @@ fn unlisted_in_units(
         if arguments {
             for written in written_instances(member) {
                 units.extend(written.arguments.iter().flat_map(argument_units));
+                for path in written.path_arguments {
+                    if path.argument.unknown {
+                        found.push(UnlistedUnknown::PathArgument {
+                            through: std::iter::once(written.holder.sub.clone())
+                                .chain(path.through.iter().cloned())
+                                .collect(),
+                            parameter: path.argument.parameter.clone(),
+                        });
+                    }
+                    units.extend(argument_units(&path.argument));
+                }
             }
         }
         if let Some(connector) = member.connector() {

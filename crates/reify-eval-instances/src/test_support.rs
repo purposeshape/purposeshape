@@ -89,7 +89,12 @@ pub(crate) fn written_by(
         table,
     });
     (
-        WrittenArguments::new(writer, written_for(sub), member.arguments.clone()),
+        WrittenArguments::new(
+            writer,
+            written_for(sub),
+            member.arguments.clone(),
+            member.path_arguments.clone(),
+        ),
         braces,
     )
 }
@@ -110,7 +115,12 @@ pub(crate) fn arguments_changed(
         .find(|argument| argument.parameter.as_str() == parameter)
         .unwrap_or_else(|| panic!("{definition}.{sub} writes {parameter}"));
     change(argument);
-    WrittenArguments::new(in_entry(definition), written_for(sub), arguments)
+    WrittenArguments::new(
+        in_entry(definition),
+        written_for(sub),
+        arguments,
+        Vec::new(),
+    )
 }
 
 /// The unit of the member `member` of the entry definition `definition`.

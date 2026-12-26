@@ -100,6 +100,7 @@ use super::call::{Call, Called};
 use super::make::{Made, Make};
 use super::open::Open;
 use super::reader::{Answers, Autos, Reader, walked};
+use super::roots::Roots;
 use super::state_tests::{StateTests, constrained, presence, rewritten};
 use super::unbuilt::census;
 use crate::auto_sites::AutosAt;
@@ -110,6 +111,8 @@ use crate::placed_read::{composed, placements};
 
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
+    /// The binding names its references are read through.
+    roots: Roots,
     tree: CompiledExpr,
     tests: StateTests,
     autos: Autos,
@@ -198,10 +201,18 @@ pub(crate) struct UnitEnd {
 impl<'u> Rounds<'u> {
     /// The rounds of `unit`, the constructor `auto`s it writes named at
     /// `autos_at`, where it writes any; with none, each reads as unbuilt.
+    #[cfg(test)]
     pub(crate) fn new(unit: &'u Unit, autos_at: Option<&AutosAt>) -> Self {
+        Self::rooted(unit, autos_at, Roots::OWN)
+    }
+
+    /// The rounds of `unit`, as [`Rounds::new`] gives them, its references
+    /// read through `roots`.
+    pub(crate) fn rooted(unit: &'u Unit, autos_at: Option<&AutosAt>, roots: Roots) -> Self {
         let (tree, tests) = rewritten(&unit.tree);
         Self {
             unit,
+            roots,
             tree,
             tests,
             autos: autos_at.map_or_else(Autos::default, |at| Autos::of(unit, at)),
@@ -210,7 +221,16 @@ impl<'u> Rounds<'u> {
             made: Made::default(),
             opened: HashMap::new(),
             called: HashMap::new(),
-            placed: placements(unit, walked),
+            placed: placements(unit, walked)
+                .into_iter()
+                .map(|(id, placements)| {
+                    let placements = placements
+                        .into_iter()
+                        .map(|placement| roots.rebased(placement))
+                        .collect();
+                    (id, placements)
+                })
+                .collect(),
             placements: HashMap::new(),
             read: Vec::new(),
             undefined_reads: Vec::new(),
@@ -255,6 +275,7 @@ impl<'u> Rounds<'u> {
             &self.autos,
             &self.placed,
             answers,
+            self.roots,
         );
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
