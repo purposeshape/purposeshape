@@ -1090,16 +1090,6 @@ verify_cache:
   remote_task_mode: log
   remote_merge_mode: log
 
-# Main-tip sweep cold control: off (Leo, 2026-11-23, reify task 10425). The sweep builds
-# warm (CoW-seeded from the warm-lane base); dark-factory forces one sweep cold per this
-# many seconds as a control against a poisoned base (default 86400, i.e. daily). That
-# daily cold full build is retired here: the weekly warm-versus-cold shadow compare
-# (git.warm_verify_shadow_compare below) is the cold detector. The key has no "never"
-# value (0 means every sweep cold), so ten years is the off switch. A sweep still builds
-# cold if the cold-verdict ledger in runs.db is empty or unreadable, or if its seed fails.
-# Restart-only (not in RELOADABLE_FIELDS); live from the next orchestrator restart.
-main_tip_sweep_cold_interval_secs: 315360000
-
 # Pre-merge rebase: attempt it ONCE and never repeat it (Leo, 2026-09-06, applied to
 # reify after the same ruling on dark-factory). workflow.py's _rebase_before_enqueue
 # rebases the task branch onto main (rebase_onto_main) BEFORE submitting to the merge
@@ -1664,10 +1654,6 @@ merge_deep:
   chain_cap: 6
   # Leo's ruling 4C (dark_factory esc-3190-1 follow-up, 2026-10-30): deep chain tips run on the laptop only; a local reify tip's median is 5729 s warm / 8504 s cold vs 1592 s on the laptop.
   chain_tip_hosts: remote_only
-
-# Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
-# for all projects. Restart-tier: takes effect at this orchestrator's next restart.
-main_tip_sweep_enabled: false
 
 # Narrow merge gate (dark_factory:11763): reify's adoption record is docs/notes/narrow-merge-gate.md.
 narrow_merge_gate:
