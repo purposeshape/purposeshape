@@ -4,7 +4,7 @@ use crate::capped_list::join_capped;
 use crate::git_ops::{GitError, GitOps};
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
-use crate::task_rows::{RunsDb, StatusSource, TaskLiveness};
+use crate::task_rows::{RunsDb, StatusSource, TaskLiveness, task_liveness};
 use crate::task_status::TaskStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -700,10 +700,20 @@ impl<'a> AuditContext<'a> {
         std::fs::read_to_string(self.project_root.join(path)).ok()
     }
 
-    /// STUB (task 7102 step-5): the owner predicate over the run's census.
+    /// How the owning task `owner` resolves against this run's status
+    /// census: `None` when the run has no census (liveness unchecked), else
+    /// the one owner predicate, `task_rows::task_liveness`, over the census
+    /// status and the corpus entry's `do_not_complete` (false when the corpus
+    /// lacks the task). PDROP's and PVAC's owner lanes both read owners
+    /// through here.
     pub(crate) fn owner_liveness(&self, owner: u32) -> Option<TaskLiveness<'_>> {
-        let _ = owner;
-        None
+        let statuses = self.status_source.statuses()?;
+        let owner = owner.to_string();
+        let parked = self
+            .task_metadata
+            .get(&owner)
+            .is_some_and(|task| task.do_not_complete);
+        Some(task_liveness(statuses.status(&owner), parked))
     }
 }
 

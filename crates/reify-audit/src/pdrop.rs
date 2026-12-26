@@ -72,7 +72,8 @@
 //! An `ignored` entry's owner is live only when it is present in the
 //! census, non-terminal, and not `do_not_complete`: the four-condition
 //! predicate `task_rows::task_liveness`, which PTODO's cite lane also uses,
-//! where a terminal status outranks the parked flag. Do NOT restore the PRD
+//! where a terminal status outranks the parked flag, read through
+//! `AuditContext::owner_liveness`, the lookup PVAC's owner lane shares. Do NOT restore the PRD
 //! C1-inv-2 status-only predicate: D6 consequence 2 rules a parked owner
 //! dead. An unrecognised owner status reads as non-terminal, so an unparked
 //! owner in one is a Low `allowlist-entry` quoting the raw text, and the
@@ -115,7 +116,7 @@ use crate::pdrop_baseline::{
 use crate::declaration_scope::scoped_files;
 use crate::ratchet_ledger::{Ledger, committed_rows};
 use crate::stdlib_census::{Census, CensusProblem, STDLIB_PREFIX, StdlibStructure, read_census};
-use crate::task_rows::{DbUse, TaskLiveness, task_liveness};
+use crate::task_rows::{DbUse, TaskLiveness};
 use crate::{AuditContext, EvidenceRef, Finding, Severity, TrackedFiles};
 use declaration::{Declaration, Unreadable};
 use std::collections::BTreeSet;
@@ -677,7 +678,8 @@ fn read_stdlib(
 }
 
 /// The owner-liveness lane (C4 c): each `ignored` entry of each readable
-/// declaration, classified by the shared four-condition predicate. A live
+/// declaration, classified by the shared four-condition predicate through
+/// `AuditContext::owner_liveness`, PDROP's and PVAC's one owner lookup. A live
 /// owner is a Low `allowlist-entry`; a terminal, parked or absent one is
 /// High. With no status census it emits nothing and reports
 /// [`DbUse::NotRead`].
@@ -686,9 +688,9 @@ fn owner_lane(
     declarations: &[(String, Result<Declaration, Unreadable>)],
     findings: &mut Vec<Finding>,
 ) -> DbUse {
-    let Some(statuses) = ctx.status_source().statuses() else {
+    if ctx.status_source().statuses().is_none() {
         return DbUse::NotRead;
-    };
+    }
     for (path, read) in declarations {
         let Ok(declaration) = read else {
             continue;
@@ -699,12 +701,11 @@ fn owner_lane(
             ..
         } = declaration;
         for entry in &declaration.ignored {
-            let owner = entry.owner.to_string();
-            let parked = ctx
-                .task_metadata()
-                .get(&owner)
-                .is_some_and(|task| task.do_not_complete);
-            let (kind, severity, why) = match task_liveness(statuses.status(&owner), parked) {
+            let owner = entry.owner;
+            let Some(liveness) = ctx.owner_liveness(owner) else {
+                continue;
+            };
+            let (kind, severity, why) = match liveness {
                 TaskLiveness::Live { status } => (
                     PdropKind::AllowlistEntry,
                     Severity::Low,
