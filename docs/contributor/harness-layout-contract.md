@@ -184,7 +184,7 @@ HARNESS_LAYOUT FAIL crate=<c> unit=<target> file=<path> reason=undeclared-member
 HARNESS_LAYOUT FAIL crate=<c> unit=<target> file=<main.rs> reason=exceeds-cap code_lines=<n> cap=<n> root_lines=<n> module_lines=<n> module_files=<n> external_lines=<n> external_files=<n> data_files=<n>
 HARNESS_LAYOUT WARN crate=<c> unit=<target> reason=approaching-cap code_lines=<n> cap=<n>
 HARNESS_LAYOUT PASS crate=<c> unit=<target> code_lines=<n> cap=<n> root_lines=<n> module_lines=<n> module_files=<n> external_lines=<n> external_files=<n> data_files=<n> headroom=<n>
-HARNESS_LAYOUT SUMMARY units=<n> violations=<n> warnings=<n> measured=<n> externals=<n>
+HARNESS_LAYOUT SUMMARY units=<n> violations=<n> warnings=<n> measured=<n> externals=<n> left_out=<n>
 ```
 
 `check`'s rules print, besides rule (b)'s registration lines, rule (e)'s two stale-selector forms and a SUMMARY of their own:
@@ -197,7 +197,7 @@ HARNESS_LAYOUT SUMMARY units=<n> violations=<n> warnings=<n> packages=<n> explic
 
 `crate=` on a structured line is the atom's `package()` argument when it has exactly one. `packages=` counts the workspace packages, `explicit=` those with `autotests = false`, `targets=` the test targets of every workspace package; `structured_atoms=` counts the `binary()` atoms of the structured surfaces, `text_atoms=` the atoms found in free text, and `member_stems=` the stems rule (e)'s free-text half rejects.
 
-PASS lines are `measure`'s only. `measured=` counts the units with fresh dep-info and `externals=` those with an external include. A WARN is ADVISORY: it never changes the exit code and is never counted in `violations=`. The remedy hint for each reason goes to stderr as `[hint] <reason>: …` (`HINTS` in `scripts/harness_layout.py`).
+PASS lines are `measure`'s only. `measured=` counts the units with fresh dep-info and `externals=` those with an external include. `left_out=` counts the units skipped because `--left-out <file>` named them: the file names, one nextest binary id per line (`<crate>` for a lib, `<crate>::bin/<name>` for a bin, `<crate>::<name>` for a test), the programs the build did not build, and an id naming no lib, bin or test target of a workspace package is an unreadable input (exit 2). Without the option every unit is checked (task 12926). A WARN is ADVISORY: it never changes the exit code and is never counted in `violations=`. The remedy hint for each reason goes to stderr as `[hint] <reason>: …` (`HINTS` in `scripts/harness_layout.py`).
 
 On exceeds-cap, `code_lines=` is the WHOLE-UNIT total, and the breakdown fields decompose it as
 

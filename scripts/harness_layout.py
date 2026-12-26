@@ -23,7 +23,12 @@ and reports every standalone the tree adds to a package that has
 main.rs) and reports a unit with none, one listing a file that is gone, one
 older than a .rs file it lists, and every tracked .rs under the unit's
 directory that a fresh dep-info does not list (an undeclared member). It runs
-no build: the merge gate runs it right after its debug nextest pass. It also
+no build: the gate runs it right after each verify's debug test build, before
+that build's tests are listed (task 12926). `--left-out <file>` names, one
+nextest binary id per line, the programs that build did not build; the check
+skips exactly the harness units named there, counts them in SUMMARY
+left_out=, and refuses an id naming no lib, bin or test target of a workspace
+package as an unreadable input. Without it every unit is checked. It also
 measures each fresh unit in code lines, the non-blank lines of the shared Rust
 lexer's view of its .rs prerequisites (an external .rs counts in every unit
 that includes it; data files never count), and reports a unit over
@@ -62,7 +67,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from canon_run import STAMP_NAME, Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
 from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
-from reify_verify import bashcall  # noqa: E402  (after sys.path manipulation)
+from reify_verify import bashcall, programs  # noqa: E402  (after sys.path manipulation)
 from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
 
 CAP_CODE_LINES = 12000
@@ -101,8 +106,8 @@ class Reason(enum.Enum):
 
 
 REBUILD = (
-    "build the unit's tests with `cargo nextest run --no-run -p <crate>` and re-run; the merge gate "
-    "runs this step right after its debug nextest pass, which builds every test target"
+    "build the unit's tests with `cargo nextest run --no-run -p <crate>` and re-run; the gate runs "
+    "this step right after each verify's debug test build, naming the programs it left out (--left-out)"
 )
 CONTRACT_DOC = "docs/contributor/harness-layout-contract.md"
 
@@ -224,6 +229,8 @@ class Package:
     manifest_path: str
     test_targets: tuple[TestTarget, ...]
     target_names: frozenset[str]
+    binary_ids: frozenset[str] = frozenset()
+    """nextest's binary id of each lib, bin and test target (reify_verify.programs.Program.binary_id)."""
 
 
 @dataclass(frozen=True)
@@ -304,7 +311,27 @@ def _package(raw: dict, workspace_root: str) -> Package:
         if "test" in target["kind"]
     )
     names = frozenset(target["name"] for target in raw["targets"] if "custom-build" not in target["kind"])
-    return Package(raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets, names)
+    return Package(
+        raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets, names,
+        _binary_ids(raw),
+    )
+
+
+def _binary_ids(raw: dict) -> frozenset[str]:
+    """nextest's binary id of each of a decoded package's lib, bin and test targets."""
+    ids = set()
+    for target in raw["targets"]:
+        kinds = set(target["kind"])
+        if kinds & programs.LIB_TARGET_KINDS:
+            kind, name = programs.ProgramKind.LIB, raw["name"]
+        elif "bin" in kinds:
+            kind, name = programs.ProgramKind.BIN, target["name"]
+        elif "test" in kinds:
+            kind, name = programs.ProgramKind.TEST, target["name"]
+        else:
+            continue
+        ids.add(programs.Program(raw["name"], kind, name).binary_id)
+    return frozenset(ids)
 
 
 def read_metadata(root: Path) -> Metadata:
@@ -1324,23 +1351,43 @@ def approaching_cap(measures: Iterable[UnitMeasure]) -> tuple[UnitMeasure, ...]:
     )
 
 
-def dep_info_report(root: Path, target_dir: Path | None, *, with_passes: bool) -> Report:
+def read_left_out(path: Path, packages: tuple[Package, ...]) -> frozenset[str]:
+    """The binary ids a left-out file names; InputError naming the file for a malformed line or an id
+    that names no lib, bin or test target of a workspace package."""
+    try:
+        named = programs.read_programs(path)
+    except (OSError, ValueError) as error:
+        raise InputError(str(path), str(error)) from error
+    known = frozenset().union(*(package.binary_ids for package in packages))
+    unknown = next((program.binary_id for program in named if program.binary_id not in known), None)
+    if unknown is not None:
+        raise InputError(str(path), f"{unknown!r} names no lib, bin or test target of a workspace package")
+    return frozenset(program.binary_id for program in named)
+
+
+def dep_info_report(
+    root: Path, target_dir: Path | None, *, with_passes: bool, left_out: Path | None = None
+) -> Report:
     """check-dep-info's verdicts: freshness, undeclared members, the cap and its WARN; with_passes adds
-    `measure`'s PASS read-out of every unit within the cap."""
+    `measure`'s PASS read-out of every unit within the cap. A unit whose binary id `left_out` names is
+    skipped and counted (left_out=)."""
     metadata = read_metadata(root)
+    left_out_ids = read_left_out(left_out, metadata.packages) if left_out is not None else frozenset()
     tracked = tracked_files(root)
     target = target_dir or Path(metadata.target_directory)
     workspace_roots = workspace_spellings(metadata.workspace_root, target)
     deps_dir = target / "debug" / "deps"
-    units = harness_units(metadata.packages)
+    every_unit = harness_units(metadata.packages)
+    units = tuple(unit for unit in every_unit if f"{unit.crate}::{unit.name}" not in left_out_ids)
     proofs = {unit: prove_fresh(root, deps_dir, unit, workspace_roots) for unit in units}
     measures = measure_units(root, {unit: proof for unit, proof in proofs.items() if isinstance(proof, DepInfo)})
     return Report(
         dep_info_violations(proofs, tracked) + cap_violations(measures),
-        units=len(units),
+        units=len(every_unit),
         counts=(
             ("measured", len(measures)),
             ("externals", sum(unit_measure.external_files > 0 for unit_measure in measures)),
+            ("left_out", len(every_unit) - len(units)),
         ),
         warnings=approaching_cap(measures),
         passes=tuple(filter(within_cap, measures)) if with_passes else (),
@@ -1366,6 +1413,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         dep_info_parser.add_argument(
             "--target-dir", type=Path, help="cargo's target directory (default: cargo metadata's)"
         )
+        dep_info_parser.add_argument(
+            "--left-out",
+            type=Path,
+            help="a file naming, one nextest binary id per line, the programs the build did not build; "
+            "their harness units are skipped",
+        )
     return parser.parse_args(argv)
 
 
@@ -1373,7 +1426,9 @@ def run(args: argparse.Namespace) -> Report:
     if args.command == "check":
         return check(args.root)
     if args.command in ("check-dep-info", "measure"):
-        return dep_info_report(args.root, args.target_dir, with_passes=args.command == "measure")
+        return dep_info_report(
+            args.root, args.target_dir, with_passes=args.command == "measure", left_out=args.left_out
+        )
     try:
         base = derive_base(args.root, args.base)
     except CannotDeriveDiff as error:
