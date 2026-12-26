@@ -5,9 +5,12 @@
 //! (C-E3).
 
 use std::fs;
+use std::time::Instant;
 
 use reify_compiler::cfg::CfgSet;
-use reify_compiler::program::{compile_program, entry_dir_resolver};
+use reify_compiler::program::{
+    compile_program, compile_program_with_parsed_entry, entry_dir_resolver,
+};
 use reify_compiler::{CompiledModule, ModuleEnvs, compile, compile_with_prelude, stdlib_loader};
 use reify_core::{DefRef, DiagnosticCode, ModulePath, Severity};
 use reify_ir::Satisfaction;
@@ -483,4 +486,92 @@ fn the_program_provider_has_every_module_env() {
         Some(&DefRef::new(path("deep"), "D")),
         "lib's env binds its private import"
     );
+}
+
+/// Q5: what building every module's env of one program costs next to one
+/// recompile of it on the GUI's compile path.
+///
+/// The program is a tempdir of three user modules (`main` imports `lib`, which
+/// imports `deep`), each importing std modules, rather than
+/// examples/module_visibility, whose two modules import no std module. It is
+/// compiled by the call `compile_entry_program` in gui/src-tauri/src/engine.rs
+/// makes: `program::compile_program_with_parsed_entry` with
+/// `entry_dir_resolver(entry)`, `CfgSet::host_default()` (the GUI's `gui_cfg`)
+/// and `reify_constraints::SimpleConstraintChecker`.
+///
+/// It prints both durations and their ratio and asserts no wall-clock bound
+/// (the merge gate forbids one): Q5 asks for a report, not a fix.
+#[test]
+fn module_env_cost_of_one_recompile_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let main_source = "module main\nimport lib\nimport std.units\nimport std.joints\n\
+                       structure def Rig { sub w = Wrap() }\n";
+    write_tree(
+        dir,
+        &[
+            ("main.ri", main_source),
+            (
+                "lib.ri",
+                "module lib\nimport deep\nimport std.materials.mechanical\n\
+                 pub structure def Wrap { sub d = D() }\n",
+            ),
+            (
+                "deep.ri",
+                "module deep\nimport std.units\npub structure def D { param l : Length = 1mm }\n",
+            ),
+        ],
+    );
+    let entry = dir.join("main.ri");
+    let parsed = reify_syntax::parse(main_source, path("main"));
+    assert!(parsed.errors.is_empty(), "fixture parses: {:?}", parsed.errors);
+    let compile_once = || {
+        compile_program_with_parsed_entry(
+            &entry,
+            main_source,
+            &parsed,
+            &entry_dir_resolver(&entry),
+            &CfgSet::host_default(),
+            &reify_constraints::SimpleConstraintChecker,
+        )
+    };
+
+    // 1. Warm the stdlib cache.
+    let warm = compile_once();
+    let errors: Vec<_> = warm
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "the fixture compiles cleanly: {errors:?}");
+
+    // 2. One recompile.
+    let started = Instant::now();
+    let program = compile_once();
+    let recompile = started.elapsed();
+
+    // 3. Every module's env, every table built.
+    let started = Instant::now();
+    let envs = ModuleEnvs::of_program(&program, Some(stdlib_loader::load_stdlib));
+    let mut built = Vec::new();
+    for module in program.modules.keys().chain([&program.entry().path]) {
+        let env = envs
+            .env(module)
+            .unwrap_or_else(|u| panic!("{} has an env, got {u:?}", module.to_dotted()));
+        env.build_every_table();
+        built.push((module, env));
+    }
+    let env_cost = started.elapsed();
+
+    eprintln!(
+        "Q5: one recompile {recompile:?}; {} module envs with every table {env_cost:?}; \
+         ratio {:.4}",
+        built.len(),
+        env_cost.as_secs_f64() / recompile.as_secs_f64(),
+    );
+    assert_eq!(built.len(), program.modules.len() + 1);
+    for (module, env) in &built {
+        assert_eq!(env.module(), *module);
+    }
 }

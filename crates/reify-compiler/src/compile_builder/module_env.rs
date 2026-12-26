@@ -495,6 +495,29 @@ impl<'a> ModuleEnv<'a> {
         })
     }
 
+    /// Build every table of the env now, for a measurement of what they cost
+    /// (PRD §10 Q5).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn build_every_table(&self) {
+        self.enums();
+        self.functions();
+        self.traits();
+        self.trait_registry();
+        self.trait_contracts();
+        self.constraint_defs();
+        self.field_defs();
+        self.alias_bindings();
+        self.unit_bindings();
+        self.units();
+        self.tier_templates();
+        self.tier_ctor_view();
+        self.ctor_view();
+        self.sub_target_view();
+        self.shadowing_enums();
+        self.type_names();
+    }
+
     /// What each type name of the module binds.
     pub fn type_names(&self) -> &TypeNames {
         self.type_names.get_or_init(|| self.build_type_names())
