@@ -28,6 +28,7 @@ pub const PPRDSTATUS: &str = "PPRDSTATUS";
 pub const PLINECITE: &str = "PLINECITE";
 pub const POLDCORE: &str = "POLDCORE";
 pub const PSPEC: &str = "PSPEC";
+pub const PDROP: &str = "PDROP";
 
 pub const TOKENS: &[&str] = &[
     P1,
@@ -45,4 +46,5 @@ pub const TOKENS: &[&str] = &[
     PLINECITE,
     POLDCORE,
     PSPEC,
+    PDROP,
 ];

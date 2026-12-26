@@ -5,8 +5,9 @@ reify-audit binary over it for one `--pattern`, and asserts the run's exact
 exit code and the findings array it printed.
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
-and the suites import it via the sys.path idiom. Its consumer today is
-tests/infra/test_reify_audit_plinecite.py; tests/infra/test_reify_audit_pdoccover.py
+and the suites import it via the sys.path idiom. Its consumers today are
+tests/infra/test_reify_audit_plinecite.py and
+tests/infra/test_reify_audit_pdrop.py; tests/infra/test_reify_audit_pdoccover.py
 still carries the copy this harness was extracted from.
 
 A suite subclasses GateCase and sets three class attributes:

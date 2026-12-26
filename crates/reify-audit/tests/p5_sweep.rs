@@ -126,6 +126,7 @@ mod tests {
             Pattern::PLineCite,
             Pattern::POldCoreHold,
             Pattern::PSpec,
+            Pattern::PDrop,
         ] {
             match p {
                 Pattern::P5PhantomDone => {}
@@ -150,6 +151,7 @@ mod tests {
                 Pattern::PLineCite => {}
                 Pattern::POldCoreHold => {}
                 Pattern::PSpec => {}
+                Pattern::PDrop => {}
             }
         }
 

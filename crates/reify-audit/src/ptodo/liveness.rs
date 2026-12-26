@@ -5,8 +5,7 @@
 //! `docs/prds/reify-audit-ptodo-detector.md` §8.2–§8.4.
 
 use crate::kind::{Kind, PtodoKind};
-use crate::task_rows::TaskStatuses;
-use crate::task_status::TaskStatus;
+use crate::task_rows::{TaskLiveness, TaskStatuses, task_liveness};
 use crate::{Finding, Severity, TaskMetadata};
 use std::collections::HashMap;
 
@@ -16,7 +15,8 @@ use std::collections::HashMap;
 /// corpus does not hold the task.
 ///
 /// §8.2 multi-cite rule — "one genuinely-live cite suffices for tracking":
-/// genuinely-live = present ∧ non-terminal ∧ ¬do_not_complete. If ANY cite
+/// genuinely-live = present ∧ non-terminal ∧ ¬do_not_complete, the shared
+/// [`task_liveness`] predicate. If ANY cite
 /// is genuinely-live the marker is tracked and emits nothing. Otherwise every
 /// dead cite is explained:
 /// - present + terminal (done / cancelled) → `orphaned`
@@ -40,77 +40,51 @@ pub(crate) fn resolve_liveness(
     let mut out = Vec::new();
 
     for (path, line, ids, text) in cited {
-        // Resolve every cite once; remember each id's (status, dnc) pair.
-        // `status` = None means the census does not hold the id.
-        // `dnc`    = the corpus entry's do_not_complete (false when absent).
-        let mut resolved: Vec<(u32, Option<&TaskStatus>, bool)> = Vec::with_capacity(ids.len());
-        let mut any_live = false;
-        for &id in ids {
-            let key = id.to_string();
-            let status = statuses.status(&key);
-            let dnc = corpus.get(&key).is_some_and(|task| task.do_not_complete);
-            // Genuinely-live: present AND non-terminal AND not a parked anchor.
-            if status.is_some_and(|s| !s.is_terminal()) && !dnc {
-                any_live = true;
-            }
-            resolved.push((id, status, dnc));
-        }
+        // Resolve every cite once through the one owner-liveness predicate.
+        // The census supplies the status (None when it does not hold the
+        // id); the corpus entry supplies do_not_complete (false when absent).
+        let resolved: Vec<(u32, TaskLiveness<'_>)> = ids
+            .iter()
+            .map(|&id| {
+                let key = id.to_string();
+                let dnc = corpus.get(&key).is_some_and(|task| task.do_not_complete);
+                (id, task_liveness(statuses.status(&key), dnc))
+            })
+            .collect();
 
         // §8.2: a single genuinely-live cite tracks the whole marker → no finding.
-        if any_live {
+        if resolved.iter().any(|(_, liveness)| liveness.is_live()) {
             continue;
         }
 
-        for (id, status, dnc) in resolved {
-            let finding = match status {
-                Some(s) if s.is_terminal() => {
-                    // Present and terminal → orphaned.
-                    liveness_finding(
-                        path,
-                        severity,
-                        PtodoKind::Orphaned,
-                        *line,
-                        format!("#{id} status={s}: {text}"),
-                    )
-                }
-                Some(s) if dnc => {
-                    // Present, non-terminal, but do_not_complete=true → parked-on-anchor.
-                    liveness_finding(
-                        path,
-                        severity,
-                        PtodoKind::ParkedOnAnchor,
-                        *line,
-                        format!("#{id} status={s} (do_not_complete): {text}"),
-                    )
-                }
-                Some(s) => {
-                    // Non-terminal and NOT dnc — structurally unreachable: any such cite
-                    // would have set `any_live = true` in the resolution loop above, and the
-                    // §8.2 `if any_live { continue; }` guard would have skipped this entire
-                    // emission loop before reaching here.
-                    //
-                    // Use debug_assert! so an invariant break surfaces immediately in
-                    // debug/test builds while the release-mode audit sweep continues rather
-                    // than aborting every running pattern. Fallback: skip this cite silently
-                    // (emitting it as `unknown-id` would be confusing since that kind is
-                    // documented to mean "absent from the census"; omission is the safer
-                    // release-mode degradation).
-                    debug_assert!(
-                        false,
-                        "genuinely-live cite (present, non-terminal, not do_not_complete) \
-                         should have set any_live and been skipped before emission; \
-                         id={id}, status={s:?}"
-                    );
-                    continue;
-                }
+        for (id, liveness) in resolved {
+            let finding = match liveness {
+                // Present and terminal → orphaned.
+                TaskLiveness::Terminal { status } => liveness_finding(
+                    path,
+                    severity,
+                    PtodoKind::Orphaned,
+                    *line,
+                    format!("#{id} status={status}: {text}"),
+                ),
+                // Present, non-terminal, but do_not_complete=true → parked-on-anchor.
+                TaskLiveness::Parked { status } => liveness_finding(
+                    path,
+                    severity,
+                    PtodoKind::ParkedOnAnchor,
+                    *line,
+                    format!("#{id} status={status} (do_not_complete): {text}"),
+                ),
                 // Absent → unknown-id.
-                None => liveness_finding(
+                TaskLiveness::Absent => liveness_finding(
                     path,
                     severity,
                     PtodoKind::UnknownId,
                     *line,
                     format!("#{id}: {text}"),
                 ),
+                // Unreachable: any live cite skipped the marker above.
+                TaskLiveness::Live { .. } => continue,
             };
             out.push(finding);
         }

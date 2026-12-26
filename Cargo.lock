@@ -4301,7 +4301,9 @@ dependencies = [
 name = "reify-audit"
 version = "0.1.0"
 dependencies = [
+ "reify-ast",
  "reify-audit",
+ "reify-core",
  "reify-git-env",
  "reify-spec-conformance",
  "reify-syntax",
