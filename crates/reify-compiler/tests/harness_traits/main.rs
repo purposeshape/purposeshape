@@ -34,3 +34,4 @@ mod trait_default_fn_signature_tests;
 mod trait_merge_tests;
 mod trait_type_arg_rejection_tests;
 mod trait_typed_param_tests;
+mod datum_trait_tests;
