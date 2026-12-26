@@ -7,7 +7,7 @@
 //! Every rejection is a labelled diagnostic, never a silent default.
 
 use reify_core::Diagnostic;
-use reify_ir::{UnitVec3, decode_direction};
+use reify_ir::{Angle, Length, QuantityAcceptance, UnitVec3, decode_direction};
 
 use crate::op_env::OpEnv;
 
@@ -85,8 +85,9 @@ pub(in crate::geometry_ops) fn lookup_named_arg_value(
 /// it was missing or wrongly-dimensioned (reviewer note, task 5214 amendment).
 #[derive(Debug, PartialEq)]
 enum LengthArg {
-    /// A finite LENGTH-dimensioned `Value::Scalar`; carries its SI value (metres).
-    Length(f64),
+    /// A finite LENGTH-dimensioned `Value::Scalar`, as the [`reify_ir::Length`]
+    /// that `Length::accept` minted from it.
+    Length(reify_ir::Length),
     /// The argument evaluated to `Value::Undef` — not YET resolved (an
     /// unresolved param, or a `ValueMap` cell still empty during a partial /
     /// fixpoint build), as opposed to *wrong*. No diagnostic was pushed
@@ -177,8 +178,9 @@ fn eval_named_arg_length(
 ///
 /// Lifted verbatim out of [`eval_named_arg_length`] (task 5658) so the two
 /// routes into the chokepoint — the NAMED-ARG one and the VARIADIC one
-/// ([`accept_variadic_length_args`]) — share ONE `accept_arg(&value,
-/// &length_spec())` call. That is what makes their rejection wording
+/// ([`accept_variadic_length_args`]) — share ONE [`Length::accept`] call,
+/// which classifies through `accept_arg(&value, &length_spec())` and is the
+/// only mint of the [`Length`] it hands back. That is what makes their rejection wording
 /// byte-identical BY CONSTRUCTION rather than by convention, which matters
 /// because the wording is the user-facing contract (PRD decision D9): the
 /// `expects Length` phrasing and the `5mm` migration hint are minted in exactly
@@ -199,19 +201,17 @@ fn accept_length_value(
     value: &reify_ir::Value,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> LengthArg {
-    use crate::arg_acceptance::{Acceptance, accept_arg, length_spec};
-
-    match accept_arg(value, &length_spec()) {
-        Acceptance::Accepted(si) if si.is_finite() => LengthArg::Length(si),
-        Acceptance::Accepted(_) => {
+    match Length::accept(value) {
+        QuantityAcceptance::Accepted(length) => LengthArg::Length(length),
+        QuantityAcceptance::NonFinite(_) => {
             diagnostics.push(Diagnostic::warning(format!(
                 "argument '{}' for {} evaluated to a non-finite Length",
                 name, kind_label
             )));
             LengthArg::Invalid
         }
-        Acceptance::Undefined => LengthArg::Unresolved,
-        Acceptance::Rejected(rej) => {
+        QuantityAcceptance::Undefined => LengthArg::Unresolved,
+        QuantityAcceptance::Rejected(rej) => {
             // SEVERITY: deliberately PROMOTED to Error (task 5743, units-length β).
             //
             // Contract C1(iv) requires the eval-layer rejection ITSELF to carry
@@ -290,26 +290,24 @@ pub(in crate::geometry_ops) fn unresolved_arg_message(
 /// or a name paired with its already-evaluated component for `scale`'s
 /// `factors`. Each member carries everything its read needs, so pairing a value
 /// with its name never rests on the order of the reads.
-pub(in crate::geometry_ops) fn required_args_with<T, const N: usize>(
+///
+/// The slot type `Q` is the reader's: an SI `f64` for the angle and
+/// dimensionless groups and `scale`'s factors, a [`Length`] for
+/// [`required_lengths`].
+pub(in crate::geometry_ops) fn required_args_with<T, Q, const N: usize>(
     members: [T; N],
-    mut read: impl FnMut(T) -> Result<f64, String>,
-) -> Result<[f64; N], String> {
-    let mut out = [0.0_f64; N];
-    let mut first_err: Option<String> = None;
-    for (slot, member) in out.iter_mut().zip(members) {
-        match read(member) {
-            Ok(si) => *slot = si,
-            Err(e) => {
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
-            }
-        }
+    read: impl FnMut(T) -> Result<Q, String>,
+) -> Result<[Q; N], String> {
+    // `map` runs `read` on EVERY member, in slot order, before anything is
+    // returned, so no failing member goes undiagnosed.
+    let mut results = members.map(read);
+    if let Some(first_err) = results.iter_mut().find_map(|r| r.as_mut().err()) {
+        return Err(std::mem::take(first_err));
     }
-    match first_err {
-        Some(e) => Err(e),
-        None => Ok(out),
-    }
+    Ok(results.map(|r| match r {
+        Ok(q) => q,
+        Err(_) => unreachable!("the first failing member was returned above"),
+    }))
 }
 
 /// The SINGLE owner of the caller-facing `Err` wording for a LENGTH-semantic
@@ -322,9 +320,9 @@ fn length_arg_to_result(
     state: LengthArg,
     name: &str,
     kind_label: impl std::fmt::Display + Copy,
-) -> Result<f64, String> {
+) -> Result<Length, String> {
     match state {
-        LengthArg::Length(si) => Ok(si),
+        LengthArg::Length(length) => Ok(length),
         LengthArg::Unresolved => Err(unresolved_arg_message(name, kind_label)),
         LengthArg::Invalid => Err(format!(
             "missing or non-Length argument '{}' for {}",
@@ -344,7 +342,7 @@ pub(in crate::geometry_ops) fn required_length_arg(
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<f64, String> {
+) -> Result<Length, String> {
     length_arg_to_result(
         eval_named_arg_length(
             name,
@@ -393,7 +391,7 @@ pub(in crate::geometry_ops) fn optional_length_value(
         name,
         kind_label,
     )
-    .map(Some)
+    .map(|length| Some(length.metres()))
 }
 
 /// As [`required_length_arg`], re-wrapped as a LENGTH `Value::Scalar`.
@@ -401,8 +399,8 @@ pub(in crate::geometry_ops) fn optional_length_value(
 /// This is the SINGULAR form of the **R7 raw-Value chokepoint**: the one place
 /// a length-semantic `reify_ir::GeometryOp` *field* is produced. Every such
 /// field goes through here or through its group sibling
-/// [`required_length_values`] (which this delegates to at `N == 1`, so
-/// `reify_ir::Value::length` is still called from exactly one site) — the IR
+/// [`required_length_values`] (which this delegates to at `N == 1`, so the one
+/// `From<Length> for Value` bridge is still reached from exactly one site) — the IR
 /// spacing slots (`LinearPattern`/`LinearPattern2D`), since task 5743 the
 /// primitive and profile dimensions (`Box` size_x/size_y/size_z, `Cylinder`
 /// radius/height, `Sphere` radius, `Tube`, `Cone`, `Wedge`, `Torus`,
@@ -495,11 +493,9 @@ fn accept_angle_value(
     value: &reify_ir::Value,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<f64, String> {
-    use crate::arg_acceptance::{Acceptance, accept_arg, angle_spec};
-
-    match accept_arg(value, &angle_spec()) {
-        Acceptance::Accepted(si) if si.is_finite() => Ok(si),
-        Acceptance::Accepted(_) => {
+    match Angle::accept(value) {
+        QuantityAcceptance::Accepted(angle) => Ok(angle.radians()),
+        QuantityAcceptance::NonFinite(_) => {
             // CODE-LESS BY CLASS, not by omission: the dimension was ACCEPTED
             // here and only the numeric value is non-finite, so this is a
             // VALUE-domain verdict and INV-SF-6 — "a `DiagnosticCode` on every
@@ -515,8 +511,8 @@ fn accept_angle_value(
                 name, kind_label
             ))
         }
-        Acceptance::Undefined => Err(unresolved_arg_message(name, kind_label)),
-        Acceptance::Rejected(rej) => {
+        QuantityAcceptance::Undefined => Err(unresolved_arg_message(name, kind_label)),
+        QuantityAcceptance::Rejected(rej) => {
             // SEVERITY: Error, as contract C1 invariant 3 requires, so
             // `reify eval` exits nonzero through the pure severity gate at
             // `reify-cli/src/main.rs` (INV-SF-2). This mirrors
@@ -686,10 +682,11 @@ pub(in crate::geometry_ops) fn required_dimensionless_arg(
 /// length-semantic raw-`Value` fields in one call, diagnosing EVERY failing
 /// member, and re-wrap each as a LENGTH `Scalar`.
 ///
-/// This is [`required_length_args`] (the `f64` group reader) with the R7
-/// re-wrap applied, and it is the SINGLE site at which `reify_ir::Value::length`
-/// mints a length-semantic `GeometryOp` field — [`required_length_value`] is
-/// the `N == 1` special case of it, not a second minting site.
+/// This is [`required_lengths`] (the typed group reader) with each member
+/// re-wrapped through `From<Length> for Value`, the one Length→Value bridge,
+/// and it is the SINGLE site at which a length-semantic `Value` `GeometryOp`
+/// field is minted — [`required_length_value`] is the `N == 1` special case of
+/// it, not a second minting site.
 ///
 /// ALL FAILURES AT ONCE, restated here because it is the reason this exists
 /// (reviewer amendment, task 5743): a box's `size_x`/`size_y`/`size_z` and
@@ -709,14 +706,14 @@ pub(in crate::geometry_ops) fn required_length_values<const N: usize>(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<[reify_ir::Value; N], String> {
-    required_length_args(
+    required_lengths(
         names,
         kind_label,
         args,
         env,
         diagnostics,
     )
-    .map(|si| si.map(reify_ir::Value::length))
+    .map(|lengths| lengths.map(reify_ir::Value::from))
 }
 
 /// Read a GROUP of length-semantic arguments of a scalar-form geometry builtin
@@ -746,6 +743,8 @@ pub(in crate::geometry_ops) fn required_length_values<const N: usize>(
 /// the caller declares any closure that captures `diagnostics` mutably for its
 /// own lifetime, since an interleaved read would overlap that borrow. Calling this helper first satisfies that ordering by
 /// construction instead of by convention at each call site.
+///
+/// The SI-metres adapter over [`required_lengths`], which does the reading.
 pub(in crate::geometry_ops) fn required_length_args<const N: usize>(
     names: [&str; N],
     kind_label: impl std::fmt::Display + Copy,
@@ -753,6 +752,28 @@ pub(in crate::geometry_ops) fn required_length_args<const N: usize>(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<[f64; N], String> {
+    required_lengths(
+        names,
+        kind_label,
+        args,
+        env,
+        diagnostics,
+    )
+    .map(|lengths| lengths.map(Length::metres))
+}
+
+/// The TYPED group reader every LENGTH group goes through: each named slot is
+/// read by [`required_length_arg`] under [`required_args_with`]'s every-member
+/// / first-error-wins policy, and comes back as the [`Length`] that
+/// `Length::accept` minted. [`required_length_args`] (SI metres) and
+/// [`required_length_values`] (LENGTH `Value`s) are thin adapters over it.
+pub(in crate::geometry_ops) fn required_lengths<const N: usize>(
+    names: [&str; N],
+    kind_label: impl std::fmt::Display + Copy,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<[Length; N], String> {
     required_args_with(names, |name| {
         required_length_arg(
             name,
@@ -968,8 +989,8 @@ pub(in crate::geometry_ops) fn accept_variadic_length_args(
     for (i, value) in vals.iter().enumerate() {
         let err = match gated(i) {
             Some(display) => match accept_length_value(display, label, value, diagnostics) {
-                LengthArg::Length(si) => {
-                    out[i] = si;
+                LengthArg::Length(length) => {
+                    out[i] = length.metres();
                     None
                 }
                 LengthArg::Unresolved => Some(unresolved_arg_message(display, label)),
@@ -1105,8 +1126,8 @@ pub(in crate::geometry_ops) fn accept_length_point3<N: std::fmt::Display + Copy>
     for (i, slot) in out.iter_mut().enumerate() {
         let name = names[i];
         let err = match accept_length_value(name, kind_label, &comps[i], diagnostics) {
-            LengthArg::Length(si) => {
-                *slot = si;
+            LengthArg::Length(length) => {
+                *slot = length.metres();
                 None
             }
             LengthArg::Unresolved => Some(unresolved_arg_message(name, kind_label)),

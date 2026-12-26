@@ -109,7 +109,7 @@ fn curve_arc(
     )
     .map(|unit| unit.components());
     let center = center?;
-    let radius = radius?;
+    let radius = radius?.metres();
     let [start_angle, end_angle] = angles?;
     Ok(reify_ir::GeometryOp::Arc {
         center,
