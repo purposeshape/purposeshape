@@ -34,11 +34,14 @@
 //! slot on a fresh host (`literal_form.rs`), and a trial the probe opens at
 //! each point of the grid as the reference opens one (`trial_side.rs`); a
 //! difference between the two judges is reported under its own heading.
-//! The probe stands at every
-//! instance's `solves`, so on its host no unknown below the owner is
-//! decided, and a place the part cannot affect whose value an inner solve
-//! decides reads undefined there; no design relies on reading such a place
-//! plainly.
+//! The probe stands at every instance's `solves`, so on its host no
+//! unknown below the owner is decided, and a place the part cannot affect
+//! whose value an inner solve decides reads undefined there; no design
+//! relies on reading such a place plainly.
+//!
+//! `.claude/skills/flat-problem-against-trials/SKILL.md` says what a pass
+//! covers, which broken variants of the product each claim was shown to
+//! catch, what the walk found on main, and how to read a failure.
 
 #[allow(dead_code)]
 #[path = "../counts_pass/design.rs"]

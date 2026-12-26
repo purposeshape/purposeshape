@@ -1,0 +1,189 @@
+---
+name: flat-problem-against-trials
+description: "Check a change to how a solve's part is turned into one flat problem for the solver's own arithmetic (docs/prds/solve-on-the-core.md 5.6, leaf κ₁: crates/reify-eval-instances/src/flat_problem.rs and flat_problem/), or to the solver pieces that bound and refute such a problem (crates/reify-constraints: derive_domains, the domain tables, hc4, interval, the trial value map), against trials on the real engine: each constraint the flat problem holds evaluates to the engine's measure, no counting constraint is lost or wrongly taken as plain, and no bound, range or refutation cuts off a value that fits. Use when a change touches crates/reify-eval-instances/src/flat_problem.rs, flat_problem/{outcome,reach,resolve,assemble}.rs, problem_formulas.rs or formulas.rs; crates/reify-constraints/src/{hc4.rs,interval.rs,domain.rs,trial.rs,inequality.rs} or solver/{derive.rs,residual.rs}; crates/reify-eval-instances/tests/flat_problem/; when that test fails; when a search (leaves κ₂, λ, μ, ο of the solve plan) starts reading a part's bounds; or when asked whether a design can be told \"no value fits\" while a value fits. NOT for: which constraints count for an unknown (counts-pass-against-trials), whether the engine works a trial out right (eval-core-trial-truth), whether two ways of writing a design answer alike (instances-same-meaning), or what a search chooses among fitting candidates (the corpus)."
+---
+
+# A part's flat problem is the instance's problem, and its bounds cut off no value that fits
+
+A design writes `auto` for a value a solve must decide: an unknown. A part is a set of an owner's unknowns that one search answers together. For a part, `flat_problem::of_part` builds one flat problem for the solver's own arithmetic: the part's counting constraints that reach the unknowns only through plain formulas, each reference resolved to a place and renumbered into one numbering of cells, with the values read before the first trial. Every other counting constraint is left out and named with why (`NotPlainBecause`).
+
+**The property** (gate #12000, the plan's 11.1). For every small part in the families below, and every point of a small grid of values for its unknowns:
+
+1. **The same measure.** Each constraint the flat problem holds, evaluated at the point by the solver's own arithmetic, gives the measure the engine gives for that constraint under a trial of that point.
+2. **Nothing is lost, and nothing is taken wrongly.** Each constraint that counts for the part is in the flat problem or is marked not plain; one that reaches an unknown through an inner solve, a count, a made instance or a member that is not an expression is marked not plain.
+3. **A bound cuts off no candidate that fits.** Every grid point that a trial shows to fit lies inside the range the flat problem's bounds give each unknown; and where those bounds say that no value fits, no grid point fits.
+
+**The harm when it breaks.** A design is told "no value fits" when a value fits, or a search never tries the value that fits, and nothing reports it. A wrong decided value cannot come from a fault here, because a trial accepts every answer. The real search (leaf λ, #11848) answers "no value fits" only where interval arithmetic on the flat problem shows it, and no trial re-checks that answer.
+
+**The limit.** Clause 3 is checked at grid points. It can refute a bound; it cannot prove one for every real number.
+
+Statement S19 of the model-checking catalogue (`/home/leo/.claude/spawn-briefs/reify-model-checking-properties/catalogue.md`): "a second way of evaluating a trial agrees with the view" and "interval pruning never discards a true solution".
+
+## What the walk found on main
+
+On 2026-12-26, on main `c303867f93f`, the check found one fault and it is still open:
+
+**A square root in a conditional's branch is read as always evaluated (task #13035).** With `let r : Real = auto`, `constraint r >= 2.0` and `constraint (if r >= 1.0 then r else sqrt(1.0 - r)) <= 4.0`, every r from 2 to 4 fits, since the root's branch is never taken. `derive_domains` refutes the part, and today's engine prints "proven infeasible" for the same design. With `constraint r >= 0.5` in place of the first constraint, `derive_domains` gives r a high side of 1.0, which cuts off 3.0 and 4.0. The cause is in `crates/reify-constraints/src/hc4.rs`: the forward pass encloses both branches of a conditional before it takes their hull and gives the relation up as empty when a root's operand lies wholly below zero, and the backward pass narrows a root's operand to its domain inside a branch that may not be taken. Both designs are the family `root_in_a_branch`, walked by `gate::through_a_square_root_in_a_conditional_branch`, which is `#[ignore]`d citing #13035. The task's fix removes the `#[ignore]` and adds the family to `wider.rs`.
+
+Four things the walk showed that break no clause, recorded because a consumer of the flat problem meets them:
+
+- **A constraint that calls a function written in source is always left out**, as `MadeInstance`. The test for "may make an instance" (`reify-eval-source/src/instance_making.rs`) takes any call of a source function as one that may, so `twice(u) <= 30mm` is never plain, and `FlatProblem::functions()` is empty for every design walked here.
+- **An entry of a keyed collection read by key is left out as `Count`**, although nothing can change the keys (`places`, "two keyed entries read by key"). The design states nothing of it.
+- **A constraint that is undetermined for a cause the part cannot affect is held with an undefined value.** The solve's acceptance leaves such a constraint out and accepts the candidate; the solver's own acceptance (`leaf_verdicts`) never accepts a point there. Interval arithmetic treats the undefined value as opaque, so no bound or refutation comes of it. A step that judges points by the solver's arithmetic alone (leaf ο, #11855) must not read that as "does not fit". The shared design "a parameter with no value, through a let" and `places`' "an element past the end of a fixed count" are the cases.
+- **`let pf = present(self.fan)` cannot be read under `and`** on the second output ("and left operand must be Bool, got `Fan`"). The design that needed it reads `if pf then 9mm else 20mm` instead.
+
+## Run it
+
+```
+cargo test -p reify-eval-instances --test flat_problem -- --nocapture
+```
+
+Six gate tests, one per family, and one ignored for #13035. `cargo` is the trampoline on PATH (`CLAUDE.md`, "Canonical build path"). On 2026-12-26, at a load average of 96 on 32 cores, the test binary alone took 26.2 CPU-seconds (12.6 s of wall time) in the dev profile. `--nocapture` prints one line per design with what it reached, then a total per family. Without it a passing run prints nothing; a failing test prints every broken design with its source written with `auto`, the part, the point and both sides' answers.
+
+The **wider walk** is the same families with each of the owner's unknowns over more values (`Design::widened`: every midpoint of adjacent values and a step beyond each end): six `#[ignore]`d tests in `wider.rs`. The offline deep-test lane runs them in release after merges: they are the fourteenth atom of its heavy filterset (`scripts/heavy-test-filter-lib.sh`, with the matching ceiling block in `.config/nextest.toml`; DA6 of `docs/prds/offline-deep-test-lane.md` has the measured margin). To run them by hand, and nothing else that is ignored:
+
+```
+cargo test -p reify-eval-instances --test flat_problem -- --ignored wider:: --nocapture
+```
+
+98.7 CPU-seconds (78 s of wall time) for the six in the dev profile on 2026-12-26. In release, each alone with the test binary run directly, at a load average of 104:
+
+| Test | CPU-seconds | Wall |
+|---|---|---|
+| `wider::where_a_reference_names_a_place` | 3.0 | 4.5 s |
+| `wider::across_units` | 1.4 | 2.9 s |
+| `wider::over_one_two_and_three_unknowns` | 22.8 | 35.6 s |
+| `wider::beside_a_constraint_that_is_not_plain` | 4.7 | 6.2 s |
+| `wider::by_the_shape_of_a_bound` | 4.0 | 5.5 s |
+| `wider::over_the_counts_pass_designs` | 7.8 | 10.1 s |
+
+43.6 CPU-seconds together, against the heavy tier's 720 s floor. A test's cost is one fresh host per combination of its designs' values, so three unknowns over a widened grid dominate.
+
+## What it does
+
+Code: `crates/reify-eval-instances/tests/flat_problem/`. It shares the design builder, the loader and the trials of the counts-pass check (`tests/counts_pass/{design,program,trials}.rs`) and walks that check's seven families beside its own.
+
+**The flat side is a probe** (`probe.rs`). A flat problem can only be built inside a solve's body. A probe kind stands at every instance's `solves` and, before any trial, builds through the public solve seam the flat problem of each group of its instance's unknowns, and of each single unknown of a group of two or more (a part short of its group). It answers them as built and decides nothing. The test reads its report at `<owner>/solves` of the design written with `auto`.
+
+**The judge never reads a flat problem.** It is two things, and a difference between them is reported under its own heading:
+
+- *The literal form* (`literal_form.rs`). For each combination of the owner's unknowns' values, a fresh host of the instance and solve kinds is given the source with a literal written in each slot, and asked every constraint at or below the owner with its state and its measure (`Host::measure`). An unknown below the owner stays `auto`, and the reference decides it from the values the design lists.
+- *The trial, as the reference opens one* (`trial_side.rs`). At every combination of a group's values the probe opens a trial (`Trial::supposing`) and walks the part asking measures (`trial_walk::walk_part`), the calls `reify-eval-solve`'s `trials.rs` and `acceptance.rs` make. The grid reaches the probe as a snapshot input (`grid.rs`). A part short of its group is not walked.
+
+**The solver's arithmetic** (`solver.rs`) is `reify-constraints`' public pieces, on the flat problem alone: the value map at a point (`fold_dependent_cells`, cross-checked against `build_trial_values` over every value either holds), each comparison of a constraint's connective spine with both sides, whether the solver accepts the constraint (`leaf_verdicts`), the domains `derive_domains` gives, and the part's box contracted by the problem's constraints through `hc4`.
+
+**What each clause holds.**
+
+| Clause | The claim, at every point | Where |
+|---|---|---|
+| 1 | a constraint the flat problem holds is read satisfied by the engine exactly where the solver accepts it; where the engine measures it, the flat constraint has as many comparisons and each difference is the engine's to the bit; against the trial, each comparison's two sides to the bit; the engine never reads it absent | `same_measure.rs`, `trial_side.rs` |
+| 2, lost | a constraint whose state or measure differs between two points that differ in one unknown of the part, and every verdict the trial's walk reads, is taken, left out, at or below an unentered instance, or an element of a forall block left out | `accounted.rs` |
+| 2, taken wrongly | a design of this check's own families states, per part, exactly which constraints are left out and why and which instances are unentered (none, by default); clause 1 fails a constraint taken that moves by a route the flat problem did not follow | `accounted.rs`, `case.rs` |
+| 3, which points fit | every constraint the flat problem holds is satisfied, or is one the trial leaves out as the solve's acceptance does (undetermined, or of undetermined presence, where the part can affect no place its gap starts at). This holds every point a trial accepts and more: the bounds come from the plain constraints alone | `fitting.rs` |
+| 3, bounds | a refutation, sides that cross, an empty integer range or an empty contraction mean that no point fits; each derived side holds every fitting point, an open side never equal to one; each integer range holds it; the contracted box holds it. No tolerance is added | `bounds_hold.rs` |
+| 3, ranges a search is handed | a fitting point inside an unknown's base box lies inside `clamp_box` under each policy and inside `seed_box` | `composed.rs` |
+
+Each family names the counts its walk must keep above zero (`families/mod.rs`, `must_reach`): comparisons compared, a fitting point on a derived side, one inside, a point that does not fit outside, a refuted part, a constraint left out for each reason, a part short of a group, a part of three. A family whose designs stop reaching what it is about fails.
+
+## The families
+
+The normative copy is the head comment of each module of `families/`. This is its summary. A grid puts values inside, on and outside each bound.
+
+| Family | What it varies | Designs |
+|---|---|---|
+| `places` | each way a reference names a place: a call-form and a braces argument; a default; a default that braces give another value, by an expression of the unknown and by a value in another unit; the writer's name read by a braces constraint, the writer below the owner and outside it; elements and the count of a collection the part cannot affect, an element past the end, entries read by key; a member one and two levels down, an `auto` argument passed on two levels; one `let`, two, and a `let` holding a comparison | 14 |
+| `units` | a `Real` factor with a limit in cm and a bound in m; a dimensionless unknown times a length; a sub's default in cm read as a value; an integer times a length; an equality pinning to a value in cm | 5 |
+| `unknowns` | three unknowns tied by one constraint; two in one constraint with different weights; separate groups; three with a constraint tying two; two value places in one constraint; one default formula run at two subs | 6 |
+| `not_plain` | a constraint left out beside plain ones, for each reason: an inner solve; a count; an instance made inline and behind a named function; a presence read; a guard the unknown moves, a link read present and one read absent; a forall block; another unknown | 11 |
+| `bounds` | two-sided, strict, pinned by `==`, through a product, through a sum of two unknowns, an integer both sides, a boolean, sides that meet at the one value that fits, constraints that contradict, a strict integer bound at a half, a disjunction, an implication, a negation, a branch the unknown chooses | 15 |
+| `shared` | the counts-pass check's seven families, as they are | 36 |
+| `root_in_a_branch` | a square root in a conditional's branch, not taken and taken at some points only: the known fault, ignored for #13035 | 2 |
+
+## Shown to fail
+
+Each variant was applied to the product source as a scratch change on the branch that added the check, based on main `c303867f93f`, and the gate was run; the tracked files were clean before and after each. The script that applies them is kept outside the repository: `/home/leo/.claude/spawn-briefs/reify-formal-verification/s19-flat-problem/scratch-breaks/run.py` (`FLAT_PROBLEM_WORKTREE=<worktree> run.py <name>|all`; exact string replacements, refused when one has drifted, a 30-minute limit that kills the process group, restore on exit). The last sweep of all fifteen is `sweep-2.out` under `/home/leo/.claude/fleet/sessions/gate-reify-12000-2870848/evidence/breaks/`. All fifteen fail the gate.
+
+| Broken variant | Caught by |
+|---|---|
+| `braces-read-as-the-default`: `problem_formulas.rs`, a member that has a default is recorded by its default's unit whatever its declarer wrote | clause 1, both judges, in `places`: with `w = u * 2` written in braces over the default `t + 10mm`, at u = 4 mm the engine reads `self.d.w >= 12mm` violated (w is 8 mm) and the solver accepts it (w read as 14 mm) |
+| `two-references-one-cell`: `assemble.rs`, every reference of a unit is given the id of its first reference's place | clause 1 in all six families, and clause 3 |
+| `millimetres-read-as-metres`: `assemble.rs`, a value read before the first trial is scaled by a thousand | clause 1 in four families ("Le of 0.0075 m and 20 m … by the solver's arithmetic, -0.0125 m by the engine"), and clause 3 |
+| `count-taken-as-plain`: `resolve.rs`, a count the part can affect is read as a value | `not_plain`: the probe's solve answers "cycle", since reading that count before the first trial reads the unknown itself; reported as "could not be walked", and the family's "left out: count" stays at zero. The engine guards this one on its own |
+| `guarded-taken-as-plain`: `resolve.rs`, a constraint under a guard the part can affect is taken | clause 1 ("the flat problem holds a constraint the engine reads absent") and the design's statement, in `not_plain` and `shared` |
+| `inner-solve-left-out-unnamed`: `resolve.rs`, a constraint that reaches an inner solve is dropped with no name | clause 2, lost, by the trials and by the walk's verdicts, in `shared` and `not_plain`; and the design's statement |
+| `product-bound-halved`: `interval.rs`, the bound a product gives its factor is halved | clause 3 in four families: a part whose sides meet at 10 mm is refuted though 10 mm fits; 5 mm is cut off by a high side of 3.75 mm |
+| `sum-bound-narrowed`: `hc4.rs`, the bound a sum gives one addend takes the other away twice | clause 3 in five families, by the contracted box, which `derive_domains` does not keep |
+| `undefined-input-refutes`: `derive.rs`, a problem holding an undefined value is refuted | clause 3 through the fit rule of `fitting.rs` alone: the trial accepts points the refutation denies |
+| `hull-takes-the-second-branch`: `hc4.rs`, a conditional's enclosure is its second branch | clause 3 in `bounds`, "a branch the unknown chooses" |
+| `repeated-unit-applied-once`: `resolve.rs`, a second constraint that runs a unit already taken is dropped | clause 2, lost: `Asm.q/constraint[0]`'s measure moves with u and the walk reads its verdict |
+| `trial-map-empty-without-cells`: `trial.rs`, `build_trial_values` starts from an empty map where there is no dependent cell | clause 1, the value map, in five families |
+| `closed-side-stepped-inside`: `domain.rs`, a closed side is stepped inside | clause 3, the composed ranges, in five families |
+| `open-upper-integer-floored`: `domain.rs`, an open upper integer side is rounded with `floor` | clause 3 in `bounds`: "its integer range is empty, yet n = 5 fits" |
+| `disjunction-as-conjunction`: `assemble.rs`, an `or` of a measure is rebuilt as `and` | clause 1 and clause 3 in `bounds`, "a disjunction" |
+
+The last seven are the mutations an adversarial review of the check proposed. It traced each through the check as first built and found none would fail it; the claims and designs that now catch them were added for it.
+
+## Reading a failure
+
+A failed family prints each broken design: its name, each broken claim with the part and the point, and its source written with `auto`. The source can be saved as a `.ri` file to replay.
+
+- **"`<constraint>`: the engine reads it S; the solver accepts it: b"**, **"comparison k (… ) differs by A by the solver's arithmetic, B by the engine"**, and the same with "the trial": clause 1. The flat problem evaluates a constraint otherwise than the engine. Suspect resolution, renumbering or a value read before the first trial when the change touched the module. Values print in SI.
+- **"build_trial_values gives … where the fold gives …"**: the solver's two ways of building its value map differ.
+- **"the flat problem holds a constraint the engine reads absent"**: a constraint under a guard, or a link read absent, was taken.
+- **"`<constraint>` varies with it (…) but is neither taken nor left out"**, **"the trial's walk of the part reads `<constraint>` … but it is neither taken nor left out"**: clause 2, lost.
+- **"leaves out […], where the design states […]"**, **"cannot enter […]"**: the split differs from what the design states. Read the design's meaning before touching the statement: a statement is never changed to what the module printed.
+- **"derive_domains refutes it (narrowing `<constraint>`), yet … fits every constraint taken"**, **"the contraction empties its box"**, **"the sides of `u` say no value fits"**: a false "no value fits".
+- **"`u` = … is cut off by the low (high) side closed (open) …, N representable steps away"**, **"outside the integer range"**, **"lies outside the contracted box"**, **"lies outside clamp_box(…) …, inside the base box"**: a bound cuts off a value that fits. A small N is a rounding step: keep the case and report it; the check adds no tolerance.
+- **"the trial and the literal form differ"**: not this property. The engine answers a trial otherwise than the same design with the value written: `eval-core-trial-truth` and `instances-same-meaning` are the checks to run.
+- **"could not be walked"**: a literal program does not compile, a host's core reported of itself, a measure cannot be asked, or the probe answered no report. "`X/solves` answers no report: Failed(Cycle)" means the probe's body failed while it built flat problems before any trial: `of_part` read a place that reads the part's own unknown, which is a resolution fault when the change touched the module.
+- **"the walk left these counts at zero"**: no wrong answer, but the family no longer reaches what it is for. Find out why before touching `must_reach`.
+
+**A finding stays a finding.** If the code on main breaks the property, do not weaken a design, a claim or a tolerance, and do not fix the product in the same breath. Report the printed design, search the task store for its owner, and bring it to Leo. A fault that must wait for its fix goes in a family of its own, walked by a test ignored for the task that fixes it, as `root_in_a_branch` is.
+
+## Relation to scenario V6 and to the counts pass
+
+Scenario V6 (`tests/corpus_runner/flat_problem_scenarios.rs`) compares each corpus part's flat problem with a trial at points the problem's own derived domains give. This check walks small shapes instead of the corpus, at a fixed grid inside, on and outside each bound, which a wrong bound cannot move; it judges by the literal form too, which shares nothing with the instance crate's reading of what counts; and it holds the bounds themselves, which V6 only uses.
+
+The counts-pass check holds that the relation lists every constraint an unknown can affect. This check takes that relation as the crate reads it, and holds what the flat problem makes of it. A constraint the relation misses shows here as "lost" only where its state or measure moves on the grid.
+
+## Coverage record
+
+Last confirmed on 2026-12-26 on the branch `task/12000-flat-problem-check`, based on main `c303867f93f`: every gate and wider test passed but the one ignored for #13035, every count each family must reach above zero, and every variant above applied. On main, the sync commit is the merge that landed that branch, `git log -1 --format=%H --grep='^Merge task/12000-flat-problem-check' main`. The check describes:
+
+| Crate | What |
+|---|---|
+| `reify-eval-instances/src/flat_problem.rs`, `flat_problem/{outcome,reach,resolve,assemble}.rs` | the module: what counts for a part, how each reference is resolved, what is plain, the one numbering, the values, the rebuilt measure |
+| `reify-eval-instances/src/problem_formulas.rs`, `formulas.rs` | which unit a member or a constraint runs, as a problem records it |
+| `reify-constraints/src/solver/derive.rs`, `domain.rs` | the derived sides, integer ranges, composed ranges and the refutation |
+| `reify-constraints/src/hc4.rs`, `interval.rs`, `inequality.rs` | the contraction and its interval arithmetic |
+| `reify-constraints/src/trial.rs`, `solver/residual.rs` | the solver's value map at a point and its acceptance of a constraint |
+| `reify-eval-solve/src/acceptance.rs` | the rule for a verdict the acceptance leaves out, which `fitting.rs` mirrors |
+
+To see whether the covered code moved since the sync commit:
+
+```
+git diff --stat "$(git log -1 --format=%H --grep='^Merge task/12000-flat-problem-check' main)" -- crates/reify-eval-instances/src/flat_problem.rs crates/reify-eval-instances/src/flat_problem crates/reify-eval-instances/src/problem_formulas.rs crates/reify-eval-instances/src/formulas.rs crates/reify-constraints/src/solver/derive.rs crates/reify-constraints/src/domain.rs crates/reify-constraints/src/hc4.rs crates/reify-constraints/src/interval.rs crates/reify-constraints/src/inequality.rs crates/reify-constraints/src/trial.rs crates/reify-constraints/src/solver/residual.rs crates/reify-eval-solve/src/acceptance.rs
+```
+
+If it prints anything, read the diff against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the families still reach the code that changed: the check passes, every count is above zero, and for a change to a rule the variant for that rule above still fails. `/maintain-formal-verification-skill` does that as a pass of its own.
+
+## When a change is intended
+
+- **A search starts reading a part's bounds** (κ₂ #11847, λ #11848, μ, ο #11855). Hold the function the search really calls. Today `solver.rs` contracts the part's box through the public `hc4` module with a classifier of its own (an auto a box variable, a dependent cell varying, anything else fixed) and restates the solver's crate-private acceptance slack (`ORDER_SLACK`, `1e-12`). When a search's own window or refutation function exists, call it in clause 3 and delete the adapter.
+- **A new reason a constraint is not plain, or a new route that is plain**: add a design to `not_plain` or `places` with its statement, write a variant of the module that takes the route wrongly, show the design catches it, and add a row above.
+- **A constraint that was left out becomes plain** (a named function of values, a keyed entry): the shared designs that reach it then hold it by clause 1. Confirm their counts move as expected.
+- **A ruling changes what the acceptance leaves out**: change `fitting.rs` and its head comment together, and say in the commit which ruling.
+- **Cost**: a design costs one fresh host per combination of its owner's values, plus one for the probe. Keep three unknowns to three values each in the gate.
+
+## Not covered
+
+- **Every real number.** Clause 3 is held at grid points.
+- **A value place whose value an inner solve decides.** The probe stands at every instance's `solves`, so on its host no unknown below the owner is decided, and such a place reads undefined there, where a real solve would read the decision. No design relies on one. A constraint that reaches an inner unknown the part can affect is left out by structure, and that is covered.
+- **Points outside an unknown's base box** (for a length, below a micrometre or above ten metres) are held to the derived sides and not to the composed ranges: whether a search reaches them is the range setting's matter.
+- **The searches' own windows.** No search is built yet; the contraction held here is the test's adapter over the public `hc4`.
+- **`Int` and `Bool` unknowns in `build_trial_values`.** It writes every auto as a scalar, which no such auto holds, and the integer search folds its own map.
+- **The acceptance's other outcomes.** `fitting.rs` mirrors only the rule for a verdict left out. A point that a structure read, a failed verdict or an inner decision turns down is still held to the bounds, which makes the claim stronger, never weaker.
+- **Two valid indices of one list.** Every element of a list sub is the same definition with the same arguments, so reading one for another cannot show.
+- **Functions in a flat problem.** No walked design has one, since a call of a source function is always left out.
+- **Geometry, ports, connects, placements, purposes, objectives**: no design writes one. An objective is no part of a flat problem.
+- **A made instance no relation place names** is invisible to the trials' enumeration, which also stops four levels below the owner and at four elements (inherited from the counts-pass check).
