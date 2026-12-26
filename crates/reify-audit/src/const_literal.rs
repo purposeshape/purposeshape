@@ -359,7 +359,8 @@ impl Tokens<'_, '_> {
     }
 
     /// `{ name: value, .. }`, each field read by `field` and given exactly
-    /// once, trailing comma allowed; `fields` are the names it accepts.
+    /// once, trailing comma allowed; `fields` are the names it accepts. A
+    /// struct update (`..base`) is an error naming the first field not given.
     pub(crate) fn braced_fields(
         &mut self,
         what: &str,
@@ -371,6 +372,15 @@ impl Tokens<'_, '_> {
         loop {
             if self.eat('}') {
                 break;
+            }
+            if self.eat('.') {
+                return Err(match fields.iter().find(|f| !seen.contains(f)) {
+                    Some(missing) => format!(
+                        "{what}: struct-update `..` is outside the grammar, so field \
+                         `{missing}` is not given; write every field out"
+                    ),
+                    None => format!("{what}: struct-update `..` is outside the grammar"),
+                });
             }
             let name = self.ident(what)?;
             let Some(&known) = fields.iter().find(|f| **f == name) else {

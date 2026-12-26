@@ -1,13 +1,42 @@
-//! PVAC's C1′ declaration reader.
+//! PVAC's C1′ readers: every `FieldDispositionDeclaration` const literal and
+//! every C1′-2 `UndeclaredWrite` registry entry in one Rust source file, read
+//! as text over the shared `crate::const_literal`, which owns discovery
+//! (headers outside `#[cfg(test)]` items and comments), lines and the token
+//! readers. This module holds only PVAC's grammar, a leaf that knows nothing
+//! of the check that settles it.
 //!
-//! STUB: step-7 of task 7102 declares the surface its tests drive; the
-//! grammar lands in step-8.
+//! - **Declaration grammar.** After the `=`, exactly
+//!   `[path::]FieldDispositionDeclaration { field: value, .. }` with each of
+//!   `producer` and `structure` (a string literal), `populated`
+//!   (`&[str, ..]`), `degraded`
+//!   (`&[DegradedField { field: str, reason: str, upgrade: None | Some(int) }, ..]`)
+//!   and `allowlisted` (`&[AllowlistedField { field: str, owner: int }, ..]`)
+//!   given exactly once, in any order, with trailing commas and empty slices
+//!   allowed and the entry structs optionally path-qualified.
+//! - **Registry grammar.** `[path::]UndeclaredWrite { structure: str,
+//!   field: str, owner: int }`, each field exactly once.
+//! - Anything else (a non-literal value, a missing, unknown or repeated
+//!   field, struct-update `..`) is an `Unreadable` at the header, naming the
+//!   field and the token.
+//! - **Lines.** A declaration or registry entry is at its header line; each
+//!   set entry at the line of its `field` literal.
 
-use crate::const_literal::Unreadable;
+use crate::const_literal::{Tokens, read_literals};
+pub(crate) use crate::const_literal::Unreadable;
+
+/// The type every C1′ declaration is typed and built as.
+const DECLARATION_TYPE: &str = "FieldDispositionDeclaration";
+/// A `degraded` entry's struct.
+const DEGRADED_TYPE: &str = "DegradedField";
+/// An `allowlisted` entry's struct.
+const ALLOWLISTED_TYPE: &str = "AllowlistedField";
+/// The C1′-2 registry entry's type.
+const UNDECLARED_WRITE_TYPE: &str = "UndeclaredWrite";
 
 /// One readable C1′ `FieldDispositionDeclaration`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FieldDispositions {
+    /// The 1-based line of the `const`/`static` header.
     pub(crate) line: usize,
     pub(crate) producer: String,
     pub(crate) structure: String,
@@ -23,7 +52,8 @@ pub(crate) struct Entry {
     pub(crate) line: usize,
 }
 
-/// A `degraded` field.
+/// A `degraded` field: why it is always the honest `Undef`, the task owning
+/// its upgrade if any, and its line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DegradedEntry {
     pub(crate) field: String,
@@ -32,7 +62,7 @@ pub(crate) struct DegradedEntry {
     pub(crate) line: usize,
 }
 
-/// An `allowlisted` field.
+/// An `allowlisted` field, the task that owns making it real, and its line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AllowlistedEntry {
     pub(crate) field: String,
@@ -40,7 +70,7 @@ pub(crate) struct AllowlistedEntry {
     pub(crate) line: usize,
 }
 
-/// One readable C1′-2 `UndeclaredWrite` registry entry.
+/// One readable C1′-2 `UndeclaredWrite` registry entry, at its header line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UndeclaredWriteEntry {
     pub(crate) line: usize,
@@ -49,18 +79,131 @@ pub(crate) struct UndeclaredWriteEntry {
     pub(crate) owner: u32,
 }
 
-/// Every `FieldDispositionDeclaration` in `content`.
+/// Every `FieldDispositionDeclaration` in `content`, in source order: each
+/// readable one, and each header whose literal cannot be read.
 pub(crate) fn dispositions_in(content: &str) -> Vec<Result<FieldDispositions, Unreadable>> {
-    let _ = content;
-    Vec::new()
+    read_literals(content, DECLARATION_TYPE, read_declaration)
 }
 
-/// Every `UndeclaredWrite` in `content`.
+/// Every `UndeclaredWrite` registry entry in `content`, in source order.
 pub(crate) fn undeclared_writes_in(
     content: &str,
 ) -> Vec<Result<UndeclaredWriteEntry, Unreadable>> {
-    let _ = content;
-    Vec::new()
+    read_literals(content, UNDECLARED_WRITE_TYPE, read_undeclared_write)
+}
+
+/// The declaration literal after a header's `=`, whose header is at `line`.
+fn read_declaration(
+    tokens: &mut Tokens<'_, '_>,
+    line: usize,
+) -> Result<FieldDispositions, String> {
+    const LITERAL: &str = "the declaration";
+    tokens.path_to(DECLARATION_TYPE, LITERAL)?;
+    let mut declaration = FieldDispositions {
+        line,
+        producer: String::new(),
+        structure: String::new(),
+        populated: Vec::new(),
+        degraded: Vec::new(),
+        allowlisted: Vec::new(),
+    };
+    tokens.braced_fields(
+        LITERAL,
+        &["producer", "structure", "populated", "degraded", "allowlisted"],
+        |tokens, field| {
+            let what = format!("field `{field}`");
+            match field {
+                "producer" => declaration.producer = tokens.string(&what)?.0,
+                "structure" => declaration.structure = tokens.string(&what)?.0,
+                "populated" => {
+                    declaration.populated = tokens.slice(&what, |tokens| {
+                        let (field, line) = tokens.string(&what)?;
+                        Ok(Entry { field, line })
+                    })?
+                }
+                "degraded" => {
+                    declaration.degraded = tokens.slice(&what, |t| degraded_entry(t, &what))?
+                }
+                _ => {
+                    declaration.allowlisted =
+                        tokens.slice(&what, |t| allowlisted_entry(t, &what))?
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(declaration)
+}
+
+/// `DegradedField { field: str, reason: str, upgrade: None | Some(int) }`.
+fn degraded_entry(tokens: &mut Tokens<'_, '_>, what: &str) -> Result<DegradedEntry, String> {
+    tokens.path_to(DEGRADED_TYPE, what)?;
+    let mut entry = DegradedEntry {
+        field: String::new(),
+        reason: String::new(),
+        upgrade: None,
+        line: 0,
+    };
+    let what = format!("{what}: `{DEGRADED_TYPE}`");
+    tokens.braced_fields(&what, &["field", "reason", "upgrade"], |tokens, field| {
+        let field_what = format!("{what} field `{field}`");
+        match field {
+            "field" => (entry.field, entry.line) = tokens.string(&field_what)?,
+            "reason" => entry.reason = tokens.string(&field_what)?.0,
+            _ => entry.upgrade = tokens.optional_task_number(&field_what)?,
+        }
+        Ok(())
+    })?;
+    Ok(entry)
+}
+
+/// `AllowlistedField { field: str, owner: int }`.
+fn allowlisted_entry(
+    tokens: &mut Tokens<'_, '_>,
+    what: &str,
+) -> Result<AllowlistedEntry, String> {
+    tokens.path_to(ALLOWLISTED_TYPE, what)?;
+    let mut entry = AllowlistedEntry {
+        field: String::new(),
+        owner: 0,
+        line: 0,
+    };
+    let what = format!("{what}: `{ALLOWLISTED_TYPE}`");
+    tokens.braced_fields(&what, &["field", "owner"], |tokens, field| {
+        let field_what = format!("{what} field `{field}`");
+        if field == "field" {
+            (entry.field, entry.line) = tokens.string(&field_what)?;
+        } else {
+            entry.owner = tokens.task_number(&field_what)?;
+        }
+        Ok(())
+    })?;
+    Ok(entry)
+}
+
+/// The registry literal after a header's `=`, whose header is at `line`.
+fn read_undeclared_write(
+    tokens: &mut Tokens<'_, '_>,
+    line: usize,
+) -> Result<UndeclaredWriteEntry, String> {
+    const LITERAL: &str = "the undeclared-write entry";
+    tokens.path_to(UNDECLARED_WRITE_TYPE, LITERAL)?;
+    let mut entry = UndeclaredWriteEntry {
+        line,
+        structure: String::new(),
+        field: String::new(),
+        owner: 0,
+    };
+    tokens.braced_fields(LITERAL, &["structure", "field", "owner"], |tokens, field| {
+        let what = format!("field `{field}`");
+        match field {
+            "structure" => entry.structure = tokens.string(&what)?.0,
+            "field" => entry.field = tokens.string(&what)?.0,
+            _ => entry.owner = tokens.task_number(&what)?,
+        }
+        Ok(())
+    })?;
+    Ok(entry)
 }
 
 #[cfg(test)]
