@@ -1494,6 +1494,17 @@ tests/infra/test_verify_plan_model.py    tests/infra/test_verify_plan_model.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_model.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_plan_model.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_model.sh
+# Task 12926: the shared plan builders select both members that import them.
+tests/infra/verify_plan_builders.py    tests/infra/test_verify_plan_model.sh
+tests/infra/verify_plan_builders.py    tests/infra/test_verify_pass_split.sh
+# Task 12926: the pass-split member (naming, build, listing, run): its own .py and the helpers it
+# imports select its wrapper; the package modules select it through their tests/infra/test_verify_*.sh rows.
+tests/infra/test_verify_pass_split.py    tests/infra/test_verify_pass_split.sh
+tests/infra/scope_record_harness.py    tests/infra/test_verify_pass_split.sh
+tests/infra/tree_under_test.py    tests/infra/test_verify_pass_split.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_pass_split.sh
+tests/infra/verify_package_query.py    tests/infra/test_verify_pass_split.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_pass_split.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/phase.py    tests/infra/test_verify_*.sh

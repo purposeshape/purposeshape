@@ -35,7 +35,6 @@ thin wrapper tests/infra/test_verify_plan_model.sh.
 import dataclasses
 import json
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +49,14 @@ REPO_ROOT = INFRA_DIR.parents[1]
 sys.path.insert(0, str(INFRA_DIR))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from scope_record_harness import InClone, base_env, discard_clone  # noqa: E402
+from verify_plan_builders import (  # noqa: E402
+    GUI_CRATE,
+    lint_inputs,
+    nextest_build,
+    nextest_run,
+    recording_runner,
+    region_inputs,
+)
 
 from reify_verify import (  # noqa: E402
     bashcall,
@@ -59,27 +66,21 @@ from reify_verify import (  # noqa: E402
     environment,
     gatepaths,
     jsondata,
-    knobs,
-    narrowing,
     nextest,
     policy,
     releasescope,
     render,
     retry,
     scope,
-    selection,
     testregion,
 )
 from reify_verify.bashcall import BashCallError, SourcedFile  # noqa: E402
 from reify_verify.invocation import Action, Scope  # noqa: E402
 from reify_verify.nextest import (  # noqa: E402
     ConfigOrigin,
-    ConfirmPaths,
-    ConfirmRecording,
     NextestConfig,
     PassKind,
     PassSpec,
-    TestRunner,
 )
 from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
@@ -88,16 +89,13 @@ from reify_verify.plan import (  # noqa: E402
     ArtifactAssertion,
     AttemptStamp,
     Cargo,
-    Chain,
     ConfirmRecorded,
     CountedBy,
     Guarded,
     InfraLeafLoop,
     Launcher,
     Marker,
-    NextestBuild,
     NextestFlags,
-    NextestRun,
     NodeLaneJoin,
     NodeLaneStart,
     NodeProject,
@@ -117,63 +115,12 @@ from reify_verify.plan import (  # noqa: E402
 from reify_verify.policy import HeavyPartition, Profile, ProfileSelection, Role  # noqa: E402
 from reify_verify.selection import SelectedLeaf, Selection  # noqa: E402
 
-LINT_ALL_INFRA = ["lint", "--scope", "all", "--include-infra", "--print-plan"]
-GUI_CRATE = Packages((narrowing.GUI_CRATE,))
-OVERRIDE_CONFIG = NextestConfig("/caller/nextest.toml", ConfigOrigin.OVERRIDE)
-RECORDING = ConfirmRecording("j.xml", ((Profile.DEBUG, ConfirmPaths("m.txt", "s.json")),))
 GENERATED_CONFIG_PREFIX = "reify-nextest-occt."
 RELEASE_NEVER_RAN_LINE = "verify.sh: ERROR — scripts/release-scope-lib.sh::release_declared_set never ran (exited 0): refusing to plan without the release-sensitive crate list"
 
 
 def tearDownModule():
     discard_clone()
-
-
-def lint_inputs(env) -> build.PlanInputs:
-    """PlanInputs for `verify.sh lint --scope all --include-infra`, resolved as the stages resolve them.
-
-    A lint plan has no test region. The role must not be SELECTIVE: its
-    selected leaves would need the git-env scrub prefix, which build resolves
-    privately.
-    """
-    invocation = cli.parse_invocation(list(LINT_ALL_INFRA), env)
-    if invocation.action is None:
-        raise AssertionError("LINT_ALL_INFRA names no action")
-    role_policy = policy.ROLE_TABLE[invocation.role]
-    if role_policy.infra_tier is policy.InfraTier.SELECTIVE:
-        raise AssertionError(f"role {invocation.role.value} is SELECTIVE")
-    planning = environment.build(invocation.role, role_policy, env, REPO_ROOT).planning
-    decision, _ = scope.decide(invocation, REPO_ROOT, env)
-    selected, _ = selection.select_infra(decision, REPO_ROOT, planning)
-    narrowed, _ = narrowing.narrow(decision, invocation.narrow, REPO_ROOT, planning)
-    families = build.Families.of(invocation.action)
-    arm = build.VitestArm.of(families, narrowed, planning, role_policy, env)
-    if isinstance(arm, Refused):
-        raise AssertionError(f"premise: the vitest arm resolves\n{arm.lines}")
-    vitest, _ = arm
-    walls, _ = build.Walls.resolve(role_policy, env)
-    prio = policy.resolve_prio(
-        role_policy,
-        invocation.role.value,
-        shutil.which("nice", path=env.get("PATH")) is not None,
-        shutil.which("ionice", path=env.get("PATH")) is not None,
-    )
-    return build.PlanInputs(
-        families=families,
-        include_infra=invocation.include_infra,
-        decision=decision,
-        narrowing=narrowed,
-        selection=selected,
-        role_policy=role_policy,
-        cargo_prio=prio.prefix,
-        walls=walls,
-        heavy_filter=bashcall.read_export(build.HEAVY_FILTER, REPO_ROOT, env),
-        node_lane=build.NodeLane.compose(families, decision, vitest),
-        infra_suite_active=False,
-        git_env_scrub_prefix=None,
-        test_region=None,
-        caller_names_mesh_worker=False,
-    )
 
 
 class TestStepInvariants(unittest.TestCase):
@@ -854,260 +801,6 @@ class TestQuotedRegionRecords(unittest.TestCase):
                     "ConfirmRecorded",
                     field,
                 )
-
-
-def nextest_run(**overrides) -> NextestRun:
-    fields = dict(
-        selector=Workspace(), release=False, features=(), wall="60m", prio="",
-        flags=NextestFlags(HeavyPartition.INCLUDED, "H", False, False, None, ()), config_file="c.toml",
-    )
-    fields.update(overrides)
-    return NextestRun(**fields)
-
-
-def recording_runner(**overrides) -> TestRunner:
-    fields = dict(
-        prio="", test_threads=None, config=OVERRIDE_CONFIG, heavy_filter="H",
-        no_fail_fast=True, confirm=RECORDING,
-    )
-    fields.update(overrides)
-    return TestRunner(**fields)
-
-
-def region_inputs(role: Role, raw_env=None, **overrides) -> testregion.RegionInputs:
-    """A print-mode region over both profiles that reaches reify-gui, under `raw_env` as both envs."""
-    env = base_env() if raw_env is None else raw_env
-    fields = dict(
-        role_policy=policy.ROLE_TABLE[role],
-        profiles=(Profile.DEBUG, Profile.RELEASE),
-        debug_selector=Workspace(),
-        release_declared=("reify-doc",),
-        release_delta_skips=False,
-        reaches_gui=True,
-        walls=testregion.PassWalls(
-            profile=MappingProxyType({Profile.DEBUG: "60m", Profile.RELEASE: "90m"}),
-            build=MappingProxyType({Profile.DEBUG: "60m", Profile.RELEASE: None}),
-            gui_feature="30m",
-        ),
-        prio="",
-        test_threads=None,
-        heavy_filter="H",
-        executing=False,
-        raw_env=env,
-        planning_env=env,
-        repo_root=REPO_ROOT,
-    )
-    fields.update(overrides)
-    return testregion.RegionInputs(**fields)
-
-
-class TestSlotFdClosed(unittest.TestCase):
-    """The slot-closed wrapper a CARGO step admits holds one test pass, bare or behind its crate's guard."""
-
-    def test_a_bare_or_guarded_test_pass_is_held(self):
-        nextest_pass = nextest_run()
-        recorded_pass = ConfirmRecorded(nextest_pass, "j.xml", "m.txt", "s.json", Profile.DEBUG)
-        bare = (nextest_pass, recorded_pass)
-        # the bodies emit_pass puts behind a crate guard: a recording pass carries none
-        guarded = (nextest_pass,)
-        shapes = [(record, False) for record in bare] + [(record, True) for record in guarded]
-        for record, is_guarded in shapes:
-            with self.subTest(record=type(record).__name__, guarded=is_guarded):
-                body = gatepaths.GUI_CRATE_GUARD.around(record) if is_guarded else record
-                step = Step(StepKind.CARGO, Phase.DEBUG_NEXTEST, SlotFdClosed(body), None, None)
-                self.assertTrue(render.render_step(step).endswith(" 9<&-"))
-
-    def test_any_other_body_is_refused(self):
-        bodies = (
-            Script("scripts/x.sh"),
-            Cargo("build", Workspace(), (), "60m", ""),
-            Guarded("-f", "Cargo.toml", Script("scripts/x.sh")),
-            Guarded("-f", "Cargo.toml", Chain((nextest_run(), Script("scripts/x.sh")))),
-        )
-        for body in bodies:
-            with self.subTest(body=body):
-                with self.assertRaises(ValueError) as raised:
-                    SlotFdClosed(body)
-                self.assertIn("SlotFdClosed", str(raised.exception))
-
-
-def nextest_build(**overrides):
-    fields = dict(selector=Workspace(), release=False, features=(), wall="60m", prio="", config_file="c.toml")
-    fields.update(overrides)
-    return NextestBuild(**fields)
-
-
-def debug_spec(**overrides) -> PassSpec:
-    fields = dict(kind=PassKind.PROFILE, profile=Profile.DEBUG, selector=Packages(("reify-doc",)),
-                  wall="60m", build_wall="45m")
-    fields.update(overrides)
-    return PassSpec(**fields)
-
-
-FAIL_FAST_BUILD = (
-    "timeout --kill-after=60 45m cargo nextest run --no-run -p reify-doc --config-file /caller/nextest.toml 9<&-"
-)
-
-
-class TestDebugPassBuild(unittest.TestCase):
-    """The debug profile pass builds as its own step, under its own wall and in its own ledger phase,
-    right before it runs (task 12901); the release and gui-feature passes keep one step each."""
-
-    def test_a_build_renders_the_runs_target_and_config_and_no_run_only_flag(self):
-        cases = (
-            (
-                nextest_build(prio="nice -n 5 "),
-                "timeout --kill-after=60 60m nice -n 5 cargo nextest run --no-run --workspace --config-file c.toml",
-            ),
-            (
-                nextest_build(
-                    selector=Packages(("reify-doc", "reify-cli")), release=True, features=("gui",), wall="7m"
-                ),
-                "timeout --kill-after=60 7m cargo nextest run --no-run -p reify-doc -p reify-cli --release "
-                "--features gui --config-file c.toml",
-            ),
-        )
-        for record, expected in cases:
-            with self.subTest(expected=expected):
-                self.assertEqual(render.render_command(record), expected)
-
-    def test_the_slot_closed_wrapper_holds_a_bare_build(self):
-        step = Step(StepKind.CARGO, Phase.DEBUG_NEXTEST_BUILD, SlotFdClosed(nextest_build()), None, None)
-        self.assertTrue(render.render_step(step).endswith(" 9<&-"))
-        for body in (
-            Script("scripts/x.sh"),
-            Guarded("-f", "Cargo.toml", Chain((Script("scripts/x.sh"), nextest_build()))),
-        ):
-            with self.subTest(body=body):
-                with self.assertRaises(ValueError) as raised:
-                    SlotFdClosed(body)
-                self.assertIn("SlotFdClosed", str(raised.exception))
-
-    def test_the_build_phase_bears_cargo_and_is_no_nextest_pass(self):
-        phase = Phase.DEBUG_NEXTEST_BUILD
-        self.assertEqual(phase.value, "debug_nextest_build")
-        self.assertTrue(phase.cargo_bearing)
-        self.assertFalse(phase.nextest)
-
-    def test_a_spec_with_a_build_wall_emits_its_build(self):
-        for runner in (recording_runner(), recording_runner(confirm=None, no_fail_fast=False)):
-            with self.subTest(no_fail_fast=runner.no_fail_fast):
-                step = nextest.emit_build(debug_spec(), runner)
-                self.assertEqual(
-                    (step.kind, step.phase, step.counted_by, step.defers_failure, step.gate_path, step.guard_file),
-                    (StepKind.CARGO, Phase.DEBUG_NEXTEST_BUILD, None, runner.no_fail_fast, None, None),
-                )
-                self.assertEqual(render.render_step(step), FAIL_FAST_BUILD)
-
-    def test_the_build_names_what_the_run_runs(self):
-        runner = recording_runner(confirm=None, no_fail_fast=False, prio="nice -n 5 ")
-        spec = debug_spec(selector=Packages(("reify-doc", "reify-cli")), features=("x",))
-        build_text = render.render_step(nextest.emit_build(spec, runner))
-        run_text = render.render_step(nextest.emit_pass(spec, runner))
-        self.assertEqual(
-            build_text.replace(" 45m ", " 60m ").replace("nextest run --no-run ", "nextest run "), run_text
-        )
-
-    def test_a_spec_without_a_build_wall_emits_none(self):
-        runner = recording_runner(confirm=None, no_fail_fast=False)
-        for spec in (
-            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"),
-            PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", features=("gui",),
-                     guard=gatepaths.GUI_CRATE_GUARD),
-        ):
-            with self.subTest(spec=spec.kind.value):
-                self.assertIsNone(nextest.emit_build(spec, runner))
-
-    def test_the_gui_feature_pass_carries_no_build_wall(self):
-        with self.assertRaises(ValueError) as raised:
-            PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", build_wall="45m")
-        self.assertIn("gui-feature", str(raised.exception))
-
-    def test_a_profile_without_a_build_phase_takes_no_build_wall(self):
-        self.assertIsNone(policy.PROFILE_TABLE[Profile.RELEASE].build_phase, "premise: release has none")
-        with self.assertRaises(ValueError) as raised:
-            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m", build_wall="60m")
-        message = str(raised.exception)
-        for part in ("release", "build phase", "'60m'"):
-            self.assertIn(part, message)
-
-    def test_the_build_logs_under_its_profiles_build_phase(self):
-        step = nextest.emit_build(debug_spec(), recording_runner(confirm=None, no_fail_fast=False))
-        self.assertEqual(step.phase, policy.PROFILE_TABLE[Profile.DEBUG].build_phase)
-
-    def test_a_profile_sets_its_build_wall_knob_and_build_phase_together(self):
-        release = policy.PROFILE_TABLE[Profile.RELEASE]
-        cases = (
-            ("a knob without a phase", {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT}, "together"),
-            ("a phase without a knob", {"build_phase": Phase.DEBUG_NEXTEST_BUILD}, "together"),
-            (
-                "a nextest phase",
-                {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT, "build_phase": Phase.RELEASE_NEXTEST},
-                "no nextest phase",
-            ),
-            (
-                "a phase bearing no cargo",
-                {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT, "build_phase": Phase.POSTFLIGHT},
-                "bears cargo",
-            ),
-        )
-        for label, cells, part in cases:
-            with self.subTest(label):
-                with self.assertRaises(ValueError) as raised:
-                    dataclasses.replace(release, **cells)
-                self.assertIn(part, str(raised.exception))
-        opted_in = dataclasses.replace(
-            release, build_wall_knob=knobs.TEST_BUILD_TIMEOUT, build_phase=Phase.DEBUG_NEXTEST_BUILD
-        )
-        self.assertEqual(opted_in.build_phase, Phase.DEBUG_NEXTEST_BUILD)
-
-    def test_a_build_without_a_config_is_refused(self):
-        runner = recording_runner(config=None, confirm=None, no_fail_fast=False)
-        with self.assertRaises(ValueError) as raised:
-            nextest.emit_build(debug_spec(), runner)
-        message = str(raised.exception)
-        for part in ("emit_build", "config", "profile=debug"):
-            self.assertIn(part, message)
-
-    def test_a_retry_narrowed_pass_still_builds_unfiltered(self):
-        runner = recording_runner(confirm=None, no_fail_fast=False)
-        narrowed = debug_spec(heavy=HeavyPartition.EXCLUDED, retry_ids=("a::b", "c::d"))
-        self.assertIn(" -E ", render.render_step(nextest.emit_pass(narrowed, runner)), "premise: the run filters")
-        self.assertEqual(render.render_step(nextest.emit_build(narrowed, runner)), FAIL_FAST_BUILD)
-
-    def region_steps(self, role: Role, after=(), **overrides) -> tuple[Step, ...]:
-        region = testregion.resolve(region_inputs(role, **overrides))
-        self.assertIsInstance(region, testregion.TestRegion)
-        return testregion.steps(region, after)
-
-    def test_the_build_runs_inside_the_slot_right_before_the_debug_pass(self):
-        after = (Step(StepKind.TOOL, Phase.POSTFLIGHT, Script("scripts/after.sh"), None, None),)
-        for role in Role:
-            with self.subTest(role=role.value):
-                steps = self.region_steps(role, after)
-                phases = [step.phase for step in steps]
-                self.assertEqual(phases.count(Phase.DEBUG_NEXTEST_BUILD), 1, phases)
-                build_at, run_at = phases.index(Phase.DEBUG_NEXTEST_BUILD), phases.index(Phase.DEBUG_NEXTEST)
-                self.assertEqual(build_at, run_at - 1, phases)
-                self.assertLess(phases.index(Phase.TEST_SLOT_ACQUIRE), build_at, phases)
-                self.assertEqual(steps[run_at + 1], after[0], phases)
-                self.assertNotIn(Phase.DEBUG_NEXTEST_BUILD, phases[run_at:], phases)
-
-    def test_no_build_without_a_debug_pass(self):
-        cases = (
-            ("release only", {"profiles": (Profile.RELEASE,)}),
-            ("release only, skipped", {"profiles": (Profile.RELEASE,), "release_delta_skips": True}),
-        )
-        for label, overrides in cases:
-            with self.subTest(label):
-                phases = [step.phase for step in self.region_steps(Role.MERGE, **overrides)]
-                self.assertNotIn(Phase.DEBUG_NEXTEST_BUILD, phases)
-
-    def test_a_skipped_release_pass_takes_no_build(self):
-        phases = [step.phase for step in self.region_steps(Role.MERGE, release_delta_skips=True)]
-        self.assertIn(Phase.RELEASE_SKIP_MARKER, phases, "premise: the release pass is skipped")
-        self.assertEqual(phases.count(Phase.DEBUG_NEXTEST_BUILD), 1, phases)
-        self.assertNotEqual(phases[phases.index(Phase.RELEASE_SKIP_MARKER) - 1], Phase.DEBUG_NEXTEST_BUILD)
 
 
 class TestPassInvariants(unittest.TestCase):
