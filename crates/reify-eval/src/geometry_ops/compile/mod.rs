@@ -23,9 +23,7 @@ use crate::geometry_ops::args::named::{
 use crate::op_env::OpEnv;
 // TRANSITIONAL reach-back to the parent: each family step removes its own
 // entry, and step-16 removes the last one.
-use super::{
-    instance_member_not_yet_realized, lookup_modify, lookup_pattern, lookup_sweep, lookup_transform,
-};
+use super::{instance_member_not_yet_realized, lookup_modify, lookup_pattern, lookup_sweep};
 
 mod dispatch_table;
 mod primitive;
@@ -227,7 +225,7 @@ pub(crate) fn compile_geometry_op_in(
         }
         CompiledGeometryOp::Transform { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
-            lookup_transform(*kind)
+            transform::lookup_transform(*kind)
                 .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
                 (kind, target_id, args, env, diagnostics)
         }
