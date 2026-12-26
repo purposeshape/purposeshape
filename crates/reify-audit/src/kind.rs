@@ -1275,6 +1275,118 @@ mod tests {
                 PREFIXED,
             ),
             (
+                Kind::PVac(PvacKind::FieldInNoSet),
+                P::PVac,
+                "field-in-no-set",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::FieldNotOnStructure),
+                P::PVac,
+                "field-not-on-structure",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::SetsOverlap),
+                P::PVac,
+                "sets-overlap",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::OwnerTerminal),
+                P::PVac,
+                "owner-terminal",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::OwnerParked),
+                P::PVac,
+                "owner-parked",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::OwnerAbsent),
+                P::PVac,
+                "owner-absent",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::AllowlistEntry),
+                P::PVac,
+                "allowlist-entry",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::UndeclaredWrite),
+                P::PVac,
+                "undeclared-write",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::UndeclaredWriteUnowned),
+                P::PVac,
+                "undeclared-write-unowned",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::UndeclaredWriteStale),
+                P::PVac,
+                "undeclared-write-stale",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::ReasonMalformed),
+                P::PVac,
+                "reason-malformed",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::StructureNotInStdlib),
+                P::PVac,
+                "structure-not-in-stdlib",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::DeclarationUnreadable),
+                P::PVac,
+                "declaration-unreadable",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::DeclarationDuplicated),
+                P::PVac,
+                "declaration-duplicated",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::InputUnreadable),
+                P::PVac,
+                "input-unreadable",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PVac(PvacKind::ScanVacuous),
+                P::PVac,
+                "scan-vacuous",
+                Run,
+                PREFIXED,
+            ),
+            (
                 Kind::P1ProducerOrphan,
                 P::P1ProducerOrphan,
                 "producer-orphan",
@@ -1436,6 +1548,7 @@ mod tests {
         );
         assert_eq!(set(PspecKind::ALL, Kind::PSpec), rows_of(Pattern::PSpec));
         assert_eq!(set(PdropKind::ALL, Kind::PDrop), rows_of(Pattern::PDrop));
+        assert_eq!(set(PvacKind::ALL, Kind::PVac), rows_of(Pattern::PVac));
         assert_eq!(
             set(UnexaminedScope::ALL, Kind::P1TaskUnexamined),
             rows_of(Pattern::P1TaskUnexamined),
@@ -1453,7 +1566,7 @@ mod tests {
         for pattern in Pattern::ALL {
             assert!(covered.contains(pattern), "no Kind has pattern {pattern:?}");
         }
-        assert_eq!(Pattern::ALL.len(), 23);
+        assert_eq!(Pattern::ALL.len(), 24);
     }
 
     /// A summary numbers its line only when the finding is about a line.
