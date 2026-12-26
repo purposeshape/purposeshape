@@ -104,13 +104,115 @@ use crate::stdlib_census::{Census, CensusProblem, StdlibStructure, read_census};
 use crate::task_rows::{DbUse, TaskLiveness};
 use crate::{AuditContext, EvidenceRef, Finding, Severity, TrackedFiles};
 use declaration::{FieldDispositions, UndeclaredWriteEntry, Unreadable};
+use std::collections::BTreeSet;
 
-/// One PVAC run: its findings, and whether the owner lane read the run's
-/// task statuses.
+/// One PVAC run: its findings, what the scan read, and whether the owner
+/// lane read the run's task statuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PvacRun {
     pub findings: Vec<Finding>,
+    pub stats: PvacStats,
     pub tasks_db: DbUse,
+}
+
+/// What one PVAC scan read, counted over its readable inputs: the C4′ (e)
+/// floor's one home ([`PvacStats::is_vacuous`]), and the labelled counts the
+/// CLI prints as its scan line ([`PvacStats::counts`]), which the merge
+/// gate's runner re-asserts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PvacStats {
+    /// Readable `FieldDispositionDeclaration`s.
+    pub declarations: usize,
+    /// Distinct producers over the readable declarations.
+    pub producers: usize,
+    /// Distinct result structures over the readable declarations.
+    pub structures: usize,
+    /// Allowlisted fields over the readable declarations.
+    pub allowlisted: usize,
+    /// Readable C1′-2 `UndeclaredWrite` registry entries.
+    pub undeclared_writes: usize,
+    /// Structures in the stdlib census.
+    pub stdlib_structures: usize,
+}
+
+impl PvacStats {
+    /// The C4′ (e) floor: a scan that read no declaration, or no stdlib
+    /// structure, checked nothing, so it is a broken scanner, never a clean
+    /// tree.
+    pub fn is_vacuous(&self) -> bool {
+        self.declarations == 0 || self.stdlib_structures == 0
+    }
+
+    /// The counts as labelled pairs, in the scan line's order.
+    pub fn counts(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("declarations", self.declarations),
+            ("producers", self.producers),
+            ("structures", self.structures),
+            ("allowlisted", self.allowlisted),
+            ("undeclared-writes", self.undeclared_writes),
+            ("stdlib-structures", self.stdlib_structures),
+        ]
+    }
+
+    /// The counts of the readable inputs PVAC read.
+    fn of(census: &Census, read: &Declarations<'_>) -> PvacStats {
+        let declarations: Vec<&FieldDispositions> = read
+            .dispositions
+            .iter()
+            .filter_map(|(_, read)| read.as_ref().ok())
+            .collect();
+        let distinct = |of: fn(&FieldDispositions) -> &str| {
+            declarations
+                .iter()
+                .map(|d| of(d))
+                .collect::<BTreeSet<_>>()
+                .len()
+        };
+        PvacStats {
+            declarations: declarations.len(),
+            producers: distinct(|d| d.producer.as_str()),
+            structures: distinct(|d| d.structure.as_str()),
+            allowlisted: declarations.iter().map(|d| d.allowlisted.len()).sum(),
+            undeclared_writes: read
+                .undeclared_writes
+                .iter()
+                .filter(|(_, read)| read.is_ok())
+                .count(),
+            stdlib_structures: census.structures.len(),
+        }
+    }
+
+    /// The run-level `scan-vacuous` finding when the floor is not met,
+    /// naming which count is zero.
+    fn floor_finding(&self) -> Option<Finding> {
+        if !self.is_vacuous() {
+            return None;
+        }
+        let mut empty = Vec::new();
+        if self.declarations == 0 {
+            empty.push(
+                "no FieldDispositionDeclaration was discovered in any tracked \
+                 crates/<crate>/src/ production file (declarations=0, producers=0)",
+            );
+        }
+        if self.stdlib_structures == 0 {
+            empty.push(
+                "the stdlib census under crates/reify-compiler/stdlib/ holds no structure \
+                 (stdlib-structures=0)",
+            );
+        }
+        Some(Finding::run_level(
+            Kind::PVac(PvacKind::ScanVacuous),
+            Severity::High,
+            format!(
+                "the scan is vacuous: {}; the INV-PD-2 family is known non-empty, so an empty \
+                 scan is a broken scanner, not a clean tree — check that --project-root is the \
+                 reify worktree",
+                empty.join(", and ")
+            ),
+        ))
+    }
 }
 
 /// PVAC over the tracked tree.
@@ -144,13 +246,71 @@ pub fn check(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> PvacRun {
             )),
         }
     }
+    findings.extend(duplicate_findings(&read.dispositions));
     findings.extend(owned.iter().filter_map(|entry| entry.finding(ctx)));
+    let stats = PvacStats::of(&census, &read);
+    findings.extend(stats.floor_finding());
     let tasks_db = if ctx.status_source().statuses().is_some() {
         DbUse::Read
     } else {
         DbUse::NotRead
     };
-    PvacRun { findings, tasks_db }
+    PvacRun {
+        findings,
+        stats,
+        tasks_db,
+    }
+}
+
+/// C1′ allows one declaration per (producer, structure) pair: each readable
+/// declaration of a pair an earlier one in tracked order already declares is
+/// a `declaration-duplicated` at its own header, citing the first. Each copy
+/// is still checked on its own; the High stops two copies that each read
+/// clean from disagreeing over which set a field is in.
+fn duplicate_findings(
+    declarations: &[(&str, Result<FieldDispositions, Unreadable>)],
+) -> Vec<Finding> {
+    let mut first: Vec<(&str, &FieldDispositions)> = Vec::new();
+    let mut findings = Vec::new();
+    for (path, read) in declarations {
+        let Ok(declaration) = read else {
+            continue;
+        };
+        let FieldDispositions {
+            producer,
+            structure,
+            ..
+        } = declaration;
+        let earlier = first
+            .iter()
+            .find(|(_, d)| &d.producer == producer && &d.structure == structure);
+        let Some(&(first_path, first_declaration)) = earlier else {
+            first.push((path, declaration));
+            continue;
+        };
+        findings.push(
+            at_header(
+                path,
+                declaration,
+                PvacKind::DeclarationDuplicated,
+                structure.clone(),
+                format!(
+                    "a second declaration of `{producer}` for result structure `{structure}`; \
+                     the first is at {first_path} line {}. C1′ allows one declaration per \
+                     structure a producer builds, and two copies can disagree on which set a \
+                     field is in while each reads clean; merge this one into the first and \
+                     delete it",
+                    first_declaration.line
+                ),
+            )
+            .with_evidence(EvidenceRef::FileLine {
+                path: first_path.to_string(),
+                line: first_declaration.line,
+                symbol: Some(structure.clone()),
+            }),
+        );
+    }
+    findings
 }
 
 /// A `declaration-unreadable` at `unreadable`'s header in `path`, for a

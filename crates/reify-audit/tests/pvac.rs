@@ -578,19 +578,18 @@ fn the_run_reports_reading_the_tasks_db_iff_a_census_is_open() {
 /// `scan-vacuous` saying no declaration was discovered, and stats of zero.
 #[test]
 fn v9_a_tree_with_no_declaration_is_scan_vacuous() {
-    let run = run_with(
-        RES_RI,
-        &[(DECL, "pub fn produce() {}\n")],
-        None,
-        vec![],
-    );
+    let run = run_with(RES_RI, &[(DECL, "pub fn produce() {}\n")], None, vec![]);
     assert_eq!(run.findings.len(), 1, "{:#?}", run.findings);
     let vacuous = &run.findings[0];
     assert_eq!(vacuous.kind(), Kind::PVac(PvacKind::ScanVacuous));
     assert_eq!(vacuous.severity(), Severity::High);
     assert_eq!(vacuous.subject(), &Subject::Run);
     for name in ["no FieldDispositionDeclaration", "--project-root"] {
-        assert!(vacuous.detail().contains(name), "{name:?}: {:?}", vacuous.detail());
+        assert!(
+            vacuous.detail().contains(name),
+            "{name:?}: {:?}",
+            vacuous.detail()
+        );
     }
     assert_eq!(run.stats.declarations, 0);
     assert_eq!(run.stats.producers, 0);
@@ -664,7 +663,10 @@ fn a_declaration_outside_the_grammar_is_declaration_unreadable() {
     assert_eq!(unreadable[0].severity(), Severity::High);
     assert_eq!(unreadable[0].subject(), &Subject::Path(DECL.to_string()));
     assert_eq!(unreadable[0].line(), Some(HEADER));
-    assert!(unreadable[0].detail().contains("`structure`"), "{unreadable:#?}");
+    assert!(
+        unreadable[0].detail().contains("`structure`"),
+        "{unreadable:#?}"
+    );
 }
 
 /// A second declaration of one (producer, structure) pair reds at its own
@@ -699,7 +701,11 @@ fn a_second_declaration_of_a_producer_and_structure_is_declaration_duplicated() 
         None,
         vec![],
     );
-    assert!(highs(&run.findings).is_empty(), "C1′-4: {:#?}", run.findings);
+    assert!(
+        highs(&run.findings).is_empty(),
+        "C1′-4: {:#?}",
+        run.findings
+    );
     assert_eq!(run.stats.declarations, 2);
     assert_eq!(run.stats.producers, 2);
     assert_eq!(run.stats.structures, 1);
@@ -711,10 +717,14 @@ fn a_second_declaration_of_a_producer_and_structure_is_declaration_duplicated() 
 #[test]
 fn an_unparsed_stdlib_file_is_input_unreadable_and_an_unread_annotation_is_not() {
     const BROKEN: &str = "crates/reify-compiler/stdlib/broken.ri";
-    let stdlib = format!("{RES_RI}\n@optimized(\"x\")\nstructure def Odd {{\n    param o : Int = 1\n}}\n");
+    let stdlib =
+        format!("{RES_RI}\n@optimized(\"x\")\nstructure def Odd {{\n    param o : Int = 1\n}}\n");
     let run = run_with(
         &stdlib,
-        &[(DECL, CLEAN_DECL), (BROKEN, "structure def Broken {\n    param a : = \n")],
+        &[
+            (DECL, CLEAN_DECL),
+            (BROKEN, "structure def Broken {\n    param a : = \n"),
+        ],
         None,
         vec![],
     );
@@ -730,9 +740,8 @@ fn an_unparsed_stdlib_file_is_input_unreadable_and_an_unread_annotation_is_not()
 #[test]
 fn test_only_and_self_crate_declarations_are_not_read() {
     let broken = edited(CLEAN_DECL, "        \"a\",\n", "");
-    let in_test_module = format!(
-        "pub fn production() {{}}\n\n#[cfg(test)]\nmod tests {{\n{broken}\n}}\n"
-    );
+    let in_test_module =
+        format!("pub fn production() {{}}\n\n#[cfg(test)]\nmod tests {{\n{broken}\n}}\n");
     let run = run_with(
         RES_RI,
         &[
