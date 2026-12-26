@@ -56,6 +56,15 @@ fn verdict_of(k: u64, state: TrialStateAnswer) -> TrialVerdictAnswer {
     }
 }
 
+/// The verdict of constraint `k` of the owner's instance `sub`, at a
+/// trial, in `state`.
+fn verdict_below(sub: &str, k: u64, state: TrialStateAnswer) -> TrialVerdictAnswer {
+    TrialVerdictAnswer {
+        constraint: vec![member(sub), PathStep::Constraint(k)],
+        state,
+    }
+}
+
 /// The best point holding the owner's member `unknown` at `value`, its
 /// trial showing `verdicts`.
 fn best_at(unknown: &str, value: Value, verdicts: Vec<TrialVerdictAnswer>) -> BestPointAnswer {
@@ -873,6 +882,176 @@ fn the_default_s_trials_under_two_holdings_answer_the_inner_failure_in_either_or
         );
         let failure = not_built_yet(UnbuiltSolve::DiscreteSearch);
         assert_eq!(answered, vec![failure.clone(), failure], "n listed {n:?}");
+    }
+}
+
+/// Undetermined, its gap starting at the inner `a.k`, whose solve found
+/// none: a "none found" is of class other.
+fn gap_at_inner_k() -> TrialStateAnswer {
+    TrialStateAnswer::Undetermined {
+        class: Class::Other,
+        starts: vec![vec![member("a"), member("k")]],
+    }
+}
+
+// Reproduces #13046 (C4 with C5; PRD 5.8, C4's point).
+/// The "none found" a part answers for C4 carries the point of the trial
+/// it answers, values and verdicts, so the answer and its point come from
+/// one trial. The inner `k`'s solve finds none where `p` is 1 (fitting 2
+/// and 3 mm, a run reaching the last listed value) and where `p` is 3
+/// (fitting 1 and 2 mm, a run reaching the first), and decides 2 mm where
+/// `p` is 2. So u = 1's and u = 3's trials each show an inner "none
+/// found", with different stops, and `u <= 1 where u < 2` is satisfied at
+/// u = 1 alone, absent at u = 3. Under every order of u's list, `u`
+/// answers u = 1's stop with u = 1's point: the candidate first in value
+/// order, its own verdicts.
+#[test]
+fn a_c4_none_found_carries_the_point_of_the_trial_it_answers_under_every_order() {
+    let source = "structure def Inner { param p : Int   pub let k : Length = auto   \
+        constraint k == 2mm where p == 2   constraint k >= 2mm where p == 1   \
+        constraint k <= 2mm where p == 3 }\n\
+        structure def Asm { let u : Int = auto   sub a : Inner { p = u }   \
+        constraint self.a.k <= 5mm   constraint u <= 1 where u < 2 }\n";
+    let orders: [[i64; 3]; 6] = [
+        [1, 2, 3],
+        [1, 3, 2],
+        [2, 1, 3],
+        [2, 3, 1],
+        [3, 1, 2],
+        [3, 2, 1],
+    ];
+    for order in orders {
+        let answered = answers(
+            source,
+            "Asm",
+            &[("Asm.u", ints(&order)), ("Asm.a.k", mms(&[1.0, 2.0, 3.0]))],
+            &["Asm/solves.u"],
+        );
+        assert_eq!(
+            answered,
+            vec![not_decided(ReasonAnswer::NoneFound {
+                stopped_by: StoppedBy::RangeEdge {
+                    edge: Edge::Upper,
+                    missing_bound: Side::Above,
+                },
+                // `self.a.k <= 5mm`, which reads the inner "none found".
+                tie: vec![vec![PathStep::Constraint(0)]],
+                best: Some(Box::new(best_at(
+                    "u",
+                    Value::Int(1),
+                    vec![
+                        verdict_of(0, gap_at_inner_k()),
+                        verdict_of(1, TrialStateAnswer::Satisfied),
+                        // Inner's own, where `p` is 1: only `k >= 2mm`
+                        // present, its `k` the solve that found none.
+                        verdict_below("a", 0, TrialStateAnswer::Absent),
+                        verdict_below("a", 1, gap_at_inner_k()),
+                        verdict_below("a", 2, TrialStateAnswer::Absent),
+                    ]
+                ))),
+            })],
+            "u listed {order:?}"
+        );
+    }
+}
+
+// Reproduces #13046 (C4 with C5, through the default's trials).
+/// The default's trials across holdings, as above, where both show an
+/// inner "none found": between 12 and 18 mm the inner `k`'s solve finds
+/// none where `p` is 0 (a run reaching the last listed value) and where
+/// `p` is 1 (a run reaching the first). The part answers the trial whose
+/// candidate is first in value order, n = 0 at the midpoint, with its
+/// stop and its point: the whole candidate, `n` and `x`, and that trial's
+/// own verdicts, with `n` listed 0, 1 and 1, 0.
+#[test]
+fn the_default_s_none_found_under_two_holdings_carries_the_point_first_in_value_order() {
+    let source = "structure def Inner { param p : Int   param q : Length   \
+        pub let k : Length = auto   \
+        constraint k == 2mm where not (q > 12mm && q < 18mm)   \
+        constraint k >= 2mm where p == 0 && q > 12mm && q < 18mm   \
+        constraint k <= 2mm where p == 1 && q > 12mm && q < 18mm }\n\
+        structure def Asm { let n : Int = auto   let x : Length = auto   \
+        constraint n >= 0   constraint n <= 1   constraint x >= 10mm   constraint x <= 20mm   \
+        sub a : Inner { p = n   q = x }   constraint self.a.k <= 5mm }\n";
+    for n in [ints(&[0, 1]), ints(&[1, 0])] {
+        let answered = answers(
+            source,
+            "Asm",
+            &[
+                ("Asm.n", n.clone()),
+                ("Asm.x", mms(&[5.0, 10.0, 20.0, 25.0])),
+                ("Asm.a.k", mms(&[1.0, 2.0, 3.0])),
+            ],
+            &["Asm/solves.n", "Asm/solves.x"],
+        );
+        let none_found = not_decided(ReasonAnswer::NoneFound {
+            stopped_by: StoppedBy::RangeEdge {
+                edge: Edge::Upper,
+                missing_bound: Side::Above,
+            },
+            // `self.a.k <= 5mm`, which reads the inner "none found".
+            tie: vec![vec![PathStep::Constraint(4)]],
+            // The midpoint of 10 mm to 20 mm under n = 0.
+            best: Some(Box::new(BestPointAnswer {
+                values: vec![
+                    (vec![member("n")], Value::Int(0)),
+                    (vec![member("x")], mm(15.0)),
+                ],
+                verdicts: vec![
+                    verdict_of(0, TrialStateAnswer::Satisfied),
+                    verdict_of(1, TrialStateAnswer::Satisfied),
+                    verdict_of(2, TrialStateAnswer::Satisfied),
+                    verdict_of(3, TrialStateAnswer::Satisfied),
+                    verdict_of(4, gap_at_inner_k()),
+                    // Inner's own, where `p` is 0 between 12 and 18 mm.
+                    verdict_below("a", 0, TrialStateAnswer::Absent),
+                    verdict_below("a", 1, gap_at_inner_k()),
+                    verdict_below("a", 2, TrialStateAnswer::Absent),
+                ],
+            })),
+        });
+        assert_eq!(
+            answered,
+            vec![none_found.clone(), none_found],
+            "n listed {n:?}"
+        );
+    }
+}
+
+// Reproduces #13046 (C5, through the default's trials; D10).
+/// Every holding's ask runs, though an earlier one showed nothing, so a
+/// block in any ask ends the solve whichever holding is asked first. The
+/// design is the default's trials across holdings above, with `Failing`
+/// replaced by a constraint reading `blank`, whose geometry row is
+/// emptied, present where n is 1 between 12 and 18 mm: its failure
+/// starts at `blank`, which no unknown can affect, so the midpoint trial
+/// under n = 1 blocks the solve, while under n = 0 it meets an inner
+/// "none found". Before #13046 the ask under n = 0, asked first with `n`
+/// listed 0, 1, answered its "none found" before the block was read.
+#[test]
+fn a_block_under_one_holding_outranks_a_nothing_under_another_in_either_order() {
+    let source = "structure def Inner { param p : Int   param q : Length   \
+        pub let k : Length = auto   \
+        constraint k == 2mm where not (p == 0 && q > 12mm && q < 18mm)   \
+        constraint k >= 2mm where p == 0 && q > 12mm && q < 18mm }\n\
+        structure def Asm { let blank = box(10mm, 10mm, 10mm)   \
+        let n : Int = auto   let x : Length = auto   \
+        constraint n >= 0   constraint n <= 1   constraint x >= 10mm   constraint x <= 20mm   \
+        sub a : Inner { p = n   q = x }   constraint self.a.k <= 5mm   \
+        constraint x * 1mm * 1mm <= volume(blank) where n == 1 && x > 12mm && x < 18mm }\n";
+    for n in [ints(&[0, 1]), ints(&[1, 0])] {
+        let answered = answers_geometry_row_emptied(
+            source,
+            "Asm",
+            &[
+                ("Asm.n", n.clone()),
+                ("Asm.x", mms(&[5.0, 10.0, 20.0, 25.0])),
+                ("Asm.a.k", mms(&[1.0, 2.0, 3.0])),
+            ],
+            &["Asm/solves.n", "Asm/solves.x"],
+        );
+        let blocked = blocked_by(vec![member("blank")], vec![vec![PathStep::Constraint(5)]]);
+        assert_eq!(answered, vec![blocked.clone(), blocked], "n listed {n:?}");
     }
 }
 
