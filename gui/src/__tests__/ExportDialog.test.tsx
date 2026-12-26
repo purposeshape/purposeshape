@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@solidjs/testing-library';
+import { render, screen, fireEvent, within } from '@solidjs/testing-library';
 import { createSignal } from 'solid-js';
 import { ExportDialog } from '../panels/ExportDialog';
+import type { ExportFailure } from '../types';
 
 describe('ExportDialog', () => {
   it('renders modal with data-testid="export-dialog" when open=true', () => {
@@ -283,5 +284,96 @@ describe('ExportDialog', () => {
       <ExportDialog open={true} exporting={false} onExport={vi.fn()} onClose={vi.fn()} />
     ));
     expect(screen.queryByTestId('export-spinner')).toBeNull();
+  });
+});
+
+describe('ExportDialog failure state', () => {
+  const NO_PRODUCT_BODY: ExportFailure = {
+    format: 'step',
+    path: '/out/export.step',
+    detail: 'Build error: all realized bodies are aux; no product geometry to export',
+    noProductBody: true,
+  };
+  const WRITE_FAILURE: ExportFailure = {
+    format: 'stl',
+    path: '/out/x.stl',
+    detail: 'Error writing /out/x.stl: Permission denied',
+    noProductBody: false,
+  };
+
+  function renderWith(failure: ExportFailure | null | undefined) {
+    render(() => (
+      <ExportDialog open={true} exporting={false} failure={failure} onExport={vi.fn()} onClose={vi.fn()} />
+    ));
+    return screen.getByRole('dialog');
+  }
+
+  it('shows the failure as an alert inside the dialog naming the format, the path and the detail', () => {
+    const dialog = renderWith(NO_PRODUCT_BODY);
+
+    const alert = within(dialog).getByRole('alert');
+    expect(alert.dataset.testid).toBe('export-failure');
+    expect(alert.textContent).toContain('STEP');
+    expect(alert.textContent).toContain('/out/export.step');
+    expect(alert.textContent).toContain('No export was saved');
+    expect(alert.textContent).toContain(NO_PRODUCT_BODY.detail);
+    expect(alert.id).not.toBe('');
+    expect(dialog.getAttribute('aria-describedby')).toBe(alert.id);
+  });
+
+  it('explains the final-body rule and the recoveries only for a no-product-body failure', () => {
+    const dialog = renderWith(NO_PRODUCT_BODY);
+
+    const guidance = within(dialog).getByTestId('export-failure-guidance');
+    expect(guidance.textContent).toContain('last');
+    expect(guidance.textContent).toContain('reify build');
+    expect(guidance.textContent).toContain('--out-dir');
+  });
+
+  it('a failure of another kind names the format, the path and the detail, with no guidance', () => {
+    const dialog = renderWith(WRITE_FAILURE);
+
+    const alert = within(dialog).getByTestId('export-failure');
+    expect(alert.textContent).toContain('STL');
+    expect(alert.textContent).toContain('/out/x.stl');
+    expect(alert.textContent).toContain(WRITE_FAILURE.detail);
+    expect(within(dialog).queryByTestId('export-failure-guidance')).toBeNull();
+  });
+
+  it('the guidance text does not depend on the requested format', () => {
+    const guidanceFor = (failure: ExportFailure) => {
+      const { unmount } = render(() => (
+        <ExportDialog open={true} exporting={false} failure={failure} onExport={vi.fn()} onClose={vi.fn()} />
+      ));
+      const text = screen.getByTestId('export-failure-guidance').textContent;
+      unmount();
+      return text;
+    };
+
+    const stepGuidance = guidanceFor(NO_PRODUCT_BODY);
+    const stlGuidance = guidanceFor({ ...NO_PRODUCT_BODY, format: 'stl', path: '/out/export.stl' });
+
+    expect(stepGuidance).not.toBe('');
+    expect(stlGuidance).toBe(stepGuidance);
+  });
+
+  it.each([
+    ['null', null],
+    ['omitted', undefined],
+  ])('with the failure %s there is no alert and no aria-describedby', (_name, failure) => {
+    const dialog = renderWith(failure);
+
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    expect(dialog.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('the failure adds no focusable element: Tab on Export still cycles to the format select', () => {
+    const dialog = renderWith(NO_PRODUCT_BODY);
+
+    const exportBtn = within(dialog).getByRole('button', { name: 'Export' });
+    exportBtn.focus();
+    fireEvent.keyDown(exportBtn, { key: 'Tab' });
+
+    expect(document.activeElement).toBe(document.getElementById('export-format-select'));
   });
 });
