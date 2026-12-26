@@ -288,7 +288,8 @@ assert "ceiling (2 IDs <= 3): STDERR has NO 'retry refused: subset too large' li
 # Each profile's nextest pass resolves its own subset, so a --profile both retry
 # must apply the debug-specific IDs to the debug pass and the release-specific
 # IDs to the release pass — with the base var as the fallback when a per-profile
-# var is unset. The debug pass is the `cargo nextest run` line WITHOUT the
+# var is unset. Since task 12926 a run names its pass by its files
+# (target/reify-verify/<pass>/), not by --release. Before it: the debug pass is the `cargo nextest run` line WITHOUT the
 # ` --release` token; the release pass is the one WITH it.
 # RED after impl-ceiling: only the base var is honored, so the _DEBUG/_RELEASE
 # files are ignored (debug line lacks test(=alpha::a)).
@@ -311,17 +312,17 @@ capture_print_plan PLAN_PP "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     bash "$VERIFY" test --profile both --scope all --print-plan 2>/dev/null || true
 assert "PLAN_PP: plan capture is complete" plan_capture_complete "$PLAN_PP"
 
-assert "per-profile: DEBUG nextest line (no --release) carries test(=$DBGID)" \
-    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
+assert "per-profile: DEBUG nextest line (over the debug pass files) carries test(=$DBGID)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/debug/" | grep -qF -- "test(=$2)"' \
     _ "$PLAN_PP" "$DBGID"
 assert "per-profile: DEBUG nextest line does NOT carry the release id test(=$RELID)" \
-    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/debug/" | grep -qF -- "test(=$2)"' \
     _ "$PLAN_PP" "$RELID"
-assert "per-profile: RELEASE nextest line (--release) carries test(=$RELID)" \
-    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
+assert "per-profile: RELEASE nextest line (over the release pass files) carries test(=$RELID)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/release/" | grep -qF -- "test(=$2)"' \
     _ "$PLAN_PP" "$RELID"
 assert "per-profile: RELEASE nextest line does NOT carry the debug id test(=$DBGID)" \
-    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/release/" | grep -qF -- "test(=$2)"' \
     _ "$PLAN_PP" "$DBGID"
 
 # (b) base var only (no per-profile): BOTH passes use the base file's IDs.
@@ -336,10 +337,10 @@ capture_print_plan PLAN_BASE_BOTH "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
 assert "PLAN_BASE_BOTH: plan capture is complete" plan_capture_complete "$PLAN_BASE_BOTH"
 
 assert "base fallback: DEBUG nextest line carries base test(=$ID1)" \
-    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/debug/" | grep -qF -- "test(=$2)"' \
     _ "$PLAN_BASE_BOTH" "$ID1"
 assert "base fallback: RELEASE nextest line carries base test(=$ID1)" \
-    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/release/" | grep -qF -- "test(=$2)"' \
     _ "$PLAN_BASE_BOTH" "$ID1"
 
 # ---------------------------------------------------------------------------
@@ -545,7 +546,7 @@ if [ -n "$RED_NEXTEST_IDX" ]; then
         _ "$LOOP_ERR"
 
     assert "red-attempt-0: retry against the red-written pin applies the subset (debug nextest line carries test(=$ID1))" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
+        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/debug/" | grep -qF -- "test(=$2)"' \
         _ "$LOOP_PLAN" "$ID1"
 fi
 
@@ -623,7 +624,7 @@ capture_print_plan PLAN_FOLD "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     DF_VERIFY_ROLE=merge REIFY_GATE_EXCLUDE_HEAVY=1 \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_FOLD: plan capture is complete" plan_capture_complete "$PLAN_FOLD"
-NLINE_FOLD="$(printf '%s\n' "$PLAN_FOLD" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -v -- " --no-run " | head -1)" || true
+NLINE_FOLD="$(printf '%s\n' "$PLAN_FOLD" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/debug/" | grep -v -- " --no-run " | head -1)" || true
 
 # (a) ANTI-UNION CRUX: exactly ONE ` -E ` on the folded line, never two.
 assert "fold: merge+heavy+retry debug nextest line has EXACTLY ONE ' -E ' (no 2nd -E union)" \
@@ -656,7 +657,7 @@ capture_print_plan PLAN_INACTIVE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     env DF_VERIFY_ROLE=merge REIFY_GATE_EXCLUDE_HEAVY=1 \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_INACTIVE: plan capture is complete" plan_capture_complete "$PLAN_INACTIVE"
-NLINE_INACTIVE="$(printf '%s\n' "$PLAN_INACTIVE" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -v -- " --no-run " | head -1)" || true
+NLINE_INACTIVE="$(printf '%s\n' "$PLAN_INACTIVE" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/debug/" | grep -v -- " --no-run " | head -1)" || true
 
 assert "regression: merge+heavy, retry INACTIVE — line keeps standalone $NOT_DQ fragment" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
@@ -679,7 +680,7 @@ capture_print_plan PLAN_OFFLINE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     DF_VERIFY_ROLE=offline \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_OFFLINE: plan capture is complete" plan_capture_complete "$PLAN_OFFLINE"
-NLINE_OFFLINE="$(printf '%s\n' "$PLAN_OFFLINE" | grep -E "(^| )cargo nextest run " | grep -F -- " --release " | sed -n 1p)" || true
+NLINE_OFFLINE="$(printf '%s\n' "$PLAN_OFFLINE" | grep -E "(^| )cargo nextest run " | grep -F -- "target/reify-verify/release/" | sed -n 1p)" || true
 
 assert "offline fold: nextest line has EXACTLY ONE ' -E ' (positive heavy select folded with subset)" \
     bash -c '[ "$(printf "%s\n" "$1" | grep -oF -- " -E " | wc -l)" -eq 1 ]' \

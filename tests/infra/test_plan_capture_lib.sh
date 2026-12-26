@@ -450,6 +450,16 @@ assert "plan_is_narrowing_axis_line (f): cargo check --workspace --tests is ON-a
 assert "plan_is_narrowing_axis_line (g): cargo test -p <affected> fallback is ON-axis" \
     plan_is_narrowing_axis_line "timeout --kill-after=60 60m nice -n 15 ionice -c 2 -n 7 cargo test -p reify-doc -p reify-ir -- --test-threads=1 9<&-"
 
+# (g2)-(g5) Task 12926: a test pass's selector sits on its naming and build lines.
+assert "plan_is_narrowing_axis_line (g2): the debug pass's naming over -p <affected> is ON-axis" \
+    plan_is_narrowing_axis_line 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; python3 -I -B scripts/name-test-programs.py --programs target/reify-verify/debug/programs.txt --left-out target/reify-verify/debug/left-out.txt -- -p reify-doc -p reify-ir'
+assert "plan_is_narrowing_axis_line (g3): the debug pass's build over -p <affected> is ON-axis" \
+    plan_is_narrowing_axis_line "timeout --kill-after=60 60m nice -n 5 python3 -I -B scripts/build-test-programs.py --programs target/reify-verify/debug/programs.txt --binaries-metadata target/reify-verify/debug/binaries.json --cargo-metadata target/reify-verify/debug/cargo-metadata.json -- -p reify-doc -p reify-ir --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> 9<&-"
+assert "plan_is_narrowing_axis_line (g4): the release pass's build is OFF-axis" \
+    refute plan_is_narrowing_axis_line "timeout --kill-after=60 60m nice -n 5 python3 -I -B scripts/build-test-programs.py --programs target/reify-verify/release/programs.txt --binaries-metadata target/reify-verify/release/binaries.json --cargo-metadata target/reify-verify/release/cargo-metadata.json -- -p reify-eval -p reify-ir --release --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> 9<&-"
+assert "plan_is_narrowing_axis_line (g5): the gui-feature pass's naming is OFF-axis" \
+    refute plan_is_narrowing_axis_line 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; if test -f gui/src-tauri/Cargo.toml; then python3 -I -B scripts/name-test-programs.py --programs target/reify-verify/debug+gui/programs.txt --left-out target/reify-verify/debug+gui/left-out.txt -- -p reify-gui --features gui; fi'
+
 # --- OFF-AXIS: one case per non-narrowed ` -p `-bearing axis ----------------
 
 # (h) THE load-bearing case. The release-sensitivity pass (add_test_passes's

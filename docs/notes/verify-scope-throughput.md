@@ -34,10 +34,10 @@ reflect a real run on this host.
 
 | Shape | Changed file | Override | scope=all | scope=branch |
 |-------|-------------|---------|-----------|--------------|
-| (a) docs-only | `docs/note.md` | — | 22 | 0 |
-| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 22 | 22 |
-| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 22 | 22 |
-| (d) gui-only | `gui/src/editor/foo.ts` | — | 22 | 3 |
+| (a) docs-only | `docs/note.md` | — | 28 | 0 |
+| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 28 | 25 |
+| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 28 | 25 |
+| (d) gui-only | `gui/src/editor/foo.ts` | — | 28 | 3 |
 
 Machine-parseable sentinel block for `tests/infra/test_verify_throughput.sh`'s
 drift guard.  Update by re-running the regeneration commands in the section
@@ -46,10 +46,10 @@ below and replacing the counts; then re-run the test to confirm it passes.
 <!-- THROUGHPUT-COUNTS:BEGIN -->
 | shape | all | branch |
 |-------|-----|--------|
-| docs-only  | 22 |  0 |
-| reify-doc  | 22 | 22 |
-| reify-eval | 22 | 22 |
-| gui-only   | 22 |  3 |
+| docs-only  | 28 |  0 |
+| reify-doc  | 28 | 25 |
+| reify-eval | 28 | 25 |
+| gui-only   | 28 |  3 |
 <!-- THROUGHPUT-COUNTS:END -->
 
 _Counts bumped 2026-06-25 (task 4839): `add_test_passes()` emitted one
@@ -333,6 +333,20 @@ move 21 → 22. docs-only branch stays 0 and gui-only branch stays 3, because
 neither has a test region. Re-measured with `tests/infra/test_verify_throughput.sh`,
 whose failing run reported exactly `note(21) == live(22)` for those six cells
 and nothing else._
+
+_Counts bumped 2026-12-26 (task 12926): every Rust test pass runs as its own
+naming (`scripts/name-test-programs.py`), build (`scripts/build-test-programs.py`),
+listing (`cargo nextest list`) and run steps inside the held test slot, and the
+task role (these `--profile debug` plans run under it) now checks harness
+dep-info right after its debug build. A `scope=all` plan has the debug pass and
+the gui-feature pass: each grows from its old build+run (debug) or run (gui) to
+four steps, and the check joins, so +6 (22 → 28). The shape (b)/(c)
+`scope=branch` plans have the debug pass alone: +2 for its naming and listing,
++1 for the check, so +3 (22 → 25). docs-only branch stays 0 and gui-only branch
+stays 3, because neither has a test region. Re-measured with
+`tests/infra/test_verify_throughput.sh`, whose failing run reported exactly
+`note(22) == live(28)` for the four `scope=all` cells and `note(22) == live(25)`
+for the two shape (b)/(c) `scope=branch` cells, and nothing else._
 
 ## Heavy-Work Narrowed Markers
 

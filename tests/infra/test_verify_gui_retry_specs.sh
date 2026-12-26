@@ -129,8 +129,8 @@ assert "empty-env plan: no failed-spec forwarding (empty subset => full-run fall
 echo ""
 echo "--- Test 5: retry touches only the gui line (nextest suite intact) ---"
 
-assert "retry plan: cargo nextest run --workspace still present (γ touches only gui)" \
-    bash -c 'printf "%s\n" "$1" | grep -qF "cargo nextest run --workspace"' _ "$RETRY_PLAN"
+assert "retry plan: the --workspace nextest pass still present (γ touches only gui; its build names the selector, task 12926)" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- --workspace"' _ "$RETRY_PLAN"
 
 # ===========================================================================
 # Test 6: robustness — a REIFY_GUI_RETRY_SPECS value carrying shell

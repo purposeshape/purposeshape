@@ -415,8 +415,10 @@ expect_unscrubbed "$PLAN_DUMP"      'cargo build --release -p reify-cli'   'merg
 # scrub of either would surface as a baffling 1/2 failure.
 expect_unscrubbed "$PLAN_ALL" 'cargo clippy -p reify-gui --features gui' \
     'all+infra / MIXED shell+cargo gui-feature clippy pass, untouched by design'
-expect_unscrubbed "$PLAN_ALL" 'nextest run -p reify-gui' \
-    'all+infra / MIXED shell+cargo gui-feature test pass (task 5076), untouched by design'
+# Since task 12926 the gui-feature pass is a build, a listing and a run, each a CARGO line
+# reading its own files under target/reify-verify/debug+gui/; the needle names them all.
+expect_unscrubbed "$PLAN_ALL" 'gui/cargo-metadata.json' \
+    'all+infra / MIXED shell+cargo gui-feature test pass build, listing and run (tasks 5076, 12926), untouched by design'
 
 # The needles above can only catch plan lines they know by name. The
 # exhaustive half is tests/infra/test_verify_plan_structure.py's

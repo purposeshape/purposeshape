@@ -84,7 +84,7 @@ assert "task plan: acquire marker ordered AFTER psi-gate" \
 assert "task plan: first test pass ordered AFTER acquire marker" \
     bash -c '
         ACQ_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
-        NEXT_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run)" | head -1 | cut -d: -f1)
+        NEXT_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest (run|list))|(build|name)-test-programs\.py" | head -1 | cut -d: -f1)
         [ -n "$ACQ_IDX" ] && [ -n "$NEXT_IDX" ] && [ "$NEXT_IDX" -gt "$ACQ_IDX" ]
     ' _ "$TASK_FULL"
 
@@ -92,7 +92,7 @@ assert "task plan: first test pass ordered AFTER acquire marker" \
 assert "task plan: release marker ordered AFTER last test pass" \
     bash -c '
         REL_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
-        LAST_NEXT_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run)" | tail -1 | cut -d: -f1)
+        LAST_NEXT_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest (run|list))|(build|name)-test-programs\.py" | tail -1 | cut -d: -f1)
         [ -n "$REL_IDX" ] && [ -n "$LAST_NEXT_IDX" ] && [ "$REL_IDX" -gt "$LAST_NEXT_IDX" ]
     ' _ "$TASK_FULL"
 
@@ -102,8 +102,8 @@ assert "both-profile plan: debug test pass BETWEEN acquire and release markers" 
     bash -c '
         ACQ_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
         REL_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
-        # debug pass: test run --workspace without --release
-        DBG_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run) --workspace" | grep -v -- "--release" | head -1 | cut -d: -f1)
+        # debug pass: its --workspace build without --release (the selector lives on the build line, task 12926)
+        DBG_IDX=$(printf "%s\n" "$1" | grep -nE "build-test-programs\.py .* -- --workspace" | grep -v -- "--release" | head -1 | cut -d: -f1)
         [ -n "$ACQ_IDX" ] && [ -n "$REL_IDX" ] && [ -n "$DBG_IDX" ]
         [ "$DBG_IDX" -gt "$ACQ_IDX" ] && [ "$DBG_IDX" -lt "$REL_IDX" ]
     ' _ "$BOTH_FULL"
@@ -114,8 +114,8 @@ assert "both-profile plan: release test pass BETWEEN acquire and release markers
     bash -c '
         ACQ_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
         REL_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
-        # release pass: test run with --release
-        RLS_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run).*--release" | head -1 | cut -d: -f1)
+        # release pass: its --release build (the selector lives on the build line, task 12926)
+        RLS_IDX=$(printf "%s\n" "$1" | grep -nE "build-test-programs\.py .* -- .*--release" | head -1 | cut -d: -f1)
         [ -n "$ACQ_IDX" ] && [ -n "$REL_IDX" ] && [ -n "$RLS_IDX" ]
         [ "$RLS_IDX" -gt "$ACQ_IDX" ] && [ "$RLS_IDX" -lt "$REL_IDX" ]
     ' _ "$BOTH_FULL"
@@ -128,13 +128,14 @@ assert "all plan: cargo clippy ordered BEFORE acquire marker (lint outside gated
         [ -n "$ACQ_IDX" ] && [ -n "$CLIP_IDX" ] && [ "$CLIP_IDX" -lt "$ACQ_IDX" ]
     ' _ "$ALL_FULL"
 
-# (1k) every cargo test/nextest run line in commands-only view carries trailing " 9<&-".
+# (1k) every cargo test/nextest run line, every nextest listing and every pass build
+# (task 12926) in commands-only view carries trailing " 9<&-".
 assert "task plan: every test pass carries trailing ' 9<&-' (FD-close for children)" \
-    bash -c '! printf "%s\n" "$1" | grep -E "cargo (test|nextest run)" | grep -vq " 9<&-"' \
+    bash -c '! printf "%s\n" "$1" | grep -E "cargo (test|nextest (run|list))|build-test-programs\.py" | grep -vq " 9<&-"' \
     _ "$TASK_CMDS"
 
 assert "both-profile plan: every test pass carries trailing ' 9<&-'" \
-    bash -c '! printf "%s\n" "$1" | grep -E "cargo (test|nextest run)" | grep -vq " 9<&-"' \
+    bash -c '! printf "%s\n" "$1" | grep -E "cargo (test|nextest (run|list))|build-test-programs\.py" | grep -vq " 9<&-"' \
     _ "$BOTH_CMDS"
 
 # (1l) The executed test region holding its slot through lib_test_semaphore.sh is
@@ -143,13 +144,13 @@ assert "both-profile plan: every test pass carries trailing ' 9<&-'" \
 
 # (1m) NO --no-run compile line outside the held slot (task 4862 revert: build+test
 # are one unbroken block inside the held slot; no separate compile pass outside).
-# The debug pass's own --no-run build step (task 12901) runs inside it, right
-# before the run.
-assert "task plan: every 'cargo (test|nextest run) ... --no-run' line falls BETWEEN acquire and release markers" \
+# Every pass's build step (task 12901, generalised by task 12926 to
+# scripts/build-test-programs.py) and its listing run inside it.
+assert "task plan: every build-test-programs.py and 'cargo nextest list' line falls BETWEEN acquire and release markers" \
     bash -c '
         ACQ_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
         REL_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
-        BUILDS=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run).*--no-run" | grep -v "^[0-9]*:#" | cut -d: -f1)
+        BUILDS=$(printf "%s\n" "$1" | grep -nE "build-test-programs\.py|cargo nextest list" | grep -v "^[0-9]*:#" | cut -d: -f1)
         [ -n "$ACQ_IDX" ] && [ -n "$REL_IDX" ] && [ -n "$BUILDS" ] || exit 1
         for ln in $BUILDS; do [ "$ln" -gt "$ACQ_IDX" ] && [ "$ln" -lt "$REL_IDX" ] || exit 1; done
     ' _ "$TASK_FULL"
@@ -161,8 +162,8 @@ assert "task plan: all test passes fall BETWEEN acquire and release markers" \
         ACQ_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
         REL_IDX=$(printf "%s\n" "$1" | grep -n "^#.*test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
         [ -n "$ACQ_IDX" ] && [ -n "$REL_IDX" ]
-        FIRST_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run)" | head -1 | cut -d: -f1)
-        LAST_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run)" | tail -1 | cut -d: -f1)
+        FIRST_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest (run|list))|(build|name)-test-programs\.py" | head -1 | cut -d: -f1)
+        LAST_IDX=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest (run|list))|(build|name)-test-programs\.py" | tail -1 | cut -d: -f1)
         [ -n "$FIRST_IDX" ] && [ -n "$LAST_IDX" ]
         [ "$FIRST_IDX" -gt "$ACQ_IDX" ] && [ "$LAST_IDX" -lt "$REL_IDX" ]
     ' _ "$TASK_FULL"

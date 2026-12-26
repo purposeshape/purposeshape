@@ -785,7 +785,16 @@ class TestStartup(PlanCases):
 
 # --- the test region: knobs, narrowing, leaf walls ---
 
-GUI_FEATURE_PASS = "cargo nextest run -p reify-gui --features gui"
+def pass_build(pass_name: str, selection: str) -> str:
+    """A pass's build line, which since task 12926 names what the pass builds: `<script> <files> -- <selection>`."""
+    files = f"target/reify-verify/{pass_name}"
+    return (
+        f"scripts/build-test-programs.py --programs {files}/programs.txt --binaries-metadata {files}/binaries.json "
+        f"--cargo-metadata {files}/cargo-metadata.json -- {selection}"
+    )
+
+
+GUI_FEATURE_PASS = pass_build("debug+gui", "-p reify-gui --features gui")
 PLACEHOLDER_NAME = "reify-nextest-occt.<print-plan-placeholder>"
 HEAVY_HEADER = "# heavy partition — HEAVY="
 # heavy_partition's answer under REIFY_GATE_EXCLUDE_HEAVY=1, per role.
@@ -1111,7 +1120,7 @@ class TestReleaseDelta(PlanCases):
             *(
                 Case(plan(f"role={role_label(role)} scratch declared list", "test", "--scope", "all",
                           "--profile", "both", env={"DF_VERIFY_ROLE": role, **listed}),
-                     stdout=("cargo nextest run -p reify-doc -p reify-ir --release",))
+                     stdout=(pass_build("release", "-p reify-doc -p reify-ir --release"),))
                 for role in (None, "merge")
             ),
             Case(merge_all("merge skip override=reify-doc, reify-doc declared",
@@ -1263,7 +1272,8 @@ class TestRetrySubsets(RetryCases):
             plan("per-profile filter files", *TEST_ALL, *BOTH,
                  env=self.eligible(**{f"{FILTER}_DEBUG": debug, f"{FILTER}_RELEASE": release})),
             first_line=marker(debug=1, release=3), absent=(SUBSET,),
-            stdout=("-E 'test(=reify_doc::tests::gamma)'", "-E 'test(=a::d) | test(=a::e) | test(=a::f)'"),
+            # The release pass is a Packages pass, so its ids join its package() terms (task 12926).
+            stdout=("-E 'test(=reify_doc::tests::gamma)'", " & (test(=a::d) | test(=a::e) | test(=a::f))'"),
         ))
 
     def test_an_empty_profile_variable_falls_back_to_the_base(self):

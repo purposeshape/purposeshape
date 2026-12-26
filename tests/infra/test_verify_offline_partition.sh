@@ -240,8 +240,9 @@ offline_plan_cmds() {
 }
 
 # offline_heavy_expr <release|debug> — the -E expression (the text between its
-# quotes) of the offline plan's heavy nextest pass in that profile, the
-# release pass being the one carrying ` --release `; empty when the plan has
+# quotes) of the offline plan's heavy nextest pass in that profile, each run
+# named by its pass's files (target/reify-verify/<pass>/, task 12926; it was
+# ` --release ` before the run stopped naming its build); empty when the plan has
 # no such pass. Fails when offline_plan does. The offline lane runs both
 # passes (task 10837), so every parser below reads ONE pass's expression, the
 # release one, and _offline_debug_expr_matches_release holds the debug pass's
@@ -252,11 +253,7 @@ offline_heavy_expr() {
     while IFS= read -r _line; do
         _has "$_line" 'cargo nextest run ' || continue
         _has "$_line" ' -E "(' || continue
-        if _has "$_line" ' --release '; then
-            [ "$1" = release ] || continue
-        else
-            [ "$1" = debug ] || continue
-        fi
+        _has "$_line" " --binaries-metadata target/reify-verify/$1/" || continue
         _expr="${_line#* -E \"}"
         _expr="${_expr%%\"*}"
         break

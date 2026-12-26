@@ -70,7 +70,8 @@ _GUI_LANE_TSC_ONLY="cd gui && .*npm ci && npm run typecheck'"
 # therefore can.  Used in BOTH directions across the suite — plan_lacks on GV-7's
 # computed-empty closure, plan_has on GV-FAILWIDE-1/2's unavailable one — so
 # neither reading can go vacuously green on a pattern that stopped matching.
-_GUI_FEATURE_PASS="cargo (test|nextest run) .*-p reify-gui --features gui"
+# Since task 12926 the gui-feature pass's build line names what it builds.
+_GUI_FEATURE_PASS="build-test-programs\.py .* -- -p reify-gui --features gui"
 
 echo ""
 echo "--- Scenario GV-1: crate OUTSIDE reify-gui's cone -> tsc yes, vitest NO ---"
@@ -214,7 +215,7 @@ assert "GV-7: gui lane carries the vitest runner" \
 # activate narrowing for the other passes (NARROW_ACTIVE stays 0, so they keep
 # --workspace).
 assert "GV-7: the plan is a real full-workspace test plan (carries a --workspace test pass)" \
-    plan_has 'cargo (test|nextest run) .*--workspace'
+    plan_has 'build-test-programs\.py .* -- --workspace'
 assert "GV-7: the gui-feature nextest pass IS narrowed away (a diff touching zero crates cannot reach reify-gui)" \
     plan_lacks "$_GUI_FEATURE_PASS"
 

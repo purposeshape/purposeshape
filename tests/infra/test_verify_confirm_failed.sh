@@ -968,7 +968,8 @@ lane_recording_run() {
         REIFY_VERIFY_CONFIRM_JUNIT="$E2E_JUNIT" \
         bash "$RUN_OFFLINE_DEEP" --test-threads=1 --print-plan 2>/dev/null || true
     assert "lane_recording_run: plan capture is complete" plan_capture_complete "$_plan"
-    _cmd="$(printf '%s\n' "$_plan" | grep -E '(^| )cargo nextest run ' | grep -v '^if test ' | grep -F -- ' --release ' | sed -n 1p || true)"
+    # Since task 12926 a run names its pass by its files, not by --release.
+    _cmd="$(printf '%s\n' "$_plan" | grep -E '(^| )cargo nextest run ' | grep -v '^if test ' | grep -F -- 'target/reify-verify/release/' | sed -n 1p || true)"
     _cmd="$(printf '%s\n' "$_cmd" | sed "s#--config-file [^ ;]*#--config-file $WORK/nextest-stub.toml#")"
     if [ -z "$_cmd" ]; then
         E2E_REC_RC=127
@@ -1058,7 +1059,7 @@ assert "H11 (ε): the confirm ran EXACTLY ONE nextest pass — only the release 
     _ "$E2E_ARGV"
 
 assert "H12 (ε): that pass is the RELEASE pass (the profile the recording ran, and the one the manifest is qualified by)" \
-    bash -c 'grep -q -- " --release" "$1"' \
+    bash -c 'grep -qF -- "target/reify-verify/release/" "$1"' \
     _ "$E2E_ARGV"
 
 assert "H13 (ε): the subset is carried by EXACTLY ONE -E term — nextest UNIONs multiple -E expressions, so a second would widen the subset back to the whole heavy set" \

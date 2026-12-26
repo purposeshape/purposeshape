@@ -318,8 +318,13 @@ plan_is_narrowing_axis_line() {
     esac
     # 4. Narrowable cargo subcommands (the three AFFECTED_ALL_FLAGS sites, plus
     #    `cargo test `, the former NEXTEST=0 fallback twin, removed by #11182).
+    #    Since task 12926 a test pass's selector sits on its naming and build
+    #    lines (scripts/name-test-programs.py / build-test-programs.py
+    #    ... -- <selector>), and its run carries package() terms, not ` -p `.
     case "$_line" in
         *'cargo clippy '* | *'cargo check '* | *'cargo test '* | *'cargo nextest run '*)
+            return 0 ;;
+        *'name-test-programs.py '* | *'build-test-programs.py '*)
             return 0 ;;
     esac
     # 5. Everything else (non-cargo tool lines, cargo build, npm blocks, ...).
