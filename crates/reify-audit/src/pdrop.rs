@@ -109,11 +109,11 @@
 
 mod declaration;
 
+use crate::declaration_scope::scoped_files;
 use crate::kind::{Kind, PdropKind};
 use crate::pdrop_baseline::{
     ADMIT_COMMAND, BASELINE_PATH, MalformedRow, REGENERATE_COMMAND, baseline_rows, parse_baseline,
 };
-use crate::declaration_scope::scoped_files;
 use crate::ratchet_ledger::{Ledger, committed_rows};
 use crate::stdlib_census::{Census, CensusProblem, STDLIB_PREFIX, StdlibStructure, read_census};
 use crate::task_rows::{DbUse, TaskLiveness};

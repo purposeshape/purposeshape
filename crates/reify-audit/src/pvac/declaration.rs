@@ -21,8 +21,8 @@
 //! - **Lines.** A declaration or registry entry is at its header line; each
 //!   set entry at the line of its `field` literal.
 
-use crate::const_literal::{Tokens, read_literals};
 pub(crate) use crate::const_literal::Unreadable;
+use crate::const_literal::{Tokens, read_literals};
 
 /// The type every C1′ declaration is typed and built as.
 const DECLARATION_TYPE: &str = "FieldDispositionDeclaration";
@@ -86,17 +86,12 @@ pub(crate) fn dispositions_in(content: &str) -> Vec<Result<FieldDispositions, Un
 }
 
 /// Every `UndeclaredWrite` registry entry in `content`, in source order.
-pub(crate) fn undeclared_writes_in(
-    content: &str,
-) -> Vec<Result<UndeclaredWriteEntry, Unreadable>> {
+pub(crate) fn undeclared_writes_in(content: &str) -> Vec<Result<UndeclaredWriteEntry, Unreadable>> {
     read_literals(content, UNDECLARED_WRITE_TYPE, read_undeclared_write)
 }
 
 /// The declaration literal after a header's `=`, whose header is at `line`.
-fn read_declaration(
-    tokens: &mut Tokens<'_, '_>,
-    line: usize,
-) -> Result<FieldDispositions, String> {
+fn read_declaration(tokens: &mut Tokens<'_, '_>, line: usize) -> Result<FieldDispositions, String> {
     const LITERAL: &str = "the declaration";
     tokens.path_to(DECLARATION_TYPE, LITERAL)?;
     let mut declaration = FieldDispositions {
@@ -109,7 +104,13 @@ fn read_declaration(
     };
     tokens.braced_fields(
         LITERAL,
-        &["producer", "structure", "populated", "degraded", "allowlisted"],
+        &[
+            "producer",
+            "structure",
+            "populated",
+            "degraded",
+            "allowlisted",
+        ],
         |tokens, field| {
             let what = format!("field `{field}`");
             match field {
@@ -158,10 +159,7 @@ fn degraded_entry(tokens: &mut Tokens<'_, '_>, what: &str) -> Result<DegradedEnt
 }
 
 /// `AllowlistedField { field: str, owner: int }`.
-fn allowlisted_entry(
-    tokens: &mut Tokens<'_, '_>,
-    what: &str,
-) -> Result<AllowlistedEntry, String> {
+fn allowlisted_entry(tokens: &mut Tokens<'_, '_>, what: &str) -> Result<AllowlistedEntry, String> {
     tokens.path_to(ALLOWLISTED_TYPE, what)?;
     let mut entry = AllowlistedEntry {
         field: String::new(),
@@ -194,15 +192,19 @@ fn read_undeclared_write(
         field: String::new(),
         owner: 0,
     };
-    tokens.braced_fields(LITERAL, &["structure", "field", "owner"], |tokens, field| {
-        let what = format!("field `{field}`");
-        match field {
-            "structure" => entry.structure = tokens.string(&what)?.0,
-            "field" => entry.field = tokens.string(&what)?.0,
-            _ => entry.owner = tokens.task_number(&what)?,
-        }
-        Ok(())
-    })?;
+    tokens.braced_fields(
+        LITERAL,
+        &["structure", "field", "owner"],
+        |tokens, field| {
+            let what = format!("field `{field}`");
+            match field {
+                "structure" => entry.structure = tokens.string(&what)?.0,
+                "field" => entry.field = tokens.string(&what)?.0,
+                _ => entry.owner = tokens.task_number(&what)?,
+            }
+            Ok(())
+        },
+    )?;
     Ok(entry)
 }
 
@@ -432,7 +434,10 @@ pub(crate) const SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS: FieldDispositionDe
         assert_eq!(buckling.producer, "solver::buckling");
         assert_eq!(buckling.degraded.len(), 7);
         assert!(
-            buckling.degraded.iter().all(|entry| entry.upgrade.is_none()),
+            buckling
+                .degraded
+                .iter()
+                .all(|entry| entry.upgrade.is_none()),
             "{buckling:#?}"
         );
         assert_eq!(
@@ -489,9 +494,15 @@ pub(crate) const SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS: FieldDispositionDe
         assert_eq!(declaration.line, 1);
         assert_eq!(populated(&declaration), MODAL_POPULATED);
         assert_eq!(degraded(&declaration), [("phase", "r", None)]);
-        assert_eq!(declaration.degraded[0].line, line_holding(reflowed, "\"phase\""));
+        assert_eq!(
+            declaration.degraded[0].line,
+            line_holding(reflowed, "\"phase\"")
+        );
         assert_eq!(allowlisted(&declaration), [("part", 7097)]);
-        assert_eq!(declaration.allowlisted[0].line, line_holding(reflowed, "\"part\""));
+        assert_eq!(
+            declaration.allowlisted[0].line,
+            line_holding(reflowed, "\"part\"")
+        );
     }
 
     /// Empty `degraded` and `allowlisted` slices, a path-qualified type and
@@ -548,7 +559,11 @@ mod tests {
     const W: UndeclaredWrite = UndeclaredWrite { structure: "S", field: "w", owner: 1 };
 }
 "#;
-        assert!(dispositions_in(content).is_empty(), "{:#?}", dispositions_in(content));
+        assert!(
+            dispositions_in(content).is_empty(),
+            "{:#?}",
+            dispositions_in(content)
+        );
         assert!(
             undeclared_writes_in(content).is_empty(),
             "{:#?}",

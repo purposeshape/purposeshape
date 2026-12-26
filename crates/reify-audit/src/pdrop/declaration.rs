@@ -20,8 +20,8 @@
 //! - **Lines.** A declaration is at its header line; each entry at the line
 //!   of its `param` literal.
 
-use crate::const_literal::{Tokens, read_literals};
 pub(crate) use crate::const_literal::Unreadable;
+use crate::const_literal::{Tokens, read_literals};
 
 /// The type every declaration is typed and built as.
 const DECLARATION_TYPE: &str = "HonoredSetDeclaration";

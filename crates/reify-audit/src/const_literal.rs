@@ -97,8 +97,7 @@ fn header_initialiser(tokens: &[Token], type_name: &str) -> Option<usize> {
         }
         i += 1;
     };
-    (last == type_name && tokens.get(i).map(|t| &t.tok) == Some(&Tok::Punct('=')))
-        .then_some(i + 1)
+    (last == type_name && tokens.get(i).map(|t| &t.tok) == Some(&Tok::Punct('='))).then_some(i + 1)
 }
 
 /// One lexical token of a literal.

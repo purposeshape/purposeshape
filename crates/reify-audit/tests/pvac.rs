@@ -138,7 +138,11 @@ fn a_clean_declaration_reports_only_its_allowlist_entry() {
     assert_eq!(entry.subject(), &Subject::Path(DECL.to_string()));
     assert_eq!(entry.line(), Some(C_LINE));
     for name in ["Res.c", "#1", "not checked"] {
-        assert!(entry.detail().contains(name), "{name:?}: {:?}", entry.detail());
+        assert!(
+            entry.detail().contains(name),
+            "{name:?}: {:?}",
+            entry.detail()
+        );
     }
 }
 
@@ -178,7 +182,11 @@ fn v1_a_field_in_no_set_is_field_in_no_set_at_the_header() {
 /// entry's line.
 #[test]
 fn v2_a_listed_field_the_structure_lacks_is_field_not_on_structure() {
-    let decl = edited(CLEAN_DECL, "        \"a\",\n", "        \"a\",\n        \"z\",\n");
+    let decl = edited(
+        CLEAN_DECL,
+        "        \"a\",\n",
+        "        \"a\",\n        \"z\",\n",
+    );
     let findings = run_structural(RES_RI, &decl);
     assert_only_high(
         &findings,
@@ -205,7 +213,11 @@ fn v2_an_allowlisted_field_the_structure_lost_is_field_not_on_structure() {
 /// and their lines.
 #[test]
 fn v5_a_field_in_two_sets_is_sets_overlap() {
-    let decl = edited(CLEAN_DECL, "        \"a\",\n", "        \"a\",\n        \"b\",\n");
+    let decl = edited(
+        CLEAN_DECL,
+        "        \"a\",\n",
+        "        \"a\",\n        \"b\",\n",
+    );
     let findings = run_structural(RES_RI, &decl);
     assert_only_high(
         &findings,
@@ -398,7 +410,10 @@ fn a_degraded_upgrade_cite_reds_only_when_its_task_is_dead() {
     assert_eq!(terminal[0].severity(), Severity::High);
     assert_eq!(terminal[0].line(), Some(B_LINE));
     for name in ["Res.b", "#2", "done"] {
-        assert!(terminal[0].detail().contains(name), "{name:?}: {terminal:#?}");
+        assert!(
+            terminal[0].detail().contains(name),
+            "{name:?}: {terminal:#?}"
+        );
     }
     assert_eq!(highs(&dead.findings).len(), 1, "{:#?}", dead.findings);
 
@@ -429,7 +444,12 @@ fn registry_findings(run: &PvacRun) -> Vec<Finding> {
 /// naming its field and owner.
 #[test]
 fn v3_an_admitted_undeclared_write_is_one_low_without_a_census() {
-    let run = run_with(RES_RI, &[(DECL, CLEAN_DECL), (REGISTRY, REGISTRY_RS)], None, vec![]);
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (REGISTRY, REGISTRY_RS)],
+        None,
+        vec![],
+    );
     assert_eq!(run.tasks_db, DbUse::NotRead);
     assert!(highs(&run.findings).is_empty(), "{:#?}", run.findings);
     assert_only(
@@ -492,8 +512,17 @@ fn a_registry_entry_for_a_now_declared_field_is_undeclared_write_stale() {
         "    param c : Int = 3\n",
         "    param c : Int = 3\n    param extra : Int = 4\n",
     );
-    let decl = edited(CLEAN_DECL, "        \"a\",\n", "        \"a\",\n        \"extra\",\n");
-    let run = run_with(&stdlib, &[(DECL, &decl), (REGISTRY, REGISTRY_RS)], None, vec![]);
+    let decl = edited(
+        CLEAN_DECL,
+        "        \"a\",\n",
+        "        \"a\",\n        \"extra\",\n",
+    );
+    let run = run_with(
+        &stdlib,
+        &[(DECL, &decl), (REGISTRY, REGISTRY_RS)],
+        None,
+        vec![],
+    );
     assert_eq!(highs(&run.findings).len(), 1, "{:#?}", run.findings);
     assert_only(
         &registry_findings(&run),
@@ -509,7 +538,12 @@ fn a_registry_entry_for_a_now_declared_field_is_undeclared_write_stale() {
 #[test]
 fn a_registry_entry_for_a_missing_structure_is_structure_not_in_stdlib() {
     let registry = edited(REGISTRY_RS, "structure: \"Res\"", "structure: \"Missing\"");
-    let run = run_with(RES_RI, &[(DECL, CLEAN_DECL), (REGISTRY, &registry)], None, vec![]);
+    let run = run_with(
+        RES_RI,
+        &[(DECL, CLEAN_DECL), (REGISTRY, &registry)],
+        None,
+        vec![],
+    );
     assert_eq!(highs(&run.findings).len(), 1, "{:#?}", run.findings);
     assert_only(
         &registry_findings(&run),
@@ -525,7 +559,12 @@ fn a_registry_entry_for_a_missing_structure_is_structure_not_in_stdlib() {
 /// tree with nothing to check, and never without one.
 #[test]
 fn the_run_reports_reading_the_tasks_db_iff_a_census_is_open() {
-    let empty = run_with(RES_RI, &[("README.md", "")], Some(task_store::open(&[])), vec![]);
+    let empty = run_with(
+        RES_RI,
+        &[("README.md", "")],
+        Some(task_store::open(&[])),
+        vec![],
+    );
     assert_eq!(empty.tasks_db, DbUse::Read);
     let closed = run_with(RES_RI, &[(DECL, CLEAN_DECL)], None, vec![]);
     assert_eq!(closed.tasks_db, DbUse::NotRead);

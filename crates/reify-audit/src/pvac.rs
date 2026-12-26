@@ -101,9 +101,9 @@ mod declaration;
 use crate::declaration_scope::scoped_files;
 use crate::kind::{Kind, PvacKind};
 use crate::stdlib_census::{Census, CensusProblem, StdlibStructure, read_census};
-use crate::task_rows::DbUse;
+use crate::task_rows::{DbUse, TaskLiveness};
 use crate::{AuditContext, EvidenceRef, Finding, Severity, TrackedFiles};
-use declaration::{FieldDispositions, Unreadable};
+use declaration::{FieldDispositions, UndeclaredWriteEntry, Unreadable};
 
 /// One PVAC run: its findings, and whether the owner lane read the run's
 /// task statuses.
@@ -117,34 +117,71 @@ pub struct PvacRun {
 pub fn check(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> PvacRun {
     let mut findings = Vec::new();
     let census = read_stdlib(ctx, tracked, &mut findings);
-    let declarations = read_declarations(ctx, tracked, &mut findings);
-    for (path, read) in &declarations {
-        match read {
-            Ok(declaration) => check_structure(&census, path, declaration, &mut findings),
-            Err(unreadable) => findings.push(Finding::at_line(
-                Kind::PVac(PvacKind::DeclarationUnreadable),
-                Severity::High,
-                *path,
-                unreadable.line,
-                None,
-                format!(
-                    "a FieldDispositionDeclaration PVAC cannot read: {}; write it as the plain \
-                     struct literal C1′ rules for, so its sets can be checked",
-                    unreadable.reason
-                ),
+    let read = read_declarations(ctx, tracked, &mut findings);
+    let mut owned = Vec::new();
+    for (path, declaration) in &read.dispositions {
+        match declaration {
+            Ok(declaration) => {
+                check_structure(&census, path, declaration, &mut findings);
+                owned.extend(owned_entries(path, declaration));
+            }
+            Err(unreadable) => findings.push(unreadable_finding(
+                path,
+                unreadable,
+                "FieldDispositionDeclaration",
+                "its sets",
             )),
         }
     }
-    allowlist_lane(&declarations, &mut findings);
-    PvacRun {
-        findings,
-        tasks_db: DbUse::NotRead,
+    for (path, write) in &read.undeclared_writes {
+        match write {
+            Ok(write) => owned.extend(check_undeclared_write(&census, path, write, &mut findings)),
+            Err(unreadable) => findings.push(unreadable_finding(
+                path,
+                unreadable,
+                "UndeclaredWrite",
+                "its admission",
+            )),
+        }
     }
+    findings.extend(owned.iter().filter_map(|entry| entry.finding(ctx)));
+    let tasks_db = if ctx.status_source().statuses().is_some() {
+        DbUse::Read
+    } else {
+        DbUse::NotRead
+    };
+    PvacRun { findings, tasks_db }
+}
+
+/// A `declaration-unreadable` at `unreadable`'s header in `path`, for a
+/// literal of type `type_name` whose `checked` could not be checked.
+fn unreadable_finding(
+    path: &str,
+    unreadable: &Unreadable,
+    type_name: &str,
+    checked: &str,
+) -> Finding {
+    Finding::at_line(
+        Kind::PVac(PvacKind::DeclarationUnreadable),
+        Severity::High,
+        path,
+        unreadable.line,
+        None,
+        format!(
+            "a {type_name} PVAC cannot read: {}; write it as the plain struct literal C1′ rules \
+             for, so {checked} can be checked",
+            unreadable.reason
+        ),
+    )
 }
 
 /// The shared stdlib census; each file it could not read or parse is an
 /// `input-unreadable` finding. Its unread-annotation problems are PDROP's.
-fn read_stdlib(ctx: &AuditContext<'_>, tracked: &TrackedFiles, findings: &mut Vec<Finding>) -> Census {
+fn read_stdlib(
+    ctx: &AuditContext<'_>,
+    tracked: &TrackedFiles,
+    findings: &mut Vec<Finding>,
+) -> Census {
     let (census, problems) = read_census(ctx, tracked);
     for problem in problems {
         if let CensusProblem::Unreadable { path, reason } = problem {
@@ -159,15 +196,25 @@ fn read_stdlib(ctx: &AuditContext<'_>, tracked: &TrackedFiles, findings: &mut Ve
     census
 }
 
-/// Every declaration in the shared declaration scope, readable or not, with
-/// its path. A scoped file that cannot be read is an `input-unreadable`
-/// finding, since it may hide a declaration.
+/// Every C1′ declaration and C1′-2 registry entry in the declaration scope,
+/// readable or not, each with its path.
+struct Declarations<'t> {
+    dispositions: Vec<(&'t str, Result<FieldDispositions, Unreadable>)>,
+    undeclared_writes: Vec<(&'t str, Result<UndeclaredWriteEntry, Unreadable>)>,
+}
+
+/// Every declaration and registry entry in the shared declaration scope. A
+/// scoped file that cannot be read is an `input-unreadable` finding, since
+/// it may hide either.
 fn read_declarations<'t>(
     ctx: &'t AuditContext<'_>,
     tracked: &'t TrackedFiles,
     findings: &mut Vec<Finding>,
-) -> Vec<(&'t str, Result<FieldDispositions, Unreadable>)> {
-    let mut declarations = Vec::new();
+) -> Declarations<'t> {
+    let mut read = Declarations {
+        dispositions: Vec::new(),
+        undeclared_writes: Vec::new(),
+    };
     for file in scoped_files(ctx, tracked) {
         let path = file.path;
         let Some(content) = file.content else {
@@ -182,13 +229,18 @@ fn read_declarations<'t>(
             ));
             continue;
         };
-        declarations.extend(
+        read.dispositions.extend(
             declaration::dispositions_in(&content)
                 .into_iter()
-                .map(|read| (path, read)),
+                .map(|declaration| (path, declaration)),
+        );
+        read.undeclared_writes.extend(
+            declaration::undeclared_writes_in(&content)
+                .into_iter()
+                .map(|write| (path, write)),
         );
     }
-    declarations
+    read
 }
 
 /// The structural lane over one readable declaration at `path`: its
@@ -432,35 +484,206 @@ fn listed_fields(declaration: &FieldDispositions) -> Vec<(&str, &'static str, us
     populated.chain(degraded).chain(allowlisted).collect()
 }
 
-/// The visible allowlist: one Low `allowlist-entry` per allowlisted field of
-/// each readable declaration, naming `Structure.field` and its owner.
-fn allowlist_lane(
-    declarations: &[(&str, Result<FieldDispositions, Unreadable>)],
+/// C1′-2 over one readable registry entry at `path`: its structure exists
+/// in the stdlib and still does not declare the field (the check
+/// `UndeclaredWrite::check_undeclared` states). An admitted entry is returned
+/// for the owner lane; a stale or unplaced one is a High here and admits
+/// nothing.
+fn check_undeclared_write<'a>(
+    census: &Census,
+    path: &'a str,
+    write: &'a UndeclaredWriteEntry,
     findings: &mut Vec<Finding>,
-) {
-    for (path, read) in declarations {
-        let Ok(declaration) = read else {
-            continue;
-        };
-        let FieldDispositions {
-            producer,
-            structure,
-            ..
-        } = declaration;
-        for entry in &declaration.allowlisted {
-            let owner = entry.owner;
-            findings.push(Finding::at_line(
-                Kind::PVac(PvacKind::AllowlistEntry),
-                Severity::Low,
-                *path,
-                entry.line,
-                Some(format!("{structure}.{}", entry.field)),
+) -> Option<OwnedEntry<'a>> {
+    let UndeclaredWriteEntry {
+        line,
+        structure,
+        field,
+        owner,
+    } = write;
+    let high = |kind: PvacKind, detail: String| {
+        Finding::at_line(
+            Kind::PVac(kind),
+            Severity::High,
+            path,
+            *line,
+            Some(format!("{structure}.{field}")),
+            detail,
+        )
+    };
+    let Some((stdlib_path, stdlib_structure)) = census.structure(structure) else {
+        findings.push(high(
+            PvacKind::StructureNotInStdlib,
+            format!(
+                "the C1′-2 registry admits `{structure}.{field}` to #{owner}, but no tracked \
+                 stdlib file defines result structure `{structure}`; name the structure the \
+                 builder writes, or delete the entry"
+            ),
+        ));
+        return None;
+    };
+    if stdlib_structure.params.iter().any(|p| p == field) {
+        findings.push(
+            high(
+                PvacKind::UndeclaredWriteStale,
                 format!(
-                    "the `{producer}` declaration allowlists `{structure}.{}` to #{owner}: owner \
-                     liveness not checked: no task-status census",
-                    entry.field
+                    "the C1′-2 registry admits `{structure}.{field}` to #{owner} as an undeclared \
+                     write, but the stdlib structure ({stdlib_path} line {}) now declares \
+                     `{field}`, so the entry admits nothing; delete it, and disposition the \
+                     field in each producer's declaration",
+                    stdlib_structure.line
                 ),
-            ));
-        }
+            )
+            .with_evidence(EvidenceRef::FileLine {
+                path: stdlib_path.to_string(),
+                line: stdlib_structure.line,
+                symbol: Some(structure.clone()),
+            }),
+        );
+        return None;
+    }
+    Some(OwnedEntry {
+        path,
+        line: *line,
+        class: OwnerClass::UndeclaredWrite,
+        holder: "the C1′-2 registry".to_string(),
+        structure,
+        field,
+        owner: *owner,
+    })
+}
+
+/// Every owner-bearing entry of one readable declaration: each allowlisted
+/// field, and each degraded field that cites an upgrade task.
+fn owned_entries<'a>(path: &'a str, declaration: &'a FieldDispositions) -> Vec<OwnedEntry<'a>> {
+    let holder = format!("the `{}` declaration", declaration.producer);
+    let allowlisted = declaration.allowlisted.iter().map(|entry| OwnedEntry {
+        path,
+        line: entry.line,
+        class: OwnerClass::Allowlisted,
+        holder: holder.clone(),
+        structure: &declaration.structure,
+        field: &entry.field,
+        owner: entry.owner,
+    });
+    let upgrades = declaration.degraded.iter().filter_map(|entry| {
+        Some(OwnedEntry {
+            path,
+            line: entry.line,
+            class: OwnerClass::Upgrade,
+            holder: holder.clone(),
+            structure: &declaration.structure,
+            field: &entry.field,
+            owner: entry.upgrade?,
+        })
+    });
+    allowlisted.chain(upgrades).collect()
+}
+
+/// What an owner-bearing entry's owner owns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerClass {
+    /// An allowlisted field: the owner will make it real.
+    Allowlisted,
+    /// A degraded field's upgrade cite: the owner will populate it.
+    Upgrade,
+    /// A C1′-2 registry entry: the owner will declare or delete the write.
+    UndeclaredWrite,
+}
+
+/// One entry whose owner the owner lane classifies, at `line` of `path`.
+struct OwnedEntry<'a> {
+    path: &'a str,
+    line: usize,
+    class: OwnerClass,
+    /// Who names the owner, as a detail opens: "the `p` declaration".
+    holder: String,
+    structure: &'a str,
+    field: &'a str,
+    owner: u32,
+}
+
+impl OwnedEntry<'_> {
+    /// The owner lane's ONE mapping from (entry class, owner verdict) to a
+    /// finding, through `AuditContext::owner_liveness`: a live owner, or one
+    /// no census checked, leaves an allowlisted field or a registry entry a
+    /// Low (the visible allowlist) and an upgrade cite silent; a terminal,
+    /// parked or absent owner is High, `undeclared-write-unowned` for a
+    /// registry entry and `owner-*` otherwise.
+    fn finding(&self, ctx: &AuditContext<'_>) -> Option<Finding> {
+        let OwnedEntry {
+            structure,
+            field,
+            owner,
+            class,
+            ..
+        } = *self;
+        let what = match class {
+            OwnerClass::Allowlisted => format!("allowlists `{structure}.{field}` to #{owner}"),
+            OwnerClass::Upgrade => {
+                format!("degrades `{structure}.{field}` citing #{owner} for its upgrade")
+            }
+            OwnerClass::UndeclaredWrite => format!(
+                "admits `{structure}.{field}`, a field `{structure}` does not declare, to #{owner}"
+            ),
+        };
+        let remedy = match class {
+            OwnerClass::Allowlisted => {
+                "repoint the entry to a live, completable owning task, or populate or degrade \
+                 the field"
+            }
+            OwnerClass::Upgrade => {
+                "repoint the upgrade cite to a live, completable task, or drop it (`upgrade: \
+                 None`)"
+            }
+            OwnerClass::UndeclaredWrite => {
+                "repoint the entry to a live, completable owning task, declare the field in the \
+                 .ri, or delete the write"
+            }
+        };
+        let dead = |kind: PvacKind, verdict: String| {
+            let kind = match class {
+                OwnerClass::UndeclaredWrite => PvacKind::UndeclaredWriteUnowned,
+                OwnerClass::Allowlisted | OwnerClass::Upgrade => kind,
+            };
+            (kind, Severity::High, format!("{verdict}; {remedy}"))
+        };
+        let standing = |why: String| match class {
+            OwnerClass::Allowlisted => Some((PvacKind::AllowlistEntry, Severity::Low, why)),
+            OwnerClass::UndeclaredWrite => Some((PvacKind::UndeclaredWrite, Severity::Low, why)),
+            OwnerClass::Upgrade => None,
+        };
+        let (kind, severity, why) = match ctx.owner_liveness(owner) {
+            None => standing("owner liveness not checked: no task-status census".to_string())?,
+            Some(TaskLiveness::Live { status }) => standing(format!(
+                "its owner #{owner} is live (status={status}), so the entry stands until \
+                 #{owner} lands"
+            ))?,
+            Some(TaskLiveness::Terminal { status }) => dead(
+                PvacKind::OwnerTerminal,
+                format!(
+                    "its owner #{owner} is terminal (status={status}), so nothing will act on it"
+                ),
+            ),
+            Some(TaskLiveness::Parked { status }) => dead(
+                PvacKind::OwnerParked,
+                format!(
+                    "its owner #{owner} is parked (status={status}, do_not_complete), not \
+                     promised, so it owns nothing"
+                ),
+            ),
+            Some(TaskLiveness::Absent) => dead(
+                PvacKind::OwnerAbsent,
+                format!("its owner #{owner} is absent: not in the run's task census"),
+            ),
+        };
+        Some(Finding::at_line(
+            Kind::PVac(kind),
+            severity,
+            self.path,
+            self.line,
+            Some(format!("{structure}.{field}")),
+            format!("{} {what}: {why}", self.holder),
+        ))
     }
 }
