@@ -1,8 +1,9 @@
 //! One, two and three unknowns: two in one constraint with different
 //! weights, each also flattened alone, a part short of its group; two in
-//! separate groups; three, a constraint tying two of them; two value
-//! places in one constraint, which must not merge; and one definition's
-//! default formula run at two subs, whose cells must not merge.
+//! separate groups; three, a constraint tying two of them, and three all
+//! tied by one constraint, a part of three; two value places in one
+//! constraint, which must not merge; and one definition's default formula
+//! run at two subs, whose cells must not merge.
 
 use reify_eval_instances::flat_problem::NotPlainBecause::OtherUnknown;
 
@@ -14,6 +15,21 @@ const PLATE_W_DEFAULT: &str = "structure def Plate { param t : Length   param w 
 
 pub fn cases() -> Vec<Case> {
     vec![
+        Case::stating(
+            Design::new(
+                "three unknowns tied by one constraint, each with its own weight",
+                "Asm",
+                "structure def Asm { let a : Length = {a}   let b : Length = {b}   \
+                 let c : Length = {c}   constraint a + 2 * b + 3 * c <= 12mm   \
+                 constraint a >= 1mm   constraint b >= 1mm   constraint c >= 1mm }",
+            )
+            .unknown("a", "Asm.a", &[Mm(1.0), Mm(2.0), Mm(3.0)])
+            .unknown("b", "Asm.b", &[Mm(1.0), Mm(2.0), Mm(3.0)])
+            .unknown("c", "Asm.c", &[Mm(1.0), Mm(2.0), Mm(3.0)]),
+        )
+        .left_out(&["a"], "Asm/constraint[0]", OtherUnknown)
+        .left_out(&["b"], "Asm/constraint[0]", OtherUnknown)
+        .left_out(&["c"], "Asm/constraint[0]", OtherUnknown),
         Case::stating(
             Design::new(
                 "two unknowns in one constraint with different weights",

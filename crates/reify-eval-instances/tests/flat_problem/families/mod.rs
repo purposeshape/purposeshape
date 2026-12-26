@@ -2,12 +2,14 @@
 //! gate names to vary: how a reference names a place (`places`), units
 //! (`units`), how many unknowns and how they share constraints
 //! (`unknowns`), a constraint that is not plain beside plain ones
-//! (`not_plain`), the shape of a bound (`bounds`); and the counts-pass
-//! check's designs walked as they are (`shared`).
+//! (`not_plain`), the shape of a bound (`bounds`), a square root in a
+//! conditional's branch (`root_in_a_branch`); and the counts-pass check's
+//! designs walked as they are (`shared`).
 
 pub mod bounds;
 pub mod not_plain;
 pub mod places;
+pub mod root_in_a_branch;
 pub mod shared;
 pub mod units;
 pub mod unknowns;
@@ -173,6 +175,12 @@ pub const BOUNDS: Family = Family {
         TRIAL_SIDES,
         JUDGES,
     ],
+};
+
+pub const ROOT_IN_A_BRANCH: Family = Family {
+    name: "root in a branch",
+    cases: root_in_a_branch::cases,
+    must_reach: &[COMPARED, VERDICTS, INSIDE, OUTSIDE, TRIAL_SIDES, JUDGES],
 };
 
 pub const SHARED: Family = Family {
