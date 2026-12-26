@@ -4656,8 +4656,20 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
         return Value::Undef;
     }
 
-    if let (Value::Complex { .. }, Value::Complex { .. }) = (lv, rv) {
-        return complex_div_complex(lv, rv);
+    if let (
+        Value::Complex {
+            re: ar,
+            im: ai,
+            dimension: ad,
+        },
+        Value::Complex {
+            re: br,
+            im: bi,
+            dimension: bd,
+        },
+    ) = (lv, rv)
+    {
+        return complex_div_complex((*ar, *ai, *ad), (*br, *bi, *bd));
     }
 
     // Every other quotient that is not finite is Undef (see `eval_pow`).
@@ -4777,7 +4789,8 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
     sanitize::sanitize_value(result)
 }
 
-/// Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²).
+/// Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²), each
+/// operand given as its `(re, im, dimension)`.
 ///
 /// The one arithmetic arm whose non-finite result is kept: an overflow (e.g.
 /// MAX/0.5) propagates as an Inf-bearing Complex, where every other arm of
@@ -4786,27 +4799,15 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
 /// behaviour is pinned by `complex_div_complex_overflow_propagates_infinity`;
 /// it was not part of ruling esc-11415-1, which made `+`, `-` and `*` give
 /// Undef for a non-finite result, and is left as it was.
-fn complex_div_complex(lv: &Value, rv: &Value) -> Value {
-    let (
-        Value::Complex {
-            re: ar,
-            im: ai,
-            dimension: ad,
-        },
-        Value::Complex {
-            re: br,
-            im: bi,
-            dimension: bd,
-        },
-    ) = (lv, rv)
-    else {
-        return Value::Undef;
-    };
+fn complex_div_complex(
+    (ar, ai, ad): (f64, f64, DimensionVector),
+    (br, bi, bd): (f64, f64, DimensionVector),
+) -> Value {
     let denom = br * br + bi * bi;
     if denom == 0.0 {
         return Value::Undef;
     }
-    dimensioned_or_undef(ad.checked_div(bd), |dimension| Value::Complex {
+    dimensioned_or_undef(ad.checked_div(&bd), |dimension| Value::Complex {
         re: (ar * br + ai * bi) / denom,
         im: (ai * br - ar * bi) / denom,
         dimension,
