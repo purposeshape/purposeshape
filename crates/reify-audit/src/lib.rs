@@ -52,6 +52,7 @@ pub mod poldcore;
 pub mod pspec;
 pub mod pdrop;
 pub mod pdrop_baseline;
+pub mod pvac;
 pub mod pattern_flag;
 /// A task's status, parsed once at load, and the classifications the
 /// detectors read from it.
