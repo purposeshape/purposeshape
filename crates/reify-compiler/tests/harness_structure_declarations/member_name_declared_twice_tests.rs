@@ -274,3 +274,122 @@ structure def S {
 "#;
     expect_twice(&faithful(source), 0);
 }
+
+/// Two `let k` in one guarded block are in one context.
+#[test]
+fn two_lets_of_one_name_in_one_guarded_block_are_reported() {
+    let source = r#"
+structure def S {
+    param g : Bool = true
+    where g {
+        let k = 1mm
+        let k = 2mm
+    }
+}
+"#;
+    let check = faithful(source);
+    let reports = expect_twice(&check, 1);
+    assert_reported(
+        reports[0],
+        "k",
+        first(source, "let k = 2mm"),
+        first(source, "let k = 1mm"),
+    );
+}
+
+/// Two `let k` in one else-branch are in one context; the then-branch's `k`
+/// takes no part.
+#[test]
+fn two_lets_of_one_name_in_one_else_branch_are_reported() {
+    let source = r#"
+structure def S {
+    param g : Bool = true
+    where g {
+        let k = 1mm
+    } else {
+        let k = 2mm
+        let k = 3mm
+    }
+}
+"#;
+    let check = faithful(source);
+    let reports = expect_twice(&check, 1);
+    assert_reported(
+        reports[0],
+        "k",
+        first(source, "let k = 3mm"),
+        first(source, "let k = 2mm"),
+    );
+}
+
+/// Two `param q` in one block nested in another are in one context.
+#[test]
+fn two_params_of_one_name_in_one_nested_block_are_reported() {
+    let source = r#"
+structure def S {
+    param g : Bool = true
+    param h : Bool = true
+    where g {
+        where h {
+            param q : Length = 1mm
+            param q : Length = 2mm
+        }
+    }
+}
+"#;
+    let check = faithful(source);
+    let reports = expect_twice(&check, 1);
+    assert_reported(
+        reports[0],
+        "q",
+        first(source, "param q : Length = 2mm"),
+        first(source, "param q : Length = 1mm"),
+    );
+}
+
+/// A then-branch and its else-branch are different contexts.
+#[test]
+fn a_let_in_a_then_branch_and_one_in_its_else_branch_are_not_reported() {
+    let source = r#"
+structure def S {
+    param g : Bool = true
+    where g {
+        let k = 1mm
+    } else {
+        let k = 2mm
+    }
+}
+"#;
+    expect_twice(&faithful(source), 0);
+}
+
+/// An unguarded `let k` beside one in a guarded block is not the same context.
+#[test]
+fn an_unguarded_let_beside_one_in_a_guarded_block_is_not_reported() {
+    let source = r#"
+structure def S {
+    param g : Bool = true
+    let k = 1mm
+    where g {
+        let k = 2mm
+    }
+}
+"#;
+    expect_twice(&faithful(source), 0);
+}
+
+/// A block member with a trailing guard of its own is in a context of its own.
+#[test]
+fn a_block_member_with_a_trailing_guard_of_its_own_is_not_reported() {
+    let source = r#"
+structure def S {
+    param g : Bool = true
+    param h : Bool = true
+    where g {
+        let k = 1mm
+        let k = 2mm where h
+    }
+}
+"#;
+    expect_twice(&faithful(source), 0);
+}
