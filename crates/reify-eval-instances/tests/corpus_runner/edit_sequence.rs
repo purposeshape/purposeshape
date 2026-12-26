@@ -73,6 +73,8 @@ struct SessionEdit {
 struct Program {
     definitions: DefinitionList,
     diagnostics: Vec<Diagnostic>,
+    /// The second output's own warnings.
+    warnings: Vec<Diagnostic>,
     roots: Vec<DefinitionName>,
 }
 
@@ -232,6 +234,7 @@ fn program(
     Ok(Program {
         definitions: output.definitions,
         diagnostics: output.diagnostics,
+        warnings: output.warnings,
         roots,
     })
 }
@@ -335,6 +338,7 @@ fn step_problems(entry: &LoadedEntry, paths: &[&InstancePath], step: &EditedStep
     problems.extend(compile_problems_at(
         entry,
         &step.program.diagnostics,
+        &step.program.warnings,
         after_edit,
     ));
     problems.extend(roots_row_problems(
