@@ -17,7 +17,7 @@ use crate::duties::{ExpectedPart, Scene, agreement, answers, harm, same};
 use crate::evidence::LevelEvidence;
 use crate::orders::{self, Order};
 use crate::reach::Reach;
-use crate::solver::{Said, run, summary_of};
+use crate::solver::{Asked, Said, run, summary_of};
 
 /// What judging one case found.
 #[derive(Debug, Default)]
@@ -92,7 +92,12 @@ fn level(
     };
     let mut runs = Vec::new();
     for (index, order) in orders.iter().enumerate() {
-        let said = match run(&design, &unknowns, &constraints, &summary, order) {
+        let asked = Asked {
+            constraints: &constraints,
+            uncounted: &evidence.uncounted,
+            summary: &summary,
+        };
+        let said = match run(&design, &unknowns, &asked, order) {
             Ok(said) => said,
             Err(why) => {
                 judged.broken.push(could_not(case, context, &why));

@@ -1,8 +1,11 @@
 //! Every combination of a level's listed values worked out, each on a
 //! fresh host given the source with a literal for each of the level's
 //! slots: what each shows, and which of the level's unknowns are there.
+//! An unknown written as a sub's argument (`sub a : Beam { len = auto }`)
+//! has no site in the literal form; it is there where the parameter it
+//! fills is.
 
-use reify_core::InstancePath;
+use reify_core::{AutoAnchor, AutoSiteSegment, InstancePath, PathStep};
 use reify_eval_instances::HostAnswer;
 
 use crate::design::Design;
@@ -40,7 +43,7 @@ pub fn shown(
             (0..design.unknowns.len())
                 .map(|u| {
                     matches!(
-                        host.answer(&loaded, &design.unknown_path(u)),
+                        host.answer(&loaded, &literal_cell(&design.unknown_path(u))),
                         Ok(HostAnswer::Absent)
                     )
                 })
@@ -80,4 +83,27 @@ fn split_by_presence(
         }
     }
     Ok((present, absent))
+}
+
+/// Where the unknown at `at` is in the literal form: the parameter a sub's
+/// argument `auto` fills, or `at` itself.
+fn literal_cell(at: &InstancePath) -> InstancePath {
+    let Some((PathStep::Auto(site), owner)) = at.steps().split_last() else {
+        return at.clone();
+    };
+    let (AutoAnchor::Member { name, key: None }, [AutoSiteSegment::Argument(parameter)]) =
+        (site.anchor(), site.segments())
+    else {
+        return at.clone();
+    };
+    let steps = owner
+        .iter()
+        .cloned()
+        .chain([
+            PathStep::Member(name.clone()),
+            PathStep::Member(parameter.clone()),
+        ])
+        .collect();
+    InstancePath::from_steps(at.root().clone(), steps)
+        .unwrap_or_else(|error| panic!("the parameter `{at}` fills is a path: {error}"))
 }

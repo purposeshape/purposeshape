@@ -16,6 +16,14 @@ use crate::orders::Order;
 /// A host's answer at a path, or why the path cannot be asked.
 pub type Answered = Result<HostAnswer, DemandError>;
 
+/// What a run asks after the decisions: the counting constraints, the
+/// constraints that count for no unknown, and the owner's summary.
+pub struct Asked<'a> {
+    pub constraints: &'a [InstancePath],
+    pub uncounted: &'a [InstancePath],
+    pub summary: &'a InstancePath,
+}
+
 /// What the solver said of one unknown.
 #[derive(Debug, Clone)]
 pub struct UnknownSaid {
@@ -54,15 +62,19 @@ pub struct Said {
 }
 
 /// Runs `design` written with `auto` under `order`, asking each of
-/// `unknowns`, then each of `constraints` and the summary at `summary`; or
-/// why it cannot be loaded.
+/// `unknowns`, then each of `uncounted`, which no trial reads, then each of
+/// `constraints` and the summary at `summary`; or why it cannot be loaded.
 pub fn run(
     design: &Design,
     unknowns: &[UnknownAt],
-    constraints: &[InstancePath],
-    summary: &InstancePath,
+    asked: &Asked,
     order: &Order,
 ) -> Result<Said, String> {
+    let Asked {
+        constraints,
+        uncounted,
+        summary,
+    } = asked;
     let (mut host, loaded) = order.candidates.applied(design).with_auto().loaded()?;
     let start = host.body_runs();
     for first in &order.requests.first {
@@ -84,6 +96,9 @@ pub fn run(
         });
     }
     let solving = host.body_runs().since(&start);
+    for at in *uncounted {
+        let _ = host.answer(&loaded, at);
+    }
     let counted = host.body_runs();
     let verdicts = constraints
         .iter()

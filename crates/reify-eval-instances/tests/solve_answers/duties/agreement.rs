@@ -6,6 +6,10 @@
 //!   decisions were asked. The owner's summary, not the root's: in a
 //!   level's own program a constraint outside the owner is read by no trial
 //!   of the owner's solve, so the root's summary would run its body first.
+//!   For the same reason the owner's constraints that count for no unknown
+//!   are asked before the measure starts. A solve that answers its own
+//!   failure runs no last trial (the plan's 5.5, step 6), so its final
+//!   state has nothing a trial worked out, and the measure is not taken.
 //! - 4, one decider (catalogue S4): the owner's planning node holds each
 //!   present unknown in exactly one group; its decision node, its entry in
 //!   the solve's answer and its cell agree; an absent unknown's cell is
@@ -14,7 +18,7 @@
 //! - 8, quiet: the host's core reported nothing of itself.
 
 use reify_core::PathStep;
-use reify_eval_instances::{DecisionAnswer, HostAnswer};
+use reify_eval_instances::{AnswerFailure, DecisionAnswer, HostAnswer};
 
 use crate::duties::Scene;
 use crate::program::path;
@@ -31,6 +35,15 @@ pub fn tried_whole(scene: &Scene, said: &Said) -> Vec<String> {
             &words::answered(&said.summary),
             "a summary",
         ));
+    }
+    let failed = said.unknowns.iter().any(|unknown| {
+        matches!(
+            unknown.decision,
+            Ok(HostAnswer::Failed(AnswerFailure::Solve(_)))
+        )
+    });
+    if failed {
+        return broken;
     }
     let ran_again: Vec<(&str, u64)> = said
         .final_state

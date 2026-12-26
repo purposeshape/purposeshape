@@ -54,6 +54,10 @@ pub struct LevelEvidence {
     /// The counting constraints, each with the present unknowns it counts
     /// for.
     pub constraints: Vec<(InstancePath, Vec<usize>)>,
+    /// The constraints a literal-form host finds that count for no present
+    /// unknown: read by no trial, so the owner's summary works them out
+    /// first.
+    pub uncounted: Vec<InstancePath>,
     /// The used terms, each with the present unknowns it is used for.
     pub terms: Vec<(TermAt, Vec<usize>)>,
     /// Each combination of the design's unknowns, with what it showed.
@@ -132,6 +136,11 @@ impl LevelEvidence {
                 .map(|(p, _)| p)
                 .collect()
         };
+        let uncounted = counted
+            .iter()
+            .filter(|(_, by)| keep(by).is_empty())
+            .map(|(at, _)| at.clone())
+            .collect();
         let (constraints, kept_constraints) = kept(counted, keep);
         let (terms, kept_terms) = kept(used, keep);
         let readings = shown
@@ -146,6 +155,7 @@ impl LevelEvidence {
             present,
             absent: shown.absent,
             constraints,
+            uncounted,
             terms,
             readings,
             equalities,

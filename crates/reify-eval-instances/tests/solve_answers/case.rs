@@ -36,6 +36,10 @@ pub struct Case {
     pub slots: Vec<Slot>,
     pub equalities: Vec<&'static str>,
     pub goal: Option<OwnGoal>,
+    /// Unknowns below written `auto` in the text, with no slot: the
+    /// reference is given their lists at every level, and no level judges
+    /// them.
+    pub below: Vec<(&'static str, Vec<Literal>)>,
     /// Whether the walk runs every order of candidates and requests, not
     /// only the gate's.
     pub every_order: bool,
@@ -58,6 +62,7 @@ impl Case {
             slots: Vec::new(),
             equalities: Vec::new(),
             goal: None,
+            below: Vec::new(),
             every_order: false,
         }
     }
@@ -91,6 +96,11 @@ impl Case {
             terms: terms.to_vec(),
         };
         self.goal = Some(OwnGoal { goal, sense });
+        self
+    }
+
+    pub fn below(mut self, at: &'static str, values: &[Literal]) -> Self {
+        self.below.push((at, values.to_vec()));
         self
     }
 
@@ -144,7 +154,8 @@ impl Case {
 
     /// The level of `context.owner` in that context: the slots above it
     /// written as the context's literals, its own slots as the owner's
-    /// unknowns, every other slot `auto` with its list for the reference.
+    /// unknowns, every other slot `auto` with its list for the reference,
+    /// and the lists of the unknowns below for the reference too.
     /// The goal is written only in the top level's program.
     pub fn level(&self, context: &Context) -> Design {
         let mut text = self.text.clone();
@@ -164,6 +175,9 @@ impl Case {
                 text = text.replace(&slot_text(slot.unknown.slot), "auto");
                 design = design.inner(slot.unknown.at, &slot.unknown.values);
             }
+        }
+        for (at, values) in &self.below {
+            design = design.inner(at, values);
         }
         if self.levels().first() == Some(&context.owner) {
             design.goal = self.goal.as_ref().map(|own| own.goal.clone());
