@@ -196,7 +196,7 @@ b2_lib_identity_env_is_a_two_element_array() {
 #
 # WHY THIS IS NOT DECORATIVE: column 1 of scripts/verify-pipeline-infra-tests.txt
 # is matched by EXACT STRING EQUALITY, never by glob or directory prefix. Without
-# rows of its own, an edit touching ONLY that file selects NEITHER guard suite.
+# rows of its own, an edit touching ONLY that file selects NO guard suite.
 # MEASURED against the guard's own oracle, and narrow on purpose:
 # scripts/lib_portable.sh is registered nowhere and takes the fast path, so it
 # suffers exactly that gap. (lib_proc_reaper.sh and lib_clock_stop.sh do NOT —
@@ -209,8 +209,8 @@ b2_lib_identity_env_is_a_two_element_array() {
 # is the consumer that cannot source it and mirrors the two values in consts,
 # and its row is its ONLY registration, so deleting either row is otherwise
 # silent. The third file this change makes load-bearing —
-# tests/infra/jcodemunch_pin_guard_lib.sh, whose edit changes what BOTH suites
-# assert — deliberately takes NO assertion: it is a tests/infra path, so the
+# tests/infra/jcodemunch_pin_guard_lib.sh, whose edit changes what every member
+# sourcing it asserts — deliberately takes NO assertion: it is a tests/infra path, so the
 # guard's open-ended infra glob clause answers is-registered 0 for it no matter
 # what the map says (MEASURED: tests/infra/test_helpers.sh has no row anywhere
 # and still exits 0), and that clause routes it to the FULL gate. An assertion
@@ -218,9 +218,9 @@ b2_lib_identity_env_is_a_two_element_array() {
 # names as the disease.
 b2_lib_is_registered() {
     jc_guard_is_registered scripts/lib_jcodemunch_pin.sh \
-        "Add rows to scripts/verify-pipeline-infra-tests.txt mapping the lib to BOTH" \
-        "guard suites — its column-1 match is exact string equality, so a lib-only edit" \
-        "otherwise selects neither, leaving the one file a pin bump touches unguarded."
+        "Add rows to scripts/verify-pipeline-infra-tests.txt mapping the lib to EVERY" \
+        "guard suite — its column-1 match is exact string equality, so a lib-only edit" \
+        "otherwise selects none, leaving the one file a pin bump touches unguarded."
 }
 
 b2_alpha_is_registered() {

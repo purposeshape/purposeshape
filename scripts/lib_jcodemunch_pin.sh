@@ -16,10 +16,12 @@
 # WHO CONSUMES THIS FILE, AND WHAT HOLDS THEM TO IT, are both stated
 # EXECUTABLY in the two hermetic guard suites — read them there rather than from
 # a second, uncross-checked copy here:
-#   * tests/infra/test_with_jcodemunch_serve.sh  — this file's load contract,
+#   * tests/infra/test_lib_jcodemunch_pin.sh     — this file's load contract,
 #     δ's constructed argv, and α's two mirrored consts (a Rust test cannot
 #     source a shell lib, so it mirrors rather than owns);
 #   * tests/infra/test_jcodemunch_index_reify.sh — β's constructed argv.
+# δ's own wrapper suite, tests/infra/test_with_jcodemunch_serve.sh, keeps only
+# the literal pin needle (step 6 below).
 # Every consumer is cross-checked against THIS file, so a one-sided change reds
 # the gate instead of drifting silently.
 #
@@ -80,20 +82,21 @@
 #
 #    THE TWO α MIRRORS — they are the signal to touch α, not a nuisance:
 #      * b2_pin_agrees "α" and b2_python_agrees "α", both in
-#        tests/infra/test_with_jcodemunch_serve.sh.
+#        tests/infra/test_lib_jcodemunch_pin.sh.
 #    α (crates/reify-audit/tests/jcodemunch_session_live.rs) is a Rust test and
 #    CANNOT source this file, so it mirrors the two values in
 #    `const JCODEMUNCH_PIN` / `const JCODEMUNCH_PYTHON`. Those consts are not
 #    derived from here, so a lib-only bump reds them. Their failure means
 #    exactly one thing: update α's two consts to match.
 #
-#    Everything else in both suites compares this file against an argv derived
+#    Everything else in the suites compares this file against an argv derived
 #    from it, or checks structure rather than value, and stays green.
 #
 # All of the above was re-verified first-hand against the PINNED 1.108.54 wheel,
 # not a neighbouring release.
 #
-# INERT AT LOAD (asserted by b2_lib_sources_silently): no `set -euo pipefail`,
+# INERT AT LOAD (asserted by b2_lib_sources_silently, in
+# tests/infra/test_lib_jcodemunch_pin.sh): no `set -euo pipefail`,
 # no side effects, nothing on stdout — this lib is sourced INTO scripts whose
 # `--dry-run` stdout IS their contract, and shell options set here would
 # silently impose themselves on the sourcer.

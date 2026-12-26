@@ -37,13 +37,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
 
-# The SUT-AGNOSTIC half of the invocation-triple guard, shared with δ's suite
-# (tests/infra/test_with_jcodemunch_serve.sh): the lib-value extractors, the
-# positional argv parse, the value comparator, the per-consumer
+# The SUT-AGNOSTIC half of the invocation-triple guard, shared with
+# tests/infra/test_lib_jcodemunch_pin.sh (δ's and α's halves): the lib-value
+# extractors, the positional argv parse, the value comparator, the per-consumer
 # structural/refusal guards and the map-registration oracle. It defines
 # JC_PIN_LIB_FILE. Each suite keeps its OWN argv PRODUCTION, since constructing
 # a --dry-run argv means running that suite's own SUT; everything downstream of
-# that string has no such tie and lives in the shared lib.
+# that string has no such tie and lives in the shared lib. The same lib supplies
+# the shared suite helpers this file uses (cleanup, mk_tmpdir, require_nonempty,
+# argv_lacks), which tests/infra/test_with_jcodemunch_serve.sh sources it for too.
 [ -f "$SCRIPT_DIR/jcodemunch_pin_guard_lib.sh" ] || { echo "ERROR: jcodemunch_pin_guard_lib.sh not found at $SCRIPT_DIR/jcodemunch_pin_guard_lib.sh"; exit 1; }
 # shellcheck source=tests/infra/jcodemunch_pin_guard_lib.sh
 source "$SCRIPT_DIR/jcodemunch_pin_guard_lib.sh"
@@ -521,7 +523,7 @@ argv_word_absent() {
 # β's half of the cross-site check. The invocation triple — wheel pin,
 # interpreter, identity lever — has ONE definition site,
 # scripts/lib_jcodemunch_pin.sh, and β SOURCES it rather than carrying its own
-# copies. The sibling suite tests/infra/test_with_jcodemunch_serve.sh owns δ's
+# copies. The sibling suite tests/infra/test_lib_jcodemunch_pin.sh owns δ's
 # and α's halves; each suite cross-checks against its OWN SUT's constructed
 # argv, so neither has to execute the other's script.
 # The lib's own values come from jc_lib_pin_requirement / jc_lib_python in
@@ -531,15 +533,16 @@ argv_word_absent() {
 # rather than comparing "" against "" and reporting agreement.
 #
 # jc_lib_pin_REQUIREMENT, not jc_lib_pin_version: β's argv carries the whole
-# `jcodemunch-mcp==<v>` requirement string, and δ's suite compares the bare
-# version out of its argv. The two accessors are named for what they return
+# `jcodemunch-mcp==<v>` requirement string, and tests/infra/test_lib_jcodemunch_pin.sh
+# compares the bare version out of δ's argv. The two accessors are named for what they return
 # precisely because one `jc_pin_lib` meaning both was a trap for anyone copying
 # a call between the sibling suites.
 #
 # β's interpreter comes out of the CONSTRUCTED argv POSITIONALLY — the token
 # FOLLOWING `--python`. The PARSE is jc_argv_python from the shared guard lib,
-# byte-identical to what δ's jc_python_delta wraps; only the argv PRODUCTION
-# stays here, because producing it means running THIS suite's own SUT.
+# byte-identical to what jc_python_delta (tests/infra/test_lib_jcodemunch_pin.sh)
+# wraps; only the argv PRODUCTION stays here, because producing it means
+# running THIS suite's own SUT.
 jc_python_beta_argv() { jc_argv_python "$(dry_run_argv "$1")"; }
 
 # b9_argv_agrees_with_lib <root> — β's CONSTRUCTED argv carries exactly the
@@ -564,9 +567,10 @@ b9_argv_agrees_with_lib() {
 #
 # Compared as WHOLE TOKENS by jc_guard_value_agrees, never as a substring:
 # `argv_has` would report agreement between a lib value of "3.1" and an argv
-# carrying "3.13". That comparator is the shared one δ's suite also uses, and it
-# is what refuses an empty value on either side — so a reshaped literal fails
-# loudly here rather than comparing "" with "" and reporting agreement.
+# carrying "3.13". That comparator is the shared one
+# tests/infra/test_lib_jcodemunch_pin.sh also uses for δ and α, and it is what
+# refuses an empty value on either side — so a reshaped literal fails loudly
+# here rather than comparing "" with "" and reporting agreement.
 b9_python_agrees_with_lib() {
     local root="$1" want got
     want="$(jc_lib_python)" || true
@@ -588,8 +592,9 @@ b9_python_agrees_with_lib() {
 # the argv. Neither half is sufficient alone.
 #
 # Both checkers are the shared, SUT-parameterised ones from
-# tests/infra/jcodemunch_pin_guard_lib.sh, so this is the SAME check δ's suite
-# runs against its own script rather than a copy-pasted twin of it — which, in a
+# tests/infra/jcodemunch_pin_guard_lib.sh, so this is the SAME check
+# tests/infra/test_lib_jcodemunch_pin.sh runs against δ's script rather than a
+# copy-pasted twin of it — which, in a
 # change whose whole subject is single-definition site, is the least it can be.
 b9_beta_defines_no_triple() { jc_guard_defines_no_triple "$JC_INDEX"; }
 b9_beta_sources_the_lib()   { jc_guard_sources_the_lib "$JC_INDEX"; }
@@ -599,8 +604,9 @@ b9_beta_sources_the_lib()   { jc_guard_sources_the_lib "$JC_INDEX"; }
 # when a re-inlined literal DIFFERS from today's lib value. MEASURED: rewriting
 # INDEXER_CMD to `uvx --python 3.13 --from jcodemunch-mcp==1.108.54
 # jcodemunch-mcp` — β reading the lib nowhere at all — left this suite at 54
-# passed, 0 failed. jc_guard_argv_uses_the_lib is the shared counterpart of δ's
-# suite's b2_alpha_consts_reach_the_argv, run here against β's own script.
+# passed, 0 failed. jc_guard_argv_uses_the_lib is the shared counterpart of
+# b2_alpha_consts_reach_the_argv (tests/infra/test_lib_jcodemunch_pin.sh), run
+# here against β's own script.
 b9_beta_argv_uses_the_lib() { jc_guard_argv_uses_the_lib "$JC_INDEX"; }
 
 # The REFUSAL, executed rather than grepped: a lib-less copy of β must exit

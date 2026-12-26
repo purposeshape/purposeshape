@@ -740,27 +740,42 @@ scripts/jcodemunch-index-reify.sh    tests/infra/test_jcodemunch_index_reify.sh
 # NEXT invocation refuse, and any wrapper chatter appended to stderr after the
 # wrapped command silently breaks the trailing-findings-array extraction every
 # reify-audit consumer depends on.
+#
+# The second row is the lib-agreement member: δ's constructed argv agreeing
+# with scripts/lib_jcodemunch_pin.sh, δ defining none of the triple itself,
+# sourcing the lib, refusing without it and splicing its values, and every α
+# item δ cites by name still resolving. Those checks moved there out of
+# test_with_jcodemunch_serve.sh (task 8728), and each reads δ's source or
+# --dry-run argv, so a δ-only edit must select both members.
 scripts/with-jcodemunch-serve.sh    tests/infra/test_with_jcodemunch_serve.sh
+scripts/with-jcodemunch-serve.sh    tests/infra/test_lib_jcodemunch_pin.sh
 
 # Task 6454: the invocation triple — the wheel pin, the interpreter and the
 # identity lever — has ONE definition site, and this is it. Both β and δ above
 # now SOURCE it rather than carrying their own copies, so an edit HERE changes
 # what both of them spawn.
 #
-# TWO ROWS, deliberately, following the same one-artifact-multiple-rows pattern
-# as scripts/seed-warm-lane.sh above: column 1 is matched by EXACT STRING
-# EQUALITY, never by glob or directory prefix, so a single row would select only
-# one consumer's guard suite and a lib-only edit would leave the other unchecked
-# — and a lib-only edit is exactly the shape a pin bump takes. Each suite
-# cross-checks its OWN SUT's constructed --dry-run argv against this file, so
-# both poles are load-bearing and neither is redundant with the other.
+# THREE ROWS, deliberately, following the same one-artifact-multiple-rows
+# pattern as scripts/seed-warm-lane.sh above: column 1 is matched by EXACT
+# STRING EQUALITY, never by glob or directory prefix, so a single row would
+# select only one guard suite and a lib-only edit would leave the others
+# unchecked — and a lib-only edit is exactly the shape a pin bump takes. Every
+# pole is load-bearing and none is redundant with another:
+#   * test_lib_jcodemunch_pin.sh holds the lib's own load contract and the
+#     δ and α agreement checks against it;
+#   * test_jcodemunch_index_reify.sh cross-checks β's constructed --dry-run argv
+#     against it, and carries β's literal pin needle;
+#   * test_with_jcodemunch_serve.sh carries δ's literal pin needle
+#     (b2_pin_and_shape), which reads no lib and so is the δ-side assertion that
+#     reds when the value in the lib moves.
 scripts/lib_jcodemunch_pin.sh    tests/infra/test_with_jcodemunch_serve.sh
 scripts/lib_jcodemunch_pin.sh    tests/infra/test_jcodemunch_index_reify.sh
+scripts/lib_jcodemunch_pin.sh    tests/infra/test_lib_jcodemunch_pin.sh
 
 # Task 6548 (α): the live-session test is the third consumer of the triple, and
 # the ONLY one that cannot source the lib — a Rust test mirrors JC_PIN/JC_PYTHON
 # in two consts (JCODEMUNCH_PIN, JCODEMUNCH_PYTHON) instead. The agreement is
-# gate-checked by test_with_jcodemunch_serve.sh, whose jc_pin_alpha /
+# gate-checked by test_lib_jcodemunch_pin.sh, whose jc_pin_alpha /
 # jc_python_alpha extractors read those two consts BY NAME out of this file.
 #
 # Without this row an α-ONLY edit — reverting the interpreter to 3.12, or
@@ -770,18 +785,21 @@ scripts/lib_jcodemunch_pin.sh    tests/infra/test_jcodemunch_index_reify.sh
 # scope where all infra tests run. β and δ self-check because their own suites
 # are already selected by their own rows; α is the one consumer that cannot,
 # which is precisely why it needs the row.
-crates/reify-audit/tests/jcodemunch_session_live.rs    tests/infra/test_with_jcodemunch_serve.sh
+crates/reify-audit/tests/jcodemunch_session_live.rs    tests/infra/test_lib_jcodemunch_pin.sh
 
-# Task 6929: the SUT-AGNOSTIC half of the two suites above — the lib-value
+# Task 6929: the SUT-AGNOSTIC half of the guard suites above — the lib-value
 # extractors and the per-consumer structural/refusal guards, shared so a change
 # whose subject is single-definition site does not ship its own guard as a
-# copy-paste pair. Editing it changes what BOTH suites assert, so both rows are
-# load-bearing for the same exact-string-equality reason as the two
-# scripts/lib_jcodemunch_pin.sh rows above. Precedent for a tests/infra path in
-# column 1: tests/infra/govtest_slice_reaper_lib.sh and
+# copy-paste pair — plus, since task 8728, the shared suite helpers (cleanup,
+# mk_tmpdir, require_nonempty, the argv checkers, dry_argv) all three members
+# use. Editing it changes what ALL THREE assert, so every row is load-bearing
+# for the same exact-string-equality reason as the scripts/lib_jcodemunch_pin.sh
+# rows above. Precedent for a tests/infra path in column 1:
+# tests/infra/govtest_slice_reaper_lib.sh and
 # tests/infra/run_all_ambient_isolation_lib.sh, both already registered here.
 tests/infra/jcodemunch_pin_guard_lib.sh    tests/infra/test_with_jcodemunch_serve.sh
 tests/infra/jcodemunch_pin_guard_lib.sh    tests/infra/test_jcodemunch_index_reify.sh
+tests/infra/jcodemunch_pin_guard_lib.sh    tests/infra/test_lib_jcodemunch_pin.sh
 
 # Task 6320: the merge-worker trivial-pass oracle and its static manifest had
 # NO row here at all, so a guard-only or manifest-only task-scope verify
