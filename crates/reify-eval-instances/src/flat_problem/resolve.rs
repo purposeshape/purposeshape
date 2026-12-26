@@ -518,7 +518,7 @@ impl<'a> Resolver<'a> {
                         let unit = self.unit(&unit).await?;
                         self.references(steps, false, &problem, &unit).await
                     }
-                    Formula::WritersUnknown(site) => match writer_of(&holder) {
+                    Formula::WritersUnknown(site) => match cause_follow::writer_below(&holder) {
                         Some(writer) => {
                             let passed_on = joined(&writer, [&step_map::auto(&site)]);
                             self.aliases
@@ -625,14 +625,20 @@ fn verdict_unit(source: &ConstraintSource) -> &InputKey {
     }
 }
 
-/// Why `unit` itself is not plain: it may make an instance; or the engine
-/// answers some read of it through kinds a plain evaluation never asks, a
-/// geometry read through a sub placed by its placement, or a value typed
-/// geometry anywhere in it or in a function it reaches, which may give a
-/// built-in call a shape.
+/// Why `unit` itself is not plain: it may make an instance, looking into
+/// the bodies of the source functions it reaches, so a call of one is plain
+/// where its callee makes none; or the engine does not build it (the
+/// adapter's census refuses it, and every node of it answers this crate's
+/// `NotBuilt` failure); or the engine answers some read of it through kinds
+/// a plain evaluation never asks, a geometry read through a sub placed by
+/// its placement, or a value typed geometry anywhere in it or in a function
+/// it reaches, which may give a built-in call a shape.
 fn unit_not_plain(unit: &Unit) -> Option<NotPlainBecause> {
-    if unit.may_make_instances() {
+    if unit.may_make_instances_looking_into_functions() {
         return Some(NotPlainBecause::MadeInstance);
+    }
+    if adapter::census(unit).is_some() {
+        return Some(NotPlainBecause::NotAnExpression);
     }
     let placed = placed_read::placements(unit, adapter::walked);
     let geometry_function = unit.functions.iter().any(|function| {
@@ -654,11 +660,4 @@ fn typed_geometry(tree: &CompiledExpr) -> bool {
     let mut found = false;
     tree.walk(&mut |node| found |= is_geometry_type(&node.result_type));
     found
-}
-
-/// The writer of the sub at `instance`: its declarer; none for an element
-/// or a made or opened instance, whose unknowns this leaf does not follow.
-fn writer_of(instance: &[Step]) -> Option<Vec<Step>> {
-    let (last, declarer) = instance.split_last()?;
-    step_map::member_name(last).map(|_| declarer.to_vec())
 }

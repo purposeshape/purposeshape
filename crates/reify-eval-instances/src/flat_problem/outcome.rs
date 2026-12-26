@@ -255,19 +255,26 @@ pub enum NotPlainBecause {
     /// instance's own solve.
     InnerSolve,
     /// It reaches a collection's count, or an element read by index, where
-    /// the part can affect the count or the collection's presence.
+    /// the part can affect the count or the collection's presence; or an
+    /// entry read by key below a member that its instance does not declare
+    /// as a keyed collection.
     Count,
-    /// It reaches a formula that may make an instance, a constructor's
-    /// `auto`, or a member of an instance a formula the part can affect
-    /// made or opened.
+    /// It reaches a formula that may make an instance (a call of a function
+    /// written in source only where its callee may, looking into the
+    /// reached functions' bodies:
+    /// `reify_eval_source::Unit::may_make_instances_looking_into_functions`),
+    /// a constructor's `auto`, or a member of an instance a formula the part
+    /// can affect made or opened.
     MadeInstance,
     /// It reaches a member no formula evaluates (a sub, a collection or a
     /// port read as a value, a supplied kind, a geometry member, a member
     /// answering a failure, a parameter given nothing), a presence or
-    /// structural-query read, an `/open` or `/as-value` read, or a read the
-    /// engine answers through kinds a plain evaluation never asks: a
-    /// geometry read through a sub, placed by its placement, or a unit that
-    /// may give a built-in call a shape.
+    /// structural-query read, an `/open` or `/as-value` read, a unit the
+    /// engine does not build (a state test in a function's body, a compute
+    /// call, a call it cannot resolve or tell apart), or a read the engine
+    /// answers through kinds a plain evaluation never asks: a geometry read
+    /// through a sub, placed by its placement, or a unit that may give a
+    /// built-in call a shape.
     NotAnExpression,
     /// It reaches a formula chosen by a guard (several declarations under
     /// rule E, a braces argument under a guard, a member declared under a

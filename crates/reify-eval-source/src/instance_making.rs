@@ -2,10 +2,15 @@
 //! make instances when it is evaluated. Leaf κ₂'s (#10651) table of
 //! constructor sites reuses it. It is conservative: what it cannot see
 //! into, a source function's body or a value of function type, may make
-//! one.
+//! one. It stays that conservative for every reader but the flat problem.
+//!
+//! Beside it, a finer test asks the same question looking into the bodies of
+//! the source functions a unit reaches, by the same per-node rule: a call of
+//! one makes an instance only where its callee may. Its one reader is the
+//! flat problem (solve-on-the-core 5.6, #13040).
 
 use reify_core::Type;
-use reify_ir::{CompiledExpr, CompiledExprKind};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 /// The built-ins that only select a value from their arguments or pass one
 /// along, so make no instance whatever their result's type: the structural
@@ -22,6 +27,76 @@ pub(crate) fn may_make_instances(tree: &CompiledExpr) -> bool {
     let mut may = false;
     tree.walk(&mut |node| may = may || makes_here(node));
     may
+}
+
+/// Whether evaluating `tree` may make an instance, looking into the bodies
+/// of `functions`, which must hold every function written in source that
+/// `tree` reaches, calling it or through one that does.
+///
+/// It is rule B's test, [`may_make_instances`], except at a call of a
+/// function written in source, which may make an instance only where its
+/// result is of function type or may hold a structure, or where no function
+/// of `functions` is its callee. And any function of `functions` may make
+/// one where a parameter or its result is of function type or may hold a
+/// structure (a type parameter may), or where a parameter's default, a `let`
+/// of its body or its result may, by the same per-node rule.
+pub(crate) fn may_make_instances_looking_into(
+    tree: &CompiledExpr,
+    functions: &[CompiledFunction],
+) -> bool {
+    makes_anywhere(tree, functions)
+        || functions
+            .iter()
+            .any(|function| function_makes(function, functions))
+}
+
+/// Whether any node of `tree` may make an instance, by the finer test's
+/// per-node rule.
+fn makes_anywhere(tree: &CompiledExpr, functions: &[CompiledFunction]) -> bool {
+    let mut may = false;
+    tree.walk(&mut |node| may = may || makes_here_looking_into(node, functions));
+    may
+}
+
+/// Whether the node `node` itself may make an instance, looking into the
+/// bodies of `functions`: [`makes_here`], except at a call of a function
+/// written in source.
+fn makes_here_looking_into(node: &CompiledExpr, functions: &[CompiledFunction]) -> bool {
+    match &node.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => {
+            holds_a_function_or_structure(&node.result_type)
+                || !functions.iter().any(|function| function.is(callee))
+        }
+        _ => makes_here(node),
+    }
+}
+
+/// Whether evaluating a call of `function` may make an instance through
+/// its signature or its own body; the functions it calls are among
+/// `functions`, each asked on its own.
+fn function_makes(function: &CompiledFunction, functions: &[CompiledFunction]) -> bool {
+    function
+        .params
+        .iter()
+        .any(|(_, ty)| holds_a_function_or_structure(ty))
+        || holds_a_function_or_structure(&function.return_type)
+        || function
+            .param_defaults
+            .iter()
+            .flatten()
+            .any(|default| makes_anywhere(default, functions))
+        || function
+            .body
+            .let_bindings
+            .iter()
+            .any(|(_, value)| makes_anywhere(value, functions))
+        || makes_anywhere(&function.body.result_expr, functions)
+}
+
+/// Whether a value of type `ty` is a function or may hold a structure
+/// instance.
+fn holds_a_function_or_structure(ty: &Type) -> bool {
+    matches!(ty, Type::Function { .. }) || holds_a_structure(ty)
 }
 
 /// Whether the node `node` itself may make an instance.

@@ -1094,6 +1094,18 @@ fn reads_at_writer(problem: &Problem, at: &[Step]) -> bool {
         .is_some_and(|name| problem.read_at_writer.contains(&name))
 }
 
+/// The writer of the instance at `instance`, where it is below the owner:
+/// its declarer, a collection's element's the collection's declarer; none
+/// for the owner or a made or an opened instance. The face of [`writer`]
+/// the flat problem places a braces `auto`'s passed-on unknown by, so the
+/// two cannot disagree on who wrote an instance.
+pub(crate) fn writer_below(instance: &[Step]) -> Option<Vec<Step>> {
+    match writer(instance) {
+        Base::Below(writer) => Some(writer),
+        Base::Outside | Base::Unplaced => None,
+    }
+}
+
 /// The writer of the instance at `instance`: its declarer, a collection's
 /// element's the collection's declarer; outside the owner for the owner;
 /// none for a made or an opened instance.

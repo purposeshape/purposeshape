@@ -1,10 +1,13 @@
 //! A part holding a constraint that is not plain beside plain ones, at
 //! least one design per reason: an inner solve; a count; an instance made
-//! inline and behind a named function; a read that is not an expression
-//! (and beside it the same presence read through a `let` the part cannot
-//! affect, which is plain); a guard the unknown moves, a link read
-//! present and a link read absent; a forall block; another unknown. In
-//! each, the plain bounds leave values the constraint left out excludes.
+//! inline, behind a named function, and inside a named function's body
+//! whose result is a value; a read that is not an expression (and beside
+//! it the same presence read through a `let` the part cannot affect, which
+//! is plain), and a named function the engine does not build, a state test
+//! in its body; a guard the unknown moves, an entry the part reaches of a
+//! keyed collection under a guard, a link read present and a link read
+//! absent; a forall block; another unknown. In each, the plain bounds
+//! leave values the constraint left out excludes.
 
 use reify_eval_instances::flat_problem::NotPlainBecause::{
     Count, Guarded, InnerSolve, MadeInstance, NotAnExpression, OtherUnknown, OverElements,
@@ -89,6 +92,23 @@ fn solves_counts_and_instances() -> Vec<Case> {
         )
         .left_out(&["u"], "Asm/constraint[2]", MadeInstance)
         .unentered(&["u"], "Asm.d/made[0]"),
+        Case::stating(
+            Design::new(
+                "an instance made inside a named function's body, its result a value, beside \
+                 plain bounds",
+                "Asm",
+                "structure def Plate { param t : Length }\n\
+                 fn thick(v : Length) -> Length { let p = Plate(t: v); p.t }\n\
+                 structure def Asm { let u : Length = {u}   constraint u >= 1mm   \
+                 constraint u <= 25mm   constraint thick(u) <= 20mm }",
+            )
+            .unknown(
+                "u",
+                "Asm.u",
+                &[Mm(1.0), Mm(3.0), Mm(10.0), Mm(20.0), Mm(25.0)],
+            ),
+        )
+        .left_out(&["u"], "Asm/constraint[2]", MadeInstance),
     ]
 }
 
@@ -110,6 +130,22 @@ fn reads_and_guards() -> Vec<Case> {
             ),
         )
         .left_out(&["u"], "Asm/constraint[1]", NotAnExpression),
+        Case::stating(
+            Design::new(
+                "a named function the engine does not build, a state test in its body, beside \
+                 plain bounds",
+                "Asm",
+                "fn known(x : Length) -> Bool { determined(x) }\n\
+                 structure def Asm { let u : Length = {u}   constraint u >= 1mm   \
+                 constraint u <= 25mm   constraint known(u) }",
+            )
+            .unknown(
+                "u",
+                "Asm.u",
+                &[Mm(1.0), Mm(3.0), Mm(10.0), Mm(20.0), Mm(25.0)],
+            ),
+        )
+        .left_out(&["u"], "Asm/constraint[2]", NotAnExpression),
         Case::stating(
             Design::new(
                 "a presence read through a let the part cannot affect",
@@ -139,6 +175,24 @@ fn reads_and_guards() -> Vec<Case> {
             ),
         )
         .left_out(&["u"], "Asm/constraint[2]", Guarded),
+        Case::stating(
+            Design::new(
+                "a keyed collection under a guard, its entry given an expression of the unknown \
+                 in braces and read by key, beside plain bounds",
+                "Asm",
+                "structure def Vent { param w : Length = 1mm }\n\
+                 structure def Asm { param on : Bool = true   let u : Length = {u}   \
+                 sub vents : Keyed<Vent> where on { \"a\" => { w = u * 2 } }   \
+                 constraint u >= 2mm   constraint u <= 20mm   constraint vents[\"a\"].w <= 16mm }",
+            )
+            .unknown(
+                "u",
+                "Asm.u",
+                &[Mm(1.0), Mm(2.0), Mm(8.0), Mm(10.0), Mm(20.0)],
+            ),
+        )
+        .left_out(&["u"], "Asm/constraint[2]", Guarded)
+        .unentered(&["u"], "Asm.vents[\"a\"]"),
         Case::stating(
             Design::new(
                 "a link the unknown cannot move, read present",
