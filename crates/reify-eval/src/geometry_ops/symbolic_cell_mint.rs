@@ -12,7 +12,7 @@ use reify_compiler::{TopologyTemplate, ValueCellKind};
 use reify_core::{Diagnostic, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledFunction, Value, ValueMap};
 
-use super::is_symbolic_eval_wired_selector_ctor;
+use super::selector_eval::symbolic::{is_symbolic_eval_wired_selector_ctor, try_eval_symbolic_topology_selector};
 use crate::cache::NodeId;
 use crate::deps::{DependencyTrace, extract_dependency_trace, extract_realization_dependencies};
 use crate::dirty::topological_sort;
@@ -163,7 +163,7 @@ fn mint_symbolic(
     };
     let mut selector = || {
         default_expr.and_then(|expr| {
-            super::try_eval_symbolic_topology_selector(expr, scope.values, diagnostics)
+            try_eval_symbolic_topology_selector(expr, scope.values, diagnostics)
         })
     };
     match order {
@@ -450,7 +450,7 @@ mod tests {
     };
     use crate::DefEnv;
     use crate::deps::extract_dependency_trace;
-    use crate::geometry_ops::try_eval_symbolic_topology_selector;
+    use crate::geometry_ops::selector_eval::symbolic::try_eval_symbolic_topology_selector;
     use crate::graph::geometry_cell_link_fixture::{
         GEOMETRY_LIST_MEMBERS, SCALAR_GEOMETRY_MEMBERS, SRC, TEMPLATE,
         assert_some_realization_links,

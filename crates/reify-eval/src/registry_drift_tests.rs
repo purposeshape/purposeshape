@@ -560,7 +560,7 @@ fn topology_selector_eval_recognition_agrees_with_selector_names_family() {
     // original leaf ctors + the 6 probe-universe-visible task #5120 R2c
     // additions + the 5 task-5202 edge-class sugar ctors).
     let kernel_free_ctor_set = recognized(
-        crate::geometry_ops::is_symbolic_eval_wired_selector_ctor,
+        crate::geometry_ops::selector_eval::symbolic::is_symbolic_eval_wired_selector_ctor,
         &universe,
         1,
     );
@@ -721,7 +721,7 @@ fn non_geometry_families_are_disjoint_from_eval_geometry_oracles() {
         );
 
         let selector_ctor_hits = recognized(
-            crate::geometry_ops::is_symbolic_eval_wired_selector_ctor,
+            crate::geometry_ops::selector_eval::symbolic::is_symbolic_eval_wired_selector_ctor,
             family,
             1,
         );

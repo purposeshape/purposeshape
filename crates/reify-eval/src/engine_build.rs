@@ -11215,7 +11215,7 @@ impl Engine {
     /// `HashSet<ValueCellId>` return so a caller *could* feed this mint's
     /// flips into [`Engine::re_eval_consumers_of_in_walk_mints`] (or its
     /// `_from_graph` sibling) — mirroring the sibling
-    /// [`crate::geometry_ops::mint_symbolic_topology_selectors_into_values`],
+    /// [`crate::geometry_ops::selector_eval::symbolic::mint_symbolic_topology_selectors_into_values`],
     /// whose flipped set IS consumed there. That wiring was tried and
     /// reverted: it regressed `restrict_field_b5_integration`
     /// (`v_in = sample(restrict(field, region), pt)`, `region` a bare
@@ -11634,7 +11634,7 @@ impl Engine {
         }
         // (c) topology selector descriptor / scalar / bool / point (closest_point /
         //     is_on / angle_between_surfaces / edges_at_height / …).
-        if let Some(value) = crate::geometry_ops::try_eval_topology_selector(
+        if let Some(value) = crate::geometry_ops::selector_eval::live::try_eval_topology_selector(
             default_expr,
             named_steps,
             values,
@@ -11646,7 +11646,7 @@ impl Engine {
         }
         // (d) ResolveSelector coercion → `List<Geometry>` (curated edge/face
         //     selectors consumed by a 3-arg fillet/chamfer).
-        if let Some(value) = crate::geometry_ops::try_eval_resolve_selector(
+        if let Some(value) = crate::geometry_ops::selector_eval::resolve::try_eval_resolve_selector(
             default_expr,
             named_steps,
             values,
@@ -11983,7 +11983,7 @@ impl Engine {
     /// `eval_expr` path. Cells whose dispatch returns `None` (literal arg,
     /// missing `named_steps` or `values` entry, non-helper function call)
     /// are left untouched — see
-    /// [`crate::geometry_ops::try_eval_topology_selector`]'s `None`-return
+    /// [`crate::geometry_ops::selector_eval::live::try_eval_topology_selector`]'s `None`-return
     /// contract.
     ///
     /// Called from the same three sites as `post_process_conformance_queries`
@@ -12015,7 +12015,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_topology_selector(
+            if let Some(value) = crate::geometry_ops::selector_eval::live::try_eval_topology_selector(
                 default_expr,
                 named_steps,
                 values,
@@ -12023,7 +12023,7 @@ impl Engine {
                 diagnostics,
             ) {
                 values.insert(cell.id.clone(), value);
-            } else if let Some(value) = crate::geometry_ops::try_eval_resolve_selector(
+            } else if let Some(value) = crate::geometry_ops::selector_eval::resolve::try_eval_resolve_selector(
                 // Task 4118 (γ): the compiler-inserted `ResolveSelector` coercion
                 // node (and `IndexAccess` over a selector) resolves a typed
                 // `Value::Selector` cell to a `Value::List<Geometry>` HERE. The
@@ -12055,7 +12055,7 @@ impl Engine {
     /// a realized `Value::GeometryHandle` cell; the pure `eval_expr` path cannot
     /// reach the kernel, the construction history, or the dedup primitive, so it
     /// leaves the cell at `Value::Undef`. This pass resolves each still-`Undef`
-    /// cell via [`crate::geometry_ops::try_eval_feature_datum_projection`], which
+    /// cell via [`crate::geometry_ops::selector_eval::datum_projection::try_eval_feature_datum_projection`], which
     /// asks `world` — the walk's one resolver, so a datum the walk's slots have
     /// already resolved or reported is answered from its memo — for the
     /// feature's datum: a unique datum ⇒ its `Value`, a zero/many group ⇒ a
@@ -12092,7 +12092,7 @@ impl Engine {
             .collect();
 
         for (cell_id, expr) in candidates {
-            if let Some(value) = crate::geometry_ops::try_eval_feature_datum_projection(
+            if let Some(value) = crate::geometry_ops::selector_eval::datum_projection::try_eval_feature_datum_projection(
                 &expr,
                 values,
                 world,
@@ -12515,7 +12515,7 @@ impl Engine {
     /// Cells whose dispatch returns `None` (non-AdHocSelector expression,
     /// `@point`, missing `named_steps` entry, non-string-literal arg) are
     /// left untouched — see
-    /// [`crate::geometry_ops::try_eval_ad_hoc_selector`]'s `None`-return
+    /// [`crate::geometry_ops::selector_eval::ad_hoc::try_eval_ad_hoc_selector`]'s `None`-return
     /// contract.
     ///
     /// Cells that dispatch but fail to resolve (Unresolved /
@@ -12551,7 +12551,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_ad_hoc_selector(
+            if let Some(value) = crate::geometry_ops::selector_eval::ad_hoc::try_eval_ad_hoc_selector(
                 default_expr,
                 named_steps,
                 kernel,

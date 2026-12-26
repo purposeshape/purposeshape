@@ -207,7 +207,7 @@ pub use dispatcher::{
     unpinned_kernel_loaded_diagnostic,
 };
 pub use engine_build::forward_solid_attribute_on_ingest;
-pub use geometry_ops::try_eval_ad_hoc_selector;
+pub use geometry_ops::selector_eval::ad_hoc::try_eval_ad_hoc_selector;
 pub use kernel_attribute_hook::propagate_via_kernel_attribute_hook;
 pub use kernel_registry::{
     collect_registry, pick_lexmin_brep_kernel, pick_lexmin_kernel, registry,
@@ -1637,7 +1637,7 @@ pub(crate) fn eval_ctx_with_meta<'a>(
 ) -> reify_expr::EvalContext<'a> {
     reify_expr::EvalContext::new(values, functions)
         .with_meta(meta_map)
-        .with_symbolic_selector_ctor(crate::geometry_ops::try_eval_symbolic_topology_selector)
+        .with_symbolic_selector_ctor(crate::geometry_ops::selector_eval::symbolic::try_eval_symbolic_topology_selector)
 }
 
 /// Build the per-template meta-map consumed by `eval_ctx_with_meta`.

@@ -59,7 +59,7 @@ crates/reify-compiler/src/scc.rs 2
 crates/reify-compiler/src/termination.rs 4
 crates/reify-compiler/src/traits.rs 12
 crates/reify-compiler/src/type_arg_bounds.rs 3
-crates/reify-compiler/src/type_resolution.rs 22
+crates/reify-compiler/src/type_resolution.rs 19
 crates/reify-compiler/src/use_site_type_args.rs 1
 crates/reify-compiler/src/variant_construct.rs 1
 crates/reify-eval/src/compute_targets/bc_resolve.rs 3
@@ -78,12 +78,17 @@ crates/reify-eval/src/engine_compute.rs 1
 crates/reify-eval/src/engine_constraints.rs 1
 crates/reify-eval/src/engine_edit.rs 6
 crates/reify-eval/src/engine_eval.rs 19
-crates/reify-eval/src/geometry_ops.rs 72
+crates/reify-eval/src/geometry_ops.rs 49
 crates/reify-eval/src/geometry_ops/args/named.rs 5
 crates/reify-eval/src/geometry_ops/args/positional.rs 9
 crates/reify-eval/src/geometry_ops/kinematic.rs 3
 crates/reify-eval/src/geometry_ops/pose.rs 10
 crates/reify-eval/src/geometry_ops/query.rs 29
+crates/reify-eval/src/geometry_ops/selector_eval/ad_hoc.rs 2
+crates/reify-eval/src/geometry_ops/selector_eval/leaf.rs 1
+crates/reify-eval/src/geometry_ops/selector_eval/live.rs 4
+crates/reify-eval/src/geometry_ops/selector_eval/subhandles.rs 15
+crates/reify-eval/src/geometry_ops/selector_eval/symbolic.rs 1
 crates/reify-eval/src/morph_producer.rs 1
 crates/reify-eval/src/realization_content.rs 4
 crates/reify-eval/src/realized_world.rs 6

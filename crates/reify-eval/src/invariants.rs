@@ -75,11 +75,14 @@ pub struct StaleUndefViolation {
 ///    anywhere in its tree. Recognised via two complementary mechanisms
 ///    (see [`is_build_only_dispatch_call`]). The primary one is a DERIVED
 ///    STRUCTURAL rule (task γ / #4954): a call that *consumes* a geometry/
-///    selector value (`geometry_ops::consumes_geometry_or_selector` — keyed
-///    on argument static types) but is NOT one of the kernel-free symbolic-
-///    eval-wired selector ctors (the single list of those is
-///    `geometry_ops::symbolic_eval_helper_for_name`, read through
-///    `geometry_ops::is_symbolic_eval_wired_selector_ctor`) resolves only
+///    selector value
+///    (`geometry_ops::selector_eval::symbolic::consumes_geometry_or_selector`
+///    — keyed on argument static types) but is NOT one of the kernel-free
+///    symbolic-eval-wired selector ctors (the single list of those is
+///    `geometry_ops::selector_eval::symbolic::symbolic_eval_helper_for_name`,
+///    read through
+///    `geometry_ops::selector_eval::symbolic::is_symbolic_eval_wired_selector_ctor`)
+///    resolves only
 ///    against a realized kernel; likewise a feature→datum projection
 ///    (`geometry_ops::query::is_feature_datum_projection_call`) or an ad-hoc
 ///    topology selector (`CompiledExprKind::AdHocSelector`, e.g.
@@ -227,7 +230,8 @@ pub fn check_no_stale_undef(
         // limitation, not staleness. NOT build()-only: a selector
         // constructor the kernel-free symbolic eval resolves to a
         // `Value::Selector` (the single list of them is
-        // `geometry_ops::symbolic_eval_helper_for_name`), so clause 8
+        // `geometry_ops::selector_eval::symbolic::symbolic_eval_helper_for_name`),
+        // so clause 8
         // deliberately does not exempt a still-Undef one.
         if expr_requires_build_only_resolution(expr, functions) {
             continue;
@@ -280,7 +284,7 @@ impl crate::Engine {
 
 /// Query-family name registries for build()-only ops that consume ABSTRACTED
 /// handles (mechanism snapshots, body-ids), NOT a raw geometry/selector value
-/// — so the structural [`geometry_ops::consumes_geometry_or_selector`] rule
+/// — so the structural [`geometry_ops::selector_eval::symbolic::consumes_geometry_or_selector`] rule
 /// cannot see them and they are keyed by name. Mirror the build-path dispatch
 /// tables (`reify_compiler::units::DYNAMICS_QUERY_NAMES`, units.rs:870;
 /// `try_eval_kinematic_query`'s `KinematicHelper` arms) — kept as small local
@@ -302,11 +306,12 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 ///    type).
 ///
 /// 2. The DERIVED STRUCTURAL RULE (task γ / #4954): a call that *consumes* a
-///    geometry/selector value ([`geometry_ops::consumes_geometry_or_selector`],
+///    geometry/selector value ([`geometry_ops::selector_eval::symbolic::consumes_geometry_or_selector`],
 ///    keyed on argument static types) but is NOT one of the kernel-free
 ///    symbolic-eval-wired selector ctors
-///    ([`geometry_ops::is_symbolic_eval_wired_selector_ctor`], which reads the
-///    single list of them, `geometry_ops::symbolic_eval_helper_for_name`).
+///    ([`geometry_ops::selector_eval::symbolic::is_symbolic_eval_wired_selector_ctor`], which reads the
+///    single list of them,
+///    `geometry_ops::selector_eval::symbolic::symbolic_eval_helper_for_name`).
 ///    This CLOSES the class the old clause-8 name lists missed — GD&T
 ///    `max_deviation`, `split`, `feature`, the conformance queries, AND any
 ///    future geometry-arg consumer — with no per-name upkeep. The eval-wired
@@ -342,8 +347,8 @@ fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
     }
     // (2) Derived structural rule: consumes a geometry/selector value, yet is
     // not resolved by the kernel-free symbolic-eval pass ⇒ build()-only.
-    if crate::geometry_ops::consumes_geometry_or_selector(expr)
-        && !crate::geometry_ops::is_symbolic_eval_wired_selector_ctor(expr)
+    if crate::geometry_ops::selector_eval::symbolic::consumes_geometry_or_selector(expr)
+        && !crate::geometry_ops::selector_eval::symbolic::is_symbolic_eval_wired_selector_ctor(expr)
     {
         return true;
     }

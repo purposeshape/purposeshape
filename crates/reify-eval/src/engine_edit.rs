@@ -1423,7 +1423,7 @@ impl Engine {
                         .unwrap_or_else(|| {
                             let mut sel_diags: Vec<reify_core::Diagnostic> = Vec::new();
                             let selector_val =
-                                crate::geometry_ops::try_eval_symbolic_topology_selector(
+                                crate::geometry_ops::selector_eval::symbolic::try_eval_symbolic_topology_selector(
                                     expr,
                                     &values,
                                     &mut sel_diags,
@@ -4726,7 +4726,7 @@ impl Engine {
         // eval() and eval_cached() calls above so the edit/incremental path
         // also sees symbolic topology selectors.  Runs after handle-mint.
         let selector_mint_flipped =
-            crate::geometry_ops::mint_symbolic_topology_selectors_into_values(
+            crate::geometry_ops::selector_eval::symbolic::mint_symbolic_topology_selectors_into_values(
                 module,
                 &mut values,
                 &mut diagnostics,
