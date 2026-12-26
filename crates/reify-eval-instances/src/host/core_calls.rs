@@ -71,7 +71,7 @@ use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Demand, DuplicateKind, Erased, Event, Failure, Input, InputKey,
-    Kind, KindId, Outcome, Path, Snapshot,
+    Kind, KindId, Outcome, OutsideEngine, Path, Snapshot,
 };
 
 use crate::ambiguous_declaration::AmbiguousDeclaration;
@@ -181,9 +181,16 @@ impl Registration {
     }
 
     /// This registration with the resource `R` too, made by `make` once
-    /// the core is built.
+    /// the core is built. `make` returns the resource with the outside
+    /// engine it calls, its name and version, or `OutsideEngine::none()`
+    /// where it calls none, as `Core::add_resource` takes it: a section on
+    /// `R` puts that engine into the key of the body that asked for it
+    /// (evaluation-core contract 5.1, 5.5).
     // G-allow: leaf ο registers the real search's arithmetic resource through it (PRD solve-on-the-core 12.2, #11855)
-    pub fn resource<R: 'static>(mut self, make: impl FnOnce() -> R + Send + 'static) -> Self {
+    pub fn resource<R: 'static>(
+        mut self,
+        make: impl FnOnce() -> (R, OutsideEngine) + Send + 'static,
+    ) -> Self {
         self.resources
             .push(Box::new(move |core: &mut Core| core.add_resource(make)));
         self

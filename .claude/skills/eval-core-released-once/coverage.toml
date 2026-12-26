@@ -13,13 +13,16 @@ count before the send); `ThingsMade`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resource.rs'
-blob = '44b981aa74bee5a89a023a9b8c3e67d07b1776f3'
+blob = '78eb8f1bdb89aae5f43acf277001e27d923a22fe'
 what = '''
 `Resources::add` and `start` (the thread and the count a section's things go
 home to), `mark_dead`, `pending_releases`, `acknowledge_release`; `serve` (a
-section, a release, a stop; a dead resource drops both unrun and still
-reports; the thread serves past its core until all it made is released);
-`Drop for Resources` (stop, wait, untaken reports, `join_unless_held`)'''
+section, a release, a stop; a dead resource drops both unrun and still reports;
+the thread serves past its core until all it made is released); `Drop for
+Resources` (stop, wait, untaken reports, `join_unless_held`); since #12077
+`add` waits for the make, which `serve` runs first and whose outside engine
+(none where it panicked) it sends back before serving any job, and keeps that
+engine'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/reach.rs'
@@ -48,7 +51,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -64,14 +67,17 @@ and let no holder go; `take_events`, `into_store`, `selected_store`; that
 before the resources are stopped; since #12070 `end` and `end_exhausted` by
 `let_go_ended`, which empties a finished snapshot's kept set and lets its
 remembered result go in one step, and `trim` and `keep_store_within_budgets` by
-`Indexes::trim_keepers`'''
+`Indexes::trim_keepers`; since #12077 the `Ask::Exclusive` arm of `advance`
+takes the run's section step and notes it (`noted_request_dropped_the_run`)
+before it starts the section, which can drop the run there as at a read
+request, releasing what it holds as any drop does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '93838a6c5bee3c1b5e2a61797a98776dd67af83a'
+blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
 what = '''
-`Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`,
-`take_poll`'''
+`Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`, `take_poll`;
+since #12077 `Task::ran_section`, which lets no holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
@@ -91,9 +97,10 @@ an absent result while an entry of an open index was answered from its key,
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09263bc1dc547c6cf2ea64122a4770d94be4ab60'
+blob = '28864adaee957f6a93c29a54882ccb018cdf0ae0'
 what = '''
-`Store::remove_results`, `selected`, `clear`'''
+`Store::remove_results`, `selected`, `clear`; since #12077 `Stored::Next` holds
+a section step too, which holds no thing'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -105,7 +112,8 @@ one-step end empties the kept set and lets the remembered result go; the
 index's own entries stay until it is pruned), `trim_keepers` (each remembered
 result that no longer holds let go before a trim or a store-budget check counts
 holders) and `take_by_race` (a remembered result replaced lets the one before
-go)'''
+go); since #12077 `Entry::engines` (in `entry.rs` since #12070), which holds no
+thing'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept_set.rs'
@@ -168,11 +176,12 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '04b0286fbe9d6bf2919c47276370a040613df712'
+blob = '71db0623e8169cd8e428bcf169a43f8c14a19075'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),
-`ungated_holding_releases_in`, `ToyKernel::die` and `Dies`'''
+`ungated_holding_releases_in`, `ToyKernel::die` and `Dies`; since #12077 the
+kernel's make returns it with the outside engine `toy.kernel` at version 1'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/logged.rs'

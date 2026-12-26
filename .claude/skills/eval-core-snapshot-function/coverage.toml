@@ -5,14 +5,18 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = '134a8b0ce60e9ef6cacccaf748ff7ed44672f8c5'
+blob = 'fbc1110a2588bd779b7a6808fcb171269fd73640'
 what = '''
 `Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`,
 `wait`, `run`, `drain`, `trim`: the calls the moves make; `Core::reads` and
 `readers` (since #10576), which P9 judges as an observation at each step;
 `Core::store_size` and `selected_store` (since #10573), which P10 judges as an
 observation after each trim and at a session's end; `Core::last_final` (since
-#10574), which P11 judges as an observation beside each answer told'''
+#10574), which P11 judges as an observation beside each answer told;
+`Core::add_resource` and `add_resource_in`, whose make returns the resource
+with the outside engine it states and which return once the make has (since
+#12077), the setup call of every walk on the toy kernel, whose make states
+`toy.kernel` at version 1'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/snapshot.rs'
@@ -27,7 +31,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -50,36 +54,36 @@ deferring (`defer`)), `settled` (since the ruling's S: a node answered, by
 inputs, by `end_outside`, leaves `loose`), `state_fingerprint` (since the
 ruling's C it describes `loose`, since how many bookkeeping steps the next drop
 counts turns on it; judged by `tests/eval_core/fingerprint.rs`, and by the
-walks, which merge), `turn`,
-`wait`, `run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`,
-`answer_again`, `walk_on`, `walk_on_snapshot`, `walk_ended`,
+walks, which merge), `turn`, `wait`, `run`, `drain`, `deliver_one`, `recheck`,
+`step_confirmer`, `answer_again`, `walk_on`, `walk_on_snapshot`, `walk_ended`,
 `drop_unawaited_work` and `drop_loose_work` (since #11524, in place of
 `drop_unwanted_work` and `drop_work_not_awaited` and called where they were:
 the restart roots let go of, then each node of `loose`, every node handed in
 while in progress and undemanded, taken out and counted a bookkeeping step (a
 leftover, awaited again or out of progress since, too) and withdrawn while it
 is in progress and `Waits::is_demanded` is false, what each withdrawal loosens
-taken the same way until `loose` is empty; at rest every node in progress that no demanded path waits on is in
-`loose`, so a drop withdraws what the whole pass did; since #11524's review,
-with debug assertions on, `check_loose` checks exactly that as each drop
-starts, and `check_wanted_marks`, as `sync_roots` starts, that the nodes
-`Mark::Wanted` is on are the nodes live requests want, each panicking where it
-does not hold and moving no counter), `drop_work_if_unwanted` (the work dropped
-where a node has just lost a waiter, if that node is now unwanted), the
-`Ask::Read` arm of `advance` (a run's joiners released at its request, and the
-run dropped there when nothing else waits on it), `break_rings` (since #11524
-the lookups and re-checks it made to miss are marked `Mark::Restarted` in the
-wait relation, in place of those it last marked, where they were the executor's
-`restarted`; then `drop_loose_work`), `refuse_stuck`, `charge_resolution`,
-`end_exhausted` (since #10573: how a budget ends a request),
-`keep_store_within_budgets` (since #10573: a store budget met by trimming only
-where trimming all it may would meet it, else its request ended with nothing
-dropped for it, then a prune; no walk offers a store budget), `trim` (since
-#10573), `tell`; `reads` and `readers` (since #10576), which find the path
-without interning it (`PathTable::find`); since #10574 `walk_ended` (it asserts
-that its end answers no node a live request is owed, told pending: such a node
-is told its final where it is answered, by `finish::released`, and is worked
-out for none of them on that account), `end_outside` (a pending answer carrying
+taken the same way until `loose` is empty; at rest every node in progress that
+no demanded path waits on is in `loose`, so a drop withdraws what the whole
+pass did; since #11524's review, with debug assertions on, `check_loose` checks
+exactly that as each drop starts, and `check_wanted_marks`, as `sync_roots`
+starts, that the nodes `Mark::Wanted` is on are the nodes live requests want,
+each panicking where it does not hold and moving no counter),
+`drop_work_if_unwanted` (the work dropped where a node has just lost a waiter,
+if that node is now unwanted), the `Ask::Read` arm of `advance` (a run's
+joiners released at its request, and the run dropped there when nothing else
+waits on it), `break_rings` (since #11524 the lookups and re-checks it made to
+miss are marked `Mark::Restarted` in the wait relation, in place of those it
+last marked, where they were the executor's `restarted`; then
+`drop_loose_work`), `refuse_stuck`, `charge_resolution`, `end_exhausted` (since
+#10573: how a budget ends a request), `keep_store_within_budgets` (since
+#10573: a store budget met by trimming only where trimming all it may would
+meet it, else its request ended with nothing dropped for it, then a prune; no
+walk offers a store budget), `trim` (since #10573), `tell`; `reads` and
+`readers` (since #10576), which find the path without interning it
+(`PathTable::find`); since #10574 `walk_ended` (it asserts that its end answers
+no node a live request is owed, told pending: such a node is told its final
+where it is answered, by `finish::released`, and is worked out for none of them
+on that account), `end_outside` (a pending answer carrying
 `Indexes::last_final`; since #11524 what its failure's waiters loosened goes to
 `loose`, and it drops where a wait was released, by `drop_unawaited_work`) and
 `last_final`; since #12076 `finish` first measures a run's outcome
@@ -91,7 +95,15 @@ to `Confirming::start` in place of keeping them before it, `end` and
 where the snapshot's walk has ended, `Indexes::let_go_kept`, its precondition
 asserted under debug assertions; by `release` otherwise), `work` counts the
 bookkeeping steps an answer's filing took, and `trim` and
-`keep_store_within_budgets` take their keepers from `Indexes::trim_keepers`'''
+`keep_store_within_budgets` take their keepers from `Indexes::trim_keepers`;
+since #12077 `follow`'s section arm (a section step, stored or made by a run in
+flight, taken with the engine this core's resource states, a miss where it
+states none), `noted_request_dropped_the_run` (shared by the `Ask::Read` arm
+and the `Ask::Exclusive` arm of `advance`, which takes the run's section step
+where its core states an engine for the resource), `engines_so_far` for
+`withdraw`, and the core's engines handed to `open_check`, `finish` and
+`rederive`: every toy-kernel section a walk runs takes a step, which moves
+session and merge counts and no rule'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -175,7 +187,7 @@ moved to `entry.rs`, and the kept set to `kept_set.rs`, with #12070'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '6f90f82db5a5ea689a65b0f8e28f83da12fbcc7b'
+blob = '09fae2779dbd481640e3c04018781a5eba50adca'
 what = '''
 since #12070, out of `index.rs`: `Entry::declared_child`, the one rule that a
 node one step below an answer, at a step its run declared, is a child it
@@ -187,7 +199,9 @@ reads one at a time, and `classified_reads`, `linked_reads`, `back_reads` and
 `kept_path`, built on them; `impl Fingerprinted for Place`, for `Views`, for
 `Entry` and for `Order`: what each describes of itself and what it leaves out
 by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, and
-by the walks, which merge ("The fingerprint")'''
+by the walks, which merge ("The fingerprint"); since #12077 `Entry::engines`,
+described by `impl Fingerprinted for Entry`, which no test shows to matter
+(SKILL.md, \"Shown by no test to matter\")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept_set.rs'
@@ -249,14 +263,16 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '5a969de621f07f9aba20d0a5b445cb677d772edc'
+blob = '98ca3a44b5c081a210cfccd6689671c71ded56d5'
 what = '''
 since #10574: `finish::failed_outside` (the requests told pending, each owed
 the final from then on, none told pending there twice) and `finish::released`
 (those owed told the final with those that want it), each handing back since
 #11524 what its changes to the waits and the wanted roots loosened; since
 #12070 `Answered` carries the bookkeeping steps filing the answer took
-(`Indexes::file`)'''
+(`Indexes::file`); since #12077 `finish::filed` puts the engines of the run's
+sections in its answer (`Entry::engines`) and frames a record against the
+core's engines (`Place::engines`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
@@ -304,7 +320,7 @@ content'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09263bc1dc547c6cf2ea64122a4770d94be4ab60'
+blob = '28864adaee957f6a93c29a54882ccb018cdf0ae0'
 what = '''
 since #10573: `Store::reached`, `results`, `remove_results`, `size` (the
 running total `charge.rs` keeps, in bytes, which P10 recounts), and the reach
@@ -313,8 +329,9 @@ key `file` and `file_rested_on` report for the result they keep
 (`store::Answering`, since #11996); `impl Fingerprinted for StoredResult`, for
 `Reach`, for `Marks`, for `Stored`, for `Entry` and for `Store`: what each
 describes of itself and what it leaves out by name, judged by the soundness
-test and `tests/eval_core/fingerprint.rs`, and by the walks, which
-merge ("The fingerprint")'''
+test and `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
+fingerprint"); since #12077 `Stored::Next` holds a read or a section
+(`key::Next`), which `impl Fingerprinted for Stored` describes through `Next`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/charge.rs'
@@ -378,7 +395,7 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = '7bb148757de92036fb26a5ac6232bc3b7bfb4062'
+blob = 'b5cf47b4dd6b258662ee2c6d7e7ef6b2fde55101'
 what = '''
 `InProgress`: the runs in flight a lookup at a key where nothing is filed
 follows (the request a run made there) or joins (a run standing there), on
@@ -386,7 +403,9 @@ whichever snapshot: a join is a wait, lookup → run, released as the run makes
 its request there or ends; `impl Fingerprinted for InProgress` and for `Run`:
 what each describes of itself and what it leaves out by name, judged by the
 soundness test and `tests/eval_core/fingerprint.rs`, and by the walks, which
-merge ("The fingerprint")'''
+merge ("The fingerprint"); since #12077 the request a run made at a key is a
+read or a section (`key::Next`), described through `Next`, so a lookup follows
+a run's section request and a joiner is released at it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
@@ -423,6 +442,15 @@ record does not list needs an entry here, since the gate sees only listed
 files), with `Intermediates::describe` and `task::describe_partials`. Judged by
 the soundness test and `tests/eval_core/fingerprint.rs`, and by the walks, which
 merge ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/engine.rs'
+blob = '3ea4311e68da7b5ac86435e19c5b54a8f69ad1d4'
+what = '''
+`impl Fingerprinted for OutsideEngine`, for `EngineUse` and for `Engines`
+(since #12077): what each describes of itself, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
+fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
@@ -480,21 +508,24 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
+blob = '34df79bcd6d52b90fa6c10f48da0a47844a02d74'
 what = '''
 `impl Fingerprinted for Key` and for `Chain`: what each describes of itself and
 what it leaves out by name, judged by the soundness test and
 `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
-fingerprint")'''
+fingerprint"); since #12077 `impl Fingerprinted for Next` (a read by its items,
+a section by its resource's type) and `Chain`'s engines, described, the second
+shown by no test to matter (SKILL.md, \"Shown by no test to matter\")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '2063889a5d4de4361f3fc4c970fd8bb275cb794a'
+blob = '3989670b39fb037867b824aa51d19f491424d1e2'
 what = '''
 `impl Fingerprinted for Lookup` and for `Check`: what each describes of itself
 and what it leaves out by name, judged by the soundness test and
 `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
-fingerprint")'''
+fingerprint"); since #12077 `Lookup::engines`, described, which no test shows
+to matter (SKILL.md, \"Shown by no test to matter\")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/mailbox.rs'
@@ -562,21 +593,26 @@ and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resource.rs'
-blob = '44b981aa74bee5a89a023a9b8c3e67d07b1776f3'
+blob = '78eb8f1bdb89aae5f43acf277001e27d923a22fe'
 what = '''
 `impl Fingerprinted for Resources`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
 `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
-fingerprint")'''
+fingerprint"); since #12077 `Resources.engines`, the outside engine each
+resource states, described, which
+`fingerprint::the_engine_a_resource_states_is_in_the_fingerprint` shows
+(SKILL.md, \"The fingerprint, a part left out\")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rested_on.rs'
-blob = 'e99b2a36d2ae366b71b987e55b7d233756452130'
+blob = '85f007cb312ada5ef5ddd57cd98bc8e58079f1b9'
 what = '''
 `impl Fingerprinted for Read`, for `Site`, for `RestedOn`, for `Trials` and for
 `Recording`: what each describes of itself and what it leaves out by name,
 judged by the soundness test and `tests/eval_core/fingerprint.rs`, and by the
-walks, which merge ("The fingerprint")'''
+walks, which merge ("The fingerprint"); since #12077 `Recording`'s engines,
+which make it not quiet, shown by no test to matter (SKILL.md, \"Shown by no
+test to matter\")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/serve/section.rs'
@@ -591,12 +627,14 @@ fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '93838a6c5bee3c1b5e2a61797a98776dd67af83a'
+blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
 what = '''
 `impl Fingerprinted for Task`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
 and by the walks, which merge ("The fingerprint"); and
-`task::describe_partials`, read-only, which the fingerprint needs'''
+`task::describe_partials`, read-only, which the fingerprint needs; since #12077
+`Task::ran_section` and `Task::engines`, which change its chain and recording,
+each described where it lives'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/unrepeatable.rs'

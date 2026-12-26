@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 
 use reify_eval_core::{
     Answer, Binding, Builder, Core, Cx, Declaration, Erased, Hash128, Held, Input, InputKey, Kind,
-    KindId, Outcome, Path, Produced, Ref, Release, RequestError, Root, Section, Step, Value,
+    KindId, Outcome, OutsideEngine, Path, Produced, Ref, Release, RequestError, Root, Section,
+    Step, Value,
 };
 use reify_eval_kind_checks::{
     Answered, At, Entry, FreshMismatch, Mismatch, OnePerRequest, Place, PlaceMembers, Unrelated,
@@ -190,7 +191,7 @@ fn registration() -> Registration {
         .kind::<MintsIntoResult>()
         .kind::<Marks>()
         .kind::<Examines>()
-        .resource(Kernel::default)
+        .resource(|| (Kernel::default(), OutsideEngine::none()))
 }
 
 /// A builder of exactly the test kinds.

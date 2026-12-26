@@ -6,8 +6,8 @@ use std::any::type_name;
 use std::thread;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Cx, Declaration, Event, Held, Kind, KindId, Outcome, OutsideFailure,
-    Path, Produced, Ref, Release, ResourceDeath, Root, Turn,
+    Answer, Budget, Builder, Cx, Declaration, Event, Held, Kind, KindId, Outcome, OutsideEngine,
+    OutsideFailure, Path, Produced, Ref, Release, ResourceDeath, Root, Turn,
 };
 
 use crate::toy::{self, BoxHandle, BoxShape, Cell, ToyKernel, Watch};
@@ -320,7 +320,7 @@ impl Kind for OnUnmade {
 #[test]
 fn a_section_on_a_resource_whose_making_panicked_is_pending_with_that_panic() {
     let mut core = Builder::new().kind::<OnUnmade>().expect("one kind").build();
-    core.add_resource(|| -> Unmade { panic!("the resource could not be made") });
+    core.add_resource(|| -> (Unmade, OutsideEngine) { panic!("the resource could not be made") });
     let snapshot = core.snapshot([toy::root("doomed", Declaration::new(OnUnmade::ID))]);
 
     let request = core.evaluate(&snapshot, toy::roots(&["doomed"]), Budget::unlimited());
@@ -397,7 +397,7 @@ fn after_a_release_panics_its_resource_is_dead_and_later_sections_name_that_pani
         .and_then(|builder| builder.kind::<ThrowShard>())
         .expect("distinct kinds")
         .build();
-    core.add_resource(|| Brittle);
+    core.add_resource(|| (Brittle, OutsideEngine::none()));
     let snapshot = core.snapshot([
         toy::root("thrown", Declaration::new(ThrowShard::ID)),
         toy::root("shard", Declaration::new(MakeShard::ID)),
@@ -494,7 +494,7 @@ fn a_thing_held_in_the_toy_kernel_is_not_refused_in_a_section_on_another_resourc
         .kind::<HandleOnAbacus>()
         .expect("distinct kinds");
     let mut core = toy::ungated(builder, &Watch::default());
-    core.add_resource(|| Abacus);
+    core.add_resource(|| (Abacus, OutsideEngine::none()));
     let mut inputs = vec![toy::named("side", 2_i64)];
     inputs.extend(toy::root_scope(
         "root",

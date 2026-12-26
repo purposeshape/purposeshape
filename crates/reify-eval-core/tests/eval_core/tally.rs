@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use reify_eval_core::{Core, Cx, Input, InputKey, Path};
+use reify_eval_core::{Core, Cx, Input, InputKey, OutsideEngine, Path};
 
 use crate::toy;
 
@@ -43,9 +43,12 @@ impl Tallied {
 pub fn add<K: 'static>(core: &mut Core) -> Tallied {
     let sections = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&sections);
-    core.add_resource(move || Tally::<K> {
-        sections: counted,
-        kind: PhantomData,
+    core.add_resource(move || {
+        let tally = Tally::<K> {
+            sections: counted,
+            kind: PhantomData,
+        };
+        (tally, OutsideEngine::none())
     });
     Tallied { sections }
 }

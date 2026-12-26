@@ -12,7 +12,7 @@
 
 use std::thread::{self, ThreadId};
 
-use reify_eval_core::{Answer, Core, Erased, Event, Store};
+use reify_eval_core::{Answer, Core, Erased, Event, OutsideEngine, Store};
 
 use crate::every_order::orders;
 use crate::held_record::{Reading, Thing};
@@ -335,7 +335,7 @@ fn dropped_as_the_gate_opens(
         watch,
         ..
     } = session;
-    core.add_resource(move || OpensTheGate { _keeper: keeper });
+    core.add_resource(move || (OpensTheGate { _keeper: keeper }, OutsideEngine::none()));
     drop(core);
     words.push("drop the core, which opens the gate".to_string());
     let record = world.record();

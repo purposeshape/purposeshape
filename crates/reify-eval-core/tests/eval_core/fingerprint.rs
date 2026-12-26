@@ -19,6 +19,7 @@ use crate::narrowing_host;
 use crate::sequences::seen::Seen;
 use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
 use crate::trim_kinds;
+use crate::versioned;
 use crate::warm;
 
 /// `top { x = cell[a], y = cell[x, b] }`, a = `a`, b = 10.
@@ -391,6 +392,24 @@ fn a_request_s_store_memory_budget_is_in_the_fingerprint() {
         described(&host)
     };
     assert_ne!(bounded(100), bounded(101));
+}
+
+/// The outside engine a resource states is part of the core's state: a
+/// stored result of a section on that resource is found only where it
+/// states the same one. The calls run no section on it, so the two cores
+/// differ in what their resource states alone.
+#[test]
+fn the_engine_a_resource_states_is_in_the_fingerprint() {
+    let stating = |version: &str| {
+        let mut host = Host::debug();
+        versioned::add_versioned(&mut host.core, version);
+        let _x = host.answered(&[&x()]);
+        host
+    };
+    let (first, second, again) = (stating("1"), stating("2"), stating("1"));
+    assert_eq!(given(&first, &[&x()]), given(&second, &[&x()]));
+    assert_ne!(described(&first), described(&second));
+    assert_eq!(described(&first), described(&again));
 }
 
 const SPENT: OutsideFailure = OutsideFailure::OutOfMemory { resource: "toy" };

@@ -5,6 +5,7 @@
 
 use crate::content::Content;
 use crate::dependence::Dependence;
+use crate::engine::EngineUse;
 use crate::entry::Entry;
 use crate::index::{Index, Indexes, NodeKey, StateId};
 use crate::input::InputKey;
@@ -269,7 +270,8 @@ pub(crate) fn declared_by_independent_run(
 
 /// Notes the final answer `entry` at `key`, with the recipe of the kind
 /// of `kinds` its declaration names, if it has one: the kind whose body or
-/// lookup produced it. An answer that the trials took, computed or found
+/// lookup produced it; and with the engines of the sections that body
+/// asked for, or that lookup passed. An answer that the trials took, computed or found
 /// under them, makes the opener's result not deterministic (contract
 /// 5.6) where it is not claimed deterministic, or where the run that
 /// produced it asked for last time, given something or not (contract
@@ -298,7 +300,8 @@ pub(crate) fn answered(
                 .declaration
                 .as_deref()
                 .and_then(|declaration| kinds.recipe_of(declaration));
-            recording.answered(key, depended, paths.depth(key.path), about_paths, recipe);
+            let depth = paths.depth(key.path);
+            recording.answered(key, depended, depth, about_paths, recipe, &entry.engines);
             if entry.claim == Some(Claim::NotDeterministic) || entry.asked_last_time {
                 recording.took_nondeterministic();
             }
@@ -317,17 +320,19 @@ fn is_above_opener(node: PathId, index: &Index, paths: &PathTable) -> bool {
 /// Notes that the node at `key` left the nodes in progress without
 /// answering, with the `dependence` of what it read so far: it depended
 /// where that is on its view's own substitution. `recipe` names the kind
-/// of the lookup or body working it out, if one was.
+/// of the lookup or body working it out, if one was, and `engines` the
+/// engines of the sections it asked for, or passed, so far.
 pub(crate) fn dropped(
     key: NodeKey,
     dependence: Dependence,
     recipe: Option<Recipe>,
+    engines: &[EngineUse],
     indexes: &Indexes,
     paths: &PathTable,
     records: &mut impl Records,
 ) {
     if let Some(recording) = of(key.state, indexes, records) {
         let depended = dependence.is_own(indexes.of(key.state).level());
-        recording.dropped(key, depended, paths.depth(key.path), recipe);
+        recording.dropped(key, depended, paths.depth(key.path), recipe, engines);
     }
 }

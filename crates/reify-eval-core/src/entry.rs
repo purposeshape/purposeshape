@@ -10,6 +10,7 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::engine::EngineUse;
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::input::InputKey;
 use crate::key::Key;
@@ -66,8 +67,9 @@ pub(crate) enum Views {
 /// of the deepest substitution it depended on, which is never above its
 /// state's own; what it read, and what any views it opened read outside
 /// them; where it stands in its index; what keeps a new snapshot from
-/// inheriting it; and which of its ancestors' runs declared the way down
-/// to it, which says which of its reads are back reads.
+/// inheriting it; which of its ancestors' runs declared the way down
+/// to it, which says which of its reads are back reads; and the outside
+/// engines of the sections its run asked for or its lookup passed.
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub outcome: Outcome<Erased>,
@@ -112,6 +114,12 @@ pub(crate) struct Entry {
     /// While an entry of an open index has it, the failure or absent
     /// outcome stored there is kept from a trim (contract 5.5).
     pub stored_at: Option<Key>,
+    /// The outside engine of each section the run that produced it asked
+    /// for, or each section step the lookup that found it passed, in
+    /// order, as its core's resources state them: what the record of a
+    /// view-opener's trials takes in from it where it depended (contract 6).
+    /// None for an answer no body produced.
+    pub engines: Arc<[EngineUse]>,
 }
 
 impl Entry {
@@ -135,6 +143,7 @@ impl Entry {
             kept: None,
             asked_last_time: false,
             stored_at: None,
+            engines: Arc::new([]),
         }
     }
 
@@ -385,6 +394,7 @@ impl Fingerprinted for Entry {
             kept,
             asked_last_time,
             stored_at,
+            engines,
         } = self;
         canon.quiet(kept.is_none())?;
         canon.item(declaration)?;
@@ -397,7 +407,8 @@ impl Fingerprinted for Entry {
         canon.item(run_declarers)?;
         canon.item(claim)?;
         canon.flag(*asked_last_time);
-        canon.item(stored_at)
+        canon.item(stored_at)?;
+        canon.item(engines)
     }
 }
 

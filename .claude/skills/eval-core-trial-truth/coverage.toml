@@ -11,9 +11,10 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/cx.rs'
-blob = '5fbab4717f54b34d89ee929012467c7146bc12e9'
+blob = 'd8c25c6828722d8fdf71a93c5b6a172eb5484824'
 what = '''
-`Cx::suppose`'''
+`Cx::suppose`; `Cx::exclusive`'s doc (since #12077: the request puts the engine
+its resource states into the body's key), which gives no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/mailbox.rs'
@@ -81,15 +82,16 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '6f90f82db5a5ea689a65b0f8e28f83da12fbcc7b'
+blob = '09fae2779dbd481640e3c04018781a5eba50adca'
 what = '''
 since #12070, out of `index.rs`: `Entry::supposed` (`Supposed`);
 `Entry::outside`, what an inherited opener's views read outside them, kept
-since #10576 beside the members of its record in a `Trials` (`Views::Opened`)'''
+since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
+`Entry::engines` (since #12077), which gives no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'fdf50377e6922485eaa880d5a71721c9ac185156'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -100,29 +102,35 @@ ring's nodes a level, `follow` and `step_check` as far as a lookup under a view
 defers or misses and a stored opener is found again; since #11524 `ensure`,
 `await_opener`, `defer`, `pass_on` and `break_rings` also hand nodes to `loose`
 (`hand_in`, `note_started`) and take an answered one out (`settled`), which
-decides only which work a drop withdraws and gives no answer a level'''
+decides only which work a drop withdraws and gives no answer a level; since
+#12077 `follow`'s section arm, a step past which a lookup under a view goes on
+as at a read request (a miss where its core states no engine), and the
+`Ask::Exclusive` arm of `advance`, whose step changes no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '93838a6c5bee3c1b5e2a61797a98776dd67af83a'
+blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
 what = '''
 `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
-`finish`'''
+`finish`; since #12077 `Task::ran_section` (its chain's step, or past its first
+read through a view the engine in its recording), which changes no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '2063889a5d4de4361f3fc4c970fd8bb275cb794a'
+blob = '3989670b39fb037867b824aa51d19f491424d1e2'
 what = '''
 `Lookup::new`, `advance`, `found`, `dependence` (a result found in the store
 gets the level of the lookup that found it; the store holds no level); since
 #10576 `found` keeps a found opener's members, named at its place, beside what
-its check's view read outside it (`Check::trials`), which adds no level'''
+its check's view read outside it (`Check::trials`), which adds no level; since
+#12077 `advance_section`, which reads no place and adds no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
+blob = '34df79bcd6d52b90fa6c10f48da0a47844a02d74'
 what = '''
-`Key::through_view`, `read_viewed`'''
+`Key::through_view`, `read_viewed`; since #12077 `Key::after_section` and
+`Chain::section`, which hash a section's engine and no dependence'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
@@ -139,11 +147,12 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '5a969de621f07f9aba20d0a5b445cb677d772edc'
+blob = '98ca3a44b5c081a210cfccd6689671c71ded56d5'
 what = '''
 `finish::filed` (the level of a finished answer, which the failure
 `Failure::FunctionPanicked` it gives in place of a held result whose `content`
-panics keeps, since #12076)'''
+panics keeps, since #12076); since #12077 the engines of the run's sections in
+its answer, which carry no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_snapshot.rs'
@@ -191,13 +200,14 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '04b0286fbe9d6bf2919c47276370a040613df712'
+blob = '71db0623e8169cd8e428bcf169a43f8c14a19075'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
 and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
 `unassigned()`, `Part::outcome` and `supposing`, which supposes absent or that
-failure at an unknown, and `part_as`, which answers them before any type
-check'''
+failure at an unknown, and `part_as`, which answers them before any type check;
+since #12077 the toy kernel's make, which returns the kernel with the outside
+engine `toy.kernel` at version 1'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'

@@ -7,7 +7,7 @@
 mod tests {
     use reify_eval_core::{
         Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Erased, Input, InputKey,
-        Kind, KindId, Outcome, Path, Produced, Ref, Root,
+        Kind, KindId, Outcome, OutsideEngine, Path, Produced, Ref, Root,
     };
     use reify_eval_kind_checks::{Answered, At, FreshMismatch, OnePerRequest, order_check};
 
@@ -48,7 +48,7 @@ mod tests {
             .kind::<Turnstile>()
             .expect("a fresh builder has no kinds")
             .build();
-        core.add_resource(|| Turns(0));
+        core.add_resource(|| (Turns(0), OutsideEngine::none()));
         core
     }
 

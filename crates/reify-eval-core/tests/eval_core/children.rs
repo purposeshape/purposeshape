@@ -10,7 +10,7 @@ use reify_eval_core::{
     Step, StepKey, Turn, Wanted,
 };
 
-use crate::kernels::{Kernel, Made};
+use crate::kernels::{self, Made};
 use crate::toy::{self, Call, Calls, Cell, Contented, Members};
 
 /// A cell child given its argument at "0".
@@ -832,9 +832,7 @@ fn three_children_declared_in_one_read_all_on_three_resources_start_before_the_p
         .and_then(|builder| builder.kind::<Made<2>>())
         .expect("distinct kinds");
     let mut core = builder.build();
-    core.add_resource(|| Kernel::<0>);
-    core.add_resource(|| Kernel::<1>);
-    core.add_resource(|| Kernel::<2>);
+    kernels::add_kernels(&mut core);
     let snapshot = core.snapshot([
         toy::named("side", 2_i64),
         toy::root("T", Declaration::new(Three::ID)),

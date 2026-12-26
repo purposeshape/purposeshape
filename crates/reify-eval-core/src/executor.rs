@@ -26,6 +26,7 @@ use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
 use crate::display;
+use crate::engine::{EngineUse, OutsideEngine};
 use crate::entry::{self, Entry};
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
@@ -37,7 +38,7 @@ use crate::input::{Input, InputKey};
 use crate::intermediate::Intermediates;
 use crate::job::Report;
 use crate::kept::{self, Source};
-use crate::key::Key;
+use crate::key::{Key, Next};
 use crate::kinds::Kinds;
 use crate::limit_check;
 use crate::lookup::{CheckStep, Lookup};
@@ -224,7 +225,7 @@ impl Executor {
     pub fn add_resource<R: 'static>(
         &mut self,
         reach: &ResourceReach,
-        make: impl FnOnce() -> R + Send + 'static,
+        make: impl FnOnce() -> (R, OutsideEngine) + Send + 'static,
     ) {
         self.resources.add(reach, make);
     }
@@ -1164,6 +1165,17 @@ impl Executor {
         }
     }
 
+    /// The outside engines of the sections the lookup or body at `key`
+    /// asked for or passed so far, in order; none where there is neither.
+    fn engines_so_far(&self, key: NodeKey) -> Vec<EngineUse> {
+        let engines = match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.engines(),
+            (None, Some(task)) => task.engines(),
+            (None, None) => &[],
+        };
+        engines.to_vec()
+    }
+
     /// The recipe of the kind of the lookup or body working out the node in
     /// progress at `key`; a deferring node, or a path waiting on its
     /// parent, has none.
@@ -1192,6 +1204,18 @@ impl Executor {
             self.queue(key);
             self.drop_work_if_unwanted(declarer);
         }
+    }
+
+    /// Notes that the run at `key` made the request `next` at `at`, a read
+    /// or a section (`InProgress::asks`), and releases the lookups joined
+    /// to it there, each to follow that request itself. True when the run,
+    /// having lost its last waiter so, was dropped (contract 10), so the
+    /// caller must not go on with it.
+    fn noted_request_dropped_the_run(&mut self, key: NodeKey, at: Key, next: Next) -> bool {
+        let joiners = self.in_progress.asks(key, at, next);
+        let released = !joiners.is_empty();
+        self.release_joined(joiners);
+        released && self.drop_work_if_unwanted(key)
     }
 
     /// Drops the work no live request still waits on if the node at `key`,
@@ -1386,9 +1410,10 @@ impl Executor {
     /// abandon.
     fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
         let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
+        let engines = self.engines_so_far(key);
         let (indexes, paths) = (&self.indexes, &self.paths);
         let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
-        recorder::dropped(key, dependence, recipe, indexes, paths, openers);
+        recorder::dropped(key, dependence, recipe, &engines, indexes, paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         let loosened = self.waits.forget(key);
@@ -1806,11 +1831,8 @@ impl Executor {
             }
             Posted::Ask(Ask::Read(wanted)) => {
                 let wanted: Arc<[Wanted]> = wanted.into();
-                let (at, asked) = (task.filed_at(), Arc::clone(&wanted));
-                let joiners = self.in_progress.asks(key, at, asked);
-                let released = !joiners.is_empty();
-                self.release_joined(joiners);
-                if released && self.drop_work_if_unwanted(key) {
+                let at = task.filed_at();
+                if self.noted_request_dropped_the_run(key, at, Next::Read(Arc::clone(&wanted))) {
                     return;
                 }
                 let task = self
@@ -1850,6 +1872,25 @@ impl Executor {
                 wanted,
             }) => self.read_through_view(key, ordinal, &substitution, wanted),
             Posted::Ask(Ask::Exclusive(ask)) => {
+                let at = match self.resources.engines().get(ask.resource) {
+                    Some(engine) => task.ran_section(ask.resource, engine),
+                    None => None,
+                };
+                if let Some(at) = at {
+                    if self.noted_request_dropped_the_run(key, at, Next::Section(ask.resource)) {
+                        return;
+                    }
+                    // From its section request on, the run stands at the
+                    // key past the step, where it makes its next request
+                    // (`InProgress`), unless it stands at a key it has yet
+                    // to reach.
+                    let task = &self.tasks[&key];
+                    self.in_progress.stands(key, task.filed_at());
+                }
+                let task = self
+                    .tasks
+                    .get_mut(&key)
+                    .expect("noting a section request that drops nothing leaves the body");
                 let cancel = task.cancel_flag();
                 match self.in_flight.start(&key, ask, cancel, &mut self.resources) {
                     Ok(serial) => {
@@ -2030,7 +2071,10 @@ impl Executor {
             .advance(answers, self.indexes.of(key.state));
     }
 
-    /// Follows the store for the lookup at `key` from where it stands.
+    /// Follows the store for the lookup at `key` from where it stands. At
+    /// a section step it moves on with the outside engine this core's
+    /// resource of that type states, and misses where this core states
+    /// none for it (contract 5.1).
     fn follow(&mut self, key: NodeKey) {
         loop {
             let index = self.indexes.of(key.state);
@@ -2039,8 +2083,8 @@ impl Executor {
                 .get_mut(&key)
                 .expect("a lookup followed is held");
             self.counters.count_store_lookup();
-            let wanted = match self.store.probe(lookup.key()) {
-                Some(Stored::Next(wanted)) => Arc::clone(wanted),
+            let next = match self.store.probe(lookup.key()) {
+                Some(Stored::Next(next)) => next.clone(),
                 Some(Stored::RestedOn(_)) if key.state.view.is_some() => {
                     return match serve::view_read::opens(index, lookup.dependence()) {
                         Opens::Defers(parent) => self.defer(key, parent),
@@ -2057,8 +2101,18 @@ impl Executor {
                     return self.found(key, result, at);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
-                    Some(wanted) => wanted,
+                    Some(next) => next,
                     None => return self.join_or_miss(key),
+                },
+            };
+            let wanted = match next {
+                Next::Read(wanted) => wanted,
+                Next::Section(resource) => match self.resources.engines().get(resource) {
+                    Some(engine) => {
+                        lookup.advance_section(resource, engine);
+                        continue;
+                    }
+                    None => return self.miss(key),
                 },
             };
             let served = serve::read::serve(
@@ -2222,7 +2276,8 @@ impl Executor {
         let index = self.indexes.of(key.state);
         let declaration = lookup.declaration();
         let depth = self.paths.depth(key.path);
-        if !record.frames(declaration.content(), index.limits(), depth, &self.kinds) {
+        let (kinds, engines) = (&self.kinds, self.resources.engines());
+        if !record.frames(declaration.content(), index.limits(), depth, kinds, engines) {
             return false;
         }
         let opener = Opener {
@@ -2357,12 +2412,6 @@ impl Executor {
             return;
         };
         let transcript = task.take_transcript();
-        let place = finish::Place {
-            path: key.path,
-            paths: &self.paths,
-            limits: self.indexes.of(key.state).limits(),
-            outside_views: key.state.view.is_none(),
-        };
         let finished = task.finish();
         let claim = finish::stood_by(claim, finished.used_previous);
         let kind = finished.declaration.kind();
@@ -2386,6 +2435,13 @@ impl Executor {
         let (kinds, paths) = (&self.kinds, &self.paths);
         self.reruns
             .rerun(first, transcript, kinds, paths, sections, told);
+        let place = finish::Place {
+            path: key.path,
+            paths: &self.paths,
+            limits: self.indexes.of(key.state).limits(),
+            outside_views: key.state.view.is_none(),
+            engines: self.resources.engines(),
+        };
         let filed = finish::filed(
             finished,
             measured,
@@ -2477,7 +2533,16 @@ impl Executor {
         let Some(entry) = index.entry(key.path) else {
             return Verdict::Unchecked;
         };
-        rederive::rederive(key, entry, &self.kinds, &self.store, index, &mut self.paths)
+        let engines = self.resources.engines();
+        rederive::rederive(
+            key,
+            entry,
+            &self.kinds,
+            &self.store,
+            engines,
+            index,
+            &mut self.paths,
+        )
     }
 
     /// What a note of progress is told through (`progress::tell`).

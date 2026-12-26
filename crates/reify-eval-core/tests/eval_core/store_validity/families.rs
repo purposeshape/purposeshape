@@ -3,10 +3,11 @@
 
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Ref, Step};
 
-use super::family::{Family, Holds, Kernel, Varied};
+use super::family::{Family, Holds, Resource, Varied};
 use crate::probe;
 use crate::slow;
 use crate::toy;
+use crate::versioned;
 
 /// The input of `toy::ints`: one int unknown tried at each of `values` in
 /// order, with `constraints` constraints.
@@ -100,7 +101,7 @@ pub fn a_constraint_over_a_call_s_child() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -143,7 +144,7 @@ pub fn limits_on_a_call_and_its_child_under_a_trial() -> Family {
         never_asked: vec![inner("k"), inner("call"), inner("call").child(child_at(1))],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -173,7 +174,7 @@ pub fn a_call_with_too_many_children_under_a_trial() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -213,7 +214,7 @@ pub fn a_solve_over_a_call_s_child_at_two_depths() -> Family {
         never_asked: vec![below(shallow, "k"), below(deep, "k"), below(deep, "c0")],
         places: vec![toy::below("root", shallow), toy::below("root", deep)],
         holds: Holds::ASolveAtEachOfTwoPlaces,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -276,7 +277,7 @@ pub fn a_solve_over_a_call_s_grandchild_at_two_depths() -> Family {
         never_asked: vec![below(shallow, "k"), below(deep, "k"), below(deep, "c0")],
         places: vec![toy::below("root", shallow), toy::below("root", deep)],
         holds: Holds::ASolveAtEachOfTwoPlaces,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -325,7 +326,7 @@ pub fn a_constraint_over_a_child_an_independent_call_declared() -> Family {
         never_asked: vec![toy::member("k"), toy::member("c0")],
         places: Vec::new(),
         holds: Holds::ASolveNeverFiled,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -381,7 +382,7 @@ pub fn a_constraint_over_a_binding_passed_through_a_child_an_independent_call_de
         never_asked: vec![toy::member("k"), toy::member("c0")],
         places: Vec::new(),
         holds: Holds::ASolveNeverFiled,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -470,7 +471,7 @@ pub fn sibling_instances_of_one_source() -> Family {
         ],
         places: vec![toy::member("a1"), toy::member("a2")],
         holds: Holds::ASolveAtEachOfTwoPlaces,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -549,7 +550,7 @@ pub fn a_solve_over_plain_cells() -> Family {
         never_asked: vec![toy::member("t"), toy::member("c0"), toy::member("b")],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -586,7 +587,7 @@ pub fn a_member_over_a_cell_over_an_input() -> Family {
         never_asked: vec![toy::member("t"), toy::member("c1"), toy::member("m")],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -643,7 +644,7 @@ pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> F
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -696,7 +697,7 @@ pub fn cells_behind_a_guard() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::NoSolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -760,7 +761,7 @@ pub fn roots_of_one_source_binding_k() -> Family {
         ],
         places: vec![toy::at("r1"), toy::at("r2")],
         holds: Holds::ASolveAtEachOfTwoPlaces,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -857,7 +858,7 @@ pub fn slots_reading_their_arguments() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -908,7 +909,7 @@ pub fn a_call_declaring_its_child_only_when_on() -> Family {
         never_asked: vec![toy::member("nothing")],
         places: Vec::new(),
         holds: Holds::NoSolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -961,7 +962,7 @@ pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
         never_asked: vec![toy::member("nothing")],
         places: Vec::new(),
         holds: Holds::NoSolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -1020,7 +1021,7 @@ pub fn an_opaque_view_opener_telling_whether_its_read_depended() -> Family {
         never_asked: vec![toy::member("probe"), toy::member("u")],
         places: Vec::new(),
         holds: Holds::NoSolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
     }
 }
 
@@ -1077,7 +1078,79 @@ pub fn a_solve_over_its_unknown_through_a_cell_or_directly() -> Family {
         never_asked: vec![toy::member("u"), toy::member("c")],
         places: Vec::new(),
         holds: Holds::ASolve,
-        kernel: Kernel::Absent,
+        resource: Resource::Absent,
+    }
+}
+
+/// The members of a solve over u tried at 1, 2 and 3, beside three engine
+/// cells (`versioned::EngineCell`): c = u - 2, d = u + 1 and z = u - 1.
+/// Its one constraint is c, as `through_c` says, or u itself.
+fn members_of_a_solve_over_u_beside_engine_cells(through_c: bool) -> Option<Input> {
+    let constraint = match through_c {
+        true => toy::sibling(&["c"]),
+        false => toy::sibling(&["u"]),
+    };
+    let engine_cell_of_u_plus =
+        |shift| versioned::engine_cell_over([toy::sibling(&["u"]), toy::constant(shift)]);
+    Some(toy::input_of(toy::members([
+        (
+            "solve",
+            toy::solve(toy::input("problem"), [toy::sibling(&["u"])], [constraint]),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("c", engine_cell_of_u_plus(-2)),
+        ("d", engine_cell_of_u_plus(1)),
+        ("z", engine_cell_of_u_plus(-1)),
+    ])))
+}
+
+/// A solve whose constraint is the engine cell c = u - 2 or its unknown u
+/// itself, beside the engine cells d = u + 1 and z = u - 1, which nothing
+/// reads. An engine cell whose value is not 0 runs a section on the
+/// versioned engine, which answers the value at version "1" and its
+/// negation at any other; one whose value is 0 answers it with no
+/// section. Through c, a section runs under the trials at 1 and 3: the
+/// solve holds at 2 at version "1" and at 1 at version "2". Directly, no
+/// kind runs under a trial, and it holds at 1 at either. Outside the
+/// trials d always runs its section, and z runs its section where u is 2
+/// and takes its branch with none where u is 1. Its fault class: a key,
+/// or a record of what a solve's trials rested on, that holds no outside
+/// engine of a section run (contract 5.1, 5.3, 6), so that a store handed
+/// to a core whose resource states another engine version serves a result
+/// that version would not give. The members and the unrelated input vary.
+pub fn a_solve_over_its_unknown_through_an_engine_cell_or_directly() -> Family {
+    Family {
+        name: "a solve over its unknown through an engine cell or directly",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints(1..=3, 1)),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "the constraint is the engine cell c = u - 2",
+                        members_of_a_solve_over_u_beside_engine_cells(true),
+                    ),
+                    (
+                        "the constraint is u",
+                        members_of_a_solve_over_u_beside_engine_cells(false),
+                    ),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![
+            toy::member("u"),
+            toy::member("c"),
+            toy::member("d"),
+            toy::member("z"),
+        ],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+        resource: Resource::Versioned,
     }
 }
 
@@ -1107,6 +1180,6 @@ pub fn a_cell_over_a_slow_node() -> Family {
         never_asked: vec![toy::member("p")],
         places: Vec::new(),
         holds: Holds::NoSolve,
-        kernel: Kernel::Toy,
+        resource: Resource::Toy,
     }
 }

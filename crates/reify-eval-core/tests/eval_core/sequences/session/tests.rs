@@ -1,5 +1,6 @@
 use reify_eval_core::{
-    Budget, Builder, Core, Cx, Demand, Kind, KindId, Outcome, OutsideFailure, Produced, Ref, Store,
+    Budget, Builder, Core, Cx, Demand, Kind, KindId, Outcome, OutsideEngine, OutsideFailure,
+    Produced, Ref, Store,
 };
 
 use super::super::case::{Case, HostEvent, Then};
@@ -1295,7 +1296,7 @@ impl Kind for CountingCell {
 
 fn counting_core(store: Store, world: &toy::World, faults: &toy::Faults) -> Core {
     let mut core = with_cell_kind::<CountingCell>(store, world, faults);
-    core.add_resource(|| Ran(0));
+    core.add_resource(|| (Ran(0), OutsideEngine::none()));
     core
 }
 

@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use reify_eval_core::{
     Builder, ClaimFailure, Core, Counters, Cx, Declaration, DisplayRuns, Event, Hash128, Input,
-    InputKey, Kind, KindId, Outcome, Path, Previous, Produced, ReadAnswers, Snapshot,
+    InputKey, Kind, KindId, Outcome, OutsideEngine, Path, Previous, Produced, ReadAnswers,
+    Snapshot,
 };
 
 use crate::toy::{self, Contented, Got, Part, Solution};
@@ -96,9 +97,14 @@ struct Counting {
 fn add_counting(core: &mut Core, panics_at: Option<u64>) -> Arc<AtomicU64> {
     let sections = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&sections);
-    core.add_resource(move || Counting {
-        sections: counted,
-        panics_at,
+    core.add_resource(move || {
+        (
+            Counting {
+                sections: counted,
+                panics_at,
+            },
+            OutsideEngine::none(),
+        )
     });
     sections
 }

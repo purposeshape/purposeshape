@@ -3,7 +3,12 @@
 //! a session asks for and a check compares. A state is one snapshot of
 //! the family: one value chosen for each varied input.
 
+use std::any::type_name;
+
 use reify_eval_core::{Input, InputKey, Path, StepKey};
+
+use crate::toy::ToyKernel;
+use crate::versioned::Versioned;
 
 /// An input that varies, with each value it takes under a label; a value
 /// of none is the input removed.
@@ -23,15 +28,43 @@ pub struct Family {
     /// The places one source of members is instantiated at, if at several.
     pub places: Vec<Path>,
     pub holds: Holds,
-    pub kernel: Kernel,
+    pub resource: Resource,
 }
 
-/// Whether a family's cores carry the toy kernel; only a family with a
-/// node that runs a section on it (slow's last step) needs it.
+/// Which resource a family's cores carry, if any. Only a family with a
+/// node that runs a section on the toy kernel (slow's last step) needs
+/// it, and only a family with an engine cell that runs its section needs
+/// the versioned engine.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kernel {
+pub enum Resource {
     Absent,
     Toy,
+    /// The versioned outside engine of tests/eval_core/versioned.rs
+    /// (`Versioned`): a session's cores state it at version "1", and a
+    /// walk across an engine bump hands the store to cores that state
+    /// "2".
+    Versioned,
+}
+
+impl Resource {
+    /// The resource in words.
+    pub fn named(self) -> &'static str {
+        match self {
+            Resource::Absent => "no resource",
+            Resource::Toy => "toy kernel",
+            Resource::Versioned => "versioned engine",
+        }
+    }
+
+    /// The variant whose cores carry the resource of the type named
+    /// `resource`, if one does.
+    pub fn giving(resource: &str) -> Option<Resource> {
+        match resource {
+            _ if resource == type_name::<ToyKernel>() => Some(Resource::Toy),
+            _ if resource == type_name::<Versioned>() => Some(Resource::Versioned),
+            _ => None,
+        }
+    }
 }
 
 /// What a family holds that a stored result can be of.
@@ -166,7 +199,7 @@ fn shown_key(key: &InputKey) -> String {
 }
 
 mod tests {
-    use super::{Family, Holds, Kernel, Varied};
+    use super::{Family, Holds, Resource, Varied};
     use crate::toy;
 
     fn two_by_two() -> Family {
@@ -188,7 +221,7 @@ mod tests {
             never_asked: Vec::new(),
             places: Vec::new(),
             holds: Holds::NoSolve,
-            kernel: Kernel::Absent,
+            resource: Resource::Absent,
         }
     }
 

@@ -3,7 +3,7 @@
 //! read. The toy cell divides, and division by zero is its own failure.
 
 use reify_eval_core::{
-    Answer, Budget, Cx, Declaration, Failure, Kind, KindId, Outcome, Produced, Ref,
+    Answer, Budget, Cx, Declaration, Failure, Kind, KindId, Outcome, OutsideEngine, Produced, Ref,
 };
 
 use crate::toy::{self, Cell};
@@ -113,7 +113,7 @@ fn a_cell_that_read_a_shape_whose_section_panicked_is_stored_nowhere_and_an_iden
         .kind::<Doomed>()
         .expect("distinct kinds")
         .build();
-    core.add_resource(|| Cursed);
+    core.add_resource(|| (Cursed, OutsideEngine::none()));
     let place = || {
         toy::members([
             ("s", Declaration::new(Doomed::ID)),

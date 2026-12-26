@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use crate::cancel::Cancel;
 use crate::core_id::CoreId;
+use crate::engine::{Engines, OutsideEngine};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::failure::{ResourceDeath, panic_message};
 use crate::held::{ReleaseHome, ThingsMade};
@@ -51,6 +52,8 @@ pub(crate) struct Resources {
     core: CoreId,
     threads: BTreeMap<TypeId, ResourceThread>,
     dead: BTreeMap<TypeId, ResourceDeath>,
+    /// The outside engine each resource made states, by its type.
+    engines: Engines,
     reports_in: Sender<Report>,
     reports: Receiver<Report>,
     pending_releases: Arc<AtomicUsize>,
@@ -64,6 +67,7 @@ impl Resources {
             core,
             threads: BTreeMap::new(),
             dead: BTreeMap::new(),
+            engines: Engines::default(),
             reports_in,
             reports,
             pending_releases: Arc::default(),
@@ -78,7 +82,9 @@ impl Resources {
     /// thread is marked with this core and `reach`, and so is each thing a
     /// section holds in `R`, so that a held thing read on a resource of
     /// type `R` outside `reach` is refused there. The thread is named with
-    /// its core and `R`'s type name.
+    /// its core and `R`'s type name. `make` returns the resource with the
+    /// outside engine it states; this returns once `make` has, keeping that
+    /// engine. A make that panics leaves the resource dead, stating none.
     ///
     /// # Panics
     ///
@@ -86,7 +92,7 @@ impl Resources {
     pub fn add<R: 'static>(
         &mut self,
         reach: &ResourceReach,
-        make: impl FnOnce() -> R + Send + 'static,
+        make: impl FnOnce() -> (R, OutsideEngine) + Send + 'static,
     ) {
         let Entry::Vacant(slot) = self.threads.entry(TypeId::of::<R>()) else {
             panic!(
@@ -95,6 +101,7 @@ impl Resources {
             );
         };
         let (jobs, queued) = channel();
+        let (stated, engine) = channel();
         let reports = self.reports_in.clone();
         let mark = ResourceMark::new(self.core, *reach);
         let made = Arc::<ThingsMade>::default();
@@ -102,7 +109,7 @@ impl Resources {
             .name(format!("{} {}", self.core, type_name::<R>()))
             .spawn({
                 let made = Arc::clone(&made);
-                move || serve(mark, make, queued, reports, &made)
+                move || serve(mark, make, stated, queued, reports, &made)
             })
             .expect("failed to spawn thread");
         slot.insert(ResourceThread {
@@ -111,6 +118,14 @@ impl Resources {
             mark,
             made,
         });
+        if let Ok(Some(engine)) = engine.recv() {
+            self.engines.insert(TypeId::of::<R>(), engine);
+        }
+    }
+
+    /// The outside engine each resource made states.
+    pub fn engines(&self) -> &Engines {
+        &self.engines
     }
 
     /// Queues a section on its resource's thread.
@@ -217,13 +232,19 @@ enum State<R> {
 }
 
 impl<R> State<R> {
-    fn made(make: impl FnOnce() -> R) -> Self {
+    /// The resource `make` made, with the outside engine it states; dead,
+    /// stating none, where `make` panicked.
+    fn made(make: impl FnOnce() -> (R, OutsideEngine)) -> (Self, Option<OutsideEngine>) {
         match guarded(make) {
-            Ok(resource) => State::Alive(resource),
-            Err(message) => State::Dead {
-                death: ResourceDeath::MakePanicked { message },
-                _remains: None,
-            },
+            Ok((resource, engine)) => (State::Alive(resource), Some(engine)),
+            Err(message) => {
+                let death = ResourceDeath::MakePanicked { message };
+                let dead = State::Dead {
+                    death,
+                    _remains: None,
+                };
+                (dead, None)
+            }
         }
     }
 
@@ -238,8 +259,10 @@ impl<R> State<R> {
     }
 }
 
-/// A resource thread. Once making the resource, a section on it or a
-/// release in it panics, the resource is dead: the thread answers each
+/// A resource thread. It makes the resource and sends back on `stated` the
+/// outside engine the make states, or none where it panicked. Once making
+/// the resource, a section on it or a release in it panics, the resource
+/// is dead: the thread answers each
 /// later section `Dead` with what killed it and each release `Released`,
 /// running neither. Every job is answered, so the core never waits on a
 /// report that will not come. After `Stop` it serves on while anything it
@@ -248,13 +271,15 @@ impl<R> State<R> {
 /// a dead one; it stops being counted before it drops it.
 fn serve<R: 'static>(
     mark: ResourceMark,
-    make: impl FnOnce() -> R,
+    make: impl FnOnce() -> (R, OutsideEngine),
+    stated: Sender<Option<OutsideEngine>>,
     jobs: Receiver<Job>,
     reports: Sender<Report>,
     made: &ThingsMade,
 ) {
     mark.serve_here::<R>();
-    let mut state = State::made(make);
+    let (mut state, engine) = State::made(make);
+    let _ = stated.send(engine);
     let mut past_core: Option<WaitingPastCore> = None;
     while !(past_core.is_some() && made.all_released()) {
         let Ok(job) = jobs.recv() else {
@@ -305,8 +330,9 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(work)).map_err(|payload| panic_message(&*payload))
 }
 
-/// The resources the core has, by type, and those dead, with how each
-/// died. A resource's reach is fixed when it is added, and what its thread
+/// The resources the core has, by type, those dead, with how each died,
+/// and the outside engine each states. A resource's reach is fixed when it
+/// is added, and what its thread
 /// has made, released, finished or sent as a section's partial or note is
 /// its own progress. A turn takes the reports in without blocking, so two
 /// cores with one fingerprint differ there only as one core differs from
@@ -317,6 +343,7 @@ impl Fingerprinted for Resources {
             core: _,
             threads,
             dead,
+            engines,
             reports_in: _,
             reports: _,
             pending_releases: _,
@@ -328,6 +355,7 @@ impl Fingerprinted for Resources {
         })?;
         canon.sequence(dead.iter(), |canon, (resource, death)| {
             canon.type_id(*resource).item(death)
-        })
+        })?;
+        canon.item(engines)
     }
 }

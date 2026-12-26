@@ -10,7 +10,8 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Cx, Declaration, Demand, Event, Held, Input, InputKey, Kind,
-    KindId, Outcome, Path, Produced, Release, Root, Value, resources_waiting_past_their_core,
+    KindId, Outcome, OutsideEngine, Path, Produced, Release, Root, Value,
+    resources_waiting_past_their_core,
 };
 
 /// A resource that tells when it is torn down.
@@ -130,7 +131,7 @@ fn the_value<T: Value>(events: &[Event], name: &str) -> Arc<T> {
 fn kernel_core() -> (Core, Receiver<()>) {
     let mut core = core_with_kinds();
     let (torn_down, heard) = channel();
-    core.add_resource(move || Kernel { torn_down });
+    core.add_resource(move || (Kernel { torn_down }, OutsideEngine::new("test.kernel", "1")));
     (core, heard)
 }
 
@@ -169,7 +170,7 @@ fn resources_waiting_past_their_core_are_those_whose_things_are_still_held() {
     );
 
     let mut core = core_with_kinds();
-    core.add_resource(Hoarder::default);
+    core.add_resource(|| (Hoarder::default(), OutsideEngine::none()));
     let events = evaluated(&mut core, "hoard", Hoard::ID);
     drop(events);
     drop(core);

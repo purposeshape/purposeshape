@@ -65,6 +65,12 @@ impl Cx {
 
     /// Runs `section` on the thread of resource `R`, with exclusive use of
     /// it, and waits for what it returns. Other bodies run meanwhile.
+    ///
+    /// The request is a step of the body's key that holds the outside
+    /// engine `R` states (contract 5.1, 5.3), so a result whose run asked
+    /// for it is found only on a core whose resource of type `R` states the
+    /// same engine. A kind calls an outside engine only inside such a
+    /// section (contract O20): an engine called outside one enters no key.
     pub async fn exclusive<R, T, F>(&self, section: F) -> T
     where
         R: 'static,

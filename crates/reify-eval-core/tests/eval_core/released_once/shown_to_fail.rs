@@ -11,7 +11,9 @@
 
 use std::thread::{self, ThreadId};
 
-use reify_eval_core::{Budget, Builder, Cx, Declaration, Kind, KindId, Outcome, Produced, Release};
+use reify_eval_core::{
+    Budget, Builder, Cx, Declaration, Kind, KindId, Outcome, OutsideEngine, Produced, Release,
+};
 
 use crate::held_record::{Record, Thing, Witnessed};
 use crate::logged::Ordinal;
@@ -187,10 +189,13 @@ fn q6_and_q11_fail_where_a_kernel_keeps_a_thing_it_made() {
         .expect("one kind")
         .build();
     let kept = record.clone();
-    core.add_resource(move || Hoard {
-        record: kept,
-        kept: Vec::new(),
-        home: thread::current().id(),
+    core.add_resource(move || {
+        let hoard = Hoard {
+            record: kept,
+            kept: Vec::new(),
+            home: thread::current().id(),
+        };
+        (hoard, OutsideEngine::none())
     });
     let snapshot = core.snapshot([toy::root("h", Declaration::new(HoardsOne::ID))]);
     let request = core.evaluate(&snapshot, toy::roots(&["h"]), Budget::unlimited());

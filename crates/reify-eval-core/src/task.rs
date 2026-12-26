@@ -1,5 +1,6 @@
 //! A running body and what it was started with.
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,6 +13,7 @@ use crate::cx::Cx;
 use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::engine::{EngineUse, OutsideEngine};
 use crate::entry::{Place, Reads};
 use crate::erased_kind::{Body, ErasedKind};
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial, Undescribable};
@@ -152,6 +154,12 @@ impl Task {
 
     pub fn declaration(&self) -> &Arc<Declaration> {
         &self.declaration
+    }
+
+    /// The outside engine of each section its body asked for so far, in
+    /// order (`Chain::engines`).
+    pub fn engines(&self) -> &[EngineUse] {
+        self.chain.engines()
     }
 
     /// The children its answered reads declared.
@@ -310,6 +318,23 @@ impl Task {
                 self.mailbox.note_changed(wanted, changed);
             }
         }
+    }
+
+    /// Records in its chain that its body asked for a section on the
+    /// resource of type `resource`, which states `engine`
+    /// (`Chain::section`): the key the request was made at, where lookups
+    /// follow the step; none once its run has read through a view, when
+    /// the engine is noted in its recording instead, so that it enters the
+    /// frame of the record its run is filed with (contract 6).
+    pub fn ran_section(&mut self, resource: TypeId, engine: &OutsideEngine) -> Option<Key> {
+        let at = self.chain.section(resource, engine);
+        if at.is_none() {
+            self.recording.ran_section(EngineUse {
+                resource,
+                engine: engine.clone(),
+            });
+        }
+        at
     }
 
     pub fn begin_section(&mut self, serial: u64) {

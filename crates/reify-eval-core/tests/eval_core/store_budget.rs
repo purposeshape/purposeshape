@@ -9,8 +9,8 @@ use std::ops::RangeInclusive;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Held, Input,
-    InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Release, RequestError,
-    RequestId, Turn,
+    InputKey, Kind, KindId, Outcome, OutsideEngine, Path, Previous, Produced, Ref, Release,
+    RequestError, RequestId, Turn,
 };
 
 use crate::toy::{self, BoxShape, Cell, Contented, Measure, Shape, Watch, Work};
@@ -1210,7 +1210,12 @@ fn named_edges(k_kind: KindId) -> ([i64; 2], u64) {
         .and_then(|builder| builder.kind::<FirstEdge>())
         .expect("distinct kinds")
         .build();
-    core.add_resource(|| EdgeKernel { builds: 0 });
+    core.add_resource(|| {
+        (
+            EdgeKernel { builds: 0 },
+            OutsideEngine::new("test.edge_kernel", "1"),
+        )
+    });
     let mut inputs = vec![toy::named("side", 1_i64), toy::named("unrelated", 1_i64)];
     inputs.extend(toy::root_scope(
         "root",

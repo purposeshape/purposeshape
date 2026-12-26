@@ -102,7 +102,7 @@ The contract's pseudo-code was never compiled. A probe written for this PRD comp
 - **A body is a future, and it holds nothing of the core's.** The handle a body is given (`Cx`) owns a one-slot mailbox and a cancel flag. A read puts one request in the slot and suspends. The executor serves the request, puts the reply in the slot and queues the body again. So "one request at a time" (O2) is a data structure, and a body cannot keep hold of the core while it waits, because it never has it.
 - **Kinds behind one interface.** A kind author writes a trait with `type Out` and an `async fn run`. The core stores each kind in an erased form that boxes the future. Bodies are `Send`, so running them on several threads later breaks no kind.
 - **Results are typed at each read, over a store that erases them.** A kind declares `type Out`. `cx.read::<T>()` returns an outcome holding a shared pointer to a `T`. The core itself has no type parameter. A read at the wrong type gives the reader a failure outcome that names both types; it is not a panic.
-- **An exclusive resource lives alone on a thread of its own.** `core.add_resource::<R>(make)` runs `make` on a new thread, so a kernel need not be `Send`. `cx.exclusive(section)` posts a synchronous closure to that thread and waits for what it returns. While a section runs, the executor runs other bodies. Shown with a barrier, with no sleep and no clock.
+- **An exclusive resource lives alone on a thread of its own.** `core.add_resource::<R>(make)` runs `make` on a new thread, so a kernel need not be `Send`. *(As built since #12077, `make` returns the resource with the outside engine it calls, `(R, OutsideEngine)`, and `add_resource` waits for it: a section on the resource is a step of the body's key that holds that engine, as contract 5.1, 5.3 and 5.5 state (ruled 2026-12-24, esc-12077-3).)* `cx.exclusive(section)` posts a synchronous closure to that thread and waits for what it returns. While a section runs, the executor runs other bodies. Shown with a barrier, with no sleep and no clock.
 - **The executor is the crate's own**, about 400 lines: a queue ordered by priority and then arrival, no recursion, and the wait relation in one place. A chain of 100,000 dependent cells runs on the default 2 MiB test stack. Neither `futures`' pool nor a tokio runtime offers priority order, dropping by request and a view of who waits for whom without a second structure beside it.
 - **The core starts no thread for bodies.** The host calls `turn()` (run what is ready, never block), `wait()` (block until one section finishes) or `run()` (both, until idle). The thread that calls is the one thread that runs every body. A test is then exactly the order of its calls.
 
@@ -165,7 +165,8 @@ pub enum Outcome<T: ?Sized> { Value(Arc<T>), Failure(Failure), Absent }
 pub struct Produced<T: ?Sized> { pub outcome: Outcome<T>, pub deterministic: bool }
 
 impl Core {                                  // Send; driven through &mut self by one thread
-    pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static);
+    pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> (R, OutsideEngine) + Send + 'static);
+                                             // as built since #12077: make returns the resource and its outside engine
     pub fn turn(&mut self) -> Turn;          // run what is ready; never blocks
     pub fn wait(&mut self) -> Turn;          // block until one section finishes, then take a turn
     pub fn run(&mut self);
