@@ -4,7 +4,7 @@ use serde::Serialize;
 
 /// reify-eval engine_build.rs's (held) export-only diagnostic for an export set
 /// with no product body; export_error_tests pins it against the real engine.
-pub const NO_PRODUCT_BODY_DIAGNOSTIC: &str =
+const NO_PRODUCT_BODY_DIAGNOSTIC: &str =
     "all realized bodies are aux; no product geometry to export";
 
 /// Why the `export` command wrote no file, with the engine's message verbatim.

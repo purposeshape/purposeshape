@@ -223,6 +223,12 @@ export async function takeInitialFileLoadFailure(): Promise<InitialFileLoadFailu
   return invoke<InitialFileLoadFailure | null>('take_initial_file_load_failure');
 }
 
+const EXPORT_ERROR_KIND_VALUES: readonly unknown[] = Object.values(EXPORT_ERROR_KINDS);
+
+function isRawExportError(err: unknown): err is RawExportError {
+  return isPlainObject(err) && EXPORT_ERROR_KIND_VALUES.includes(err['kind']) && typeof err['message'] === 'string';
+}
+
 /**
  * Export geometry to a file in the specified format. Rejects with an ExportError
  * when the `export` command reports why it wrote nothing; any other rejection is
@@ -440,12 +446,6 @@ function isRawSetModeError(err: unknown): err is RawSetModeError {
     err['kind'] === SET_MODE_ERROR_KINDS.debugListenerBind &&
     typeof err['message'] === 'string'
   );
-}
-
-const EXPORT_ERROR_KIND_VALUES: readonly unknown[] = Object.values(EXPORT_ERROR_KINDS);
-
-function isRawExportError(err: unknown): err is RawExportError {
-  return isPlainObject(err) && EXPORT_ERROR_KIND_VALUES.includes(err['kind']) && typeof err['message'] === 'string';
 }
 
 /**
