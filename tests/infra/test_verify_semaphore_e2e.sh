@@ -139,8 +139,10 @@ trap cleanup EXIT
 #                 `timeout … cargo nextest run … 9<&-` (= stub cargo), then
 #                 releases (@@SEMAPHORE_RELEASE@@) — so the slot is held for
 #                 the stub sleep duration.  This is the serialization signal.
-#                 `cargo metadata` instead prints an empty workspace (no
-#                 packages), which the post-nextest check-dep-info step reads.
+#                 `cargo metadata` and `cargo nextest list` instead answer at
+#                 once through cargo-answer.py (below): each test pass's REAL
+#                 naming, build and check-dep-info steps (task 12926) read
+#                 them, and only the run sleeps inside the slot.
 #   npm        — instant exit 0: neutralizes the GUI node lane
 #                 (`npm ci && npm run typecheck && ../scripts/gui-vitest-run.sh`) without any
 #                 network/install/build activity.
@@ -423,21 +425,104 @@ make_stub_bin() {
     # Keeps Section A's >=3000ms hold-serialization discriminator valid:
     #   serialized  ≈ preamble + 2×2s (second run waits behind first's slot-hold)
     #   non-held    ≈ preamble + 2s   (both overlapping)
-    # `cargo metadata` answers an EMPTY workspace whose target dir lies under
-    # the stub dir: a cargo that builds nothing has no test targets, so the
-    # merge/background post-nextest `harness_layout.py check-dep-info` step
-    # checks zero units and passes, never reading the lane's real target/.
+    # Since task 12926 every test pass runs the REAL naming
+    # (scripts/name-test-programs.py: `cargo metadata`) and build
+    # (scripts/build-test-programs.py: `cargo nextest list --list-type
+    # binaries-only`, then `cargo metadata` through canon_run.py exec) steps
+    # inside the slot, then a listing (`cargo nextest list`) and the run. So
+    # `cargo metadata` and every `cargo nextest list` answer at once through
+    # cargo-answer.py, and only the other calls sleep: the slot is held for
+    # one sleep per pass's run, as before the split.
+    # cargo-answer.py's metadata is the workspace's members, read from the
+    # Cargo.toml files, each with one tested lib target and its [features]
+    # table, rooted at a target dir under the stub dir. Naming then names one
+    # lib program per selected package, the build's binaries metadata names
+    # every member's lib with the same package ids (the build's consistency
+    # check passes) and one target platform (the triple the build filters its
+    # `cargo metadata` to), and `harness_layout.py check-dep-info` finds no
+    # integration-test target, so it checks zero units, never reading the
+    # lane's real target/.
     cat > "$dir/cargo" <<'STUB_CARGO'
 #!/usr/bin/env bash
-if [ "${1-}" = metadata ]; then
-    printf '{"packages":[],"workspace_root":"%s","target_directory":"%s"}\n' \
-        "$PWD" "${0%/*}/cargo-target"
-    exit 0
-fi
+case "${1-} ${2-}" in
+    "metadata "* | "nextest list") exec /usr/bin/python3 -I "${0%/*}/cargo-answer.py" "$@" ;;
+esac
 sleep "${REIFY_E2E_CARGO_SLEEP:-0}"
 exit 0
 STUB_CARGO
     chmod +x "$dir/cargo"
+    cat > "$dir/cargo-answer.py" <<'STUB_CARGO_ANSWER'
+import glob
+import json
+import os
+import sys
+import tomllib
+
+root = os.getcwd()
+target_directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cargo-target")
+
+
+def member_packages():
+    with open(os.path.join(root, "Cargo.toml"), "rb") as handle:
+        workspace = tomllib.load(handle)["workspace"]
+    excluded = {os.path.normpath(os.path.join(root, path)) for path in workspace.get("exclude", ())}
+    found = {
+        os.path.normpath(path)
+        for pattern in workspace["members"]
+        for path in glob.glob(os.path.join(root, pattern))
+        if os.path.isfile(os.path.join(path, "Cargo.toml"))
+    }
+    for path in sorted(found - excluded):
+        with open(os.path.join(path, "Cargo.toml"), "rb") as handle:
+            manifest = tomllib.load(handle)
+        name = manifest["package"]["name"]
+        yield {
+            "name": name,
+            "version": "0.0.0",
+            "id": f"path+file://{path}#{name}@0.0.0",
+            "manifest_path": os.path.join(path, "Cargo.toml"),
+            "dependencies": [],
+            "features": manifest.get("features", {}),
+            "targets": [
+                {
+                    "name": name.replace("-", "_"),
+                    "kind": ["lib"],
+                    "crate_types": ["lib"],
+                    "required-features": [],
+                    "src_path": os.path.join(path, "src", "lib.rs"),
+                    "test": True,
+                    "doctest": False,
+                }
+            ],
+        }
+
+
+packages = list(member_packages())
+args = sys.argv[1:]
+if args[:1] == ["metadata"]:
+    answer = {
+        "packages": packages,
+        "workspace_members": [package["id"] for package in packages],
+        "resolve": None,
+        "target_directory": target_directory,
+        "workspace_root": root,
+        "version": 1,
+    }
+elif "binaries-only" in args:
+    answer = {
+        "rust-build-meta": {
+            "target-platforms": [{"triple": "x86_64-unknown-linux-gnu", "target-features": "unknown"}]
+        },
+        "rust-binaries": {
+            package["name"]: {"binary-id": package["name"], "package-id": package["id"], "kind": "lib"}
+            for package in packages
+        },
+    }
+else:
+    answer = {"rust-suites": {}}
+json.dump(answer, sys.stdout)
+sys.stdout.write("\n")
+STUB_CARGO_ANSWER
 
     # stub npm: instant exit 0 — neutralizes gui node lane.
     cat > "$dir/npm" <<'STUB_NPM'
@@ -535,6 +620,36 @@ apply_hermetic_env() {
     # `mktemp -d`), so the path is per-run and is reclaimed by _TMPDIRS cleanup.
     # The guard mkdir -p's it on demand; this helper stays exports-only.
     export REIFY_TS_FRESHNESS_TARGET_DIR="$stubdir.ts-freshness-target"
+    # Keep the build step's `canon_run.py exec -- cargo metadata` on the stub
+    # cargo (task 12926). canon_run.py routes a stamped build directory to
+    # CANON and a fresh one on an enabled host there too, and resolves cargo
+    # by its caller-order rule (the first cargo after the first reify-canon
+    # trampoline on PATH), which on a host with the trampoline installed is
+    # the real cargo. So: a fresh per-run build directory, a host config that
+    # does not exist (canonical builds disabled), and a PATH without
+    # trampoline dirs. Measured 2026-12-26 on a stamped lane with the
+    # trampoline on PATH: without these the stub was bypassed and real
+    # `cargo metadata` answered, whose package ids the stub's binaries
+    # metadata cannot match.
+    export CARGO_TARGET_DIR="$stubdir/cargo-target"
+    export REIFY_CANON_HOST_CONFIG="$stubdir.no-canon-host.toml"
+    # PATH less every directory whose `cargo` carries canon_run.py's
+    # TRAMPOLINE_MARKER in its first bytes. Inline, not a sibling function:
+    # this helper must evaluate on its own (test_tree_sitter_freshness.sh's
+    # test_semaphore_e2e_harness_isolates_the_freshness_guard extracts just
+    # this function's body and runs it).
+    local _kept="" _dir _ifs="$IFS"
+    IFS=:
+    for _dir in $PATH; do
+        # grep -c reads all of head's output, so no SIGPIPE reaches head under pipefail.
+        if [ -f "$_dir/cargo" ] \
+            && head -c 4096 "$_dir/cargo" 2>/dev/null | grep -c -a -F reify-canon-trampoline >/dev/null; then
+            continue
+        fi
+        _kept="${_kept:+$_kept:}$_dir"
+    done
+    IFS="$_ifs"
+    export PATH="$_kept"
     export REIFY_TEST_SEMAPHORE_CONCURRENCY=1
     export REIFY_TEST_SEMAPHORE_LOCK="$lock_base"
     export REIFY_TEST_SEMAPHORE_WAIT="$wait"
@@ -1344,6 +1459,9 @@ capture_plans
 assert "test plan: all nextest run lines carry --config-file with reify-nextest-occt path" \
     bash -c 'printf "%s\n" "$1" | grep -q "cargo nextest run" && ! printf "%s\n" "$1" | grep "cargo nextest run" | grep -v -- "--config-file.*reify-nextest-occt"' \
     _ "$PLAN_TEST_CMDS"
+assert "test plan: every pass's build and listing line carries the same --config-file kind (task 12926)" \
+    bash -c 'printf "%s\n" "$1" | grep -q "cargo nextest list" && printf "%s\n" "$1" | grep -q "scripts/build-test-programs\.py" && ! printf "%s\n" "$1" | grep -E "cargo nextest list|scripts/build-test-programs\.py" | grep -v -- "--config-file.*reify-nextest-occt"' \
+    _ "$PLAN_TEST_CMDS"
 assert ".config/nextest.toml pins occt max-threads=24" \
     grep -qE 'occt = \{ max-threads = 24 \}' "$REPO_ROOT/.config/nextest.toml"
 assert "gen-nextest-config.sh resolves occt cap to 24 (workstation-class injection NPROC=32/MEM=128: min(24,32,64)=24)" \
@@ -1364,23 +1482,30 @@ assert "all plan: gui-feature cargo clippy -p reify-gui ordered BEFORE acquire m
         CHK=$(printf "%s\n" "$1" | grep -n "cargo clippy -p reify-gui --features gui" | head -1 | cut -d: -f1)
         [ -n "$ACQ" ] && [ -n "$CHK" ] && [ "$CHK" -lt "$ACQ" ]
     ' _ "$PLAN_ALL_FULL"
-assert "all plan: every test run line BETWEEN acquire and release markers (task 4862 revert: build inside slot)" \
+# Task 12926 splits each pass into naming, build (scripts/build-test-programs.py),
+# listing (`cargo nextest list`) and run: task 4862's slot rule holds every build
+# line and every listing line inside the slot too.
+assert "all plan: every test build, listing and run line BETWEEN acquire and release markers (task 4862 revert: build inside slot)" \
     bash -c '
         ACQ=$(printf "%s\n" "$1" | grep -n "test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
         REL=$(printf "%s\n" "$1" | grep -n "test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
-        # All test passes are inside the slot; no --no-run filter needed (post-4862 revert).
-        FIRST=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run)" | head -1 | cut -d: -f1)
-        LAST=$(printf "%s\n" "$1" | grep -nE "cargo (test|nextest run)" | tail -1 | cut -d: -f1)
-        [ -n "$ACQ" ] && [ -n "$REL" ] && [ -n "$FIRST" ] && [ -n "$LAST" ]
-        [ "$FIRST" -gt "$ACQ" ] && [ "$LAST" -lt "$REL" ]
+        PASS="cargo (test|nextest run|nextest list)|scripts/build-test-programs\.py"
+        FIRST=$(printf "%s\n" "$1" | grep -nE "$PASS" | head -1 | cut -d: -f1)
+        LAST=$(printf "%s\n" "$1" | grep -nE "$PASS" | tail -1 | cut -d: -f1)
+        # non-vacuity: the plan holds a build line and a listing line at all
+        printf "%s\n" "$1" | grep -c "scripts/build-test-programs\.py" >/dev/null \
+            && printf "%s\n" "$1" | grep -c "cargo nextest list" >/dev/null \
+            && [ -n "$ACQ" ] && [ -n "$REL" ] && [ -n "$FIRST" ] && [ -n "$LAST" ] \
+            && [ "$FIRST" -gt "$ACQ" ] && [ "$LAST" -lt "$REL" ]
     ' _ "$PLAN_ALL_FULL"
-# No --no-run line sits before the acquire marker post-4862; the debug pass's own
-# --no-run build step (task 12901) runs inside the slot, covered by the assertion above.
-assert "all plan: NO 'cargo (test|nextest run) ... --no-run' line before acquire marker (task 4862 revert: build inside slot)" \
+# No build line sits before the acquire marker post-4862: neither a build-script
+# line, a listing, nor a `--no-run` compile pass.
+assert "all plan: NO test build or listing line before acquire marker (task 4862 revert: build inside slot)" \
     bash -c '
         ACQ=$(printf "%s\n" "$1" | grep -n "test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
         [ -n "$ACQ" ] || exit 1
-        ! printf "%s\n" "$1" | head -n "$ACQ" | grep -qE "cargo (test|nextest run).*--no-run"
+        ! printf "%s\n" "$1" | head -n "$ACQ" \
+            | grep -qE "cargo (test|nextest run).*--no-run|cargo nextest list|scripts/build-test-programs\.py"
     ' _ "$PLAN_ALL_FULL"
 
 # task 4853: compile-gate ordering on the test path — compile-gate now sits

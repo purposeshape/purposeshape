@@ -913,10 +913,18 @@ class DepInfoCase(EngineCase):
     def target(self, repo: FixtureRepo) -> Path:
         return repo.root / "target"
 
-    def layout(self, repo: FixtureRepo, subcommand: str = "check-dep-info") -> subprocess.CompletedProcess:
-        result = repo.engine(subcommand, "--target-dir", self.target(repo))
+    def layout(self, repo: FixtureRepo, subcommand: str = "check-dep-info", *extra) -> subprocess.CompletedProcess:
+        result = repo.engine(subcommand, "--target-dir", self.target(repo), *extra)
         self.assert_grammar(result)
         return result
+
+    def left_out_file(self, *binary_ids: str) -> Path:
+        """A left-out file outside the fixture repo, one binary id per line."""
+        directory = tempfile.TemporaryDirectory(prefix="harness-layout-left-out-")
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "left-out.txt"
+        path.write_text("".join(f"{binary_id}\n" for binary_id in binary_ids))
+        return path
 
     def dep_info_rel(self, dep_info: Path, repo: FixtureRepo) -> str:
         return dep_info.relative_to(repo.root).as_posix()
@@ -1063,6 +1071,63 @@ class TestDepInfo(DepInfoCase):
         result = self.layout(repo)
         self.assert_unavailable(result, "rust lexer")
         self.assertIn(f"/{UNIT_MEMBER}: lexer state unbalanced at EOF", self.fail_lines(result)[0])
+
+    def test_a_left_out_unit_with_no_dep_info_is_not_reported(self):
+        """Task 12926: a unit the build says it did not build is skipped, and counted."""
+        repo = self.fixture()
+        result = self.layout(repo, "check-dep-info", "--left-out", self.left_out_file("consol::harness_a"))
+        self.assert_clean(result)
+        counts = summary_counts(result.stdout)
+        self.assertEqual((counts["left_out"], counts["measured"]), (1, 0), result.stdout)
+
+    def test_a_left_out_stale_unit_is_not_reported(self):
+        repo = self.fixture()
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        set_mtime(repo.root / UNIT_MEMBER, LATER_NS)
+        result = self.layout(repo, "check-dep-info", "--left-out", self.left_out_file("consol::harness_a"))
+        self.assert_clean(result)
+        self.assertEqual(summary_counts(result.stdout)["left_out"], 1, result.stdout)
+
+    def test_a_stale_unit_not_named_still_reds(self):
+        unit_b = "consol/tests/harness_b/main.rs"
+        repo = self.fixture(files=((unit_b, ""),), entries=(*CONSOL_ENTRIES, unit_entry("harness_b")))
+        result = self.layout(repo, "check-dep-info", "--left-out", self.left_out_file("consol::harness_a"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [dep_info_fail("dep-info-missing", unit_b, unit="harness_b")])
+        self.assertEqual(summary_counts(result.stdout)["left_out"], 1, result.stdout)
+
+    def test_left_out_programs_that_are_no_harness_unit_are_valid_and_not_counted(self):
+        """The lib and a flat test are programs too: valid ids, though no harness unit to skip."""
+        repo = self.fixture()
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        result = self.layout(repo, "check-dep-info", "--left-out", self.left_out_file("consol", "consol::old"))
+        self.assert_clean(result)
+        counts = summary_counts(result.stdout)
+        self.assertEqual((counts["left_out"], counts["measured"]), (0, 1), result.stdout)
+
+    def test_a_left_out_id_naming_no_workspace_program_is_an_input_error(self):
+        for unknown in ("consol::nope", "nopkg", "consol::bin/nope", "consol::example/x"):
+            with self.subTest(unknown=unknown):
+                repo = self.fixture()
+                left_out = self.left_out_file("consol::harness_a", unknown)
+                result = self.layout(repo, "check-dep-info", "--left-out", left_out)
+                self.assert_unavailable(result, str(left_out))
+                self.assertIn(unknown, self.fail_lines(result)[0])
+
+    def test_an_empty_left_out_file_is_no_option(self):
+        repo = self.fixture()
+        result = self.layout(repo, "check-dep-info", "--left-out", self.left_out_file())
+        self.assert_missing(result)
+        self.assertEqual(summary_counts(result.stdout)["left_out"], 0, result.stdout)
+
+    def test_measure_skips_a_left_out_unit(self):
+        unit_b = "consol/tests/harness_b/main.rs"
+        repo = self.fixture(files=((unit_b, ""),), entries=(*CONSOL_ENTRIES, unit_entry("harness_b")))
+        write_dep_info(self.target(repo), "harness_b", (unit_b,))
+        result = self.layout(repo, "measure", "--left-out", self.left_out_file("consol::harness_a"))
+        self.assert_clean(result)
+        self.assertEqual([line.split()[3] for line in verdicts(result, "PASS")], ["unit=harness_b"])
+        self.assertEqual(summary_counts(result.stdout)["left_out"], 1, result.stdout)
 
 
 CAP = 12000
@@ -1228,9 +1293,13 @@ PLANNED_ROLES = {"task", "merge", "background", "offline"}
 ENGINE_PATH = "scripts/harness_layout.py"
 LEXER_PATH = "scripts/rust_lexed_source.py"
 REG_RENDER_TAIL = f"python3 -I -B {ENGINE_PATH} check-registration"
-DEP_INFO_RENDER_TAIL = f"python3 -I -B {ENGINE_PATH} check-dep-info"
-# Ground truth, not read from the policy: the roles whose debug pass builds every test target.
-DEP_INFO_ROLES = {"merge", "background"}
+# Since task 12926 the check names the programs its debug pass left out, so it runs for a role whose
+# debug pass is narrowed too.
+DEP_INFO_RENDER_TAIL = (
+    f"python3 -I -B {ENGINE_PATH} check-dep-info --left-out target/reify-verify/debug/left-out.txt"
+)
+# Ground truth, not read from the policy: the roles that check harness dep-info after their debug build.
+DEP_INFO_ROLES = {"merge", "background", "task"}
 DEPS_PREFLIGHT = "scripts/check-manifold-deps.sh"
 PROBE_SOURCE = "crates/reify-eval/src/zz_9403_probe.rs"
 PROBE_DOC = "docs/notes/zz_9403_probe.md"
@@ -1280,13 +1349,13 @@ def scripts_of(command: dict):
                     yield from scripts_of(item)
 
 
-def runs_engine(subcommand: str):
+def runs_engine(subcommand: str, *args: str):
     def predicate(step: dict) -> bool:
         command = step["command"]
         return (
             command.get("type") == "Script"
             and command.get("path") == ENGINE_PATH
-            and command.get("args") == [subcommand]
+            and command.get("args") == [subcommand, *args]
             and command.get("launcher") == "python"
         )
 
@@ -1294,7 +1363,7 @@ def runs_engine(subcommand: str):
 
 
 is_registration = runs_engine("check-registration")
-is_dep_info_check = runs_engine("check-dep-info")
+is_dep_info_check = runs_engine("check-dep-info", "--left-out", "target/reify-verify/debug/left-out.txt")
 
 
 def first_index(steps: list[dict], predicate) -> int | None:
@@ -1343,7 +1412,7 @@ class TestPlannerSeams(unittest.TestCase):
                     if index is not None:
                         self.assertLess(step["index"], index)
 
-    def test_merge_and_background_plan_the_dep_info_check_right_after_the_debug_pass(self):
+    def test_merge_background_and_task_plan_the_dep_info_check_right_after_the_debug_build(self):
         roles = self.roles()
         self.assertTrue(DEP_INFO_ROLES <= roles, roles)
         for role in sorted(roles):
@@ -1358,16 +1427,18 @@ class TestPlannerSeams(unittest.TestCase):
                 self.assertEqual((step["kind"], step["phase"]), ("tool", "postflight"))
                 self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
                 self.assertTrue(step["render"].endswith(DEP_INFO_RENDER_TAIL), step["render"])
-                debug = [later["index"] for later in steps if later["phase"] == "debug_nextest"]
+                debug = [later["index"] for later in steps if later["phase"] == "debug_nextest_build"]
                 self.assertEqual(len(debug), 1, debug)
                 self.assertEqual(step["index"], debug[0] + 1)
+                listing = [later["index"] for later in steps if later["phase"] == "debug_nextest_list"]
+                self.assertEqual(listing, [step["index"] + 1])
 
     def test_a_release_only_merge_request_still_plans_the_dep_info_check(self):
         steps = plan_steps(["all", "--scope", "all", "--profile", "release"], DF_VERIFY_ROLE="merge")
         checks = [step for step in steps if is_dep_info_check(step)]
         self.assertEqual(len(checks), 1, [step["gate_path"] for step in steps])
         (step,) = checks
-        debug = [later["index"] for later in steps if later["phase"] == "debug_nextest"]
+        debug = [later["index"] for later in steps if later["phase"] == "debug_nextest_build"]
         self.assertEqual(len(debug), 1, debug)
         self.assertEqual(step["index"], debug[0] + 1)
 

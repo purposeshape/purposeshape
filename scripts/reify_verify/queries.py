@@ -163,18 +163,18 @@ def _resolved(
     role_policy = policy.ROLE_TABLE[role]
     walls = {profile: policy.test_wall(role_policy, profile, env) for profile in policy.Profile}
     builds = {profile: policy.test_build_wall(role_policy, profile, env) for profile in policy.Profile}
+    listing = policy.test_list_wall(env)
     prio = policy.resolve_prio(role_policy, role.value, has_nice, has_ionice)
     resolved = {
         "walls": {profile.value: wall.value for profile, wall in walls.items()},
-        "build_walls": {
-            profile.value: None if build is None else build.value for profile, build in builds.items()
-        },
+        "build_walls": {profile.value: build.value for profile, build in builds.items()},
+        "list_wall": listing.value,
         "prio_prefix": prio.prefix,
         "prio_warning": prio.warning,
         "jobserver_fifo": policy.jobserver_fifo(role_policy, env),
         "heavy_partition": policy.heavy_partition(role_policy, env).value,
     }
-    resolutions = (*walls.values(), *(build for build in builds.values() if build is not None))
+    resolutions = (*walls.values(), *builds.values(), listing)
     return resolved, [wall.warning for wall in resolutions if wall.warning]
 
 

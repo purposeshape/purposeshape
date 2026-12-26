@@ -40,8 +40,10 @@ from reify_verify.plan import (
     JobserverUnset,
     Launcher,
     Marker,
+    NameTestPrograms,
     NextestBuild,
     NextestFlags,
+    NextestList,
     NextestRun,
     NodeLaneJoin,
     NodeLaneStart,
@@ -203,10 +205,14 @@ def render_command(command: Command) -> str:
             )
         case InfraLeafLoop():
             return _infra_leaf_loop(command)
+        case NameTestPrograms():
+            return _name_programs(command)
         case NextestRun():
             return _nextest_run(command)
         case NextestBuild():
             return _nextest_build(command)
+        case NextestList():
+            return _nextest_list(command)
         case ConfirmRecorded():
             return _confirm_recorded(command)
         case SlotFdClosed(body=body):
@@ -268,43 +274,98 @@ def _test_target(selector: Selector, release: bool, features: tuple[str, ...]) -
     return f"{_selector(selector)}{release_flag}{feature_flag}"
 
 
-def _nextest_run(run: NextestRun) -> str:
-    heavy, retry = _filter_fragments(run.flags)
-    no_fail_fast = " --no-fail-fast" if run.flags.no_fail_fast else ""
-    threads = f" --test-threads={run.flags.test_threads}" if run.flags.test_threads else ""
+def _reuse(files) -> str:
+    """The flags a listing and run read the build's programs through."""
+    return f"--binaries-metadata {files.binaries} --cargo-metadata {files.cargo_metadata}"
+
+
+def _name_programs(name: NameTestPrograms) -> str:
     return (
-        f"{KILL_AFTER} {run.wall} {run.prio}cargo nextest run "
-        f"{_test_target(run.selector, run.release, run.features)}"
-        f"{heavy}{no_fail_fast}{threads}{retry} --config-file {run.config_file}"
+        f"{_launch(name.script)} --programs {name.files.programs} --left-out {name.files.left_out} "
+        f"-- {_test_target(name.selector, name.release, name.features)}"
     )
 
 
 def _nextest_build(build: NextestBuild) -> str:
-    """`--no-run` right after `run`, so a grep for `cargo nextest run <selector>` matches the run alone."""
+    """The build script names its files, then, after `--`, what cargo builds and the config nextest reads."""
+    files = build.files
     return (
-        f"{KILL_AFTER} {build.wall} {build.prio}cargo nextest run --no-run "
-        f"{_test_target(build.selector, build.release, build.features)} --config-file {build.config_file}"
+        f"{KILL_AFTER} {build.wall} {build.prio}{_launch(build.script)} --programs {files.programs} "
+        f"--binaries-metadata {files.binaries} --cargo-metadata {files.cargo_metadata} "
+        f"-- {_test_target(build.selector, build.release, build.features)} --config-file {build.config_file}"
     )
 
 
-def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
-    """The pass's one filter expression, as (the fragment after the target, the one after the threads).
+def _nextest_list(listing: NextestList) -> str:
+    """The run's filter and --run-ignored; no --no-fail-fast or --test-threads, which only a run reads."""
+    expression = _filter_expression(listing.flags)
+    run_ignored = " --run-ignored all" if listing.flags.run_ignored else ""
+    return (
+        f"{KILL_AFTER} {listing.wall} {listing.prio}cargo nextest list {_reuse(listing.files)}"
+        f"{expression}{run_ignored} --message-format json --config-file {listing.config_file} "
+        f"> {listing.files.tests}"
+    )
 
-    Without retry ids the heavy expression is double-quoted after the target;
-    with them it joins the ids' expression single-quoted after the threads,
-    since nextest unions several -E. A pass that runs ignored tests does so
-    either way.
-    """
+
+def _nextest_run(run: NextestRun) -> str:
+    heavy, joined = _filter_fragments(run.flags)
+    no_fail_fast = " --no-fail-fast" if run.flags.no_fail_fast else ""
+    threads = f" --test-threads={run.flags.test_threads}" if run.flags.test_threads else ""
+    return (
+        f"{KILL_AFTER} {run.wall} {run.prio}cargo nextest run {_reuse(run.files)}"
+        f"{heavy}{no_fail_fast}{threads}{joined} --config-file {run.config_file}"
+    )
+
+
+def _filter_terms(flags: NextestFlags) -> tuple[str | None, str | None, str | None]:
+    """(the package disjunction, the heavy expression, the retry ids' disjunction), each None when absent."""
     heavy = {
         HeavyPartition.INCLUDED: None,
         HeavyPartition.EXCLUDED: f"not ({flags.heavy_filter})",
         HeavyPartition.ONLY: f"({flags.heavy_filter})",
     }[flags.heavy]
+    packages = " | ".join(f"package({name})" for name in flags.packages) or None
+    ids = " | ".join(f"test(={test_id})" for test_id in flags.retry_ids) or None
+    return packages, heavy, ids
+
+
+def _joined(flags: NextestFlags) -> str | None:
+    """The single-quoted expression a pass with package terms or retry ids filters by; None without either.
+
+    Each present conjunct is parenthesised when there are several, joined by
+    `&`, since nextest unions several -E.
+    """
+    packages, heavy, ids = _filter_terms(flags)
+    if packages is None and ids is None:
+        return None
+    present = [term for term in (packages, heavy, ids) if term is not None]
+    expression = present[0] if len(present) == 1 else " & ".join(f"({term})" for term in present)
+    return f" -E '{expression}'"
+
+
+def _filter_expression(flags: NextestFlags) -> str:
+    """The pass's one -E, wherever the run places it: the double-quoted heavy expression alone, or the
+    single-quoted joined expression, or nothing."""
+    joined = _joined(flags)
+    if joined is not None:
+        return joined
+    _, heavy, _ = _filter_terms(flags)
+    return f' -E "{heavy}"' if heavy else ""
+
+
+def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
+    """The run's filter, as (the fragment after the reuse flags, the one after the threads).
+
+    With neither package terms nor retry ids the heavy expression is
+    double-quoted after the reuse flags; with either, every conjunct joins one
+    single-quoted expression after the threads. A pass that runs ignored
+    tests does so either way.
+    """
     run_ignored = " --run-ignored all" if flags.run_ignored else ""
-    if not flags.retry_ids:
-        return (f' -E "{heavy}"{run_ignored}' if heavy else ""), ""
-    ids = " | ".join(f"test(={test_id})" for test_id in flags.retry_ids)
-    return run_ignored, f" -E '({heavy}) & ({ids})'" if heavy else f" -E '{ids}'"
+    joined = _joined(flags)
+    if joined is None:
+        return f"{_filter_expression(flags)}{run_ignored}", ""
+    return run_ignored, joined
 
 
 def _confirm_recorded(recorded: ConfirmRecorded) -> str:

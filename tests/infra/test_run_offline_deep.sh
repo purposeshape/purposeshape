@@ -139,12 +139,14 @@ assert "--print-plan: plan contains --run-ignored all" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "--run-ignored all"' \
     _ "$PLAN_CMDS"
 
-assert "--print-plan: plan has a debug heavy pass (a heavy -E line without --release)" \
-    bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -vqF -- " --release "' \
+# The split pass (task 12926) lists and runs from a per-profile binaries
+# metadata file, so a pass's profile is read from that path, not --release.
+assert "--print-plan: plan has a debug heavy pass (a heavy -E line on the debug binaries metadata)" \
+    bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "target/reify-verify/debug/binaries.json"' \
     _ "$PLAN_CMDS" "$POSITIVE_PATTERN"
 
 assert "--print-plan: the debug heavy pass runs no ignored tests (no --run-ignored on it)" \
-    bash -c '! printf "%s\n" "$1" | grep -F -- "$2" | grep -vF -- " --release " | grep -qF -- "--run-ignored"' \
+    bash -c '! printf "%s\n" "$1" | grep -F -- "$2" | grep -F -- "target/reify-verify/debug/binaries.json" | grep -qF -- "--run-ignored"' \
     _ "$PLAN_CMDS" "$POSITIVE_PATTERN"
 
 # ---------------------------------------------------------------------------

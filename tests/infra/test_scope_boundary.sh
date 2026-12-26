@@ -152,10 +152,12 @@ assert "B4P2/all: clippy carries -p $Y_CRATE" \
     plan_has "$PLAN_B4_ALL" "cargo clippy.*-p $Y_CRATE"
 assert "B4P2/all: clippy lacks --workspace (narrowed)" \
     plan_lacks "$PLAN_B4_ALL" 'cargo clippy --workspace'
-assert "B4P2/all: nextest test pass carries -p $Y_CRATE (reify-eval OCCT folded into nextest pool, task 4451)" \
-    plan_has "$PLAN_B4_ALL" "cargo nextest run.*-p $Y_CRATE"
+assert "B4P2/all: nextest test pass builds -p $Y_CRATE (reify-eval OCCT folded into nextest pool, task 4451; build line, task 12926)" \
+    plan_has "$PLAN_B4_ALL" "build-test-programs\.py .* -- .*-p $Y_CRATE"
+assert "B4P2/all: nextest test pass runs package($Y_CRATE) (task 12926)" \
+    plan_has "$PLAN_B4_ALL" "cargo nextest run .*package\($Y_CRATE\)"
 assert "B4P2/all: ungated test tail lacks --workspace (narrowed to affected set)" \
-    plan_lacks "$PLAN_B4_ALL" 'cargo (test|nextest run) --workspace'
+    plan_lacks "$PLAN_B4_ALL" '(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace'
 assert "B4P2/typecheck: cargo check carries -p $Y_CRATE" \
     plan_has "$PLAN_B4_TC" "cargo check .*-p $Y_CRATE"
 assert "B4P2/typecheck: cargo check lacks --workspace (narrowed)" \
@@ -208,10 +210,10 @@ assert "B5: typecheck keeps cargo check --workspace for scope=all" \
     plan_has "$PLAN_ALL_TC" 'cargo check --workspace'
 assert "B5: typecheck carries NO narrowing -p for scope=all" \
     plan_lacks "$PLAN_ALL_TC" 'cargo check.*-p [a-z]'
-assert "B5: test tail spans full workspace via nextest --workspace (task 4451: OCCT folded in, no --exclude)" \
-    plan_has "$PLAN_ALL" 'cargo nextest run --workspace'
+assert "B5: test tail spans full workspace via a -- --workspace nextest build (task 4451: OCCT folded in, no --exclude; task 12926)" \
+    plan_has "$PLAN_ALL" 'build-test-programs\.py .* -- --workspace'
 assert "B5: nextest --workspace pass has NO --exclude (OCCT no longer excluded from pool)" \
-    plan_lacks "$PLAN_ALL" 'cargo nextest run --workspace.*--exclude'
+    plan_lacks "$PLAN_ALL" 'build-test-programs\.py .* -- --workspace.*--exclude'
 assert "B5/C1-structural: override under scope=all still gives --workspace clippy" \
     plan_has "$PLAN_ALL_OVR" 'cargo clippy --workspace'
 assert "B5/C1-structural: override under scope=all does NOT produce -p $Y_CRATE in clippy" \

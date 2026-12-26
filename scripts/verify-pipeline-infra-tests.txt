@@ -1494,6 +1494,17 @@ tests/infra/test_verify_plan_model.py    tests/infra/test_verify_plan_model.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_model.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_plan_model.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_model.sh
+# Task 12926: the shared plan builders select both members that import them.
+tests/infra/verify_plan_builders.py    tests/infra/test_verify_plan_model.sh
+tests/infra/verify_plan_builders.py    tests/infra/test_verify_pass_split.sh
+# Task 12926: the pass-split member (naming, build, listing, run): its own .py and the helpers it
+# imports select its wrapper; the package modules select it through their tests/infra/test_verify_*.sh rows.
+tests/infra/test_verify_pass_split.py    tests/infra/test_verify_pass_split.sh
+tests/infra/scope_record_harness.py    tests/infra/test_verify_pass_split.sh
+tests/infra/tree_under_test.py    tests/infra/test_verify_pass_split.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_pass_split.sh
+tests/infra/verify_package_query.py    tests/infra/test_verify_pass_split.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_pass_split.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/phase.py    tests/infra/test_verify_*.sh
@@ -1737,3 +1748,18 @@ tests/infra/verify_scenarios.py         tests/infra/test_verify_narrow_merge_gat
 tests/infra/tree_under_test.py          tests/infra/test_verify_narrow_merge_gate.sh
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrow_merge_gate.sh
 tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gate.sh
+# Task 12926: the module that names a Rust test pass's programs and the files its steps share. A package
+# module, so it takes the glob rows as every package module above; the member's own .py selects its wrapper.
+# The two members outside that glob that import it select too: test_test_programs_build.sh checks
+# target_args and pass_programs against a real cargo and nextest (both scripts import the module), and
+# test_harness_layout.sh covers harness_layout.py, which reads read_programs and target_program.
+scripts/reify_verify/programs.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/programs.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/programs.py    tests/infra/test_test_programs_build.sh
+scripts/reify_verify/programs.py    tests/infra/test_harness_layout.sh
+tests/infra/test_verify_programs.py    tests/infra/test_verify_programs.sh
+# Task 12926: the naming and build scripts every Rust test pass runs, and the fixture member that runs them
+# against a real cargo and nextest; the member's own .py selects its wrapper.
+scripts/name-test-programs.py    tests/infra/test_test_programs_build.sh
+scripts/build-test-programs.py    tests/infra/test_test_programs_build.sh
+tests/infra/test_test_programs_build.py    tests/infra/test_test_programs_build.sh

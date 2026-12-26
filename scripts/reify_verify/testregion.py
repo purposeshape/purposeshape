@@ -9,11 +9,11 @@ steps is a pure function of the TestRegion it returns.
 A release pass the run skips (RegionInputs.release_delta_skips) is the
 RELEASE_SKIP_MARKER line in its place.
 
-steps places each profile pass's build step, when its spec carries a build
-wall (the debug pass's, policy.ProfilePolicy.build_wall_knob), immediately
-before the pass, and a caller's after_debug_pass steps right after the debug
-profile pass, all inside the semaphore region, and nowhere when the region has
-no debug pass.
+steps places each pass's steps (nextest.emit_steps: naming, build, listing,
+run) in pass order inside the semaphore region, the gui-feature pass last, and
+a caller's after_debug_build steps right after the debug profile pass's build,
+before anything lists or runs what it built (task 12926), and nowhere when the
+region has no debug pass.
 
 On a failed_only retry the region also decides, through retry, whether each
 nextest profile pass narrows to its subset, and collects the lines each
@@ -33,13 +33,14 @@ from reify_verify.nextest import (
     PassKind,
     PassSpec,
     TestRunner,
-    emit_build,
-    emit_pass,
+    emit_steps,
     nextest_config_path,
 )
 from reify_verify.phase import Phase
 from reify_verify.plan import (
+    BUILD_PROGRAMS,
     CONFIRM_RECORDER,
+    NAME_PROGRAMS,
     AttemptStamp,
     Guarded,
     Marker,
@@ -61,7 +62,7 @@ RELEASE_SKIP_MARKER = Marker("RELEASE-PASS: skipped (delta-clean)")
 PSI_GATE = Script(VERIFY_SH, ("psi-gate",))
 GUI_FEATURES = ("gui",)
 ATTEMPT_STAMP_DIR = "target"
-GATE_PATHS = (VERIFY_SH, CONFIRM_RECORDER, GUI_CRATE_GUARD.setup.path)
+GATE_PATHS = (VERIFY_SH, CONFIRM_RECORDER, GUI_CRATE_GUARD.setup.path, NAME_PROGRAMS.path, BUILD_PROGRAMS.path)
 
 PSI_GATE_ANNOTATION = (
     "# PSI gate: contended wait emits @@REIFY_CLOCK_STOP@@/HEARTBEAT/START@@ markers (reason=psi_pressure);",
@@ -83,12 +84,14 @@ REGION_ENDS = (
 
 @dataclass(frozen=True)
 class PassWalls:
-    """The outer wall of each profile's pass and of its build, keyed by Profile, and of the gui-feature
-    pass; a None build wall: the profile's pass builds and runs under its one wall."""
+    """The outer wall of each profile pass's run and of its build, keyed by Profile, of the gui-feature
+    pass's run and build, and of every pass's listing."""
 
     profile: Mapping[Profile, str]
-    build: Mapping[Profile, str | None]
+    build: Mapping[Profile, str]
     gui_feature: str
+    gui_feature_build: str
+    list: str
 
 
 @dataclass(frozen=True)
@@ -234,7 +237,8 @@ def _profile_pass(profile: Profile, inputs: RegionInputs, heavy: HeavyPartition)
         selector = Packages(inputs.release_declared)
     return PassSpec(
         PassKind.PROFILE, profile, selector, inputs.walls.profile[profile],
-        heavy=heavy, run_ignored=run_ignored, build_wall=inputs.walls.build[profile],
+        build_wall=inputs.walls.build[profile], list_wall=inputs.walls.list,
+        heavy=heavy, run_ignored=run_ignored,
     )
 
 
@@ -245,6 +249,8 @@ def _gui_feature_pass(walls: PassWalls) -> PassSpec:
         Profile.DEBUG,
         Packages((GUI_CRATE,)),
         walls.gui_feature,
+        build_wall=walls.gui_feature_build,
+        list_wall=walls.list,
         features=GUI_FEATURES,
         guard=GUI_CRATE_GUARD,
     )
@@ -262,45 +268,32 @@ def _attempt_stamp(inputs: RegionInputs) -> AttemptStamp | Refused | None:
     return AttemptStamp(path, inputs.profiles) if refused is None else refused
 
 
-def steps(region: TestRegion, after_debug_pass: tuple[Step, ...] = ()) -> tuple[Step, ...]:
-    """The stamp, the psi and compile gates, then the passes inside the semaphore region, each pass's
-    build step (when it has one) right before it and after_debug_pass right after the debug profile pass."""
+def steps(region: TestRegion, after_debug_build: tuple[Step, ...] = ()) -> tuple[Step, ...]:
+    """The stamp, the psi and compile gates, then the passes inside the semaphore region: each pass's
+    naming, build, listing and run, after_debug_build right after the debug profile pass's build, and the
+    gui-feature pass last."""
     stamp = () if region.attempt_stamp is None else (
         Step(
             StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-d", ATTEMPT_STAMP_DIR, region.attempt_stamp),
             None, None,
         ),
     )
-    gui_feature = () if region.gui_feature is None else (emit_pass(region.gui_feature, region.runner),)
+    gui_feature = () if region.gui_feature is None else emit_steps(region.gui_feature, region.runner)
     return (
         *stamp,
         Step(StepKind.TOOL, Phase.PSI_GATE, PSI_GATE, VERIFY_SH, None, PSI_GATE_ANNOTATION),
         Step(StepKind.TOOL, Phase.COMPILE_GATE, COMPILE_GATE, VERIFY_SH, None),
         Step(StepKind.SENTINEL, Phase.TEST_SLOT_ACQUIRE, SemaphoreAcquire(), None, None, REGION_BEGINS),
-        *(
-            step
-            for spec in region.passes
-            for step in (
-                *_build_step(spec, region.runner),
-                _pass_step(spec, region.runner),
-                *_after(spec, Profile.DEBUG, after_debug_pass),
-            )
-        ),
+        *(step for spec in region.passes for step in _pass_steps(spec, region.runner, after_debug_build)),
         *gui_feature,
         Step(StepKind.SENTINEL, Phase.TEST_SLOT_RELEASE, SemaphoreRelease(), None, None, REGION_ENDS),
     )
 
 
-def _after(spec: PassSpec | Marker, profile: Profile, follow: tuple[Step, ...]) -> tuple[Step, ...]:
-    return follow if isinstance(spec, PassSpec) and spec.profile is profile else ()
-
-
-def _build_step(spec: PassSpec | Marker, runner: TestRunner) -> tuple[Step, ...]:
-    build = emit_build(spec, runner) if isinstance(spec, PassSpec) else None
-    return () if build is None else (build,)
-
-
-def _pass_step(spec: PassSpec | Marker, runner: TestRunner) -> Step:
+def _pass_steps(spec: PassSpec | Marker, runner: TestRunner, after_debug_build: tuple[Step, ...]) -> tuple[Step, ...]:
+    """A skipped pass's marker, or the pass's steps with after_debug_build spliced after the debug build."""
     if isinstance(spec, Marker):
-        return Step(StepKind.BUILTIN, Phase.RELEASE_SKIP_MARKER, spec, None, None)
-    return emit_pass(spec, runner)
+        return (Step(StepKind.BUILTIN, Phase.RELEASE_SKIP_MARKER, spec, None, None),)
+    naming, build, *rest = emit_steps(spec, runner)
+    after = after_debug_build if spec.profile is Profile.DEBUG else ()
+    return (naming, build, *after, *rest)

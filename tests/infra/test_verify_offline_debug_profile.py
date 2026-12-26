@@ -42,6 +42,7 @@ from executor_harness import (  # noqa: E402
     head_tree,
     nextest_reports_red_in,
     nextest_test_runs,
+    pass_of,
     normalise_text,
     plan_steps,
     plant_recording,
@@ -82,7 +83,7 @@ class Recording:
 
     @property
     def nextest_runs(self) -> tuple[str, ...]:
-        """The stub log's `cargo nextest run` calls that run tests; the debug pass's `--no-run` build runs none."""
+        """The stub log's `cargo nextest run` calls, every one running tests; a pass's build and listing run none."""
         return nextest_test_runs(self.stub_log.splitlines())
 
     def manifest_ids(self, profile: str) -> list[str]:
@@ -219,9 +220,9 @@ class TestOfflineLaneRunsTheHeavySetInBothProfiles(unittest.TestCase):
 
     def test_the_release_pass_runs_after_the_debug_red(self):
         side, seen = self.recorded["debug"]
-        self.assertEqual(len(seen.nextest_runs), 2, seen.stub_log + side.outcome.stderr)
-        self.assertNotIn(" --release ", f"{seen.nextest_runs[0]} ")
-        self.assertIn(" --release ", f"{seen.nextest_runs[1]} ")
+        self.assertEqual(
+            [pass_of(run) for run in seen.nextest_runs], ["debug", "release"], seen.stub_log + side.outcome.stderr
+        )
 
     def test_the_debug_manifest_names_the_debug_reds(self):
         _, seen = self.recorded["debug"]
@@ -357,9 +358,7 @@ class TestARedGuiStepStopsNoHeavyPass(unittest.TestCase):
 
     def test_both_heavy_passes_run_after_the_red_gui_step(self):
         runs = self.recording.nextest_runs
-        self.assertEqual(len(runs), 2, self.recording.stub_log + self.side.outcome.stderr)
-        self.assertNotIn(" --release ", f"{runs[0]} ")
-        self.assertIn(" --release ", f"{runs[1]} ")
+        self.assertEqual([pass_of(run) for run in runs], ["debug", "release"], self.recording.stub_log + self.side.outcome.stderr)
 
     def test_the_manifests_are_this_runs_own(self):
         self.assertEqual(self.recording.manifest_ids("debug"), sorted(STILL_FAILING), self.recording.manifests)
@@ -382,7 +381,7 @@ class TestARedGuiStepStopsNoHeavyPass(unittest.TestCase):
         self.assertIn(GUI_STEP_TEXT, gui)
         self.assertTrue(debug.startswith(f"{FAILED_PREFIX}(exit 100): "), debug)
         self.assertIn("cargo nextest run ", debug)
-        self.assertNotIn(" --release ", f"{debug} ")
+        self.assertEqual(pass_of(debug), "debug", debug)
 
     def test_a_confirm_answers_with_the_debug_reds(self):
         outcome = self.confirmed.side.outcome

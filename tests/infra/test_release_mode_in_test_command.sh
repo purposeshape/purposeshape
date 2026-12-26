@@ -24,8 +24,9 @@ echo "=== release-mode test_command tests ==="
 
 # Canonical command lists from verify.sh --print-plan (the oracle the
 # orchestrator calls since task 3766), not dark-factory-orchestrator.yaml directly. --scope
-# all forces the full plan. Both runner spellings (cargo test / cargo nextest
-# run) are accepted — under nextest the UNGATED tail drops `-- --test-threads=1`
+# all forces the full plan. Since task 12926 each pass's selector and --release
+# live on its build line (scripts/build-test-programs.py ... -- <selector>).
+# Both runner spellings (cargo test / cargo nextest run) are accepted — under nextest the UNGATED tail drops `-- --test-threads=1`
 # (nextest isolates per test), while the GATED OCCT passes keep it. So Test 3
 # below pins single-threaded release to the gated pass, where the OCCT
 # serialization actually matters.
@@ -54,14 +55,14 @@ echo ""
 echo "--- Test 1: release workspace test pass present in the plan ---"
 
 assert "plan contains a release test pass with -p-scoped crates (sensitivity-scoped, no --workspace)" \
-    bash -c "printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -v 'cargo-test-occt-gated\.sh' | grep -qE 'cargo (test|nextest run).*--release'"
+    bash -c "printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -v 'cargo-test-occt-gated\.sh' | grep -qE 'build-test-programs\.py .* -- .*--release'"
 
 # -- Test 2: debug pass preserved ----------------------------------------------
 echo ""
 echo "--- Test 2: debug (non-release) workspace test pass preserved ---"
 
-assert "plan contains a non-release 'cargo (test|nextest run) --workspace' pass" \
-    bash -c "printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -E 'cargo (test|nextest run) --workspace' | grep -vq -- '--release'"
+assert "plan contains a non-release '-- --workspace' pass build (build-test-programs.py)" \
+    bash -c "printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -E 'build-test-programs\.py .* -- --workspace' | grep -vq -- '--release'"
 
 # -- Test 3: no gated OCCT pass (OCCT serialization via nextest occt group) ----
 echo ""
@@ -80,8 +81,8 @@ echo "--- Test 4: release pass appears after debug pass in the plan ---"
 
 assert "ungated release pass appears after the ungated debug pass" \
     bash -c "
-        DEBUG_IDX=\$(printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -nE 'cargo (test|nextest run) --workspace' | grep -v -- '--release' | head -1 | cut -d: -f1)
-        RELEASE_IDX=\$(printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -nE 'cargo (test|nextest run)' | grep -v 'cargo-test-occt-gated\.sh' | grep -- '--release' | head -1 | cut -d: -f1)
+        DEBUG_IDX=\$(printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -nE 'build-test-programs\.py .* -- --workspace' | grep -v -- '--release' | head -1 | cut -d: -f1)
+        RELEASE_IDX=\$(printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -nE 'build-test-programs\.py .* -- ' | grep -v 'cargo-test-occt-gated\.sh' | grep -- '--release' | head -1 | cut -d: -f1)
         [ -n \"\$DEBUG_IDX\" ] && [ -n \"\$RELEASE_IDX\" ] && [ \"\$RELEASE_IDX\" -gt \"\$DEBUG_IDX\" ]
     "
 
@@ -90,7 +91,7 @@ echo ""
 echo "--- Test 5: no release test pass in the lint plan ---"
 
 assert "lint plan does NOT contain a '--release' test pass" \
-    bash -c "! printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -qE 'cargo (test|nextest run).*--release'"
+    bash -c "! printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -qE '(cargo (test|nextest run)|build-test-programs\.py).*--release'"
 
 # -- Test 6: sanity check — release-only test exists in workspace --------------
 echo ""

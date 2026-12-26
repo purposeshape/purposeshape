@@ -232,11 +232,11 @@ assert "C1: merge+no-profile: header shows profile=both" \
     _ "$C1_FULL"
 
 assert "C1: merge+no-profile: a release test pass is present (sensitivity-scoped, no --workspace)" \
-    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "cargo (test|nextest run).*--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "build-test-programs\.py .* -- .*--release"' \
     _ "$C1_CMDS"
 
 assert "C1: merge+no-profile: a non-release (debug) pass is also present" \
-    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -E "build-test-programs\.py .* -- --workspace" | grep -qv -- "--release"' \
     _ "$C1_CMDS"
 
 # --- C2: merge + explicit --profile debug => both (the role widens it) ---
@@ -245,11 +245,11 @@ assert "C2: merge+--profile debug: header shows profile=both (merge role forces 
     _ "$C2_FULL"
 
 assert "C2: merge+--profile debug: a release test pass is present (widened to both)" \
-    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "cargo (test|nextest run).*--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "build-test-programs\.py .* -- .*--release"' \
     _ "$C2_CMDS"
 
 assert "C2: merge+--profile debug: a non-release (debug) --workspace pass is present" \
-    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -E "build-test-programs\.py .* -- --workspace" | grep -qv -- "--release"' \
     _ "$C2_CMDS"
 
 # --- C2b: merge + explicit --profile release => both (the role widens it) ---
@@ -258,11 +258,11 @@ assert "C2b: merge+--profile release: header shows profile=both (merge role forc
     _ "$C2B_FULL"
 
 assert "C2b: merge+--profile release: a release test pass is present" \
-    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "cargo (test|nextest run).*--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "build-test-programs\.py .* -- .*--release"' \
     _ "$C2B_CMDS"
 
 assert "C2b: merge+--profile release: a non-release (debug) --workspace pass is present (widened to both)" \
-    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -E "build-test-programs\.py .* -- --workspace" | grep -qv -- "--release"' \
     _ "$C2B_CMDS"
 
 # --- C3: task + no --profile => debug ---
@@ -271,7 +271,7 @@ assert "C3: task+no-profile: header shows profile=debug" \
     _ "$C3_FULL"
 
 assert "C3: task+no-profile: no release workspace pass" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace.*--release"' \
+    bash -c '! printf "%s\n" "$1" | grep -qE "(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace.*--release"' \
     _ "$C3_CMDS"
 
 # --- C3b: unset role + no --profile => debug ---
@@ -319,11 +319,11 @@ assert "offline+no-profile: header shows profile=both" \
     _ "$OFFLINE_FULL"
 
 assert "offline+no-profile: a release test pass is present" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run).*--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- .*--release"' \
     _ "$OFFLINE_CMDS"
 
 assert "offline+no-profile: a non-release (debug) --workspace pass is present" \
-    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -E "build-test-programs\.py .* -- --workspace" | grep -qv -- "--release"' \
     _ "$OFFLINE_CMDS"
 
 # ---------------------------------------------------------------------------
@@ -378,7 +378,7 @@ assert "offline: plan contains --run-ignored all" \
     _ "$OFFLINE_CMDS"
 
 assert "offline: release pass uses --workspace (sole membership determinant is the heavy filter)" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo nextest run --workspace --release"' \
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- --workspace --release"' \
     _ "$OFFLINE_CMDS"
 
 assert "offline: plan does NOT contain the negated gate-exclude pattern $NEGATIVE_PATTERN" \
@@ -490,11 +490,11 @@ assert "F2a: background+no-profile: header shows profile=both" \
     _ "$F2A_FULL"
 
 assert "F2a: background+no-profile: a release test pass is present (sensitivity-scoped, no --workspace)" \
-    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "cargo (test|nextest run).*--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -v "cargo-test-occt-gated.sh" | grep -qE "build-test-programs\.py .* -- .*--release"' \
     _ "$F2A_CMDS"
 
 assert "F2a: background+no-profile: a non-release (debug) --workspace pass is also present" \
-    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+    bash -c 'printf "%s\n" "$1" | grep -E "build-test-programs\.py .* -- --workspace" | grep -qv -- "--release"' \
     _ "$F2A_CMDS"
 
 # F2b: background + explicit --profile debug => debug (explicit still wins)
@@ -509,7 +509,7 @@ assert "F2b: background+--profile debug: header shows profile=debug (explicit wi
     _ "$F2B_FULL"
 
 assert "F2b: background+--profile debug: no release workspace pass (explicit wins)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace.*--release"' \
+    bash -c '! printf "%s\n" "$1" | grep -qE "(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace.*--release"' \
     _ "$F2B_CMDS"
 
 test_summary

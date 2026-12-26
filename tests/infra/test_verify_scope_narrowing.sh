@@ -58,9 +58,9 @@ assert "B2-narrow/all: clippy LACKS --workspace" \
     bash -c '! printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_OUT"
 # action=all: nextest tail must use -p flag, NOT --workspace
 assert "B2-narrow/all: nextest tail has -p reify-doc" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) .*-p reify-doc"' _ "$PLAN_OUT"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- .*-p reify-doc"' _ "$PLAN_OUT"
 assert "B2-narrow/all: nextest tail LACKS --workspace" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_OUT"
+    bash -c '! printf "%s\n" "$1" | grep -qE "(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace"' _ "$PLAN_OUT"
 # action=typecheck: cargo check must use -p flag, NOT --workspace
 assert "B2-narrow/typecheck: cargo check has -p reify-doc" \
     bash -c 'printf "%s\n" "$1" | grep -q "cargo check .*-p reify-doc"' _ "$PLAN_OUT_NARROW_TC"
@@ -88,13 +88,13 @@ assert "Intersect/C3: no cargo-test-occt-gated.sh in plan (task 4451: OCCT folde
 # nextest and cargo-test branches. These sites were already `grep -qE`, so
 # only the pattern changed — no BRE/ERE switch was needed.
 assert "Intersect/C3: nextest pass has -p reify-eval (OCCT crate in narrowed nextest pass, task 4451)" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) .*-p reify-eval"' _ "$PLAN_OUT"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- .*-p reify-eval"' _ "$PLAN_OUT"
 assert "Intersect/C3: nextest pass LACKS reify-kernel-occt (only affected ∩ OCCT, not full OCCT set)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) .*-p reify-kernel-occt"' _ "$PLAN_OUT"
+    bash -c '! printf "%s\n" "$1" | grep -qE "(cargo (test|nextest run)|build-test-programs\.py .* --) .*-p reify-kernel-occt"' _ "$PLAN_OUT"
 assert "Intersect/C3: nextest tail has -p reify-doc" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) .*-p reify-doc"' _ "$PLAN_OUT"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- .*-p reify-doc"' _ "$PLAN_OUT"
 assert "Intersect/C3: nextest tail LACKS --workspace (narrowed to affected set)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_OUT"
+    bash -c '! printf "%s\n" "$1" | grep -qE "(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace"' _ "$PLAN_OUT"
 
 # ---------------------------------------------------------------------------
 # Scenario C1-guard: scope=all + override -> --workspace preserved, override ignored
@@ -116,7 +116,7 @@ assert "C1-guard: PLAN_C1 non-empty (verify.sh exited OK)" \
 assert "C1-guard: clippy keeps --workspace (override ignored for scope=all)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_C1"
 assert "C1-guard: ungated tail keeps --workspace (override ignored for scope=all)" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_C1"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- --workspace"' _ "$PLAN_C1"
 assert "C1-guard: NO affected -p reify-doc in clippy (override ignored for scope=all)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "cargo clippy.*-p reify-doc"' _ "$PLAN_C1"
 
@@ -140,7 +140,7 @@ assert "B7/Cargo.lock: PLAN_OUT non-empty (verify.sh exited OK)" \
 assert "B7/Cargo.lock: clippy keeps --workspace (affected=ALL, no narrowing)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_OUT"
 assert "B7/Cargo.lock: ungated tail keeps --workspace (affected=ALL, no narrowing)" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_OUT"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- --workspace"' _ "$PLAN_OUT"
 assert "B7/Cargo.lock: NO affected -p narrowing (affected=ALL, no narrowing)" \
     refute plan_narrowing_axis_match "$PLAN_OUT" 'cargo clippy.*-p reify-'
 
@@ -153,9 +153,9 @@ plan_for "$FIX" staged crates/reify-doc/src/lib.rs
 assert "B9-default: NARROW_ACTIVE=0 (coupling invariant — clippy & nextest --workspace both derive from this single global)" \
     test "$(plan_narrow_active "$PLAN_OUT")" = "0"
 assert "B9-default: nextest workspace pass keeps --workspace (staged, no --narrow flag, task 4451)" \
-    plan_has 'cargo (test|nextest run) --workspace'
+    plan_has 'build-test-programs\.py .* -- --workspace'
 assert "B9-default: nextest workspace pass has NO --exclude (OCCT folded in, task 4451)" \
-    plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
+    plan_lacks 'build-test-programs\.py .* -- --workspace.*--exclude'
 assert "B9-default: clippy keeps --workspace (staged, no --narrow flag)" \
     plan_has 'cargo clippy --workspace'
 
@@ -174,9 +174,9 @@ assert "B9-narrowed/all: clippy has -p reify-doc" \
 assert "B9-narrowed/all: clippy LACKS --workspace" \
     bash -c '! printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_OUT"
 assert "B9-narrowed/all: nextest tail has -p reify-doc" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) .*-p reify-doc"' _ "$PLAN_OUT"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- .*-p reify-doc"' _ "$PLAN_OUT"
 assert "B9-narrowed/all: nextest tail LACKS --workspace" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_OUT"
+    bash -c '! printf "%s\n" "$1" | grep -qE "(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace"' _ "$PLAN_OUT"
 assert "B9-narrowed/typecheck: cargo check has -p reify-doc" \
     bash -c 'printf "%s\n" "$1" | grep -q "cargo check .*-p reify-doc"' _ "$PLAN_OUT_NARROW_TC"
 assert "B9-narrowed/typecheck: cargo check LACKS --workspace" \
@@ -218,7 +218,7 @@ assert "MG-B6a: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (forced scope=all -> full
 assert "MG-B6a: clippy keeps --workspace (override narrowing defeated by role-guard)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_MG_B6A"
 assert "MG-B6a: ungated tail keeps --workspace (override narrowing defeated by role-guard)" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_MG_B6A"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- --workspace"' _ "$PLAN_MG_B6A"
 # Same #6391 hardening as MG-B5: assert the absence ON THE NARROWING AXIS rather
 # than blanket-forbidding a crate name anywhere in the plan. Behaviour-preserving
 # here (a --profile debug merge-gate plan has no ` -p ` on the axis at all), but
@@ -340,9 +340,9 @@ assert "MG-B5: scope=all in plan header" \
 assert "MG-B5: clippy keeps --workspace (scope=all ignores override, C1 contract)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo clippy --workspace"' _ "$PLAN_MG_B5"
 assert "MG-B5: nextest debug tail keeps --workspace (task 4451: OCCT folded in, no --exclude)" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_MG_B5"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- --workspace"' _ "$PLAN_MG_B5"
 assert "MG-B5: nextest --workspace pass has NO --exclude (task 4451: OCCT in pool)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace.*--exclude"' _ "$PLAN_MG_B5"
+    bash -c '! printf "%s\n" "$1" | grep -qE "(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace.*--exclude"' _ "$PLAN_MG_B5"
 # Lower bound, not an exact count: the absence assertion that follows is
 # worthless if the axis filter matches nothing. >= 2 (clippy + debug nextest)
 # so a future added narrowable command cannot false-RED this.
@@ -355,7 +355,7 @@ assert "MG-B5: plan DOES carry -p selectors off the narrowing axis (release-sens
 assert "MG-B5: no cargo-test-occt-gated.sh in plan (task 4451: OCCT folded into nextest pool)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "cargo-test-occt-gated\.sh"' _ "$PLAN_MG_B5"
 assert "MG-B5: release-sensitivity pass present with -p reify- (permitted axis: release scope)" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) .*-p reify-.*--release"' _ "$PLAN_MG_B5"
+    bash -c 'printf "%s\n" "$1" | grep -qE "build-test-programs\.py .* -- .*-p reify-.*--release"' _ "$PLAN_MG_B5"
 
 # ---------------------------------------------------------------------------
 # Scenario MG-B5-control: the non-vacuity + classifier-drift control for MG-B5

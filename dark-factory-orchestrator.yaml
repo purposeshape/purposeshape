@@ -220,15 +220,20 @@ verify_command_timeout_secs: 7200
 # dark-factory orchestrator/src/orchestrator/verify.py's
 # `_resolve_verify_timeout` resolves the cold merge-verify OUTER wall via a
 # cascade whose FIRST branch returns this key when set (the is_merge_verify
-# branch), overriding dark-factory defaults.yaml's 7200s default. 240m (14400s)
+# branch), overriding dark-factory defaults.yaml's 7200s default. 320m (19200s)
 # covers the cold OCCT/OpenVDB/gmsh/manifold native-kernel compile that
 # precedes nextest on a cold cache. Since task 12907 it is sized above the
-# test-slot walls it must not preempt — debug build (60m=3600s,
-# REIFY_VERIFY_TEST_BUILD_TIMEOUT, its own step since task 12901) + debug run
-# (60m=3600s) + release (90m=5400s) = 12600s — by the same 1800s that 180m
-# (10800s) kept above the 9000s debug+release walls before that split (see the
-# model note below). Only ever widens the wall versus the 7200s default it
-# overrides.
+# test-slot walls it must not preempt, and since task 12926 every pass builds
+# and lists as steps of their own, so that chain is: debug build (60m=3600s,
+# REIFY_VERIFY_TEST_BUILD_TIMEOUT, its own step since task 12901) + debug list
+# (10m=600s, REIFY_VERIFY_TEST_LIST_TIMEOUT) + debug run (60m=3600s,
+# REIFY_VERIFY_TEST_TIMEOUT) + release build (60m=3600s,
+# REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE) + release list (10m=600s) + release
+# run (90m=5400s, REIFY_VERIFY_TEST_TIMEOUT_RELEASE) = 17400s — kept above it
+# by the same 1800s that 180m (10800s) kept above the 9000s debug+release walls
+# before task 12901's split and 240m (14400s) above the 12600s chain after it
+# (see the model note below). Only ever widens the wall versus the 7200s
+# default it overrides.
 # esc-5382-1 amendment: that cold native-kernel compile is now explicitly
 # budgeted as REIFY_VERIFY_PREBUILD_TIMEOUT (45m), the merge-path
 # `cargo build --release -p {reify-audit,reify-cli}` pre-builds that run BEFORE
@@ -252,8 +257,10 @@ verify_command_timeout_secs: 7200
 # (formerly test_occt_flock_gate.sh T10) guards is accordingly NOT a
 # worst case but a NECESSARY-CONDITION lower bound over a deliberately chosen
 # SUBSET: the walls of the default profiles' passes in the held test slot, each
-# pass's own build step included — debug build(3600s) + debug run(3600s) +
-# release(5400s) = 12600s <= 14400s. Rationale for that subset: those steps run
+# pass's own build and listing steps included — debug build(3600s) + debug
+# list(600s) + debug run(3600s) + release build(3600s) + release list(600s) +
+# release run(5400s) = 17400s <= 19200s. The listings and the release build are
+# included since task 12926. Rationale for that subset: those steps run
 # back-to-back inside the held test slot, so if their inner budgets ever summed
 # past this wall the release inner budget would be unreachable BY CONSTRUCTION —
 # the wall would always fire first — which is exactly the false-timeout class
@@ -266,11 +273,11 @@ verify_command_timeout_secs: 7200
 # release nextest pass (which then runs against a warm release cone) rather than
 # added to it, so folding it in would double-count the same cold native-kernel
 # compile.
-# Measured basis for 14400s (merge-leg walls and the segments around the debug
-# pass, from the verify-run ledger): docs/notes/debug-nextest-build-budget.md §(d).
+# Measured basis (merge-leg walls and the segments around the debug pass, from
+# the verify-run ledger): docs/notes/debug-nextest-build-budget.md §(d).
 # RESTART-TIER: reload_config accepts an edit to this key but does not apply it;
 # the new value takes effect only at the next orchestrator restart.
-merge_verify_cold_command_timeout_secs: 14400
+merge_verify_cold_command_timeout_secs: 19200
 # Verify kill-tree hardening (merge-gate-health W1b, 2026-07-19 survey): run each verify
 # in a systemd df-verify-*.scope so the whole subtree is enumerable/killable — eliminates
 # the GNU-timeout setpgid pgroup-escape strands that gut the _merge-verify worktree after

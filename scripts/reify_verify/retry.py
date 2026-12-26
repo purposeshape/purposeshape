@@ -10,6 +10,10 @@ that none applies.
 
 The marker opens stdout iff some suite really narrowed: a nextest profile
 that applied its subset, run_all's matched members, or the gui specs.
+
+A retry narrows a pass's listing and run, never its naming or build (task
+12926): it names and builds the programs the first attempt built, and
+selects among them by id.
 """
 
 import os

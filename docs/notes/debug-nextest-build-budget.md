@@ -3,6 +3,11 @@
 Why the workstation's debug nextest step (`debug_nextest`) was killed at its
 60-minute wall, and why its build now runs as its own step under its own wall.
 
+Since task 12926 every Rust test pass (debug, release and gui-feature) builds,
+and lists, as steps of its own before its run (sections (d) and (e) below; the
+measured equivalence of old and split commands is in
+`docs/notes/nextest-split-pass-comparison.md`).
+
 Sources, tagged inline:
 
 - **[ledger]** `data/verify-logs/verify-runs.jsonl` in the main checkout,
@@ -143,13 +148,35 @@ defaults (offline: 13h). The build carries the run's cargo-side arguments and
 config, and none of its run-only flags. nextest applies a filterset after
 listing, so a filtered or retry-narrowed run builds the same thing.
 
-The release (90m) and gui-feature (45m) passes keep one wall over build and
-run, since neither was killed in the period above.
+The release (90m) and gui-feature (45m) passes kept one wall over build and
+run, since neither was killed in the period above. Task 12926 then split every
+pass into build, listing and run: the release build has
+`REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE` (60m), the gui-feature build
+`REIFY_VERIFY_GUI_FEATURE_TEST_BUILD_TIMEOUT` (45m), every listing
+`REIFY_VERIFY_TEST_LIST_TIMEOUT` (10m), and each run knob now walls the run
+alone.
 
-**Why splitting is safe.** Each half gets the wall the whole pass had, so no
-step that the old wall passed can be killed by the new one. Before the split, a
-slow build turned into a kill. That kill cost the whole leg plus a retry, and
-the retry passed only because the killed attempt had left the build warm.
+**Why splitting is safe.** For the debug and gui-feature passes, each half gets
+the wall the whole pass had, so no step that the old wall passed can be killed
+by the new one. Before the split, a slow build turned into a kill. That kill
+cost the whole leg plus a retry, and the retry passed only because the killed
+attempt had left the build warm.
+
+The release pass is the exception. Its build has 60m, where the old 90m wall
+covered build and run together, so a release build of 60 to 90m, which the old
+wall let through, is now killed, by name. The measured basis: release build
+plus listing on merge legs since 2026-12-01 (n=98) peaked at 3,362 s, leaving
+238 s, about 6.6%, under the 3,600 s build wall. The 1-minute load average
+around that step was 123 at its start and 168 at its end, and the next-longest
+(2,684 s) started at 250 [ledger, read 2026-12-26]. Under the split the build
+alone takes at most that figure, since the listing now has its own wall.
+
+60m was preferred over a wider release build wall for two reasons. It mirrors
+task 12901's debug choice. And every release build second is a second in the
+merge outer-wall chain (see the **Merge** item below): a 90m release build
+would put that chain at 19,200 s, equal to the merge outer wall. That leaves
+none of the 1,800 s margin tasks 5383 and 12907 kept, and keeping the margin
+would mean raising `merge_verify_cold_command_timeout_secs` again, to 21,000 s.
 
 In the window, passing runs' execution took 947 to 2,946 s (merge) and up to
 2,894 s (task) [ledger], so each would fit a run wall of its own. The two 12-25
@@ -169,10 +196,13 @@ record.
   the leg's `test_slot_acquire` and `psi_gate` steps, the two clock-stop
   admission waits; appendix (g) gives each figure's computation.
   - **Merge.** Task 12907 raised `merge_verify_cold_command_timeout_secs` so
-    that it covers the debug build wall too. The arithmetic is in that key's
-    comment block in `dark-factory-orchestrator.yaml`, its single source.
-    `TestMergeOuterWall` in `tests/infra/test_verify_role_policy.py` now counts
-    each pass's build wall. The measured basis: merge legs (n=231) peaked at
+    that it covers the debug build wall too. Task 12926 raised it again, to
+    19200: the outer wall now covers each default pass's build, listing and
+    run walls, debug 3,600 + 600 + 3,600 and release 3,600 + 600 + 5,400,
+    17,400 s under 19,200 s. The arithmetic is in that key's comment block in
+    `dark-factory-orchestrator.yaml`, its single source.
+    `TestMergeOuterWall` in `tests/infra/test_verify_role_policy.py` counts
+    each pass's build and listing walls. The measured basis: merge legs (n=231) peaked at
     8,268 s, and none reached the old wall. Net of admission waits, the segment
     before the debug pass had p90 3,535 s, and the segment after a passing debug
     pass had p90 1,685 s. A debug pass can now take up to 120m inside its two
@@ -183,14 +213,19 @@ record.
     4665's runbook, step 8, says not to re-add the 7200 s override. Raising it
     is a human ruling and is not made here. It equals the task role's build wall
     plus its run wall, 3,600 + 3,600 s. Task legs (n=353), net of the test-slot
-    and PSI-gate admission waits, peaked at 6,396 s.
+    and PSI-gate admission waits, peaked at 6,396 s. Since task 12926 the task
+    chain is build 3,600 + list 600 + run 3,600 = 7,800 s, against the 7,200 s
+    that Leo holds. The run's own pre-exec after a separate debug build, which
+    bounds the listing, measured p50 17 s and max 92 s (n=26 debug runs after
+    task 12901's split, [ledger] read 2026-12-26). No wall is raised here.
   - **Why no build wall was lowered instead.** Passing debug pre-exec (the
     build plus listing) reached 2,751 s on task legs (17 of 297 over 30m) and
     2,549 s on merge legs (3 of 131 over 30m). A shorter build wall would kill
     builds that the old single wall passed.
   - **The residual.** A task leg whose build and run both approach their walls
     reaches the 7200 s outer wall first, and that kill names no step. Before
-    task 12901, the single 60m wall killed every debug pass over 60m.
+    task 12901, the single 60m wall killed every debug pass over 60m. Task
+    12926's listing widens this residual by at most its 600 s wall.
 
 **Levers left to dark-factory.** Reify ships the primitive; dark-factory wires
 the invocation.

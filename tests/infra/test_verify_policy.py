@@ -140,27 +140,37 @@ class WallSite:
         return match.group(1)
 
 
-NO_RUN = "--no-run"
+# A Rust test pass is naming, build, listing and run (task 12926), each reading or writing its pass's files
+# under target/reify-verify/<pass>/: a site names its line by its program and the pass directory it reads.
+PASS_DIR = "target/reify-verify/{}/"
+BUILD_SCRIPT = "scripts/build-test-programs.py"
+
+
+def _build_of(pass_name):
+    return f"{BUILD_SCRIPT} --programs {PASS_DIR.format(pass_name)}"
+
+
+def _run_of(pass_name):
+    return f"cargo nextest run --binaries-metadata {PASS_DIR.format(pass_name)}"
+
+
+def _listing_of(pass_name):
+    return f"cargo nextest list --binaries-metadata {PASS_DIR.format(pass_name)}"
+
+
 DURATION_SITES = (
-    WallSite(
-        "REIFY_VERIFY_TEST_TIMEOUT",
-        MERGE_TEST,
-        ("cargo nextest run --workspace",),
-        (" --release", NO_RUN),
-    ),
-    WallSite(
-        "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", MERGE_TEST, ("cargo nextest run ", " --release")
-    ),
-    WallSite("REIFY_VERIFY_TEST_BUILD_TIMEOUT", MERGE_TEST, (f"cargo nextest run {NO_RUN} --workspace",)),
+    WallSite("REIFY_VERIFY_TEST_TIMEOUT", MERGE_TEST, (_run_of("debug"),)),
+    WallSite("REIFY_VERIFY_TEST_TIMEOUT_RELEASE", MERGE_TEST, (_run_of("release"),)),
+    WallSite("REIFY_VERIFY_TEST_BUILD_TIMEOUT", MERGE_TEST, (_build_of("debug"),)),
+    WallSite("REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE", MERGE_TEST, (_build_of("release"),)),
+    # The list knob walls every listing; its site is the debug pass's, TestDebugBuildPlanLines checks the rest.
+    WallSite("REIFY_VERIFY_TEST_LIST_TIMEOUT", MERGE_TEST, (_listing_of("debug"),)),
     WallSite(
         "REIFY_VERIFY_PREBUILD_TIMEOUT", MERGE_ALL, ("cargo build --release -p reify-audit",)
     ),
     WallSite("REIFY_VERIFY_CLIPPY_TIMEOUT", MERGE_ALL, ("cargo clippy --workspace",)),
-    WallSite(
-        "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
-        MERGE_ALL,
-        ("cargo nextest run -p reify-gui --features gui",),
-    ),
+    WallSite("REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT", MERGE_ALL, (_run_of("debug+gui"),)),
+    WallSite("REIFY_VERIFY_GUI_FEATURE_TEST_BUILD_TIMEOUT", MERGE_ALL, (_build_of("debug+gui"),)),
     WallSite("REIFY_VERIFY_CHECK_TIMEOUT", TASK_TYPECHECK, ("cargo check --workspace --tests",)),
 )
 CHECK_SITE = DURATION_SITES[-1]
@@ -329,7 +339,7 @@ class TestUsage(unittest.TestCase):
 
 
 class TestKnobRegistry(unittest.TestCase):
-    """`--print-knobs` record shape, the seven duration knobs against the plan's walls,
+    """`--print-knobs` record shape, the ten duration knobs against the plan's walls,
     one sampled knob per other parser, and the doc. It does not check that the
     registry covers every knob verify.sh reads."""
 
@@ -338,7 +348,11 @@ class TestKnobRegistry(unittest.TestCase):
     VALID_DURATIONS = ("7", "7s", "7m", "7h", "7d")
     INVALID_DURATIONS = ("7x", "7mm", "m", "-1", "1.5", " 7")
     OVERRIDES = dict(
-        zip((site.knob for site in DURATION_SITES), ("11m", "12m", "13m", "14m", "15m", "16m", "17m"), strict=True)
+        zip(
+            (site.knob for site in DURATION_SITES),
+            ("11m", "12m", "13m", "14m", "15m", "16m", "17m", "18m", "19m", "20m"),
+            strict=True,
+        )
     )
     PARSER_CASES = (
         ("REIFY_GATE_EXCLUDE_HEAVY", "flag-one", (("1", True), ("0", False), ("true", False), ("", False))),
@@ -451,6 +465,20 @@ class TestKnobRegistry(unittest.TestCase):
         self.assertEqual((record["parser"], record["default"]), ("duration", "60m"))
         self.assertEqual(record["value"], "60m")
 
+    SPLIT_PASS_WALL_KNOBS = (
+        ("REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE", "60m"),
+        ("REIFY_VERIFY_GUI_FEATURE_TEST_BUILD_TIMEOUT", "45m"),
+        ("REIFY_VERIFY_TEST_LIST_TIMEOUT", "10m"),
+    )
+
+    def test_the_split_pass_walls_are_duration_knobs(self):
+        """Task 12926: the release and gui-feature builds, and every listing, have walls of their own."""
+        for name, default in self.SPLIT_PASS_WALL_KNOBS:
+            with self.subTest(knob=name):
+                record = self.records[name]
+                self.assertEqual((record["parser"], record["default"]), ("duration", default))
+                self.assertEqual(record["value"], default)
+
     def test_a_derived_default_is_not_a_value(self):
         record = self.records["REIFY_VERIFY_LEDGER_DIR"]
         self.assertIsNone(record["value"])
@@ -508,7 +536,7 @@ D3_FIELDS = (
 T, F = True, False
 D3_ROWS = {
     "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, F, "task", "exclude-eligible", [], T, F,
-             None, "release-sensitive", "selective", F, F, F, T, F, F),
+             None, "release-sensitive", "selective", F, F, F, T, F, T),
     "merge": ("both", "nice -n 5 ", T, T, "merge", "exclude-eligible", [], T, F,
               None, "release-sensitive", "wholesale", T, T, F, T, T, T),
     "offline": ("both", "nice -n 19 ionice -c3 ", F, F, "none", "only", ["release"], F, T,
@@ -520,7 +548,6 @@ D4_FIELDS = (
     "cargo_release_flag",
     "wall_knob",
     "build_wall_knob",
-    "build_phase",
     "narrowable",
     "confirm_manifest",
     "confirm_sidecar",
@@ -528,16 +555,18 @@ D4_FIELDS = (
     "confirm_id_suffix",
 )
 D4_KNOB_FIELDS = ("wall_knob", "build_wall_knob", "confirm_manifest", "confirm_sidecar", "retry_filter_env")
-# The debug pass's build has its own wall and ledger phase; the release pass keeps one wall over build and run.
+# Every pass's build has its own wall (task 12926): `wall_knob` walls the run alone.
 D4_ROWS = {
-    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", "REIFY_VERIFY_TEST_BUILD_TIMEOUT", "debug_nextest_build", T,
+    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", "REIFY_VERIFY_TEST_BUILD_TIMEOUT", T,
               "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG", "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG",
               "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG", " (debug profile)"),
-    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", None, None, F,
+    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", "REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE", F,
                 "REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE", "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE",
                 "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE", ""),
 }
 BUILD_WALL_KNOB = "REIFY_VERIFY_TEST_BUILD_TIMEOUT"
+RELEASE_BUILD_WALL_KNOB = "REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE"
+LIST_WALL_KNOB = "REIFY_VERIFY_TEST_LIST_TIMEOUT"
 # `--print-role-policy`'s per-profile build walls; `resolved.walls` stays the test-run walls.
 BUILD_WALLS_KEY = "build_walls"
 
@@ -610,9 +639,9 @@ class TestRolePolicyTable(unittest.TestCase):
 
     def test_a_role_test_wall_default_replaces_the_build_knobs_default(self):
         records, _ = knob_report(base_env())
-        debug = records[BUILD_WALL_KNOB]["default"]
-        expected = {role: {"debug": debug, "release": None} for role in D3_ROWS} | {
-            "offline": {"debug": "13h", "release": None}
+        debug, release = records[BUILD_WALL_KNOB]["default"], records[RELEASE_BUILD_WALL_KNOB]["default"]
+        expected = {role: {"debug": debug, "release": release} for role in D3_ROWS} | {
+            "offline": {"debug": "13h", "release": "13h"}
         }
         resolved = {role: line["resolved"][BUILD_WALLS_KEY] for role, line in self.roles.items()}
         self.assertEqual(resolved, expected)
@@ -668,16 +697,20 @@ class TestRolePolicyTable(unittest.TestCase):
 
 HEAVY_HEADER_PREFIX = "# heavy partition — HEAVY="
 CARGO_LINE_RE = re.compile(r"timeout --kill-after=60 (\S+) (.*?)cargo (.*)")
+# A pass's build runs the build script (task 12926), which drives cargo itself: `args` is its argv.
+BUILD_LINE_RE = re.compile(rf"timeout --kill-after=60 (\S+) (.*?)python3 -I -B {re.escape(BUILD_SCRIPT)} (.*)")
 MAKEFLAGS_EXPORT = "export CARGO_MAKEFLAGS=--jobserver-auth=fifo:"
 OFFLINE_MAKEFLAGS_NOTE = "CARGO_MAKEFLAGS left unset (offline role"
 NEXTEST_RUN = "nextest run "
-NEXTEST_BUILD = f"nextest run {NO_RUN} "
-GUI_FEATURE_ARGS = "-p reify-gui --features gui"
+NEXTEST_LIST = "nextest list "
+PASS_KINDS = {"debug": "debug", "release": "release", "debug+gui": "gui-feature"}
 ROLES = tuple(D3_ROWS)
 
 
 @dataclass(frozen=True)
 class CargoLine:
+    """A walled plan line: a cargo command (args after `cargo `) or a pass's build (args after the script)."""
+
     wall: str
     prio: str
     args: str
@@ -712,11 +745,17 @@ class TextPlan:
         return None
 
     def cargo_lines(self):
+        return self._walled(CARGO_LINE_RE)
+
+    def build_lines(self):
+        return self._walled(BUILD_LINE_RE)
+
+    def _walled(self, pattern):
         return [
             CargoLine(*match.groups())
             for line in self.lines
             if not line.startswith("#")
-            for match in [CARGO_LINE_RE.search(line)]
+            for match in [pattern.search(line)]
             if match
         ]
 
@@ -726,40 +765,52 @@ class TextPlan:
         return prios.pop()
 
     def nextest(self, kind):
-        """The `cargo nextest run` lines of one kind, debug, release or gui-feature, that run tests."""
+        """The `cargo nextest run` lines of one kind, debug, release or gui-feature: each runs a pass's tests."""
         return [
-            line
-            for line in self.cargo_lines()
-            if line.args.startswith(NEXTEST_RUN)
-            and not line.args.startswith(NEXTEST_BUILD)
-            and _nextest_kind(line.args) == kind
+            line for line in self.cargo_lines() if line.args.startswith(NEXTEST_RUN) and _nextest_kind(line.args) == kind
         ]
 
-    def nextest_builds(self):
-        """The `cargo nextest run --no-run` lines: each builds a pass without running it."""
-        return [line for line in self.cargo_lines() if line.args.startswith(NEXTEST_BUILD)]
+    def nextest_listings(self, kind):
+        """The `cargo nextest list` lines of one kind: each lists the tests its pass's run will run."""
+        return [
+            line for line in self.cargo_lines() if line.args.startswith(NEXTEST_LIST) and _nextest_kind(line.args) == kind
+        ]
 
-    def index_of(self, cargo_line):
-        """The plan line index of `cargo_line`, which the plan holds once."""
+    def nextest_build(self, kind):
+        """The one build line of one kind: it builds that pass's programs without running a test."""
+        (build,) = [line for line in self.build_lines() if _nextest_kind(line.args) == kind]
+        return build
+
+    def index_of(self, walled):
+        """The plan line index of `walled`, a cargo or build line the plan holds once."""
         (index,) = [
             i for i, line in enumerate(self.lines)
-            if not line.startswith("#") and (match := CARGO_LINE_RE.search(line))
-            and CargoLine(*match.groups()) == cargo_line
+            if not line.startswith("#")
+            and any((match := pattern.search(line)) and CargoLine(*match.groups()) == walled
+                    for pattern in (CARGO_LINE_RE, BUILD_LINE_RE))
         ]
         return index
 
 
-def _selector_of(args):
-    """The cargo selector tokens of a `nextest run [--no-run] <selector> …` argument string."""
-    tokens = args.split()[2:]
-    if tokens[:1] == [NO_RUN]:
-        tokens = tokens[1:]
+def _selector_of(build_args):
+    """The cargo selector tokens of a build line's argv (`… -- <selector> [--release] …`): `--workspace`,
+    or each `-p <name>` pair."""
+    tokens = build_args.split()
+    tokens = tokens[tokens.index("--") + 1:]
     if tokens[:1] == ["--workspace"]:
         return ["--workspace"]
     selector = []
     while tokens[:1] == ["-p"]:
         selector, tokens = selector + tokens[:2], tokens[2:]
     return selector
+
+
+def _packages_of(run_args):
+    """The package names of a listing's or run's leading `package(<name>)` disjunction, in order: a Packages
+    pass's filter opens with it (`-E '(package(a) | package(b)) & (<heavy>)'` or the bare disjunction), and a
+    Workspace pass has none. The heavy partition's own package() terms are not read."""
+    match = re.search(r"-E '\(?((?:package\([^)]*\)(?: \| )?)+)", run_args)
+    return re.findall(r"package\(([^)]*)\)", match.group(1)) if match else []
 
 
 def _config_of(args):
@@ -769,9 +820,9 @@ def _config_of(args):
 
 
 def _nextest_kind(args):
-    if GUI_FEATURE_ARGS in args:
-        return "gui-feature"
-    return "release" if "--release" in args.split() else "debug"
+    """The kind of the pass a build, listing or run line belongs to, by the pass files it names."""
+    (kind,) = {PASS_KINDS[name] for name in re.findall(r"target/reify-verify/([^/]+)/", args)}
+    return kind
 
 
 def shim_role_plan(role, argv, env, **kwargs):
@@ -825,9 +876,10 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 resolved = self.roles[role]["resolved"]
                 self.assertEqual(
                     set(resolved),
-                    {"walls", BUILD_WALLS_KEY, "prio_prefix", "prio_warning", "jobserver_fifo",
+                    {"walls", BUILD_WALLS_KEY, "list_wall", "prio_prefix", "prio_warning", "jobserver_fifo",
                      "heavy_partition"},
                 )
+                self.assertIsInstance(resolved["list_wall"], str)
                 self.assertEqual(set(resolved["walls"]), {"debug", "release"})
                 self.assertEqual(set(resolved[BUILD_WALLS_KEY]), {"debug", "release"})
 
@@ -846,17 +898,23 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 policy, resolved = line["policy"], line["resolved"]
                 (debug,) = plan.nextest("debug")
                 (release,) = plan.nextest("release")
-                (debug_build,) = plan.nextest_builds()
-                self.assertEqual(debug.wall, resolved["walls"]["debug"])
-                self.assertEqual(release.wall, resolved["walls"]["release"])
-                self.assertEqual(debug_build.wall, resolved["build_walls"]["debug"])
-                self.assertLess(plan.index_of(debug_build), plan.index_of(debug))
+                for profile, run in (("debug", debug), ("release", release)):
+                    build = plan.nextest_build(profile)
+                    (listing,) = plan.nextest_listings(profile)
+                    self.assertEqual(run.wall, resolved["walls"][profile])
+                    self.assertEqual(build.wall, resolved["build_walls"][profile])
+                    self.assertEqual(listing.wall, resolved["list_wall"])
+                    self.assertLess(plan.index_of(build), plan.index_of(listing))
+                    self.assertLess(plan.index_of(listing), plan.index_of(run))
+                    self.assertEqual(build.prio, resolved["prio_prefix"])
                 self.assertEqual(plan.prio(), resolved["prio_prefix"])
                 self.assertIsNone(resolved["prio_warning"])
                 workspace = policy["release_selector"] == "workspace"
-                self.assertEqual(release.args[len(NEXTEST_RUN):].startswith("--workspace"), workspace)
+                release_selector = _selector_of(plan.nextest_build("release").args)
+                self.assertEqual(release_selector == ["--workspace"], workspace, release_selector)
                 if not workspace:
-                    self.assertTrue(release.args[len(NEXTEST_RUN):].startswith("-p "))
+                    self.assertEqual(release_selector[:1], ["-p"], release_selector)
+                    self.assertEqual(_packages_of(release.args), release_selector[1::2], release.args)
                 for nextest in (debug, release):
                     self.assertEqual(
                         "--no-fail-fast" in nextest.args.split(), not policy["fail_fast"]
@@ -891,9 +949,10 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 self.assertEqual(walls, {"debug": "7m", "release": "7h"})
                 self.assertEqual(plan.nextest("debug")[0].wall, walls["debug"])
                 self.assertEqual(plan.nextest("release")[0].wall, walls["release"])
-                (debug_build,) = plan.nextest_builds()
-                self.assertEqual(debug_build.wall, roles[role]["resolved"]["build_walls"]["debug"])
-                self.assertNotEqual(debug_build.wall, "7m", "the run knob leaves the build wall")
+                for profile in ("debug", "release"):
+                    build = plan.nextest_build(profile)
+                    self.assertEqual(build.wall, roles[role]["resolved"]["build_walls"][profile])
+                    self.assertNotIn(build.wall, ("7m", "7h"), "the run knobs leave the build walls")
 
     def test_a_malformed_release_wall_warns_once_per_default(self):
         knob = "REIFY_VERIFY_TEST_TIMEOUT_RELEASE"
@@ -919,7 +978,8 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
 
 
 class TestDebugBuildWall(unittest.TestCase):
-    """The debug pass's build wall: its own knob, resolved per role beside the test-run walls."""
+    """Each pass's build wall: its own knob, resolved per role beside the test-run walls (the release build's
+    knob since task 12926)."""
 
     def test_the_knob_moves_every_roles_debug_build_wall_only(self):
         env = base_env(**{BUILD_WALL_KNOB: "7m"})
@@ -930,9 +990,35 @@ class TestDebugBuildWall(unittest.TestCase):
         self.assertEqual(py_stderr, "")
         for role in ROLES:
             with self.subTest(role=role):
-                resolved = roles[role]["resolved"]
-                self.assertEqual(resolved[BUILD_WALLS_KEY], {"debug": "7m", "release": None})
-                self.assertEqual(resolved["walls"], defaults[role]["resolved"]["walls"])
+                resolved, default = roles[role]["resolved"], defaults[role]["resolved"]
+                self.assertEqual(resolved[BUILD_WALLS_KEY], {"debug": "7m", "release": default[BUILD_WALLS_KEY]["release"]})
+                self.assertEqual(resolved["walls"], default["walls"])
+                self.assertEqual(resolved["list_wall"], default["list_wall"])
+
+    def test_the_release_knob_moves_every_roles_release_build_wall_only(self):
+        env = base_env(**{RELEASE_BUILD_WALL_KNOB: "7m"})
+        roles, py_stderr = python_roles(env)
+        defaults, _ = python_roles(base_env())
+        self.assertEqual(py_stderr, "")
+        for role in ROLES:
+            with self.subTest(role=role):
+                resolved, default = roles[role]["resolved"], defaults[role]["resolved"]
+                self.assertEqual(resolved[BUILD_WALLS_KEY], {"debug": default[BUILD_WALLS_KEY]["debug"], "release": "7m"})
+                self.assertEqual(resolved["walls"], default["walls"])
+                self.assertEqual(resolved["list_wall"], default["list_wall"])
+
+    def test_the_list_knob_moves_every_roles_list_wall_only(self):
+        env = base_env(**{LIST_WALL_KNOB: "7m"})
+        roles, py_stderr = python_roles(env)
+        defaults, _ = python_roles(base_env())
+        self.assertEqual(py_stderr, "")
+        for role in ROLES:
+            with self.subTest(role=role):
+                resolved, default = roles[role]["resolved"], defaults[role]["resolved"]
+                self.assertEqual(default["list_wall"], "10m", "premise: the list wall's default, every role's")
+                self.assertEqual(resolved["list_wall"], "7m")
+                self.assertEqual(resolved[BUILD_WALLS_KEY], default[BUILD_WALLS_KEY])
+                self.assertEqual(resolved["walls"], default["walls"])
 
     def test_the_test_wall_knob_leaves_the_build_wall(self):
         env = base_env(REIFY_VERIFY_TEST_TIMEOUT="7m")
@@ -951,10 +1037,8 @@ class TestDebugBuildWall(unittest.TestCase):
         roles, py_stderr = python_roles(env)
         for role in ROLES:
             with self.subTest(role=role):
-                self.assertEqual(
-                    roles[role]["resolved"][BUILD_WALLS_KEY],
-                    {"debug": "13h" if role == "offline" else "60m", "release": None},
-                )
+                default = "13h" if role == "offline" else "60m"
+                self.assertEqual(roles[role]["resolved"][BUILD_WALLS_KEY], {"debug": default, "release": default})
         expected = [
             f"verify.sh: WARNING: invalid {BUILD_WALL_KNOB}=abc; using default {default}"
             for default in ("60m", "13h")
@@ -963,8 +1047,9 @@ class TestDebugBuildWall(unittest.TestCase):
 
 
 class TestDebugBuildPlanLines(unittest.TestCase):
-    """The text plan builds the debug pass as one `cargo nextest run --no-run` line ahead of its run,
-    under the build knob's wall, and builds what the run runs."""
+    """The text plan builds each pass as one build-script line ahead of its listing and run (task 12926; the
+    debug pass alone had a `--no-run` build line before it), under the build knob's wall, and builds what the
+    run runs."""
 
     def merge_plan(self, **env):
         plan, _ = shim_role_plan("merge", ["test", "--profile", "both", "--print-plan"], base_env(**env))
@@ -972,10 +1057,12 @@ class TestDebugBuildPlanLines(unittest.TestCase):
 
     def test_a_merge_plan_builds_the_debug_pass_once_before_running_it(self):
         plan = self.merge_plan()
-        (build,) = plan.nextest_builds()
+        build = plan.nextest_build("debug")
+        (listing,) = plan.nextest_listings("debug")
         (debug,) = plan.nextest("debug")
-        self.assertTrue(build.args.startswith(f"{NEXTEST_BUILD}--workspace "), build.args)
-        self.assertLess(plan.index_of(build), plan.index_of(debug))
+        self.assertEqual(_selector_of(build.args), ["--workspace"], build.args)
+        self.assertLess(plan.index_of(build), plan.index_of(listing))
+        self.assertLess(plan.index_of(listing), plan.index_of(debug))
         self.assertEqual(build.prio, debug.prio)
         for run_only in (" -E ", "--no-fail-fast", "--test-threads", "--run-ignored"):
             with self.subTest(flag=run_only):
@@ -984,13 +1071,26 @@ class TestDebugBuildPlanLines(unittest.TestCase):
 
     def test_each_knob_moves_only_its_own_line(self):
         default = self.merge_plan()
-        (default_build,), (default_run,) = default.nextest_builds(), default.nextest("debug")
-        self.assertNotEqual("7m", default_build.wall, "premise: 7m is no default")
-        self.assertNotEqual("7m", default_run.wall, "premise: 7m is no default")
-        built = self.merge_plan(**{BUILD_WALL_KNOB: "7m"})
-        self.assertEqual((built.nextest_builds()[0].wall, built.nextest("debug")[0].wall), ("7m", default_run.wall))
-        ran = self.merge_plan(REIFY_VERIFY_TEST_TIMEOUT="7m")
-        self.assertEqual((ran.nextest_builds()[0].wall, ran.nextest("debug")[0].wall), (default_build.wall, "7m"))
+        default_build, (default_list,), (default_run,) = (
+            default.nextest_build("debug"), default.nextest_listings("debug"), default.nextest("debug")
+        )
+        for line in (default_build, default_list, default_run):
+            self.assertNotEqual("7m", line.wall, "premise: 7m is no default")
+
+        def debug_walls(plan):
+            return plan.nextest_build("debug").wall, plan.nextest_listings("debug")[0].wall, plan.nextest("debug")[0].wall
+
+        self.assertEqual(debug_walls(self.merge_plan(**{BUILD_WALL_KNOB: "7m"})), ("7m", default_list.wall, default_run.wall))
+        self.assertEqual(debug_walls(self.merge_plan(**{LIST_WALL_KNOB: "7m"})), (default_build.wall, "7m", default_run.wall))
+        self.assertEqual(
+            debug_walls(self.merge_plan(REIFY_VERIFY_TEST_TIMEOUT="7m")), (default_build.wall, default_list.wall, "7m")
+        )
+
+    def test_the_list_knob_walls_every_listing(self):
+        plan = self.merge_plan(**{LIST_WALL_KNOB: "7m"})
+        listings = [line for kind in PASS_KINDS.values() for line in plan.nextest_listings(kind)]
+        self.assertEqual(len(listings), 3, "non-vacuity: the merge plan lists the debug, release and gui passes")
+        self.assertEqual({line.wall for line in listings}, {"7m"})
 
     def test_a_task_branch_plan_builds_what_it_runs(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -1000,10 +1100,11 @@ class TestDebugBuildPlanLines(unittest.TestCase):
             with changed.open("a", encoding="utf-8") as out:
                 out.write("\n")
             plan, _ = shim_role_plan("task", ["test", "--scope", "branch", "--print-plan"], base_env(), tree=clone)
-        (build,) = plan.nextest_builds()
+        build = plan.nextest_build("debug")
         (debug,) = plan.nextest("debug")
-        self.assertEqual(_selector_of(debug.args)[:1], ["-p"], f"premise: the branch plan narrows: {debug.args}")
-        self.assertEqual(_selector_of(build.args), _selector_of(debug.args))
+        selector = _selector_of(build.args)
+        self.assertEqual(selector[:1], ["-p"], f"premise: the branch plan narrows: {build.args}")
+        self.assertEqual(_packages_of(debug.args), selector[1::2], "the run selects the packages its build built")
 
 
 class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):

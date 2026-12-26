@@ -79,6 +79,7 @@ class RoleRow:
     profiles: tuple[str, ...]
     walls: tuple[tuple[str, int], ...]
     build_walls: tuple[tuple[str, int], ...]
+    list_wall: int
     heavy_partition: str
 
     @classmethod
@@ -94,29 +95,34 @@ class RoleRow:
                 for profile, wall in record["resolved"]["walls"].items()
             )
         )
-        # A profile that walls its build and run together has no build wall (None).
+        # Every profile's pass builds as its own step under its own wall (task 12926), so a
+        # None build wall is a report this model cannot sum: refused, never skipped.
         build_walls = tuple(
             sorted(
-                (profile, duration_seconds(wall))
+                (profile, duration_seconds(_reported_wall(record, profile, wall)))
                 for profile, wall in record["resolved"]["build_walls"].items()
-                if wall is not None
             )
         )
         return cls(
-            record["role"], profiles, walls, build_walls, record["resolved"]["heavy_partition"]
+            record["role"],
+            profiles,
+            walls,
+            build_walls,
+            duration_seconds(record["resolved"]["list_wall"]),
+            record["resolved"]["heavy_partition"],
         )
 
     def wall(self, profile):
         return dict(self.walls)[profile]
 
     def test_slot_walls(self):
-        """(label, seconds) of the default profiles' steps in the held test slot, in plan
-        order: each profile's own build step first, when it has one, then its run."""
+        """(label, seconds) of the default profiles' walled steps in the held test slot, in plan
+        order: each profile's build, its listing, then its run (task 12926)."""
         build_walls = dict(self.build_walls)
         steps = []
         for profile in self.profiles:
-            if profile in build_walls:
-                steps.append((f"{profile} build", build_walls[profile]))
+            steps.append((f"{profile} build", build_walls[profile]))
+            steps.append((f"{profile} list", self.list_wall))
             steps.append((profile, self.wall(profile)))
         return tuple(steps)
 
@@ -129,6 +135,15 @@ class RoleRow:
 
     def runs_non_heavy(self):
         return self.heavy_partition != "only"
+
+
+def _reported_wall(record, profile, wall):
+    if wall is None:
+        raise AssertionError(
+            f"role {record['role']!r} reports no build wall for its {profile} pass; every pass "
+            "builds under its own wall"
+        )
+    return wall
 
 
 def role_rows(**env_overrides):
@@ -419,50 +434,51 @@ class TestCheckersDiscriminate(unittest.TestCase):
         gaps = self.gate_resident_gaps(rows)
         self.assertEqual(gaps, [], rendered(gaps))
 
-    def merge_release_wall_rows(self, seconds):
-        """Rows with every release wall at `seconds`, witnessed on the merge role."""
-        rows = role_rows(REIFY_VERIFY_TEST_TIMEOUT_RELEASE=f"{seconds}s")
-        default_walls = dict(merge_row(self.rows).walls)
-        self.assertEqual(dict(merge_row(rows).walls), {**default_walls, "release": seconds})
+    def merge_rows(self, knob, seconds, field, profile=None):
+        """Rows with `knob` at `seconds`, witnessed on the merge role: only its own walls move."""
+        rows = role_rows(**{knob: f"{seconds}s"})
+        default, moved = merge_row(self.rows), merge_row(rows)
+        if profile is None:
+            expected = dataclasses.replace(default, **{field: seconds})
+        else:
+            expected = dataclasses.replace(
+                default, **{field: tuple(sorted({**dict(getattr(default, field)), profile: seconds}.items()))}
+            )
+        self.assertEqual(moved, expected)
         return rows
 
-    def release_wall_filling_the_outer_wall(self):
+    def filling(self, labels):
+        """The wall one knob sets for the chain steps named `labels` when every other wall of the merge
+        test-slot chain keeps its default and the chain sums to the outer wall: exactly, or for a wall
+        the chain counts N times, the largest whole share that does not pass it."""
         merge = merge_row(self.rows)
         self.assertEqual(merge.profiles, ("debug", "release"))
-        return self.outer - dict(merge.build_walls)["debug"] - merge.wall("debug")
+        chain = merge.test_slot_walls()
+        self.assertTrue(labels <= {name for name, _ in chain}, f"premise: {sorted(labels)} in {chain}")
+        others = sum(seconds for name, seconds in chain if name not in labels)
+        return (self.outer - others) // len(labels)
 
-    def test_merge_passes_summing_to_exactly_the_outer_wall(self):
-        rows = self.merge_release_wall_rows(self.release_wall_filling_the_outer_wall())
+    def assert_boundary(self, knob, labels, field, profile=None):
+        seconds = self.filling(labels)
+        rows = self.merge_rows(knob, seconds, field, profile)
         shortfall = merge_outer_wall_shortfall(rows, self.outer)
         self.assertIsNone(shortfall, shortfall and shortfall.render())
+        past = self.merge_rows(knob, seconds + 1, field, profile)
+        self.assertIsNotNone(merge_outer_wall_shortfall(past, self.outer))
 
-    def test_merge_passes_one_second_past_the_outer_wall(self):
-        rows = self.merge_release_wall_rows(self.release_wall_filling_the_outer_wall() + 1)
-        self.assertIsNotNone(merge_outer_wall_shortfall(rows, self.outer))
+    def test_merge_release_run_wall_at_and_one_second_past_the_outer_wall(self):
+        self.assert_boundary("REIFY_VERIFY_TEST_TIMEOUT_RELEASE", {"release"}, "walls", "release")
 
-    def merge_build_wall_rows(self, seconds):
-        """Rows with every debug build wall at `seconds`, witnessed on the merge role."""
-        rows = role_rows(REIFY_VERIFY_TEST_BUILD_TIMEOUT=f"{seconds}s")
-        default_build_walls = dict(merge_row(self.rows).build_walls)
-        self.assertEqual(
-            dict(merge_row(rows).build_walls), {**default_build_walls, "debug": seconds}
+    def test_merge_debug_build_wall_at_and_one_second_past_the_outer_wall(self):
+        self.assert_boundary("REIFY_VERIFY_TEST_BUILD_TIMEOUT", {"debug build"}, "build_walls", "debug")
+
+    def test_merge_release_build_wall_at_and_one_second_past_the_outer_wall(self):
+        self.assert_boundary(
+            "REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE", {"release build"}, "build_walls", "release"
         )
-        return rows
 
-    def build_wall_filling_the_outer_wall(self):
-        merge = merge_row(self.rows)
-        self.assertEqual(merge.profiles, ("debug", "release"))
-        return self.outer - merge.wall("debug") - merge.wall("release")
-
-    def test_merge_build_wall_filling_the_outer_wall(self):
-        rows = self.merge_build_wall_rows(self.build_wall_filling_the_outer_wall())
-        shortfall = merge_outer_wall_shortfall(rows, self.outer)
-        self.assertIsNone(shortfall, shortfall and shortfall.render())
-
-    def test_merge_build_wall_one_second_past_the_outer_wall(self):
-        rows = self.merge_build_wall_rows(self.build_wall_filling_the_outer_wall() + 1)
-        self.assertIsNotNone(merge_outer_wall_shortfall(rows, self.outer))
-
+    def test_merge_list_wall_counted_once_per_profile_at_and_one_second_past_the_outer_wall(self):
+        self.assert_boundary("REIFY_VERIFY_TEST_LIST_TIMEOUT", {"debug list", "release list"}, "list_wall")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

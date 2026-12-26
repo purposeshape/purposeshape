@@ -178,7 +178,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
   - The confirm path runs exactly the test-region steps it selects from the `Plan`. No re-invocation, no awk, no marker parsing (the C24 self-consumer disappears).
 - **Executor dispatch is by `kind`.** No substring of step text routes anything.
 - **`MAIN_SHELL` steps are executed structurally** (D10) and rendered byte-identically for the projection. They are the only steps whose text is not what runs, and the JSON record says so (`"executes": "structural"`).
-- **`defers_failure`** (task 10837; widened by task 12235) marks a test pass, or a node-lane step (the gui, sidecar and tree-sitter projects, and the background lane's join), whose red does not end the run (D10). `nextest.emit_pass` sets it from the runner's `no_fail_fast`, and the node-lane emitters (`build._node_lane_plain`, `build._node_lane_join`) from the role's `fail_fast`, so only a step of a role that does not fail fast carries it. `Step` admits it only on a command in `plan.DEFERRING_COMMANDS` (`SlotFdClosed`, `NodeProject`, `VitestRecorded`, `NodeLaneJoin`) and refuses it on any other. The text plan prints one fixed note line, `render.DEFERRED_FAILURE_NOTE`, before each such step.
+- **`defers_failure`** (task 10837; widened by task 12235) marks a test pass, or a node-lane step (the gui, sidecar and tree-sitter projects, and the background lane's join), whose red does not end the run (D10). `nextest.emit_steps` sets it from the runner's `no_fail_fast`, and the node-lane emitters (`build._node_lane_plain`, `build._node_lane_join`) from the role's `fail_fast`, so only a step of a role that does not fail fast carries it. `Step` admits it only on a command in `plan.DEFERRING_COMMANDS` (`SlotFdClosed`, `NodeProject`, `VitestRecorded`, `NodeLaneJoin`) and refuses it on any other. The text plan prints one fixed note line, `render.DEFERRED_FAILURE_NOTE`, before each such step.
 
 ### D3 — One role table
 
@@ -220,14 +220,14 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 `policy.PROFILE_TABLE: dict[Profile, ProfilePolicy]` with fields:
 - `cargo_release_flag`;
 - `wall_knob` and default (a role's non-empty `test_wall_default` replaces the default of every profile's knob; an explicit or malformed knob still resolves per profile);
-- `build_wall_knob` (task 12901): the wall of the pass's build as its own `cargo nextest run --no-run` step ahead of the run, so `wall_knob` then walls the run alone. Debug `REIFY_VERIFY_TEST_BUILD_TIMEOUT`; release none, so the release pass keeps one wall over build and run. A role's `test_wall_default` replaces its default as it does `wall_knob`'s. Why: `docs/notes/debug-nextest-build-budget.md`;
-- `build_phase` (task 12901): the ledger phase of that build step, set together with `build_wall_knob` or not at all, and a cargo-bearing phase that is no nextest phase. Debug `debug_nextest_build`; release none. A pass spec carries a build wall only for a profile with a build phase, so a profile opts in by these two cells plus its phase in `phase.py`;
+- `build_wall_knob` (task 12901; required for every profile since task 12926): the wall of the pass's build step, `scripts/build-test-programs.py`, which runs ahead of the listing and the run, so `wall_knob` walls the run alone. Debug `REIFY_VERIFY_TEST_BUILD_TIMEOUT`; release `REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE`. A role's `test_wall_default` replaces its default as it does `wall_knob`'s. Every listing runs under `REIFY_VERIFY_TEST_LIST_TIMEOUT`, which has no role default. Why: `docs/notes/debug-nextest-build-budget.md`;
+- the former build-phase cell was removed by task 12926: the ledger phases of every pass's build, listing and run come from `nextest.PASS_PHASES`, keyed by pass kind and profile;
 - `narrowable` (debug yes, release never);
 - `confirm_manifest` / `confirm_sidecar` (default path plus env override name);
 - `retry_filter_env` (per-profile name, falling back to the base name);
 - `confirm_id_suffix` (task 10837: debug ` (debug profile)`, release empty), appended only to each id `--confirm-failed` prints. Manifests and the retry subset keep bare ids, and release ids stay bare so dark-factory's existing episode keys do not change.
 
-`nextest.emit_pass(profile: ProfilePolicy, …)` receives the record. No consumer re-derives the profile from a flag string. `PROFILES` comes from `--profile` (or the role default) as a tuple of `Profile`, debug before release.
+`nextest.emit_steps(spec, runner)` receives the record: the `PassSpec` names the profile, and `emit_steps` reads that profile's record from `PROFILE_TABLE`. No consumer re-derives the profile from a flag string. `PROFILES` comes from `--profile` (or the role default) as a tuple of `Profile`, debug before release.
 
 ### D5 — The scope decision is a record
 

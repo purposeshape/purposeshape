@@ -161,13 +161,25 @@ such a step, carries a cargo-bearing phase.
 
 - **Cargo-bearing** (these carry sccache and concurrency snapshots):
   `debug_nextest`, `release_nextest`, `gui_feature_nextest`,
-  `debug_nextest_build`, `clippy`, `gui_feature_check`, `cargo_check`,
+  `debug_nextest_build`, `debug_nextest_list`, `release_nextest_build`,
+  `release_nextest_list`, `gui_feature_nextest_build`,
+  `gui_feature_nextest_list`, `clippy`, `gui_feature_check`, `cargo_check`,
   `release_prebuild`, `mesh_worker_prebuild`. Of these, only the three
   `*_nextest` phases are nextest phases, whose JUnit report is split (below).
-  `debug_nextest_build` (task 12901) is the debug pass's build, `cargo nextest
-  run --no-run`, as a step of its own right before `debug_nextest`, under
-  `REIFY_VERIFY_TEST_BUILD_TIMEOUT`. It has its own wall, rc and
-  sccache/concurrency pair, and no `nextest` split.
+  `debug_nextest_build` (task 12901) is the debug pass's build, as a step of
+  its own before `debug_nextest`, under `REIFY_VERIFY_TEST_BUILD_TIMEOUT`.
+  Since task 12926 every pass is split the same way: each pass runs a build
+  step (`*_nextest_build`, `scripts/build-test-programs.py`, under that
+  pass's build wall), then a listing step (`*_nextest_list`, `cargo nextest
+  list --binaries-metadata … --cargo-metadata …`, under
+  `REIFY_VERIFY_TEST_LIST_TIMEOUT`), then its run (`*_nextest`), which reuses
+  the build's binaries. The five phases that task added are
+  `debug_nextest_list`, `release_nextest_build`, `release_nextest_list`,
+  `gui_feature_nextest_build` and `gui_feature_nextest_list`. Each build and
+  listing step has its own wall, rc and sccache/concurrency pair, and no
+  `nextest` split. The naming step before each build
+  (`scripts/name-test-programs.py`) is a tool step under `bookkeeping`, and
+  the debug pass's `check-dep-info` stays under `postflight`.
 - **Other phases:** `test_slot_acquire` and `test_slot_release` (the semaphore
   markers), `release_skip_marker`, `infra_pool`, `infra_selective`,
   `infra_static`, `psi_gate`, `compile_gate`, `gui_node_launch`,
@@ -203,8 +215,10 @@ because the debug and release passes share the file. Fields:
   listing plus a freshness check. Across that cutover, compare the earlier
   `pre_exec_secs` with the later `debug_nextest_build.wall_secs +
   pre_exec_secs`, never with the raw later value
-  (`docs/notes/debug-nextest-build-budget.md`). The release and gui-feature
-  passes keep the old meaning;
+  (`docs/notes/debug-nextest-build-budget.md`). From task 12926's landing on
+  main the release and gui-feature passes are split the same way, so every
+  `*_nextest` step's `pre_exec_secs` is then nextest's start-up and its own
+  listing of the build's binaries, with no cargo build in it;
 - `post_exec_secs`: execution end → step end;
 - `tests`, `failures`, `errors`.
 
@@ -367,6 +381,23 @@ population.
   `debug_nextest_build` totals, and do not read the `debug_nextest` pre-exec
   median across the landing: `phase-report` adds no build wall to it
   (`pre_exec_secs` above; `docs/notes/debug-nextest-build-budget.md`).
+- **Across task 12926's landing on main** (2026-12-26), every Rust test pass
+  became naming, build, listing and run, as steps of their own. A pass's time
+  is then the sum of its build, list and run phases: `debug_nextest_build` +
+  `debug_nextest_list` + `debug_nextest`, `release_nextest_build` +
+  `release_nextest_list` + `release_nextest`, and
+  `gui_feature_nextest_build` + `gui_feature_nextest_list` +
+  `gui_feature_nextest`. Compare an earlier pass phase with that later sum.
+  `release_nextest` and `gui_feature_nextest` `pre_exec_secs` no longer
+  include their builds (until then each was build plus listing), so do not
+  read their pre-exec medians across the landing either. The debug pass's
+  `check-dep-info` (a `postflight` step) now runs right after the debug build
+  and before the listing, where it used to follow the debug run, and the task
+  role now runs it too, so a window spanning the landing sees it move within
+  the record and appear in task records. The naming steps run
+  under `bookkeeping`, which grows by their few seconds per pass. Measured
+  equivalence of the old and split commands:
+  `docs/notes/nextest-split-pass-comparison.md`.
 - **Discards** are counted under `discarded`: `malformed-record` (a line that
   is not a JSON object), `untimed` (a population record whose `started_at` or
   `wall_secs` is not a number), `outside-windows` and `no-concurrency`.

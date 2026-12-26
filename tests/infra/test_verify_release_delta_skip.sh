@@ -321,8 +321,15 @@ _scenario_plan() {
 # Predicates over a captured plan string (run in THIS shell — never via `bash -c`,
 # which would not see these functions or plan_match).
 _nonempty()           { [ -n "$1" ]; }
-_has_release_pass()   { plan_match "$1" 'cargo (nextest run|test) .*--release'; }
-_lacks_release_pass() { ! plan_match "$1" 'cargo (nextest run|test) .*--release'; }
+# Since task 12926 the release pass is a --release build (scripts/build-test-programs.py
+# ... -- <selector> --release), a listing and a run over target/reify-verify/release/.
+_has_release_pass()   {
+    plan_match "$1" 'build-test-programs\.py .* -- .*--release' \
+        && plan_match "$1" 'cargo nextest run --binaries-metadata target/reify-verify/release/'
+}
+_lacks_release_pass() {
+    ! plan_match "$1" '(cargo (nextest run|test) .*--release|build-test-programs\.py .* -- .*--release|target/reify-verify/release/)'
+}
 _has_skip_marker()    { plan_match "$1" 'RELEASE-PASS: skipped \(delta-clean\)'; }
 _lacks_skip_marker()  { ! plan_match "$1" 'RELEASE-PASS: skipped \(delta-clean\)'; }
 _has_cli_prebuild()   { plan_match "$1" 'cargo build --release -p reify-cli'; }

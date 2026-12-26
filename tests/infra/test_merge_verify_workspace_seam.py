@@ -101,9 +101,20 @@ class TestGlobalTestCommandCoversWorkspace(unittest.TestCase):
         self.assertIn("role=merge", header_fields, headers[0])
         self.assertIn("scope=all", header_fields, headers[0])
 
+        # Since task 12926 a pass's build names what it builds and its run reads that build's
+        # files: the whole-workspace pass is a `-- --workspace` build of the debug pass and a run
+        # over the debug pass's files that selects no package. A Packages pass selects with bare
+        # package() terms; the heavy filter (REIFY_GATE_EXCLUDE_HEAVY, set by the yaml's
+        # verify_env) excludes with package() terms each paired with a binary(), so those do not
+        # narrow the pass.
         commands = [line for line in lines if not line.startswith("#")]
+        builds = [line for line in commands
+                  if re.search(r"scripts/build-test-programs\.py .*-- --workspace\b", line)]
+        runs = [line for line in commands
+                if "cargo nextest run --binaries-metadata target/reify-verify/debug/binaries.json" in line]
+        package_selection = re.compile(r"package\([^)]*\)(?! & binary\()")
         self.assertTrue(
-            any(re.search(r"cargo nextest run --workspace\b", line) for line in commands),
+            builds and runs and not any(package_selection.search(line) for line in runs),
             f"{shlex.join(argv)} under DF_VERIFY_ROLE=merge plans no whole-workspace "
             f"nextest, so running it verbatim at merge would not cover every crate:\n"
             f"{result.stdout}",

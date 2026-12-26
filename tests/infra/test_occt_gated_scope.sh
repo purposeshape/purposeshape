@@ -152,14 +152,17 @@ assert "plan contains NO cargo-test-occt-gated.sh (gated pass dropped, OCCT in n
 
 # Tests 5-8 each EXTRACT the test pass into FULL_WS_DEBUG / NEXTEST_RELEASE,
 # assert the extract is NON-EMPTY (`test -n`), and only THEN negative-grep the
-# extract, so a missing pass fails the `test -n` assert first.
+# extract, so a missing pass fails the `test -n` assert first. Since task 12926
+# a pass's build line (scripts/build-test-programs.py ... -- <selector>) names
+# what the pass builds, and its listing and run read that build's files, so
+# the extracts are the build lines.
 echo ""
 echo "--- Test 5 (task 4451): full-workspace nextest pass has --workspace with NO --exclude ---"
 FULL_WS_DEBUG="$(printf '%s\n' "$TEST_PLAN_SEGS" \
-    | grep -E 'cargo (test|nextest run) --workspace' | grep -v -- '--release' || true)"
+    | grep -E 'build-test-programs\.py .* -- --workspace' | grep -v -- '--release' || true)"
 export FULL_WS_DEBUG
 
-assert "full-workspace debug pass exists (cargo (test|nextest run) --workspace)" \
+assert "full-workspace debug pass exists (build-test-programs.py ... -- --workspace)" \
     test -n "$FULL_WS_DEBUG"
 assert "full-workspace debug nextest pass has NO --exclude (OCCT folded into nextest pool)" \
     bash -c "! printf '%s' \"\$FULL_WS_DEBUG\" | grep -q -- '--exclude'"
@@ -176,11 +179,11 @@ echo ""
 echo "--- Test 7 (task 4451): release nextest pass includes -p reify-eval (folded) ---"
 NEXTEST_RELEASE="$(printf '%s\n' "$TEST_PLAN_SEGS" \
     | grep -v 'cargo-test-occt-gated\.sh' \
-    | grep -E 'cargo (test|nextest run)' \
+    | grep -E 'build-test-programs\.py .* -- ' \
     | grep -- '--release' || true)"
 export NEXTEST_RELEASE
 
-assert "release pass exists (cargo (test|nextest run) ... --release, no gated wrapper)" \
+assert "release pass exists (build-test-programs.py ... --release, no gated wrapper)" \
     test -n "$NEXTEST_RELEASE"
 assert "release nextest pass has '-p reify-eval' (OCCT∩release-sensitive, folded)" \
     bash -c "printf '%s' \"\$NEXTEST_RELEASE\" | grep -qF ' -p reify-eval'"

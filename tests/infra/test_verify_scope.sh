@@ -122,7 +122,7 @@ assert "PG-1/docs+fixture: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0
 assert "PG-1/docs+fixture: exactly three command leaves — the cheap PTODO, cited-test-path and canonical-config-path gates, not a re-escalation" \
     test "$(plan_cmdcount)" -eq 3
 assert "PG-1/docs+fixture: hook still completes in seconds — no cargo nextest --workspace" \
-    plan_lacks 'cargo (test|nextest run) --workspace'
+    plan_lacks '(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace'
 
 # ---------------------------------------------------------------------------
 # Scenario PG-1b: branch-scope twin of PG-1 (task 5536).
@@ -345,7 +345,7 @@ assert "PT-1: leaf runs through the selective-infra timeout+bash loop shape" \
 assert "PT-1: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0 unchanged (gate ADDED, not a re-escalation)" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "PT-1: still no cargo test/nextest workspace pass (5536's win preserved)" \
-    plan_lacks 'cargo (test|nextest run) --workspace'
+    plan_lacks '(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace'
 assert "PT-1: still no cargo clippy (5536's win preserved)" \
     plan_lacks 'cargo clippy'
 
@@ -607,7 +607,7 @@ assert "CT-1: leaf runs through the selective-infra timeout+bash loop shape" \
 assert "CT-1: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0 unchanged (gate ADDED, not a re-escalation)" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
 assert "CT-1: no cargo test/nextest workspace pass (the gate is hermetic bash — 0.76s of scan inside an 11-18s leaf)" \
-    plan_lacks 'cargo (test|nextest run) --workspace'
+    plan_lacks '(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace'
 assert "CT-1: no cargo clippy" plan_lacks 'cargo clippy'
 
 echo ""
@@ -740,7 +740,7 @@ for canon_field in RUN_RUST RUN_GUI RUN_OCCT_GATE; do
         test "$(plan_header_field "$PLAN_OUT" scope "$canon_field")" = 0
 done
 assert "CANON-1: no cargo test/nextest workspace pass (the gate is hermetic bash — no cargo, no npm)" \
-    plan_lacks 'cargo (test|nextest run) --workspace'
+    plan_lacks '(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace'
 assert "CANON-1: no cargo clippy" plan_lacks 'cargo clippy'
 
 echo ""
@@ -799,7 +799,7 @@ assert "gui/src: scope decision RUN_RUST=0, RUN_GUI=1, RUN_OCCT_GATE=0" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 1 RUN_OCCT_GATE 0
 assert "gui/src: GUI npm block present" plan_has 'cd gui &&'
 assert "gui/src: no cargo clippy" plan_lacks 'cargo clippy'
-assert "gui/src: no cargo test/nextest pass" plan_lacks 'cargo (test|nextest run) --workspace'
+assert "gui/src: no cargo test/nextest pass" plan_lacks '(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace'
 assert "gui/src: no gated OCCT pass" plan_lacks 'cargo-test-occt-gated\.sh'
 assert "gui/src: no tree-sitter generate (Rust prereq)" plan_lacks 'tree-sitter-generate'
 
@@ -814,8 +814,8 @@ assert "reify-doc: scope decision RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=0" \
 assert "reify-doc: clippy present" plan_has 'cargo clippy --workspace'
 # Runner identity: verify refuses to plan without cargo-nextest
 # (test_verify_plan_cases.py TestStartup).
-assert "reify-doc: nextest workspace pass present (no --exclude, OCCT folded in, task 4451)" plan_has 'cargo (test|nextest run) --workspace'
-assert "reify-doc: nextest workspace pass has NO --exclude (task 4451: OCCT in pool)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
+assert "reify-doc: nextest workspace pass present (no --exclude, OCCT folded in, task 4451)" plan_has 'build-test-programs\.py .* -- --workspace'
+assert "reify-doc: nextest workspace pass has NO --exclude (task 4451: OCCT in pool)" plan_lacks 'build-test-programs\.py .* -- --workspace.*--exclude'
 assert "reify-doc: gated OCCT pass ABSENT" plan_lacks 'cargo-test-occt-gated\.sh'
 
 # ---------------------------------------------------------------------------
@@ -827,8 +827,8 @@ plan_for "$FIX" staged crates/reify-eval/src/cache.rs
 assert "reify-eval: scope decision RUN_OCCT_GATE=1" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "reify-eval: no gated OCCT pass (task 4451: OCCT folded into nextest pool)" plan_lacks 'cargo-test-occt-gated\.sh'
-assert "reify-eval: nextest workspace pass present (OCCT folded in, task 4451)" plan_has 'cargo (test|nextest run) --workspace'
-assert "reify-eval: nextest workspace pass has NO --exclude (task 4451)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
+assert "reify-eval: nextest workspace pass present (OCCT folded in, task 4451)" plan_has 'build-test-programs\.py .* -- --workspace'
+assert "reify-eval: nextest workspace pass has NO --exclude (task 4451)" plan_lacks 'build-test-programs\.py .* -- --workspace.*--exclude'
 
 # ---------------------------------------------------------------------------
 # Scenario 5: gui/src-tauri (Rust crate, OCCT-clean) -> Rust+GUI, no gate
@@ -850,8 +850,8 @@ plan_for "$FIX" staged Cargo.lock
 assert "Cargo.lock: scope decision RUN_OCCT_GATE=1" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 1 RUN_GUI 1 RUN_OCCT_GATE 1
 assert "Cargo.lock: no gated OCCT pass (task 4451: OCCT folded into nextest pool)" plan_lacks 'cargo-test-occt-gated\.sh'
-assert "Cargo.lock: nextest workspace pass present with no --exclude (task 4451)" plan_has 'cargo (test|nextest run) --workspace'
-assert "Cargo.lock: nextest workspace pass has NO --exclude (OCCT folded in)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
+assert "Cargo.lock: nextest workspace pass present with no --exclude (task 4451)" plan_has 'build-test-programs\.py .* -- --workspace'
+assert "Cargo.lock: nextest workspace pass has NO --exclude (OCCT folded in)" plan_lacks 'build-test-programs\.py .* -- --workspace.*--exclude'
 
 # ---------------------------------------------------------------------------
 # Scenario 7: unrecognised path -> conservative rust+gui+gate

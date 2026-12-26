@@ -92,9 +92,13 @@ assert "b0: the offline-role plan still carries a 'cargo (test|nextest run)' lin
 # (scripts/reify_verify/build.py's `_gui_feature_check`) carries both flags
 # too, so the flags alone would be satisfied by a lint pass that executes
 # nothing.
+# Since task 12926 the pass is naming, build, listing and run, and its build line
+# (scripts/build-test-programs.py ... -- -p reify-gui --features gui) is the one
+# line holding the selector, the feature, the guard, the placeholder, the timeout
+# and the slot FD-close together, so it is the line these pins read.
 _gui_feature_pass_lines() {
     printf '%s\n' "$1" \
-        | grep -E 'cargo (test|nextest run)' \
+        | grep -E 'build-test-programs\.py' \
         | grep -F -- '-p reify-gui' \
         | grep -F -- '--features gui' || true
 }
@@ -104,7 +108,7 @@ export GUI_PASS
 # -- (b1): a gui-feature TEST-EXECUTION pass exists in the test plan ------------
 echo ""
 echo "--- (b1): the test plan runs the gui-feature suite (not merely compile-checks it) ---"
-assert "test plan has a 'cargo (test|nextest run)' line with BOTH -p reify-gui and --features gui" \
+assert "test plan has a gui-feature pass build (build-test-programs.py) with BOTH -p reify-gui and --features gui" \
     bash -c '[ -n "$GUI_PASS" ]'
 # Every `! grep` on $GUI_PASS below is paired with `[ -n "$GUI_PASS" ]`.
 # _gui_feature_pass_lines ends in `|| true`, so GUI_PASS is the empty string
@@ -133,7 +137,7 @@ echo "--- (b2): guarded by 'if test -f gui/src-tauri/Cargo.toml' and prefixed by
 assert "gui-feature pass is guarded by 'if test -f gui/src-tauri/Cargo.toml'" \
     bash -c 'printf "%s\n" "$GUI_PASS" | grep -qF "if test -f gui/src-tauri/Cargo.toml"'
 assert "gui-feature pass runs ./scripts/ensure-gui-sidecar-placeholder.sh BEFORE the cargo invocation" \
-    bash -c 'printf "%s\n" "$GUI_PASS" | grep -qE "ensure-gui-sidecar-placeholder\.sh.*cargo (test|nextest run)"'
+    bash -c 'printf "%s\n" "$GUI_PASS" | grep -qE "ensure-gui-sidecar-placeholder\.sh.*build-test-programs\.py"'
 
 # -- (b3): the invocation carries its OWN scoped timeout -----------------------
 echo ""
@@ -141,7 +145,7 @@ echo "--- (b3): timeout --kill-after=60 <dur> wraps the gui-feature invocation -
 # Exact-shape pattern.  The only wildcard is [^&|;]* — a CARGO_PRIO nice/ionice
 # prefix contains none of those three characters, so the pattern physically
 # cannot span an &&/||/; clause boundary the way a greedy '.*' would.
-GUI_TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+[smhd]? [^&|;]*cargo (test|nextest run) -p reify-gui --features gui'
+GUI_TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+[smhd]? [^&|;]*build-test-programs\.py [^&|;]*-- -p reify-gui --features gui'
 assert "gui-feature pass is wrapped by its own 'timeout --kill-after=60 <dur>'" \
     bash -c 'printf "%s\n" "$GUI_PASS" | grep -qE "$0"' "$GUI_TIMEOUT_PATTERN"
 
@@ -150,10 +154,10 @@ assert "gui-feature pass is wrapped by its own 'timeout --kill-after=60 <dur>'" 
 # timeout sitting on a DIFFERENT &&-clause than the cargo invocation, and an
 # untimed invocation carrying no timeout at all.
 assert "GUI_TIMEOUT_PATTERN rejects: timeout on a different &&-clause than the gui-feature pass" \
-    bash -c '! echo "if test -f gui/src-tauri/Cargo.toml; then timeout --kill-after=60 45m cargo clippy --workspace && cargo nextest run -p reify-gui --features gui; fi" | grep -qE "$0"' \
+    bash -c '! echo "if test -f gui/src-tauri/Cargo.toml; then timeout --kill-after=60 45m cargo clippy --workspace && python3 -I -B scripts/build-test-programs.py --programs p -- -p reify-gui --features gui; fi" | grep -qE "$0"' \
     "$GUI_TIMEOUT_PATTERN"
 assert "GUI_TIMEOUT_PATTERN rejects: an untimed gui-feature invocation" \
-    bash -c '! echo "./scripts/ensure-gui-sidecar-placeholder.sh && cargo nextest run -p reify-gui --features gui" | grep -qE "$0"' \
+    bash -c '! echo "./scripts/ensure-gui-sidecar-placeholder.sh && python3 -I -B scripts/build-test-programs.py --programs p -- -p reify-gui --features gui" | grep -qE "$0"' \
     "$GUI_TIMEOUT_PATTERN"
 
 # -- (b4): FD-close ' 9<&-' -----------------------------------------------------
@@ -200,7 +204,7 @@ assert "gui-feature pass index is between the semaphore ACQUIRE and RELEASE mark
         set -e
         ACQ_IDX=$(printf "%s\n" "$TEST_PLAN_FULL" | grep -n "^#.*test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
         REL_IDX=$(printf "%s\n" "$TEST_PLAN_FULL" | grep -n "^#.*test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
-        GUI_IDX=$(printf "%s\n" "$TEST_PLAN_FULL" | grep -nE "cargo (test|nextest run)" | grep -F -- "-p reify-gui" | grep -F -- "--features gui" | head -1 | cut -d: -f1)
+        GUI_IDX=$(printf "%s\n" "$TEST_PLAN_FULL" | grep -nE "build-test-programs\.py" | grep -F -- "-p reify-gui" | grep -F -- "--features gui" | head -1 | cut -d: -f1)
         # LOAD-BEARING. `bash -c` does NOT inherit set -e from the caller, so
         # without the explicit `|| exit 1` this line was dead code: an empty
         # index fell through to the comparison below and only failed because
@@ -228,9 +232,9 @@ assert "gui-feature pass carries no ' -E ' filterset" \
 echo ""
 echo "--- (b9): absent from the lint-only plan and from the offline role's plan ---"
 assert "lint plan has no 'cargo (test|nextest run)' line with -p reify-gui and --features gui" \
-    bash -c '! printf "%s\n" "$LINT_PLAN_SEGS" | grep -E "cargo (test|nextest run)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
+    bash -c '! printf "%s\n" "$LINT_PLAN_SEGS" | grep -E "(cargo (test|nextest run)|build-test-programs\.py)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
 assert "DF_VERIFY_ROLE=offline plan has no gui-feature TEST-EXECUTION pass" \
-    bash -c '! printf "%s\n" "$OFFLINE_PLAN_SEGS" | grep -E "cargo (test|nextest run)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
+    bash -c '! printf "%s\n" "$OFFLINE_PLAN_SEGS" | grep -E "(cargo (test|nextest run)|build-test-programs\.py)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
 
 # -- (b10): survives --scope branch for a gui/src-tauri change -----------------
 # decide_scope classifies gui/src-tauri/* as rust=1, so RUN_RUST=1 and the test
@@ -276,7 +280,7 @@ export BR_PLAN_OUT
 assert "b10: branch-scope plan capture is complete (structural markers present)" \
     plan_capture_complete "$BR_PLAN_OUT"
 assert "b10: gui/src-tauri branch-scope plan STILL emits the gui-feature test pass" \
-    bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -E "cargo (test|nextest run)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
+    bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -E "build-test-programs\.py" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
 # The sandbox carries scripts/verify-pipeline-infra-tests.txt, whose row
 # gui/src-tauri/src/engine.rs -> test_compute_trampoline_registration_wired.sh
 # makes this branch plan select that member as a selective-infra leaf.
@@ -318,7 +322,7 @@ _narrowed_gui_plan() {
 # _gui_pass_count <plan-text> — gui-feature passes in a captured plan.
 _gui_pass_count() {
     printf '%s\n' "$1" \
-        | grep -E 'cargo (test|nextest run)' \
+        | grep -E 'build-test-programs\.py' \
         | grep -F -- '-p reify-gui' \
         | grep -cF -- '--features gui' || true
 }
@@ -610,10 +614,13 @@ TT_PLAN_FULL=""
 capture_print_plan TT_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     bash "$REPO_ROOT/scripts/verify.sh" test --profile debug --scope all --include-infra --test-threads=3 --print-plan 2>/dev/null || true
 assert "(b12) --test-threads=3 plan capture is complete" plan_capture_complete "$TT_PLAN_FULL"
-TT_GUI_PASS="$(_gui_feature_pass_lines "$TT_PLAN_FULL")"
+# --test-threads reaches a pass's run, which since task 12926 is its own line reading the
+# gui pass's build files; the build line (_gui_feature_pass_lines) carries no run flag.
+TT_GUI_PASS="$(printf '%s\n' "$TT_PLAN_FULL" \
+    | grep -F -- 'cargo nextest run --binaries-metadata target/reify-verify/debug+gui/' || true)"
 export TT_GUI_PASS
-assert "gui-feature pass carries --test-threads=3 when verify.sh is given --test-threads=3" \
-    bash -c 'printf "%s\n" "$TT_GUI_PASS" | grep -qF -- "--test-threads=3"'
+assert "gui-feature pass's run carries --test-threads=3 when verify.sh is given --test-threads=3" \
+    bash -c '[ -n "$TT_GUI_PASS" ] && printf "%s\n" "$TT_GUI_PASS" | grep -qF -- "--test-threads=3"'
 
 # Default (flag unset) must stay byte-identical to before this amendment:
 # NO --test-threads fragment at all.

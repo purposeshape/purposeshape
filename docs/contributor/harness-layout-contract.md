@@ -149,7 +149,7 @@ The two that live in a consolidatable crate are explicit `[[test]]` entries in `
 
 ## C2 — anti-re-accretion
 
-Every rule here is `scripts/harness_layout.py`'s. The engine's verdict lines read `HARNESS_LAYOUT FAIL crate=<c> unit=<target> file=<path> reason=<token> [key=value …]`, ending with a `HARNESS_LAYOUT SUMMARY` line. Rules (a) and (d) read each harness unit's rustc dep-info, so they run after a build: the merge gate runs `check-dep-info` right after its debug nextest pass at the merge and background roles, and a developer runs `measure` or `check-dep-info` after building the unit's tests.
+Every rule here is `scripts/harness_layout.py`'s. The engine's verdict lines read `HARNESS_LAYOUT FAIL crate=<c> unit=<target> file=<path> reason=<token> [key=value …]`, ending with a `HARNESS_LAYOUT SUMMARY` line. Rules (a) and (d) read each harness unit's rustc dep-info, so they run after a build: the gate runs `check-dep-info --left-out <the debug pass's left-out file>` right after its debug pass's build, before that pass lists or runs anything, at the merge, background and task roles (task 12926), and a developer runs `measure` or `check-dep-info` after building the unit's tests.
 
 ### (a) CODE-LINE CAP
 
@@ -184,7 +184,7 @@ HARNESS_LAYOUT FAIL crate=<c> unit=<target> file=<path> reason=undeclared-member
 HARNESS_LAYOUT FAIL crate=<c> unit=<target> file=<main.rs> reason=exceeds-cap code_lines=<n> cap=<n> root_lines=<n> module_lines=<n> module_files=<n> external_lines=<n> external_files=<n> data_files=<n>
 HARNESS_LAYOUT WARN crate=<c> unit=<target> reason=approaching-cap code_lines=<n> cap=<n>
 HARNESS_LAYOUT PASS crate=<c> unit=<target> code_lines=<n> cap=<n> root_lines=<n> module_lines=<n> module_files=<n> external_lines=<n> external_files=<n> data_files=<n> headroom=<n>
-HARNESS_LAYOUT SUMMARY units=<n> violations=<n> warnings=<n> measured=<n> externals=<n>
+HARNESS_LAYOUT SUMMARY units=<n> violations=<n> warnings=<n> measured=<n> externals=<n> left_out=<n>
 ```
 
 `check`'s rules print, besides rule (b)'s registration lines, rule (e)'s two stale-selector forms and a SUMMARY of their own:
@@ -197,7 +197,7 @@ HARNESS_LAYOUT SUMMARY units=<n> violations=<n> warnings=<n> packages=<n> explic
 
 `crate=` on a structured line is the atom's `package()` argument when it has exactly one. `packages=` counts the workspace packages, `explicit=` those with `autotests = false`, `targets=` the test targets of every workspace package; `structured_atoms=` counts the `binary()` atoms of the structured surfaces, `text_atoms=` the atoms found in free text, and `member_stems=` the stems rule (e)'s free-text half rejects.
 
-PASS lines are `measure`'s only. `measured=` counts the units with fresh dep-info and `externals=` those with an external include. A WARN is ADVISORY: it never changes the exit code and is never counted in `violations=`. The remedy hint for each reason goes to stderr as `[hint] <reason>: …` (`HINTS` in `scripts/harness_layout.py`).
+PASS lines are `measure`'s only. `measured=` counts the units with fresh dep-info and `externals=` those with an external include. `left_out=` counts the units skipped because `--left-out <file>` named them: the file names, one nextest binary id per line (`<crate>` for a lib, `<crate>::bin/<name>` for a bin, `<crate>::<name>` for a test), the programs the build did not build, and an id naming no lib, bin or test target of a workspace package is an unreadable input (exit 2). Without the option every unit is checked (task 12926). A WARN is ADVISORY: it never changes the exit code and is never counted in `violations=`. The remedy hint for each reason goes to stderr as `[hint] <reason>: …` (`HINTS` in `scripts/harness_layout.py`).
 
 On exceeds-cap, `code_lines=` is the WHOLE-UNIT total, and the breakdown fields decompose it as
 
@@ -213,7 +213,7 @@ so an operator reading an ARCHIVED merge-verify log can tell the three remedies 
 
 ### (d) NO UNDECLARED MEMBER
 
-Members are declared by bare `mod <stem>;` lines. A `.rs` file tracked under a harness unit's directory that rustc did not read when it compiled the unit is never compiled: its `#[test]` fns vanish silently — no compile error, no link error, no test-count signal — and the tree stays green with strictly LESS coverage than a reader of the source tree would assume. rustc's dep-info lists every file it read, so such a file is absent from the unit's dep-info, and the merge gate's `check-dep-info` step, run right after the debug nextest pass at the merge and background roles, reds it `reason=undeclared-member`, naming the file. The step first proves the dep-info fresh: a unit with no dep-info, one listing a file that is gone, or one older than a `.rs` file it lists reds `dep-info-missing`, `dep-info-missing-file` or `dep-info-stale` instead, never as undeclared, since adding a member edits a listed parent. An entry rustc recorded by absolute path is read as the workspace file it names when it lies under the worktree, or under the canonical build path a target directory's `.reify-build-root` stamp names: `scripts/canon_run.py` builds a stamped target with the tree mounted there, a mount the gate step runs outside. This mechanizes a hazard already named in a commit message — 46a65f5181: "an unregistered file is never compiled, so its tests would be silently absent... a vacuous pass".
+Members are declared by bare `mod <stem>;` lines. A `.rs` file tracked under a harness unit's directory that rustc did not read when it compiled the unit is never compiled: its `#[test]` fns vanish silently — no compile error, no link error, no test-count signal — and the tree stays green with strictly LESS coverage than a reader of the source tree would assume. rustc's dep-info lists every file it read, so such a file is absent from the unit's dep-info, and the gate's `check-dep-info` step, run right after the debug pass's build at the merge, background and task roles, reds it `reason=undeclared-member`, naming the file. The step first proves the dep-info fresh: a unit with no dep-info, one listing a file that is gone, or one older than a `.rs` file it lists reds `dep-info-missing`, `dep-info-missing-file` or `dep-info-stale` instead, never as undeclared, since adding a member edits a listed parent. An entry rustc recorded by absolute path is read as the workspace file it names when it lies under the worktree, or under the canonical build path a target directory's `.reify-build-root` stamp names: `scripts/canon_run.py` builds a stamped target with the tree mounted there, a mount the gate step runs outside. This mechanizes a hazard already named in a commit message — 46a65f5181: "an unregistered file is never compiled, so its tests would be silently absent... a vacuous pass".
 
 **REMEDY** for a genuine FAIL here (the stderr hint names it too): either (i) DELETE the orphaned file, if it should never have been compiled (a stale leftover from a move); or (ii) DECLARE it with a plain `mod <file>;` and make the file's first line
 
@@ -242,7 +242,7 @@ When the grandfather baseline was generated (df2911dff4, task #5265, 2026-07-19)
 
 | Rule | Enforcer | Where |
 |---|---|---|
-| (a) code-line cap, advisory WARN, (c) structured verdict | `cap_violations` / `approaching_cap` over `measure_units` in `scripts/harness_layout.py` (`check-dep-info`; `measure` adds the PASS read-out) | the merge gate's planner step `scripts/reify_verify/build.py::_dep_info_check`, right after the debug nextest pass at merge/background |
+| (a) code-line cap, advisory WARN, (c) structured verdict | `cap_violations` / `approaching_cap` over `measure_units` in `scripts/harness_layout.py` (`check-dep-info`; `measure` adds the PASS read-out) | the gate's planner step `scripts/reify_verify/build.py::_dep_info_check`, right after the debug pass's build at merge, background and task |
 | (d) no undeclared member, and the dep-info freshness proof before it | `dep_info_violations` (`prove_fresh`, `undeclared_members`) in `scripts/harness_layout.py` (`check-dep-info`) | the same planner step |
 | The unit measure (re-measure a unit with this) | `python3 scripts/harness_layout.py measure`, after a build | — |
 | (b) every tracked test file is a target; entry shape; the crate set agrees | `registered_violations` / `entry_shape_violations` / `crate_set_violations` in `scripts/harness_layout.py` (`check`) | the member `tests/infra/test_harness_layout.sh`, at every tier |

@@ -176,7 +176,7 @@ assert "reify-doc: branch plan HAS -p reify-doc (narrowed -p flags, B2)" \
     plan_br_has 'cargo.*-p reify-doc'
 
 assert "reify-doc: branch plan LACKS --workspace (narrowing active, B2)" \
-    plan_br_lacks 'cargo (clippy|test|nextest run) --workspace'
+    plan_br_lacks '(cargo (clippy|test|nextest run)|build-test-programs\.py .* --) --workspace'
 
 assert "reify-doc: branch plan LACKS cargo-test-occt-gated.sh (non-OCCT, B2)" \
     plan_br_lacks 'cargo-test-occt-gated\.sh'
@@ -208,12 +208,12 @@ assert "reify-eval: branch_count <= all_count (narrowed subset invariant)" \
     test "$COUNT_BR_C" -le "$COUNT_ALL_C"
 
 assert "reify-eval: branch plan HAS nextest pass with -p reify-eval (task 4451: OCCT folded into nextest pool)" \
-    plan_br_has 'cargo nextest run.*-p reify-eval'
+    plan_br_has 'build-test-programs\.py .* -- .*-p reify-eval'
 assert "reify-eval: branch plan has NO cargo-test-occt-gated.sh (gated pass dropped, task 4451)" \
     plan_br_lacks 'cargo-test-occt-gated\.sh'
 
 assert "reify-eval: branch plan LACKS --workspace in narrowed commands" \
-    plan_br_lacks 'cargo (clippy|test|nextest run) --workspace'
+    plan_br_lacks '(cargo (clippy|test|nextest run)|build-test-programs\.py .* --) --workspace'
 
 assert "reify-eval: branch plan HAS -p reify-eval in clippy (narrowed -p flags)" \
     plan_br_has 'cargo.*-p reify-eval'
@@ -250,7 +250,7 @@ assert "gui-only: branch plan LACKS cargo clippy (no Rust, B3)" \
     plan_br_lacks 'cargo clippy'
 
 assert "gui-only: branch plan LACKS cargo test/nextest (no Rust, B3)" \
-    plan_br_lacks 'cargo (test|nextest run)'
+    plan_br_lacks 'cargo (test|nextest (run|list))|(build|name)-test-programs\.py'
 
 assert "gui-only: branch plan LACKS cargo-test-occt-gated.sh (no Rust, B3)" \
     plan_br_lacks 'cargo-test-occt-gated\.sh'
