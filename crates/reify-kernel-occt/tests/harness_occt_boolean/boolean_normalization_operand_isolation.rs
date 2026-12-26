@@ -12,6 +12,7 @@
 
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::{OcctKernel, Transform3};
+use reify_test_support::quantities::metres;
 
 const STUD_RADIUS_M: f64 = 0.006;
 const STUD_BX_M: f64 = 0.022 * 0.866_025_4;
@@ -22,9 +23,9 @@ const UNIFICATION_FREE_CHAIN_VOLUME_M3: f64 = 1.906_234_138_44e-3;
 fn boxed(kernel: &mut OcctKernel, x: f64, y: f64, z: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(x),
-            size_y: Value::Real(y),
-            size_z: Value::Real(z),
+            size_x: metres(x),
+            size_y: metres(y),
+            size_z: metres(z),
         })
         .expect("box creation should succeed")
         .id
@@ -33,7 +34,7 @@ fn boxed(kernel: &mut OcctKernel, x: f64, y: f64, z: f64) -> GeometryHandleId {
 fn sphere(kernel: &mut OcctKernel, radius: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         })
         .expect("sphere creation should succeed")
         .id

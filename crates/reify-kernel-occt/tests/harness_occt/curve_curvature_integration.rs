@@ -18,6 +18,7 @@ use std::f64::consts::TAU;
 
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -49,7 +50,7 @@ fn sphere_kernel(radius: f64) -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         })
         .expect("sphere creation should succeed");
     (kernel, handle.id)

@@ -14,17 +14,18 @@
 
 #![cfg(feature = "test-fixtures")]
 
-use reify_ir::{ExportError, GeometryHandleId, GeometryOp, KernelFault, Value};
+use reify_ir::{ExportError, GeometryHandleId, GeometryOp, KernelFault};
 use reify_kernel_occt::{OcctKernel, StepGuardFault};
+use reify_test_support::quantities::metres;
 
 /// A 10 × 20 × 30 mm box: one `Solid`, the simplest shape that transfers.
 fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let solid = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.020),
-            size_z: Value::Real(0.030),
+            size_x: metres(0.010),
+            size_y: metres(0.020),
+            size_z: metres(0.030),
         })
         .expect("box should build");
     (kernel, solid.id)

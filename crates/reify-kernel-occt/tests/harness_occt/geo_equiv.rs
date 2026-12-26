@@ -30,8 +30,9 @@
 //! - Unknown handle → `Err(QueryError::InvalidHandle)`.
 //! - Negative tolerance → `Err(QueryError::Kernel(ContractViolation))`.
 
-use reify_ir::{GeometryHandleId, GeometryOp, KernelFault, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, KernelFault, QueryError};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -44,9 +45,9 @@ fn box_kernel(size_x: f64, size_y: f64, size_z: f64) -> (OcctKernel, GeometryHan
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(size_x),
-            size_y: Value::Real(size_y),
-            size_z: Value::Real(size_z),
+            size_x: metres(size_x),
+            size_y: metres(size_y),
+            size_z: metres(size_z),
         })
         .expect("box creation should succeed");
     (kernel, handle.id)
@@ -59,15 +60,15 @@ fn box_and_cylinder_kernel() -> (OcctKernel, GeometryHandleId, GeometryHandleId)
     let mut kernel = OcctKernel::new();
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed");
     let cyl_handle = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(10.0),
+            radius: metres(5.0),
+            height: metres(10.0),
         })
         .expect("cylinder creation should succeed");
     (kernel, box_handle.id, cyl_handle.id)
@@ -84,9 +85,9 @@ fn geo_equiv_identical_boxes_returns_true() {
     let (mut kernel, a) = box_kernel(10.0, 10.0, 10.0);
     let b = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("second box creation should succeed")
         .id;
@@ -106,9 +107,9 @@ fn geo_equiv_within_tol_boxes_returns_true() {
     let (mut kernel, a) = box_kernel(10.0, 10.0, 10.0);
     let b = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0 + 2e-7),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0 + 2e-7),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("slightly-wider box creation should succeed")
         .id;
@@ -132,9 +133,9 @@ fn geo_equiv_gross_displacement_boxes_returns_false() {
     let (mut kernel, a) = box_kernel(10.0, 10.0, 10.0);
     let b = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.02),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.02),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("wider box creation should succeed")
         .id;

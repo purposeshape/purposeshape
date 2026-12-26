@@ -19,6 +19,7 @@ use reify_kernel_occt::{
     BooleanParallelism, OcctKernel, boolean_parallelism, parallel_bop_build_count,
     with_boolean_parallelism,
 };
+use reify_test_support::quantities::metres;
 
 const PLATE_SIDE: f64 = 0.2;
 const PLATE_THICKNESS: f64 = 0.005;
@@ -112,9 +113,9 @@ fn fingerprint(kernel: &mut OcctKernel, shape: GeometryHandleId) -> ShapeFingerp
 fn plate(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(PLATE_SIDE),
-            size_y: Value::Real(PLATE_SIDE),
-            size_z: Value::Real(PLATE_THICKNESS),
+            size_x: metres(PLATE_SIDE),
+            size_y: metres(PLATE_SIDE),
+            size_z: metres(PLATE_THICKNESS),
         })
         .expect("plate box must succeed")
         .id
@@ -125,8 +126,8 @@ fn plate(kernel: &mut OcctKernel) -> GeometryHandleId {
 fn hole_grid(kernel: &mut OcctKernel, n: usize, pitch: f64) -> GeometryHandleId {
     let cylinder = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(HOLE_RADIUS),
-            height: Value::Real(2.0 * PLATE_THICKNESS),
+            radius: metres(HOLE_RADIUS),
+            height: metres(2.0 * PLATE_THICKNESS),
         })
         .expect("hole cylinder must succeed")
         .id;

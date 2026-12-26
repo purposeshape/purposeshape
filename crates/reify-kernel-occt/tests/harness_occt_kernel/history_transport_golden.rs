@@ -15,10 +15,11 @@ use std::f64::consts::PI;
 use reify_ir::{
     BooleanOpHistoryRecords, DeletedRecord, GeometryError, GeometryHandle, GeometryHandleId,
     GeometryOp, HistoryRecord, LocalFeatureOpHistoryRecords, LoftOpHistoryRecords,
-    SweepOpHistoryRecords, Value,
+    SweepOpHistoryRecords, 
 };
 use reify_kernel_occt::OcctKernel;
 use serde_json::{Map, Value as Json, json};
+use reify_test_support::quantities::metres;
 
 const REGENERATE: &str = "REIFY_UPDATE_GOLDEN=1 cargo test -p reify-kernel-occt \
                           --test harness_occt_kernel history_transport_golden";
@@ -149,11 +150,10 @@ fn corpus() -> Map<String, Json> {
 }
 
 fn ten_mm_box(kernel: &mut OcctKernel) -> GeometryHandleId {
-    let side = Value::Real(BOX_SIDE_M);
     let op = GeometryOp::Box {
-        size_x: side.clone(),
-        size_y: side.clone(),
-        size_z: side,
+        size_x: metres(BOX_SIDE_M),
+        size_y: metres(BOX_SIDE_M),
+        size_z: metres(BOX_SIDE_M),
     };
     kernel.execute(&op).expect("10 mm box should build").id
 }

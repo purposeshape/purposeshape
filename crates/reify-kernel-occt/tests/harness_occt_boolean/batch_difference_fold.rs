@@ -19,6 +19,7 @@ use reify_ir::{
     GeometryQuery, Value,
 };
 use reify_kernel_occt::{boolean_pass_count, reset_boolean_pass_count, OcctKernel};
+use reify_test_support::quantities::metres;
 
 const PLATE_SIZE: f64 = 0.040;
 const THICKNESS: f64 = 0.004;
@@ -68,9 +69,9 @@ fn plate(kernel: &mut OcctKernel) -> GeometryHandleId {
     exec(
         kernel,
         GeometryOp::Box {
-            size_x: v(PLATE_SIZE),
-            size_y: v(PLATE_SIZE),
-            size_z: v(THICKNESS),
+            size_x: metres(PLATE_SIZE),
+            size_y: metres(PLATE_SIZE),
+            size_z: metres(THICKNESS),
         },
     )
 }
@@ -80,8 +81,8 @@ fn hole_at(kernel: &mut OcctKernel, x: f64, y: f64) -> GeometryHandleId {
     let cylinder = exec(
         kernel,
         GeometryOp::Cylinder {
-            radius: v(HOLE_RADIUS),
-            height: v(HOLE_HEIGHT),
+            radius: metres(HOLE_RADIUS),
+            height: metres(HOLE_HEIGHT),
         },
     );
     exec(

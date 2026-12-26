@@ -18,6 +18,7 @@ use std::f64::consts::PI;
 use crate::common::{Xyz, parse_xyz};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -29,7 +30,7 @@ fn sphere_kernel(radius: f64) -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         })
         .expect("sphere creation should succeed");
     (kernel, handle.id)
@@ -41,8 +42,8 @@ fn cylinder_kernel(radius: f64, height: f64) -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(radius),
-            height: Value::Real(height),
+            radius: metres(radius),
+            height: metres(height),
         })
         .expect("cylinder creation should succeed");
     (kernel, handle.id)
@@ -581,14 +582,14 @@ fn curvature_at_on_reversed_inner_cylinder_face_pairs_directions_with_min_max() 
     let mut kernel = OcctKernel::new();
     let outer = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(10.0),
-            height: Value::Real(10.0),
+            radius: metres(10.0),
+            height: metres(10.0),
         })
         .expect("outer cylinder creation should succeed");
     let inner = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(10.0),
+            radius: metres(5.0),
+            height: metres(10.0),
         })
         .expect("inner cylinder creation should succeed");
     let hollow = kernel
@@ -734,8 +735,8 @@ fn curvature_at_on_placed_cylinder_side_axial_principal_direction_aligns_with_ro
     let mut kernel = OcctKernel::new();
     let cyl = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(r),
-            height: Value::Real(10.0),
+            radius: metres(r),
+            height: metres(10.0),
         })
         .expect("cylinder creation should succeed");
 
@@ -887,7 +888,7 @@ fn curvature_at_on_placed_sphere_principal_directions_perpendicular_to_world_nor
     let mut kernel = OcctKernel::new();
     let sphere = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(r),
+            radius: metres(r),
         })
         .expect("sphere creation should succeed");
 
@@ -1108,14 +1109,14 @@ fn curvature_at_on_placed_reversed_inner_cylinder_face_pairs_directions_with_rot
     let mut kernel = OcctKernel::new();
     let outer = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(10.0),
-            height: Value::Real(10.0),
+            radius: metres(10.0),
+            height: metres(10.0),
         })
         .expect("outer cylinder creation should succeed");
     let inner = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(r_inner),
-            height: Value::Real(10.0),
+            radius: metres(r_inner),
+            height: metres(10.0),
         })
         .expect("inner cylinder creation should succeed");
     let hollow = kernel
@@ -1249,9 +1250,9 @@ fn box10mm_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("box creation should succeed");
     (kernel, handle.id)

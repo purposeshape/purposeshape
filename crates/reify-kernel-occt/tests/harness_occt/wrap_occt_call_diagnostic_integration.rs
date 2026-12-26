@@ -12,7 +12,8 @@
 //! `gp_VectorWithNullMagnitude` (a `Standard_Failure` subclass).
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError};
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Fixture helper
@@ -24,9 +25,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)

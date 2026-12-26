@@ -16,6 +16,7 @@ use std::f64::consts::PI;
 use crate::common::{self, BBox};
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, HistoryRecord, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 const RADIUS_M: f64 = 3.0e-3;
 const BOX_SIDE_M: f64 = 40.0e-3;
@@ -39,9 +40,9 @@ fn disk(kernel: &mut OcctKernel) -> GeometryHandleId {
 fn box40(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(BOX_SIDE_M),
-            size_y: Value::Real(BOX_SIDE_M),
-            size_z: Value::Real(BOX_SIDE_M),
+            size_x: metres(BOX_SIDE_M),
+            size_y: metres(BOX_SIDE_M),
+            size_z: metres(BOX_SIDE_M),
         })
         .expect("Box")
         .id

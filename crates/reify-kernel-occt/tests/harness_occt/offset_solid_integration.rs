@@ -8,6 +8,7 @@ use std::f64::consts::PI;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::mesh_fixtures::assert_rel;
+use reify_test_support::quantities::metres;
 
 const EXACT: f64 = 1e-9;
 
@@ -22,9 +23,9 @@ fn cube(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     execute(
         kernel,
         GeometryOp::Box {
-            size_x: Value::Real(side),
-            size_y: Value::Real(side),
-            size_z: Value::Real(side),
+            size_x: metres(side),
+            size_y: metres(side),
+            size_z: metres(side),
         },
     )
 }
@@ -87,8 +88,8 @@ fn cylinder_offset_is_exact_both_ways() {
     let solid = execute(
         &mut kernel,
         GeometryOp::Cylinder {
-            radius: Value::Real(0.005),
-            height: Value::Real(0.010),
+            radius: metres(0.005),
+            height: metres(0.010),
         },
     );
     let outer = offset_solid(&mut kernel, solid, 0.0005).expect("outward offset");

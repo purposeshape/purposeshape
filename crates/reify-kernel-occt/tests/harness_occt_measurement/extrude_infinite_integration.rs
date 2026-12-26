@@ -12,6 +12,7 @@
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_test_support::quantities::metres;
 
 /// Helper: create a kernel with a 5mm-radius `CircleProfile` (disk at z=0)
 /// as the profile for `ExtrudeInfinite`.
@@ -71,9 +72,9 @@ fn extrude_infinite_intersected_with_box_yields_finite_clipped_solid() {
     // 20mm × 20mm × 10mm box centred at origin → Z spans [−5mm, +5mm].
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0e-3),
-            size_y: Value::Real(20.0e-3),
-            size_z: Value::Real(10.0e-3),
+            size_x: metres(20.0e-3),
+            size_y: metres(20.0e-3),
+            size_z: metres(10.0e-3),
         })
         .expect("Box creation should succeed");
 

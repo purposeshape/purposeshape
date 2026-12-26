@@ -7,6 +7,7 @@ use reify_ir::{
     GeometryQuery, OpaqueState, QueryError, TessError, Value, WarmStartable,
 };
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// The OCCT kernel carries no warm state: `warm_state` is `None` on a fresh
 /// kernel and on one holding shapes, and `with_warm_state` — even handed a
@@ -22,9 +23,9 @@ fn warm_state_is_none_and_with_warm_state_leaves_the_kernel_untouched() {
 
     let box_id = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .unwrap()
         .id;
@@ -85,8 +86,8 @@ fn warm_state_is_none_and_with_warm_state_leaves_the_kernel_untouched() {
 
     let later = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(20.0),
+            radius: metres(5.0),
+            height: metres(20.0),
         })
         .unwrap()
         .id;
@@ -118,15 +119,15 @@ fn shape_count_reports_resident_shape_table_size() {
 
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .unwrap();
     kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(20.0),
+            radius: metres(5.0),
+            height: metres(20.0),
         })
         .unwrap();
 
@@ -148,9 +149,9 @@ fn reset_clears_the_shape_table_and_every_derived_cache() {
     let mut kernel = OcctKernel::new();
     let box_id = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .unwrap()
         .id;
@@ -226,9 +227,9 @@ fn reset_keeps_next_id_monotonic() {
     let mut kernel = OcctKernel::new();
     let pre = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .unwrap();
     let pre_id = pre.id.0;
@@ -242,8 +243,8 @@ fn reset_keeps_next_id_monotonic() {
 
     let post = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(20.0),
+            radius: metres(5.0),
+            height: metres(20.0),
         })
         .unwrap();
     assert!(
@@ -269,16 +270,16 @@ fn reset_bounds_shape_count_across_execute_reset_cycles() {
     for _ in 0..CYCLES {
         let box_h = kernel
             .execute(&GeometryOp::Box {
-                size_x: Value::Real(10.0),
-                size_y: Value::Real(20.0),
-                size_z: Value::Real(30.0),
+                size_x: metres(10.0),
+                size_y: metres(20.0),
+                size_z: metres(30.0),
             })
             .unwrap();
         first_ids.push(box_h.id.0);
         let cyl_h = kernel
             .execute(&GeometryOp::Cylinder {
-                radius: Value::Real(5.0),
-                height: Value::Real(20.0),
+                radius: metres(5.0),
+                height: metres(20.0),
             })
             .unwrap();
         kernel
@@ -317,9 +318,9 @@ fn extract_vertices_box_returns_eight_handles_with_brepkind_vertex() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box should succeed");
     let box_id = box_h.id;
@@ -348,9 +349,9 @@ fn extract_vertices_idempotency_returns_same_handles() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box should succeed");
     let box_id = box_h.id;
@@ -369,9 +370,9 @@ fn extract_vertices_idempotency_returns_same_handles() {
 fn mint_box(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(side),
-            size_y: Value::length(side),
-            size_z: Value::length(side),
+            size_x: metres(side),
+            size_y: metres(side),
+            size_z: metres(side),
         })
         .expect("Box should succeed")
         .id
@@ -380,8 +381,8 @@ fn mint_box(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
 fn mint_cylinder(kernel: &mut OcctKernel, radius: f64, height: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::length(radius),
-            height: Value::length(height),
+            radius: metres(radius),
+            height: metres(height),
         })
         .expect("Cylinder should succeed")
         .id
@@ -410,7 +411,7 @@ fn release_frees_each_shape_until_the_resident_count_is_zero() {
     let c = mint_cylinder(&mut kernel, 0.004, 0.02);
     let s = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.005),
+            radius: metres(0.005),
         })
         .expect("Sphere should succeed")
         .id;

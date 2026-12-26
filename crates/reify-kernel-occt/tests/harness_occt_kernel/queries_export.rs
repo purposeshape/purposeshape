@@ -9,6 +9,7 @@ use reify_ir::{
 };
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::stl_bytes::binary_stl_enclosed_volume;
+use reify_test_support::quantities::metres;
 
 // --- Query tests ---
 
@@ -18,17 +19,17 @@ fn distance_between_shapes() {
     // Create box_a at origin (10x10x10, centered)
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Create box_b and translate to (50,0,0)
     let box_b_raw = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let box_b = kernel
@@ -61,9 +62,9 @@ fn moment_of_inertia_box() {
     // Create a 10x10x10 box
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Query MoI around Z axis
@@ -218,9 +219,9 @@ fn new_ops_export_step() {
     // Mirror
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let translated = kernel
@@ -273,9 +274,9 @@ fn new_ops_export_stl() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
 
@@ -349,8 +350,8 @@ fn stl_export_honours_the_documented_0_1mm_chord_deviation() {
     let mut kernel = OcctKernel::new();
     let cylinder = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(RADIUS_MM * 1e-3),
-            height: Value::Real(HEIGHT_MM * 1e-3),
+            radius: metres(RADIUS_MM * 1e-3),
+            height: metres(HEIGHT_MM * 1e-3),
         })
         .expect("Cylinder should build")
         .id;
@@ -452,9 +453,9 @@ fn new_ops_export_3mf() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
 
@@ -495,9 +496,9 @@ fn export_with_options_3mf_threads_color() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
 

@@ -8,8 +8,9 @@
 //! it rejects. `chamfer_asymmetric_edges_with_history` reads an empty
 //! selection as every edge, so it must agree with the explicit all-edge one.
 
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 const MM: f64 = 1e-3;
 
@@ -81,9 +82,9 @@ struct Fixture {
 fn make_box(kernel: &mut OcctKernel, [x_mm, y_mm, z_mm]: [f64; 3]) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(x_mm * MM),
-            size_y: Value::Real(y_mm * MM),
-            size_z: Value::Real(z_mm * MM),
+            size_x: metres(x_mm * MM),
+            size_y: metres(y_mm * MM),
+            size_z: metres(z_mm * MM),
         })
         .expect("box should build")
         .id

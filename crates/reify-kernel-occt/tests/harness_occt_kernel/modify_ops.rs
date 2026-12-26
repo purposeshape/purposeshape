@@ -8,6 +8,7 @@ use crate::support::{
 };
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // --- Thicken / Shell tests ---
 
@@ -18,9 +19,9 @@ fn thicken_solid_negative_offset_diagnostic() {
     // Create a 10x10x10mm box (10mm = 0.010m)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .unwrap();
     // Positive thicken: should expand box to ~11mm
@@ -67,9 +68,9 @@ fn thicken_solid_increases_volume() {
     // Create a 10x10x10 box (volume = 1000)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Thicken by offset=2.0 — result should have volume > 1000
@@ -170,9 +171,9 @@ fn offset_solid_degenerate_collapse_returns_error() {
     // 10×10×10 box; inradius = 5
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Inward offset -100 >> inradius 5 → degenerate, must return Err
@@ -192,9 +193,9 @@ fn shell_box_hollow() {
     // Create a 20x20x20 box (volume = 8000)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(20.0),
+            size_x: metres(20.0),
+            size_y: metres(20.0),
+            size_z: metres(20.0),
         })
         .unwrap();
     // Shell with thickness=1.0, remove face 0 to create hollow box
@@ -290,9 +291,9 @@ fn kernel_execute_offset_curve_all_three_branches() {
     // (c) Overload 2 — offset on a reference surface (a box face) → Ok wire.
     let boxx = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.02),
-            size_y: Value::Real(0.02),
-            size_z: Value::Real(0.02),
+            size_x: metres(0.02),
+            size_y: metres(0.02),
+            size_z: metres(0.02),
         })
         .expect("box should build");
     let faces = kernel
@@ -336,9 +337,9 @@ fn draft_angle_on_box() {
     // Create a 20x20x20 box
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(20.0),
+            size_x: metres(20.0),
+            size_y: metres(20.0),
+            size_z: metres(20.0),
         })
         .unwrap();
     // Apply Draft with angle ~5.7 degrees (0.1 rad) about the box's base plane
@@ -399,9 +400,9 @@ const BASE_PLANE: DraftPlane = DraftPlane {
 fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, DraftPlane) {
     let target_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(20.0),
+            size_x: metres(20.0),
+            size_y: metres(20.0),
+            size_z: metres(20.0),
         })
         .unwrap();
     (target_h, BASE_PLANE)
@@ -683,9 +684,9 @@ fn execute_draft_foreign_face_handle_returns_error() {
     // Build a second box and extract its faces — these are foreign to `target`.
     let second_box = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(5.0),
-            size_y: Value::Real(5.0),
-            size_z: Value::Real(5.0),
+            size_x: metres(5.0),
+            size_y: metres(5.0),
+            size_z: metres(5.0),
         })
         .unwrap();
     let foreign_faces = kernel

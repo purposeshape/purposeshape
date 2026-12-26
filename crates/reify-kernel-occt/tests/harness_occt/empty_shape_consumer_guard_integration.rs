@@ -37,15 +37,16 @@ use reify_ir::{
 };
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::stl_bytes::binary_stl_aabb;
+use reify_test_support::quantities::metres;
 
 /// Build an axis-aligned cube of side `side`, centred on the origin
 /// (`make_box` centres its output — cpp/shape_construction.cpp).
 fn cube(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(side),
-            size_y: Value::Real(side),
-            size_z: Value::Real(side),
+            size_x: metres(side),
+            size_y: metres(side),
+            size_z: metres(side),
         })
         .expect("box creation should succeed")
         .id
@@ -766,9 +767,9 @@ fn export_step_of_an_unbounded_half_space_still_succeeds() {
     let mut kernel = OcctKernel::new();
     let hs = kernel
         .execute(&GeometryOp::HalfSpace {
-            px: Value::length(0.0),
-            py: Value::length(0.0),
-            pz: Value::length(0.0),
+            px: metres(0.0),
+            py: metres(0.0),
+            pz: metres(0.0),
             nx: Value::Real(0.0),
             ny: Value::Real(0.0),
             nz: Value::Real(1.0),

@@ -4,6 +4,7 @@
 use crate::support::{assert_operation_fails_with, assert_volume_near, circle_torus_profile};
 use reify_ir::{GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // --- Extrude tests (task-308 step-7 + step-9) ---
 
@@ -13,9 +14,9 @@ fn extrude_zero_distance_returns_error() {
     // Create a box as a stand-in profile (provides a valid handle)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     // Extrude with zero distance should fail
@@ -40,9 +41,9 @@ fn extrude_nan_distance_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Extrude {
@@ -66,9 +67,9 @@ fn extrude_inf_distance_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Extrude {
@@ -92,9 +93,9 @@ fn revolve_zero_angle_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -111,9 +112,9 @@ fn revolve_nan_params_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -130,9 +131,9 @@ fn revolve_zero_axis_dir_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -151,9 +152,9 @@ fn revolve_nan_axis_origin_error_mentions_origin() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -170,9 +171,9 @@ fn revolve_nan_axis_dir_error_mentions_dir() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -189,9 +190,9 @@ fn revolve_inf_angle_error_mentions_angle() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -208,9 +209,9 @@ fn revolve_zero_angle_error_includes_value() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -228,9 +229,9 @@ fn revolve_zero_axis_error_includes_values() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Revolve {
@@ -248,9 +249,9 @@ fn revolve_near_zero_angle_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     // 1e-35 is below C++ threshold (1e-30) and below any reasonable physical angle.
@@ -269,9 +270,9 @@ fn revolve_near_degenerate_axis_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     // axis=[1e-8, 0, 0] has mag_sq=1e-16, physically meaningless
@@ -571,9 +572,9 @@ fn new_ops_tessellate() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let translated = kernel
@@ -769,9 +770,9 @@ fn sweep_solid_path_returns_error() {
     // Create a box solid as (invalid) path
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Create a circle face as profile

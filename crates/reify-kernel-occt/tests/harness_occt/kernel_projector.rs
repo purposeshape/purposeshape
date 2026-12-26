@@ -9,10 +9,11 @@
 //! `kernel_projector_routes_face_edge_to_closest_point_and_vertex_to_vertex_point`
 //! owns that routing contract.
 
-use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, QueryError};
 use reify_kernel_occt::OcctKernelHandle;
 use reify_mesh_morph::boundary::KernelProjector;
 use reify_mesh_morph::{Projector, ProjectorPayload};
+use reify_test_support::quantities::metres;
 
 const UNKNOWN_HANDLE: GeometryHandleId = GeometryHandleId(999);
 
@@ -21,9 +22,9 @@ fn box_handle(x: f64, y: f64, z: f64) -> (OcctKernelHandle, GeometryHandleId) {
     let handle = OcctKernelHandle::spawn();
     let id = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(x),
-            size_y: Value::Real(y),
-            size_z: Value::Real(z),
+            size_x: metres(x),
+            size_y: metres(y),
+            size_z: metres(z),
         })
         .expect("box creation should succeed")
         .id;

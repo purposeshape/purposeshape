@@ -19,7 +19,8 @@
 //!   (c) A zero-length normal (0,0,0) returns `Err` (gp_Dir cannot normalise it).
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryOp, GeometryQuery};
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -100,9 +101,9 @@ fn half_space_intersection_with_box_has_half_volume() {
     // Build the box: 2a × 2a × 2a, centered at origin → [-a,a]^3
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(2.0 * a),
-            size_y: Value::Real(2.0 * a),
-            size_z: Value::Real(2.0 * a),
+            size_x: metres(2.0 * a),
+            size_y: metres(2.0 * a),
+            size_z: metres(2.0 * a),
         })
         .expect("box should build");
 

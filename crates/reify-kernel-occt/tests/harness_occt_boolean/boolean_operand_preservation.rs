@@ -20,6 +20,7 @@ use reify_kernel_occt::{
     OcctKernel, OperandPreservation, ToleranceAndPcurveCensus, operand_preservation,
     with_operand_preservation,
 };
+use reify_test_support::quantities::metres;
 
 const CUBE_SIDE: f64 = 0.01;
 const PLATE_SIDE: f64 = 0.04;
@@ -33,9 +34,9 @@ const BOSS_GAP: f64 = 5e-8;
 
 fn box_op(x: f64, y: f64, z: f64) -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(x),
-        size_y: Value::Real(y),
-        size_z: Value::Real(z),
+        size_x: metres(x),
+        size_y: metres(y),
+        size_z: metres(z),
     }
 }
 

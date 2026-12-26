@@ -9,8 +9,9 @@
 //! torus; the conservative box pads each extent by ~2e-7 m.
 
 use crate::common::{BBox, bbox_of};
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, ProductRef, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, ProductRef};
 use reify_kernel_occt::{OcctKernel, StepDocument};
+use reify_test_support::quantities::metres;
 
 /// Many ulps of slack over the measured ~1 ulp error on analytic faces, and
 /// five orders below the 2e-7 m padding signal.
@@ -26,9 +27,9 @@ const MAX_PADDING_M: f64 = 1e-6;
 fn box_40_30_10(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.040),
-            size_y: Value::length(0.030),
-            size_z: Value::length(0.010),
+            size_x: metres(0.040),
+            size_y: metres(0.030),
+            size_z: metres(0.010),
         })
         .expect("box creation should succeed")
         .id
@@ -40,8 +41,8 @@ fn pocketed_block(kernel: &mut OcctKernel) -> GeometryHandleId {
     let block = box_40_30_10(kernel);
     let pocket = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::length(0.005),
-            height: Value::length(0.004),
+            radius: metres(0.005),
+            height: metres(0.004),
         })
         .expect("cylinder creation should succeed")
         .id;
@@ -57,8 +58,8 @@ fn pocketed_block(kernel: &mut OcctKernel) -> GeometryHandleId {
 fn torus_10_2(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Torus {
-            major_radius: Value::length(0.010),
-            minor_radius: Value::length(0.002),
+            major_radius: metres(0.010),
+            minor_radius: metres(0.002),
         })
         .expect("torus creation should succeed")
         .id

@@ -18,7 +18,8 @@
 use std::f64::consts::PI;
 
 use reify_kernel_occt::{OcctKernel, Transform3};
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp};
+use reify_test_support::quantities::metres;
 
 /// Axis-aligned bounding box derived from a flat `Vec<f32>` of vertex positions
 /// (X, Y, Z triples). Stored as f64 so comparisons against f64 tolerances are
@@ -100,9 +101,9 @@ fn apply_transform_to_handle_identity_returns_box_with_same_aabb() {
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .expect("box creation should succeed");
 
@@ -152,9 +153,9 @@ fn apply_transform_to_handle_pure_translation_shifts_aabb() {
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed");
 
@@ -208,9 +209,9 @@ fn apply_transform_to_handle_rotation_only_swaps_brick_extents() {
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(12.0),
-            size_y: Value::Real(8.0),
-            size_z: Value::Real(6.0),
+            size_x: metres(12.0),
+            size_y: metres(8.0),
+            size_z: metres(6.0),
         })
         .expect("12×8×6 brick creation should succeed");
 
@@ -265,9 +266,9 @@ fn apply_transform_to_handle_t_inverse_round_trip_matches_source_aabb() {
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(12.0),
-            size_y: Value::Real(8.0),
-            size_z: Value::Real(6.0),
+            size_x: metres(12.0),
+            size_y: metres(8.0),
+            size_z: metres(6.0),
         })
         .expect("brick creation should succeed");
 
@@ -374,9 +375,9 @@ fn apply_transform_to_handle_preserves_source_handle() {
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed");
 
@@ -436,9 +437,9 @@ fn apply_transform_to_handle_non_unit_quaternion_returns_err() {
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed");
 
@@ -483,9 +484,9 @@ fn execute_apply_transform_non_unit_quaternion_is_the_shared_operation_failed() 
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed");
 
@@ -538,9 +539,9 @@ fn apply_transform_to_handle_location_only_shares_tshape() {
     // Build the source box.
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.02),
-            size_y: Value::Real(0.02),
-            size_z: Value::Real(0.02),
+            size_x: metres(0.02),
+            size_y: metres(0.02),
+            size_z: metres(0.02),
         })
         .expect("source box must succeed");
 
@@ -573,9 +574,9 @@ fn apply_transform_to_handle_location_only_shares_tshape() {
     // Negative control: an independently-built box shares no TShape with source.
     let other = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.02),
-            size_y: Value::Real(0.02),
-            size_z: Value::Real(0.02),
+            size_x: metres(0.02),
+            size_y: metres(0.02),
+            size_z: metres(0.02),
         })
         .expect("other box must succeed");
     assert!(

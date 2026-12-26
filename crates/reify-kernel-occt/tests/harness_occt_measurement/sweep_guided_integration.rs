@@ -38,6 +38,7 @@ use reify_ir::{
     BRepKind, ExportFormat, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value,
 };
 use reify_test_support::stl_bytes::{CylinderAlongZ, assert_binary_stl_is_cylinder_along_z};
+use reify_test_support::quantities::metres;
 
 /// The op a `KernelFailure` raised by the C++ entry point behind
 /// `GeometryOp::SweepGuided` carries.
@@ -489,9 +490,9 @@ fn sweep_guided_rejects_solid_profile() {
     let mut kernel = OcctKernel::new();
     let solid = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("Box should build")
         .id;
@@ -588,9 +589,9 @@ fn sweep_guided_rejects_unbounded_face_profile() {
     let mut kernel = OcctKernel::new();
     let half_space = kernel
         .execute(&GeometryOp::HalfSpace {
-            px: Value::Real(0.0),
-            py: Value::Real(0.0),
-            pz: Value::Real(0.0),
+            px: metres(0.0),
+            py: metres(0.0),
+            pz: metres(0.0),
             nx: Value::Real(0.0),
             ny: Value::Real(0.0),
             nz: Value::Real(1.0),
@@ -622,9 +623,9 @@ fn sweep_guided_rejects_holed_face_profile() {
     // A tube's flat end caps are annuli — an outer wire plus one inner wire.
     let tube = kernel
         .execute(&GeometryOp::Tube {
-            outer_r: Value::Real(0.03),
-            inner_r: Value::Real(0.015),
-            height: Value::Real(0.05),
+            outer_r: metres(0.03),
+            inner_r: metres(0.015),
+            height: metres(0.05),
         })
         .expect("Tube should build")
         .id;

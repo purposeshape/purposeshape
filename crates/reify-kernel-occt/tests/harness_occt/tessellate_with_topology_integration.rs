@@ -11,6 +11,7 @@ use reify_ir::{
     TopologyBuildError, TopologyInvariant, Value,
 };
 use reify_kernel_occt::{OcctKernel, OcctKernelHandle, Transform3};
+use reify_test_support::quantities::metres;
 
 const TOLERANCE: f64 = 1e-4;
 
@@ -32,9 +33,9 @@ type Fixture = fn(&mut Execute) -> GeometryHandleId;
 
 fn filleted_block(execute: &mut Execute) -> GeometryHandleId {
     let block = execute(&GeometryOp::Box {
-        size_x: Value::Real(0.02),
-        size_y: Value::Real(0.01),
-        size_z: Value::Real(0.008),
+        size_x: metres(0.02),
+        size_y: metres(0.01),
+        size_z: metres(0.008),
     });
     execute(&GeometryOp::Fillet {
         target: block,
@@ -47,13 +48,13 @@ fn filleted_block(execute: &mut Execute) -> GeometryHandleId {
 /// through with no coplanar end faces.
 fn plate_with_hole(execute: &mut Execute) -> GeometryHandleId {
     let plate = execute(&GeometryOp::Box {
-        size_x: Value::Real(0.2),
-        size_y: Value::Real(0.05),
-        size_z: Value::Real(0.005),
+        size_x: metres(0.2),
+        size_y: metres(0.05),
+        size_z: metres(0.005),
     });
     let cylinder = execute(&GeometryOp::Cylinder {
-        radius: Value::Real(0.005),
-        height: Value::Real(0.01),
+        radius: metres(0.005),
+        height: metres(0.01),
     });
     let hole = execute(&GeometryOp::Translate {
         target: cylinder,
@@ -69,14 +70,14 @@ fn plate_with_hole(execute: &mut Execute) -> GeometryHandleId {
 
 fn cylinder(execute: &mut Execute) -> GeometryHandleId {
     execute(&GeometryOp::Cylinder {
-        radius: Value::Real(0.005),
-        height: Value::Real(0.01),
+        radius: metres(0.005),
+        height: metres(0.01),
     })
 }
 
 fn sphere(execute: &mut Execute) -> GeometryHandleId {
     execute(&GeometryOp::Sphere {
-        radius: Value::Real(0.008),
+        radius: metres(0.008),
     })
 }
 

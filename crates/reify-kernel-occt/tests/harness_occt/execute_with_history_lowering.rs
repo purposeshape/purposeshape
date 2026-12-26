@@ -7,6 +7,7 @@
 
 use reify_ir::{AttributeHistory, GeometryError, GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 const MM: f64 = 1e-3;
 
@@ -24,9 +25,9 @@ fn cube_10mm(kernel: &mut OcctKernel) -> GeometryHandleId {
     make(
         kernel,
         GeometryOp::Box {
-            size_x: Value::length(10.0 * MM),
-            size_y: Value::length(10.0 * MM),
-            size_z: Value::length(10.0 * MM),
+            size_x: metres(10.0 * MM),
+            size_y: metres(10.0 * MM),
+            size_z: metres(10.0 * MM),
         },
     )
 }
@@ -168,9 +169,9 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
         ),
         (
             GeometryOp::Box {
-                size_x: Value::length(10.0 * MM),
-                size_y: Value::length(10.0 * MM),
-                size_z: Value::length(10.0 * MM),
+                size_x: metres(10.0 * MM),
+                size_y: metres(10.0 * MM),
+                size_z: metres(10.0 * MM),
             },
             |h| matches!(h, AttributeHistory::None),
         ),

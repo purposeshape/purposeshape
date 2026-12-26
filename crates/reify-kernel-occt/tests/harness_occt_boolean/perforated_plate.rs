@@ -7,6 +7,7 @@
 //! and a `GeometryKernel` trait object alike.
 
 use reify_ir::{GeometryHandleId, GeometryOp, Value};
+use reify_test_support::quantities::metres;
 
 const PLATE_SIDE: f64 = 0.2;
 const PLATE_THICKNESS: f64 = 0.005;
@@ -21,17 +22,17 @@ pub(crate) type Run<'a> = dyn FnMut(&GeometryOp) -> GeometryHandleId + 'a;
 
 fn plate(run: &mut Run<'_>) -> GeometryHandleId {
     run(&GeometryOp::Box {
-        size_x: Value::Real(PLATE_SIDE),
-        size_y: Value::Real(PLATE_SIDE),
-        size_z: Value::Real(PLATE_THICKNESS),
+        size_x: metres(PLATE_SIDE),
+        size_y: metres(PLATE_SIDE),
+        size_z: metres(PLATE_THICKNESS),
     })
 }
 
 /// The first hole of the grid: a plate-piercing cylinder at the grid corner.
 fn corner_hole(run: &mut Run<'_>) -> GeometryHandleId {
     let cylinder = run(&GeometryOp::Cylinder {
-        radius: Value::Real(HOLE_RADIUS),
-        height: Value::Real(2.0 * PLATE_THICKNESS),
+        radius: metres(HOLE_RADIUS),
+        height: metres(2.0 * PLATE_THICKNESS),
     });
     let grid_origin = -(HOLES_PER_SIDE as f64 - 1.0) * HOLE_PITCH / 2.0;
     run(&GeometryOp::Translate {

@@ -1513,6 +1513,7 @@ impl WarmStartable for OcctKernel {
 mod tests {
     use super::*;
     use reify_ir::KernelFault;
+    use reify_test_support::quantities::metres;
 
     /// One handle of each corrupted-but-present kind: IsNull topology and a
     /// null `UniquePtr`.
@@ -1541,9 +1542,9 @@ mod tests {
         let mut kernel = OcctKernel::new();
         let good_box = kernel
             .execute(&GeometryOp::Box {
-                size_x: Value::Real(20.0),
-                size_y: Value::Real(10.0),
-                size_z: Value::Real(5.0),
+                size_x: metres(20.0),
+                size_y: metres(10.0),
+                size_z: metres(5.0),
             })
             .expect("Box creation must succeed")
             .id;

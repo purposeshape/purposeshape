@@ -13,7 +13,8 @@
 //! - `dx=5.0`: 50% overlap (x∈[0,5] is the common slab).
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, QueryError};
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -30,17 +31,17 @@ fn two_box_kernel(dx: f64) -> (OcctKernel, GeometryHandleId, GeometryHandleId) {
 
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box_a creation should succeed");
 
     let box_b_raw = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box_b creation should succeed");
 

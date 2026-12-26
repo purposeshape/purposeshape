@@ -70,15 +70,16 @@
 use crate::common;
 use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Build an axis-aligned cube of side `side`, centred on the origin
 /// (`make_box` centres its output — cpp/shape_construction.cpp).
 fn cube(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(side),
-            size_y: Value::Real(side),
-            size_z: Value::Real(side),
+            size_x: metres(side),
+            size_y: metres(side),
+            size_z: metres(side),
         })
         .expect("box creation should succeed")
         .id
@@ -335,17 +336,17 @@ const RB_FILLETED_VOLUME: f64 = 118218.498221;
 fn rounded_box_fuse_chain(kernel: &mut OcctKernel) -> GeometryHandleId {
     let body_a = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(RB_WIDTH),
-            size_y: Value::Real(RB_DEPTH - 2.0 * RB_CORNER_R),
-            size_z: Value::Real(RB_HEIGHT),
+            size_x: metres(RB_WIDTH),
+            size_y: metres(RB_DEPTH - 2.0 * RB_CORNER_R),
+            size_z: metres(RB_HEIGHT),
         })
         .expect("rounded_box body A should build")
         .id;
     let body_b = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(RB_WIDTH - 2.0 * RB_CORNER_R),
-            size_y: Value::Real(RB_DEPTH),
-            size_z: Value::Real(RB_HEIGHT),
+            size_x: metres(RB_WIDTH - 2.0 * RB_CORNER_R),
+            size_y: metres(RB_DEPTH),
+            size_z: metres(RB_HEIGHT),
         })
         .expect("rounded_box body B should build")
         .id;
@@ -362,8 +363,8 @@ fn rounded_box_fuse_chain(kernel: &mut OcctKernel) -> GeometryHandleId {
     for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
         let post = kernel
             .execute(&GeometryOp::Cylinder {
-                radius: Value::Real(RB_CORNER_R),
-                height: Value::Real(RB_HEIGHT),
+                radius: metres(RB_CORNER_R),
+                height: metres(RB_HEIGHT),
             })
             .expect("corner cylinder should build")
             .id;

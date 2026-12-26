@@ -15,6 +15,7 @@
 
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernelHandle;
+use reify_test_support::quantities::metres;
 
 /// Fillet radius: 2 mm. Small enough that a 2 mm fillet on every edge of a
 /// 20×10×15 mm box (10 mm minimum dimension) stays geometrically valid, yet
@@ -32,9 +33,9 @@ const BOX_D_M: f64 = 15.0e-3;
 fn build_box(kernel: &OcctKernelHandle) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(BOX_W_M),
-            size_y: Value::Real(BOX_H_M),
-            size_z: Value::Real(BOX_D_M),
+            size_x: metres(BOX_W_M),
+            size_y: metres(BOX_H_M),
+            size_z: metres(BOX_D_M),
         })
         .expect("box should build")
         .id

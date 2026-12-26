@@ -6,15 +6,16 @@
 
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_test_support::quantities::metres;
 
 /// Build a kernel that contains a 10×10×10 box (6 faces) and return its handle.
 fn kernel_with_box() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)

@@ -7,6 +7,7 @@ use reify_ir::{
     GeometryOp, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE, Value,
 };
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// RED step-1 (task 4999): `GeometryOp::Surface` is a Mesh-repr terminal
 /// anchor fed by a Voxel→Mesh conversion edge (PRD
@@ -29,9 +30,9 @@ fn execute_surface_returns_operation_failed() {
 fn execute_box_zero_dimension_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Box {
-        size_x: Value::Real(0.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_x: metres(0.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -49,9 +50,9 @@ fn execute_box_zero_dimension_returns_error() {
 fn execute_box_negative_dimension_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Box {
-        size_x: Value::Real(-5.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_x: metres(-5.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -69,8 +70,8 @@ fn execute_box_negative_dimension_returns_error() {
 fn execute_cylinder_zero_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cylinder {
-        radius: Value::Real(0.0),
-        height: Value::Real(10.0),
+        radius: metres(0.0),
+        height: metres(10.0),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -83,8 +84,8 @@ fn execute_cylinder_zero_radius_returns_error() {
 fn execute_cylinder_negative_height_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cylinder {
-        radius: Value::Real(5.0),
-        height: Value::Real(-1.0),
+        radius: metres(5.0),
+        height: metres(-1.0),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -97,7 +98,7 @@ fn execute_cylinder_negative_height_returns_error() {
 fn execute_sphere_zero_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Sphere {
-        radius: Value::Real(0.0),
+        radius: metres(0.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -115,7 +116,7 @@ fn execute_sphere_zero_radius_returns_error() {
 fn execute_sphere_negative_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Sphere {
-        radius: Value::Real(-1.0),
+        radius: metres(-1.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -135,9 +136,9 @@ fn execute_fillet_zero_radius_returns_error() {
     // Create a valid box first
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Fillet {
@@ -159,8 +160,8 @@ fn execute_box_nan_dimension_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Box {
         size_x: Value::Real(f64::NAN),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -179,8 +180,8 @@ fn execute_box_infinity_dimension_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Box {
         size_x: Value::Real(f64::INFINITY),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -199,8 +200,8 @@ fn execute_box_neg_infinity_dimension_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Box {
         size_x: Value::Real(f64::NEG_INFINITY),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -219,7 +220,7 @@ fn execute_cylinder_nan_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cylinder {
         radius: Value::Real(f64::NAN),
-        height: Value::Real(10.0),
+        height: metres(10.0),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -232,7 +233,7 @@ fn execute_cylinder_nan_radius_returns_error() {
 fn execute_cylinder_infinity_height_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cylinder {
-        radius: Value::Real(5.0),
+        radius: metres(5.0),
         height: Value::Real(f64::INFINITY),
     });
     match result {
@@ -283,9 +284,9 @@ fn execute_fillet_nan_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Fillet {
@@ -305,9 +306,9 @@ fn execute_fillet_infinity_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Fillet {
@@ -329,9 +330,9 @@ fn execute_chamfer_zero_distance_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Chamfer {
@@ -351,9 +352,9 @@ fn execute_chamfer_negative_distance_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Chamfer {
@@ -373,9 +374,9 @@ fn execute_chamfer_nan_distance_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Chamfer {
@@ -395,9 +396,9 @@ fn execute_chamfer_infinity_distance_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Chamfer {
@@ -425,9 +426,9 @@ fn execute_chamfer_infinity_distance_returns_error() {
 fn make_10mm_box_for_local_feature_test(kernel: &mut OcctKernel) -> GeometryHandle {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0e-3),
-            size_y: Value::Real(10.0e-3),
-            size_z: Value::Real(10.0e-3),
+            size_x: metres(10.0e-3),
+            size_y: metres(10.0e-3),
+            size_z: metres(10.0e-3),
         })
         .expect("10mm box should build")
 }
@@ -493,9 +494,9 @@ fn execute_rotate_nan_angle_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Rotate {
@@ -515,9 +516,9 @@ fn execute_rotate_infinity_axis_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Rotate {
@@ -537,9 +538,9 @@ fn execute_rotate_zero_axis_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Rotate {
@@ -559,9 +560,9 @@ fn execute_rotate_near_zero_axis_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // A near-zero axis (mag_sq = 1e-34, non-zero but physically meaningless)
@@ -585,9 +586,9 @@ fn rotate_near_degenerate_axis_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // axis=[1e-10, 0, 0] has mag_sq=1e-20, physically meaningless (0.1 nanometer)
@@ -615,9 +616,9 @@ fn rotate_around_near_degenerate_axis_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // axis=[0, 1e-8, 0] has mag_sq=1e-16, physically meaningless (10 nanometers)
@@ -650,9 +651,9 @@ fn translate_error_message_mentions_finite() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Translate {
@@ -678,9 +679,9 @@ fn rotate_error_message_mentions_axis_or_finite() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Rotate {
@@ -708,9 +709,9 @@ fn execute_fillet_radius_too_large_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Radius 100.0 is much larger than any edge of the 10x10x10 box
@@ -733,9 +734,9 @@ fn execute_translate_nan_dx_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Translate {
@@ -756,9 +757,9 @@ fn execute_translate_infinity_dy_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Translate {
@@ -779,9 +780,9 @@ fn execute_translate_neg_infinity_dz_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Translate {
@@ -812,17 +813,17 @@ fn every_execute_arm_rejection_names_the_offending_values() {
     let mut kernel = OcctKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("10 m box should build")
         .id;
     let nan = f64::NAN;
     let cone = |bottom: f64, top: f64| GeometryOp::Cone {
-        bottom_radius: Value::length(bottom),
-        top_radius: Value::length(top),
-        height: Value::length(1.0),
+        bottom_radius: metres(bottom),
+        top_radius: metres(top),
+        height: metres(1.0),
     };
     let pattern_2d = |direction1: [f64; 3], direction2: [f64; 3]| GeometryOp::LinearPattern2D {
         target,
@@ -834,9 +835,9 @@ fn every_execute_arm_rejection_names_the_offending_values() {
         spacing2: Value::length(20.0),
     };
     let half_space_normal = |nx: f64, ny: f64, nz: f64| GeometryOp::HalfSpace {
-        px: Value::length(0.0),
-        py: Value::length(0.0),
-        pz: Value::length(0.0),
+        px: metres(0.0),
+        py: metres(0.0),
+        pz: metres(0.0),
         nx: Value::Real(nx),
         ny: Value::Real(ny),
         nz: Value::Real(nz),
@@ -962,10 +963,10 @@ fn every_execute_arm_rejection_names_the_offending_values() {
         (
             "wedge negative top_width",
             GeometryOp::Wedge {
-                width: Value::length(1.0),
-                depth: Value::length(1.0),
-                height: Value::length(1.0),
-                top_width: Value::length(-0.001),
+                width: metres(1.0),
+                depth: metres(1.0),
+                height: metres(1.0),
+                top_width: metres(-0.001),
             },
             &["wedge top_width must be finite and non-negative", "-0.001"],
         ),
