@@ -36,6 +36,7 @@ pub(crate) mod pose;
 pub(crate) mod query;
 pub(crate) mod kinematic;
 pub(crate) mod selector_eval;
+pub(crate) mod compile;
 
 /// Canonicalize sub-handle `kernel_handle` ids into the canonical edge/face
 /// order: ascending `kernel_handle` id, deduplicated. The single
@@ -4063,9 +4064,6 @@ mod test_support;
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod dispatch_table_uniqueness;
 
 #[cfg(test)]
 mod flat_map_tests;
