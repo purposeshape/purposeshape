@@ -9,7 +9,7 @@
 //! (`make_widget_body_is_structure_instance_ctor`,
 //! `fn_body_ctor_of_later_declared_structure_reports_ordering_error`).
 
-use reify_compiler::{CompiledModule, TopologyTemplate};
+use reify_compiler::{CompiledModule, EntityKind, TopologyTemplate};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
 
@@ -142,32 +142,53 @@ purpose p(s : Structure) {
     assert_eq!(constructed(let_expr("prelude_only")), None);
 }
 
+/// The `let` named `name` in the body of the compiled function `function`.
+fn fn_let<'m>(module: &'m CompiledModule, function: &str, name: &str) -> &'m CompiledExpr {
+    let compiled = module
+        .functions
+        .iter()
+        .find(|f| f.name == function)
+        .unwrap_or_else(|| {
+            panic!(
+                "no {function}; functions: {:?}",
+                module.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+            )
+        });
+    &compiled
+        .body
+        .let_bindings
+        .iter()
+        .find(|(bound, _)| bound == name)
+        .unwrap_or_else(|| panic!("{function} binds no {name}"))
+        .1
+}
+
 /// (e) A trait-static fn body does not lower a structure call as a
-/// constructor (esc-5371-12): its scope binds no constructor.
+/// constructor (esc-5371-12): its scope binds no constructor. The same call
+/// in a free fn of the same module constructs, so `Widget` is a structure
+/// that position could construct.
 #[test]
 fn a_trait_static_fn_body_does_not_construct() {
     let checked = check(
         r#"
 structure Widget { let w: Length = 1mm }
 trait Maker { fn build() -> Real { let x = Widget(w: 2mm); 1.0 } }
+pub fn make() -> Real { let x = Widget(w: 2mm); 1.0 }
 "#,
     );
     let module = checked.entry();
-    let build = module
-        .functions
-        .iter()
-        .find(|f| f.name == "Maker::build")
-        .unwrap_or_else(|| {
-            panic!(
-                "no Maker::build; functions: {:?}",
-                module.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
-            )
-        });
-    let (_, x) = build
-        .body
-        .let_bindings
-        .iter()
-        .find(|(name, _)| name == "x")
-        .expect("Maker::build binds x");
+    assert_eq!(
+        template(module, "Widget").entity_kind,
+        EntityKind::Structure,
+        "NON-VACUITY: Widget compiles as a structure template"
+    );
+    let made = fn_let(module, "make", "x");
+    assert_eq!(
+        constructed(made),
+        Some("Widget"),
+        "NON-VACUITY: a free fn body constructs Widget; got {:?}",
+        made.kind
+    );
+    let x = fn_let(module, "Maker::build", "x");
     assert_eq!(constructed(x), None, "got {:?}", x.kind);
 }
