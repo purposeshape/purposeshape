@@ -1,15 +1,19 @@
-//! An assignment in a sub's braces named by a path (`sub m : Mid { leaf.t =
-//! auto }`) is an argument the second output does not build yet: it reports
-//! it, coded, and lists no argument for it, neither the path nor any hop of
-//! it (docs/prds/solve-on-the-core.md leaf ψ₂; the path argument is leaf ψ₃,
-//! #12085). A one-name assignment is listed as before.
+//! An assignment in a sub's braces named by a path (`sub s : Outer {
+//! mid.leaf.w = 7mm }`) is a path argument (docs/prds/solve-on-the-core.md
+//! leaf ψ₃, #12085): the second output lists it in the sub's, or the keyed
+//! entry's, own list of path arguments, never among its arguments, which name
+//! a parameter of the sub's own definition. A one-name assignment is listed
+//! among the arguments as before.
 
 use std::path::Path;
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_eval_source::{CollectionMember, Member, MemberTable, SourceOutput};
+use reify_eval_source::{
+    ArgumentScope, CollectionMember, Member, MemberTable, PathArgument, SourceOutput,
+    UnlistedUnknown,
+};
 
-use crate::common::{accepted, entry_definition};
+use crate::common::{accepted, entry_definition, name};
 
 /// The leaf's committed target surface.
 const FIXTURE: &str = include_str!("../../../../tests/prd-gate/fixtures/claim_by_path_surface.ri");
@@ -25,32 +29,13 @@ fn coded(output: &SourceOutput, code: DiagnosticCode) -> Vec<&Diagnostic> {
     coded
 }
 
-/// The source text under `diagnostic`'s first label.
-fn first_label_text<'s>(diagnostic: &Diagnostic, source: &'s str) -> &'s str {
-    let label = diagnostic
-        .labels
-        .first()
-        .unwrap_or_else(|| panic!("the report carries a label: {diagnostic:?}"));
-    &source[label.span.start as usize..label.span.end as usize]
-}
-
-/// Assert `report` is an error saying the argument `path`, written in the
-/// braces of `sub`, is not built yet, underlined at `path`.
-fn assert_not_built(report: &Diagnostic, source: &str, path: &str, sub: &str) {
-    assert_eq!(report.severity, Severity::Error, "{report:?}");
-    for needle in [
-        "not built yet",
-        "#12085",
-        &format!("`{path}`"),
-        &format!("in the braces of `{sub}`"),
-    ] {
-        assert!(
-            report.message.contains(needle),
-            "the report says {needle:?}: {}",
-            report.message
-        );
-    }
-    assert_eq!(first_label_text(report, source), path);
+fn assert_no_error(output: &SourceOutput) {
+    let errors: Vec<&Diagnostic> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "the source compiles with no error: {errors:#?}");
 }
 
 fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
@@ -77,32 +62,39 @@ fn assert_no_argument_naming_no_parameter(output: &SourceOutput) {
     );
 }
 
-#[test]
-fn a_path_argument_is_not_built_yet() {
-    let output = accepted(Path::new("claim_by_path_surface.ri"), FIXTURE);
-    let reports = coded(&output, DiagnosticCode::PathArgumentNotBuilt);
-    assert_eq!(reports.len(), 2, "{:#?}", output.diagnostics);
-    assert_not_built(reports[0], FIXTURE, "leaf.t", "m");
-    assert_not_built(reports[1], FIXTURE, "mid.leaf.w", "s");
-    assert_no_argument_naming_no_parameter(&output);
-    for (definition, sub) in [("Top", "m"), ("UsePath", "s")] {
-        let arguments = &member(table(&output, definition), sub).arguments;
-        assert!(
-            arguments.is_empty(),
-            "`{sub}` of `{definition}` lists no argument for a path: {arguments:#?}"
-        );
-    }
+fn through(path: &PathArgument) -> Vec<&str> {
+    path.through.iter().map(|hop| hop.as_str()).collect()
 }
 
 #[test]
-fn a_path_in_a_keyed_entry_is_not_built_yet() {
+fn a_path_argument_is_listed_in_its_own_list() {
+    let output = accepted(Path::new("claim_by_path_surface.ri"), FIXTURE);
+    assert_no_error(&output);
+    assert_no_argument_naming_no_parameter(&output);
+    let s = member(table(&output, "UsePath"), "s");
+    assert!(
+        s.arguments.is_empty(),
+        "`s` lists no argument for a path: {:#?}",
+        s.arguments
+    );
+    assert_eq!(s.path_arguments.len(), 1, "{:#?}", s.path_arguments);
+    let path = &s.path_arguments[0];
+    assert_eq!(through(path), ["mid", "leaf"]);
+    assert_eq!(path.argument.parameter.as_str(), "w");
+    assert_eq!(path.argument.written, ArgumentScope::Braces);
+    assert!(path.argument.unit.is_some(), "the value has a unit: {path:#?}");
+    assert!(!path.argument.unknown);
+    assert!(path.argument.guard.is_none());
+    assert_eq!(path.argument.text.as_deref(), Some("mid.leaf.w = 7mm"));
+}
+
+#[test]
+fn a_path_in_a_keyed_entry_is_listed_in_the_entrys_own_list() {
     let source = "structure def Leaf { param t : Length = 3mm }\n\
                   structure def Mid { sub leaf : Leaf }\n\
                   structure def Asm { sub ks : Keyed<Mid> { \"k\" => { leaf.t = 4mm } } }\n";
     let output = accepted(Path::new("keyed_path.ri"), source);
-    let reports = coded(&output, DiagnosticCode::PathArgumentNotBuilt);
-    assert_eq!(reports.len(), 1, "{:#?}", output.diagnostics);
-    assert_not_built(reports[0], source, "leaf.t", "ks");
+    assert_no_error(&output);
     assert_no_argument_naming_no_parameter(&output);
     let Some(CollectionMember::Keyed(entries)) = &member(table(&output, "Asm"), "ks").collection
     else {
@@ -114,6 +106,57 @@ fn a_path_in_a_keyed_entry_is_not_built_yet() {
         "the entry lists no argument for a path: {:#?}",
         entries[0].arguments
     );
+    assert_eq!(entries[0].path_arguments.len(), 1, "{entries:#?}");
+    let path = &entries[0].path_arguments[0];
+    assert_eq!(through(path), ["leaf"]);
+    assert_eq!(path.argument.parameter.as_str(), "t");
+    assert!(path.argument.unit.is_some(), "{path:#?}");
+    assert_eq!(path.argument.text.as_deref(), Some("leaf.t = 4mm"));
+}
+
+#[test]
+fn a_guarded_path_argument_keeps_its_guard_numbered_among_the_braces_guards() {
+    let output = accepted(
+        Path::new("guarded_path.ri"),
+        "structure def Leaf { param t : Length = 3mm }\n\
+         structure def Mid { param on : Bool = true   param u : Length = 1mm   sub leaf : Leaf }\n\
+         structure def Top { sub m : Mid { u = 2mm where on   leaf.t = 5mm where on } }\n",
+    );
+    assert_no_error(&output);
+    let m = member(table(&output, "Top"), "m");
+    let one_name_guard = m.arguments[0].guard.expect("`u = 2mm` is guarded");
+    assert_eq!(one_name_guard.index, 0);
+    assert_eq!(m.path_arguments.len(), 1, "{:#?}", m.path_arguments);
+    let path = &m.path_arguments[0];
+    let guard = path.argument.guard.expect("`leaf.t = 5mm` keeps its guard");
+    assert_eq!(guard.index, 1, "numbered after `u`'s guard: {path:#?}");
+    assert!(guard.unit.is_some(), "the guard has a unit: {path:#?}");
+    assert!(path.argument.unit.is_some(), "{path:#?}");
+    assert_eq!(path.argument.text.as_deref(), Some("leaf.t = 5mm"));
+}
+
+#[test]
+fn an_auto_written_by_path_compiles_and_is_an_unknown_the_writer_cannot_list() {
+    let output = accepted(Path::new("claim_by_path_surface.ri"), FIXTURE);
+    assert_no_error(&output);
+    let top = table(&output, "Top");
+    let m = member(top, "m");
+    assert!(m.arguments.is_empty(), "{:#?}", m.arguments);
+    assert_eq!(m.path_arguments.len(), 1, "{:#?}", m.path_arguments);
+    let path = &m.path_arguments[0];
+    assert_eq!(through(path), ["leaf"]);
+    assert_eq!(path.argument.parameter.as_str(), "t");
+    assert!(path.argument.unknown, "`leaf.t = auto` is an unknown: {path:#?}");
+    assert!(path.argument.unit.is_none(), "an `auto` has no unit: {path:#?}");
+    assert_eq!(path.argument.text.as_deref(), Some("leaf.t = auto"));
+    assert!(
+        top.reads().unlisted.contains(&UnlistedUnknown::PathArgument {
+            through: vec![name("m"), name("leaf")],
+            parameter: name("t"),
+        }),
+        "the writer cannot list the unknown: {:#?}",
+        top.reads().unlisted
+    );
 }
 
 #[test]
@@ -123,16 +166,14 @@ fn a_one_name_braces_argument_is_still_listed() {
         "structure def Leaf { param t : Length = 3mm }\n\
          structure def Top { sub m : Leaf { t = 4mm } }\n",
     );
-    assert!(
-        coded(&output, DiagnosticCode::PathArgumentNotBuilt).is_empty(),
-        "{:#?}",
-        output.diagnostics
-    );
+    assert_no_error(&output);
     assert_no_argument_naming_no_parameter(&output);
-    let parameters: Vec<&str> = member(table(&output, "Top"), "m")
+    let m = member(table(&output, "Top"), "m");
+    let parameters: Vec<&str> = m
         .arguments
         .iter()
         .map(|argument| argument.parameter.as_str())
         .collect();
     assert_eq!(parameters, ["t"]);
+    assert!(m.path_arguments.is_empty(), "{:#?}", m.path_arguments);
 }
