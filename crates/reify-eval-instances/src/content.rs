@@ -231,7 +231,8 @@ pub(crate) fn hash_path_arguments<H: Hasher>(paths: &[PathArgument], state: &mut
     }
 }
 
-fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
+/// One argument, hashed field by field.
+pub(crate) fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     let Argument {
         parameter,
         written,

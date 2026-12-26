@@ -22,9 +22,12 @@
 //! which only follows a reported compile error, no-kind-supplied; either
 //! under the same choice.
 //!
-//! A cell is evaluated from the unit of the argument its declarer wrote for
-//! it, where one was written, keyed by the writer's definition (of two
-//! unguarded arguments for it, the first: decision D19 of
+//! A cell is evaluated from the unit of the argument written for it, where
+//! one was written, keyed by the writer's definition: an argument handed
+//! down to it by path from further out first, the outermost line's
+//! ([`crate::handed_arguments`]), its names read at the instance that line's
+//! braces are written on and that instance's writer; else its declarer's
+//! own (of two unguarded arguments for it, the first: decision D19 of
 //! docs/prds/solve-on-the-core.md, specification 4.9); else from
 //! the argument it was made with, for an instance made by an expression
 //! ([`crate::made_arguments`]); else from the own unit of its chosen
@@ -425,7 +428,7 @@ fn several(
             subs: declared
                 .iter()
                 .map(|member| {
-                    instantiation(name, member, scope.site.owner()).expect(
+                    instantiation(name, member, scope).expect(
                         "is_built: every declaration of a built sub name resolved its definition",
                     )
                 })
@@ -485,7 +488,7 @@ fn by_row(
             None => Evaluation::Failure(no_kind_supplied(deciding)),
         };
     }
-    let sub = instantiation(name, deciding, writer);
+    let sub = instantiation(name, deciding, scope);
     if kind == kind_ids::INSTANCE
         && let DeclaredType::UnresolvedTypeArgument(unresolved) = &deciding.declared_type
     {
@@ -525,25 +528,36 @@ fn placed_sub(name: &PathName, member: &Member) -> Option<PathName> {
     (member.at.is_some() && handed_a_shape).then(|| name.clone())
 }
 
-/// What the declaration `member` of `name`, written in the text of the
-/// definition `writer`, instantiates: its definition, with the arguments
-/// and the braces `writer` wrote; nothing where its type gives no
+/// What the declaration `member` of `name`, written where `scope` says,
+/// instantiates: its definition, with the arguments and the braces the
+/// definition whose text it is wrote, and the lines of path arguments the
+/// instance given `scope`'s arguments hands it
+/// ([`WrittenArguments::handed_to`]); nothing where its type gives no
 /// definition.
-fn instantiation(
-    name: &PathName,
-    member: &Member,
-    writer: &DefinitionName,
-) -> Option<Instantiation> {
+fn instantiation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Option<Instantiation> {
+    let writer = scope.site.owner();
     match &member.declared_type {
-        DeclaredType::Definition(definition) => Some(Instantiation {
-            definition: definition.clone(),
-            arguments: WrittenArguments::new(
-                writer.clone(),
-                WrittenFor::member(name.clone(), None),
-                member.arguments.clone(),
-            ),
-            braces: written_braces(writer, member.braces.as_ref()),
-        }),
+        DeclaredType::Definition(definition) => {
+            let (lines, handed) = scope
+                .arguments
+                .and_then(GivenArguments::written)
+                .map(|given| given.handed_to(name))
+                .unwrap_or_default()
+                .into_iter()
+                .unzip();
+            Some(Instantiation {
+                definition: definition.clone(),
+                arguments: WrittenArguments::new(
+                    writer.clone(),
+                    WrittenFor::member(name.clone(), None),
+                    member.arguments.clone(),
+                    member.path_arguments.clone(),
+                )
+                .handed(lines),
+                braces: written_braces(writer, member.braces.as_ref()),
+                handed,
+            })
+        }
         DeclaredType::None
         | DeclaredType::Value(_)
         | DeclaredType::Written(_)
@@ -591,7 +605,12 @@ fn written_entry(
     let written_for = WrittenFor::member(collection.clone(), Some(entry.key.clone()));
     WrittenEntry {
         key: entry.key.clone(),
-        arguments: WrittenArguments::new(writer.clone(), written_for, entry.arguments.clone()),
+        arguments: WrittenArguments::new(
+            writer.clone(),
+            written_for,
+            entry.arguments.clone(),
+            entry.path_arguments.clone(),
+        ),
         braces: written_braces(writer, entry.braces.as_ref()),
     }
 }
@@ -623,6 +642,21 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
             Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
         }
         Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
+        Some(WrittenArgument::HandedUnknown) => {
+            Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::Unknown))
+        }
+        Some(WrittenArgument::Handed {
+            line,
+            writer,
+            unit,
+            guard: None,
+        }) => Evaluation::Cell(CellSource::Handed {
+            line,
+            unit: unit_key::of(&writer, unit),
+        }),
+        Some(WrittenArgument::Handed { guard: Some(_), .. }) => {
+            Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
+        }
         Some(WrittenArgument::Unknown { guard: None }) => {
             Evaluation::Cell(CellSource::WritersUnknown {
                 site: arguments.unknown_site(name),

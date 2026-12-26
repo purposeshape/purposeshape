@@ -8,15 +8,23 @@
 //! constructor call's argument ([`WrittenArgument::Unit`]). Arguments
 //! with no `auto` keep no member, so the instances of equal subs stay equal
 //! in content (contract 5.3).
+//!
+//! They also hold the arguments the declarer wrote in the sub's braces by a
+//! path through subs, which the instance hands on to its own subs, and the
+//! lines of such arguments handed down to the instance from further out
+//! ([`crate::handed_arguments`], leaf ψ₃ #12085). A parameter reads the
+//! argument written furthest out: a handed line's, outermost first, before
+//! its declarer's own ([`WrittenArguments::for_parameter`]).
 
 use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
-use reify_eval_source::{Argument, ArgumentScope, Guard, UnitId};
+use reify_eval_source::{Argument, ArgumentScope, Guard, PathArgument, UnitId};
 
 use crate::auto_sites::AutosAt;
-use crate::content::{content_of, hash_arguments};
+use crate::content::{content_of, hash_arguments, hash_path_arguments};
+use crate::handed_arguments::{self, HandedLine, LineFrom};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WrittenArguments {
@@ -24,6 +32,12 @@ pub(crate) struct WrittenArguments {
     /// The member written for, kept only where an argument is `auto`.
     written_for: Option<WrittenFor>,
     arguments: Vec<Argument>,
+    /// The arguments the declarer wrote in the sub's braces by path, which
+    /// the instance hands on and never takes for its own.
+    paths: Vec<PathArgument>,
+    /// The lines handed down to the instance from further out, outermost
+    /// first.
+    handed: Vec<HandedLine>,
 }
 
 /// What a declarer wrote arguments for, as the anchor of the unknowns they
@@ -89,13 +103,38 @@ pub(crate) enum WrittenArgument {
     /// An argument the second output built no unit for, or whose guard it
     /// built none for; `guard` is its braces guard where it has one.
     NoUnit { guard: Option<Guard> },
+    /// An argument handed down by path on the line `line` of the instance:
+    /// the unit `unit` of `writer`'s text, read where its braces' rule reads
+    /// names, at the instance the line's braces are written on and its
+    /// writer; under that instance's braces guard `guard`, where it has one,
+    /// which has a unit.
+    Handed {
+        line: usize,
+        writer: DefinitionName,
+        unit: UnitId,
+        guard: Option<Guard>,
+    },
+    /// An argument written `auto` handed down by path: an unknown of its
+    /// writer that no instance declares a cell for yet
+    /// ([`crate::failure::Unbuilt::Unknown`], #12087).
+    HandedUnknown,
+}
+
+/// One writer of a parameter: an argument handed down on the line at its
+/// index, or written by the declarer.
+struct Writing<'a> {
+    line: Option<usize>,
+    argument: &'a Argument,
 }
 
 impl WrittenArguments {
+    /// The `arguments` and `paths` `writer` wrote for the member
+    /// `written_for`, handed no line.
     pub(crate) fn new(
         writer: DefinitionName,
         written_for: WrittenFor,
         arguments: Vec<Argument>,
+        paths: Vec<PathArgument>,
     ) -> Self {
         Self {
             writer,
@@ -104,7 +143,24 @@ impl WrittenArguments {
                 .any(|argument| argument.unknown || !argument.constructor_autos.is_empty())
                 .then_some(written_for),
             arguments,
+            paths,
+            handed: Vec::new(),
         }
+    }
+
+    /// These arguments, handed `lines` from further out, outermost first.
+    pub(crate) fn handed(self, lines: Vec<HandedLine>) -> Self {
+        Self {
+            handed: lines,
+            ..self
+        }
+    }
+
+    /// The lines the sub `sub` of the instance given these arguments
+    /// receives, outermost first, each with where its bindings come from
+    /// ([`handed_arguments::handed_to`]).
+    pub(crate) fn handed_to(&self, sub: &PathName) -> Vec<(HandedLine, LineFrom)> {
+        handed_arguments::handed_to(sub, &self.handed, &self.writer, &self.paths)
     }
 
     /// The site of the unknown an `auto` written for `parameter` is: of
@@ -142,26 +198,66 @@ impl WrittenArguments {
         &self.arguments
     }
 
-    /// What was written for `parameter`: its first argument, unless there
-    /// are several and any is guarded; none where no argument names it. Of
-    /// two unguarded arguments for one parameter the first holds (decision
-    /// D19 of docs/prds/solve-on-the-core.md, specification 4.9); the second
-    /// output warns at the second. An argument written `auto` is an unknown,
-    /// with no unit, and a guard with no unit makes its argument one with no
-    /// unit, whatever it is.
-    pub(crate) fn for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
-        let written: Vec<&Argument> = self
+    /// Each writer of `parameter`, outermost first: each handed line's
+    /// arguments for it, in line order and then written order, then the
+    /// declarer's own.
+    fn writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
+        let handed = self.handed.iter().enumerate().flat_map(|(line, handed)| {
+            handed
+                .arguments()
+                .iter()
+                .filter(|argument| argument.is_for(parameter))
+                .map(move |argument| Writing {
+                    line: Some(line),
+                    argument: &argument.argument,
+                })
+        });
+        let own = self
             .arguments
             .iter()
             .filter(|argument| argument.parameter == *parameter)
-            .collect();
-        let first = written.first()?;
-        if written.len() > 1 && written.iter().any(|argument| argument.guard.is_some()) {
+            .map(|argument| Writing {
+                line: None,
+                argument,
+            });
+        handed.chain(own).collect()
+    }
+
+    /// What was written for `parameter`: its first writer, outermost first
+    /// ([`WrittenArguments::writings`]; "the outermost line holds"), unless
+    /// there are several and any is guarded, in one braces body or several;
+    /// none where nothing names it. Of two unguarded arguments for one
+    /// parameter the first holds (decision D19 of
+    /// docs/prds/solve-on-the-core.md, specification 4.9); the second
+    /// output warns at the second, where both are in one braces body. An
+    /// argument written `auto` is an unknown, with no unit, and a guard with
+    /// no unit makes its argument one with no unit, whatever it is.
+    pub(crate) fn for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
+        let written = self.writings(parameter);
+        let Writing {
+            line,
+            argument: first,
+        } = written.first()?;
+        if written.len() > 1 && written.iter().any(|writing| writing.argument.guard.is_some()) {
             return Some(WrittenArgument::SeveralGuarded);
         }
         let guard = first.guard;
         if guard.is_some_and(|guard| guard.unit.is_none()) {
             return Some(WrittenArgument::NoUnit { guard });
+        }
+        if let Some(line) = *line {
+            if first.unknown {
+                return Some(WrittenArgument::HandedUnknown);
+            }
+            return Some(match first.unit {
+                Some(unit) => WrittenArgument::Handed {
+                    line,
+                    writer: self.handed[line].writer().clone(),
+                    unit,
+                    guard,
+                },
+                None => WrittenArgument::NoUnit { guard },
+            });
         }
         if first.unknown {
             return Some(WrittenArgument::Unknown { guard });
@@ -177,18 +273,44 @@ impl WrittenArguments {
         })
     }
 
-    /// The guard of each argument written under one, in written order: each
-    /// a cell of the sub's instance at `/braces/guard[k]`.
+    /// The guard of each argument the declarer wrote under one, by name or
+    /// by path, in written order: each a cell of the sub's instance at
+    /// `/braces/guard[k]`. A handed line's guards are cells of the instance
+    /// its braces are written on.
     pub(crate) fn guards(&self) -> impl Iterator<Item = Guard> + '_ {
-        self.arguments.iter().filter_map(|argument| argument.guard)
+        let paths = self.paths.iter().map(|path| &path.argument);
+        self.arguments
+            .iter()
+            .chain(paths)
+            .filter_map(|argument| argument.guard)
     }
 
-    /// Each parameter an argument is written for, once, in written order.
-    pub(crate) fn parameters(&self) -> Vec<PathName> {
+    /// Each parameter the declarer wrote an argument for by name, once, in
+    /// written order.
+    pub(crate) fn own_parameters(&self) -> Vec<PathName> {
         let mut parameters: Vec<PathName> = Vec::new();
         for argument in &self.arguments {
             if !parameters.contains(&argument.parameter) {
                 parameters.push(argument.parameter.clone());
+            }
+        }
+        parameters
+    }
+
+    /// Each parameter given an argument, once: those the declarer wrote by
+    /// name, in written order, then those a handed line ends at, outermost
+    /// line first.
+    pub(crate) fn parameters(&self) -> Vec<PathName> {
+        let mut parameters = self.own_parameters();
+        let handed = self
+            .handed
+            .iter()
+            .flat_map(HandedLine::arguments)
+            .filter(|argument| argument.below.is_empty())
+            .map(|argument| &argument.argument.parameter);
+        for parameter in handed {
+            if !parameters.contains(parameter) {
+                parameters.push(parameter.clone());
             }
         }
         parameters
@@ -204,6 +326,8 @@ impl Hash for WrittenArguments {
         self.writer.hash(state);
         self.written_for.hash(state);
         hash_arguments(&self.arguments, state);
+        hash_path_arguments(&self.paths, state);
+        self.handed.hash(state);
     }
 }
 
@@ -234,7 +358,7 @@ mod tests {
         let definitions = compiled(SOURCE);
         let arguments = member_of(&definitions, "Asm", sub).arguments.clone();
         let written_for = WrittenFor::member(PathName::new(sub).expect("an identifier"), None);
-        WrittenArguments::new(in_entry("Asm"), written_for, arguments).for_parameter(&len())
+        WrittenArguments::new(in_entry("Asm"), written_for, arguments, Vec::new()).for_parameter(&len())
     }
 
     /// What `sub` writes for `len` once `change` is applied to it.
@@ -270,7 +394,7 @@ mod tests {
         let arguments = member_of(&definitions, "Asm", "a").arguments.clone();
         for key in [None, Some("k")] {
             let written =
-                WrittenArguments::new(in_entry("Asm"), written_for(key), arguments.clone());
+                WrittenArguments::new(in_entry("Asm"), written_for(key), arguments.clone(), Vec::new());
             assert_eq!(
                 written.unknown_site(&len()),
                 AutoSite::new(
@@ -285,15 +409,15 @@ mod tests {
             );
         }
         assert_ne!(
-            WrittenArguments::new(in_entry("Asm"), written_for(None), arguments.clone()).content(),
-            WrittenArguments::new(in_entry("Asm"), written_for(Some("k")), arguments).content(),
+            WrittenArguments::new(in_entry("Asm"), written_for(None), arguments.clone(), Vec::new()).content(),
+            WrittenArguments::new(in_entry("Asm"), written_for(Some("k")), arguments, Vec::new()).content(),
             "the sub and key written for are part of the content"
         );
         let no_auto = member_of(&definitions, "Asm", "d").arguments.clone();
         let other_sub = WrittenFor::member(PathName::new("d").expect("an identifier"), None);
         assert_eq!(
-            WrittenArguments::new(in_entry("Asm"), written_for(None), no_auto.clone()).content(),
-            WrittenArguments::new(in_entry("Asm"), other_sub, no_auto).content(),
+            WrittenArguments::new(in_entry("Asm"), written_for(None), no_auto.clone(), Vec::new()).content(),
+            WrittenArguments::new(in_entry("Asm"), other_sub, no_auto, Vec::new()).content(),
             "with no `auto` written, the member written for is no part of the content"
         );
     }

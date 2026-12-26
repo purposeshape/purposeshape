@@ -85,7 +85,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 16;
+    const VERSION: u32 = 17;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -351,8 +351,15 @@ impl Listing<'_> {
             Some(
                 WrittenArgument::Unit { .. }
                 | WrittenArgument::Unknown { guard: None }
-                | WrittenArgument::NoUnit { guard: None },
+                | WrittenArgument::NoUnit { guard: None }
+                | WrittenArgument::Handed { guard: None, .. },
             ) => return Ok(()),
+            Some(WrittenArgument::HandedUnknown) => {
+                return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
+            }
+            Some(WrittenArgument::Handed { guard: Some(_), .. }) => {
+                return Err(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments));
+            }
             Some(WrittenArgument::NoUnit { guard: Some(_) }) => {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit));
             }

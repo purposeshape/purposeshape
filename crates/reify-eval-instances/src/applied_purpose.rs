@@ -134,7 +134,12 @@ fn application_arguments(
         member.arguments
     );
     let unnamed = WrittenFor::member(purpose.clone(), None);
-    WrittenArguments::new(site.owner().clone(), unnamed, member.arguments.clone())
+    WrittenArguments::new(
+        site.owner().clone(),
+        unnamed,
+        member.arguments.clone(),
+        Vec::new(),
+    )
 }
 
 /// The step of each of `purposes`, in order.

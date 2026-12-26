@@ -56,12 +56,14 @@ impl<'a> GivenArguments<'a> {
         }
     }
 
-    /// Each parameter given an argument, with that argument's braces guard,
-    /// and whether the instance's table declares it, as `declared` says.
+    /// Each parameter its declarer gave an argument, with that argument's
+    /// braces guard, and whether the instance's table declares it, as
+    /// `declared` says. A line handed down by path is judged where its
+    /// braces are written, never here.
     pub(crate) fn given(self, declared: impl Fn(&PathName) -> bool) -> Vec<Given> {
         match self {
             GivenArguments::Written(arguments) => arguments
-                .parameters()
+                .own_parameters()
                 .into_iter()
                 .map(|parameter| Given {
                     argument_guard: match arguments.for_parameter(&parameter) {

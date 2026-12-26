@@ -186,7 +186,12 @@ mod tests {
             .collect();
         WrittenEntry {
             key: PathKey::new(key),
-            arguments: WrittenArguments::new(in_entry("Asm"), written_for("vents"), arguments),
+            arguments: WrittenArguments::new(
+                in_entry("Asm"),
+                written_for("vents"),
+                arguments,
+                Vec::new(),
+            ),
             braces: Some(WrittenBraces {
                 writer: in_entry("Asm"),
                 table: MemberTable::default(),

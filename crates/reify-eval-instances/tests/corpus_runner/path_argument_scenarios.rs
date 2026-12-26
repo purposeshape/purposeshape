@@ -86,8 +86,9 @@ fn scenario_p1_path_sharing() {
     let (mut host, loaded) = load(P1, "Root");
     let _ = ask(&mut host, &loaded, "Root.a.h.m/summary");
     // `Root.c` and `Root.c.h` differ from `Root.a`'s for reasons of their
-    // own, so they are asked first: only `m` is left to share or not.
-    let _ = ask(&mut host, &loaded, "Root.c.h/summary");
+    // own, so they are asked first, by presence, which runs no summary
+    // below them: only `m` is left to share or not.
+    assert_eq!(ask(&mut host, &loaded, "Root.c.h"), HostAnswer::Present);
     let runs = instance_runs(&mut host, &loaded, "Root.c.h.m/summary");
     assert!(
         runs >= 1,
